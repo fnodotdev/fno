@@ -251,7 +251,7 @@ pub fn restart_wedged_sccache(server_pid: u32) {
     let Some(bin) = sccache_bin() else {
         return;
     };
-    std::thread::spawn(move || {
+    std::thread::spawn(crate::runtime::arm_pass::inherit_work(move || {
         let stopped = std::process::Command::new(&bin)
             .arg("--stop-server")
             .stdin(std::process::Stdio::null())
@@ -260,6 +260,7 @@ pub fn restart_wedged_sccache(server_pid: u32) {
             .spawn()
             .ok()
             .and_then(|mut child| {
+                crate::runtime::arm_pass::note_launch();
                 for _ in 0..100 {
                     match child.try_wait() {
                         Ok(Some(status)) => return Some(status.success()),
@@ -274,9 +275,10 @@ pub fn restart_wedged_sccache(server_pid: u32) {
         if stopped != Some(true) {
             let _ = std::process::Command::new("kill")
                 .args(["-KILL", &server_pid.to_string()])
-                .status();
+                .status()
+                .inspect(|_| crate::runtime::arm_pass::note_launch());
         }
-    });
+    }));
 }
 
 pub(crate) fn expand_home(path: &Path) -> PathBuf {
@@ -1447,7 +1449,12 @@ pub(crate) fn sweep_roots_bounded(
         }
     }
 
-    rep.after_bytes = if apply {
+    // A budgeted sweep (the daemon's hourly lane) never re-walks: the full
+    // walk of every build dir ran unbounded here after the budgeted one above
+    // and was the daemon's largest idle cost. It reports what it removed.
+    rep.after_bytes = if apply && budget.is_some() {
+        before_bytes.saturating_sub(rep.reclaimed_bytes)
+    } else if apply {
         let mut after = 0u64;
         for base in &bases {
             let (paths, _) = inventory(base);
@@ -1872,7 +1879,7 @@ pub fn reclaim_idle_trees(root: &Path, apply: bool, now: SystemTime) -> IdleTree
             crate::state::load_registry(&home.registry_json())
                 .map_err(|_| "registry-unread".to_string())
         });
-    let roster = crate::claude_roster::read_all_agents_union();
+    let roster = crate::claude_roster::read_all_agents_union_fresh();
     let grace_secs = crate::agents_config::retire_grace_secs(root) as i64;
     idle_trees_with(
         root,

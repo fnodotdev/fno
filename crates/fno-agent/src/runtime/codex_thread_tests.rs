@@ -348,6 +348,7 @@ fn linked_worktree_grant_uses_the_repository_common_dir() {
         &roots,
         None,
         &CodexPosture::bounded(),
+        &[],
     ))
     .unwrap();
     let wired = value["params"]["sandboxPolicy"]["writableRoots"]
@@ -371,5 +372,42 @@ fn linked_worktree_grant_uses_the_repository_common_dir() {
         crate::provider::git_write_roots(canonical.path()).len(),
         1,
         "a main checkout grants only the common dir"
+    );
+}
+
+#[test]
+fn thread_start_turns_memory_off_unless_the_caller_sets_it() {
+    let frame: Value = serde_json::from_str(&thread_start_request_with_options(
+        1,
+        std::path::Path::new("/tmp/w"),
+        None,
+        &CodexPosture::bounded(),
+        None,
+        None,
+    ))
+    .unwrap();
+    assert_eq!(
+        frame.pointer("/params/config/features.memories"),
+        Some(&json!(false))
+    );
+    let caller = serde_json::Map::from_iter([("features.memories".to_string(), json!(true))]);
+    let kept = config_with_memories_off(Some(caller)).unwrap();
+    assert_eq!(kept.get("features.memories"), Some(&json!(true)));
+}
+
+#[test]
+fn thread_resume_turns_memory_off_unless_the_caller_sets_it() {
+    let frame: Value = serde_json::from_str(&thread_resume_request_with_options(
+        1,
+        "thread-m",
+        std::path::Path::new("/tmp/w"),
+        None,
+        &CodexPosture::bounded(),
+        None,
+    ))
+    .unwrap();
+    assert_eq!(
+        frame.pointer("/params/config/features.memories"),
+        Some(&json!(false))
     );
 }

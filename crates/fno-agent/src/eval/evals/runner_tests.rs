@@ -89,7 +89,7 @@ fn a_timeout_exit_reads_started_and_scores_a_failed_grade() {
     // this table test. A claude seat's cleanup must aim at the sandbox
     // root the worker's CLAUDE_CONFIG_DIR pin creates, every other
     // harness's at the ambient root; a pass forgets the dir the worker
-    // actually wrote.
+    // actually wrote; the archive lands beside the sandbox root.
     let state = tempfile::tempdir().unwrap();
     let ambient = tempfile::tempdir().unwrap();
     // SAFETY: single-key writes, restored before the test returns; the
@@ -115,18 +115,29 @@ fn a_timeout_exit_reads_started_and_scores_a_failed_grade() {
         crate::claude_drive::claude_projects_dir().join(&slug)
     );
 
-    // A pass forgets the dir the worker actually wrote: the claude seat's
-    // forget removes the sandbox dir and never touches the ambient tree.
+    // Every attempt archives the transcript the worker actually wrote and
+    // drops its projects dir: the claude seat's archive empties the sandbox
+    // dir and never touches the ambient tree.
     std::fs::create_dir_all(&sandbox_dir).unwrap();
     std::fs::create_dir_all(&ambient_dir).unwrap();
-    forget_trial_transcript(&workdir, true);
+    std::fs::write(sandbox_dir.join("sess-1.jsonl"), "{}\n").unwrap();
+    std::fs::write(ambient_dir.join("sess-2.jsonl"), "{}\n").unwrap();
+    let (path, session) = archive_trial_transcript(&workdir, true, "run-1", "att-1").unwrap();
+    assert_eq!(
+        path,
+        state.path().join("evals/transcripts/run-1/att-1.jsonl")
+    );
+    assert_eq!(session, "sess-1");
+    assert!(path.is_file());
     assert!(!sandbox_dir.exists());
     assert!(
         ambient_dir.exists(),
         "the ambient root is not a claude seat's cleanup target"
     );
-    forget_trial_transcript(&workdir, false);
+    let (_, session) = archive_trial_transcript(&workdir, false, "run-1", "att-2").unwrap();
+    assert_eq!(session, "sess-2");
     assert!(!ambient_dir.exists());
+    assert!(archive_trial_transcript(&workdir, false, "run-1", "att-3").is_none());
     match state_previous {
         Some(v) => unsafe { std::env::set_var("FNO_STATE_DIR", v) },
         None => unsafe { std::env::remove_var("FNO_STATE_DIR") },
@@ -213,6 +224,21 @@ fn a_sealed_tree_keeps_no_link_to_the_repo_and_no_answer_key() {
     );
     std::fs::write(tree.join("AGENTS.md"), "edited").unwrap();
     assert!(!untouched_tree(&tree, &head), "a tracked edit blocks reuse");
+
+    // A second tree for the same key clones the template: same head, and the
+    // edit above does not reach it.
+    let (second, second_head) = make_sealed_tree(
+        &repo,
+        &old,
+        Some(new.as_str()),
+        None,
+        "golden-y",
+        base.path(),
+    )
+    .unwrap();
+    assert_ne!(second, tree);
+    assert_eq!(second_head, head);
+    assert!(untouched_tree(&second, &head), "the clone is pristine");
     std::fs::write(tree.join("AGENTS.md"), "rules").unwrap();
     std::fs::write(tree.join(".gitignore"), "junk\n").unwrap();
     std::fs::write(tree.join("junk"), "x").unwrap();
@@ -390,6 +416,67 @@ fn a_worker_spawn_pins_the_spaces_root_to_a_throwaway_dir() {
         pinned.is_dir(),
         "the pinned root exists while the guard lives"
     );
+    assert!(
+        cmd.get_envs()
+            .any(|(k, v)| k == std::ffi::OsStr::new(EVAL_WORKER_MARKER)
+                && v == Some(std::ffi::OsStr::new("1"))),
+        "every pinned worker carries the eval marker"
+    );
     drop(guard);
     assert!(!pinned.exists(), "the pinned root dies with the guard");
+}
+
+#[test]
+fn a_quota_refusal_holds_its_seat_until_the_reset() {
+    use crate::spawn::spawn_gate::{verdict_line, Refusal};
+    use crate::spawn::spawn_gate_lanes::{meter_refusal, quota_lock_refusal};
+    // The text the gate really prints: its own renderer over its own builders.
+    let window = crate::accounts::state::Window {
+        label: "weekly".into(),
+        used_pct: 96.0,
+        resets_at: Some(2000.0),
+    };
+    let meter = verdict_line(&meter_refusal("zai", &window, 1000.0));
+    let lock = verdict_line(&quota_lock_refusal("zai-main", 3000.0));
+    let stderr =
+        format!("spawn-gate: provider lane zai weekly window is 96% used; refusing\n{meter}\n");
+    let refusal = seat_refusal(78, &stderr, "").expect("meter refusal parsed");
+    assert_eq!(refusal.reason, "provider_meter_low");
+    assert_eq!(refusal.resets_at, Some(2000.0));
+    let locked = seat_refusal(78, &lock, "").expect("quota lock parsed");
+    assert_eq!(locked.reason, "provider_quota_lock");
+    assert_eq!(locked.resets_at, Some(3000.0));
+    // Another exit code, another reason, or no verdict is no seat refusal.
+    assert!(seat_refusal(1, &meter, "").is_none());
+    let fleet = verdict_line(&Refusal::with_receipt(
+        78,
+        serde_json::json!({"status": "refused", "reason": "fleet_cap"}),
+    ));
+    assert!(seat_refusal(78, &fleet, "").is_none());
+    assert!(seat_refusal(78, "", "").is_none());
+
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("holds.json");
+    assert_eq!(seat_held_until(&path, "claude/zai/a", 1000.0), None);
+    assert_eq!(hold_seat(&path, "claude/zai/a", &refusal, 1000.0), 2000.0);
+    assert_eq!(seat_held_until(&path, "claude/zai/a", 1500.0), Some(2000.0));
+    assert_eq!(
+        seat_held_until(&path, "claude/other/b", 1500.0),
+        None,
+        "another seat keeps running"
+    );
+    assert_eq!(
+        seat_held_until(&path, "claude/zai/a", 2000.0),
+        None,
+        "reset releases it"
+    );
+    // No reset time still holds, for the fixed fallback.
+    let unknown = SeatRefusal {
+        reason: "provider_quota_lock".into(),
+        resets_at: None,
+    };
+    assert_eq!(
+        hold_seat(&path, "x", &unknown, 1000.0),
+        1000.0 + UNKNOWN_RESET_HOLD_SECS
+    );
 }

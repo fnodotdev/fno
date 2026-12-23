@@ -112,7 +112,20 @@ fn pause_then_resume_signals_only_the_named_group() {
         }],
         ..Default::default()
     };
-    let line = apply_answer("pause ml-specimen-sleep", &mut pending);
+    // A fleet pid under the same name is skipped, and the line says so.
+    let journal = Journal::new_raw(td.path().join("a.jsonl"), td.path().join("a.jsonl"));
+    let fleet = HashSet::from([child.id()]);
+    assert_eq!(
+        apply_answer("pause ml-specimen-sleep", &mut pending, &fleet, &journal),
+        "paused ml-specimen-sleep; skipped 1 fleet process(es)"
+    );
+    assert!(pending.paused_pids.is_empty(), "the fleet is never paused");
+    let line = apply_answer(
+        "pause ml-specimen-sleep",
+        &mut pending,
+        &HashSet::new(),
+        &journal,
+    );
     assert_eq!(line, "paused ml-specimen-sleep");
     assert!(!pending.paused_pids.is_empty(), "the pause records pids");
     let (table, _) = crate::census::process_table_ps();
@@ -149,10 +162,11 @@ fn pause_then_resume_signals_only_the_named_group() {
     }
     // The leave and unknown answers act on nothing, and an answer for a
     // group no longer running pauses nothing.
-    leave_and_unknown_answers_act_on_nothing();
+    leave_and_unknown_answers_act_on_nothing(&journal);
 }
 
-fn leave_and_unknown_answers_act_on_nothing() {
+fn leave_and_unknown_answers_act_on_nothing(journal: &Journal) {
+    let none = HashSet::new();
     let mut pending = PendingAsk {
         kind: "outside-load".into(),
         groups: vec![StoredGroup {
@@ -165,11 +179,11 @@ fn leave_and_unknown_answers_act_on_nothing() {
         ..Default::default()
     };
     assert_eq!(
-        apply_answer("leave everything alone", &mut pending),
+        apply_answer("leave everything alone", &mut pending, &none, journal),
         "left alone"
     );
     assert_eq!(
-        apply_answer("pause vanished-app", &mut pending),
+        apply_answer("pause vanished-app", &mut pending, &none, journal),
         "paused vanished-app"
     );
     assert!(
@@ -177,7 +191,148 @@ fn leave_and_unknown_answers_act_on_nothing() {
         "a gone group pauses nothing"
     );
     assert_eq!(
-        apply_answer("rewrite the kernel", &mut pending),
+        apply_answer("rewrite the kernel", &mut pending, &none, journal),
         "unrecognized answer: rewrite the kernel"
     );
+}
+
+#[derive(Default)]
+struct FakeBands {
+    processes: std::collections::HashMap<u32, (u64, Band)>,
+    stuck: Vec<u32>,
+    lifted: Vec<(u32, String)>,
+}
+
+impl FakeBands {
+    fn of(processes: &[(u32, Band)]) -> Self {
+        FakeBands {
+            processes: processes
+                .iter()
+                .map(|(pid, band)| (*pid, (u64::from(*pid) * 10, *band)))
+                .collect(),
+            ..Default::default()
+        }
+    }
+}
+
+impl Bands for FakeBands {
+    fn birth(&self, pid: u32) -> Option<u64> {
+        self.processes.get(&pid).map(|(birth, _)| *birth)
+    }
+    fn gone(&self, pid: u32) -> bool {
+        !self.processes.contains_key(&pid)
+    }
+    fn band(&self, pid: u32) -> Band {
+        self.processes
+            .get(&pid)
+            .map_or(Band::Unreadable, |(_, band)| *band)
+    }
+    fn lift(&mut self, pid: u32, _birth: u64, reason: &str) -> bool {
+        if self.stuck.contains(&pid) {
+            return false;
+        }
+        self.lifted.push((pid, reason.to_string()));
+        true
+    }
+}
+
+#[test]
+fn shared_servers_are_named_from_records_commands_and_shared_pids() {
+    let table = vec![
+        row(10, 1, 0.0, 0, "/opt/codex app-server --listen unix://"),
+        row(11, 1, 0.0, 0, "opencode serve"),
+        row(12, 1, 0.0, 0, "/bin/fno --server /tmp/main.sock"),
+        row(13, 1, 0.0, 0, "/bin/claude daemon run --origin transient"),
+        row(14, 1, 0.0, 0, "claude --session-id a"),
+        row(15, 1, 0.0, 0, "claude --session-id b"),
+        row(16, 1, 0.0, 0, "fno-agent-daemon"),
+    ];
+    let servers = classify_servers(&[(16, FNO_DAEMON)], &[14, 15, 15], &table);
+    let named: Vec<_> = servers.into_iter().collect();
+    assert_eq!(
+        named,
+        vec![
+            (10, CODEX_SERVER),
+            (11, OPENCODE_SERVER),
+            (12, MUX_SERVER),
+            (13, CLAUDE_DAEMON),
+            (15, SHARED_PID),
+            (16, FNO_DAEMON),
+        ]
+    );
+}
+
+/// The record of an older build: a low worker and its low child are lifted, a
+/// failed lift stays owed, and a reused or dead pid is dropped untouched.
+#[test]
+fn lift_pass_pays_the_record_and_keeps_what_failed() {
+    let table = vec![
+        row(20, 1, 0.0, 0, "claude"),
+        row(21, 20, 0.0, 0, "cargo"),
+        row(30, 1, 0.0, 0, "claude"),
+        row(40, 1, 0.0, 0, "reused"),
+    ];
+    let mut bands = FakeBands::of(&[
+        (20, Band::Outside),
+        (21, Band::Outside),
+        (30, Band::Outside),
+        (40, Band::Outside),
+    ]);
+    bands.stuck = vec![30];
+    let mut state = RunawayPriorities {
+        automatic: vec![(20, 200), (30, 300), (40, 999), (50, 500)],
+        ..Default::default()
+    };
+    lift_pass(&mut state, &BTreeMap::new(), &table, &mut bands);
+    let restore = REASON_RESTORE.to_string();
+    assert_eq!(bands.lifted, vec![(20, restore.clone()), (21, restore)]);
+    assert_eq!(state.automatic, vec![(30, 300)]);
+}
+
+/// A low child of a clean Codex server is lifted. A process lowered by hand
+/// under a clean mux server, and a user's own choice, both stand. An
+/// unreadable child is owed, never read as clean.
+#[test]
+fn lift_pass_lifts_servers_and_leaves_hand_lowered_work() {
+    let table = vec![
+        row(10, 1, 0.0, 0, "codex app-server"),
+        row(11, 10, 0.0, 0, "sh"),
+        row(12, 10, 0.0, 0, "sh"),
+        row(60, 1, 0.0, 0, "fno --server a"),
+        row(61, 60, 0.0, 0, "make"),
+        row(70, 1, 0.0, 0, "claude daemon run"),
+        row(71, 70, 0.0, 0, "claude"),
+        row(72, 70, 0.0, 0, "chosen"),
+    ];
+    let servers = BTreeMap::from([(10, CODEX_SERVER), (60, MUX_SERVER), (70, CLAUDE_DAEMON)]);
+    let mut bands = FakeBands::of(&[
+        (10, Band::Clean),
+        (11, Band::Outside),
+        (12, Band::Unreadable),
+        (60, Band::Clean),
+        (61, Band::Outside),
+        (70, Band::Outside),
+        (71, Band::Outside),
+        (72, Band::Outside),
+    ]);
+    let mut state = RunawayPriorities {
+        user_selected: vec![(70, 700), (72, 720)],
+        ..Default::default()
+    };
+    lift_pass(&mut state, &servers, &table, &mut bands);
+    let lifted: Vec<u32> = bands.lifted.iter().map(|(pid, _)| *pid).collect();
+    assert_eq!(lifted, vec![11, 70, 71]);
+    assert_eq!(state.automatic, vec![(12, 120)]);
+    assert_eq!(state.user_selected, vec![(72, 720)]);
+}
+
+#[test]
+fn user_priority_choice_cancels_automatic_restore() {
+    let mut state = RunawayPriorities {
+        automatic: vec![(10, 100)],
+        ..Default::default()
+    };
+    state.preserve_user_choice((10, 100));
+    assert!(state.automatic.is_empty());
+    assert_eq!(state.user_selected, vec![(10, 100)]);
 }

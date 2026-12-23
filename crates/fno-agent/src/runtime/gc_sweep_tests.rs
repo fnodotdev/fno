@@ -1,5 +1,32 @@
 use super::*;
 
+/// Candidate selection follows the min-seq pull_requests row, which supplies
+/// the primary PR facts in the node JSON.
+#[test]
+fn pr_guard_candidates_follow_the_primary_pr_row() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = crate::paths::AgentsHome::at(tmp.path().join("agents"));
+    let graph = graph_path(&home);
+    let extra = serde_json::json!({"number": 12, "merge_status": serde_json::Value::Null});
+    let rows = vec![
+        serde_json::json!({"id": "n-open", "title": "n-open", "status": "in_review",
+            "pr_number": 7, "merge_status": serde_json::Value::Null}),
+        serde_json::json!({"id": "n-merged", "title": "n-merged", "status": "done",
+            "pr_number": 8, "merge_status": "merged"}),
+        serde_json::json!({"id": "n-closed", "title": "n-closed", "status": "done",
+            "pr_number": 9, "merge_status": "closed"}),
+        serde_json::json!({"id": "n-nopr", "title": "n-nopr", "status": "ready"}),
+        serde_json::json!({"id": "n-merged-open-extra", "title": "n-merged-open-extra",
+            "status": "done", "pr_number": 11, "merge_status": "merged",
+            "additional_prs": [extra]}),
+    ];
+    crate::graph_store::seed_rows(&graph, &rows).unwrap();
+    assert_eq!(
+        pr_guard_candidates(&graph).unwrap(),
+        vec!["n-open".to_string()]
+    );
+}
+
 #[test]
 fn worker_finished_reads_three_witnesses() {
     let grace = 900i64;
@@ -397,5 +424,32 @@ fn done_node_with_pr_url_only_holds() {
     assert!(
         stale_open_do_rows(&[entry]).is_empty(),
         "a recorded url keeps the merge question open"
+    );
+}
+
+/// The failures predicate reads every family the summary carries: the
+/// totals enumerate all eight, and a claim-tmp delete failure recorded by
+/// the same `delete failed` reason as any other family must fail the reap
+/// (it is the `reap --state-files-only` exit code). A healthy claim-tmp
+/// kept entry stays quiet, so the family is not simply always-fail.
+#[test]
+fn state_reap_has_failures_reads_the_claim_tmp_family() {
+    assert!(!state_reap_has_failures(&StateFilesReapSummary::default()));
+    let mut healthy = StateFilesReapSummary::default();
+    keep_state_file(
+        &mut healthy.claim_tmp,
+        "claims/target-init.lock.tmp".to_string(),
+        "within retention window",
+    );
+    assert!(!state_reap_has_failures(&healthy));
+    let mut failed = StateFilesReapSummary::default();
+    keep_state_file(
+        &mut failed.claim_tmp,
+        "claims/target-init.lock.tmp".to_string(),
+        "delete failed: Permission denied (os error 13)",
+    );
+    assert!(
+        state_reap_has_failures(&failed),
+        "a claim_tmp delete failure marks the sweep failed"
     );
 }

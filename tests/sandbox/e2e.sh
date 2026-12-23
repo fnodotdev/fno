@@ -431,7 +431,7 @@ GH
 chmod +x "$WORK/fakebin/gh"
 export PATH="$WORK/fakebin:$PATH"
 export CLAUDE_PLUGIN_ROOT="$REPO_ROOT"
-node="$(cd "$repo" && "$BIN/fno" backlog idea "sandbox loop e2e" --audience internal --why e2e \
+node="$(cd "$repo" && "$BIN/fno" backlog idea "sandbox loop e2e" --audience internal --why "the sandbox loop needs a node to run on" \
   --done-means e2e --source-kind organic 2>&1 | grep -oE '\b[a-z]{1,8}-[0-9a-f]{4,8}\b' | head -1)"
 required "the loop node files" test -n "$node"
 loop_out="$WORK/loop.out"

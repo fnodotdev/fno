@@ -226,13 +226,17 @@ pub(crate) fn read_entries_soft_at(graph: &Path) -> Option<Vec<Value>> {
         Ok(rows) if !rows.is_empty() => Some(rows),
         Ok(_) => None,
         Err(e) => {
-            eprintln!(
-                "decide: the graph could not be read ({e}), so a subject only \
-                 matches the exact string it was recorded under."
-            );
+            note_unread_graph(&e);
             None
         }
     }
+}
+
+pub(crate) fn note_unread_graph(reason: &str) {
+    eprintln!(
+        "decide: the graph could not be read ({reason}), so a subject only \
+         matches the exact string it was recorded under."
+    );
 }
 
 /// The soft graph read a subject query takes up front, exactly once. A
@@ -644,6 +648,11 @@ pub(crate) fn all_rows_for_log() -> Result<Vec<Value>, CoreError> {
     list_core(None, None, Some("all"), &mut None, false).map(|out| out.rows)
 }
 
+/// Every live row this project reads: the pruning pass's source.
+pub(crate) fn live_rows() -> Result<Vec<Value>, CoreError> {
+    list_core(None, None, Some("live"), &mut None, false).map(|out| out.rows)
+}
+
 /// One subject's `--state live` listing over injected store rows: the read
 /// the think-inspect receipt grounds its decisions section on.
 pub(crate) fn live_rows_over(
@@ -691,12 +700,20 @@ pub(crate) fn is_decision_row(r: &Value) -> bool {
 /// non-date expiry_ref, or an unstated expiry that defaults to the
 /// subject (coord lane or a question row). The lane filter bounds it: a
 /// lane that keeps such rows out never pays for the read.
-pub(crate) fn any_row_reads_graph(rows: &[Value], lane: Option<&str>) -> bool {
+pub(crate) fn any_row_reads_graph(
+    rows: &[Value],
+    subject: Option<&str>,
+    lane: Option<&str>,
+) -> bool {
+    let subject = subject.filter(|subject| subject.contains(':'));
     rows.iter().filter(|r| is_decision_row(r)).any(|r| {
         let lane_ok = lane.map_or(true, |l| l == decision_lane(r));
         let stated = r.get("expiry_ref").filter(|e| e.is_object());
         let timed = stated.is_some_and(|e| matches!(rows_str(e, "kind"), "date" | "never"));
         lane_ok
+            && subject.map_or(true, |s| {
+                s.trim().to_lowercase() == rows_str(r, "subject").trim().to_lowercase()
+            })
             && !timed
             && (stated.is_some() || crate::decision_index::expiry_defaults_to_subject(r))
     })
@@ -710,7 +727,7 @@ pub(crate) fn fill_graph_entries(
     rows: &[Value],
     lane: Option<&str>,
 ) -> Option<String> {
-    if entries.is_some() || !any_row_reads_graph(rows, lane) {
+    if entries.is_some() || !any_row_reads_graph(rows, None, lane) {
         return None;
     }
     match read_graph_entries() {

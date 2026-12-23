@@ -36,7 +36,7 @@ cat > docs/good.md <<'EOF'
 # good
 See `scripts/ci/live.sh` and `scripts/ci/live.sh:3` and `scripts/ci/`.
 Link: [other](other.md#top) and [web](https://example.com/x).
-Not a claim: `cargo test scripts/ci/gone.sh` and `scripts/*/live.sh` and `~/.fno/x/y`.
+Not a claim: `cargo test scripts/ci/gone.sh` and `scripts/*/live.sh` and `~/.fno/x/y` and `scripts/...`.
 Ignored runtime file: `.claude/settings.local.json`.
 ```
 `scripts/ci/in-a-fence.sh`

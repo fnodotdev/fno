@@ -226,3 +226,58 @@ fn the_stop_gate_detector_reads_the_same_rule_through_the_mask() {
         "Worker t-spawn-promote-cannot is idle. Cannot reach it.\n"
     ));
 }
+
+#[test]
+fn markdown_scope_matches_the_docs_gate_definition() {
+    // The diff arm read bare `.md` only, so a committed `.mdx` change read
+    // as zero changed files and the gate passed silently.
+    // The predicate is the docs gate's definition, so `.mdx` counts and
+    // everything else stays out.
+    for rel in [
+        "README.md",
+        "docs/guide.mdx",
+        "fno-sh-docs/reference/cost.mdx",
+    ] {
+        assert!(is_markdown_rel(rel), "{rel} is markdown");
+    }
+    for rel in ["src/main.rs", "notes.mdx.bak", "image.md.png", "md", "a.MD"] {
+        assert!(!is_markdown_rel(rel), "{rel} is not markdown");
+    }
+}
+
+#[test]
+fn dirty_markdown_parser_keeps_modified_untracked_and_renamed_paths() {
+    // Porcelain v1 is `XY <path>`; a rename carries `old -> new` and the
+    // NEW path is what the worktree holds. Untracked (`??`) counts: a
+    // mid-draft file is exactly the input the zero receipt must refuse to
+    // skip. Non-markdown paths drop.
+    let raw = " M docs/guide.md\n?? notes.mdx\nR  old-name.mdx -> new-name.mdx\nA  added.md\n M src/lib.rs\n?? assets/shot.png\n";
+    assert_eq!(
+        dirty_markdown_from_porcelain(raw),
+        vec!["docs/guide.md", "notes.mdx", "new-name.mdx", "added.md"]
+    );
+    assert!(dirty_markdown_from_porcelain("").is_empty());
+    // A path with an embedded arrow splits at the last one, so the new path
+    // survives.
+    let arrowed = "R  weird ->old.md -> real.mdx\n";
+    assert_eq!(dirty_markdown_from_porcelain(arrowed), vec!["real.mdx"]);
+    // git C-quotes a name holding a double quote or a control byte even with
+    // core.quotePath=false; the decode lands the path in the dirty list, so
+    // the guard cannot pass 0/0 on exactly the names it most needs to name.
+    let quoted = " M \"quoted \\\"name\\\".md\"\n?? \"odd\\177name.md\"\n";
+    assert_eq!(
+        dirty_markdown_from_porcelain(quoted),
+        vec!["quoted \"name\".md", "odd\u{7f}name.md"]
+    );
+    // The guard pins --untracked-files=all because the default collapses a
+    // fully untracked directory to `?? dir/`: a path with no markdown
+    // suffix, which the parser drops, hiding a draft behind a false clean.
+    // With the flag the same draft lists per file and is refused.
+    let collapsed = "?? newdir/\n";
+    assert!(dirty_markdown_from_porcelain(collapsed).is_empty());
+    let per_file = "?? newdir/draft.mdx\n";
+    assert_eq!(
+        dirty_markdown_from_porcelain(per_file),
+        vec!["newdir/draft.mdx"]
+    );
+}

@@ -173,19 +173,31 @@ pub(super) fn render(root: &Root) -> Div {
     for u in &usage_rows() {
         left = left.child(ui::text(usage_text(u, now), Role::Fact, &p).whitespace_nowrap());
     }
-    // pr_2 lines the last fact up with the title bar's last label.
+    // pr_2 lines the last fact up with the title bar's last label. The block
+    // shrinks with the window; the agent count stays whole and the later
+    // facts (branch, machine) truncate with an ellipsis.
     let mut right = div()
         .flex()
         .flex_row()
-        .flex_none()
+        .min_w_0()
+        .overflow_hidden()
         .items_center()
         .gap_2()
         .pr_2();
     for (i, f) in facts(root).into_iter().enumerate() {
         if i > 0 {
-            right = right.child(ui::text("·", Role::Hint, &p));
+            right = right.child(div().flex_none().child(ui::text("·", Role::Hint, &p)));
         }
-        right = right.child(ui::text(f, Role::Fact, &p).whitespace_nowrap());
+        right = right.child(if i == 0 {
+            div()
+                .flex_none()
+                .child(ui::text(f, Role::Fact, &p).whitespace_nowrap())
+        } else {
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .child(ui::role(div(), Role::Fact, &p).truncate().child(f))
+        });
     }
     div()
         .flex()

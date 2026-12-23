@@ -87,6 +87,25 @@ pub struct PrefixError(pub String);
 /// the loud prefix resolver needs that split and the best-effort readers
 /// cannot carry it.
 fn read_flat_result(path: &std::path::Path) -> Result<Value, PrefixError> {
+    read_flat_shared(path).map(|parsed| (*parsed).clone())
+}
+
+/// [`read_flat_result`] without the copy: a cache hit hands back the shared
+/// parse, so a hot reader that only looks up one key clones nothing.
+fn read_flat_shared(path: &std::path::Path) -> Result<std::sync::Arc<Value>, PrefixError> {
+    // Only a parsed file is cached; a failure reads again to name its reason.
+    if let Some(parsed) = FLAT_CONFIGS.get_or_read(path, |p| parse_flat(p).ok().map(Into::into)) {
+        return Ok(parsed);
+    }
+    parse_flat(path).map(Into::into)
+}
+
+/// Every id check reads the board config (`node_id_sequential`), many per
+/// door; the parse is reused while the file is unchanged.
+static FLAT_CONFIGS: crate::stamp_cache::StampCache<std::sync::Arc<Value>> =
+    crate::stamp_cache::StampCache::new();
+
+fn parse_flat(path: &std::path::Path) -> Result<Value, PrefixError> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| PrefixError(format!("{}: {e}", path.display())))?;
     if path.extension().is_some_and(|e| e == "toml") {
@@ -342,6 +361,17 @@ pub fn project_roots() -> Vec<PathBuf> {
     out
 }
 
+pub(crate) fn daemon_project_root() -> PathBuf {
+    daemon_project_root_from(project_roots(), crate::paths::dirs_home())
+}
+
+pub(crate) fn daemon_project_root_from(projects: Vec<PathBuf>, home: PathBuf) -> PathBuf {
+    projects
+        .into_iter()
+        .find(|root| root.is_dir())
+        .unwrap_or(home)
+}
+
 /// The configured node-id hex width, or the legacy 8. Fail-open like the
 /// prefix: an absent key resolves to 8.
 pub fn node_id_hex_width() -> usize {
@@ -488,7 +518,15 @@ pub fn state_dir_configured(cwd: Option<&std::path::Path>) -> Option<PathBuf> {
         }
     }
     for path in candidates_at(cwd) {
-        if let Some(sd) = state_dir_value(&read_flat(&path)) {
+        // Every graph-path resolution walks here; the shared parse keeps a
+        // hit from copying the whole config per call.
+        if !path.exists() {
+            continue;
+        }
+        let Ok(doc) = read_flat_shared(&path) else {
+            continue;
+        };
+        if let Some(sd) = state_dir_value(&doc) {
             return Some(anchored(expand_home(sd), cwd));
         }
     }

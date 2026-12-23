@@ -1341,6 +1341,8 @@ fn a_live_claim_keeps_a_quiet_row_the_sweep_would_retire() {
         }
     }
     let _claims_root_guard = ClaimsRootGuard(std::env::var_os("FNO_CLAIMS_ROOT"));
+    let _boot = crate::claims::EnvVarGuard::set("FNO_TEST_BOOT_EPOCH_MS", "1");
+    let _codex = crate::claims::EnvVarGuard::unset("CODEX_HOME");
     let mut failures = Vec::new();
     for (case, claim_sid, status, row_sid, open_do, scope, expected) in [
         (
@@ -1360,6 +1362,15 @@ fn a_live_claim_keeps_a_quiet_row_the_sweep_would_retire() {
             true,
             "none",
             "live",
+        ),
+        (
+            "idle shared host",
+            Some("s-main"),
+            "in_progress",
+            "s-main",
+            false,
+            "idle-codex",
+            "retired",
         ),
         ("done node", None, "done", "s-main", true, "none", "retired"),
         (
@@ -1457,6 +1468,24 @@ fn a_live_claim_keeps_a_quiet_row_the_sweep_would_retire() {
         std::env::set_var("FNO_CLAIMS_ROOT", dir.path());
         let emitter = EventEmitter::new(home.events_jsonl(), "daemon");
         let quiet = quiet_transcript(home.root(), "q.jsonl", 7200);
+        if scope == "idle-codex" {
+            let codex_home = dir.path().join("codex");
+            let sessions = codex_home.join("sessions");
+            std::fs::create_dir_all(&sessions).unwrap();
+            let at =
+                chrono::DateTime::from_timestamp(crate::claims::now_ms() / 1000 - 25 * 3600, 0)
+                    .unwrap()
+                    .to_rfc3339();
+            std::fs::write(
+                sessions.join("rollout-s-main.jsonl"),
+                format!(
+                    "{}\n",
+                    json!({"type":"response_item", "timestamp":at, "payload":{"type":"message"}})
+                ),
+            )
+            .unwrap();
+            std::env::set_var("CODEX_HOME", codex_home);
+        }
         let mut execution = json!({"phase":"execute", "harness":"claude", "session_id":"s-main", "started_at":"2026-09-01T00:00:00Z"});
         if !open_do {
             execution
@@ -1474,7 +1503,14 @@ fn a_live_claim_keeps_a_quiet_row_the_sweep_would_retire() {
         std::fs::write(&bad, "regular file, not a claim root").unwrap();
         let mut row = ask_row("row-claim", None);
         row.short_id = "t-claim".into();
-        row.harness = Some("claude".into());
+        row.harness = Some(
+            if scope == "idle-codex" {
+                "codex"
+            } else {
+                "claude"
+            }
+            .into(),
+        );
         row.harness_session_id = Some(row_sid.into());
         row.node = Some("N1".into());
         row.origin = Some("spawn".into());
@@ -1515,9 +1551,17 @@ fn a_live_claim_keeps_a_quiet_row_the_sweep_would_retire() {
                 pid: Some(std::process::id() as i32),
                 host: crate::claims::hostname(),
                 pid_unavailable: false,
-                expires_at: None,
+                expires_at: (scope == "idle-codex")
+                    .then(|| crate::claims::now_ms() - 2 * 3600 * 1000),
                 reason: Some("resume reserve".into()),
-                harness: claim_sid.map(|_| "claude".into()),
+                harness: claim_sid.map(|_| {
+                    if scope == "idle-codex" {
+                        "codex"
+                    } else {
+                        "claude"
+                    }
+                    .into()
+                }),
                 session_id: claim_sid.map(str::to_string),
                 pid_provenance: None,
                 machine_id: None,
@@ -1595,6 +1639,63 @@ mod retire_removes_session;
 /// split by the file budget; the fixtures above are the shared seams.
 #[path = "gc_receipts/lineage_kind.rs"]
 mod lineage_kind;
+
+/// A stamp pass that planned no stamp hands its rows to the settle pass:
+/// they plan the same settle a fresh read does. A plan from earlier rows
+/// still re-reads each node before it writes: a node the store has reopened
+/// keeps its open do row, and a node still done settles.
+#[test]
+fn settle_plans_over_unchanged_stamp_rows_and_rereads_before_it_writes() {
+    let (dir, home) = staged_graph_home();
+    stage_graph(
+        dir.path(),
+        json!([
+            done_node("x-d0ne", json!("merged"), json!([]), vec![open_do_row("claude", "s-done")]),
+            {"id": "x-0pen", "status": "in_progress", "sessions": [open_do_row("codex", "s-open")]},
+        ]),
+    );
+    let mut read = |_path: &str, _cwd: &str| -> Option<gc_sweep::PrState> { None };
+    let (refused, unchanged) = crate::additional_prs::stamp_pass(&home, &mut read);
+    assert!(refused.is_empty(), "{refused:?}");
+    let reused = unchanged.expect("no stamp planned, so the rows come back");
+    let path = gc_sweep::graph_path(&home);
+    let Ok(fresh) = gc_sweep::settle_rows(&path) else {
+        panic!("the fresh settle read lands");
+    };
+    let plan = |rows: &[Value]| -> Vec<(String, String)> {
+        gc_sweep::stale_open_do_rows(rows)
+            .into_iter()
+            .map(|row| (row.node, row.session_id))
+            .collect()
+    };
+    assert_eq!(plan(&reused), plan(&fresh));
+    assert_eq!(plan(&fresh), [("x-d0ne".to_string(), "s-done".to_string())]);
+
+    // An older read that still calls x-0pen done: the re-read refuses it.
+    let older = vec![
+        done_node(
+            "x-0pen",
+            json!("merged"),
+            json!([]),
+            vec![open_do_row("codex", "s-open")],
+        ),
+        done_node(
+            "x-d0ne",
+            json!("merged"),
+            json!([]),
+            vec![open_do_row("claude", "s-done")],
+        ),
+    ];
+    let Ok(settled) = gc_sweep::settle_attempt(&path, Some(older)) else {
+        panic!("the settle attempt lands");
+    };
+    let nodes: Vec<&str> = settled.iter().map(|row| row.node.as_str()).collect();
+    assert_eq!(
+        nodes,
+        ["x-d0ne"],
+        "only the node the store still holds done settles"
+    );
+}
 
 /// The open-PR reap guard families: keep + resume for the driver with no
 /// termination, alert for the reap that goes through on an open-PR node.

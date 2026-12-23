@@ -204,3 +204,43 @@ fn changed_doc_file_satisfies_gate() {
     assert_eq!(held.code, "docs_line_missing");
     assert!(matches!(held.class, BlockerClass::Held));
 }
+
+#[test]
+fn a_patch_that_adds_a_flag_or_printed_line_holds_and_an_internal_edit_does_not() {
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(repo.path().join("crates/fno/src/ui/client")).unwrap();
+    let flag = "diff --git a/crates/fno/src/main.rs b/crates/fno/src/main.rs\n\
+        +++ b/crates/fno/src/main.rs\n\
+        +            \"--mux-dir\" => \"FNO_MUX_DIR\",\n";
+    let printed = "+++ b/crates/fno-agent/src/spawn/claude_cloud.rs\n\
+        +        print!(\"{}\", model.stamp_line(&outcome.stdout));\n";
+    let internal = "+++ b/crates/fno-agent/src/spawn/receipt_model.rs\n\
+        +    let basis = resolve_basis(route);\n\
+        +        // prints \"--x\" nowhere\n\
+        +++ b/crates/fno-agent/src/spawn/receipt_model_tests.rs\n\
+        +        println!(\"--flag\");\n";
+    assert_eq!(
+        diff_declares_cli_surface(flag),
+        paths(&["crates/fno/src/main.rs"])
+    );
+    assert_eq!(
+        diff_declares_cli_surface(printed),
+        paths(&["crates/fno-agent/src/spawn/claude_cloud.rs"])
+    );
+    assert!(diff_declares_cli_surface(internal).is_empty());
+
+    let files = paths(&["crates/fno/src/main.rs"]);
+    let hits = paths(&["crates/fno/src/main.rs"]);
+    let held = docs_blocker_with(Some(&files), &hits, "## Summary\n", repo.path(), 1394)
+        .expect("a flag in an unlisted file holds");
+    assert_eq!(held.code, "docs_line_missing");
+    assert!(docs_blocker_with(Some(&files), &[], "## Summary\n", repo.path(), 7).is_none());
+    assert!(docs_blocker_with(
+        Some(&files),
+        &hits,
+        "Docs: none, internal\n",
+        repo.path(),
+        7
+    )
+    .is_none());
+}

@@ -23,11 +23,11 @@ use serde_json::Value;
 use crate::digest_overlay::fno_agent_bin;
 use crate::model_catalog::state_dir;
 
-/// The fno-agent triad: client + daemon + worker, one crate, three bins.
-/// They MUST stay a coherent same-build set in every install location; a
-/// mixed-version pair is the worse bug, so update syncs all three or none
-/// per location.
-pub(crate) const TRIAD_STEMS: [&str; 3] = ["fno-agent", "fno-agent-daemon", "fno-agent-worker"];
+/// The deployed pair: the `fno-agent` client and the `fno` image, two
+/// crates, two bins. They MUST stay a coherent same-build set in every
+/// install location; a mixed-version pair is the worse bug, so update
+/// syncs both or none per location.
+pub(crate) const PAIR_STEMS: [&str; 2] = ["fno-agent", "fno"];
 
 const GUARD_MSG: &str = "[fno doctor update] refused: target-state.md shows status: IN_PROGRESS. Updating mid-loop risks binary skew across subprocesses. Pass --force to override.";
 
@@ -55,11 +55,19 @@ pub(crate) fn exe_suffix() -> &'static str {
     }
 }
 
-pub(crate) fn triad_names() -> Vec<String> {
-    TRIAD_STEMS
+pub(crate) fn pair_names() -> Vec<String> {
+    PAIR_STEMS
         .iter()
         .map(|s| format!("{s}{}", exe_suffix()))
         .collect()
+}
+
+/// The first pair member's installed file name.
+fn first_pair_name() -> String {
+    pair_names()
+        .into_iter()
+        .next()
+        .expect("pair roster carries the client")
 }
 
 fn install_dir() -> PathBuf {
@@ -468,10 +476,10 @@ fn install_newest_published_arm(
     crate::codesign::sign_placed(&bin_dir, false);
     if let Err(e) = sync_rust_bins(&bin_dir, false) {
         eprintln!("{e}");
-        failed.push("triad sync".into());
+        failed.push("pair sync".into());
         return "failed".into();
     }
-    chained_restart_if_drifted(&bin_dir.join(triad_names()[0].clone()), false);
+    chained_restart_if_drifted(&bin_dir.join(first_pair_name()), false);
     println!(
         "fno doctor update: installed the newest published build (rev {got12}); the source rev {want12} is not published yet{}; the next update retries once CI publishes; NOT compiling",
         eta_suffix(&eta)
@@ -678,7 +686,7 @@ pub(crate) fn published_is_older(repo: &Path, newest: &str, installed: &str) -> 
 
 /// The bin names the fno-agent crate defines, read from its Cargo.toml
 /// `[[bin]]` entries. None when the file is unreadable or the scan finds no
-/// entries: the caller then degrades to the triad-only freshness gate rather
+/// entries: the caller then degrades to the pair-only freshness gate rather
 /// than wedge an update on a parse it cannot trust.
 pub(crate) fn crate_bin_names(crate_dir: &Path) -> Option<Vec<String>> {
     let text = std::fs::read_to_string(crate_dir.join("Cargo.toml")).ok()?;
@@ -754,10 +762,6 @@ pub(crate) fn write_marker(path: &Path, rev: &str) -> std::io::Result<()> {
 /// pip, not cargo.
 pub(crate) fn cargo_installed_bin() -> Option<PathBuf> {
     cargo_bin(&format!("fno-agent{}", exe_suffix()))
-        // A machine that last installed before the rename holds only the old
-        // name. It is the same install: the leg replaces it and the legacy
-        // links keep the old name answering.
-        .or_else(|| cargo_bin(&format!("fno-agents{}", exe_suffix())))
 }
 
 /// The cargo-installed mux front door (`fno`), same `$CARGO_HOME/bin`.
@@ -1169,15 +1173,15 @@ pub(crate) fn revisions_summary(
     Some(parts.join("; "))
 }
 
-/// Deduped install-location dirs that already host >=1 of the triad bins.
+/// Deduped install-location dirs that already host >=1 of the pair bins.
 /// NEVER seeds a new location (locked decision 4). Candidates: the uv tool
 /// venv bin, the release-install root's bin/, and every PATH dir. The
 /// release root reaches PATH only through the front door's symlink, and its
-/// bin/ carries a triad and a front-door copy of its own, so listing it
+/// bin/ carries the client and a front-door copy of its own, so listing it
 /// keeps those copies coherent. The cargo dir may appear via PATH; the
 /// caller skips it.
-fn triad_install_dirs() -> Vec<PathBuf> {
-    let names = triad_names();
+fn pair_install_dirs() -> Vec<PathBuf> {
+    let names = pair_names();
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(d) = uv_tool_dir() {
         candidates.push(d);
@@ -1239,7 +1243,7 @@ pub(crate) struct InstallSite {
     /// location, channel marker, and symlink target. The paths are named
     /// regardless, so a mislabeled mode never misleads a cleanup.
     pub mode: &'static str,
-    /// The front door and triad members this site hosts.
+    /// The front door and pair members this site hosts.
     pub hosts: Vec<String>,
     /// The front door's link target when this site carries links, not bytes.
     pub symlink: Option<PathBuf>,
@@ -1280,13 +1284,13 @@ pub(crate) fn site_mode(
 }
 
 /// The census of every directory on this machine that hosts the front door
-/// or any triad member: uv tool dir, the release/source install bin, the
+/// or any pair member: uv tool dir, the release/source install bin, the
 /// cargo bin, and every PATH dir. A site whose front door is a symlink into
 /// another site keeps its mode `wiring` and never counts as an independent
 /// install root; a copied binary in a stray PATH dir does. This is the
 /// inventory the mixed-machine guard and the shadow naming both read.
 pub(crate) fn install_census() -> Vec<InstallSite> {
-    let names = triad_names();
+    let names = pair_names();
     let front = format!("fno{}", exe_suffix());
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(d) = uv_tool_dir() {
@@ -1476,13 +1480,12 @@ pub(crate) fn file_eq(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Propagate the freshly-built rust bins (the fno-agent triad plus the
-/// front door) from `cargo_bin_dir` into every OTHER live install location
-/// that already hosts them, so client, daemon, worker, and the `fno` front
-/// door stay a coherent same-build set wherever the resolver might pick one
-/// up (locked decisions 3-4). A symlink member is the release install's
+/// Propagate the freshly-built rust bins (the pair) from `cargo_bin_dir`
+/// into every OTHER live install location that already hosts them, so the
+/// client and the `fno` image stay a coherent same-build set wherever the
+/// resolver might pick one up (locked decisions 3-4). A symlink member is the release install's
 /// PATH wiring and is never replaced: its target directory is itself a live
-/// host and receives the fresh bytes directly. A triad member a hosting dir
+/// host and receives the fresh bytes directly. A pair member a hosting dir
 /// lacks is filled; a front door the dir never had is never seeded.
 /// Per-location atomicity: each bin copied to a temp name then renamed, so
 /// running processes keep their inode and the next spawn gets the new bin.
@@ -1490,22 +1493,17 @@ pub(crate) fn file_eq(a: &Path, b: &Path) -> bool {
 /// and the bins already copied: a mixed-version pair is the worse bug,
 /// never left silently half-copied.
 fn sync_rust_bins(cargo_bin_dir: &Path, dry_run: bool) -> Result<(), String> {
-    let names = triad_names();
+    let names = pair_names();
     let complete = names.iter().all(|n| cargo_bin_dir.join(n).is_file());
     if !complete {
         return Ok(());
     }
-    let front = format!("fno{}", exe_suffix());
-    // The triad gate above guarantees the triad members; the front door is
-    // warn-and-continue upstream, so it syncs only when it landed.
-    let mut members = names.clone();
-    if cargo_bin_dir.join(&front).is_file() {
-        members.push(front.clone());
-    }
+    // The pair gate above guarantees both members, front door included.
+    let members = names.clone();
     let cargo_resolved = cargo_bin_dir
         .canonicalize()
         .unwrap_or_else(|_| cargo_bin_dir.to_path_buf());
-    for dest in triad_install_dirs() {
+    for dest in pair_install_dirs() {
         if dest == cargo_resolved {
             continue;
         }
@@ -1531,7 +1529,7 @@ fn sync_rust_bins(cargo_bin_dir: &Path, dry_run: bool) -> Result<(), String> {
             if let Err(e) = std::fs::copy(cargo_bin_dir.join(n), &t) {
                 let _ = std::fs::remove_file(&t);
                 return Err(format!(
-                    "fno doctor update: ERROR: rust bin sync FAILED at {} ({}). Copied {} before the failure; this location may now hold a MIXED-VERSION rust bin set. Fix the location and re-run `fno doctor update` (or set FNO_AGENT_DAEMON_BIN to a coherent triad dir).",
+                    "fno doctor update: ERROR: rust bin sync FAILED at {} ({}). Copied {} before the failure; this location may now hold a MIXED-VERSION rust bin set. Fix the location and re-run `fno doctor update` (or set FNO_AGENT_FRONT to a coherent bin dir).",
                     dest.display(),
                     e,
                     copied_label(&copied),
@@ -1548,21 +1546,37 @@ fn sync_rust_bins(cargo_bin_dir: &Path, dry_run: bool) -> Result<(), String> {
         );
     }
     if !dry_run {
-        let mut dirs = vec![cargo_bin_dir.to_path_buf(), install_dir().join("bin")];
-        dirs.extend(triad_install_dirs());
-        crate::install::legacy_links::retarget_all(&dirs);
-        crate::install::legacy_links::refresh_claude_rules();
+        refresh_claude_rules();
     }
     Ok(())
 }
 
+/// Rewrite footnote's own auto-mode rules in the user's Claude settings when
+/// an older wording is installed there: the rules now name `fno agent`. A
+/// settings file that never took the rules is left alone.
+fn refresh_claude_rules() {
+    let path = crate::cli_hooks::user_claude_settings_path();
+    let installed =
+        std::fs::read_to_string(&path).is_ok_and(|text| text.contains("Footnote State Writes:"));
+    if !installed || crate::cli_hooks::claude_auto_mode_allow_status(&path) != Ok(false) {
+        return;
+    }
+    let result = crate::cli_hooks::install_claude_auto_mode_allow(&path);
+    if result.changed {
+        println!(
+            "fno update: rewrote footnote's auto-mode rules in {}",
+            path.display()
+        );
+    }
+}
+
 /// True when the member at `dest_member` needs the fresh bytes at `fresh`:
-/// a differing real file, or (triad only) a member the hosting dir lacks.
-/// A symlink member never syncs; its target dir owns the real bytes.
-pub(crate) fn sync_member(fresh: &Path, dest_member: &Path, triad: bool) -> bool {
+/// a differing real file, or (pair members only) a member the hosting dir
+/// lacks. A symlink member never syncs; its target dir owns the real bytes.
+pub(crate) fn sync_member(fresh: &Path, dest_member: &Path, pair: bool) -> bool {
     match std::fs::symlink_metadata(dest_member) {
         Ok(m) => !m.is_symlink() && dest_member.is_file() && !file_eq(fresh, dest_member),
-        Err(_) => triad,
+        Err(_) => pair,
     }
 }
 
@@ -1943,9 +1957,9 @@ fn refresh_rust_bins(
             inventory_missing = missing_inventory_bins(&names, dir);
         }
     }
-    let triad_fresh = installed_bin.is_some()
+    let pair_fresh = installed_bin.is_some()
         && subtree.is_some()
-        && triad_names().iter().all(|n| {
+        && pair_names().iter().all(|n| {
             pre_rows
                 .get(n.trim_end_matches(exe_suffix()))
                 .map(|c| {
@@ -1956,13 +1970,13 @@ fn refresh_rust_bins(
                 })
                 .unwrap_or(false)
         });
-    if triad_fresh && !inventory_missing.is_empty() {
+    if pair_fresh && !inventory_missing.is_empty() {
         println!(
-            "fno doctor update: the triad is fresh, but the install lacks {} (the source crate defines them); deploying the CI build to fill the inventory",
+            "fno doctor update: the pair is fresh, but the install lacks {} (the source crate defines them); deploying the CI build to fill the inventory",
             inventory_missing.join(", ")
         );
     }
-    let all_fresh = triad_fresh && inventory_missing.is_empty();
+    let all_fresh = pair_fresh && inventory_missing.is_empty();
     if all_fresh {
         let mux_fresh = pre_rows
             .get("fno")
@@ -2090,9 +2104,9 @@ fn refresh_rust_bins(
         }
     }
     // Post-deploy verify: cargo can exit 0 yet deploy stale bytes, so the
-    // triad is re-probed natively; the client must prove current first.
+    // pair is re-probed natively; the client must prove current first.
     let bin_dir = install_root.join("bin");
-    let verdict_bin = bin_dir.join(triad_names()[0].clone());
+    let verdict_bin = bin_dir.join(first_pair_name());
     let verdict_bin = if verdict_bin.is_file() {
         verdict_bin
     } else {
@@ -2131,7 +2145,7 @@ fn refresh_rust_bins(
     crate::codesign::sign_placed(&bin_dir, false);
     if let Err(e) = sync_rust_bins(&bin_dir, false) {
         eprintln!("{e}");
-        failed.push("triad sync".into());
+        failed.push("pair sync".into());
         return "failed".into();
     }
     chained_restart_if_drifted(&verdict_bin, false);
@@ -2185,7 +2199,7 @@ fn refresh_rust_bins(
     outcome.into()
 }
 
-/// The fresh-path arm: the pre-verdict proved the triad current; refresh a
+/// The fresh-path arm: the pre-verdict proved the pair current; refresh a
 /// stale/absent mux front door, confirm convergence, sync, restart-chain.
 fn refresh_fresh_path(
     source: &Path,
@@ -2207,8 +2221,8 @@ fn refresh_fresh_path(
             .and_then(Path::parent)
             .map(Path::to_path_buf)
             .unwrap_or_else(cargo_default_home);
-        // The tarball's triad is built from the same crates/ rev as the
-        // fresh one, so replacing it with the front door is safe.
+        // The tarball's pair is built from the same crates/ rev as the
+        // fresh one, so replacing it is safe.
         let prebuilt = match subtree {
             Some(st) => deploy_prebuilt(st, &root.join("bin"), dry_run),
             None => Err("the crates/ rev is unknown".to_string()),
@@ -2245,7 +2259,7 @@ fn refresh_fresh_path(
     }
     if let Err(e) = sync_rust_bins(installed_bin.parent().unwrap_or(installed_bin), dry_run) {
         eprintln!("{e}");
-        failed.push("triad sync".into());
+        failed.push("pair sync".into());
         return "failed".into();
     }
     chained_restart_if_drifted(installed_bin, dry_run);
@@ -2350,7 +2364,7 @@ fn path_winner_refusal(install_bin: &Path) -> Option<String> {
     let winner = on_path(&format!("fno-agent{}", exe_suffix()))?
         .canonicalize()
         .ok()?;
-    let mut reached = triad_install_dirs();
+    let mut reached = pair_install_dirs();
     reached.push(
         install_bin
             .canonicalize()
@@ -2396,8 +2410,7 @@ fn render_component_evidence(source: &Path, subtree: Option<&str>, install_root:
         return;
     };
     let bin_dir = install_root.join("bin");
-    let verdict_bin =
-        cargo_installed_bin().unwrap_or_else(|| bin_dir.join(triad_names()[0].clone()));
+    let verdict_bin = cargo_installed_bin().unwrap_or_else(|| bin_dir.join(first_pair_name()));
     let report = component_verdict(source, subtree, &bin_dir, &verdict_bin, false, None);
     if report.is_none() {
         eprintln!("{}", install_exec_dead(&verdict_bin, "fno doctor update"));
@@ -2473,15 +2486,9 @@ fn post_install_steps(
         );
         failed.push("post-install groom agent refresh".into());
     }
-    // The gh proxy shim: an in-place shadow only under the caller's HOME or
-    // over a shim already ours; a system gh outside HOME stays raw and the
-    // shim lands at the state root. Best-effort: doctor names absence at
-    // read time, and the update's exit never rides on a PATH nicety.
-    match crate::gh_proxy::install_for_path() {
-        Ok(line) => println!("fno doctor update: {line}"),
-        Err(reason) => {
-            eprintln!("fno doctor update: WARNING: gh proxy shim not installed: {reason}")
-        }
+    // fno never replaces gh: a shim an older install left on PATH goes.
+    for line in crate::gh_proxy::remove_shims() {
+        println!("fno doctor update: {line}");
     }
     restage_plugin(resolved, failed, phases)
 }

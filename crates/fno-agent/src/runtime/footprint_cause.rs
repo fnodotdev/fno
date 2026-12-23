@@ -43,8 +43,7 @@ pub(crate) const EXIT_SPAWN_RATE_ALARM: i32 = 7;
 /// argv[0] basenames that are a test runner on their own.
 const TEST_RUNNER_NAMES: &[&str] = &["pytest", "py.test"];
 /// fno binaries whose own process is fleet-attributable.
-pub(crate) const FNO_BINARIES: &[&str] =
-    &["fno", "fno-agent", "fno-agent-daemon", "fno-agent-worker"];
+pub(crate) const FNO_BINARIES: &[&str] = &["fno", "fno-agent"];
 /// argv[1] tokens the Claude Code background daemon gives its pre-warm pool.
 const CLAUDE_SPARE_POOL_ARGS: &[&str] = &["bg-spare", "bg-pty-host", "--bg-spare", "--bg-pty-host"];
 
@@ -1120,7 +1119,7 @@ fn terminal_row_changed_after_snapshot(row: &Row, snapshot_at: f64) -> bool {
 
 /// The shared codex app-server's live root and its verdict: `live`,
 /// `absent` (every oracle cleanly names no live process) or `unreadable`.
-fn codex_app_server_serve(snapshot_pids: &BTreeSet<u32>) -> (BTreeSet<u32>, String) {
+pub(crate) fn codex_app_server_serve(snapshot_pids: &BTreeSet<u32>) -> (BTreeSet<u32>, String) {
     let daemons = codex_home().join("app-server-daemon");
     let oracles: Vec<(PathBuf, Vec<&str>)> = vec![
         (
@@ -1186,7 +1185,7 @@ fn codex_home() -> PathBuf {
 }
 
 /// The confirmed pid of the detached shared opencode serve, or a named gap.
-fn live_shared_serve_root_pids(
+pub(crate) fn live_shared_serve_root_pids(
     snapshot_pids: &BTreeSet<u32>,
 ) -> Result<(BTreeSet<u32>, Option<String>), String> {
     let home = AgentsHome::from_env();
@@ -1952,8 +1951,6 @@ fn is_fleet_binary(command: &str) -> bool {
         name,
         "fno"
             | "fno-agent"
-            | "fno-agent-daemon"
-            | "fno-agent-worker"
             | "codex"
             | "claude"
             | "opencode"
@@ -1983,20 +1980,26 @@ pub(crate) struct FseventsdRow {
 /// young.
 pub(crate) const FSEVENTSD_RSS_ALARM_KB: u64 = 1_000_000;
 
+/// Split one `ps -axo <a>=,<b>=,comm=` row into its two numeric columns and
+/// the command path. `ps` right-aligns each column, so a narrow value sits
+/// after a run of spaces (`  121  23260 /System/...`), and a single-space
+/// split reads an empty field.
+pub(crate) fn ps_columns(line: &str) -> Option<(&str, &str, &str)> {
+    let (first, rest) = line.trim_start().split_once(char::is_whitespace)?;
+    let (second, comm) = rest.trim_start().split_once(char::is_whitespace)?;
+    let comm = comm.trim();
+    (!comm.is_empty()).then_some((first, second, comm))
+}
+
 /// Parse `ps -axo pid=,rss=,comm=` text into the fseventsd row, matched on
 /// the command path's basename so an unrelated row never takes it. `None`
 /// when no row names it (no daemon, or not macOS).
 pub(crate) fn fseventsd_row_from_ps(text: &str) -> Option<FseventsdRow> {
     for line in text.lines() {
-        let trimmed = line.trim_start();
-        let mut parts = trimmed.splitn(3, char::is_whitespace);
-        let Some(pid) = parts.next().and_then(|t| t.parse::<u32>().ok()) else {
+        let Some((pid, rss_kb, comm)) = ps_columns(line) else {
             continue;
         };
-        let Some(rss_kb) = parts.next().and_then(|t| t.parse::<u64>().ok()) else {
-            continue;
-        };
-        let Some(comm) = parts.next() else {
+        let (Ok(pid), Ok(rss_kb)) = (pid.parse::<u32>(), rss_kb.parse::<u64>()) else {
             continue;
         };
         if basename(comm) == "fseventsd" {
@@ -2051,7 +2054,16 @@ pub fn footprint_command(json_output: bool, cause_only: bool) -> i32 {
     payload["ppid1_fleet_processes"] =
         serde_json::Value::Array(ppid1_fleet_processes(&crate::census::process_table().0));
     let fseventsd = if cause_only { None } else { fseventsd_via_ps() };
+    let launch_cost = if cause_only {
+        None
+    } else {
+        Some(super::launch_cost::measure())
+    };
     if let Some(map) = payload.as_object_mut() {
+        map.insert(
+            "launch_cost".to_string(),
+            launch_cost.as_ref().map_or(Value::Null, |lc| lc.to_json()),
+        );
         map.insert(
             "fseventsd".to_string(),
             match fseventsd {
@@ -2186,6 +2198,9 @@ pub fn footprint_command(json_output: bool, cause_only: bool) -> i32 {
         } else {
             println!("fseventsd: pid {}, rss {:.0} MB", fs.pid, mb);
         }
+    }
+    for line in launch_cost.iter().flat_map(|lc| lc.lines()) {
+        println!("{line}");
     }
     if fp.spare_pool_process_count > 0 {
         println!(

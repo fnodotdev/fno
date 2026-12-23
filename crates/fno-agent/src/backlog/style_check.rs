@@ -1530,6 +1530,96 @@ and it is not in {diff_base} either. Paths resolve against the current directory
     Ok(out)
 }
 
+/// Markdown by the same definition the docs gate uses: `.md` and `.mdx`.
+/// The docs gate owns the predicate (`crate::gate::docs_gate::is_doc_file`);
+/// this wrapper delegates so the two definitions cannot drift. The diff arm
+/// read bare `.md` only, which is how a committed `.mdx` change read as zero
+/// changed files and the gate passed with zero coverage.
+fn is_markdown_rel(rel: &str) -> bool {
+    crate::gate::docs_gate::is_doc_file(rel)
+}
+
+/// Decode a git C-quoted path: `"quoted \"name\".md"`. git quotes a name
+/// holding a double quote, a backslash or a control byte even with
+/// `core.quotePath=false`. On a malformed escape the decode stops
+/// substituting, and the caller keeps the raw form as a fallback, so an odd
+/// escape can shorten a name but never drop the file from the guard.
+fn unquote_c_style(path: &str) -> String {
+    if !(path.len() >= 2 && path.starts_with('"') && path.ends_with('"')) {
+        return path.to_string();
+    }
+    let inner = &path[1..path.len() - 1];
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('a') => out.push('\u{7}'),
+            Some('b') => out.push('\u{8}'),
+            Some('f') => out.push('\u{c}'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('v') => out.push('\u{b}'),
+            Some('"') => out.push('"'),
+            Some('\\') => out.push('\\'),
+            Some(first @ '0'..='7') => {
+                let mut val = first.to_digit(8).unwrap_or(0);
+                for _ in 0..2 {
+                    match chars.clone().next().and_then(|d| d.to_digit(8)) {
+                        Some(d) => {
+                            val = val * 8 + d;
+                            chars.next();
+                        }
+                        None => break,
+                    }
+                }
+                if let Some(ch) = char::from_u32(val) {
+                    out.push(ch);
+                }
+            }
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// Uncommitted markdown paths, from `git status --porcelain` (v1) stdout.
+/// Line shape is `XY <path>`; a rename reads `XY <old> -> <new>` and the NEW
+/// path is what the worktree holds, so an embedded arrow splits at the last
+/// one. A C-quoted path decodes before the predicate, and the raw quoted
+/// form stays a fallback. Untracked (`??`) entries count: a mid-draft file
+/// is exactly the input the zero receipt must refuse to skip. Pure over
+/// stdout so the contract unit-tests without a repo.
+fn dirty_markdown_from_porcelain(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        if line.len() < 4 {
+            continue;
+        }
+        let path = &line[3..];
+        let path = match path.rsplit_once(" -> ") {
+            Some((_, new)) => new,
+            None => path,
+        };
+        if path.is_empty() {
+            continue;
+        }
+        let unquoted = unquote_c_style(path);
+        if is_markdown_rel(&unquoted) || is_markdown_rel(path.trim_matches('"')) {
+            out.push(unquoted);
+        }
+    }
+    out
+}
+
 fn style_skip_receipt(names: &[String], err: bool) {
     if names.is_empty() {
         return;
@@ -1546,18 +1636,87 @@ fn style_skip_receipt(names: &[String], err: bool) {
     }
 }
 
-fn style_refuse_zero_read() -> i32 {
-    eprintln!(
-        "style: read 0 lines, because every input carried a style-exception, \
-so nothing was checked."
-    );
+fn style_refuse_zero_read(hint: &str) -> i32 {
+    eprintln!("style: read 0 lines after skipping inputs with a style-exception.\nstyle: {hint}");
     2
+}
+
+/// The dirty-tree guard behind style_added_lines' zero receipt: refuse
+/// (exit 2) when markdown with uncommitted changes went unread.
+fn refuse_unread_dirty_markdown(
+    diff_base: &str,
+    repo: &std::path::Path,
+) -> Result<(Vec<Violation>, usize, usize, Vec<String>), i32> {
+    // --untracked-files=all: the default collapses a fully untracked
+    // directory to `?? dir/`, whose name carries no markdown suffix, so a
+    // draft in a new directory would slip past this guard as a false
+    // clean. The flag lists every untracked file on its own line.
+    let (status_out, _) = run_git(
+        &[
+            "git".to_string(),
+            "-c".to_string(),
+            "core.quotePath=false".to_string(),
+            "status".to_string(),
+            "--porcelain".to_string(),
+            "--untracked-files=all".to_string(),
+        ],
+        repo,
+        "listing uncommitted changes",
+    )?;
+    let dirty = dirty_markdown_from_porcelain(&status_out);
+    if !dirty.is_empty() {
+        eprintln!(
+            "style: --diff-base reads committed changes only, and no committed \
+markdown changed since {diff_base}. These markdown files carry uncommitted \
+changes the gate did not read, so a pass here would be silent:\n  {}\n\
+commit them first, or pass --files to read them as they are.",
+            dirty.join("\n  ")
+        );
+        return Err(2);
+    }
+    Ok((Vec::new(), 0, 0, Vec::new()))
+}
+
+/// A pre-rename path keyed by its new path (old -> new).
+type RenameMap = std::collections::BTreeMap<String, String>;
+
+/// Pre-rename paths keyed by new path, from an UNSCOPED name-status pass:
+/// rename detection needs both sides visible, which a per-file pathspec
+/// denies. A skipped detection refuses (exit 2): moved files would bill
+/// as authored prose.
+fn rename_map(diff_base: &str, repo: &std::path::Path) -> Result<RenameMap, i32> {
+    let (name_status_stdout, name_status_stderr) = run_git(
+        &pinned_diff_argv(&["--name-status", &format!("{diff_base}...HEAD")]),
+        repo,
+        &format!("rename detection ({diff_base}...HEAD)"),
+    )?;
+    if name_status_stderr.contains("rename detection was skipped") {
+        eprintln!(
+            "style: git skipped rename detection despite the pinned limit ({}); \
+refusing to bill moved files as authored prose",
+            name_status_stderr.trim()
+        );
+        return Err(2);
+    }
+    let mut renames: std::collections::BTreeMap<String, String> = Default::default();
+    for line in name_status_stdout.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() == 3 && parts[0].starts_with('R') {
+            renames.insert(parts[2].to_string(), parts[1].to_string());
+        }
+    }
+    Ok(renames)
 }
 
 /// The added-lines scan: (violations, inspected, changed-files, unexplained).
 /// Per changed markdown file anywhere in the repo, only the ADDED lines since
 /// diff_base are checked. A style-exception marker does not skip a file here:
 /// a marker at the top of a file cannot scope a line written later.
+/// The committed set resolved to nothing on an unscoped --diff-base run:
+/// ask the worktree whether uncommitted markdown was the real input before
+/// the zero receipt passes. A silent 0/0 on a dirty docs tree reads as a
+/// green gate with zero coverage. A dirty tree refuses with exit 2 naming
+/// the files; a clean tree is the legal true negative.
 fn style_added_lines(
     diff_base: &str,
     files: &[String],
@@ -1589,28 +1748,21 @@ fn style_added_lines(
         &repo,
         &format!("listing changed files ({diff_base}...HEAD)"),
     )?;
-    // Pre-rename paths, keyed by new path, from an UNSCOPED name-status pass:
-    // rename detection needs both sides visible, which a per-file pathspec denies.
-    let (name_status_stdout, name_status_stderr) = run_git(
-        &pinned_diff_argv(&["--name-status", &format!("{diff_base}...HEAD")]),
-        &repo,
-        &format!("rename detection ({diff_base}...HEAD)"),
-    )?;
-    if name_status_stderr.contains("rename detection was skipped") {
-        eprintln!(
-            "style: git skipped rename detection despite the pinned limit ({}); \
-refusing to bill moved files as authored prose",
-            name_status_stderr.trim()
-        );
-        return Err(2);
+    // Markdown only: the gate is "changed markdown". `.mdx` counts, by the
+    // same definition the docs gate uses.
+    let changed: Vec<&str> = diff_files
+        .lines()
+        .filter(|l| !l.trim().is_empty() && is_markdown_rel(l))
+        .collect();
+    if changed.is_empty() && files.is_empty() {
+        // The committed set resolved to nothing on an unscoped run: the
+        // helper asks the worktree before the zero receipt passes. A
+        // scoped run (--files) keeps the caller's answer authoritative.
+        return refuse_unread_dirty_markdown(diff_base, &repo);
     }
-    let mut renames: std::collections::BTreeMap<String, String> = Default::default();
-    for line in name_status_stdout.lines() {
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() == 3 && parts[0].starts_with('R') {
-            renames.insert(parts[2].to_string(), parts[1].to_string());
-        }
-    }
+    // Pre-rename paths, keyed by new path; the helper owns the unscoped
+    // name-status pass and the refusal on skipped detection.
+    let renames = rename_map(diff_base, &repo)?;
     // -U0 here is load-bearing: git computes a DIFFERENT edit script at zero
     // context than at the default three, and both sides of the count guard
     // below must read the same diff.
@@ -1620,11 +1772,6 @@ refusing to bill moved files as authored prose",
         &format!("counting changed lines ({diff_base}...HEAD)"),
     )?;
     let added_by_path = numstat_added(&numstat);
-    // Markdown only: the gate is "changed markdown".
-    let changed: Vec<&str> = diff_files
-        .lines()
-        .filter(|l| !l.trim().is_empty() && l.ends_with(".md"))
-        .collect();
     let mut violations = Vec::new();
     let mut inspected = 0;
     let mut unexplained = Vec::new();
@@ -1980,7 +2127,9 @@ gate rather than something to annotate in the file:\n  {}",
             if fix_mode {
                 print!("{text}");
             }
-            return style_refuse_zero_read();
+            return style_refuse_zero_read(
+                "Omit the style-exception marker from the submitted text and retry.",
+            );
         }
         eprintln!(
             "style: inspected {} line(s) across 1 input(s).",
@@ -2028,7 +2177,10 @@ gate rather than something to annotate in the file:\n  {}",
             files.len() - skipped.len()
         );
         if !skipped.is_empty() && read_lines == 0 {
-            return style_refuse_zero_read();
+            return style_refuse_zero_read(
+                "To check committed Markdown additions, run fno doctor lint style \
+--surface markdown --diff-base origin/main.",
+            );
         }
     } else {
         eprintln!("style: pass --stdin, --files, or --diff-base.");

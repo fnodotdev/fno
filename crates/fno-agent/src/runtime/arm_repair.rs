@@ -663,6 +663,7 @@ pub fn run_repair(action: &str, cwd: &Path) -> bool {
             let Ok(mut child) = child else {
                 return false;
             };
+            crate::runtime::arm_pass::note_launch();
             // Reap it off the tick, so the daemon keeps no zombie.
             std::thread::spawn(move || child.wait());
             true
@@ -687,6 +688,7 @@ pub fn run_repair(action: &str, cwd: &Path) -> bool {
             let Ok(mut child) = child else {
                 return false;
             };
+            crate::runtime::arm_pass::note_launch();
             std::thread::spawn(move || child.wait());
             true
         }

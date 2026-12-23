@@ -23,7 +23,7 @@ pub(crate) const STRUCTURAL_STEPS: &[(&str, &str, &str)] = &[
     ("placement-rule lint self-test", ".", "bash scripts/tests/test_check_placement_rule.sh"),
     ("Build fno-agent debug binary (for journey tests)", "crates/fno-agent", "CARGO_BUILD_BUILD_DIR=\"$PWD/target\" cargo build"),
     ("Build the fno front door (for the hash gate)", "crates/fno", "CARGO_BUILD_BUILD_DIR=\"$PWD/target\" cargo build --quiet --bin fno"),
-    ("paths.sh hash gate", ".", "FNO_AGENT_WORKER=\"$PWD/crates/fno-agent/target/debug/fno-agent-worker\" crates/fno/target/debug/fno config paths verify scripts/lib/paths.sh"),
+    ("paths.sh hash gate", ".", "crates/fno/target/debug/fno config doctor --paths verify scripts/lib/paths.sh"),
     ("registry-miss heal across the Rust/Python seam", ".", "bash tests/test-agents-heal-token.sh"),
     ("loop-check journey tests (e2e + emission-schema + backstop-subprocess)", ".", "bash tests/hooks/test_loop_check_e2e.sh\nbash tests/events/test-loop-check-emission-schema.sh\nbash tests/hooks/test_loop_check_backstop_subprocess.sh"),
     ("Target self-handoff harness", ".", "bash tests/test-handoff.sh\nbash tests/target/test_handoff_ledger_record.sh"),

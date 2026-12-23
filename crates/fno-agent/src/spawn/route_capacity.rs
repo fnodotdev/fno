@@ -84,15 +84,25 @@ fn harness_accounts(harness: &str, inventory: &Value, records: &[toml::Value]) -
 }
 
 /// `proven` for the stamped account, `mismatch` for the others; empty when
-/// the stamp is missing, unreadable, or tainted (`_identity_evidence`): the
-/// attribution owner alone answers, never credentials.
+/// the stamp is unreadable or tainted (`_identity_evidence`): the attribution
+/// owner alone answers, never credentials. With no stamp at all, a harness
+/// with exactly one record is proven by uniqueness: nothing else the slot
+/// could serve. Claude stays stamp-required, because its shared dir can hold
+/// an unregistered personal login.
 fn identity_evidence(harness: &str, accounts: &[String], root: &Path) -> Map<String, Value> {
     let mut out = Map::new();
-    let active = crate::accounts::slot::active_slot_id(harness, Some(root), root)
-        .ok()
-        .flatten();
-    let Some(active) = active.filter(|_| !crate::accounts::store::slot_tainted(root, harness))
-    else {
+    let Ok(active) = crate::accounts::slot::active_slot_id(harness, Some(root), root) else {
+        return out;
+    };
+    if crate::accounts::store::slot_tainted(root, harness) {
+        return out;
+    }
+    let Some(active) = active else {
+        if harness != "claude" {
+            if let [only] = accounts {
+                out.insert(only.clone(), json!("proven"));
+            }
+        }
         return out;
     };
     for a in accounts {

@@ -1,4 +1,5 @@
-//! `fno-agent-worker --muse-host <spec> <socket> <name>`: hold one Muse
+//! `fno agent internal runtime worker --muse-host <spec> <socket>
+//! <name>`: hold one Muse
 //! session open over MSP and answer one JSON line per connection on a unix
 //! socket under `<agents home>/muse/`:
 //!

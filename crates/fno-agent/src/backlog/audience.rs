@@ -220,6 +220,16 @@ fn resolve_persona_file(dir: &std::path::Path, persona: &str) -> PathBuf {
     }
 }
 
+/// `parse_audience` for a door whose flag is spelled differently: every
+/// refusal names the flag the caller typed, never one the door does not parse.
+pub fn parse_audience_flag(
+    raw: Option<&str>,
+    project_id: &str,
+    flag: &str,
+) -> Result<String, SpecError> {
+    parse_audience(raw, project_id).map_err(|e| SpecError(e.0.replace("--scope", flag)))
+}
+
 /// Check a typed `--scope` value and return its canonical spelling.
 /// `project_id` names the persona directory for `customer:<persona>`.
 pub fn parse_audience(raw: Option<&str>, project_id: &str) -> Result<String, SpecError> {
@@ -285,31 +295,29 @@ pub fn scoping_refusal(entry: &Value, stage: &str) -> Option<String> {
     let done = crate::backlog::question_intake::str_field(entry, "done_means")
         .map(str::trim)
         .unwrap_or("");
-    if done.is_empty() {
-        return Some(format!(
-            "{id} is not scoped: --done-means is required by {stage}: the acceptance a merge \
-             check can read. Supply it with: fno backlog update {id} done_means=<text>"
-        ));
-    }
     let audience = stored_audience(entry)
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("");
+    let mut missing = Vec::new();
+    let mut fields = Vec::new();
+    if done.is_empty() {
+        missing.push("--done-means (the acceptance a merge check can read)");
+        fields.push("'done_means=<text>'");
+    }
     if audience.is_empty() || audience == "audience?" {
-        return Some(format!(
-            "{id} is not scoped: --audience is required by {stage}: the record names who it \
-             serves. Supply it with: fno backlog update {id} audience=internal|customers|customer:<persona>"
-        ));
+        missing.push("--audience (internal or customer:<persona>) and --why");
+        fields.push("audience=internal 'why=<reason for this audience>'");
+    } else if audience.split(',').any(|t| t.trim() == "customers")
+        && personas_in_scope(audience).is_empty()
+    {
+        missing.push("an existing persona and job for --audience customers, plus --why");
+        fields.push("'audience=customer:<persona>' 'job=<persona>/<job-slug>' 'why=<reason for this audience>'");
     }
-    let names_coarse_customers = audience.split(',').map(str::trim).any(|t| t == "customers");
-    if names_coarse_customers && personas_in_scope(audience).is_empty() {
-        return Some(format!(
-            "{id} is not scoped: --audience customers needs its persona by {stage}: the persona \
-             file must exist and the jobs it serves get named. Supply it with: fno backlog update \
-             {id} audience=customer:<persona>"
-        ));
+    if missing.is_empty() {
+        return None;
     }
-    None
+    Some(format!("{id} is not scoped: {stage} requires {}. Fill in the values and run\nfno backlog update {id} {}", missing.join(", "), fields.join(" ")))
 }
 
 /// The single scope term the board score uses: the highest-impact audience a

@@ -236,6 +236,57 @@ fn args_for(dir: &Path, extra: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn flake_ledger_requires_an_earlier_failed_job() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    write_exec(
+        d,
+        "gh",
+        r##"#!/bin/sh
+case "$*" in
+  *attempts/1/jobs*) cat "$PWD/jobs.json" ;;
+  *attempts/1*) cat "$PWD/attempt.json" ;;
+  *actions/runs/1*) echo '{"run_attempt":2,"status":"completed","conclusion":"success"}' ;;
+  *check-runs*) echo '{"check_runs":[{"name":"unit","status":"completed","conclusion":"success","html_url":"https://github.com/o/r/actions/runs/1/job/11"},{"name":"fmt","status":"completed","conclusion":"success","html_url":"https://github.com/o/r/actions/runs/1/job/12"}]}' ;;
+  *actions/runs?*) echo '{"workflow_runs":[]}' ;;
+  *status*) echo '{"statuses":[]}' ;;
+  *) echo '[]' ;;
+esac
+"##,
+    );
+    stub_git(d, "feature/x", false);
+    let a = parse_args(&args_for(d, &[])).unwrap();
+    let keys = vec!["aaa:1".to_string()];
+    let guards = Default::default();
+    let mut legacy = serde_json::Map::new();
+    legacy.insert("key".into(), serde_json::json!("unit"));
+    legacy.insert("sha".into(), serde_json::json!("aaa"));
+    legacy.insert("run_id".into(), serde_json::json!("1"));
+    legacy.insert("check".into(), serde_json::json!("unit"));
+    legacy.insert("key_guard".into(), serde_json::json!("aaa:1:unit"));
+    crate::events::EventEmitter::new(journal_path(&a), "pr-heal")
+        .emit_fields("pr_heal_flake", legacy)
+        .unwrap();
+    assert!(journal_flake_guards(&journal_path(&a)).is_empty());
+    std::fs::write(d.join("attempt.json"), r#"{"conclusion":"cancelled"}"#).unwrap();
+    std::fs::write(
+        d.join("jobs.json"),
+        r#"{"jobs":[{"name":"unit","id":9,"conclusion":"failure"}]}"#,
+    )
+    .unwrap();
+    detect_flakes(&a, "aaa", &keys, &guards);
+    assert!(journal_flake_rows_for_key(&journal_path(&a), "unit").is_empty());
+    std::fs::write(d.join("attempt.json"), r#"{"conclusion":"failure"}"#).unwrap();
+    std::fs::write(d.join("jobs.json"), r#"{"jobs":[{"name":"unit","id":9,"conclusion":"failure"},{"name":"fmt","id":10,"conclusion":"success"}]}"#).unwrap();
+    detect_flakes(&a, "aaa", &keys, &guards);
+    assert_eq!(
+        journal_flake_rows_for_key(&journal_path(&a), "unit").len(),
+        1
+    );
+    assert!(journal_flake_rows_for_key(&journal_path(&a), "fmt").is_empty());
+}
+
+#[test]
 fn remedy_rows() {
     let tmp = tempfile::tempdir().unwrap();
     let d = tmp.path();

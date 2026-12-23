@@ -39,7 +39,10 @@ use std::time::{Duration, Instant};
 
 pub(crate) const TICK_READ_BUDGET: u64 = 64 * 1024 * 1024;
 pub(crate) const MAX_ROWS_PER_TICK: usize = 200;
-pub(crate) const TICK_INTERVAL_S: u64 = 60;
+/// Each tick pays fixed loads (bus and submit indexes, registry, graph) before
+/// it reads a byte of transcript, so a 60s tick spent most of its CPU there.
+/// At 300s the read budget still admits about 768 MB of transcript an hour.
+pub(crate) const TICK_INTERVAL_S: u64 = 300;
 const OUTCOME_INTERVAL_S: u64 = 3_600;
 /// A session's skill, reference and subagent lists stop growing here, so the
 /// one cache file stays small and a row stays under the event size limit.
@@ -218,7 +221,15 @@ fn load_detect_facts(home: &AgentsHome) -> DetectFacts {
             );
         }
     }
-    if let Ok(rows) = crate::graph_store::read_rows(&crate::backlog::settings::graph_path()) {
+    // Only the fields read below: this runs every minute, and a full row read
+    // loads every side table and each node's children.
+    let query = crate::backlog::RowQuery {
+        fields: Some(["id", "pr_number", "sessions"].map(str::to_string).to_vec()),
+        ..Default::default()
+    };
+    if let Ok(rows) =
+        crate::graph_store::read_rows_where(&crate::backlog::settings::graph_path(), &query)
+    {
         for row in rows {
             facts.roster.note_node(&row);
             let id = row.get("id").and_then(Value::as_str);
@@ -286,6 +297,14 @@ struct PassCtx<'a> {
     detect: &'a DetectFacts,
     /// A store-backed source's readings, read once per session.
     fixed_readings: Option<&'a HarnessReadings>,
+    /// The transcript sits in a subagent directory: its rows are all sidechain,
+    /// and a user never types to it.
+    subagent: bool,
+}
+
+fn seat_of(st: &SessionState, ctx: &PassCtx, now: &str) -> Reading {
+    let roster = &ctx.detect.roster;
+    crate::correction_seat::seat_reading(ctx.session, &st.skills, roster, now, ctx.subagent)
 }
 
 /// The session's readings at this turn, with the provider derived when no row
@@ -365,8 +384,7 @@ fn build_row(
             pr,
         )
     };
-    let seat =
-        crate::correction_seat::seat_reading(ctx.session, &st.skills, &ctx.detect.roster, &now);
+    let seat = seat_of(st, ctx, &now);
     let mut data = json!({
         "correction_id": id,
         "corrected_by": det.corrected_by,
@@ -529,6 +547,8 @@ fn command_key(tool: &str, input: &Value) -> Option<String> {
         .collect();
     if words.is_empty() {
         None
+    } else if is_help_call(raw) {
+        Some(format!("{} --help", words.join(" ")))
     } else {
         Some(words.join(" "))
     }
@@ -616,6 +636,18 @@ fn pop_codex_call(st: &mut SessionState, call_id: Option<&str>) -> Option<String
         None => st.codex_calls.len().checked_sub(1),
     };
     pos.map(|pos| st.codex_calls.remove(pos).1)
+}
+
+/// A single `--help` command prints usage on purpose: never a refusal, even
+/// when its exit status or flag is missing from the transcript. A pipe is
+/// still one command. A `;`, `&&`, `||` or newline joins a second command
+/// whose refusal this call must not hide.
+fn is_help_call(cmd: &str) -> bool {
+    if cmd.contains([';', '\n']) || cmd.contains("&&") || cmd.contains("||") {
+        return false;
+    }
+    cmd.split_whitespace()
+        .any(|w| matches!(w.trim_matches(|c| c == '"' || c == '\''), "--help"))
 }
 
 /// `fno agent spawn` inside a codex shell call names a child session.
@@ -718,14 +750,22 @@ fn scan_codex_output(
     if !crate::refusal_rate::is_refused(&text, None) {
         return;
     }
+    let cid = p.get("call_id").and_then(Value::as_str);
+    let cmd = pop_codex_call(st, cid);
+    if cmd.as_deref().is_some_and(is_help_call) {
+        return;
+    }
     let Some(bucket) = crate::refusal_rate::buckets_of(&text).find(|b| *b != "timeout") else {
         return;
     };
+    // A pipe (`fno x | tail`) exits 0 after a real refusal, so a clean exit
+    // clears only the usage text a successful call prints.
+    if bucket == "usage_error" && crate::session_activity::codex_output_exited_clean(&text) {
+        return;
+    }
     let line = crate::refusal_rate::bucket_line(&text, bucket);
     let mut counts = ScrubCounts::default();
     let (reason, _) = scrub_quote(&line, &mut counts);
-    let cid = p.get("call_id").and_then(Value::as_str);
-    let cmd = pop_codex_call(st, cid);
     let turn = cid
         .map(str::to_string)
         .unwrap_or_else(|| format!("L{}", st.line));
@@ -841,7 +881,9 @@ fn scan_tool_results(
                 ));
             }
             class @ ("command_failed" | "tool_use_error") => {
-                let bucket = crate::refusal_rate::buckets_of(&output).find(|b| *b != "timeout");
+                let bucket = crate::refusal_rate::buckets_of(&output)
+                    .find(|b| *b != "timeout")
+                    .filter(|_| !cmd.as_deref().is_some_and(is_help_call));
                 if let Some(bucket) = bucket {
                     let line = crate::refusal_rate::bucket_line(&output, bucket);
                     let mut counts = ScrubCounts::default();
@@ -966,6 +1008,10 @@ fn scan_user_turn(
         return;
     }
     let mut p = classify_turn(obj, bus, ctx.session);
+    if ctx.subagent && p == Provenance::Unknown {
+        // The dispatch prompt reads as typed; nobody typed it.
+        return;
+    }
     if p == Provenance::Unknown {
         let bound = ts
             .and_then(|t| witness.bind(ctx.session, (t * 1000.0) as i64))
@@ -1016,8 +1062,7 @@ fn scan_user_turn(
         if let Some(key) = tally_key(ts, ctx.harness, &readings_now(st, ctx).model) {
             *out.typed.entry(key).or_default() += 1;
         }
-        let seat =
-            crate::correction_seat::seat_reading(ctx.session, &st.skills, &ctx.detect.roster, "");
+        let seat = seat_of(st, ctx, "");
         if let Some(day) = ts.and_then(|t| chrono::DateTime::from_timestamp(t as i64, 0)) {
             let seat = seat.value.as_deref().unwrap_or("unmeasured");
             let key = format!("{}|{seat}", day.format("%Y-%m-%d"));
@@ -1095,7 +1140,7 @@ fn scan_row(
     out: &mut ScanOut,
 ) {
     st.line += 1;
-    if crate::provenance::json_truthy(obj.get("isSidechain")) {
+    if !ctx.subagent && crate::provenance::json_truthy(obj.get("isSidechain")) {
         return;
     }
     st.readings.observe(obj);
@@ -1336,6 +1381,53 @@ fn fold_rendered(
     }
 }
 
+/// A subagent file the listing skipped still holds its cursor while it keeps
+/// growing: an append bumps the file's mtime, never its directory's. Such a
+/// file joins the pass, and a cursor whose file has gone quiet is dropped so
+/// the cache file stays small. True when a cursor was dropped.
+fn settle_subagent_cursors(
+    cache: &mut CacheFile,
+    sources: &[Box<dyn TranscriptSource>],
+    listed: &mut Vec<(usize, SessionFile)>,
+    now: u64,
+) -> bool {
+    let seen: std::collections::HashSet<String> = listed
+        .iter()
+        .map(|(_, f)| f.path.display().to_string())
+        .collect();
+    let claude = sources.iter().position(|s| s.harness() == "claude");
+    let mut quiet = Vec::new();
+    for key in cache.cursors.keys() {
+        if !crate::provenance::is_subagent_path(key) || seen.contains(key) {
+            continue;
+        }
+        let file = (|| {
+            let meta = std::fs::metadata(key).ok()?;
+            let mtime = meta
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_secs();
+            let stem = Path::new(key).file_stem()?.to_str()?;
+            (now.saturating_sub(mtime) <= QUIET_STATE_DROP_S).then(|| SessionFile {
+                session_id: stem.to_string(),
+                path: PathBuf::from(key),
+                mtime,
+                size: meta.len(),
+            })
+        })();
+        match (file, claude) {
+            (Some(file), Some(i)) => listed.push((i, file)),
+            _ => quiet.push(key.clone()),
+        }
+    }
+    for key in &quiet {
+        cache.cursors.remove(key);
+    }
+    !quiet.is_empty()
+}
+
 /// One pass. Holds the cursor lock for the whole read-modify-write: a held
 /// lock skips the tick at once and writes nothing.
 pub(crate) fn fold_once(mut inputs: FoldInputs) -> FoldReceipt {
@@ -1353,9 +1445,11 @@ pub(crate) fn fold_once(mut inputs: FoldInputs) -> FoldReceipt {
     for (i, source) in inputs.sources.iter().enumerate() {
         listed.extend(source.sessions(0).into_iter().map(|f| (i, f)));
     }
+    let pruned =
+        settle_subagent_cursors(&mut cache, &inputs.sources, &mut listed, inputs.now_epoch);
     listed.sort_by(|a, b| b.1.mtime.cmp(&a.1.mtime));
     receipt.listed_files = listed.len() as u64;
-    let mut changed = receipt.cache_reset.is_some();
+    let mut changed = receipt.cache_reset.is_some() || pruned;
     let mut bytes = 0u64;
     for (i, file) in &listed {
         let source = inputs.sources[*i].as_ref();
@@ -1437,6 +1531,7 @@ pub(crate) fn fold_once(mut inputs: FoldInputs) -> FoldReceipt {
             now_epoch: inputs.now_epoch,
             detect: &inputs.detect,
             fixed_readings: fixed.as_ref(),
+            subagent: crate::provenance::is_subagent_path(&key),
         };
         let mut state = cur
             .state
@@ -1521,6 +1616,10 @@ fn all_sources() -> Vec<Box<dyn TranscriptSource>> {
         Box::new(ClaudeSource {
             projects_dir: crate::claude_drive::claude_projects_dir(),
             roots: None,
+        }),
+        Box::new(crate::provenance::ClaudeSubagentSource {
+            projects_dir: crate::claude_drive::claude_projects_dir(),
+            max_age_days: QUIET_STATE_DROP_S / 86_400,
         }),
         Box::new(CodexSource {
             sessions_dir: None,
@@ -1646,7 +1745,11 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     let flag = Arc::clone(&arm.in_flight);
     let last_outcome = Arc::clone(&arm.last_outcome);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(
+            flag,
+            "correction_fold",
+            Duration::from_secs(TICK_INTERVAL_S),
+        );
         if let Some(receipt) = run_pass(&home) {
             if let Some(error) = receipt.append_error {
                 eprintln!("correction fold: append failed: {error}");

@@ -10,7 +10,7 @@ Unset is the stock install. Every store stays a local file and no fno process op
 
 A malformed value refuses every shared claim, with a message that names the key. A typo never falls back to local in silence.
 
-Run the primary on a private network such as Tailscale, and never bind it to a LAN or a public address. The tailnet owns remote reach, the same way `fno web` leaves it. Both `http://` and `https://` URLs work. Over `http://`, the token, every claim row and the shared backlog cross the wire in clear. Over `https://`, the client checks the primary's certificate against the system roots, so the primary must serve a real one. On a tailnet, `tailscale serve --bg --https=443 http://127.0.0.1:18080` on the primary gives sqld a certificate for its `ts.net` name. A certificate the system does not trust fails closed: the error says `failed TLS`, names the key, and nothing is written. That error is never read as an outage, so mail does not queue behind it.
+Run the primary on a private network such as Tailscale, and never bind it to a LAN or a public address. The tailnet owns remote reach, as it does for the web bridge. Both `http://` and `https://` URLs work. Over `http://`, the token, every claim row and the shared backlog cross the wire in clear. Over `https://`, the client checks the primary's certificate against the system roots, so the primary must serve a real one. On a tailnet, `tailscale serve --bg --https=443 http://127.0.0.1:18080` on the primary gives sqld a certificate for its `ts.net` name. A certificate the system does not trust fails closed: the error says `failed TLS`, names the key, and nothing is written. That error is never read as an outage, so mail does not queue behind it.
 
 ## What moves to the primary
 
@@ -56,7 +56,7 @@ If the primary cannot be reached, backlog writes still land in the replica and w
 
 ## Start sharing
 
-1. Run `fno doctor update` on every machine and restart its daemon. Once the store shares, an older `fno-agent`, `fno-agent-daemon` or `fno-agent-worker` cannot write the backlog.
+1. Run `fno doctor update` on every machine and restart its daemon. Once the store shares, an older `fno-agent` client or `fno` image cannot write the backlog.
 2. Copy `graph.db`. The first sync on a machine replaces that machine's backlog with the primary's. It also writes a `graph.pre-share-<ms>.db` backup beside the store.
 3. On one machine, set both keys and run `fno agent claim backlog seed`. It copies this backlog to the primary. It refuses a primary that already holds one.
 4. On every other machine, set both keys and run `fno agent claim backlog sync`.

@@ -173,7 +173,7 @@ pub(crate) struct EscRow {
     pub(crate) state: Option<Value>,
 }
 
-/// The `fno doctor footprint --json` payload.
+/// The `fno doctor footprint --json --cause-only` payload.
 #[derive(Deserialize, Default)]
 pub(crate) struct FootprintPayload {
     #[serde(default, deserialize_with = "opt_struct")]
@@ -465,6 +465,8 @@ pub(crate) struct PostureReading {
 pub(crate) struct BlueprintTail {
     #[serde(default)]
     pub(crate) plan_ready: Option<Value>,
+    #[serde(default)]
+    pub(crate) skips: Vec<Value>,
 }
 
 /// The team reading, as the render reads it. `anomalies` rows are a union:
@@ -620,6 +622,18 @@ pub(crate) struct BeatData {
     pub(crate) blueprint_running: Option<u64>,
     #[serde(default, deserialize_with = "opt_u64")]
     pub(crate) blueprint_target_ready: Option<u64>,
+}
+
+/// The id lists a beat stamps for dispatchable nodes. The numeric mirror above
+/// cannot read them, so the wake arm reads them here.
+#[derive(Deserialize, Default)]
+pub(crate) struct DispatchableTail {
+    #[serde(default, rename = "blueprint_starts")]
+    pub(crate) starts: Option<Value>,
+    #[serde(default, rename = "blueprint_target_ready")]
+    pub(crate) target_ready: Option<Value>,
+    #[serde(default, rename = "blueprint_plan_ready")]
+    pub(crate) plan_ready: Option<Value>,
 }
 
 /// The held reading's tail, as the park stamp reads it.

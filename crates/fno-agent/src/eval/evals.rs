@@ -23,7 +23,7 @@ pub mod tests_mint;
 pub fn run(args: &[String]) -> i32 {
     let Some(sub) = args.first() else {
         eprintln!(
-            "usage: fno-agent evals <command> [options] (run | trend | report | macro | export | qualify | graduate | grade | candidates | drafts | gate-retry | connector-gate | events)"
+            "usage: fno-agent evals <command> [options] (run | trend | report | macro | export | qualify | graduate | grade | candidates | drafts | gate-retry | gate-run | connector-gate | events)"
         );
         return 2;
     };
@@ -45,6 +45,7 @@ pub fn run(args: &[String]) -> i32 {
         "candidates" => crate::evals_candidates::run(rest),
         "drafts" => crate::evals_drafts::run(rest),
         "gate-retry" => crate::evals_gate::retry(rest),
+        "gate-run" => crate::evals_gate::run_head(rest),
         "connector-gate" => crate::connector_gate::run(rest),
         "events" => {
             if rest.first().is_some_and(|a| a == "--report") {
@@ -59,7 +60,7 @@ pub fn run(args: &[String]) -> i32 {
         // answers every spelling so the dispatch shape compiles first.
         _ => {
             eprintln!(
-                "usage: fno-agent evals <command> [options] (run | trend | report | macro | export | qualify | graduate | grade | candidates | drafts | gate-retry | connector-gate | events)"
+                "usage: fno-agent evals <command> [options] (run | trend | report | macro | export | qualify | graduate | grade | candidates | drafts | gate-retry | gate-run | connector-gate | events)"
             );
             return 2;
         }
@@ -689,7 +690,9 @@ pub(crate) fn resolve_bank_dir(explicit: Option<String>) -> std::path::PathBuf {
 }
 
 /// The canonical repo root the bank resolves against: FNO_REPO_ROOT, then
-/// the first git worktree-list row, then cwd (the Python resolver's walk).
+/// the first git worktree-list row, then the work-map project that carries
+/// the bank (a daemon anchored outside any repo has no worktree list), then
+/// cwd (the Python resolver's walk).
 pub(crate) fn canonical_repo_root() -> std::path::PathBuf {
     if let Some(root) = std::env::var_os("FNO_REPO_ROOT") {
         if !root.is_empty() {
@@ -708,9 +711,48 @@ pub(crate) fn canonical_repo_root() -> std::path::PathBuf {
                 .lines()
                 .find_map(|l| l.strip_prefix("worktree ").map(str::to_string))
         })
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| cwd.clone());
+        .map(std::path::PathBuf::from);
     main_root
+        .or_else(workspace_bank_root)
+        .unwrap_or_else(|| cwd.clone())
+}
+
+/// Repository root for daemon arms: never inherit the daemon's own cwd.
+pub(crate) fn daemon_repo_root() -> Result<std::path::PathBuf, &'static str> {
+    let pinned = std::env::var_os("FNO_REPO_ROOT")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from);
+    daemon_repo_root_from(pinned, workspace_bank_root())
+}
+
+pub(crate) fn daemon_repo_root_from(
+    pinned: Option<std::path::PathBuf>,
+    workspace: Option<std::path::PathBuf>,
+) -> Result<std::path::PathBuf, &'static str> {
+    pinned
+        .or(workspace)
+        .ok_or("no registered workspace contains evals/bank")
+}
+
+/// The first `work.workspaces` project whose checkout holds `evals/bank`.
+fn workspace_bank_root() -> Option<std::path::PathBuf> {
+    #[derive(serde::Deserialize)]
+    struct Workspace {
+        #[serde(default)]
+        projects: Vec<Project>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Project {
+        path: Option<String>,
+    }
+    let workspaces = crate::agents_config::config_lookup_global(&["work", "workspaces"])?;
+    let workspaces: std::collections::BTreeMap<String, Workspace> = workspaces.try_into().ok()?;
+    workspaces
+        .into_values()
+        .flat_map(|ws| ws.projects)
+        .filter_map(|project| project.path)
+        .map(|path| crate::github_app::expand_tilde(std::path::Path::new(&path)))
+        .find(|root| root.join("evals").join("bank").is_dir())
 }
 
 /// One attempt-door call: (returncode, last-line JSON). An unreachable
@@ -769,6 +811,33 @@ fn cohort_setup(rest: &[String], bank_dir: &std::path::Path) -> Result<Vec<Strin
     ])
 }
 
+/// `export --pairs`: correction pairs from this machine's transcripts.
+fn export_pairs_command(rest: &[String], out_path: &str) -> i32 {
+    let days = match flag_lookup(rest, "--days").map(|v| v.parse::<u64>()) {
+        None => 0,
+        Some(Ok(d)) => d,
+        Some(Err(_)) => {
+            eprintln!("Error: --days needs a non-negative integer");
+            return 2;
+        }
+    };
+    let (sources, mut ctx) = crate::intel_corpus::local_export(&["claude", "codex"]);
+    let out = std::path::Path::new(out_path);
+    match crate::correction_pairs::export_pairs(&sources, days, &mut ctx, out) {
+        Ok(summary) => {
+            println!(
+                "{}",
+                py_compact(&serde_json::to_value(&summary).unwrap_or_default())
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("Error: {out_path}: {e}");
+            2
+        }
+    }
+}
+
 /// The export command: train-cohort history for prompt tuning. ONLY train
 /// rows, so held-out trajectories never enter a tuning view. Exit 0
 /// exported / 1 no declared split / 2 refused or setup error.
@@ -783,6 +852,9 @@ fn export_command(rest: &[String]) -> i32 {
         eprintln!("Error: export requires --out FILE");
         return 2;
     };
+    if rest.iter().any(|a| a == "--pairs") {
+        return export_pairs_command(rest, &out_path);
+    }
     let bank_dir = resolve_bank_dir(flag_lookup(rest, "--bank"));
     if !bank_dir.join("cohorts.yaml").exists() {
         eprintln!(

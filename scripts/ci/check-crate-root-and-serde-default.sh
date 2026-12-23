@@ -74,7 +74,7 @@ crate_dir_of() {
 
 # root_text <crate_dir>: lib.rs and main.rs flattened to one line, cached.
 root_text() {
-    local out="$TMP/root.$(printf '%s' "$1" | tr '/' '_')" r
+    local out="$TMP/root.${1//\//_}" r
     if [ ! -f "$out" ]; then
         : > "$out"
         for r in lib.rs main.rs; do

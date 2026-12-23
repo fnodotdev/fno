@@ -48,7 +48,7 @@ const USAGE: &str = "usage: fno-agent backlog reconcile [--dry-run|-N] [--node I
 /// surface is deleted with its command. The epilog's reopen pointer survives
 /// verbatim.
 const HELP: &str = "\
-fno-agent backlog reconcile
+Usage: fno backlog reconcile [--dry-run|-N] [--node ID] [--repair-docs-twin] [--json|-J] [--trace-phases] [--pr-number N] [--repo owner/repo] [--audit-contained [--apply]]\n\nfno-agent backlog reconcile
 Close open backlog nodes whose PR has merged outside the ship gate.
 
 The completion ritual (stamp plan -> mark node done -> capture follow-ups)
@@ -2287,7 +2287,7 @@ fn revert_leg(
     }
     // gh unauthed/offline: reconcile auto-fires on SessionStart, so a
     // degraded gh must stay quiet (manual --reverted remains).
-    let merged_prs = super::drift_scan::list_merged_pr_branches(".", 30).unwrap_or_default();
+    let merged_prs = super::drift_scan::list_merged_pr_branches(".", 30, 1).unwrap_or_default();
     let pairs = detect_reverted_nodes(&merged_prs, entries);
     if pairs.is_empty() {
         return Vec::new();

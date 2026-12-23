@@ -322,6 +322,19 @@ pub enum JobListing {
 }
 
 impl JobListing {
+    fn from_snapshot(
+        snapshot: &crate::claude_roster::ClaudeAgentsSnapshot,
+        short_id: &str,
+    ) -> Self {
+        if let Some(row) = snapshot.find(short_id) {
+            Self::Listed(row.state.clone())
+        } else if snapshot.is_known() && snapshot.warning_text().is_empty() {
+            Self::Unlisted
+        } else {
+            Self::Unread
+        }
+    }
+
     /// Listed in a state that is not done, stopped or failed.
     pub fn is_running(&self) -> bool {
         matches!(self, Self::Listed(Some(state))
@@ -392,19 +405,35 @@ impl ClaudeHome {
     /// What `claude agents --json --all`, read under `config_dir`, says
     /// about one job. The listing is the only source of job state; the files
     /// under `jobs/` are Claude's own.
-    pub fn listed_job(&self, short_id: &str, config_dir: Option<&Path>) -> JobListing {
-        let snapshot = match &self.listing {
+    fn agents_snapshot(
+        &self,
+        config_dir: Option<&Path>,
+    ) -> crate::claude_roster::ClaudeAgentsSnapshot {
+        match &self.listing {
             Some(listing) => listing.clone(),
             None => crate::claude_roster::read_all_agents_in(config_dir),
-        };
-        if let Some(row) = snapshot.find(short_id) {
-            return JobListing::Listed(row.state.clone());
         }
-        if snapshot.is_known() && snapshot.warning_text().is_empty() {
-            JobListing::Unlisted
-        } else {
-            JobListing::Unread
-        }
+    }
+
+    pub(crate) fn resolve_job(
+        &self,
+        session_id: &str,
+        fallback: &str,
+        config_dir: Option<&Path>,
+    ) -> (String, JobListing) {
+        let snapshot = self.agents_snapshot(config_dir);
+        let short = snapshot
+            .job_for_session(session_id)
+            .map(|job| job.short_id.as_str())
+            .unwrap_or(fallback);
+        (
+            short.to_string(),
+            JobListing::from_snapshot(&snapshot, short),
+        )
+    }
+
+    pub fn listed_job(&self, short_id: &str, config_dir: Option<&Path>) -> JobListing {
+        JobListing::from_snapshot(&self.agents_snapshot(config_dir), short_id)
     }
 
     /// Add account roots AFTER `at`. HOME's root stays first and is never
@@ -844,6 +873,12 @@ pub struct HarnessFlags<'a> {
     /// resolves its rules at the seam with the role; this is the plain
     /// unrouted path's carrier.
     pub role: Option<&'a str>,
+    /// The basis string the compose answered for the model pin it applied
+    /// (`agents.leads.<scope>`, `agents.leads.default`, `predecessor`,
+    /// `capabilities <harness>`); `None` for a plain spawn, a typed-model
+    /// spawn, or a routed one. The receipt and the row print it only when
+    /// the pinned model actually landed.
+    pub model_basis: Option<&'a str>,
 }
 
 /// The value a fenced passthrough gives one flag (`--flag V`, `--flag=V`, or
@@ -1810,7 +1845,7 @@ fn scan_stdout_for_short_id<R: BufRead>(mut reader: R) -> ShortIdScan {
 /// session reads from its settings `env`. The daemon fork drops the spawning
 /// process env, so `claim_names_current_session` can only see these two
 /// carriers when the settings file hands them over.
-pub(crate) fn worker_identity_env(name: &str) -> Vec<(&'static str, String)> {
+pub(crate) fn worker_identity_env(name: &str, cwd: &Path) -> Vec<(&'static str, String)> {
     let mut pairs = Vec::new();
     if !name.trim().is_empty() {
         pairs.push(("FNO_WORKER_NAME", name.trim().to_string()));
@@ -1820,6 +1855,7 @@ pub(crate) fn worker_identity_env(name: &str) -> Vec<(&'static str, String)> {
             pairs.push(("FNO_NODE_CLAIM_HOLDER", holder));
         }
     }
+    pairs.extend(super::git_identity::pairs_for(cwd));
     pairs
 }
 
@@ -1827,7 +1863,7 @@ pub(crate) fn worker_identity_env(name: &str) -> Vec<(&'static str, String)> {
 /// failure warns and the spawn goes on:
 /// the worker then falls back to the registry rungs, as before.
 fn carry_worker_identity(argv: &mut Vec<String>, name: &str, cwd: &Path) {
-    let pairs = worker_identity_env(name);
+    let pairs = worker_identity_env(name, cwd);
     if pairs.is_empty() {
         return;
     }
@@ -2725,7 +2761,7 @@ fn answer_thread_prompt(
     // A key typed at a worker with no prompt showing becomes a stray turn,
     // so the agents listing must name the wait (the same predicate the
     // prompt-wait watch reads).
-    let showing = crate::claude_roster::read_all_agents_union()
+    let showing = crate::claude_roster::read_all_agents_union_fresh()
         .find(&short)
         .and_then(|row| row.waiting_for.clone())
         .map(|w| w.to_ascii_lowercase().contains("permission"))
@@ -2738,6 +2774,32 @@ fn answer_thread_prompt(
             ),
             2,
         ));
+    }
+    // The holder's own once-answer goes to a waiting PermissionRequest hook
+    // first, so no key reaches the pane; with no hook to take it, the key
+    // path below answers as before.
+    let relayed = caller.human_proof
+        && matches!(answer, "allow_once" | "deny")
+        && entry.harness_session_id.as_deref().is_some_and(|sid| {
+            crate::runtime::hook::permission_relay::hand_answer(home, sid, answer)
+        });
+    if relayed {
+        emit_event(
+            &home.events_jsonl(),
+            "agent_prompt_answered",
+            &[
+                ("name", name.into()),
+                ("answer", answer.into()),
+                ("short_id", short.as_str().into()),
+                ("caller", caller.stamp().into()),
+                ("via", "permission-relay".into()),
+            ],
+        );
+        return Some(AskOutcome {
+            stdout: format!("answered: {answer} through the permission-relay hook on claude thread {short}; no key was typed\n"),
+            stderr: String::new(),
+            exit_code: 0,
+        });
     }
     Some(answer_shown_prompt(
         home,
@@ -3149,10 +3211,19 @@ pub fn dispatch_claude_spawn(
             json_string_ascii(r.provider),
             json_string_ascii(r.model)
         ),
-        (None, Some(m)) => format!(
-            ", \"model\": {}, \"model_basis\": \"requested\"",
-            json_string_ascii(m)
-        ),
+        (None, Some(m)) => match flags.model_basis {
+            // The compose pinned this model; the receipt names the tier
+            // that chose it, never `requested` - the caller typed nothing.
+            Some(basis) => format!(
+                ", \"model\": {}, \"model_basis\": {}",
+                json_string_ascii(m),
+                json_string_ascii(basis)
+            ),
+            None => format!(
+                ", \"model\": {}, \"model_basis\": \"requested\"",
+                json_string_ascii(m)
+            ),
+        },
         (None, None) => ", \"model_basis\": \"lane-default\"".to_string(),
     };
     // append the effective launch dir on the default canonical move
@@ -3190,8 +3261,9 @@ fn push_output_format(argv: &mut Vec<String>, output_format: Option<&str>) {
     }
 }
 
-/// Set to `1` by the front door's `fno agent spawn --mux`: the headless run
-/// keeps a registry row, so it shows in the mux while it runs.
+/// Set to `1` by the front door's `fno agent spawn --mux`: the headless run's
+/// registry row keeps a sideline place in the mux while it runs. Every
+/// headless run has a row; this only says a person asked to watch it.
 pub const SHOW_ROW_ENV: &str = "FNO_SPAWN_SHOW_ROW";
 
 /// Whether a reporting child's row is one a person asked to watch
@@ -3252,10 +3324,10 @@ pub(crate) fn hand_typed_print_run(harness: Option<&str>) -> bool {
 ///
 /// Unlike [`dispatch_claude_spawn`] (the detached `--bg` thread, which returns a
 /// short-id receipt), this runs `claude -p` SYNCHRONOUSLY to completion, prints
-/// the model's reply to stdout, and exits - no registry row, no short-id, no
-/// driveable pane. The child's SessionStart report would mint a row from its
-/// `FNO_AGENT_SELF`, so the child carries [`crate::session_report::NO_ROW_ENV`]
-/// unless [`SHOW_ROW_ENV`] opts in. `claude` never *defaults* to `-p`; this is
+/// the model's reply to stdout, and exits - no short-id, no driveable pane. The
+/// run keeps a registry row from the child's first second to its exit, so the
+/// fleet counts the worker; [`SHOW_ROW_ENV`] only decides whether the row also
+/// holds a sideline place. `claude` never *defaults* to `-p`; this is
 /// the one lane that shells it (Locked Decision 4). `ask` and the relay claude hop keep `--bg`.
 ///
 /// A headless run cannot answer permission prompts, so it always passes
@@ -3375,15 +3447,13 @@ pub fn dispatch_claude_headless(
         cmd.env(BLANK_SLATE_ENV.0, BLANK_SLATE_ENV.1);
     }
     crate::claims::stamp_command_env(&mut cmd, Some(name), "claude", None);
+    crate::spawn::git_identity::stamp(&mut cmd);
     cmd.env("FNO_AGENT_FROM", from_name);
     // The one-shot identity every consumer keys on.
     cmd.env("FNO_AGENT_SUBSTRATE", "headless");
-    // No row unless the caller opted in to watch: the opt-in is this spawn's
-    // alone, so the child never passes it on to a spawn of its own.
-    let keep_row = std::env::var(SHOW_ROW_ENV).ok().as_deref() == Some("1");
-    if !keep_row {
-        cmd.env(crate::session_report::NO_ROW_ENV, name);
-    }
+    // The watch opt-in is this spawn's alone, so the child never passes it on
+    // to a spawn of its own.
+    let watch_row = std::env::var(SHOW_ROW_ENV).ok().as_deref() == Some("1");
     cmd.env_remove(SHOW_ROW_ENV);
     // A `[sandbox] provider = "devcontainer"` spawn runs this lane in the sandbox.
     let mut cmd = crate::sandbox_launch::sandboxed(cmd);
@@ -3422,16 +3492,18 @@ pub fn dispatch_claude_headless(
         Err(e) => return AskOutcome::err(e.to_string(), 127),
     };
     // Stamp the row before the wait, so it exists from the first moment
-    // and carries the pid; without --mux the run keeps no row.
-    if keep_row {
-        crate::runtime::headless_row::stamp_spawn(
-            home,
-            name,
-            "claude",
-            &cwd.to_string_lossy(),
-            child.id(),
-        );
-    }
+    // and carries the pid.
+    crate::runtime::headless_row::stamp_spawn(
+        home,
+        name,
+        "claude",
+        &cwd.to_string_lossy(),
+        child.id(),
+        watch_row,
+    );
+    // If this lane dies before the wait returns, the daemon speaks for it.
+    let child_pid = child.id();
+    crate::runtime::headless_exit_watch::arm(home, name, from_name, child_pid);
 
     // Drain stdout/stderr on their own threads so a filling pipe can never
     // deadlock the bounded wait below (we can't use wait_with_output: it blocks
@@ -3472,28 +3544,33 @@ pub fn dispatch_claude_headless(
     // the --bg launch timeout); with no --timeout the wait is unbounded, as the
     // user asked for no bound. The reader threads above keep the pipes drained.
     // `wait_result` is Some(exit_code) on a real exit, None on a timeout kill.
-    let wait_result: Result<Option<i32>, String> = if let Some(limit) = timeout {
-        let deadline = Instant::now() + limit;
-        loop {
-            match child.try_wait() {
-                Ok(Some(st)) => break Ok(Some(st.code().unwrap_or(1))),
-                Ok(None) => {
-                    if Instant::now() >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break Ok(None);
+    let wait_result: std::io::Result<Option<std::process::ExitStatus>> =
+        if let Some(limit) = timeout {
+            let deadline = Instant::now() + limit;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(st)) => break Ok(Some(st)),
+                    Ok(None) => {
+                        if Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break Ok(None);
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
                     }
-                    std::thread::sleep(Duration::from_millis(50));
+                    Err(e) => break Err(e),
                 }
-                Err(e) => break Err(format!("claude -p wait failed: {}", e)),
             }
-        }
-    } else {
-        child
-            .wait()
-            .map(|st| Some(st.code().unwrap_or(1)))
-            .map_err(|e| format!("claude -p wait failed: {}", e))
+        } else {
+            child.wait().map(Some)
+        };
+    use crate::runtime::headless_exit_notice::{self as exit_notice, HeadlessExit};
+    let exit = match &wait_result {
+        Ok(Some(status)) => Some(HeadlessExit::from_status(*status)),
+        Ok(None) => Some(HeadlessExit::TimedOut),
+        Err(_) => None,
     };
+    let wait_result = wait_result.map(|status| status.map(|st| st.code().unwrap_or(1)));
 
     // Collect output by JOINING the reader/writer threads ONLY on a clean exit.
     // On a timeout-kill we must NOT join: SIGKILL'ing `claude` does not reap a
@@ -3512,7 +3589,7 @@ pub fn dispatch_claude_headless(
         Err(_) => None,        // child state unknown; the sweep settles it
     };
     let outcome = match wait_result {
-        Err(msg) => AskOutcome::err(msg, 1),
+        Err(e) => AskOutcome::err(format!("claude -p wait failed: {e}"), 1),
         Ok(None) => AskOutcome::err(
             format!(
                 "claude -p timed out after {:.1}s",
@@ -3543,8 +3620,10 @@ pub fn dispatch_claude_headless(
     // to produce a code (a timeout kill reads Failed under 124). On a wait
     // ERROR the child's state is unknown, so `observed` is None and no exit
     // stamp rides: the sweep settles the row instead.
-    if keep_row {
-        crate::runtime::headless_row::stamp_exit(home, name, observed);
+    crate::runtime::headless_row::stamp_exit(home, name, observed);
+    if let Some(exit) = exit {
+        exit_notice::notify(from_name, name, exit, &outcome.stdout, &outcome.stderr);
+        crate::runtime::headless_exit_watch::disarm(home, name, child_pid);
     }
     outcome
 }
@@ -4038,9 +4117,11 @@ fn create(
         // dropped (receipt named it, row read None), the exact
         // presence-discarded half of the predicate.
         model: model.filter(|m| !m.is_empty()).map(str::to_string),
+        // A compose pin names its tier; every other stamped model stays the
+        // caller's own request.
         model_basis: model
             .filter(|m| !m.is_empty())
-            .map(|_| "requested".to_string()),
+            .map(|_| flags.model_basis.unwrap_or("requested").to_string()),
         effort: None,
         // v23: the request beside the effect. Only a route names a vendor,
         // so the provider request is the route's or None; model and effort

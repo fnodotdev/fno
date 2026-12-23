@@ -183,62 +183,244 @@ pub(crate) fn is_control(body: &str) -> bool {
 /// token of a header line, or the `id` of an old `<fno_mail id="...">` tag -
 /// or None when the transcript cannot be resolved or read (print-everything
 /// posture).
+#[derive(serde::Deserialize)]
+struct TranscriptRecord {
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default)]
+    timestamp: Option<String>,
+    #[serde(default)]
+    payload: Option<TranscriptPart>,
+    #[serde(default)]
+    attachment: Option<TranscriptPart>,
+}
+
+#[derive(serde::Deserialize)]
+struct TranscriptPart {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(default)]
+    role: Option<String>,
+}
+
+struct TranscriptEvidence {
+    ids: std::collections::HashSet<String>,
+    since: Option<chrono::DateTime<chrono::FixedOffset>>,
+}
+
+fn transcript_path(projects_base: &Path, session: &str) -> Option<PathBuf> {
+    crate::claude_drive::find_transcript_in(projects_base, session)
+        .or_else(|| crate::codex_store::codex_rollout_path(None, session))
+}
+
+fn scan_transcript(path: &Path, limit: Option<u64>, strict: bool) -> Option<TranscriptEvidence> {
+    use std::io::{Seek, SeekFrom};
+    let file = std::fs::File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    let offset = limit.map_or(0, |n| length.saturating_sub(n));
+    let mut reader = std::io::BufReader::new(file);
+    reader.seek(SeekFrom::Start(offset)).ok()?;
+    let mut bytes = Vec::new();
+    if offset > 0 {
+        reader.read_until(b'\n', &mut bytes).ok()?;
+    }
+    let mut evidence = TranscriptEvidence {
+        ids: Default::default(),
+        since: None,
+    };
+    loop {
+        bytes.clear();
+        if reader.read_until(b'\n', &mut bytes).ok()? == 0 {
+            break;
+        }
+        let line = String::from_utf8_lossy(&bytes);
+        let (reached, developer) = if strict {
+            let record = serde_json::from_str::<TranscriptRecord>(&line).ok()?;
+            if evidence.since.is_none() {
+                evidence.since = record
+                    .timestamp
+                    .as_deref()
+                    .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
+            }
+            let developer = record.kind == "response_item"
+                && record
+                    .payload
+                    .as_ref()
+                    .is_some_and(|p| p.role.as_deref() == Some("developer"));
+            let reached = record.kind == "user"
+                || (record.kind == "attachment"
+                    && record.attachment.as_ref().is_some_and(|p| {
+                        matches!(
+                            p.kind.as_deref(),
+                            Some("hook_additional_context" | "queued_command")
+                        )
+                    }))
+                || (matches!(record.kind.as_str(), "response_item" | "event_msg")
+                    && record.payload.as_ref().is_some_and(|p| {
+                        p.role.as_deref() == Some("user")
+                            || p.kind.as_deref() == Some("user_message")
+                    }));
+            (reached, developer)
+        } else {
+            if !line.contains("<fno_mail")
+                && !line.contains("--- from ")
+                && !line.contains(" · ")
+                && !line.contains(", ids ")
+            {
+                continue;
+            }
+            (true, false)
+        };
+        if !reached && !developer {
+            continue;
+        }
+        for seg in line.split(['\n', '"']).flat_map(|s| s.split("\\n")) {
+            let id = if developer {
+                rendered_id(seg)
+            } else {
+                crate::mail_header::delivered_msg_id(seg).or_else(|| rendered_id(seg))
+            };
+            if let Some(id) = id {
+                evidence.ids.insert(id);
+            }
+            for id in crate::mail_header::held_release_fold_ids(seg) {
+                evidence.ids.insert(id);
+            }
+        }
+        if reached && line.contains("<fno_mail") {
+            let unescaped = line.replace("\\\"", "\"");
+            let mut rest = unescaped.as_str();
+            while let Some(pos) = rest.find("<fno_mail") {
+                rest = rest.get(pos..)?;
+                let end = rest
+                    .find('>')
+                    .map(|e| e.min(400))
+                    .unwrap_or(400)
+                    .min(rest.len());
+                let (tag, tail) = rest.split_at_checked(end)?;
+                if let Some(id) = tag.split("id=\"").nth(1).and_then(|s| s.split('"').next()) {
+                    evidence.ids.insert(id.to_string());
+                }
+                rest = tail;
+            }
+        }
+    }
+    Some(evidence)
+}
+
+pub(crate) fn model_present_mail_ids(
+    projects_base: &Path,
+    session: &str,
+) -> Option<std::collections::HashSet<String>> {
+    scan_transcript(&transcript_path(projects_base, session)?, None, true).map(|e| e.ids)
+}
+
 pub(crate) fn present_mail_ids(
     projects_base: &Path,
     session: &str,
 ) -> Option<std::collections::HashSet<String>> {
-    let transcript = crate::claude_drive::find_transcript_in(projects_base, session)?;
-    let file = std::fs::File::open(transcript).ok()?;
-    let mut out = std::collections::HashSet::new();
-    // One JSONL record per physical line; the reader streams line by line so
-    // a long-lived session's multi-hundred-MB transcript never materializes
-    // whole. The prompt-boundary leg runs under a 4s budget, and a full
-    // read plus its escaped-quote copy blew it on the largest transcript:
-    // every line without a marker prefix is skipped after one byte scan.
-    let mut reader = std::io::BufReader::new(file);
-    let mut bytes = Vec::new();
-    loop {
-        bytes.clear();
-        let read = reader.read_until(b'\n', &mut bytes).ok()?;
-        if read == 0 {
-            break;
-        }
-        let line = String::from_utf8_lossy(&bytes);
-        let tag_line = line.contains("<fno_mail");
-        // Three delivered shapes: the rendered `--- from ... id: ... ---`
-        // header, the legacy open tag, and the typed law header
-        // `` `@sender · id` `` a live lane lays down with the body.
-        if !tag_line && !line.contains("--- from ") && !line.contains(" · ") {
-            continue;
-        }
-        // A JSONL record holds delivered text inside one JSON string, its
-        // newlines escaped, so a header never starts a physical line: split
-        // on string quotes and escaped newlines to read each logical line.
-        for seg in line.split(['\n', '"']).flat_map(|s| s.split("\\n")) {
-            if let Some(id) = crate::mail_header::delivered_msg_id(seg).or_else(|| rendered_id(seg))
-            {
-                out.insert(id);
-            }
-        }
-        if !tag_line {
-            continue;
-        }
-        let unescaped = line.replace("\\\"", "\"");
-        let mut rest = unescaped.as_str();
-        while let Some(pos) = rest.find("<fno_mail") {
-            rest = &rest[pos..];
-            let end = rest.find('>').map(|e| e.min(400)).unwrap_or(400);
-            let tag = &rest[..end.min(rest.len())];
-            if let Some(id_pos) = tag.find("id=\"") {
-                let id = &tag[id_pos + 4..];
-                if let Some(close) = id.find('"') {
-                    out.insert(id[..close].to_string());
-                }
-            }
-            rest = &rest[end.min(rest.len())..];
+    scan_transcript(
+        &crate::claude_drive::find_transcript_in(projects_base, session)?,
+        None,
+        false,
+    )
+    .map(|e| e.ids)
+}
+
+/// Hosted receipts are retried only after a bounded transcript proves absence.
+pub(crate) fn recoverable_hosted<'a>(
+    bus_dir: &Path,
+    msgs: &'a [Value],
+    session: &str,
+    projects_base: &Path,
+) -> Vec<&'a Value> {
+    #[derive(serde::Deserialize)]
+    struct Receipt {
+        #[serde(default)]
+        meta: Option<ReceiptMeta>,
+    }
+    #[derive(serde::Deserialize)]
+    struct ReceiptMeta {
+        #[serde(default)]
+        to_session: Option<String>,
+    }
+    let empty = Vec::new();
+    if !session
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return empty;
+    }
+    let path = bus_dir
+        .join("cursors")
+        .join(format!("{session}.hosted-recovery-start"));
+    if let Some(parent) = path.parent() {
+        if std::fs::create_dir_all(parent).is_err() {
+            return empty;
         }
     }
-    Some(out)
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        use std::io::Write as _;
+        if file
+            .write_all(chrono::Utc::now().to_rfc3339().as_bytes())
+            .is_err()
+        {
+            return empty;
+        }
+    }
+    let Some(start) = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s.trim()).ok())
+    else {
+        return empty;
+    };
+    let hosted: std::collections::HashSet<&str> = msgs
+        .iter()
+        .filter(|m| {
+            if crate::bus_read::str_field(m, "delivery") != "hosted" {
+                return false;
+            }
+            crate::bus_read::str_field(m, "to") == session
+                || serde_json::from_value::<Receipt>(Value::clone(m))
+                    .ok()
+                    .and_then(|r| r.meta)
+                    .and_then(|m| m.to_session)
+                    .as_deref()
+                    == Some(session)
+        })
+        .map(|m| crate::bus_read::str_field(m, "id"))
+        .collect();
+    if hosted.is_empty() {
+        return empty;
+    }
+    let Some(evidence) = transcript_path(projects_base, session)
+        .and_then(|p| scan_transcript(&p, Some(4 * 1024 * 1024), true))
+    else {
+        return empty;
+    };
+    let Some(since) = evidence.since else {
+        return empty;
+    };
+    let old_enough = chrono::Utc::now() - chrono::Duration::minutes(10);
+    let withdrawn = withdrawn_ids(msgs);
+    let mut seen = std::collections::HashSet::new();
+    msgs.iter()
+        .filter(|m| {
+            let id = crate::bus_read::str_field(m, "id");
+            let ts = chrono::DateTime::parse_from_rfc3339(crate::bus_read::str_field(m, "ts")).ok();
+            deliverable(m)
+                && !id.is_empty()
+                && hosted.contains(id)
+                && !withdrawn.contains(id)
+                && !evidence.ids.contains(id)
+                && ts.is_some_and(|t| t >= start && t >= since && t <= old_enough)
+                && seen.insert(id)
+        })
+        .collect()
 }
 
 /// The id of a `--- from <sender> (<ts>)  id:<id> ---` line, the header
@@ -246,7 +428,7 @@ pub(crate) fn present_mail_ids(
 fn rendered_id(seg: &str) -> Option<String> {
     let inner = seg.trim().strip_prefix("--- from ")?.strip_suffix(" ---")?;
     let (_, id) = inner.rsplit_once("  id:")?;
-    (!id.is_empty() && !id.contains(char::is_whitespace)).then(|| id.to_string())
+    (!id.is_empty() && !id.contains(char::is_whitespace)).then(|| crate::numbers::mail_hash(id))
 }
 
 /// The defang `mail.landed._defang_reminder` applies: a body cannot close
@@ -435,7 +617,8 @@ pub(crate) fn tool_boundary(
     };
     // A control row this pass already landed is not rendered twice.
     let landed: Vec<String> = control.iter().flat_map(|c| c.ids.clone()).collect();
-    let pending = live.then(|| notify::pending(bus_dir, &msgs, session, projects_base, &landed));
+    let pending =
+        live.then(|| notify::pending(bus_dir, &msgs, session, projects_base, &landed, false));
     let mut parts: Vec<String> = control.into_iter().map(|c| c.context).collect();
     let mut system = None;
     if let Some(p) = pending.as_ref().filter(|p| !p.lines.is_empty()) {
@@ -529,7 +712,8 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
             let ts = m.get("ts").and_then(Value::as_str).unwrap_or("");
             let body = m.get("body").and_then(Value::as_str).unwrap_or("");
             rendered.push(format!(
-                "\n--- from {from} ({ts})  id:{id} ---\n{}",
+                "\n--- from {from} ({ts})  id:{} ---\n{}",
+                crate::numbers::mail_token(id),
                 body.trim_end_matches('\n')
             ));
             ids.push(id.to_string());

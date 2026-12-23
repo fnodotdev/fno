@@ -1176,7 +1176,7 @@ fn parse_wave_operation_args(
 /// Transport entrypoint: `fno-agent wave check|fork|join ...`.
 pub fn run(args: &[String]) -> i32 {
     let Some(command) = args.first().map(String::as_str) else {
-        eprintln!("usage: fno-agent wave check|fork|join|ready|emit-boundary|product-gate|constraints ...");
+        eprintln!("usage: fno-agent wave check|fork|join|ready|start|emit-boundary|product-gate|constraints ...");
         return 2;
     };
     let rest = &args[1..];
@@ -1218,6 +1218,66 @@ pub fn run(args: &[String]) -> i32 {
             } else {
                 1
             }
+        }
+    }
+}
+
+/// How many live rows still missing `waves_declared` one write backfills.
+/// Each parse reads a plan file inside the graph lock, so the backfill
+/// spreads over the first writes instead of parsing every bound plan in one.
+const WAVES_BACKFILL_PER_WRITE: usize = 50;
+
+/// Stamp `waves_declared`, the bound plan's declared wave count, for the HQ
+/// planning column. A bind, a rebind or a status move parses at once: a
+/// blueprint often writes the strategy after the bind, and its move to ready
+/// re-reads it. A live row still missing the field backfills a bounded few
+/// per write; a done or superseded row is never backfilled. A plan that
+/// declares no waves stamps 0, so it is not parsed again; a row with no plan
+/// drops the field.
+pub(crate) fn stamp_waves_declared(raw: &[serde_json::Value], entries: &mut [serde_json::Value]) {
+    use crate::backlog::row_facts::{key, str_field};
+    use serde_json::Value as Json;
+    let text = |e: &Json, k: &str| str_field(e, k).map(str::to_string);
+    let before: BTreeMap<String, (Option<String>, Option<String>)> = raw
+        .iter()
+        .filter_map(|e| {
+            Some((
+                text(e, key::ID)?,
+                (text(e, key::PLAN_PATH), text(e, key::STATUS)),
+            ))
+        })
+        .collect();
+    let mut backfill = WAVES_BACKFILL_PER_WRITE;
+    for entry in entries.iter_mut() {
+        let plan = text(&*entry, key::PLAN_PATH).filter(|p| !p.is_empty());
+        let Some(plan) = plan else {
+            if let Some(obj) = entry.as_object_mut() {
+                obj.remove(key::WAVES_DECLARED);
+                obj.remove("current_wave");
+            }
+            continue;
+        };
+        let now = (Some(plan), text(&*entry, key::STATUS));
+        let id = text(&*entry, key::ID).unwrap_or_default();
+        if before.get(&id).is_some_and(|old| old.0 != now.0) {
+            if let Some(obj) = entry.as_object_mut() {
+                obj.remove("current_wave");
+            }
+        }
+        let moved = before.get(&id) != Some(&now);
+        let missing = entry.get(key::WAVES_DECLARED).is_none();
+        let live = !crate::graph_store::is_terminal_entry(entry);
+        if !moved && !(missing && live && backfill > 0) {
+            continue;
+        }
+        if !moved {
+            backfill -= 1;
+        }
+        let count = crate::backlog_ready::resolve_plan_probe(entry)
+            .and_then(|p| declared_wave_count(&p))
+            .unwrap_or(0);
+        if let Some(obj) = entry.as_object_mut() {
+            obj.insert(key::WAVES_DECLARED.into(), Json::from(count));
         }
     }
 }

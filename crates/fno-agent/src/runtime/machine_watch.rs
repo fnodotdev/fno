@@ -810,7 +810,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     let flag = Arc::clone(&arm.in_flight);
     let state = Arc::clone(&arm.state);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "machine_watch", interval);
         // Resume tests an expired hold paused; pause a test started mid-hold.
         if let Err(error) = crate::test_hold::reconcile(&home) {
             tracing::warn!(%error, "test hold reconcile failed");
@@ -959,8 +959,9 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
                     match source {
                         crate::machine_load::LoadSource::Fleet => {
                             // fno's own load: reap its orphan test binaries
-                            // first, then demote its live workers, then
-                            // today's tests-first hold and the brake.
+                            // first, then today's tests-first hold and the
+                            // brake. Workers keep their priority: a lowered
+                            // one gets under 1 percent of a core.
                             let reaped = crate::orphan_reap::reap_sweep_once(
                                 true,
                                 crate::orphan_reap::min_elapsed_secs(&cwd),
@@ -973,14 +974,6 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
                                 let emitter =
                                     crate::events::EventEmitter::new(home.events_jsonl(), "daemon");
                                 crate::orphan_reap::emit_reap_events(&reaped, &emitter);
-                            }
-                            let mut warnings = Vec::new();
-                            for row in
-                                crate::spawn_gate::live_rows(&home.registry_json(), &mut warnings)
-                            {
-                                if let Some(pid) = row.pid {
-                                    crate::spawn_gate::qos_demote_pid(&cwd, pid);
-                                }
                             }
                             // Tests yield first: with no stop armed, a
                             // runaway holds tests and brakes nothing else
@@ -1074,9 +1067,10 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
         );
         // Outside-load asks: apply each fresh answer once, and the first
         // calm tick resumes what a pause held.
-        if let Some(applied) = crate::machine_load::poll_answers(&home, &cwd) {
+        if let Some(applied) = crate::machine_load::poll_answers(&home, &cwd, &journal) {
             tracing::info!(applied = %applied, "machine-load answer applied");
         }
+        crate::machine_load::lift_background_band(&home, &journal);
         if outcome.verdict == "calm" {
             if let Some(resumed) = crate::machine_load::resume_paused() {
                 tracing::info!(resumed = %resumed, "paused pids resumed");

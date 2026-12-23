@@ -291,6 +291,98 @@ fn composer_replays_the_goldens() {
         let (verdict, code, _counts) = verdict_for(&generic_ci_rollup(&rollup));
         assert_eq!((verdict.as_str(), code), expected, "failed status verdict");
     }
+
+    {
+        for (name, expected) in [
+            ("green_settled", "green"),
+            ("pending_mixed", "pending"),
+            ("red_detailed_capped", "red"),
+        ] {
+            let probe = FakeGh::from_fixture(name);
+            let (_, payload) =
+                merge_checks_payload(&probe, Path::new("/tmp"), "Owner/Repo", 42).unwrap();
+            assert_eq!(
+                payload.pointer("/verdict"),
+                Some(&json!(expected)),
+                "{name}"
+            );
+            assert!(payload.get("ready").is_none());
+            assert!(payload.get("merge_decision").is_none());
+        }
+        let probe = FakeGh::refusing(r#"{"resources":{}}"#);
+        assert!(merge_checks_payload(&probe, Path::new("/tmp"), "Owner/Repo", 42).is_err());
+    }
+}
+
+/// The ci-required aggregate is GitHub's own AND of the required set, so a
+/// settled-success aggregate anchors green while a sibling row still reads
+/// pending. The REST-shaped rows carry the workflow key and the GraphQL-shaped
+/// rows do not (premise P5): the anchor keys on the name arm either way.
+/// Absent, pending, or failed aggregates keep today's verdict, and a failing
+/// sibling still reads red.
+#[test]
+fn the_ci_required_aggregate_anchors_green_over_pending_siblings() {
+    let rest_aggregate = json!({
+        "name": "ci-required",
+        "workflow": ".github/workflows/ci-required.yml",
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS",
+        "startedAt": "2026-12-09T23:41:53Z",
+    });
+    let graphql_aggregate = json!({
+        "name": "ci-required",
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS",
+        "startedAt": "2026-12-09T23:41:53Z",
+        "detailsUrl": "https://github.com/fnodotdev/fno/actions/runs/1",
+    });
+    let pending_sibling = json!({
+        "name": "docs",
+        "workflow": ".github/workflows/docs.yml",
+        "status": "IN_PROGRESS",
+        "startedAt": "2026-12-09T23:40:00Z",
+    });
+    let graphql_sibling = json!({
+        "name": "docs",
+        "status": "QUEUED",
+        "startedAt": "2026-12-09T23:40:00Z",
+    });
+    for (rollup, expected) in [
+        (
+            vec![rest_aggregate.clone(), pending_sibling.clone()],
+            ("green", 0, true),
+        ),
+        (vec![pending_sibling.clone()], ("pending", 2, false)),
+        (
+            vec![
+                rest_aggregate.clone(),
+                json!({"name": "docs", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-12-09T23:39:00Z"}),
+            ],
+            ("red", 1, false),
+        ),
+        (
+            vec![
+                json!({"name": "ci-required", "status": "IN_PROGRESS", "startedAt": "2026-12-09T23:41:00Z"}),
+                pending_sibling.clone(),
+            ],
+            ("pending", 2, false),
+        ),
+        (vec![graphql_aggregate, graphql_sibling], ("green", 0, true)),
+    ] {
+        let (verdict, code, counts) = verdict_for(&generic_ci_rollup(&rollup));
+        assert_eq!(
+            (verdict.as_str(), code),
+            (expected.0, expected.1),
+            "aggregate anchor verdict"
+        );
+        assert_eq!(
+            counts
+                .pointer("/aggregate_anchored")
+                .and_then(Value::as_bool),
+            Some(expected.2),
+            "aggregate anchor flag"
+        );
+    }
 }
 
 /// A cancelled run whose jobs started after the passing run's jobs must not
@@ -645,5 +737,97 @@ fn a_rate_limited_read_answers_through_the_graphql_route() {
             .iter()
             .any(|a| a.contains(&"api".to_string()) && a.contains(&"graphql".to_string())),
         "the graphql route ran: {calls:?}"
+    );
+}
+
+/// A red made only of the ci-required aggregate under a live owner hold reads
+/// code green plus the hold; a real failing row beside it stays a bare red.
+#[test]
+fn a_hold_only_red_reports_code_green_and_the_hold() {
+    let compose = |rollup: Value, blockers: Value| {
+        let inputs = crate::pr_status::compose::ComposeInputs {
+            pr: "1346".to_string(),
+            pr_json: json!({
+                "number": 1346,
+                "state": "OPEN",
+                "headRefOid": "9d52b776efb6ff12bed70be16ed4e4617a394be2",
+                "statusCheckRollup": rollup,
+            }),
+            rerun_recovery: Value::Null,
+            branch_history: Value::Null,
+            optional_reviews: Value::Null,
+            coverage_row: Value::Null,
+            hold_reason: Value::Null,
+            review_activity: Value::Null,
+            receipt: json!({"blockers": blockers}),
+            github_merge_blockers: Value::Null,
+            merge_authority: Value::Null,
+            merge_execution: Value::Null,
+            failures: Value::Null,
+            review_lane: false,
+            platform_incident: Value::Null,
+            ci_tier_keeper: Value::Null,
+            ci_unmeasured: Value::Null,
+            runs_fingerprint: Value::Null,
+        };
+        crate::pr_status::compose::compose_payload(&inputs)
+    };
+    let code_ok = json!({"name": "build", "workflow": "ci", "status": "COMPLETED", "conclusion": "SUCCESS", "startedAt": "2026-12-17T08:00:00Z", "completedAt": "2026-12-17T08:05:00Z"});
+    let aggregate = json!({"name": "ci-required", "workflow": "ci-required", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-12-17T08:06:00Z", "completedAt": "2026-12-17T08:06:05Z"});
+    let code_bad = json!({"name": "build", "workflow": "ci", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-12-17T08:00:00Z", "completedAt": "2026-12-17T08:05:00Z"});
+    let hold = json!([{"code": "pr_hold", "class": "held", "detail": "the owner holds PR #1346"}]);
+
+    let (exit, payload, stderr) = compose(json!([code_ok, aggregate]), hold.clone());
+    assert_eq!(exit, 1, "the CI exit code is untouched");
+    assert_eq!(payload.pointer("/verdict"), Some(&json!("red")));
+    assert_eq!(payload.pointer("/code_verdict"), Some(&json!("green")));
+    assert_eq!(
+        payload.pointer("/ci_hold"),
+        Some(&json!("the owner holds PR #1346"))
+    );
+    assert!(
+        stderr
+            .first()
+            .is_some_and(|line| line.contains("red(code green, HELD by pr-hold)")),
+        "{stderr:?}"
+    );
+
+    let (_, payload, _) = compose(json!([code_bad, aggregate]), hold);
+    assert_eq!(
+        payload.pointer("/ci_hold"),
+        None,
+        "a real failure stays a bare red"
+    );
+    let (_, payload, _) = compose(json!([code_ok, aggregate]), json!([]));
+    assert_eq!(payload.pointer("/ci_hold"), None, "no hold, no hold fact");
+}
+
+#[test]
+fn rerun_recovery_reads_each_earlier_attempt_by_number() {
+    struct AttemptGh(std::sync::Mutex<Vec<String>>);
+    impl GhProbe for AttemptGh {
+        fn run_gh(&self, _cwd: &Path, args: &[String]) -> GhReply {
+            let path = args.get(1).cloned().unwrap_or_default();
+            self.0.lock().unwrap().push(path.clone());
+            let body = if path.ends_with("/runs/7/attempts/1") {
+                json!({"run_attempt": 1, "conclusion": "failure"})
+            } else if path.ends_with("/runs/7/attempts/1/jobs?per_page=100") {
+                json!({"jobs": [{"name": "cargo test", "conclusion": "failure"}]})
+            } else {
+                return Ok((false, String::new(), "gh: Not Found (HTTP 404)".into()));
+            };
+            Ok((true, body.to_string(), String::new()))
+        }
+    }
+    let gh = AttemptGh(std::sync::Mutex::new(Vec::new()));
+    let runs = [json!({"id": 7, "conclusion": "success", "run_attempt": 2})];
+    let fact = seams::rerun_recovery(&gh, Path::new("."), "o/r", "abc", Some(&runs[..]), None);
+    assert_eq!(fact, json!({"recovered": true, "failed": ["cargo test"]}));
+    assert_eq!(
+        *gh.0.lock().unwrap(),
+        [
+            "repos/o/r/actions/runs/7/attempts/1",
+            "repos/o/r/actions/runs/7/attempts/1/jobs?per_page=100"
+        ]
     );
 }

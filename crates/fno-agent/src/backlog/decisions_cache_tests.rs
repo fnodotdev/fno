@@ -72,7 +72,7 @@ fn scheme_subjects_skip_the_graph_read_but_node_ids_keep_it() {
     // The branch is structural: scheme-shaped subjects answer with no
     // entries, and the function delegates everything else. Assert the
     // skip arm directly through a colon subject on the law lane.
-    let entries = entries_for(Some("pr-hold:o/r#7"), Some("law"));
+    let entries = entries_for(Some("pr-hold:o/r#7"), None);
     assert!(
         entries.is_none(),
         "scheme subject on the law lane skips the read"
@@ -87,17 +87,27 @@ fn scheme_subjects_skip_the_graph_read_but_node_ids_keep_it() {
 }
 
 #[test]
-fn store_key_changes_when_a_store_file_moves() {
-    let dir = std::env::temp_dir().join(format!("x51c4-key-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let graph = dir.join("graph.db");
-    std::fs::write(&graph, b"one").unwrap();
-    let jsonl = dir.join("decisions.jsonl");
-    let before = store_key(&graph, &jsonl);
-    std::fs::write(&graph, b"one-two-three").unwrap();
-    let after = store_key(&graph, &jsonl);
-    assert_ne!(before, after, "a rewritten store file invalidates the key");
-    let _ = std::fs::remove_dir_all(&dir);
+fn exact_hold_subject_keeps_node_expiry_reads_without_unrelated_reads() {
+    let rows = vec![json!({
+        "subject": "pr-hold:o/r#8",
+        "lane": "coord",
+        "expiry_ref": {"kind": "node", "node_id": "x-0001"}
+    })];
+    assert!(!super::super::decisions_cli::any_row_reads_graph(
+        &rows,
+        Some("pr-hold:o/r#7"),
+        None
+    ));
+    assert!(super::super::decisions_cli::any_row_reads_graph(
+        &rows,
+        Some("  PR-HOLD:O/R#8  "),
+        None
+    ));
+    assert!(super::super::decisions_cli::any_row_reads_graph(
+        &rows,
+        Some("node-alias"),
+        None
+    ));
 }
 
 #[test]
@@ -179,31 +189,135 @@ fn cache_render_parity_with_the_full_read() {
 }
 
 #[test]
-fn graph_slot_serves_repeated_reads_and_rebuilds_on_a_key_change() {
-    // The graph slot answers every ask under one key from one read, and
-    // a key change rebuilds: the merge gate's per-PR law listing costs
-    // one graph read per store version, not one per PR.
-    let lock = crate::claims::test_env_lock()
+fn the_store_key_moves_on_a_decision_or_a_certificate_and_on_no_other_graph_write() {
+    let _lock = crate::claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let count = std::cell::Cell::new(0usize);
-    let read = || {
-        count.set(count.get() + 1);
-        Ok(vec![json!({"subject": "fixture"})])
+    let dir = tempfile::tempdir().unwrap();
+    let _home =
+        crate::claims::EnvVarGuard::set(crate::paths::HOME_ENV, dir.path().to_str().unwrap());
+    let graph = dir.path().join("graph.json");
+    let jsonl = dir.path().join("decisions.jsonl");
+    let store = crate::backlog::api::Store::new(&graph);
+    let ruling = |id: &str| {
+        json!({"type": "operator_decision", "ts": "2026-10-30T00:00:00Z", "source": "backlog",
+               "data": {"decision_id": id, "subject": "pr-hold:o/r#7", "decision": "hold",
+                        "authority_source": "operator"}})
     };
-    let key = store_key(
-        Path::new("/graph-cache-fixture/graph.db"),
-        Path::new("/graph-cache-fixture/decisions.jsonl"),
+    let ids = || match live_at(&graph, &jsonl) {
+        Ok(index) => index
+            .rows
+            .iter()
+            .filter_map(|row| row.pointer("/decision_id")?.as_str().map(str::to_string))
+            .collect::<Vec<_>>(),
+        Err(reason) => panic!("live rulings read: {reason}"),
+    };
+    let cached_ids = || match store_rows_at(&graph, &jsonl) {
+        StoreRead::Rows(rows, _) => rows
+            .iter()
+            .filter_map(|row| row.pointer("/decision_id")?.as_str().map(str::to_string))
+            .collect::<Vec<_>>(),
+        StoreRead::Unreadable(reason) => panic!("the store reads: {reason}"),
+    };
+    crate::backlog::api::decision_record(&store, ruling("d-00000001")).unwrap();
+    let first = store_key(&graph, &jsonl).expect("a readable table has a key");
+    assert_eq!(ids(), ["d-00000001"]);
+    assert_eq!(ids(), cached_ids());
+
+    let node = json!({"id": "x-0001", "slug": "x-0001", "title": "n", "type": "feature",
+                      "status": "idea", "priority": "p2"});
+    crate::graph_store::seed_rows(&graph, &[node]).unwrap();
+    assert!(store_key(&graph, &jsonl) == Some(first.clone()));
+
+    crate::backlog::api::decision_record(&store, ruling("d-00000002")).unwrap();
+    assert!(store_key(&graph, &jsonl) != Some(first));
+    assert_eq!(ids(), ["d-00000001", "d-00000002"]);
+
+    // Installing a certificate writes no decision, yet it withholds the
+    // global law this machine's user never signed.
+    let unsigned = json!({"type": "operator_decision", "ts": "2026-11-04T00:00:00Z",
+                          "source": "backlog",
+                          "data": {"decision_id": "d-00000003", "subject": "topic",
+                                   "decision": "Ruling.", "authority_source": "operator",
+                                   "scope": "global"}});
+    crate::backlog::api::decision_record(&store, unsigned).unwrap();
+    assert_eq!(ids(), ["d-00000001", "d-00000002", "d-00000003"]);
+    let user_key =
+        crate::machine_key::MachineKey::load_or_create(&dir.path().join("user.pk8")).unwrap();
+    let own = crate::machine_key::own().unwrap().public_key();
+    std::fs::write(
+        crate::machine_key::cert_path(dir.path()),
+        crate::machine_key::mint_cert(&user_key, "jason", &own, 1),
+    )
+    .unwrap();
+    assert_eq!(ids(), ["d-00000001", "d-00000002"]);
+}
+
+#[test]
+fn cached_closure_keeps_a_newly_closed_hold_and_unreadable_graph_keeps_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = dir.path().join("graph.json");
+    let hold = || crate::decision_index::Index {
+        rows: vec![
+            json!({"subject": "topic", "expiry_ref": {"kind": "node", "node_id": "x-0001"}}),
+        ],
+        damaged: 0,
+    };
+    let mut unreadable = hold();
+    crate::decision_index::drop_expired_cached(&mut unreadable, &graph);
+    assert_eq!(unreadable.rows.len(), 1);
+    let node = json!({"id": "x-0001", "slug": "x-0001", "title": "n", "type": "feature", "status": "idea", "priority": "p2"});
+    crate::graph_store::seed_rows(&graph, &[node.clone()]).unwrap();
+    let mut first = hold();
+    crate::decision_index::drop_expired_cached(&mut first, &graph);
+    assert_eq!(first.rows.len(), 1);
+    let mut closed = node;
+    closed
+        .as_object_mut()
+        .expect("node fixture is an object")
+        .extend([
+            ("completed_at".into(), json!("2026-12-19T00:00:00Z")),
+            ("status".into(), json!("done")),
+        ]);
+    crate::graph_store::seed_rows(&graph, &[closed]).unwrap();
+    let mut cached = hold();
+    crate::decision_index::drop_expired_cached(&mut cached, &graph);
+    assert_eq!(
+        cached.rows.len(),
+        1,
+        "a cached open row keeps the hold longer"
     );
-    let _first = graph_from_cache(key.clone(), read).unwrap();
-    assert_eq!(count.get(), 1, "the first ask reads");
-    let _second = graph_from_cache(key.clone(), read).unwrap();
-    assert_eq!(count.get(), 1, "a same-key ask answers from the slot");
-    let other = store_key(
-        Path::new("/graph-cache-fixture/other/graph.db"),
-        Path::new("/graph-cache-fixture/other/decisions.jsonl"),
+    let mut exact = hold();
+    crate::decision_index::drop_expired(&mut exact, &graph);
+    assert!(
+        exact.rows.is_empty(),
+        "the exact reader sees the closed node"
     );
-    let _third = graph_from_cache(other, read).unwrap();
-    assert_eq!(count.get(), 2, "a key change rebuilds");
-    drop(lock);
+}
+
+#[test]
+fn cached_closed_verdict_does_not_expire_a_hold_after_reopening() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = dir.path().join("graph.json");
+    let mut node = json!({"id": "x-0001", "slug": "x-0001", "title": "n", "type": "feature", "status": "done", "priority": "p2", "completed_at": "2026-12-19T00:00:00Z"});
+    crate::graph_store::seed_rows(&graph, &[node.clone()]).unwrap();
+    let hold = || crate::decision_index::Index {
+        rows: vec![
+            json!({"subject": "topic", "expiry_ref": {"kind": "node", "node_id": "x-0001"}}),
+        ],
+        damaged: 0,
+    };
+    let mut closed = hold();
+    crate::decision_index::drop_expired_cached(&mut closed, &graph);
+    assert!(closed.rows.is_empty());
+    node.as_object_mut()
+        .expect("node fixture is an object")
+        .extend([
+            ("status".into(), json!("idea")),
+            ("completed_at".into(), Value::Null),
+        ]);
+    crate::graph_store::seed_rows(&graph, &[node]).unwrap();
+    let mut reopened = hold();
+    crate::decision_index::drop_expired_cached(&mut reopened, &graph);
+    assert_eq!(reopened.rows.len(), 1);
 }

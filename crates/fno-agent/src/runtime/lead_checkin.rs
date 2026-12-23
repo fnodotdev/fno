@@ -8,8 +8,7 @@
 //!
 //! Python resolves the paths Python owns (journals, graph, handoffs, FAQs)
 //! and relays here, the same split `lead-history` applies; the caller's
-//! team scope, level and board state are resolved NATIVELY when `--scope`
-//! is not passed (the scope fold's `resolve_scope`); the gather and
+//! team scope, level and board state use the native scope resolver; the gather and
 //! the row write are native so the Python-tree ratchet holds. The scope fold
 //! is the `org-fold` fold in process, the previous row comes through the
 //! `lead-history` scan, and the board is the `board` payload read in
@@ -166,6 +165,7 @@ fn run_capture_within(
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("{}: {e}", prog.to_string_lossy()))?;
+    crate::runtime::arm_pass::note_launch();
     // The pipes drain on threads while the deadline polls: a child whose
     // output fills a pipe buffer must never block on write, or the deadline
     // would kill a healthy call that only needed its reader.
@@ -602,7 +602,10 @@ fn epic_line(org: &Value) -> String {
 }
 
 fn r_capacity() -> Result<Value, String> {
-    let (_, out, err) = fno_command(&["doctor", "footprint", "--json"])?;
+    // The cause-only door: the beat reads only the admission verdict, and
+    // the full readout also times three binary launches, which crawl for
+    // tens of seconds on a machine whose exec assessment is saturated.
+    let (_, out, err) = fno_command(&["doctor", "footprint", "--json", "--cause-only"])?;
     if out.trim().is_empty() {
         return Err(format!("footprint unavailable: {}", stderr_cause(&err)));
     }
@@ -1154,6 +1157,8 @@ fn r_boot_revival() -> Result<Value, String> {
 struct Beat {
     board: Result<Value, String>,
     folded: Result<Value, String>,
+    /// The start commands a `--pick` answer still settles.
+    answered: std::collections::HashSet<String>,
 }
 
 /// Spawn one beat read on a detached thread: a spawn failure closes the
@@ -1440,6 +1445,7 @@ fn collect_readings(
         let idea_children = idea_children.clone();
         let seat_rows = std::sync::Arc::clone(rows);
         let seat_level = ctx.level;
+        let answered = beat.answered.clone();
         let idea_rows: Vec<Value> = idea_children
             .as_ref()
             .ok()
@@ -1467,9 +1473,7 @@ fn collect_readings(
             )
             .share
             .ok_or_else(|| "lead share unreadable".to_string());
-            let floor = crate::agents_config::config_lookup(&cwd, &["dispatch", "blueprint_floor"])
-                .and_then(|v| v.as_str().map(str::to_string))
-                .unwrap_or_else(|| crate::backlog_ready::DEFAULT_BLUEPRINT_FLOOR.to_string());
+            let floor = crate::backlog_ready::blueprint_floor_for(&cwd);
             let other_owned = crate::lead_checkin_blueprint::other_owned_scopes(&folded, &scope);
             let seat = crate::lead_checkin_blueprint::seat_leads(
                 &scope,
@@ -1478,6 +1482,15 @@ fn collect_readings(
                 folded.as_ref().ok(),
                 board.as_ref().ok(),
             );
+            let teams = crate::territory::live_teams(&home.registry_json()).map_err(|e| e.0)?;
+            let outside = crate::lead_checkin_blueprint::OutsideView {
+                held: crate::lead_checkin_blueprint::held_near(
+                    folded.as_ref().ok(),
+                    seat_level,
+                    &teams,
+                ),
+                answered,
+            };
             crate::lead_checkin_blueprint::r_blueprint(
                 &board,
                 &cwd,
@@ -1497,6 +1510,7 @@ fn collect_readings(
                 &seat,
                 &scope,
                 &seat_rows,
+                &outside,
             )
         }
     });
@@ -1564,10 +1578,13 @@ fn collect_readings(
         let workers_payload = workers_payload.clone();
         let scope_ids = scope_ids.clone();
         let cwd = cwd.clone();
+        let portfolio = ctx.level == Some(0);
         move || {
             let top = workers_payload.as_ref().ok();
             match (top, scope_ids.as_ref()) {
-                (Some(top), Ok(ids)) => crate::lead_answers::quiet_reading(Some(top), ids, &cwd),
+                (Some(top), Ok(ids)) => {
+                    crate::lead_answers::quiet_reading(Some(top), (!portfolio).then_some(ids), &cwd)
+                }
                 (None, _) => Err("the workers reading failed; quiet workers are unreadable".into()),
                 (_, Err(e)) => Err(e.clone()),
             }
@@ -1646,13 +1663,41 @@ fn build_data(readings: &[Reading], scope: &str) -> Map<String, Value> {
             "blueprint_target_ready".into(),
             bp.value["target_ready"].clone(),
         );
+        let tail = de::parse::<de::BlueprintTail>(&bp.value);
         data.insert(
             "blueprint_plan_ready".into(),
-            de::parse::<de::BlueprintTail>(&bp.value)
-                .plan_ready
-                .unwrap_or(Value::Null),
+            tail.plan_ready.unwrap_or(Value::Null),
         );
-        data.insert("blueprint_skips".into(), bp.value["skips"].clone());
+        let skips = &tail.skips;
+        let mut missing = Map::new();
+        let mut samples = Vec::new();
+        for skip in skips {
+            let reason = s_str(skip, "reason").unwrap_or("");
+            let mut codes = Vec::new();
+            for (needle, field) in [
+                ("--done-means is required", "done_means"),
+                ("--audience is required", "audience"),
+                ("--audience customers needs its persona", "persona"),
+            ] {
+                if reason.contains(needle) {
+                    let count = missing.entry(field.to_string()).or_insert(json!(0));
+                    *count = json!(count.as_u64().unwrap_or(0) + 1);
+                    codes.push(field);
+                }
+            }
+            if samples.len() < 10 {
+                let id = s_str(skip, "id")
+                    .unwrap_or("")
+                    .chars()
+                    .take(128)
+                    .collect::<String>();
+                samples.push(json!({"id": id, "reason": if codes.is_empty() { "other".to_string() } else { codes.join(",") }}));
+            }
+        }
+        data.insert(
+            "blueprint_skips".into(),
+            json!({"total": skips.len(), "missing_fields": missing, "samples": samples}),
+        );
         // The idle-scope attention reads these; deliberately NOT diff keys
         // (NUMERIC_DIFF_KEYS), so every historical baseline stays measurable.
         data.insert(
@@ -2810,7 +2855,7 @@ fn render_lines_with(
             lines.push(format!("vs last beat ({ts}): {}", parts.join(", ")));
         }
     }
-    lines.extend(crate::lead_checkin_pick::lines(data));
+    lines.extend(crate::lead_checkin_pick::titled_lines(data, lineup.graph));
     lines.push(format!("change: {change}"));
     // The beat closes on the report rule (verify-footnotes sections 2 and
     // 3), so the lead re-reads it before composing the report from these
@@ -2973,8 +3018,7 @@ fn finish_checkin(
 // entry
 
 /// Fill in the caller-team inputs the retired Python shell used to resolve:
-/// the scope when `--scope` was not passed (refusing when the team cannot
-/// be resolved), the team level from the registry row holding that scope,
+/// the scope and any granted role, the team level from its registry row,
 /// and the board-state manifest for the named scope when one exists. The
 /// registry read tolerates unknown keys, so a row carrying a field this
 /// binary predates no longer blinds the resolution.
@@ -2994,9 +3038,10 @@ fn resolve_missing_team_inputs(
             *scope = wider;
         }
     }
-    if scope.is_empty() {
-        *scope = crate::lead_verdict_inputs::resolve_scope(None, &registry_path)?;
-    }
+    *scope = crate::lead_verdict_inputs::resolve_scope(
+        (!scope.is_empty()).then_some(scope.as_str()),
+        &registry_path,
+    )?;
     if level.is_none() {
         match crate::state::load_registry(&registry_path) {
             Ok(registry) => {
@@ -3387,6 +3432,13 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
         let level = ctx.level;
         move || fetch_fold(rows, &graph, &cwd, &scope, level)
     });
+    let previous_data = prev_view.as_ref().and_then(|p| p.data.as_ref());
+    let answers = crate::lead_checkin_pick::settled(
+        previous_data,
+        pick.as_deref(),
+        chrono::Utc::now().timestamp(),
+        |node| crate::lead_checkin_blueprint::taken(&graph_rows, node),
+    );
     let beat = Beat {
         board: await_reading(board_rx, "board fetch", READER_DEADLINE),
         // The fold prefetch rides the reader deadline like the readers:
@@ -3394,6 +3446,7 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
         // the beat, so the partial-journaling guarantee covers the leg
         // before collect_readings.
         folded: await_reading(fold_rx, "fold prefetch", READER_DEADLINE),
+        answered: answers.iter().map(|a| a.command.clone()).collect(),
     };
     let readings = collect_readings(&ctx, &beat, since, &graph_rows);
     let mut data = build_data(&readings, &ctx.scope);
@@ -3401,7 +3454,6 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
     if let Some(holder) = holder.as_deref() {
         data.insert("holder_session".into(), json!(holder));
     }
-    let previous_data = prev_view.as_ref().and_then(|p| p.data.as_ref());
     let blueprint = readings.iter().find(|r| r.name == "blueprint" && r.ok);
     let blueprint_error = readings
         .iter()
@@ -3413,6 +3465,7 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
         previous_data,
         pick.as_deref(),
         blueprint_error,
+        &answers,
     );
     let trend_dir = home.refusal_trend_dir();
     let trend_key = holder.as_deref().unwrap_or(&ctx.scope);

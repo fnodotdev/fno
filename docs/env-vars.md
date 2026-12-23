@@ -25,6 +25,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `CLAUDE_CODE_SESSION_ATTENDED` | rs | The Claude Code attended flag: `0` marks an unattended session, the second agent-cargo marker at the cargo admission doors. |
 | `CLAUDE_CODE_SESSION_ID` | rs | The current claude session id marker, first in claims' ambient table; `identity::claude_env_session_id` prefers it when it stamps an ask or a done. |
 | `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` | rs | Consecutive Stop-hook block cap the harness enforces before it force-ends the turn (Claude Code default 9). The run records whether the env override or the default bound. |
+| `CLAUDE_CODE_TMPDIR` | rs | Claude Code's temp base override. The mux also looks under its `claude-<uid>` folder for pasted images, and reads the value from the mux server's environment (crates/fno/src/mux/server/pasted_images.rs). |
 | `CLAUDE_CONFIG_DIR` | rs | Overrides the Claude config directory for managed provider lookups. |
 | `CLAUDE_DIR_OVERRIDE` | rs | Redirects the whole Claude config root. Read by crates/fno-agent/src/runtime/claude_roster.rs `config_dir` and crates/fno-agent/src/runtime/harness_reader.rs. |
 | `CLAUDE_EFFORT` | rs | The effort level an encounter vote records, on claude only. |
@@ -117,6 +118,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_CURSOR_AGENT_MODEL` | rs | unclear: crates/fno-agent/src/spawn/cursor_agent.rs:304 |
 | `FNO_CUSTOMERS_DIR` | rs | Overrides the persona store folder root that `customer:<persona>` scopes read; the per-project subfolder and `<slug>.md` naming stay fixed (crates/fno-agent/src/paths.rs::persona_customers_dir). Tests set it; the store stays machine-private (docs/state-root-inventory.md names no top-level row by the closed-folder-set rule). |
 | `FNO_DAEMON_NANO_REEXEC` | rs | Internal. The daemon sets it on its own re-exec with the nano zone off. The second image removes it and never re-execs. |
+| `FNO_DAEMON_ROOT_OUTSIDE_REPO_CHILD` | rs | Test seam: presence re-invokes the daemon-root test binary from a temporary cwd outside a repo, so it can assert `FNO_REPO_ROOT` wins over its own cwd. Production code never sets it. |
 | `FNO_DATA_HOME` | rs | The data class home pin: the install recorder's binary-homes record and the fno-agent ladders resolve env first, else config `paths.data_dir`, else `~/.local/share/fno`. |
 | `FNO_DEMO_EPOCH` | rs | Freezes the render clock to these epoch seconds for a demo shoot, so a seeded board's ages read the same on every shoot; a value that does not parse falls through to the real clock. Set only by the demo scripts. |
 | `FNO_DEMO_HOST` | rs | The host name painted text shows instead of the real machine's, so a demo shot never carries the live host; liveness checks keep the real host. Set only by the demo scripts. |
@@ -133,6 +135,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_EVALS_GRADER` | rs | set on an eval grade command: the cargo run door admits its test binary instead of refusing it as an agent test |
 | `FNO_EVALS_HEAD_BIN` | rs | The change gate sets it to the directory of a fresh fno-agent build. An eval grader's `fno` then runs that build and not the deployed one. |
 | `FNO_EVALS_SEALED` | rs | a sealed golden worker's spawn: drops the state grants |
+| `FNO_EVAL_WORKER` | rs | set to `1` on every eval worker and grader shell, sealed or not; a daemon lazy-started from one drops the eval pins and starts in the agents home |
 | `FNO_EVENTS_PATH` | rs | Redirects the agents journal (events.jsonl) to one file; the hermetic guard honors it on both legs. |
 | `FNO_FOLD_REPO` | rs | Overrides the repo cwd the refusal fold's daily pass works in: the filed node's `idea` subprocess runs there and the graph read resolves against it; unset, the pass inherits its own cwd. |
 | `FNO_FOOTNOTE_BIN` | rs | The `footnote` harness binary `-H footnote` launches, built from bllshttng/fnh; unset, fno-agent looks beside its own executable, then on PATH. |
@@ -143,7 +146,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_GH_CORE_RESERVE` | rs | The core bucket's reserve before exhaustion: below it, admission refuses only the recurring pollers (daemon arms, watch loops, status waits) so the last requests of the bucket land on merges and pushes, not watch loops. `0` disables the reserve refusals; the default is 500. Exhaustion (remaining 0) refuses every core request regardless. |
 | `FNO_GH_FACTS_DIR` | rs | Overrides the directory the `gh-cache` command reads and writes its permanent fact rows from; default `<state_dir>/cache/gh-facts`. |
 | `FNO_GH_PROXY_DEPTH` | rs | unclear: crates/fno-agent/src/gate/pr_status/proxy.rs:146 |
-| `FNO_GH_PROXY_DIR` | rs | Names the directory holding the `gh` proxy shim. The Python front sets it for its subprocesses (prepend the shim to PATH), and the Rust transport consult reads it to stand down when a spawned `gh` resolves into it (unknown always means charge). |
+| `FNO_GH_PROXY_DIR` | rs | Names a directory an older install's `gh` proxy shim may sit in. fno never puts a shim on PATH now, and nothing sets it. The Rust transport consult still reads it to stand down when a spawned `gh` resolves into it (unknown always means charge). |
 | `FNO_GITHUB_APP` | rs | Set to `0` to turn the GitHub App installation token off for one run: the inject decision (crates/fno-agent/src/gate/github_app.rs) reads it before every token install, and any other value keeps the app path on. |
 | `FNO_GLOBAL_SETTINGS_PATH` | rs | unclear: crates/fno-agent/src/runtime/claude_roster.rs:516 |
 | `FNO_GRAPH_JSON` | rs | Names the stable graph store anchor; the SQLite store is the `.db` sibling. Every footnote launch names it: the headless, thread and both pane lanes set it to the launch resolution (a declared `FNO_STATE_DIR`/`FNO_CONFIG` sandbox anchored at the child's cwd wins, an inherited value survives when no sandbox is declared, and the porcelain answer is the fallback). |
@@ -190,6 +193,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_MAIL_PREVIOUS_HOST` | rs | Comma list of bus host labels this machine held before a rename (`mail_arm.rs`). The pull reads pending rows under these labels too and records them in `mail-host-names`. Set it once for a rename that predates that file. |
 | `FNO_MAIL_SUBJECT` | rs | The peeled `mail send --subject`; the front exports it, the envelope render and the bus-append door stamp it as `meta.subject`. |
 | `FNO_MERGE_AUTHORITY` | rs | Selects the `fno do pr merge` authority arm: `durable_grant` swaps the manifest posture for the durable-grant resolution a parked worker rides; unset or any other value rides the manifest fields as written. |
+| `FNO_MERGE_FLOW_CEILING_SECS` | rs | Overrides `bounds.merge_flow_ceiling_secs`, the merge flow's total wall ceiling; `fno do pr merge --flow-ceiling-secs N` outranks it for one merge. Unlike the per-read bounds, 0 is a value here, not unset: a zero ceiling walls the flow in at its first stage boundary, the deterministic trip tests and tuning probes read. |
 | `FNO_MERGE_GH_READ_SECS` | rs | Overrides `bounds.merge_gh_read_secs`, the merge-gate GH read bound; `fno do pr merge --gh-read-secs N` outranks it for one merge; 0 reads as unset because a zero bound would refuse every read. |
 | `FNO_MERGE_STEP_TRACE` | rs | Non-empty: each probe of the authorized-merge decide chain prints a began and a took line on stderr. `fno do pr merge` sets it for its child, so a timeout names the step the child was inside. Unset prints nothing. |
 | `FNO_MUSE_BIN` | rs | The `muse` binary `-H muse` launches for `muse serve` and `muse exec`; unset, fno-agent looks on PATH. |
@@ -310,6 +314,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_TEST_HERMETIC` | rs | unclear: crates/fno/src/events/event_hermetic.rs:62 |
 | `FNO_TEST_JOURNAL` | rs | Test seam: the global events journal the worktree overlap record and report ops read and write, so the parity goldens never touch the real state root. |
 | `FNO_TEST_LAUNCHD_SUFFIX` | rs | Test seam: pins the HOME-derived launchd label suffix the derivation returns (`launchd_labels.rs` and its `setup_services.rs` twin), so the parity goldens and receipts stay machine-independent. Production code never sets it. |
+| `FNO_TEST_LEAD_DEADLINE_CHILD` | rs | Test-only child marker for the lead deadline regression. `complete` checks cancellation after a completed read. `stuck` checks timeout termination and unknown output. Production code never reads it. |
 | `FNO_TEST_LEG_DETACHED` | rs | Test seam: the kill-window test's worker child reads it to pick the detached (1) or attached (0) close leg; the detach arm must survive the worker's group kill, the withhold arm must not. |
 | `FNO_TEST_LEG_MARKERS` | rs | Test seam: directory the kill-window test's leg stub writes its started, release, leg-pid and done markers into. |
 | `FNO_TEST_LEG_STUB` | rs | Test seam: path of the stub script the kill-window test's worker child spawns as the close leg through `FNO_BIN`. |
@@ -348,6 +353,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_WORKTREE_POLICY` | rs | Overrides the resolved worktree policy from env, above every config layer; the dispatcher sets it to never for a spawn into an undeclared repo. |
 | `GEMINI_SANDBOX` | rs | unclear: crates/fno-agent/src/spawn/gemini_ask.rs:103 |
 | `GEMINI_SESSION_ID` | rs | Gemini's provider session id, used by exact-session loop readiness. |
+| `GH_HOST` | rs | gh's host for a literal API path. The merge gate's curl transport answers a `gh api` read only when it is unset or `github.com`; any other host keeps the gh spawn. |
 | `GH_TOKEN` | rs | A token env in the process: gh_login reads None so nothing keys a shared row on a token that may be some other account entirely. |
 | `GITHUB_ACTIONS` | rs | Folds the smoke step headers into ::group:: in CI: crates/fno-agent/src/gate/test_smoke.rs |
 | `GITHUB_EVENT_BEFORE` | rs | The hook-tombstones deletion range on a push to main: crates/fno/src/checks/repo_lint.rs. |

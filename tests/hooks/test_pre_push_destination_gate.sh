@@ -225,6 +225,24 @@ else
     fail "case D5: expected exit 0 with check: clean, got rc=$rc out='$out'"
 fi
 
+# Case D6: with origin/main readable, a new branch is judged by what it adds
+# over main. An unrelated-only branch runs no drift check, where the empty
+# tree used to run the whole manifest on every first push.
+git checkout -q -b newbr "$MAIN_DRIFT"
+printf 'y\n' > other.txt
+git add other.txt
+git commit -q -m other
+NEWBR="$(git rev-parse HEAD)"
+git update-ref refs/remotes/origin/main "$MAIN_DRIFT"
+out="$(run_hook "refs/heads/newbr $NEWBR refs/heads/newbr $Z
+")"; rc=$?
+if [[ $rc -eq 0 && "$out" != *"check: clean"* && "$out" != *"PUSH BLOCKED"* ]]; then
+    pass "case D6: new branch touching no generated copy -> exit 0, no drift check"
+else
+    fail "case D6: expected exit 0 with no drift check, got rc=$rc out='$out'"
+fi
+git update-ref -d refs/remotes/origin/main
+
 # ---- rustc-read cases: a crate:: path the root never declares ----
 
 RS_REPO="$(new_repo h-rustc)"
@@ -258,6 +276,36 @@ if [[ $rc -eq 0 && "$out" != *"PUSH BLOCKED"* ]]; then
     pass "case R2: unreadable remote tip -> exit 0, not blocked"
 else
     fail "case R2: expected exit 0 with no block, got rc=$rc out='$out'"
+fi
+
+# Case R3: a rebased branch is judged against main, not the old remote tip.
+# Main gained the undeclared path after the old tip forked; the rebased push
+# adds only a clean commit, so main's line is not this push's to answer for.
+git checkout -q -b rebased "$RS_BASE"
+printf 'x\n' > old.txt; git add -A; git commit -q -m old
+RS_OLD="$(git rev-parse HEAD)"
+git update-ref refs/remotes/origin/main "$RS_BAD"
+git checkout -q -B rebased "$RS_BAD"
+printf 'x\n' > old.txt; git add -A; git commit -q -m old-rebased
+RS_NEW="$(git rev-parse HEAD)"
+out="$(run_hook "refs/heads/rebased $RS_NEW refs/heads/rebased $RS_OLD
+")"; rc=$?
+if [[ $rc -eq 0 && "$out" != *"PUSH BLOCKED"* ]]; then
+    pass "case R3: rebased push over a stale tip -> judged against main, exit 0"
+else
+    fail "case R3: expected exit 0 with no block, got rc=$rc out='$out'"
+fi
+
+# Case R4: a fold merge of origin/main into the old tip is judged the same way.
+git checkout -q -B folded "$RS_OLD"
+git merge -q --no-edit "$RS_BAD" >/dev/null
+RS_FOLD="$(git rev-parse HEAD)"
+out="$(run_hook "refs/heads/folded $RS_FOLD refs/heads/folded $RS_OLD
+")"; rc=$?
+if [[ $rc -eq 0 && "$out" != *"PUSH BLOCKED"* ]]; then
+    pass "case R4: fold of origin/main over the remote tip -> judged against main, exit 0"
+else
+    fail "case R4: expected exit 0 with no block, got rc=$rc out='$out'"
 fi
 
 # ---- Installer cases ----

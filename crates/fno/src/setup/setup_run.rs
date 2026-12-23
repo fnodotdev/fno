@@ -96,8 +96,9 @@ impl Proposal {
 }
 
 /// Every row code and its fix line - the `next_action` the report names.
-/// Append-only: a code lands here when its step lands, and [`row`] refuses
-/// to build a code this table does not carry.
+/// Append-only: a code lands here when its step lands. [`row`] falls back
+/// for a code this table does not carry, and the scan test keeps every
+/// emitted code on the table so the fallback stays a last resort.
 const CODES: &[(&str, &str)] = &[
     ("gh_not_signed_in", "gh auth login"),
     ("gh_scope_missing", "gh auth refresh -s repo -s workflow"),
@@ -159,6 +160,10 @@ const CODES: &[(&str, &str)] = &[
         "read the messaging line above, then rerun `fno config setup run --only messaging`",
     ),
     (
+        "attention_remote_unfinished",
+        "read the attention line above, then rerun `fno config setup run --only attention-remote`",
+    ),
+    (
         "daemon_start_failed",
         "run `fno-agent restart --if-down`, read its cause, then rerun `fno config setup run`",
     ),
@@ -173,6 +178,10 @@ const CODES: &[(&str, &str)] = &[
     (
         "skills_channel_missing",
         "brew install node, then `npx skills add fnodotdev/fno --skill tdd`",
+    ),
+    (
+        "usage_report_consent",
+        "run `fno doctor telemetry on` to see the exact report and answer at the terminal",
     ),
 ];
 
@@ -198,13 +207,15 @@ impl Row {
 }
 
 /// Build a row, pulling its fix from [`CODES`]. A code missing from the
-/// table is a programming error, not a runtime state.
+/// table still builds a row: the apply path runs in the person's terminal,
+/// so the fix names the miss instead of panicking under them. The scan test in `setup_run_tests.rs` holds the table as the
+/// denominator for every emitted code.
 fn row(list: &'static str, code: &'static str, message: String) -> Row {
     let fix = CODES
         .iter()
         .find(|(c, _)| *c == code)
         .map(|(_, f)| *f)
-        .expect("row code missing from CODES");
+        .unwrap_or("report this to the fno team: a setup row code had no fix entry");
     Row {
         list,
         code,
@@ -805,12 +816,12 @@ fn config_set_split(
 }
 
 /// The most the whole auto-wire child may run. Each subprocess it spawns is
-/// bounded at 120s (SUBPROCESS_TIMEOUT_SECS in setup_autowire), and the
-/// fullest PATH shape makes 15 such calls, so 40 minutes covers the worst
-/// legal run; a longer one is a wedge that outlived its own bound, and the
+/// bounded at 120s (SUBPROCESS_TIMEOUT_SECS in setup_autowire), the codex one
+/// at 600s, and the fullest PATH shape makes 17 calls, so 45 minutes covers
+/// the worst legal run; a longer one is a wedge that outlived its own bound, and the
 /// parent stops the child's whole group and keeps the finished lines
 /// (one real pair ran 2h53m this way).
-const AUTO_WIRE_TIMEOUT_SECS: u64 = 2400;
+const AUTO_WIRE_TIMEOUT_SECS: u64 = 2700;
 /// A local config write through the sibling binary; generous for a file
 /// edit, so a stuck sibling still cannot park the step.
 const CONFIG_SET_TIMEOUT_SECS: u64 = 60;
@@ -823,10 +834,16 @@ const TOOL_PROBE_TIMEOUT_SECS: u64 = 30;
 
 /// Fold one auto-wire outcome line into the report. The command's lines are
 /// stable human text pinned by its own tests: `Label: installed`,
-/// `Label: already installed`, `needs a manual finish`, `FAILED`.
+/// `Label: already installed`, `needs a manual finish`, `FAILED`. The
+/// progress lines (`found:`, `Label: wiring...`, the failure-log pointer)
+/// carry no outcome.
 fn fold_wire_line(line: &str, rep: &mut Report) {
     let t = line.trim();
-    if t.is_empty() || t.starts_with("wired the fno plugin") {
+    if t.is_empty()
+        || t.starts_with("found:")
+        || t.ends_with(": wiring...")
+        || t.starts_with("full failure output:")
+    {
         return;
     }
     if t.contains("FAILED") || t.contains("needs a manual finish") {
@@ -851,8 +868,12 @@ fn fold_wire_line(line: &str, rep: &mut Report) {
 }
 
 /// The gh login probe: authenticated is skipped, otherwise the step is the
-/// report's one needs-human row, because login opens a browser.
+/// report's one needs-human row, because login opens a browser. A gh shim an
+/// older install left on PATH goes first, so the probe asks the real gh.
 fn step_gh_auth(rep: &mut Report) {
+    for line in crate::gh_proxy::remove_shims() {
+        rep.done.push(format!("gh-shim: {line}"));
+    }
     let mut cmd = std::process::Command::new("gh");
     cmd.arg("auth").arg("status");
     let read = output_with_timeout(&mut cmd, GH_PROBE_TIMEOUT_SECS);
@@ -2581,19 +2602,8 @@ fn prerequisite_lines() -> Vec<String> {
                 .into(),
         );
     }
-    match crate::digest_overlay::fno_agent_bin_auto() {
-        None => rows.push("missing: fno-agent - fix: `curl -fsSL fno.sh | sh`".into()),
-        Some(agents) => {
-            let dir = agents.parent().unwrap_or(Path::new("."));
-            for stem in ["fno-agent-daemon", "fno-agent-worker"] {
-                if !dir.join(stem).is_file() {
-                    rows.push(format!(
-                        "missing: {stem} beside {} - fix: `curl -fsSL fno.sh | sh`",
-                        agents.display()
-                    ));
-                }
-            }
-        }
+    if crate::digest_overlay::fno_agent_bin_auto().is_none() {
+        rows.push("missing: fno-agent - fix: `curl -fsSL fno.sh | sh`".into());
     }
     rows
 }
@@ -2752,7 +2762,7 @@ fn step_attention_remote(exe: &Path, prompting: bool, rep: &mut Report) {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
-    let mut tailscale = crate::setup_attention_remote::CmdTailscale;
+    let mut tailnet = crate::remote::tailnet::CliTailnet;
     // The report's `done` lines travel as JSON to an agent host, and redaction is by key name, so only a person at the prompt gets a link that carries the token.
     let bridge_token = if prompting {
         crate::web_core::live_bridge(crate::proto::DEFAULT_SESSION)
@@ -2767,7 +2777,7 @@ fn step_attention_remote(exe: &Path, prompting: bool, rep: &mut Report) {
         &mut crate::setup_messaging::TermAsk::new(),
         &set_sinks,
         &set_invites,
-        &mut tailscale,
+        &mut tailnet,
         &home,
         bridge_token.as_deref(),
     );

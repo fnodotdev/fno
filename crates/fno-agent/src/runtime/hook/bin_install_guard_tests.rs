@@ -33,7 +33,7 @@ fn incident_command_denies() {
     // A glob the shell expands to the live binary name is still the
     // binary.
     denied("cp x ~/.cargo/bin/fno-agent*");
-    let r = denied("cp x ~/.cargo/bin/fno-agent-worker");
+    let r = denied("cp x ~/.cargo/bin/fno");
     assert!(r.contains("FNO_AGENT_FRONT"), "names the pin door: {r}");
     assert!(
         r.contains("fno doctor update"),
@@ -46,12 +46,14 @@ fn cargo_install_denies() {
     denied("cargo install --path crates/fno-agent");
     denied("cargo install --path crates/fno-agent --locked");
     denied("cargo install fno-agent");
-    denied("cargo install fno-agent-worker");
     denied("cargo install --bin fno-agent --path crates/fno");
     denied("cargo install --package=fno-agent");
     // A repair rename or a different crate still installs.
     allowed("cargo install --list");
     allowed("cargo install sd");
-    allowed("cargo install --path crates/fno");
-    allowed("cargo install fno");
+    // The fno image joins the protected set with the one-binary fold: it
+    // carries the daemons now, so a cargo-installed copy in the cargo bin
+    // dir shadows the deployed one on PATH for every lane spawn.
+    denied("cargo install --path crates/fno");
+    denied("cargo install fno");
 }

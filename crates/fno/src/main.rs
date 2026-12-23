@@ -84,7 +84,7 @@ enum Role {
     ConfigRoute(Vec<OsString>),
     ConfigSchema(Vec<String>),
     /// The native `config` doors (get, history, build-dir,
-    /// assert-subagent-budget, status-sinks, active-backlog, plugin install,
+    /// assert-subagent-budget, remote, active-backlog, plugin install,
     /// doctor, set, unset, rm). One classify and one dispatch in
     /// `config_cli::`; the doctor body sits in `config_doctor::`.
     ConfigCli(fno::config_cli::Door),
@@ -176,6 +176,10 @@ enum Role {
     /// recorded start token, then SIGINTs (the bridge's graceful exit) with a
     /// SIGKILL escalation for a wedged one.
     MuxWeb(fno::web::WebArgs),
+    /// `mux serve --gateway [--bind <loopback>] [--port <n>]`: the remote
+    /// gateway a paired device connects through. `fno config remote enable`
+    /// keeps it up.
+    MuxGateway(fno::serve::gateway::GatewayArgs),
     /// `mux serve --share --pane <id> [--steer] [--tunnel] [--port <n>]`: show
     /// one pane, masked, to admitted viewers on its own loopback listener. Needs
     /// a TTY: the driver admits viewers and approves steers by typing.
@@ -377,7 +381,7 @@ enum Role {
     DoctorHome(Vec<OsString>),
     /// `fno doctor -h|--help`: the family usage, answered here so help never
     /// forwards to the Python signpost and back.
-    DoctorHelp,
+    DoctorHelp(&'static str),
     DoctorAgentsExec(&'static str, Vec<OsString>),
     /// `fno agent mail show ...`: the native one-message reader, lexically
     /// classified beside agents_history. The Python CLI keeps the rest of
@@ -446,7 +450,7 @@ enum Role {
     /// tree: refused by name, pointing at the reader, before the Python
     /// fallback answers with typer's near-miss guess.
     MailWrongCommand(String),
-    /// `fno config paths <native-command>`: the native paths command. Args from the
+    /// `fno config doctor --paths <native-command>`: the native paths command. Args from the
     /// command name onward; the worker's --paths-exec lane answers, the other
     /// paths commands still forward to Python (one command per PR,
     /// d-450caaeb).
@@ -464,14 +468,12 @@ enum Role {
     /// The struct carries the door, the root-alias flag, and the tail.
     Fleet(fno::fleet_route::FleetClaim),
     AccountsCli(Vec<OsString>),
-    /// `fno config plugins ...` and the moved `fno plugins ...` spelling: the
+    /// `fno config plugin ...`: the
     /// whole function-pack group execs `fno-agent spawn-overlay plugins`.
-    /// The bool is the moved spelling, which prints its one stderr note.
-    PluginsCli(Vec<OsString>, bool),
-    /// `fno config project ...` and the moved `fno project ...` spelling: the
-    /// whole project group execs `fno-agent spawn-overlay project`. The bool
-    /// is the moved spelling, which prints its one stderr note.
-    ProjectCli(Vec<OsString>, bool),
+    PluginsCli(Vec<OsString>),
+    /// `fno config project ...`: the
+    /// whole project group execs `fno-agent spawn-overlay project`.
+    ProjectCli(Vec<OsString>),
     /// `fno backlog ...`: the whole backlog namespace execs the sibling Rust
     /// binary's grouped dispatcher. The argv passes through byte-verbatim
     /// (the sibling's catalog owns grouped and legacy spellings).
@@ -619,6 +621,22 @@ fn parse_web_args(rest: &[OsString]) -> Option<fno::web::WebArgs> {
     (web || args.stop || args.status || args.attention_api).then_some(args)
 }
 
+/// Parse `serve --gateway` flags. An unknown flag or a bad address or port
+/// is `None`, which the caller maps to usage.
+fn parse_gateway_args(rest: &[OsString]) -> Option<fno::serve::gateway::GatewayArgs> {
+    let mut args = fno::serve::gateway::GatewayArgs::default();
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        match a.to_str()? {
+            "--gateway" => {}
+            "--bind" => args.bind = it.next()?.to_str()?.parse().ok()?,
+            "--port" => args.port = it.next()?.to_str()?.parse().ok()?,
+            _ => return None,
+        }
+    }
+    Some(args)
+}
+
 /// Parse `serve --share` flags into [`fno::share::ShareArgs`]. `--pane` is
 /// required and numeric with no default (fail closed); a missing value, an
 /// unknown flag or a bad number is `None`, which the caller maps to usage.
@@ -754,7 +772,7 @@ fn classify_agents_lead_refresh_canon(args: &[OsString]) -> Option<Vec<OsString>
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 fn classify_agents_command(args: &[OsString], command: &str) -> Option<Vec<OsString>> {
@@ -812,7 +830,7 @@ fn classify_whoami_scoreboard(args: &[OsString]) -> Option<Vec<OsString>> {
     if args.first().and_then(|a| a.to_str()) == Some("whoami")
         && args.get(1).and_then(|a| a.to_str()) == Some("scoreboard")
     {
-        return Some(args[2..].to_vec());
+        return Some(args.get(2..).unwrap_or_default().to_vec());
     }
     None
 }
@@ -827,8 +845,8 @@ fn classify_whoami_leaf(args: &[OsString]) -> Option<(&'static str, Vec<OsString
         return None;
     }
     let (leaf, rest) = match args.get(1)?.to_str()? {
-        "cost" => ("cost", args[2..].to_vec()),
-        "ledger" => ("ledger", args[2..].to_vec()),
+        "cost" => ("cost", args.get(2..).unwrap_or_default().to_vec()),
+        "ledger" => ("ledger", args.get(2..).unwrap_or_default().to_vec()),
         _ => return None,
     };
     let json = root_json.then(|| OsString::from("--json"));
@@ -861,7 +879,7 @@ fn classify_group_command(args: &[OsString], group: &str, command: &str) -> Opti
     if args.len() < 2 || args[0].to_str()? != group || args[1].to_str()? != command {
         return None;
     }
-    Some(args[2..].to_vec())
+    Some(args.get(2..).unwrap_or_default().to_vec())
 }
 
 /// `fno doctor test ...` and the deprecated hidden root `fno test`: the whole
@@ -989,22 +1007,18 @@ fn classify_context(args: &[OsString]) -> Option<Vec<OsString>> {
     Some(argv)
 }
 
-/// `fno config plugins ...` or `fno plugins ...`: the args after the group.
-fn classify_plugins(args: &[OsString]) -> Option<(Vec<OsString>, bool)> {
-    if args.first()?.to_str()? == "plugins" {
-        return Some((args[1..].to_vec(), true));
+fn classify_plugins(args: &[OsString]) -> Option<Vec<OsString>> {
+    let rest = classify_group_command(args, "config", "plugin")?;
+    if rest.first().is_some_and(|arg| arg == "install")
+        && fno::config_cli::plugin_install::is_dev_install(rest.get(1..).unwrap_or_default())
+    {
+        return None;
     }
-    classify_group_command(args, "config", "plugins").map(|rest| (rest, false))
+    Some(rest)
 }
 
-/// `fno config project ...` or `fno project ...` (moved): the args after the
-/// group. The project family answers natively whole, so both spellings claim
-/// here and never reach the Python forward.
-fn classify_project(args: &[OsString]) -> Option<(Vec<OsString>, bool)> {
-    if args.first()?.to_str()? == "project" {
-        return Some((args[1..].to_vec(), true));
-    }
-    classify_group_command(args, "config", "project").map(|rest| (rest, false))
+fn classify_project(args: &[OsString]) -> Option<Vec<OsString>> {
+    classify_group_command(args, "config", "project")
 }
 
 /// `fno do review resolve-level ...`: the sizing leaf. The literal
@@ -1018,7 +1032,7 @@ fn classify_review_level(args: &[OsString]) -> Option<Vec<OsString>> {
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 /// `fno do target init ...`: the init decision layer. The literal
@@ -1032,7 +1046,7 @@ fn classify_target_init(args: &[OsString]) -> Option<Vec<OsString>> {
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 /// `fno do target start ...`: the start command's cold-start door. The same
@@ -1045,7 +1059,7 @@ fn classify_target_start(args: &[OsString]) -> Option<Vec<OsString>> {
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 /// `fno do target blast-check <plan> [--quiet]`: the same literal three-token
@@ -1058,7 +1072,7 @@ fn classify_target_blast_check(args: &[OsString]) -> Option<Vec<OsString>> {
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 /// `fno do target <command> ...`: the nine family commands claim lexically
@@ -1129,7 +1143,7 @@ fn classify_state_family(
     let mut tail: Vec<OsString> = if alias {
         args[1..].to_vec()
     } else {
-        args[2..].to_vec()
+        args.get(2..).unwrap_or_default().to_vec()
     };
     if root_json {
         tail.insert(0, OsString::from("--json"));
@@ -1153,7 +1167,7 @@ fn classify_plan_family(
     if args.first()?.to_str()? != "do" || args.get(1)?.to_str()? != "plan" {
         return None;
     }
-    let mut tail = args[2..].to_vec();
+    let mut tail = args.get(2..).unwrap_or_default().to_vec();
     if root_json {
         tail.push(OsString::from("--json"));
     }
@@ -1192,7 +1206,7 @@ fn classify_phase_family(
     let tail = if alias {
         args[1..].to_vec()
     } else {
-        args[2..].to_vec()
+        args.get(2..).unwrap_or_default().to_vec()
     };
     let notice = if alias {
         Some("fno phase is now fno do phase")
@@ -1266,7 +1280,7 @@ fn classify_review_post_dispositions(args: &[OsString]) -> Option<Vec<OsString>>
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 /// `fno do review classify ...`: the findings-classifier leaf, claimed by
@@ -1281,7 +1295,7 @@ fn classify_review_classify(args: &[OsString]) -> Option<Vec<OsString>> {
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 /// `fno do review invocations <tail>`: the invocations leaf, claimed by the
@@ -1295,7 +1309,7 @@ fn classify_review_invocations(args: &[OsString]) -> Option<Vec<OsString>> {
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 /// `fno do review prior-head <tail>`: the prior reviewed head read, claimed
@@ -1492,9 +1506,9 @@ fn tsv_help(args: &[OsString]) -> Option<String> {
         // Claimed rows whose classifier answers `--help` itself, measured
         // per row on the shipped binary; the generic arm must not rob them.
         ["inbox", "decide" | "decisions" | "notify" | "outstanding" | "peers"] => None,
-        // The bare group keeps its full menu (add/get/find/triage); subrows
-        // stay on the generic arm, measured by the tsv-rows walk.
-        ["backlog"] => None,
+        ["config", "remote", _] => None,
+        // These groups keep their full menus; subrows stay on their owners.
+        ["backlog" | "inbox"] => None,
         [] => None,
         words => {
             let note = fno::command_names::note_for(words)?;
@@ -1556,11 +1570,11 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     if let Some(rest) = fno::accounts_route::classify(args) {
         return Role::AccountsCli(rest);
     }
-    if let Some((rest, moved)) = classify_plugins(args) {
-        return Role::PluginsCli(rest, moved);
+    if let Some(rest) = classify_plugins(args) {
+        return Role::PluginsCli(rest);
     }
-    if let Some((rest, moved)) = classify_project(args) {
-        return Role::ProjectCli(rest, moved);
+    if let Some(rest) = classify_project(args) {
+        return Role::ProjectCli(rest);
     }
     if let Some(rest) = fno::doctor_update::classify(args) {
         return Role::DoctorUpdate(rest);
@@ -1579,7 +1593,7 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     }
     match fno::doctor::classify(args) {
         Some(fno::doctor::Claim::Home(rest)) => return Role::DoctorHome(rest),
-        Some(fno::doctor::Claim::Help) => return Role::DoctorHelp,
+        Some(fno::doctor::Claim::Help(text)) => return Role::DoctorHelp(text),
         Some(fno::doctor::Claim::AgentsExec(label, argv)) => {
             return Role::DoctorAgentsExec(label, argv)
         }
@@ -1730,6 +1744,9 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
         return Role::BoardRender(rest);
     }
     if args.first().and_then(|a| a.to_str()) == Some("backlog") {
+        if let Some(door) = fno::config_cli::classify(args) {
+            return Role::ConfigCli(door);
+        }
         return Role::Backlog;
     }
     // The pr namespace claims itself lexically, like backlog: the sibling
@@ -1838,7 +1855,7 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     if args.first().and_then(|a| a.to_str()) == Some("do")
         && args.get(1).and_then(|a| a.to_str()) == Some("wizard")
     {
-        return Role::Wizard(args[2..].to_vec());
+        return Role::Wizard(args.get(2..).unwrap_or_default().to_vec());
     }
     if fno::setup_autowire::classify(args).is_some() {
         return Role::SetupAutowire;
@@ -1951,6 +1968,15 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
             cli_args::MuxCmd::Serve(t) if fno::client::snapshot::wants_snapshot(&t.tail) => {
                 Role::MuxSnapshot(t.tail)
             }
+            cli_args::MuxCmd::Serve(t) if t.tail.iter().any(|a| a == "--gateway") => {
+                match parse_gateway_args(&t.tail) {
+                    Some(g) => Role::MuxGateway(g),
+                    None => Role::MuxUsage(
+                        "fno mux serve --gateway: optional --bind <loopback address>, --port <n>"
+                            .into(),
+                    ),
+                }
+            }
             cli_args::MuxCmd::Serve(t) if t.tail.iter().any(|a| a == "--share") => {
                 match parse_share_args(&t.tail) {
                     Some(s) => Role::MuxShare(s),
@@ -1981,7 +2007,7 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
             cli_args::MuxCmd::Serve(t) => match parse_web_args(&t.tail) {
                 Some(w) => Role::MuxWeb(w),
                 None => Role::MuxUsage(
-                    "fno mux serve: needs --web, --stop, --status, or --snapshot".into(),
+                    "fno mux serve: needs --web, --gateway, --stop, --status, or --snapshot".into(),
                 ),
             },
             cli_args::MuxCmd::Where(t) => Role::MuxWhere(t.tail),
@@ -2011,9 +2037,8 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
 }
 
 fn main() {
-    fno::legacy_env::adopt();
     fno::chokepoint_events::install();
-    let args: Vec<OsString> = env::args_os().skip(1).collect();
+    let args = apply_isolation_flags(env::args_os().skip(1).collect());
     // Debug breadcrumbs: with `debug = true` in the global config the
     // invocation names the log and records itself before any door can exit
     // early.
@@ -2029,6 +2054,10 @@ fn main() {
         let path = fno::setup::state_layout::home_of(&home.join(".fno"), "logs").join("debug.log");
         fno::debug_log::note_startup(&path, "fno", &format!("start {joined}"));
     }
+    // The runtime lanes answer before any door: a matched spelling runs the
+    // fno-agent entry in process and exits from inside it, never falling
+    // through to the pipeline wearing the lane's argv.
+    run_runtime_lane(&args);
     // Under the sandbox pin no store exists to open: the loop's commands
     // forward as typed ops and the rest refuse, before any door runs.
     if let Some(code) = fno::sandbox_door::run(&args) {
@@ -2047,6 +2076,79 @@ fn main() {
     fno::cli_usage::exit(0)
 }
 
+/// The flag twins of the isolation env vars: a leading `--mux-dir <dir>` or
+/// `--agent-home <dir>` (or `=` form) is stripped and exported as
+/// `FNO_MUX_DIR` / `FNO_AGENT_HOME`, so the flag wins over a shell value and
+/// reaches every child. Leading only: later argv belongs to the subcommand.
+fn apply_isolation_flags(args: Vec<OsString>) -> Vec<OsString> {
+    let (pins, rest) = split_isolation_flags(args);
+    for (var, dir) in pins {
+        std::env::set_var(var, dir);
+    }
+    rest
+}
+
+fn split_isolation_flags(args: Vec<OsString>) -> (Vec<(&'static str, OsString)>, Vec<OsString>) {
+    let mut pins = Vec::new();
+    let mut it = args.into_iter().peekable();
+    while let Some(arg) = it.peek().and_then(|a| a.to_str()).map(str::to_owned) {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((f, v)) => (f.to_owned(), Some(OsString::from(v))),
+            None => (arg, None),
+        };
+        let var = match flag.as_str() {
+            "--mux-dir" => "FNO_MUX_DIR",
+            "--agent-home" => "FNO_AGENT_HOME",
+            _ => break,
+        };
+        it.next();
+        match inline.or_else(|| it.next()) {
+            Some(dir) if !dir.is_empty() => pins.push((var, dir)),
+            _ => {
+                eprintln!("fno: {flag} needs a directory");
+                std::process::exit(2);
+            }
+        }
+    }
+    (pins, it.collect())
+}
+
+/// Runs the fno-agent daemon or worker entry in process when this argv names
+/// one, and never returns in that case: the entry owns the process, and a
+/// normal return means the lane finished, so the exit is 0. The nested
+/// `agent internal runtime daemon|worker` menu path is the one spelling:
+/// wave 4 of the one-binary fold deleted the standalone bins, and the
+/// one-release argv[0] aliases died with them.
+fn run_runtime_lane(args: &[OsString]) {
+    let nested = match (
+        args.first().and_then(|a| a.to_str()),
+        args.get(1).and_then(|a| a.to_str()),
+        args.get(2).and_then(|a| a.to_str()),
+        args.get(3).and_then(|a| a.to_str()),
+    ) {
+        (Some("agent"), Some("internal"), Some("runtime"), Some("daemon")) => {
+            Some(("daemon", args.get(4..).unwrap_or_default()))
+        }
+        (Some("agent"), Some("internal"), Some("runtime"), Some("worker")) => {
+            Some(("worker", args.get(4..).unwrap_or_default()))
+        }
+        _ => None,
+    };
+    let Some((lane, rest)) = nested else {
+        return;
+    };
+    let rest: Vec<String> = rest
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    if lane == "daemon" {
+        fno_agent::entry::daemon_main(rest);
+    } else {
+        fno_agent::entry::worker_main(rest);
+    }
+    fno::cli_usage::exit(0);
+}
+
 /// The gates and argv rewrites every command passes before its role is
 /// decided: each one exits or hands the argv on, maybe rewritten.
 fn front_door_argv(mut args: Vec<OsString>) -> Vec<OsString> {
@@ -2055,6 +2157,9 @@ fn front_door_argv(mut args: Vec<OsString>) -> Vec<OsString> {
     if let Some(line) = fno::command_names::root_refusal(&args) {
         eprintln!("{line}");
         fno::cli_usage::exit(2);
+    }
+    if let Some(notice) = fno::command_names::rewrite_moved(&mut args) {
+        eprintln!("{notice}");
     }
     fno::command_names::route_agent_root(&mut args);
     // `fno mail ...` is the agents mail group at the root: rewrite it to the
@@ -2142,8 +2247,8 @@ fn peel_agent_spawn(mut args: Vec<OsString>) -> Vec<OsString> {
             eprintln!(
                 "fno agent spawn --floor N: set [agents.capacity] floor in the user config, \
                  then spawn if a name or payload follows.\n\
-                 fno agent spawn --mux: show a headless one-shot (--once) in the mux while \
-                 it runs; without it the run keeps no registry row.\n\
+                 fno agent spawn --mux: give a headless one-shot (--once) a place in the mux \
+                 while it runs; without it the run keeps its registry row off the sideline.\n\
                  The front door reads these flags, so the list below does not show them."
             );
         }
@@ -2323,8 +2428,8 @@ fn run_doctor_role(role: Role) -> ControlFlow<(), Role> {
             &rest,
         )),
         Role::DoctorHome(rest) => fno::cli_usage::exit(fno::doctor::run(&rest)),
-        Role::DoctorHelp => {
-            print!("{}", fno::doctor::HELP_TEXT);
+        Role::DoctorHelp(text) => {
+            print!("{text}");
             fno::cli_usage::exit(0);
         }
         Role::DoctorAgentsExec(label, argv) => {
@@ -2360,26 +2465,16 @@ fn run_config_whoami_role(role: Role) -> ControlFlow<(), Role> {
             &["spawn-overlay", "accounts"],
             &rest,
         )),
-        Role::PluginsCli(rest, moved) => {
-            if moved {
-                eprintln!("fno plugins is now fno config plugins");
-            }
-            fno::cli_usage::exit(fno_agent_exec(
-                "fno config plugins",
-                &["spawn-overlay", "plugins"],
-                &rest,
-            ))
-        }
-        Role::ProjectCli(rest, moved) => {
-            if moved {
-                eprintln!("fno project is now fno config project");
-            }
-            fno::cli_usage::exit(fno_agent_exec(
-                "fno config project",
-                &["spawn-overlay", "project"],
-                &rest,
-            ))
-        }
+        Role::PluginsCli(rest) => fno::cli_usage::exit(fno_agent_exec(
+            "fno config plugin",
+            &["spawn-overlay", "plugins"],
+            &rest,
+        )),
+        Role::ProjectCli(rest) => fno::cli_usage::exit(fno_agent_exec(
+            "fno config project",
+            &["spawn-overlay", "project"],
+            &rest,
+        )),
         Role::AgentsHistory(rest) => fno::cli_usage::exit(fno::agents_history::run(&rest)),
         Role::Whoami(rest) => fno::cli_usage::exit(fno::whoami_seam::run(&rest)),
         Role::WhoamiCost(rest) => {
@@ -2856,6 +2951,7 @@ fn run_mux_server_role(role: Role, env_session: Option<&str>) -> ControlFlow<(),
             }
             exit_mux(fno::web::serve(web_args))
         }
+        Role::MuxGateway(args) => exit_mux(fno::serve::gateway::serve(args)),
         Role::MuxShare(share_args) => exit_mux(fno::share::serve(share_args)),
         Role::MuxObserve(observe_args) => exit_mux(fno::observe::serve(observe_args)),
         Role::MuxLink(link_args) => exit_mux(run_link(link_args)),
@@ -2980,6 +3076,27 @@ mod tests {
 
     fn os(args: &[&str]) -> Vec<OsString> {
         args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn isolation_flags_strip_from_the_front_only() {
+        let (pins, rest) = split_isolation_flags(os(&[
+            "--mux-dir",
+            "/m",
+            "--agent-home=/h",
+            "mux",
+            "ls",
+            "--mux-dir",
+            "x",
+        ]));
+        assert_eq!(
+            pins,
+            vec![
+                ("FNO_MUX_DIR", OsString::from("/m")),
+                ("FNO_AGENT_HOME", OsString::from("/h"))
+            ]
+        );
+        assert_eq!(rest, os(&["mux", "ls", "--mux-dir", "x"]));
     }
 
     #[test]
@@ -3228,29 +3345,17 @@ mod tests {
         );
         // The function-pack group is native whole, under both spellings.
         assert_eq!(
-            decide_role(&os(&["config", "plugins", "-J", "ls"]), false),
-            Role::PluginsCli(os(&["-J", "ls"]), false)
-        );
-        assert_eq!(
-            decide_role(&os(&["plugins", "verify", "p"]), false),
-            Role::PluginsCli(os(&["verify", "p"]), true)
-        );
-        assert_ne!(
-            decide_role(&os(&["config", "plugin", "claude"]), false),
-            Role::PluginsCli(os(&["claude"]), false)
+            decide_role(&os(&["config", "plugin", "-J", "ls"]), false),
+            Role::PluginsCli(os(&["-J", "ls"]))
         );
         // The project group is native whole, under both spellings.
         assert_eq!(
             decide_role(&os(&["config", "project", "init", "web"]), false),
-            Role::ProjectCli(os(&["init", "web"]), false)
-        );
-        assert_eq!(
-            decide_role(&os(&["project", "init", "web"]), false),
-            Role::ProjectCli(os(&["init", "web"]), true)
+            Role::ProjectCli(os(&["init", "web"]))
         );
         assert_ne!(
             decide_role(&os(&["config", "projects", "init", "web"]), false),
-            Role::ProjectCli(os(&["init", "web"]), false)
+            Role::ProjectCli(os(&["init", "web"]))
         );
     }
     #[test]

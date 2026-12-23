@@ -1,4 +1,4 @@
-use super::super::self_review_floor::classify_payload;
+use super::super::self_review_floor::{classify_payload, is_documentation_path, payload_is_code};
 use super::*;
 
 #[test]
@@ -37,4 +37,24 @@ fn unresolved_harness_floors_the_self_review_gate() {
     // An unrecognized spelling is an unattributed run: it floors rather
     // than passing an unknown name through the command table.
     assert!(self_review_floor_applies(Some("hermes"), false));
+}
+
+#[test]
+fn mdx_is_documentation_for_the_shared_predicate() {
+    // The shared classifier must match the docs gate's own definition
+    // (docs_gate::is_doc_file): .md AND .mdx anywhere, plus docs/. It
+    // kept bare .md, so an all-.mdx rebase read as a code payload: it
+    // floored onto code-review and carried as CarriedBaseSync.
+    assert!(is_documentation_path("fno-sh-docs/guides/x.mdx"));
+    assert!(is_documentation_path("docs/x.mdx"));
+    assert!(is_documentation_path("./README.mdx"));
+    assert!(!payload_is_code(&[
+        "fno-sh-docs/guides/x.mdx".to_string(),
+        "docs/index.mdx".to_string(),
+    ]));
+    // The extension arm extends; the local rules stay: docs/ holds even
+    // non-markdown, matching stays case-sensitive, and code stays code.
+    assert!(is_documentation_path("docs/notes.txt"));
+    assert!(!is_documentation_path("src/main.rs"));
+    assert!(!is_documentation_path("guides/X.MDX"));
 }

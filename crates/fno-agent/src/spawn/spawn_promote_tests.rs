@@ -133,6 +133,20 @@ fn a_bare_hand_off_draws_the_successor_name_at_plan() {
     std::env::set_var("FNO_HARNESS_SESSION_ID", "hand-off-uuid-1");
     std::env::set_var("CLAUDE_CODE_SESSION_ID", "hand-off-uuid-1");
 
+    // The freshness gate reads the canon doc at the resolved handoffs dir.
+    // No journal beats exist in the temp env, so the term start falls back
+    // to today 00:00Z, and a today-dated entry passes.
+    let doc_dir = crate::paths_cli::handoffs_dir(&std::env::current_dir().unwrap());
+    std::fs::create_dir_all(&doc_dir).unwrap();
+    let today = chrono::Utc::now().date_naive();
+    std::fs::write(
+        doc_dir.join("canon-role-alpha.md"),
+        format!(
+            "## Merge order and why\n<!-- fno:session -->\n- {today} 12:00Z: handed the fleet to kara; parked the open threads.\n<!-- /fno:session -->\n"
+        ),
+    )
+    .unwrap();
+
     // The exact params the client parse yields for the bare argv.
     let mut params = json!({"promote": ["alpha"], "hand_off": true});
     let mut name = String::new();
@@ -636,4 +650,280 @@ fn a_stray_codex_companion_var_keeps_the_claude_session_an_agent() {
         matches!(calling, Calling::Agent(_, _)),
         "a stray codex companion var read {calling:?}, not Agent"
     );
+}
+
+#[test]
+fn a_hand_off_refuses_stale_entry() {
+    // A dated entry predating this session's term start refuses and names
+    // the doc, the section to write and the stale entry it found.
+    let doc = std::path::Path::new("/tmp/canon-role-alpha.md");
+    let text = "## Session\n<!-- fno:session -->\n- 2026-12-13 12:4xZ: move the fleet to m5max\n<!-- /fno:session -->\n";
+    let term = chrono::NaiveDate::from_ymd_opt(2026, 12, 14)
+        .unwrap()
+        .and_hms_opt(0, 0, 1)
+        .unwrap()
+        .and_utc()
+        .timestamp_millis();
+    let err = hand_off_gate_checked(doc, Some(text), term, term + 3_600_000).unwrap();
+    assert!(err.contains("canon-role-alpha.md"), "{err}");
+    assert!(err.contains("Session"), "{err}");
+    assert!(err.contains("2026-12-13"), "{err}");
+}
+
+#[test]
+fn a_hand_off_allows_fresh_entry() {
+    // A same-day entry with the writer's masked minutes reads at day
+    // granularity and passes; a precise same-day entry passes on its
+    // instant; an undated prose bullet is never refused on.
+    let doc = std::path::Path::new("/tmp/canon-role-alpha.md");
+    let term = chrono::NaiveDate::from_ymd_opt(2026, 12, 14)
+        .unwrap()
+        .and_hms_opt(8, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_millis();
+    let text = "## Session\n<!-- fno:session -->\n- 2026-12-14 09:30:00Z: decided the wave split and lifted D3863\n- 2026-12-14 12:4xZ: masked minutes read at day granularity\n- Installed fno-agent and pinned the release tags\n<!-- /fno:session -->\n";
+    assert!(
+        hand_off_gate_checked(doc, Some(text), term, term + 3_600_000).is_none(),
+        "a same-day entry written now must pass"
+    );
+}
+
+/// The hand-off stage the derivation tests share: a temp agents home with
+/// `holder` live on `scope`, a config naming the workspace, and the state
+/// roots pinned under it. The caller's own identity env stays the test's
+/// to set, under the `PlanEnvGuard` it already took.
+fn hand_off_home_stage(scope: &str, holder: &str, holder_session: &str) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let agents = tmp.path().join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    crate::registry_store::seed_raw(
+        &agents.join("registry.json"),
+        json!({"schema_version": 4, "agents": [
+            {"name": holder, "status": "live", "role_scope": scope, "role_level": 2,
+             "cwd": tmp.path().display().to_string(), "harness": "claude",
+             "harness_session_id": holder_session,
+             "created_at": "2026-11-06T00:00:00Z"}
+        ]})
+        .to_string(),
+    );
+    // The freshness gate runs inside plan() before the derive: seed a canon
+    // doc with a today-dated entry (the gate's last term-start rung is today
+    // 00:00Z) and pin `paths.handoffs_dir` so the read never hits a real vault.
+    let handoffs = tmp.path().join("handoffs");
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    std::fs::create_dir_all(&handoffs).unwrap();
+    std::fs::write(
+        handoffs.join(format!("seeded-role-{scope}.md")),
+        format!(
+            "## Session\n<!-- fno:session -->\n- {today} 09:00Z: seeded canon entry for the shared hand-off stage\n<!-- /fno:session -->\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("config.toml"),
+        format!(
+            "[[work.workspaces.main.projects]]\nname = \"{scope}\"\npath = \"/repo/{scope}\"\n\n[paths]\nhandoffs_dir = \"{}\"\n",
+            handoffs.display()
+        ),
+    )
+    .unwrap();
+    std::env::set_var(crate::paths::HOME_ENV, &agents);
+    std::env::set_var("FNO_CONFIG", tmp.path().join("config.toml"));
+    std::env::set_var("FNO_HOME", tmp.path());
+    std::env::set_var("FNO_CLAIMS_ROOT", tmp.path().join("claims"));
+    std::env::set_var("FNO_STATE_DIR", tmp.path().join("state"));
+    tmp
+}
+
+/// The caller env of a same-scope hand-off: this test process reads as the
+/// live holder row through the claude identity markers.
+fn holder_caller_env(session: &str) {
+    std::env::set_var("FNO_HARNESS_NAME", "claude");
+    std::env::set_var("FNO_HARNESS_SESSION_ID", session);
+    std::env::set_var("CLAUDE_CODE_SESSION_ID", session);
+}
+
+#[test]
+fn a_hand_off_promote_derives_the_successor_portal_placement() {
+    // AC1-HP: the bare hand-off on the thread lane derives the successor's
+    // placement: split right of the vacating holder's cell, marked so a
+    // refused view demotes instead of failing the succession.
+    let guard = PlanEnvGuard::take();
+    guard.clear_identity();
+    let _tmp = hand_off_home_stage("alpha", "kara", "hand-off-uuid-1");
+    holder_caller_env("hand-off-uuid-1");
+
+    let mut params = json!({"promote": ["alpha"], "hand_off": true});
+    let mut name = String::new();
+    match plan(&mut params, &mut name, "bg") {
+        Ok(Some(_)) => {}
+        other => panic!("the hand-off did not plan: {other:?}"),
+    }
+    assert_eq!(
+        params.get("split"),
+        Some(&json!("right")),
+        "the successor splits right"
+    );
+    assert_eq!(
+        params.get("from"),
+        Some(&json!("kara")),
+        "the anchor names the vacating holder"
+    );
+    assert_eq!(
+        params.get("hand_off_placement"),
+        Some(&json!(true)),
+        "the derived placement is marked"
+    );
+    assert!(
+        params.get("portal").is_none(),
+        "the derive invents no typed portal index"
+    );
+    assert_eq!(
+        params.get("portal_new"),
+        Some(&json!(true)),
+        "the derive carries its own portal word: admit already ran"
+    );
+}
+
+#[test]
+fn a_hand_off_refuses_missing_doc() {
+    // A missing or blank canon doc refuses on every blank-text arm.
+    let doc = std::path::Path::new("/tmp/canon-role-gone.md");
+    for text in [None, Some(""), Some("   \n")] {
+        let err = hand_off_gate_checked(doc, text, 0, 0).unwrap();
+        assert!(err.contains("canon-role-gone.md"), "{err}");
+    }
+}
+
+#[test]
+fn a_typed_placement_or_pane_lane_hand_off_derives_nothing() {
+    // AC2-EDGE: the derive stays in its lane. A typed placement wins
+    // untouched, and a pane-lane hand-off derives nothing (the pane hosts
+    // its own geometry). A plain spawn never reaches the derive: its guard
+    // reads `hand_off` first.
+    let guard = PlanEnvGuard::take();
+    guard.clear_identity();
+    let _tmp = hand_off_home_stage("alpha", "kara", "hand-off-uuid-1");
+    holder_caller_env("hand-off-uuid-1");
+
+    let rows = [
+        (
+            json!({"promote": ["alpha"], "hand_off": true, "split": "down"}),
+            "bg",
+            String::new(),
+            "typed split",
+        ),
+        (
+            json!({"promote": ["alpha"], "hand_off": true, "from": "magnus"}),
+            "bg",
+            String::new(),
+            "typed from",
+        ),
+        (
+            json!({"promote": ["alpha"], "hand_off": true}),
+            "pane",
+            String::new(),
+            "pane lane",
+        ),
+    ];
+    for (mut params, substrate, mut name, why) in rows {
+        let planned = plan(&mut params, &mut name, substrate);
+        let case = format!("{why}: {params}");
+        match planned {
+            Ok(Some(_)) => {}
+            other => panic!("{case}: the promote did not plan: {other:?}"),
+        }
+        assert!(
+            params.get("hand_off_placement").is_none(),
+            "{case}: the derived marker landed"
+        );
+        assert!(
+            params.get("portal_new").is_none(),
+            "{case}: the derive asked for a portal"
+        );
+        if why == "typed split" {
+            assert_eq!(
+                params.get("split"),
+                Some(&json!("down")),
+                "{case}: the typed split was clobbered"
+            );
+            assert!(
+                params.get("from").is_none(),
+                "{case}: the typed split grew an anchor"
+            );
+        } else if why == "typed from" {
+            assert_eq!(
+                params.get("from"),
+                Some(&json!("magnus")),
+                "{case}: the typed from was clobbered"
+            );
+            assert!(
+                params.get("split").is_none(),
+                "{case}: the typed from grew a split"
+            );
+        } else {
+            assert!(
+                params.get("split").is_none() && params.get("from").is_none(),
+                "{case}: a placement was derived"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_hand_off_refuses_placeholder_only_block() {
+    // Every session block still the writer's placeholder: the gate refuses
+    // and names the doc and the placeholder section to fill.
+    let doc = std::path::Path::new("/tmp/canon-role-alpha.md");
+    let placeholder = "_Merge order and the reason for it. Nothing external knows this. The session fills it at full context._";
+    let text = format!(
+        "## Merge order and why\n<!-- fno:session -->\n{placeholder}\n<!-- /fno:session -->\n"
+    );
+    let err = hand_off_gate_checked(doc, Some(&text), 0, 0).unwrap();
+    assert!(err.contains("canon-role-alpha.md"), "{err}");
+    assert!(err.contains("Merge order"), "{err}");
+}
+
+#[test]
+fn an_operator_driven_hand_off_derives_from_the_vacating_holder() {
+    // The operator-driven succession: a human caller hands a scope to a
+    // fresh spawn, so the derive reads the settle's first holder (the row
+    // vacating the scope), never a caller name (which is none here).
+    let guard = PlanEnvGuard::take();
+    guard.clear_identity();
+    let _tmp = hand_off_home_stage("alpha", "kara", "holder-uuid-1");
+    // No identity markers, no harness ancestor, a tty: the caller reads
+    // as the proved human the succession door grants.
+    let _pid = crate::claims::EnvVarGuard::unset("FNO_SESSION_PID");
+    let _harness = crate::claims::EnvVarGuard::unset("FNO_SESSION_HARNESS");
+    let ppid: u32 = unsafe { libc::getppid() } as u32;
+    let _table = crate::claims::proof_tests::CensusGuard::chain(&[
+        (
+            std::process::id(),
+            ppid,
+            "fno agent spawn --promote alpha --hand-off",
+        ),
+        (ppid, 1, "-zsh"),
+        (1, 0, "launchd"),
+    ]);
+    let _tty = {
+        crate::claims::set_test_stdin_tty(Some(true));
+        crate::claims::proof_tests::TtyGuard
+    };
+
+    let mut params = json!({"promote": ["alpha"], "hand_off": true});
+    let mut name = String::new();
+    match plan(&mut params, &mut name, "bg") {
+        Ok(Some(_)) => {}
+        other => panic!("the operator-driven hand-off did not plan: {other:?}"),
+    }
+    assert_eq!(params.get("split"), Some(&json!("right")));
+    assert_eq!(
+        params.get("from"),
+        Some(&json!("kara")),
+        "the anchor names the vacating holder row"
+    );
+    assert_eq!(params.get("portal_new"), Some(&json!(true)));
+    assert_eq!(params.get("hand_off_placement"), Some(&json!(true)));
 }

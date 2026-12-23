@@ -51,6 +51,10 @@ See the [configuration reference](configuration-guide.md) for the mux settings. 
 
 The panel opens from the bell at the far right of the sideline's top row or with `prefix+q`. While open, bare `j`/`k` move, `Enter` opens a question or clears settled questions, `c` clears settled questions, and `q`/`Esc` closes it. Drag the panel's left border to resize it. The dragged width persists across restarts. `w` toggles the wide panel, about three fifths of the terminal, and back. `F` toggles the full-screen panel and back. On the Questions tab, `space` marks the selected question and moves the cursor down. `c` archives the marked questions. With none marked, `c` clears settled questions.
 
+## Sideline state glyphs
+
+Each sideline worker state has a glyph: `●` working, `○` idle, `▲` blocked, `✓` done but unseen, `✗` exited, `?` unmeasured, and `∅` empty. Empty means a live pane with no command started or completed. Color and emphasis reinforce each glyph. The glyph alone identifies the state. The mapping lives in `lattice_style` in `crates/fno/src/ui/lattice.rs`.
+
 ## Resizing splits
 
 Every split has a drag edge and a key. Press the edge and drag. The size holds for the session, and a bare `Esc` mid-drag puts the edge back. The key is the resize chord: the prefix, then `Ctrl+arrow` (or `Ctrl+Opt+arrow`). When a surface below is on screen, the chord moves that surface's edge. Otherwise it resizes the tiled panes.
@@ -79,6 +83,12 @@ The cost, accepted: the sequence is consumed by the mux and never forwarded to t
 A bare `Esc` is the first byte of the chord, so the mux holds it briefly to see what follows. If nothing follows within 40ms, the Esc forwards to the pane exactly as typed. Esc-to-cancel in vim or fzf never waits on the next keystroke. The chord itself arrives as one read, so the hold never costs a real chord.
 
 Emulators: iTerm2, Ghostty, kitty and WezTerm emit the xterm CSI form. Verify yours before relying on it: run `cat -v`, press `Ctrl+Opt+Left`, expect `^[[1;7D`. If your emulator sends something else, bind what it sends.
+
+## Click an image
+
+A plain click on an image reference opens it in the file viewer. If the app in the pane owns the mouse, as full-screen Claude does, the click still opens the image. The reference can be a path, a file name in the pane's directory, a file link, or a pasted-image placeholder such as `[Image #1]`. Hover underlines what a click opens. In Claude's agent view a placeholder does not open, because the pane has no one session. In the viewer, `Esc` closes the image and `o` opens it outside the mux.
+
+For any other link in a pane whose app owns the mouse, hold Option (Alt) and click.
 
 ## Inside the PR review
 

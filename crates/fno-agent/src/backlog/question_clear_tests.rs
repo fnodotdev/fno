@@ -13,6 +13,7 @@ fn request(tmp: &TempDir, qid: &str, answer: Option<&str>) -> ClearRequest {
         provenance: json!({"decided_by": "test-agent", "authority_source": "operator"}),
         closed_by: Some("test-agent".to_string()),
         closed_via_succession: None,
+        ground: None,
         caller: Some(ClearCaller::default()),
         home: Some(crate::paths::AgentsHome::at(tmp.path().join("fno/agents"))),
         journal_path: tmp.path().join("project/events.jsonl"),
@@ -1149,6 +1150,190 @@ fn a_lead_withdraws_a_board_copy_a_recorded_decision_answered() {
     );
 }
 
+fn yes(_: &str) -> bool {
+    true
+}
+
+fn no(_: &str) -> bool {
+    false
+}
+
+#[test]
+#[allow(clippy::indexing_slicing)]
+fn a_lead_withdraws_on_a_stated_ground_and_a_refusal_names_the_check() {
+    let dup = |id: &str| WithdrawGround::DuplicateOf(id.to_string());
+    let expired = |text: &str| WithdrawGround::Expired(text.to_string());
+    // (teamed, the top lead, the asker is live)
+    let lead = (true, false, false);
+    let cases: [(&str, WithdrawGround, (bool, bool, bool), i32, &str); 11] = [
+        (
+            "q-old",
+            dup("q-twin"),
+            lead,
+            0,
+            "lead 01a0cbdd: duplicate of q-twin",
+        ),
+        ("q-old", dup("q-old"), lead, 3, "the question itself"),
+        ("q-old", dup("q-far"), lead, 3, "q-far is on x-2"),
+        ("q-old", dup("q-dead"), lead, 3, "closed with no answer"),
+        ("q-old", dup("q-none"), lead, 3, "stays open"),
+        (
+            "q-old",
+            expired("runs start"),
+            lead,
+            0,
+            "expired: runs start",
+        ),
+        ("q-old", expired(" "), lead, 3, "needs --evidence"),
+        (
+            "q-old",
+            expired("x"),
+            (true, false, true),
+            3,
+            "is live and still owns it",
+        ),
+        (
+            "q-old",
+            dup("q-twin"),
+            (false, false, false),
+            3,
+            "holds no live team",
+        ),
+        ("q-bare", expired("x"), lead, 3, "only the top lead"),
+        ("q-bare", expired("x"), (true, true, false), 0, "expired: x"),
+    ];
+    for (qid, ground, (teamed, top, live), code, says) in cases {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut req = request(&tmp, qid, None);
+        req.provenance = json!({});
+        req.ground = Some(ground);
+        lead_caller(&mut req, "x-1");
+        let caller = req.caller.as_mut().unwrap();
+        caller.ancestry_handle = Some("01a0cbdd".into());
+        (caller.teamed, caller.top, caller.asker_live) =
+            (teamed, top, Some(if live { yes } else { no }));
+        for (id, node) in [
+            ("q-old", "x-1"),
+            ("q-twin", "x-1"),
+            ("q-far", "x-2"),
+            ("q-dead", "x-1"),
+        ] {
+            let mut row = ask_scoped(id, "49a80492", "license", node, "2026-12-08T00:00:00Z");
+            // The deny classes bar an answer, never a withdrawal.
+            row["data"]["class"] = json!("irreversible");
+            seed_question(&req, &row);
+        }
+        seed_question(&req, &ask_with_session("q-bare", "49a80492", "sess-bare"));
+        seed_question(
+            &req,
+            &json!({"ts": "2026-12-08T00:01:00Z", "type": "operator_question_closed",
+                "source": "target", "data": {"question_id": "q-dead", "reason": "withdrawn"}}),
+        );
+
+        let result = run_clear(&req);
+
+        assert_eq!(result.exit_code, code, "{says}: {:?}", result.lines);
+        assert!(result.lines[0].contains(says), "{says}: {:?}", result.lines);
+        let closes = rows(&req.journal_path, &["operator_question_closed"]);
+        assert_eq!(closes.len(), usize::from(code == 0), "{says}");
+        assert_eq!(result.deliveries.len(), closes.len(), "{says}");
+        if let Some(close) = closes.first() {
+            assert_eq!(close["data"]["question_id"], qid);
+            assert!(close["data"]["answer"].is_null(), "{close}");
+            let twin = says.contains("duplicate").then_some("q-twin");
+            assert_eq!(close["data"]["duplicate_of"].as_str(), twin);
+            assert!(result.deliveries[0].body.is_some());
+        }
+        assert!(
+            graph_decisions(&req).is_empty(),
+            "a withdrawal is no ruling"
+        );
+    }
+}
+
+/// On a copy, the user's chat answer and a withdrawal travel marked as what
+/// they are, an agent's answer never does, and a machine that no longer beats
+/// leaves the close to this one.
+#[test]
+#[allow(clippy::indexing_slicing)]
+fn a_copy_sends_the_chat_answer_and_the_withdrawal_and_refuses_an_agents_answer() {
+    use crate::question_bus::Relay;
+    let chat = json!({"authority_source": "chat_attested", "decided_by": "user",
+        "relayed_by": "01a0cbdd", "quote": "yes close"});
+    let role = json!({"authority_source": "role", "decided_by": "01a0cbdd"});
+    let unquoted = json!({"authority_source": "chat_attested", "decided_by": "user"});
+    // (provenance or a withdrawal, the origin beats, exit, relays, closes)
+    for (name, provenance, beats, code, relayed, closed) in [
+        ("chat", Some(&chat), true, 0, 1, 0),
+        ("chat, origin gone", Some(&chat), false, 0, 0, 1),
+        ("role", Some(&role), true, 3, 0, 0),
+        ("role, origin gone", Some(&role), false, 3, 0, 0),
+        ("no quote", Some(&unquoted), true, 3, 0, 0),
+        ("withdrawal", None, true, 0, 1, 0),
+        ("withdrawal, origin gone", None, false, 0, 0, 1),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut req = request(&tmp, "q-9@hostb", provenance.map(|_| "yes"));
+        req.provenance = provenance.cloned().unwrap_or_else(|| json!({}));
+        if provenance.is_none() {
+            req.ground = Some(WithdrawGround::Expired("runs start again".into()));
+        }
+        lead_caller(&mut req, "x-1");
+        let caller = req.caller.as_mut().unwrap();
+        caller.ancestry_handle = Some("01a0cbdd".into());
+        caller.asker_live = Some(no);
+        caller.origin_beats = Some(if beats { yes } else { no });
+        let mut copy = ask_scoped(
+            "q-9@hostb",
+            "49a80492",
+            "lane",
+            "x-1",
+            "2026-11-03T00:00:00Z",
+        );
+        copy["data"]["origin_machine"] = json!("m-other");
+        copy["data"]["origin_question_id"] = json!("q-9");
+        copy["data"]["host"] = json!("hostb");
+        seed_question(&req, &copy);
+
+        let result = run_clear(&req);
+
+        assert_eq!(result.exit_code, code, "{name}: {:?}", result.lines);
+        let relays = crate::question_bus::relays(&req.index_path, "q-9@hostb");
+        assert_eq!(relays.len(), relayed, "{name}: {relays:?}");
+        match (relays.first(), provenance) {
+            (
+                Some(Relay::Chat {
+                    quote, relayed_by, ..
+                }),
+                Some(_),
+            ) => {
+                assert_eq!(quote, "yes close");
+                assert_eq!(relayed_by.as_deref(), Some("01a0cbdd"));
+            }
+            (Some(Relay::Withdraw { expired, .. }), None) => assert!(*expired),
+            (None, _) => {}
+            other => panic!("{name}: {other:?}"),
+        }
+        // An older daemon publishes every unsuperseded row as the user's own.
+        let answers = rows(&req.index_path, &["attention_answer"]);
+        assert!(
+            answers.iter().all(|row| row["data"]["superseded"] == true),
+            "{name}: {answers:?}"
+        );
+        let closes = rows(&req.index_path, &["operator_question_closed"]);
+        assert_eq!(closes.len(), closed, "{name}");
+        let ruled = graph_decisions(&req);
+        assert_eq!(ruled.len(), usize::from(name == "chat, origin gone"));
+        if let Some(ruling) = ruled.first() {
+            assert_eq!(ruling["authority_source"], "chat_attested");
+        }
+        if relayed == 1 {
+            let again = run_clear(&req);
+            assert_eq!(again.exit_code, 3, "{name}: {:?}", again.lines);
+        }
+    }
+}
+
 /// The one line an agent relays to reach the user names the question,
 /// carries the attested authority, and asks for quoted words. Pinned
 /// here at the producer; the relay-source sweep that used to re-check
@@ -1160,4 +1345,61 @@ fn clear_answer_line_pins_question_authority_and_quote() {
         line.contains("clear q-1") && line.contains("--authority chat_attested --quote"),
         "{line}"
     );
+}
+
+#[test]
+fn remote_answer_clear_delivers_without_a_decision_and_rejects_other_text() {
+    for (options, option, words, expected) in [
+        (json!([]), None, "chosen", "chosen"),
+        (
+            json!([{"n":1,"text":"chosen"}]),
+            Some(1),
+            "because",
+            "chosen - notes: because",
+        ),
+        (json!(["chosen"]), Some(1), "", "chosen"),
+    ] {
+        for authority in ["agent", "operator", "chat_attested", "role"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut req = request(&tmp, "q-remote", Some("chosen"));
+            req.provenance = json!({"decided_by":"daemon","authority_source":authority});
+            req.closed_by = None;
+            let question = json!({"ts":"2026-12-22T00:00:00Z","type":"operator_question","source":"test","data":{"question_id":"q-remote","question":"which lane?","asker":"asking-worker","options":options}});
+            let file_answer = match option {
+                Some(n) => crate::attention_file::FileAnswer::Option(n),
+                None => crate::attention_file::FileAnswer::Words(words.to_string()),
+            };
+            let home = req.home.as_ref().unwrap();
+            req.index_path = crate::provider_cap::questions_path(home);
+            seed_question(&req, &question);
+            crate::attention_arm::append_answer_row_stamped(
+                home,
+                "q-remote",
+                "remote",
+                &file_answer,
+                Some(words),
+                "sink",
+                "needs_door",
+                "phone",
+                None,
+                false,
+            )
+            .unwrap();
+            req.answer = Some("different".into());
+            assert_eq!(run_clear(&req).exit_code, 3);
+            req.answer = Some(expected.into());
+            let result = run_clear(&req);
+            assert_eq!(result.exit_code, 0, "{:?}", result.lines);
+            assert_eq!(result.closed.len(), 1);
+            let delivery = result.deliveries.first().expect("answer reaches asker");
+            assert_eq!(delivery.asker, "asking-worker");
+            assert!(delivery.body.as_deref().unwrap().contains("chosen"));
+            assert_eq!(
+                rows(&req.index_path, &["operator_question_closed"]).len(),
+                1
+            );
+            assert!(rows(&req.decisions_path, &["operator_decision"]).is_empty());
+            assert!(graph_decisions(&req).is_empty());
+        }
+    }
 }

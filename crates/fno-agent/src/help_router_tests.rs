@@ -33,7 +33,7 @@ fn a_live_ruling_on_the_node_holds_the_route() {
 }
 
 /// The sweep marks a ruled escalation instead of climbing it: the store
-/// holds a live ruling on the row's node, so the lease expiry writes
+/// holds a live ruling on the row's node, so the passed clock writes
 /// one `ruled` row and no `climbed` row lands behind it.
 #[test]
 fn the_sweep_marks_a_ruled_escalation_instead_of_climbing() {
@@ -64,7 +64,9 @@ fn the_sweep_marks_a_ruled_escalation_instead_of_climbing() {
             "turn": "turn-1",
         },
     });
-    act_on_route_row(&home, dir.path(), &row, now_epoch());
+    act_on_route_row(&home, dir.path(), &row, now_epoch(), &mut |node| {
+        node_is_deferred(dir.path(), node)
+    });
     let journal = crate::event_store::journal_text(&home.events_jsonl(), &["help_route"]);
     assert!(
         journal.contains("\"route\":\"ruled\""),
@@ -343,7 +345,7 @@ fn a_proven_read_records_read_and_never_climbs() {
 }
 
 /// The read proof, withhold arm: the same handed route climbs once its
-/// lease passes while its own proof is missing from the recipient's
+/// holder's beat passes while its own proof is missing from the recipient's
 /// transcript. The climbed row keeps the node, so it takes the row's key
 /// and the next sweep leaves it alone.
 #[test]
@@ -397,9 +399,9 @@ fn an_unread_route_climbs_once_on_its_own_key() {
 
 /// A recipient on a harness with no readable per-session file (opencode,
 /// agy) has no transcript to prove a read, so its handed route climbs once
-/// at lease expiry instead of holding the lease.
+/// when the clock passes instead of holding the route.
 #[test]
-fn a_recipient_with_no_readable_transcript_climbs_at_lease_expiry() {
+fn a_recipient_with_no_readable_transcript_climbs_when_the_clock_passes() {
     let _lock = crate::claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -755,5 +757,129 @@ fn checked_in_routing_page_matches_the_renderer() {
     assert_eq!(
         checked_in, rendered,
         "docs/architecture/help-routing.md is stale; rerun with HELP_ROUTING_BLESS=1"
+    );
+}
+
+#[test]
+fn route_body_names_the_asking_harness_session() {
+    let session = "9a063cd3-69d4-415a-ada5-649b0164189c";
+    let body = route_body(
+        "run-id",
+        Some(session),
+        HelpClass::Question,
+        "turn",
+        "help",
+        None,
+        "",
+        None,
+    );
+    assert!(body.ends_with(&format!("\nasker: {session}")));
+    let body = route_body(
+        "run-id",
+        None,
+        HelpClass::Question,
+        "turn",
+        "help",
+        None,
+        "",
+        None,
+    );
+    assert!(body.ends_with("\nasker: none"));
+}
+
+#[test]
+fn a_deferred_nodes_help_arms_no_route() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let (_roots, home) = PinnedRoots::under(dir.path());
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", dir.path().to_str().unwrap());
+    let graph = crate::graph_get::graph_path_for(dir.path());
+    crate::graph_store::seed_rows(
+        &graph,
+        &[serde_json::json!({
+            "id":"x-park", "slug":"x-park", "title":"parked", "type":"bug",
+            "status":"deferred", "priority":"p2",
+            "deferred_at":"2026-06-05T00:00:00Z", "deferred_reason":"waiting"
+        })],
+    )
+    .unwrap();
+    for class in [HelpClass::Wait, HelpClass::Question] {
+        route_emitted_distress(
+            dir.path(),
+            "run",
+            Some("worker"),
+            Some("x-park"),
+            class,
+            "waiting",
+            None,
+            0,
+            "turn-park",
+        );
+    }
+    for route in ["timer", "off-session"] {
+        let row = aged_row(
+            3600,
+            "run",
+            "x-park",
+            json!({"route":route,"class":"wait","turn":"turn-park","backoff_secs":0,"delivery":"queued"}),
+        );
+        act_on_route_row(&home, dir.path(), &row, now_epoch(), &mut |node| {
+            node_is_deferred(dir.path(), node)
+        });
+    }
+    assert!(!journal_text(&home).contains("turn-park"));
+}
+
+#[test]
+fn sweep_reads_deferred_status_once_and_only_for_actionable_rows() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let (_roots, home) = PinnedRoots::under(dir.path());
+    let mut reads = 0;
+    let mut check = |expected| {
+        sweep_with_deferred_read(&home, dir.path(), || {
+            reads += 1;
+            read_deferred_nodes(dir.path())
+        });
+        assert_eq!(reads, expected);
+    };
+    for (run, data) in [
+        ("retired", json!({"route":"fired"})),
+        ("future", json!({"route":"timer", "backoff_secs":86400})),
+        ("invalid", json!({"route":"off-session", "delivery":"none"})),
+        ("", json!({"route":"timer", "backoff_secs":0})),
+    ] {
+        journal_row(&home, &aged_row(0, run, "x-park", data));
+    }
+    check(0);
+    let graph = crate::graph_get::graph_path_for(dir.path());
+    crate::graph_store::seed_rows(
+        &graph,
+        &[json!({
+            "id":"x-park", "slug":"x-park", "title":"parked", "type":"bug",
+            "status":"deferred", "priority":"p2",
+            "deferred_at":"2026-06-05T00:00:00Z", "deferred_reason":"waiting"
+        })],
+    )
+    .unwrap();
+    for run in ["due-one", "due-two"] {
+        journal_row(
+            &home,
+            &aged_row(
+                3600,
+                run,
+                "x-park",
+                json!({"route":"timer", "backoff_secs":0}),
+            ),
+        );
+    }
+    check(1);
+    assert_eq!(
+        journal_text(&home).matches("\"route\":\"fired\"").count(),
+        1
     );
 }

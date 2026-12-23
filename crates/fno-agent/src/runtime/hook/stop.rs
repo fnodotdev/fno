@@ -29,6 +29,7 @@ use goal_arbitration::{
 mod cannot_claim;
 mod lead_turn;
 mod sandboxed;
+mod unbound_worker;
 
 /// Consecutive checker-unavailable fires tolerated for an active session
 /// before a loud give-up allow (the shim's `MAX_UNAVAIL_RETRIES`).
@@ -250,6 +251,19 @@ pub fn run(args: &[String]) -> i32 {
             );
         }
         Verdict::NoOwner => {
+            if let Some(reason) = unbound_worker::reason(&session_id, &cwd) {
+                emit_stop_decision(
+                    &cwd,
+                    &fire,
+                    None,
+                    "target",
+                    "none",
+                    "block",
+                    "unbound-worker",
+                    &reason,
+                );
+                return emit_block_for_harness(&session_id, &reason);
+            }
             emit_stop_decision(&cwd, &fire, None, "visitor", "none", "allow", "visitor", "");
             return 0;
         }
@@ -431,6 +445,12 @@ fn run_owned(
             driver,
             "no transcript for an active session",
         );
+    }
+
+    let _lead_deadline =
+        (driver == "lead").then(crate::loopcheck::lead_deadline::LeadDeadline::start);
+    if let Some(deadline) = &_lead_deadline {
+        deadline.mark("lead_turn");
     }
 
     // ── Lead-turn gate: an unread waiting-on-you ask, an unsent filing ───────

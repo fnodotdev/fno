@@ -576,13 +576,16 @@ fn snapshot_inputs(home: &AgentsHome) -> (PathBuf, Vec<PathBuf>) {
 
 fn snapshot_token(home: &AgentsHome) -> Option<graph_snapshot::SnapshotToken> {
     let (graph, extra) = snapshot_inputs(home);
-    graph_snapshot::token(&graph, &extra)
+    let rows = graph_snapshot::working_rows(&graph).ok()?;
+    graph_snapshot::token(&graph, &extra).map(|token| token.with_source(rows))
 }
 
 fn read_graph_rows_uncached(home: &AgentsHome) -> Result<Vec<Value>, ()> {
-    let store = crate::backlog::api::Store::new(&graph_path(home));
     let state_root = home.root().parent().unwrap_or(home.root());
-    let mut entries = crate::backlog::api::rows(&store).map_err(|_| ())?;
+    let mut entries = graph_snapshot::working_rows(&graph_path(home))
+        .map_err(|_| ())?
+        .as_ref()
+        .clone();
     entries.extend(crate::graph_store::archive_rows(state_root));
     Ok(entries)
 }
@@ -1028,14 +1031,14 @@ fn prefetch_open_pr_reads(
         std::sync::Mutex::new(Vec::with_capacity(keys.len()));
     std::thread::scope(|scope| {
         for _ in 0..PR_PREFETCH_WORKERS.min(keys.len()) {
-            scope.spawn(|| loop {
+            scope.spawn(crate::runtime::arm_pass::inherit_work(|| loop {
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some((cwd, pr)) = keys.get(i) else { break };
                 let answer = gh_pr_is_open(*pr, cwd);
                 if let Ok(mut out) = answers.lock() {
                     out.push(((cwd.clone(), *pr), answer));
                 }
-            });
+            }));
         }
     });
     if let Ok(done) = answers.into_inner() {
@@ -1143,10 +1146,12 @@ pub(crate) fn settle_stale_do_rows_with(
     home: &AgentsHome,
     read: &mut dyn FnMut(&str, &str) -> Option<PrState>,
 ) -> (Vec<StaleDoRow>, Vec<(String, String)>) {
-    let mut refusals = crate::additional_prs::stamp_pass(home, read);
+    let (mut refusals, mut unchanged) = crate::additional_prs::stamp_pass(home, read);
     let path = graph_path(home);
     for attempt in 0..TX_ATTEMPTS {
-        match settle_attempt(&path) {
+        // The first attempt reuses the stamp pass's rows when it wrote
+        // nothing; a retry follows a lost race, so it reads fresh.
+        match settle_attempt(&path, unchanged.take()) {
             Ok(settled) => return (settled, refusals),
             Err(SettleRefusal::Retry(err)) if attempt + 1 < TX_ATTEMPTS => {
                 let _ = err;
@@ -1187,6 +1192,51 @@ fn tx_backoff_ms(attempt: usize) -> u64 {
     u64::from_le_bytes(buf) % (bound + 1)
 }
 
+/// Only the fields `stale_open_do_rows` reads: the whole-row read and model
+/// round trip ran every sweep pass and was most of its cost.
+pub(crate) fn settle_rows(path: &std::path::Path) -> Result<Vec<Value>, SettleRefusal> {
+    crate::graph_store::read_rows_where(
+        path,
+        &crate::backlog::RowQuery {
+            fields: Some(
+                [
+                    "id",
+                    "status",
+                    "merge_status",
+                    "pr_number",
+                    "pr_url",
+                    "additional_prs",
+                    "sessions",
+                ]
+                .map(str::to_string)
+                .to_vec(),
+            ),
+            with_blockers: true,
+            ..Default::default()
+        },
+    )
+    .map_err(|err| SettleRefusal::Fatal(format!("graph unreadable: {err}")))
+}
+
+/// One fresh read of the planned row: still done, and the planned do row
+/// still open. An unreadable row reads not stale, so nothing is written.
+fn still_stale(path: &std::path::Path, row: &StaleDoRow) -> bool {
+    let query = crate::backlog::RowQuery {
+        filter: crate::backlog::api::NodeFilter {
+            id_in: Some(vec![row.node.clone()]),
+            ..Default::default()
+        },
+        fields: Some(["id", "status", "sessions"].map(str::to_string).to_vec()),
+        ..Default::default()
+    };
+    let Ok(rows) = crate::graph_store::read_rows_where(path, &query) else {
+        return false;
+    };
+    // With no merge or PR fields loaded, the stale rule reduces to: done,
+    // with this do row still open.
+    stale_open_do_rows(&rows).contains(row)
+}
+
 /// One read-apply-publish pass. The fill runs through `api::session_end`,
 /// one call per stale row, so the daemon never writes the store outside the
 /// store's own mutation path: every write holds the same lock and the same
@@ -1195,16 +1245,27 @@ fn tx_backoff_ms(attempt: usize) -> u64 {
 /// is a lost race a fresh pass may win; `Err(Fatal(_))` is not. `Ok(_)`
 /// from `session_end` with `success: false` is a row that closed under
 /// another writer first - nothing this pass can fill, and not a refusal.
-fn settle_attempt(path: &std::path::Path) -> Result<Vec<StaleDoRow>, SettleRefusal> {
+pub(crate) fn settle_attempt(
+    path: &std::path::Path,
+    preread: Option<Vec<Value>>,
+) -> Result<Vec<StaleDoRow>, SettleRefusal> {
     let store = crate::backlog::api::Store::new(path);
-    let entries = crate::backlog::api::rows(&store)
-        .map_err(|err| SettleRefusal::Fatal(format!("graph unreadable: {}", err.0)))?;
+    let entries = match preread {
+        Some(entries) => entries,
+        None => settle_rows(path)?,
+    };
     let stale = stale_open_do_rows(&entries);
     if stale.is_empty() {
         return Ok(Vec::new()); // nothing stale: never touch the store
     }
     let mut settled = Vec::new();
     for row in &stale {
+        // The plan may come from rows read before this pass's writes landed
+        // elsewhere: act only on a node that still reads done with the
+        // same do row open.
+        if !still_stale(path, row) {
+            continue;
+        }
         // The instant comes from the transcript tail, not from now(): a sweep
         // running hours late must not record a finish at the wrong time.
         // None falls through to now() inside session_end, and ended_by still
@@ -1228,7 +1289,7 @@ fn settle_attempt(path: &std::path::Path) -> Result<Vec<StaleDoRow>, SettleRefus
 
 /// Why one settle attempt did not land. A retry is a lost race; a fatal is
 /// a named refusal.
-enum SettleRefusal {
+pub(crate) enum SettleRefusal {
     Retry(String),
     Fatal(String),
 }
@@ -1357,13 +1418,13 @@ pub(crate) fn stop_row_process_with(
     }
     let home = home.clone();
     let entry = e.clone();
-    std::thread::spawn(move || {
+    std::thread::spawn(crate::runtime::arm_pass::inherit_work(move || {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map(|rt| rt.block_on(crate::daemon::stop_worker_confirmed_for_home(&home, &entry)))
             .unwrap_or(false)
-    })
+    }))
     .join()
     .unwrap_or(false)
 }
@@ -4021,27 +4082,53 @@ fn reap_lock_family(
     }
 }
 
+/// The one roster of state-reap families: name plus summary, in struct
+/// field order. Totals, the failure predicate, the `state_reap` event
+/// payload and both reap renderers read this, so a new family folds into
+/// all of them through one place. The exhaustive destructuring is the
+/// guard: a ninth family field fails to compile here instead of silently
+/// missing every consumer.
+pub fn state_reap_families(
+    summary: &StateFilesReapSummary,
+) -> [(&'static str, &StateReapFamilySummary); 8] {
+    let StateFilesReapSummary {
+        expired_claims,
+        plan_locks,
+        agent_locks,
+        announce_cursor_locks,
+        rules_seen_locks,
+        eval_projects,
+        pr_status_cache,
+        claim_tmp,
+        totals: _,
+        applied: _,
+        dry_run: _,
+        skip_reason: _,
+    } = summary;
+    [
+        ("expired_claims", expired_claims),
+        ("plan_locks", plan_locks),
+        ("agent_locks", agent_locks),
+        ("announce_cursor_locks", announce_cursor_locks),
+        ("rules_seen_locks", rules_seen_locks),
+        ("eval_projects", eval_projects),
+        ("pr_status_cache", pr_status_cache),
+        ("claim_tmp", claim_tmp),
+    ]
+}
+
 fn state_reap_totals(summary: &StateFilesReapSummary) -> StateReapTotals {
-    let families = [
-        &summary.expired_claims,
-        &summary.plan_locks,
-        &summary.agent_locks,
-        &summary.announce_cursor_locks,
-        &summary.rules_seen_locks,
-        &summary.eval_projects,
-        &summary.pr_status_cache,
-        &summary.claim_tmp,
-    ];
+    let families = state_reap_families(summary);
     StateReapTotals {
-        scanned: families.iter().map(|family| family.scanned).sum(),
-        deleted: families.iter().map(|family| family.deleted).sum(),
-        would_delete: families.iter().map(|family| family.would_delete).sum(),
-        bytes: families.iter().map(|family| family.bytes).sum(),
+        scanned: families.iter().map(|(_, family)| family.scanned).sum(),
+        deleted: families.iter().map(|(_, family)| family.deleted).sum(),
+        would_delete: families.iter().map(|(_, family)| family.would_delete).sum(),
+        bytes: families.iter().map(|(_, family)| family.bytes).sum(),
         oldest_age_s: families
             .iter()
-            .filter_map(|family| family.oldest_age_s)
+            .filter_map(|(_, family)| family.oldest_age_s)
             .max(),
-        kept: families.iter().map(|family| family.kept.len()).sum(),
+        kept: families.iter().map(|(_, family)| family.kept.len()).sum(),
     }
 }
 
@@ -4280,22 +4367,14 @@ fn unavailable_state_reap(reason: &str) -> StateFilesReapSummary {
 
 pub fn state_reap_has_failures(summary: &StateFilesReapSummary) -> bool {
     summary.skip_reason.is_some()
-        || [
-            &summary.expired_claims,
-            &summary.plan_locks,
-            &summary.agent_locks,
-            &summary.announce_cursor_locks,
-            &summary.rules_seen_locks,
-            &summary.eval_projects,
-            &summary.pr_status_cache,
-        ]
-        .iter()
-        .flat_map(|family| family.kept.iter())
-        .any(|kept| {
-            kept.reason.contains("failed")
-                || kept.reason.contains("unavailable")
-                || kept.reason.contains("revalidation")
-        })
+        || state_reap_families(summary)
+            .iter()
+            .flat_map(|(_, family)| family.kept.iter())
+            .any(|kept| {
+                kept.reason.contains("failed")
+                    || kept.reason.contains("unavailable")
+                    || kept.reason.contains("revalidation")
+            })
 }
 
 fn row_timestamp(value: Option<&Value>) -> Option<chrono::DateTime<chrono::Utc>> {

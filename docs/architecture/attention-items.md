@@ -1,6 +1,6 @@
 # Attention items
 
-Questions and pins reach a user away from a terminal, and the answer returns. One model, no new store: an attention item is a read-time projection over the question journals, the escalation notes and the user lane. `fno agent fleet needs --items --json` prints it. The daemon's `attention` arm delivers it. The answer returns through `fno inbox outstanding clear`, the same door the mux overlay uses.
+Questions and pins reach a user away from a terminal, and the answer returns. One model, no new store: an attention item is a read-time projection over the question journals, the escalation notes and the user lane. When the socket answers, screens ask the daemon's `agent.needs` request. When it does not, they fall back to `fno agent fleet needs --items --json`. The daemon's `attention` arm delivers it. The answer returns through `fno inbox outstanding clear`, the same door the mux overlay uses.
 
 Question pages need no setup. The attention arm writes one page per open question or pin into the vault's questions folder whenever it beats. Resolve it with `fno agent internal target state path questions`: with obsidian enabled it is the project's questions folder under the vault's internal tree, without it `<space>/questions`. One page per question, a `done/` folder for closed pages, a `questions.md` index, and a `questions.base` Obsidian Base over the folder. `[[attention]]` and `[[reach_me]]` md rows are retired: a row still in config.toml is ignored and named once per beat in the tick detail.
 
@@ -30,7 +30,11 @@ The context fields: `asker`, `node`, `blocked_because`, `options_rationale`, `re
 
 ## Who asks: the ladder, by default
 
-A worker's question goes to its lead first. Only a lead files to the user's board, after it tries the answer itself (decision D2625). `fno inbox outstanding ask` places the row on a rung: the node's lead, its higher-up, or the least-loaded lead. The holder gets one wake. The holder answers with `fno inbox outstanding clear <qid> --authority role`, or climbs with `fno inbox outstanding climb <qid> --evidence "<what it checked>"`. Each climb adds one `via` hop. A row shows on the user's board at the user rung. A lead-rung row shows there 10 minutes after it reached its holder with no answer. So nothing a lead ignores is lost. A lead's own ask, or an ask with no live lead, starts at the user rung.
+A worker's question goes to its lead first. Only a lead files to the user's board, after it tries the answer itself (decision D2625). `fno inbox outstanding ask` places the row on a rung: the node's lead, its higher-up, or the least-loaded lead. The holder gets one wake. The holder answers with `fno inbox outstanding clear <qid> --authority role`, or climbs with `fno inbox outstanding climb <qid> --evidence "<what it checked>"`. Each climb adds one `via` hop. A row shows on the user's board at the user rung. A row its holder has not answered climbs on the holder's beat. The clock is the first beat after the row arrived, plus 10 minutes. It never runs past one `lead.checkin_interval` plus 10 minutes. It goes to the nearest live lead above, then to the top lead. Only a class in the `deny` list goes on from there to the user's board. The top lead keeps any other row and hears it again each beat. A row two intervals old with no climb shows on the board, so a stopped daemon never hides a question. If only the user rules its class, a lead's own ask starts at the user rung. Otherwise it starts at the lead above. An ask with no live lead starts at the user rung.
+
+A lead can withdraw an ask in its scope that nobody needs. `--duplicate-of <id>` closes a copy whose twin is open or answered. A worker parked on the copy then waits on the twin. `--expired --evidence "<what was checked>"` closes a dead one, and refuses while its asker is live. A withdrawal writes no answer and no decision, so it is open to a user-only class too. For a copy from another machine, the withdrawal and the user's `chat_attested` answer travel to the machine that asked. A chat answer mints no merge grant and no law retraction there.
+
+A worker that waits on a row parks with `<watching reason="person" on="<id>">` and no timer. The daemon compares each park with the local stores every 60 s. Once the row closes, it wakes the session.
 
 The knob is `questions.route` in `.fno/config.toml`:
 
@@ -156,13 +160,15 @@ When its subject resolves, an open question closes by itself. These rules run in
 
 - `pr-merged`: a node the question points at reads `merge_status: merged` for PR P. The subject names P: `PR P` or `#P` in the text, head-scoped spellings included. A head-scoped ask about another PR never closes. This rule ignores `why_user`. The reason reads `pr-merged: PR P merged (node N)`.
 - `superseded`: the subject is head-scoped. Another open question on the same node re-asked the family at a different head later. Ties go to the larger id. This rule ignores `why_user`. The reason reads `superseded: <id> re-asks at head <head>`.
-- `node-closed`: a node the question points at reads done or superseded. A user-class ask never closes here: it is the filing node's deliverable, and only the user's answer settles it. Every other question closes `node-closed`. The reason reads `node-closed: N done`.
+- When every node the question names is done or superseded, the sweep applies `node-closed`. The reason includes known merges, as in `node-closed: N done (PR P merged)`. Without a merged PR it reads `node-closed: N done`. Questions that need a user answer stay open.
 
 - `decided`: a live decision names the question by its question id. A newer decision on the same subject also closes it, unless that subject is a node id. The reason reads `decided: <decision id>`, so the closed page links that decision. A user-class ask never closes here either.
 
 A user-class ask whose filing node closed stays open, and the node's lead gets one message asking whether it still stands. `question-nudged.json` under the agents home keeps that message from repeating.
 
-The node-closed rule waits on any PR the question names, in its subject or its text. A node can close under a different feature while its PR stays open, and that PR still needs the answer. The closing doors read each such PR through the asker's cwd. A PR that reads merged or closed lets the rule close. A PR that reads open holds the question. The sweep then moves it to the node's lead once, with a wake and an `open-pr` hop in `via`. A user-only `why_user` keeps it on the user's board instead. A PR the sweep cannot read also holds the question, with no move. The attention read makes no PR reads, so a held row never shows `settled`.
+The sweep recognizes a machine blocker by its `blocker:` subject, `gate-override` class and lack of options. It closes the blocker without checking who asked or nudging the lead. PRs quoted in the blocker do not delay closure. A question that offers options on the user board stays open. Manual `clear --expired` still refuses to withdraw a live asker's question.
+
+For other questions, the node-closed rule waits on any PR the question names, in its subject or its text. A node can close under a different feature while its PR stays open, and that PR still needs the answer. The closing doors read each such PR through the asker's cwd. A PR that reads merged or closed lets the rule close. A PR that reads open holds the question. The sweep then moves it to the node's lead once, with a wake and an `open-pr` hop in `via`. A user-only `why_user` keeps it on the user's board instead. A PR the sweep cannot read also holds the question, with no move. The attention read makes no PR reads, so a held row never shows `settled`.
 
 A head-scoped subject names one commit. Its last token, after the last space or `@`, is 7 to 40 lowercase hex characters with at least one digit. `visual approval PR 7 at 05ea5bcc` and `merge-grant:footnote#3354@d2ad514d` are the two shipped spellings.
 
@@ -198,7 +204,7 @@ A one-shot reader with no tools reads a batch of open questions beside the recor
 - `sent_back`: the question goes back to its filer. A row that is not ready needs no model and names what is missing.
 - `held`: the user answers it. The reason names why: `deny_class:<class>`, `irreversible`, `law_conflict`, `citation_failed`, `unclassified`, `no_answer`, `bad_outcome` or `no_record`.
 
-A deny class never reads `decided`, whatever the reader says. A question with no class goes to the reader, which must name one. Most open questions carry no class, so holding them would leave nothing to measure. A decided verdict on the reader's class counts under `decided_on_read_class`, because that class has no filer behind it.
+A deny class never reads `decided`, whatever the reader says. A question with no class goes to the reader, which must name one. Most open questions carry no class, so holding them leaves nothing to measure. A decided verdict on the reader's class counts under `decided_on_read_class`, because that class has no filer behind it.
 
 Turn it on with `fno config set -g questions.judge.enabled=true`. It is off by default because it spends tokens. It runs each hour. `questions.judge.model` (default `sonnet`) and `questions.judge.batch` (default 10) tune it. `fno inbox outstanding judge --once` runs one batch by hand.
 
@@ -306,3 +312,7 @@ A standing question is not news. Three rules keep each surface from repeating it
 A question with no `deadline` gets one a day after it was asked, with `on_silence: wait`. `quiet_from` in `attention.rs` returns `Snoozed`, `BeforeDeadline` or `Due`. A `Due` question counts whole 24h windows past its deadline, so a `wait` question surfaces once per window.
 
 The per-turn hook keeps one `seen.json` for the user, beside `items.json`. A turn lists only questions not yet shown, or whose window is newer than the recorded one. Otherwise it prints one count line. The check-in `held:` line keeps its own record, `seen-held.json`, keyed by scope and question id. It lists a due row once per 24h window and counts every other row as quiet. A row that says `overdue: take option N` lists every beat, because it is a work order. `fno inbox outstanding` still lists every open question, with a `(snoozed until <date>)` or `(quiet until <date>)` suffix.
+
+## Paired-device answers
+
+The remote gateway calls the existing needs door with `--sink remote --device <id>`. Its answer row carries the device ID and `authority: sink`. It never mints an operator decision or grants merge authority. Permission asks are refused. The delivery worker closes the matching question and sends the answer to its asker without creating an operator decision. A different answer cannot overwrite the standing answer. The first answer wins, and a later remote answer records a superseded marker.

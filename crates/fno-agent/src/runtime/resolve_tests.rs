@@ -271,3 +271,17 @@ fn acquire_node_claim(
         other => panic!("node claim fixture failed: {other:?}"),
     }
 }
+
+#[test]
+fn shared_territory_rows_discard_full_node_payloads() {
+    let rows = vec![
+        json!({"id": "x-held", "parent": "x-parent", "project": "fno", "status": "in_progress", "sessions": [{"transcript": "large payload"}], "details": "large body"}),
+    ];
+    let projected = project_rows(&rows);
+    assert_eq!(
+        projected,
+        vec![
+            json!({"id": "x-held", "parent": "x-parent", "project": "fno", "status": "in_progress"})
+        ]
+    );
+}

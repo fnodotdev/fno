@@ -74,7 +74,7 @@ Every `arm_watch` tick runs the `heal=auto` repairs before it pages, and then pa
 
 Two findings:
 
-- **Hung command.** A process whose argv0 basename is `fno` or `fno-agent` is a command. When its age passes three times its declared `--timeout` (else 1800 s), the command is hung. The raw forms are `30`, `30s`, `30m`, `30h`. One const excludes the long-lived shapes. They are `fno --server` and a bare `fno` with no command. An argv carrying `daemon`, `attach`, `mux`, or the pair `loop run` is also excluded. `fno-agent-daemon` and `fno-agent-worker` never match the basename rule.
+- **Hung command.** A process whose argv0 basename is `fno` or `fno-agent` is a command. When its age passes three times its declared `--timeout` (else 1800 s), the command is hung. The raw forms are `30`, `30s`, `30m`, `30h`. One const excludes the long-lived shapes. They are `fno --server` and a bare `fno` with no command. An argv carrying `daemon`, `attach`, `mux`, `runtime`, or the pair `loop run` is also excluded. That covers both folded lane shapes (`fno agent internal runtime daemon|worker`).
 - **Dead holder.** A `flight:` claim held more than 300 s whose holder pid probe reads `absent` on this host. Only `flight:` holds count: they are pid-scoped by design, while session claims outlive their ambient pid on purpose.
 
 A third finding rides the same tick from its own module, `crates/fno-agent/src/runtime/team_alarm.rs`: the **empty role**. A titled scope that holds ready work and no live holder is a silent stall. The org reports the condition, and nothing asked the org. The producer shells the Python org command (`fno agent hq --nodes`, the one decider for which scopes are held) and reads its payload. When three facts hold together, it raises. The role reads `manifest-only`. The per-scope stuck verdict in its fold names unclaimed ready work. The scope has read empty for 1800 s. An unreadable org read is an error and never a clear board. A scope that stops reading empty drops its clock, so recovery is the designed quiet and a second episode pages again.
@@ -92,7 +92,7 @@ Three layers of bash control-plane machinery were removed:
 | Layer | LOC | What it was |
 |---|---|---|
 | Stop hook + detectors | ~7575 | 1101-line `hooks/target-stop-hook.sh` + 27 `scripts/lib/` helpers (thrash/budget/phase-stall/help-escalation/orphan detectors, gate-provenance, cancel/blocked handlers) |
-| `fno gate` CLI surface | ~1460 | the Python `gates` package + both `gate_reality_map.yaml` copies; `fno gate ...` now exits unknown-command |
+| `fno gate` CLI surface | ~1460 | the Python `gates` package + both `gate_reality_map.yaml` copies; `fno gate ...` now exits unknown-command | <!-- docs-drift-ok -->
 | Phase verifiers | ~900 | `skills/target/scripts/verifiers/verify-{phase}.sh` + orchestrator (11 files) |
 
 Total deleted: ~9935 LOC. Replaced by: `fno agent loop check` Rust command (~1830 LOC including unit tests) + 118-line bash shim.
@@ -347,6 +347,7 @@ What landed here is the part that is already Rust.
 
 - **Step 5 group 1**: `run-target-loop.sh` replaced by the Rust loop runtime + target driver + 74-line exec shim. See [unified-loop.md](unified-loop.md).
 - **Step 5 group 2**: megawalk driver added - `MegawalkQueue` / `MegawalkDispatcher` + deletion of the Python walker (~4135 LOC). See [unified-loop.md](unified-loop.md) "The megawalk driver" section.
+<!-- docs-drift-ok -->
 - **Step 5 group 3**: megatron driver - `MegatronQueue` over fleet projects, each walked as a megawalk one altitude down; the Python commander poll loop deleted; batch-queue deprecated; the exit-12 `fno loop` stub removed. See [unified-loop.md](unified-loop.md) "The megatron driver" section.
 - **Step 6**: side-effect re-homing - the final step. The mechanical side-effects (ledger session-record, plan stamp/graduate, handoff artifact) move OUT of the skill's pre-promise bash into a new `fno agent loop finalize` writer the shim invokes on a terminal-allow decision, so they fire in every mode even when the agent compacted before pre-promise. Goal-verification is deleted (intent rides the CI read), and browser/memory/deferrals/docs are demoted to advisory run-and-log. `config.gates.strict` retires; `config.unattended.enabled` survives as the mode discriminator. See "The finalize writer" below.
 

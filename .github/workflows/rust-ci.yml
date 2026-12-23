@@ -375,12 +375,22 @@ jobs:
           # demo script points at its fleet shim; PATH backs any bare call.
           export PATH="$PWD/crates/fno-agent/target/debug:$PATH"
           mkdir -p shots
-          for view in bell bell-wide bell-full messages-tree messages-chats messages-thread messages-side messages-reply messages-system messages-archive backlog-list backlog-kanban review-diff review-panel review-panel-drag navigator-pr navigator-model navigator-menu feed-detail question-detail org-table org-recent org-overview org-graph org-health org-seat org-feed org-system needs-input needs-input-pulse-on needs-input-pulse-off org-remote org-peek org-spawn org-keys decisions bell-audit bell-decisions bell-audit-tab keys keys-tags; do
+          for view in composer-empty composer-complete composer-source-branch bell bell-wide bell-full messages-tree messages-chats messages-thread messages-side messages-reply messages-system messages-archive backlog-list backlog-kanban review-diff review-panel review-panel-drag navigator-pr navigator-model navigator-menu feed-detail question-detail org-table org-recent org-overview org-graph org-health org-seat org-feed org-system needs-input needs-input-pulse-on needs-input-pulse-off org-remote org-peek org-spawn org-keys decisions bell-audit bell-decisions bell-audit-tab keys keys-tags; do
             bash scripts/ops/mux-demo-snapshot.sh --out "shots/${view}.png" --format png --view "$view" --size 200x56 --fit
           done
           # The selection paints with the theme's sel surface: shoot it light too.
-          for view in bell-wide feed-detail question-detail review-diff review-panel decisions bell-audit bell-decisions bell-audit-tab needs-input needs-input-pulse-on needs-input-pulse-off keys keys-tags; do
+          for view in composer-empty composer-complete composer-source-branch bell-wide feed-detail question-detail review-diff review-panel decisions bell-audit bell-decisions bell-audit-tab needs-input needs-input-pulse-on needs-input-pulse-off keys keys-tags; do
             bash scripts/ops/mux-demo-snapshot.sh --out "shots/${view}-light.png" --format png --view "$view" --theme light --size 200x56 --fit
+          done
+          # One live-to-exited pair chat from each side: fmail-demo-15 opens on
+          # migrator (exited), fmail-demo-16 on wren (live). Both sides list it
+          # on the same tab.
+          for theme in dark light; do
+            for m in 15 16; do
+              for view in messages-chats messages-archive; do
+                bash scripts/ops/mux-demo-snapshot.sh --out "shots/${view}-pair-m${m}-${theme}.png" --format png --view "$view" --message "fmail-demo-${m}" --theme "$theme" --size 200x56 --fit
+              done
+            done
           done
           # The review's gutter narrows below 80 columns: shoot it at the edge.
           bash scripts/ops/mux-demo-snapshot.sh --out shots/review-diff-80x24.png --format png --view review-diff --size 80x24 --fit
@@ -394,6 +404,13 @@ jobs:
           for sort in status:ascending age:descending; do
             for theme in dark light; do
               bash scripts/ops/mux-demo-snapshot.sh --out "shots/sideline-pins-${sort%%:*}-${theme}.png" --format png --theme "$theme" --size 200x56 --fit --flat-pins --sort "$sort"
+            done
+          done
+          # A thread working in a linked worktree outside its checkout, beside
+          # a parent-folder workspace: it groups under the checkout's project.
+          for group in workspace cwd; do
+            for theme in dark light; do
+              bash scripts/ops/mux-demo-snapshot.sh --out "shots/worktree-thread-${group}-${theme}.png" --format png --theme "$theme" --size 200x72 --fit --worktree-thread --group "$group"
             done
           done
           # Cards flat is the default above. Rows nest under their lead, the
@@ -623,6 +640,8 @@ jobs:
     # any exec of python or uv anywhere in the process tree fails the job.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - name: Checkout
         uses: actions/checkout@v5

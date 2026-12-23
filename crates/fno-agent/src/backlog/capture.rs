@@ -839,7 +839,7 @@ fn create_graph_node(
             source_plan_path,
             _dropped,
         ) = provenance;
-        let node = build_capture_node(
+        let mut node = build_capture_node(
             &minted,
             title,
             priority,
@@ -856,6 +856,9 @@ fn create_graph_node(
             origin.clone(),
             origin_evidence_ref.clone(),
         );
+        for line in super::autolink::apply(&mut node, &rows) {
+            eprintln!("{line}");
+        }
         let mut working = rows.clone();
         working.push(node.clone());
         crate::graph_store::recompute_statuses_with_plan_rungs(&mut working, None);

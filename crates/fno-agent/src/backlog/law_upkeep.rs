@@ -24,7 +24,7 @@ use crate::law_recheck::{guard_verdict, reading_verdict, Verdict};
 use crate::pr_watch::refresh;
 use crate::question_intake::{run_intake, IntakeRequest};
 
-const USAGE: &str = "usage: fno inbox decisions upkeep run [--apply] [--json] | fno inbox decisions upkeep install [--hour N] [--dry-run] | fno inbox decisions upkeep status [--json] | fno inbox decisions upkeep uninstall";
+const USAGE: &str = "usage: fno inbox decisions upkeep run [--apply] [--json] | fno inbox decisions upkeep install [--hour N] [--dry-run] | fno inbox decisions upkeep propose [--output FILE] | fno inbox decisions upkeep retire --from FILE [--all] | fno inbox decisions upkeep status [--json] | fno inbox decisions upkeep uninstall";
 
 /// After groom's default hour (2), so the nightly passes never race.
 const HOUR_DEFAULT: i64 = 2;
@@ -521,7 +521,7 @@ fn uninstall_agent() -> Value {
 /// (0 answered or acted, 1 the pass could not run, 2 usage).
 pub(crate) fn run_upkeep(argv: &[String]) -> i32 {
     let Some((action, rest)) = argv.split_first() else {
-        eprintln!("fno inbox decisions upkeep: a subcommand is required (run | install | status | uninstall)\n{USAGE}");
+        eprintln!("fno inbox decisions upkeep: a subcommand is required (run | propose | retire | install | status | uninstall)\n{USAGE}");
         return 2;
     };
     match action.as_str() {
@@ -580,6 +580,8 @@ pub(crate) fn run_upkeep(argv: &[String]) -> i32 {
             println!("{}", install_agent(hour, dry_run));
             0
         }
+        "propose" => super::law_prune::run_propose(rest),
+        "retire" => super::law_prune::run_retire(rest),
         "status" => {
             println!("{}", status_json());
             0

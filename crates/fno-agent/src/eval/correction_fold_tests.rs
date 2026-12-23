@@ -150,6 +150,49 @@ fn ac1_an_exit_code_refusal_stamps_command_and_bucket_and_a_plain_failure_lands_
 }
 
 #[test]
+fn a_help_call_lands_no_refusal_row_and_the_helpers_read_call_and_exit() {
+    let tool_row = json!({"type": "assistant", "uuid": "a-h", "timestamp": stamp(NOW + 2),
+        "requestId": "req_1",
+        "message": {"id": "msg_h", "model": "claude-opus-5-5",
+            "content": [{"type": "tool_use", "id": "toolH", "name": "Bash",
+                "input": {"command": "fno do pr create --help"}}]}})
+    .to_string();
+    let result_row = json!({"type": "user", "uuid": "r-h", "timestamp": stamp(NOW + 3),
+        "message": {"role": "user", "content": [{"type": "tool_result",
+            "tool_use_id": "toolH", "is_error": true,
+            "content": "Exit code 2\nUsage: fno do pr create [flags]"}]}})
+    .to_string();
+    let fx = fixture(&[assistant("a1", NOW + 1, "Checking."), tool_row, result_row]);
+    pass(&fx, MAX_ROWS_PER_TICK, NOW);
+    let got = rows(&fx);
+    assert!(got.is_empty(), "a --help call is never a refusal: {got:?}");
+    assert!(is_help_call("fno do pr create --help"));
+    assert!(!is_help_call("grep -h pattern file"));
+    assert!(is_help_call("fno do pr create --help | head"));
+    assert!(!is_help_call("fno a --help; fno b"));
+    assert!(!is_help_call("fno a --help && fno b"));
+    assert!(!is_help_call("fno a --help || fno b"));
+    assert!(!is_help_call("fno a --help\nfno b"));
+    assert!(!is_help_call("fno do pr create --title help"));
+    assert!(crate::session_activity::codex_output_exited_clean(
+        r#"{"exit_code": 0, "output": "Usage: fno do pr create [flags]"}"#
+    ));
+    assert!(!crate::session_activity::codex_output_exited_clean(
+        r#"{"exit_code": 2, "output": "Usage: x"}"#
+    ));
+    assert!(!crate::session_activity::codex_output_exited_clean(
+        "Usage: no exit code at all"
+    ));
+    // A clean exit clears only the usage bucket: a piped refusal exits 0.
+    let piped = |out: &str| {
+        let text = format!(r#"{{"exit_code": 0, "output": "{out}"}}"#);
+        crate::session_activity::codex_output_exited_clean(&text)
+            && crate::refusal_rate::buckets_of(&text).any(|b| b == "gate_refusal")
+    };
+    assert!(piped("spawn-gate: refused"));
+}
+
+#[test]
 fn ac3_ac5_a_refold_holds_one_row_and_an_old_turn_reads_backfilled() {
     let fx = fixture(&[
         assistant("a1", NOW + 1, "I will use main."),
@@ -294,4 +337,81 @@ fn a_delivered_header_names_its_fmail_id_and_a_nameless_sender_reads_unmeasured(
     let facts = corrector_facts("no, wrong", None, "2026-12-09T00:00:00Z");
     assert_eq!(facts["corrected_by_model"]["basis"], "unmeasured");
     assert_eq!(facts["corrected_by_session"], Value::Null);
+}
+
+fn sidechain(line: String) -> String {
+    let mut v: Value = serde_json::from_str(&line).unwrap();
+    v["isSidechain"] = json!(true);
+    v.to_string()
+}
+
+#[test]
+fn a_subagent_transcript_reads_seat_subagent_and_its_cursor_drops_once_unlisted() {
+    let dir = tempfile::tempdir().unwrap();
+    let projects = dir.path().join("projects");
+    let subdir = projects.join("p").join("sess").join("subagents");
+    std::fs::create_dir_all(&subdir).unwrap();
+    let lines = [
+        user("u0", NOW, "Review the diff."),
+        assistant("a1", NOW + 1, "Reviewing."),
+        user("u1", NOW + 2, "[Request interrupted by user]"),
+    ]
+    .map(sidechain);
+    let file = subdir.join("agent-a1.jsonl");
+    std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+    let fx = Fx {
+        journal: dir.path().join("events.jsonl"),
+        cache: dir.path().join("cache").join("cursors.json"),
+        projects: projects.clone(),
+        _dir: dir,
+    };
+    let run = |max_age_days: u64, now: u64| {
+        fold_once(FoldInputs {
+            cache: fx.cache.clone(),
+            journal: fx.journal.clone(),
+            sources: vec![Box::new(crate::provenance::ClaudeSubagentSource {
+                projects_dir: projects.clone(),
+                max_age_days,
+            })],
+            bus: BusIndex::empty(),
+            witness: SubmitIndex::load(&fx.journal),
+            detect: DetectFacts::default(),
+            now_epoch: now,
+            budget: TICK_READ_BUDGET,
+            row_cap: MAX_ROWS_PER_TICK,
+        })
+    };
+    let cache = |fx: &Fx| -> CacheFile {
+        serde_json::from_str(&std::fs::read_to_string(&fx.cache).unwrap()).unwrap()
+    };
+    let receipt = run(2, NOW);
+    assert_eq!(receipt.rows_appended, 1, "{receipt:?}");
+    let got = rows(&fx);
+    assert_eq!(got[0]["seat"]["value"], "subagent");
+    assert_eq!(got[0]["seat"]["basis"], "path");
+    assert_eq!(cache(&fx).cursors.len(), 1);
+    assert_eq!(
+        cache(&fx).typed_turns.values().sum::<u64>(),
+        0,
+        "nobody typed to a subagent"
+    );
+    // The listing reads the real clock, so the later passes run on it too.
+    let real_now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86_400);
+    let age = |path: &Path| {
+        std::fs::File::open(path)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+    };
+    // A quiet directory is skipped, yet a file still growing keeps its cursor.
+    age(&subdir);
+    run(2, real_now);
+    assert_eq!(cache(&fx).cursors.len(), 1);
+    age(&file);
+    run(2, real_now);
+    assert_eq!(cache(&fx).cursors.len(), 0);
 }

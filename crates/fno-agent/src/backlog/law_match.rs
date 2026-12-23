@@ -2704,7 +2704,7 @@ pub(crate) fn scope_filtered_rows(rows: Vec<Value>) -> Vec<Value> {
         .collect()
 }
 
-fn run_retract_door(argv: &[String]) -> i32 {
+pub(crate) fn run_retract_door(argv: &[String]) -> i32 {
     run_retract_labeled("fno inbox decisions retract", RETRACT_USAGE, argv, true)
 }
 

@@ -1602,7 +1602,7 @@ fn resolve_slot_walk(payload: &Value, judged: &mut Option<Value>) -> Value {
                     sorted_rows.join(", ")
                 };
                 chain.push(json!(format!(
-                    "slot=config {rung} names no [[routing.models]] row '{row_name}'; declared rows: {declared}; see fno config route inventory"
+                    "slot=config {rung} names no [[routing.models]] row '{row_name}'; declared rows: {declared}; see fno config accounts route inventory"
                 )));
                 return none(chain);
             }
@@ -2174,13 +2174,39 @@ fn refusal_terminal(chain: &[Value]) -> Option<(String, String)> {
     }
     if terminal == "slot=exhausted refuse" {
         // The refusal is the one verdict a caller has to argue with, so it
-        // names the oldest evidence it decided on and the command that refreshes
-        // it, instead of a bare word.
-        let text = match oldest_evidence(chain) {
-            Some((label, src)) => format!(
-                "every configured lane is exhausted; oldest evidence {label} old (source={src}). Run `fno config accounts usage --refresh` to re-measure."
-            ),
-            None => "every configured lane is exhausted. Run `fno config accounts usage --refresh` to re-measure.".to_string(),
+        // names every lane with the reason it was skipped. Only a capacity
+        // skip is a spent quota a usage refresh can re-measure; a provider
+        // cap or an identity hold is neither, and the text must not say so.
+        let lanes: Vec<(String, String)> = lanes_from_chain(chain)
+            .iter()
+            .map(|l| {
+                let field = |k: &str| l.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+                (field("name"), field("reason"))
+            })
+            .collect();
+        let measured = lanes
+            .iter()
+            .filter(|(_, r)| r.starts_with("capacity="))
+            .count();
+        let lines: Vec<String> = lanes
+            .iter()
+            .map(|(name, reason)| format!("\n  {name}: {reason}"))
+            .collect();
+        let text = if measured == lanes.len() {
+            let evidence = oldest_evidence(chain)
+                .map(|(label, src)| format!("; oldest evidence {label} old (source={src})"))
+                .unwrap_or_default();
+            format!(
+                "every configured lane is exhausted{evidence}. Run `fno config accounts usage --refresh` to re-measure.{}",
+                lines.concat()
+            )
+        } else if measured > 0 {
+            format!(
+                "no configured lane can launch:{}\nRun `fno config accounts usage --refresh` to re-measure the capacity lanes.",
+                lines.concat()
+            )
+        } else {
+            format!("no configured lane can launch:{}", lines.concat())
         };
         return Some(("exhausted-refuse".to_string(), text));
     }
@@ -2538,7 +2564,7 @@ pub(crate) fn journal_routing_refusal(payload: &Value, out: &Value) {
 }
 
 /// `route-slot audit`: read-only completion evidence for the routing policy
-///. The snapshot loader is Python (`fno config route
+///. The snapshot loader is Python (`fno config accounts route
 /// audit-snapshot`), which reads config, registry, journal and decision
 /// records through their established readers; the VERDICT is made here, the
 /// same owner that qualifies every launch, and repeats read exactly.
@@ -2838,7 +2864,7 @@ fn view_evidence(session: &Value, sid: &str, fingerprint: &str) -> Result<(), Va
 /// the AUDITED project, not from whatever checkout invoked the audit.
 fn inventory_command(project: &str) -> std::process::Command {
     let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
-    cmd.args(["config", "route", "inventory", "--json"]);
+    cmd.args(["config", "accounts", "route", "inventory", "--json"]);
     if !project.trim().is_empty() {
         cmd.current_dir(project);
     }

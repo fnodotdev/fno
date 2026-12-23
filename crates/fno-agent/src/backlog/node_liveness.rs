@@ -225,7 +225,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     }
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "node_liveness", INTERVAL);
         if let Err(error) = run_pass(&home) {
             eprintln!("node-liveness: {error}");
         }
@@ -449,7 +449,7 @@ fn file_recovery(home: &AgentsHome, store: &Path, id: &str, v: &Verdict, f: &Fac
 /// no live claim must never take one. An unreadable listing reads as running:
 /// a skipped restart is recoverable, a killed lead is not.
 fn claude_job_runs(job: &str) -> bool {
-    listing_shows_running(&crate::claude_roster::read_all_agents_union(), job)
+    listing_shows_running(&crate::claude_roster::read_all_agents_union_fresh(), job)
 }
 
 fn listing_shows_running(listing: &crate::claude_roster::ClaudeAgentsSnapshot, job: &str) -> bool {

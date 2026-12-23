@@ -20,6 +20,13 @@ fn a_leg_refuses_without_becoming_false_health() {
             r#"{"type":"stop_decision","data":{"session_id":"old-1","correlation_id":"stop:old-1:1"}}"#,
         ]
         .join("\n");
+    let first_turn = stop_leg_from_events(events.lines().next().unwrap(), "claude", "old-1", &[]);
+    assert_eq!(first_turn.state, LegState::Blocked);
+    assert!(first_turn
+        .reason
+        .as_deref()
+        .unwrap()
+        .contains("End this turn, then run `fno agent hq init` again"));
     let linked = stop_leg_from_events(&events, "claude", "new-2", &["old-1".to_string()]);
     assert!(linked.state.is_ready());
     let unlinked = stop_leg_from_events(&events, "claude", "new-2", &[]);
@@ -44,4 +51,39 @@ fn codex_machine_leg_requires_the_enabled_footnote_plugin() {
     let reason = missing.reason.as_deref().unwrap_or_default();
     assert!(reason.contains("plugin-missing"));
     assert!(reason.contains("fno config plugin install codex"));
+}
+
+#[test]
+fn codex_plugin_list_is_scoped_to_marketplace() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let bin = crate::write_exec_stub(
+        dir.path(),
+        "codex",
+        r##"#!/bin/sh
+case "$*" in *"-m fno"*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"installed":[{"pluginId":"fno@fno","installed":true,"enabled":true}]}'
+"##,
+    );
+    let _codex = crate::claims::EnvVarGuard::set("FNO_CODEX_BIN", bin.to_str().unwrap());
+    let leg = codex_machine_leg();
+    assert_eq!(leg.state, LegState::Ready, "{leg:?}");
+
+    let legacy_dir = tempfile::tempdir().unwrap();
+    let legacy_bin = crate::write_exec_stub(
+        legacy_dir.path(),
+        "codex",
+        r##"#!/bin/sh
+case "$*" in
+  *"-m fno"*) printf '%s\n' '{"installed":[]}' ;;
+  *"-m footnote"*) printf '%s\n' '{"installed":[{"pluginId":"fno@footnote","installed":true,"enabled":true}]}' ;;
+  *) exit 1 ;;
+esac
+"##,
+    );
+    let _legacy = crate::claims::EnvVarGuard::set("FNO_CODEX_BIN", legacy_bin.to_str().unwrap());
+    let leg = codex_machine_leg();
+    assert_eq!(leg.state, LegState::Ready, "{leg:?}");
 }

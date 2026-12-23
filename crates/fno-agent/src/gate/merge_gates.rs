@@ -76,9 +76,7 @@ impl ScopedReads {
             .repo
             .as_deref()
             .ok_or("read repository is unresolved")?;
-        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-        let client = crate::merge_command::hop_client_bin(&exe)
-            .ok_or("candidate reader binary is unavailable")?;
+        let client = crate::agent_binary::resolve();
         let payload =
             serde_json::json!({"op":"status-pr-info", "cwd":cwd, "repo":repo, "pr":pr}).to_string();
         let out = self.program(
@@ -726,6 +724,33 @@ pub(crate) fn pr_file_paths<P: GateReads>(probes: &P, cwd: &Path, pr: u64) -> Op
             .map(str::to_owned)
             .collect(),
     )
+}
+
+/// The PR's changed source files whose patch declares a flag, a command
+/// attribute or a printed line. An unreadable list answers empty: the path
+/// match already ran, and this read only adds files.
+pub(crate) fn pr_cli_surface_files<P: GateReads>(probes: &P, cwd: &Path, pr: u64) -> Vec<String> {
+    let args = vec![
+        "api".to_string(),
+        format!("repos/{{owner}}/{{repo}}/pulls/{pr}/files"),
+        "--paginate".to_string(),
+        "--jq".to_string(),
+        ".[] | select(.patch != null) | {filename, patch}".to_string(),
+    ];
+    let Ok((true, stdout)) = probes.gh_read(cwd, &args) else {
+        return Vec::new();
+    };
+    #[derive(serde::Deserialize)]
+    struct FilePatch {
+        filename: String,
+        patch: String,
+    }
+    serde_json::Deserializer::from_str(&stdout)
+        .into_iter::<FilePatch>()
+        .map_while(Result::ok)
+        .filter(|f| crate::docs_gate::patch_declares_cli_surface(&f.filename, &f.patch))
+        .map(|f| f.filename)
+        .collect()
 }
 
 /// Sorted intersection of two changed-file lists, documentation paths dropped
@@ -1437,9 +1462,53 @@ fn approval_carries<P: GateReads>(
     if hunks.is_empty() {
         return Carry::Clear;
     }
+    if node.is_some_and(|node| lead_carries(probes, cwd, pr, node, approved, head)) {
+        return Carry::Clear;
+    }
     Carry::Ask(CarryAsk {
         approved: approved.to_string(),
         hunks,
+    })
+}
+
+fn lead_carries<P: GateReads>(
+    probes: &P,
+    cwd: &Path,
+    pr: u64,
+    node: &str,
+    approved: &str,
+    head: &str,
+) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Rulings {
+        decisions: Vec<Ruling>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Ruling {
+        subject: String,
+        authority_source: String,
+        lifecycle: String,
+        decision: String,
+        rationale: String,
+    }
+    let Some(payload) = role_decisions_payload(probes, cwd, node) else {
+        return false;
+    };
+    let Ok(rows) = serde_json::from_value::<Rulings>(payload) else {
+        return false;
+    };
+    let expected = format!("Carry visual approval: PR {pr} from {approved} to {head}");
+    rows.decisions.iter().any(|row| {
+        row.subject == node
+            && row.authority_source == "role"
+            && matches!(row.lifecycle.as_str(), "live" | "unscoped")
+            && row.decision == expected
+            && row.rationale.starts_with("Checked diff: ")
+            && !row
+                .rationale
+                .trim_start_matches("Checked diff: ")
+                .trim()
+                .is_empty()
     })
 }
 
@@ -1660,7 +1729,7 @@ pub(crate) fn path_matches_paint(path: &str, patterns: &[String]) -> bool {
 /// A test file inside a `dir/**` subtree moves no pixel the user sees, so a
 /// test-only PR never waits on a look. Exact and bare-name patterns still
 /// match as written.
-fn is_test_path(rest: &str) -> bool {
+pub(crate) fn is_test_path(rest: &str) -> bool {
     let name = rest.rsplit('/').next().unwrap_or(rest);
     rest.contains("/tests/") || name == "tests.rs" || name.ends_with("_tests.rs")
 }

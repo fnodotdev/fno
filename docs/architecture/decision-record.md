@@ -19,7 +19,7 @@ fno inbox decisions                     # the recent decisions across every subj
 fno backlog decide-reindex                 # backfill records written before the index
 ```
 
-The old `fno decide` spelling remains as a one-release compatibility shim. It prints the new `fno inbox decide` spelling to stderr and is removed next release.
+A compatibility shim directs older callers to `fno inbox decide`.
 
 A question judge verdict is no decision. It carries no authority and no index row. See [the judge](attention-items.md#the-judge).
 
@@ -157,7 +157,7 @@ A plan ruling is coordination between sessions. It is never a standing decision:
 
 ## Why the index is separate from the global journal
 
-The event stays project-local because it is durable there. `cli/src/fno/events/gc.py` refuses to compact the global journal but does compact project journals, and it deletes rows classified `retention: ephemeral`. `operator_decision` carries an explicit `retention: durable` key, so the GC keeps it.
+The event stays project-local because it is durable there. The event GC refuses to compact the global journal but does compact project journals, and it deletes rows classified `retention: ephemeral`. `operator_decision` carries an explicit `retention: durable` key, so the GC keeps it.
 
 That key changes no behavior today, and it is not decoration. The schema default is already `durable`, so the record survived by inheriting it. The whole recall promise rested on a default three thousand lines away, one edit from not holding. The key states the guarantee at the entry instead.
 
@@ -180,7 +180,7 @@ Both sides expand, not just the query. A subject that names a node answers to ev
 
 A subject that names no node matches itself and nothing more. A decision about `pr-92` never answers a query for `pr-921`.
 
-A decision with no subject at all is reachable only through `fno backlog decisions` with no `--subject`. When the question names no node, that is what `fno outstanding clear --answer` writes.
+A decision with no subject at all is reachable only through `fno backlog decisions` with no `--subject`. When the question names no node, that is what `fno inbox outstanding clear --answer` writes.
 
 ## Supersession
 
@@ -251,6 +251,19 @@ Readers return the count they withheld. The report's JSON rows carry `reach`, th
 ## The cold archive and the proposal page
 
 `fno inbox decisions archive` copies every non-live decision row into `decisions-archive.jsonl` beside the journal at the state root, dry run by default and `--apply` doing the move. The move is a projection, not a delete. The store's append-only contract stands, and the default reads skip the archive's row keys, so listings stop carrying retired, expired and superseded rows. The citation gate joins the archive back in (`read_store_rows_everything`), keeping the predicate no-row, not no-LIVE-row: a moved row's id stays resolvable. A missing or unreadable archive reads as empty, the fail-open posture of every reader. The archive lines hold ts, type and data, and the db's `source` column is not carried. `fno inbox decisions rescope --proposal` prints every live law with its effective and proposed reach, and the evidence cited, for one-pass approval. The approved rows go back through the same door one rescope at a time.
+
+## The pruning pass
+
+`fno inbox decisions upkeep propose` reads every live row and writes `decision-retire-proposal.md` beside the decision log, or the file `--output` names. It proposes only what a measurement proves dead. A `merge-freeze:` row is never proposed, because its lift row overrides a freeze record that outlives it. Every line is an unticked box with its reason, and nothing retires on the write.
+
+- A `merge-grant:` or `pr-hold:` whose PR GitHub reports merged or closed.
+- A grant or hold on a PR that no longer resolves, once it is 14 or 30 days old.
+- A release cut whose `v<version>` tag exists.
+- A row whose text opens `WITHDRAWN`.
+- A row whose node subject is done.
+- The older rows of a freeze that a later `lift` row ended.
+
+`fno inbox decisions upkeep retire --from <file>` retracts the ticked lines through the attended retract door, so the operator tty and the undo receipt are that door's. `--all` ticks every line. A grant recorded through `fno inbox decide` has no default end. A default PR expiry reads `unscoped` for a PR with no graph binding, and the merge gate then misses a fresh grant.
 
 ## Start, state and window
 

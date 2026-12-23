@@ -8,7 +8,7 @@
 //! team list from the registry cache, the workspace project map, the
 //! mission's root project from the graph, and the `active_backlog` config
 //! block. Python reads the territory receipt only
-//! through `fno config active-backlog*`, which prints this module's output.
+//! through `fno backlog active*`, which prints this module's output.
 //!
 //! Fail-closed shape: an unreadable source is `TerritoryUnknown` naming the
 //! source, never an empty territory list and never a silently-drained scope.
@@ -914,35 +914,69 @@ pub(crate) fn normalize_path(raw: &str) -> String {
 /// under sqlite the file is a frozen mirror, and a boundary answered from
 /// it asserts territory the store does not recognize. Strict, because an
 /// unreadable graph is unknown, never an empty list.
+const TERRITORY_FIELDS: [&str; 9] = [
+    "id",
+    "type",
+    "parent",
+    "project",
+    "cwd",
+    "status",
+    "completed_at",
+    "superseded_by",
+    "deferred_at",
+];
+
 pub(crate) fn graph_entries(config_cwd: &Path) -> Result<Vec<Value>, TerritoryUnknown> {
-    static ROWS: crate::gc_sweep::graph_snapshot::Snapshot<Vec<Value>> =
+    use std::sync::{Arc, Mutex, Weak};
+    static CLI: crate::gc_sweep::graph_snapshot::Snapshot<Vec<Value>> =
         crate::gc_sweep::graph_snapshot::Snapshot::new();
+    type Projection = (Weak<Vec<Value>>, Arc<Vec<Value>>);
+    static PROJECTED: Mutex<Option<Projection>> = Mutex::new(None);
     let path = graph_json_path(config_cwd);
-    ROWS.get_or_read(crate::gc_sweep::graph_snapshot::token(&path, &[]), || {
-        read_territory_rows(&path)
-    })
+    if crate::runtime::arm_pass::current_lane().is_none() {
+        return CLI.get_or_read(crate::gc_sweep::graph_snapshot::token(&path, &[]), || {
+            read_territory_rows(&path)
+        });
+    }
+    let source = crate::gc_sweep::graph_snapshot::working_rows(&path).map_err(|e| {
+        TerritoryUnknown(format!(
+            "territory: graph unreadable ({}): {}",
+            path.display(),
+            e.0
+        ))
+    })?;
+    let mut held = PROJECTED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((previous, projected)) = held.as_ref() {
+        if Weak::ptr_eq(previous, &Arc::downgrade(&source)) {
+            return Ok(projected.as_ref().clone());
+        }
+    }
+    let projected = Arc::new(project_rows(&source));
+    *held = Some((Arc::downgrade(&source), projected.clone()));
+    Ok(projected.as_ref().clone())
+}
+
+fn project_rows(rows: &[Value]) -> Vec<Value> {
+    rows.iter()
+        .map(|row| {
+            Value::Object(
+                TERRITORY_FIELDS
+                    .iter()
+                    .filter_map(|field| {
+                        row.get(*field)
+                            .map(|value| ((*field).to_string(), value.clone()))
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
 }
 
 fn read_territory_rows(path: &Path) -> Result<Vec<Value>, TerritoryUnknown> {
     crate::graph_store::read_rows_where_strict(
         &path,
         &crate::backlog::RowQuery {
-            fields: Some(
-                [
-                    "id",
-                    "type",
-                    "parent",
-                    "project",
-                    "cwd",
-                    "status",
-                    "completed_at",
-                    "superseded_by",
-                    "deferred_at",
-                ]
-                .into_iter()
-                .map(str::to_string)
-                .collect(),
-            ),
+            fields: Some(TERRITORY_FIELDS.map(str::to_string).to_vec()),
             with_blockers: true,
             ..Default::default()
         },
@@ -1055,7 +1089,7 @@ pub fn run_territory_rows(args: &[String]) -> i32 {
 /// `fno-agent active-backlog-receipt`: the drain reading as JSON on stdout,
 /// the object shape (`targets`/`missions`/`skip_reason`). Exit 1 with
 /// the reason on stderr when a source is unreadable - `unknown` must never
-/// print as an empty list. Invoked by the `fno config active-backlog`
+/// print as an empty list. Invoked by the `fno backlog active`
 /// passthrough and rank's dispatcher note.
 pub fn run_active_backlog_receipt(args: &[String]) -> i32 {
     // The status-fanout target resolver nests here as an argv op

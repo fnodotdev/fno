@@ -36,6 +36,49 @@ fn loop_check_i(
 const ALL: u64 = 0;
 
 #[test]
+fn ac1_windowed_event_read_matches_full_fold_and_keeps_unparsed_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let journal = tmp.path().join("repo/events.jsonl");
+    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let since = (now - DEFAULT_WINDOW_SECS as i64) as u64;
+    let recent = crate::spawn::provider_cap::epoch_to_rfc3339(now - 60);
+    let old = crate::spawn::provider_cap::epoch_to_rfc3339(now - (2 * DEFAULT_WINDOW_SECS) as i64);
+    let rows = [
+        serde_json::json!({"ts": recent, "type":"loop_check", "source":"test", "data":{"session_id":"recent","decision":"block","intent":"promise","ci":"SUCCESS","pr_state":"OPEN","reviewed":false,"fires":5}}),
+        serde_json::json!({"ts": old, "type":"loop_check", "source":"test", "data":{"session_id":"old","decision":"block","intent":"promise","ci":"SUCCESS","pr_state":"OPEN","reviewed":false,"fires":5}}),
+        serde_json::json!({"ts":"not-a-timestamp", "type":"loop_check", "source":"test", "data":{"session_id":"unparsed","decision":"block","intent":"promise","ci":"SUCCESS","pr_state":"OPEN","reviewed":false,"fires":5}}),
+        serde_json::json!({"ts": old, "type":"operator_question", "source":"test", "data":{"question_id":"old-question","question":"still open","ask":"choose","node":"x-old"}}),
+    ];
+    let legacy_rows = rows.map(|row| row.to_string()).join("\n");
+    std::fs::write(&journal, format!("{legacy_rows}\n")).unwrap();
+
+    let full = crate::loopcheck::event_lines(&journal).unwrap().join("\n");
+    let windowed = super::needs_event_lines(&journal, since).unwrap();
+    let expected = super::fold(&full, &[], since, 0);
+    let actual = super::fold(&windowed, &[], since, 0);
+    assert_eq!(actual, expected);
+    assert!(actual.iter().any(|item| item.session_id == "unparsed"));
+    assert!(actual.iter().any(|item| item.session_id == "old-question"));
+    assert!(!actual.iter().any(|item| item.session_id == "old"));
+
+    let home = AgentsHome::at(tmp.path().join("agents"));
+    let collected = super::collect_needs_items(
+        &home,
+        std::slice::from_ref(&journal),
+        &tmp.path().join("runs.jsonl"),
+        since,
+        0,
+        tmp.path(),
+    );
+    assert!(collected.iter().any(|item| item.session_id == "unparsed"));
+    assert!(collected
+        .iter()
+        .any(|item| item.session_id == "old-question"));
+    assert!(!collected.iter().any(|item| item.session_id == "old"));
+}
+
+#[test]
 fn green_open_unreviewed_block_is_review_wedged() {
     let events = loop_check(
         "2026-07-03T02:00:00Z",
@@ -249,6 +292,31 @@ fn a_classed_ask_on_the_user_board_outlives_its_closed_node() {
     let lead = ask(r#","rung":{"level":"lead"}"#);
     assert_eq!(settled_questions(&lead, &facts).len(), 1);
     assert!(stale_user_asks(&lead, &facts).is_empty());
+
+    let raw = r#"{"ts":"t","type":"operator_question","source":"target","data":{"question_id":"q-park","node":"x-park","question":"Waiting on PR 99","subject":"blocker:park-worker","class":"gate-override"}}"#;
+    let done = fold_facts(&[("x-park", "done")], &[("x-park", 1534)]);
+    assert_eq!(
+        settled_questions(raw, &done),
+        vec![(
+            "q-park".into(),
+            "node-closed: x-park done (PR 1534 merged)".into()
+        )]
+    );
+    assert!(stale_user_asks(raw, &done).is_empty());
+    assert!(prs_to_read(raw, &done).is_empty());
+    let replaced = fold_facts(&[("x-park", "superseded")], &[]);
+    assert_eq!(
+        settled_questions(raw, &replaced),
+        vec![("q-park".into(), "node-closed: x-park superseded".into())]
+    );
+    for status in ["in_review", "deferred"] {
+        let active = fold_facts(&[("x-park", status)], &[("x-park", 1534)]);
+        assert!(settled_questions(raw, &active).is_empty());
+    }
+    let choice = r#"{"ts":"t","type":"operator_question","source":"target","data":{"question_id":"q-choice","node":"x-park","question":"Proceed?","subject":"blocker:park-worker","class":"gate-override","options":["yes"]}}"#;
+    let user = r#"{"ts":"t","type":"operator_question","source":"target","data":{"question_id":"q-user","node":"x-park","question":"Proceed?","why_user":"a product or taste call"}}"#;
+    assert!(settled_questions(choice, &done).is_empty());
+    assert!(settled_questions(user, &done).is_empty());
 }
 
 #[test]
@@ -478,9 +546,84 @@ fn door_setup(tag: &str) -> (tempfile::TempDir, crate::paths::DeclaredRoot, Need
         archive: vec![],
         sink: Some("mux".to_string()),
         email: None,
+        device: None,
         events_override: vec![],
     };
     (dir, root, args)
+}
+
+#[test]
+fn remote_answer_stamps_the_device_without_minting_law() {
+    #[derive(serde::Deserialize)]
+    struct Envelope<T> {
+        data: T,
+    }
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        item_id: String,
+        sink: String,
+        device: String,
+        option: u32,
+        authority: String,
+        superseded: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct Decision {
+        question_id: Option<String>,
+    }
+    let (dir, _root, mut args) = door_setup("needs_remote_answer_");
+    let cwd = dir.path().join("repo");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let home = crate::paths::AgentsHome::from_env();
+    args.sink = Some("remote".into());
+    let question = serde_json::json!({"ts":"2026-12-22T00:00:00Z","type":"operator_question","source":"test","data":{"question_id":"q-door","question":"pick one","ask":"pick one","cwd":cwd,"asker":"w1","options":[{"n":1,"text":"a"},{"n":2,"text":"b"}]}});
+    crate::event_store::append_envelope(
+        &crate::provider_cap::questions_path(&home),
+        &question.to_string(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
+    args.device = Some("paired-phone".into());
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 0);
+    let raw = crate::event_store::journal_text(
+        &crate::provider_cap::questions_path(&home),
+        &["attention_answer"],
+    );
+    let rows: Vec<Envelope<Answer>> = raw
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let row = rows
+        .iter()
+        .find(|row| row.data.item_id == "q-door")
+        .unwrap();
+    assert_eq!(row.data.sink, "remote");
+    assert_eq!(row.data.device, "paired-phone");
+    assert_eq!(row.data.option, 2);
+    assert_eq!(row.data.authority, "sink");
+    let decisions = crate::event_store::journal_text(
+        &crate::decision_index::default_state_path("decisions.jsonl"),
+        &["operator_decision"],
+    );
+    assert!(!decisions
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Envelope<Decision>>(line).ok())
+        .any(|row| row.data.question_id.as_deref() == Some("q-door")));
+    args.option = Some(1);
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 0);
+    let raw = crate::event_store::journal_text(
+        &crate::provider_cap::questions_path(&home),
+        &["attention_answer"],
+    );
+    let rows: Vec<Envelope<Answer>> = raw
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows.iter().filter(|row| !row.data.superseded).count(), 1);
+    assert!(rows
+        .iter()
+        .any(|row| row.data.superseded && row.data.option == 1));
 }
 
 #[test]
@@ -516,11 +659,19 @@ fn ac1_err_the_door_refuses_and_names_the_reason() {
     args.sink = None;
     assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
     args.sink = Some("mux".to_string());
-    // Two picks at once.
+    // --done and --delegate never pair with a pick; notes cannot save a
+    // --done pick. (--option beside --words is one pick now, not a refusal.)
+    args.done = true;
     args.words = Some("nope".to_string());
     assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
+    args.done = false;
+    args.delegate = true;
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
+    args.delegate = false;
     args.words = None;
-    // Option out of range.
+    // Option out of range: below 1 and past the last option.
+    args.option = Some(0);
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
     args.option = Some(3);
     assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
     args.option = None;
@@ -542,6 +693,10 @@ fn ac1_err_the_door_refuses_and_names_the_reason() {
         crate::event_store::append_envelope(&space, &ask.to_string(), None).unwrap();
         assert_eq!(run_answer(&home, &cwd, &args, id), 2, "{id}");
     }
+    // No pick named at all is also a refusal.
+    args.delegate = false;
+    args.option = None;
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
     // Nothing landed: the door writes nothing on a refusal.
     let home2 = crate::paths::AgentsHome::from_env();
     let raw = crate::event_store::journal_text(&crate::provider_cap::questions_path(&home2), &[]);
@@ -549,6 +704,81 @@ fn ac1_err_the_door_refuses_and_names_the_reason() {
         !raw.contains("attention_answer"),
         "refusals write nothing: {raw}"
     );
+}
+
+#[test]
+fn ac2_hp_the_door_pairs_notes_with_an_option_pick() {
+    // One send records the option and its notes in one row. The notes are
+    // trimmed, and whitespace-only notes ride as none. The first answer
+    // wins: a later send on the answered item refuses, so the bare-notes
+    // send targets its own fresh question.
+    let (dir, _root, mut args) = door_setup("needs_door_hp_notes_");
+    let cwd = dir.path().join("repo");
+    let home = crate::paths::AgentsHome::from_env();
+    args.words = Some("  check legal first  ".to_string());
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 0);
+    args.option = Some(1);
+    args.words = Some("   ".to_string());
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
+    let space = crate::paths::space_dir(&cwd).join("events.jsonl");
+    let ask = serde_json::json!({
+        "ts": "2026-09-26T05:00:00Z", "type": "operator_question", "source": "test",
+        "data": {"question_id": "q-door-bare", "question": "pick one", "ask": "pick one",
+                 "session_id": "s1", "cwd": "/repo/fno", "asker": "w1", "node": "x-1",
+                 "options": ["a", "b"]}
+    });
+    crate::event_store::append_envelope(&space, &ask.to_string(), None).unwrap();
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door-bare"), 0);
+    let home2 = crate::paths::AgentsHome::from_env();
+    let raw = crate::event_store::journal_text(&crate::provider_cap::questions_path(&home2), &[]);
+    let rows: Vec<Value> = raw
+        .lines()
+        .filter(|l| l.contains("attention_answer"))
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 2, "one row per question: {raw}");
+    let row = |id: &str| {
+        rows.iter()
+            .find(|r| r.pointer("/data/item_id").and_then(Value::as_str) == Some(id))
+            .unwrap_or_else(|| panic!("no answer row for {id}: {raw}"))
+    };
+    let paired = row("q-door");
+    assert_eq!(
+        paired.pointer("/data/option").and_then(Value::as_u64),
+        Some(2)
+    );
+    assert_eq!(
+        paired.pointer("/data/words").and_then(Value::as_str),
+        Some("check legal first")
+    );
+    assert_eq!(
+        paired.pointer("/data/superseded").and_then(Value::as_bool),
+        Some(false)
+    );
+    let bare = row("q-door-bare");
+    assert_eq!(
+        bare.pointer("/data/option").and_then(Value::as_u64),
+        Some(1)
+    );
+    assert_eq!(
+        bare.pointer("/data/words").and_then(Value::as_str),
+        Some("")
+    );
+    assert_eq!(
+        bare.pointer("/data/superseded").and_then(Value::as_bool),
+        Some(false)
+    );
+}
+
+#[test]
+fn expand_eq_splits_an_inline_words_value_once_at_the_flag() {
+    // answer_as sends notes as `--words=<notes>`. The pre-pass splits
+    // that token at the first `=` only, so notes that themselves carry
+    // `=` arrive at the door whole.
+    let got = super::expand_eq(&["--words=--x=y".to_string()]);
+    assert_eq!(got, vec!["--words".to_string(), "--x=y".to_string()]);
+    let first_eq = super::expand_eq(&["--words=a=b".to_string()]);
+    assert_eq!(first_eq, vec!["--words".to_string(), "a=b".to_string()]);
 }
 
 #[test]
@@ -597,4 +827,57 @@ fn the_archive_door_withdraws_open_items_and_refuses_the_rest() {
             .block_on(run_needs(&rest, &home)),
         2
     );
+}
+
+#[test]
+fn shared_questions_match_cold_folds_after_append_close_and_replacement() {
+    let _root = crate::paths::DeclaredRoot::declare("shared_questions_match_cold");
+    let tmp = tempfile::tempdir().unwrap();
+    let journals = [tmp.path().join("one.jsonl"), tmp.path().join("two.jsonl")];
+    let [first, second] = &journals;
+    let ask = |qid: &str, node: &str| {
+        json!({"type":"operator_question", "source":"test", "ts":"2026-07-03T02:00:00Z", "data":{"question_id":qid,"blocks":[node],"question":"choose","subject":node}}).to_string()
+    };
+    let close = json!({"type":"operator_question_closed","source":"test","ts":"2026-07-03T03:00:00Z","data":{"question_id":"q-one"}}).to_string();
+    let check = || {
+        let mut cold = HeldFold::default();
+        let mut raw = String::new();
+        for journal in &journals {
+            let text = crate::event_store::journal_text(journal, QUESTION_TYPES);
+            cold.absorb(&text);
+            raw.push_str(&text);
+            raw.push('\n');
+        }
+        let snapshot = question_snapshot(&journals);
+        assert_eq!(
+            serde_json::to_value(&snapshot.held).unwrap(),
+            serde_json::to_value(cold.finish()).unwrap()
+        );
+        let expected = open_question_rows(&crate::event_store::activity_text(&raw));
+        assert_eq!(open_question_rows(&snapshot.raw), expected);
+        assert_eq!(
+            open_question_rows(&question_snapshot(&journals).raw),
+            expected
+        );
+    };
+    crate::event_store::append_envelope(first, &ask("q-one", "node-one"), None).unwrap();
+    check();
+    crate::event_store::append_envelope(second, &ask("q-two", "node-two"), None).unwrap();
+    check();
+    crate::event_store::append_envelope(first, &close, None).unwrap();
+    check();
+    // Journal order wins over commit order for a repeated question id.
+    crate::event_store::append_envelope(first, &ask("q-two", "earlier-journal"), None).unwrap();
+    check();
+    let store = crate::event_store::store_path(second);
+    std::fs::rename(&store, store.with_extension("old")).unwrap();
+    crate::event_store::append_envelope(second, &ask("q-three", "node-three"), None).unwrap();
+    check();
+    std::fs::write(
+        first.with_extension("jsonl.2"),
+        ask("q-legacy", "legacy-node") + "\n",
+    )
+    .unwrap();
+    std::fs::write(first, ask("q-tail", "tail-node") + "\n{torn").unwrap();
+    check();
 }

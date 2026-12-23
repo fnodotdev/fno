@@ -53,9 +53,24 @@ use std::time::Duration;
 
 use crate::gate::preflight_line::{timeout_line, PREFLIGHT_READ};
 
+thread_local! {
+    static PUSH_RECEIPT_TARGET: std::cell::RefCell<Option<(PathBuf, String)>> = const { std::cell::RefCell::new(None) };
+    static PUSH_RECEIPT_CWD: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    static PUSH_ATTEMPTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn mark_push_started() {
+    PUSH_ATTEMPTED.with(|attempted| attempted.set(true));
+}
+
 /// A `gh` read. Generous next to the stop gate's 30s because a paginated
 /// check-runs read on a busy PR is slower than a single rollup read.
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// One `git push`. It runs the repo's pre-push hook, whose drift and rustc-read
+/// gates measured 26s to 41s wall on a machine at load 9, so the gh-read bound
+/// above cut a healthy first push off. A bound hit kills the push, and the
+/// remote tip then decides whether it had already landed.
+const PUSH_TIMEOUT: Duration = Duration::from_secs(300);
 /// A full preflight rehearsal. Opt-in policy makes this the push's gate, and
 /// the repo's own doc prices the full rehearsal at 22 to 47 minutes.
 const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(3600);
@@ -88,6 +103,18 @@ pub(crate) fn run_labeled(
             crate::loopcheck::bounded_read_diagnostic(label, &err).replacen("loop-check: ", "", 1),
         ),
     }
+}
+
+/// A `gh api` read answered by [`crate::gate::gh_curl`], or None for the
+/// caller's gh spawn. Only the bare `gh` name qualifies: a caller that names
+/// another binary (a test's staged fake) always gets that binary.
+fn curl_read(gh_bin: &str, args: &[&str], cwd: &Path) -> Option<(bool, String, String)> {
+    if gh_bin != "gh" {
+        return None;
+    }
+    let literal: Vec<String> = args.iter().map(|arg| literalize(cwd, arg)).collect();
+    let literal: Vec<&str> = literal.iter().map(String::as_str).collect();
+    crate::gate::gh_curl::get(cwd, &literal, READ_TIMEOUT)
 }
 
 /// Process-wide memo of each cwd's resolved `owner/repo`, so a heal tick
@@ -168,8 +195,10 @@ pub(crate) fn gh_api(
             if let Some(door_path) = door_path(cwd, path) {
                 let (ok, body, err) =
                     crate::gh_etag::conditional_api_get(cwd, &door_path, |args| {
-                        let (ok, out, err) =
-                            run_labeled("pr-push", gh_bin, args, cwd, READ_TIMEOUT)?;
+                        let (ok, out, err) = match curl_read(gh_bin, args, cwd) {
+                            Some(answer) => answer,
+                            None => run_labeled("pr-push", gh_bin, args, cwd, READ_TIMEOUT)?,
+                        };
                         Ok((ok, out.into_bytes(), err))
                     })?;
                 if ok {
@@ -183,7 +212,10 @@ pub(crate) fn gh_api(
         }
         let mut args: Vec<&str> = vec!["api", "--allow-escape-sequences", path];
         args.extend_from_slice(extra);
-        let (ok, out, err) = run_labeled("pr-push", gh_bin, &args, cwd, READ_TIMEOUT)?;
+        let (ok, out, err) = match curl_read(gh_bin, &args, cwd) {
+            Some(answer) => answer,
+            None => run_labeled("pr-push", gh_bin, &args, cwd, READ_TIMEOUT)?,
+        };
         if ok {
             return Ok(out);
         }
@@ -201,7 +233,13 @@ pub(crate) fn gh_api(
     if is_write(extra) {
         return once(extra);
     }
-    let sleep = &mut |secs: u64| std::thread::sleep(std::time::Duration::from_secs(secs));
+    let sleep = &mut |secs: u64| {
+        let delay = crate::bounded_cmd::push_deadline_limit(
+            Duration::from_secs(secs),
+            "GitHub retry backoff",
+        );
+        std::thread::sleep(delay);
+    };
     crate::gate::gh_retry::retried_read(
         crate::gate::gh_retry::READ_ATTEMPTS,
         crate::gate::gh_retry::READ_BACKOFF_S,
@@ -242,7 +280,10 @@ pub(crate) fn gh_api_pages_conditional(
             .map_err(|e| format!("gh api {path} pages unserializable: {e}"))
     };
     let spawn = |args: &[&str]| -> Result<(bool, Vec<u8>, String), String> {
-        let (ok, out, err) = run_labeled("pr-push", gh_bin, args, cwd, READ_TIMEOUT)?;
+        let (ok, out, err) = match curl_read(gh_bin, args, cwd) {
+            Some(answer) => answer,
+            None => run_labeled("pr-push", gh_bin, args, cwd, READ_TIMEOUT)?,
+        };
         Ok((ok, out.into_bytes(), err))
     };
     let (ok, raw, err) =
@@ -845,13 +886,65 @@ fn push_once(ctx: &PushCtx, target: &str) -> Result<(), PushOutcome> {
         lease_flag = format!("--force-with-lease=refs/heads/{target}:{sha}");
         push_args.push(lease_flag.as_str());
     }
-    let (ok, _, err) =
-        crate::pr_push::run_labeled("pr-push", &ctx.git_bin, &push_args, &ctx.cwd, READ_TIMEOUT)
-            .unwrap_or_else(|error| (false, String::new(), error));
-    if ok {
-        Ok(())
-    } else {
-        Err(PushOutcome::PushFailed(err))
+    match crate::pr_push::run_labeled("pr-push", &ctx.git_bin, &push_args, &ctx.cwd, PUSH_TIMEOUT) {
+        Ok((true, _, _)) => Ok(()),
+        Ok((false, _, err)) => Err(PushOutcome::PushFailed(err)),
+        // The read died (timeout, spawn failure, budget refusal) with no exit
+        // status, so the push may have landed. The remote tip decides.
+        Err(error) => landed_after_lost_push(ctx, target, &error),
+    }
+}
+
+/// Settle a push whose process gave no verdict by reading the remote tip.
+/// `Ok` when `origin/<target>` already holds the sha this push sent.
+fn landed_after_lost_push(
+    ctx: &PushCtx,
+    target: &str,
+    read_error: &str,
+) -> Result<(), PushOutcome> {
+    let sent = match &ctx.source {
+        Some(sha) => sha.clone(),
+        None => match run_labeled(
+            "pr-push",
+            &ctx.git_bin,
+            &["rev-parse", "HEAD"],
+            &ctx.cwd,
+            READ_TIMEOUT,
+        ) {
+            Ok((true, out, _)) => out.trim().to_string(),
+            _ => String::new(),
+        },
+    };
+    let refname = format!("refs/heads/{target}");
+    let tip = run_labeled(
+        "pr-push",
+        &ctx.git_bin,
+        &["ls-remote", "origin", refname.as_str()],
+        &ctx.cwd,
+        READ_TIMEOUT,
+    );
+    let short = |sha: &str| sha.chars().take(12).collect::<String>();
+    match tip {
+        Ok((true, out, _)) if !sent.is_empty() => {
+            let remote = out.split_whitespace().next().unwrap_or("");
+            if remote == sent {
+                Ok(())
+            } else if remote.is_empty() {
+                Err(PushOutcome::PushFailed(format!(
+                    "{read_error}; origin has no {refname}, so the push did not land"
+                )))
+            } else {
+                Err(PushOutcome::PushFailed(format!(
+                    "{read_error}; origin/{target} is at {} but this push sent {}, so it did not land",
+                    short(remote),
+                    short(&sent)
+                )))
+            }
+        }
+        _ => Err(PushOutcome::PushFailed(format!(
+            "{read_error}; whether the push landed is unknown (the remote tip was unreadable). \
+             Run `git ls-remote origin {refname}` before retrying"
+        ))),
     }
 }
 
@@ -1129,6 +1222,7 @@ struct CommandArgs {
     fno_bin: String,
     cwd: PathBuf,
     stamps_dir: PathBuf,
+    timeout: Duration,
 }
 
 fn parse_command_args(argv: &[String]) -> Result<CommandArgs, String> {
@@ -1147,6 +1241,7 @@ fn parse_command_args(argv: &[String]) -> Result<CommandArgs, String> {
         // stamps the hook never reads, and the registration-window guard
         // never fires.
         stamps_dir: default_stamps_dir(),
+        timeout: Duration::from_secs(900),
     };
     let mut i = 0;
     while i < argv.len() {
@@ -1167,6 +1262,17 @@ fn parse_command_args(argv: &[String]) -> Result<CommandArgs, String> {
                 i += 1;
             }
             "--preflight" => a.preflight = true,
+            "--timeout" => {
+                let value = take("--timeout")?;
+                let secs = value
+                    .is_ascii()
+                    .then(|| crate::duration::parse_duration_secs(&value))
+                    .flatten()
+                    .filter(|secs| *secs > 0 && *secs <= 86_400)
+                    .ok_or_else(|| format!("invalid timeout: {value}"))?;
+                a.timeout = Duration::from_secs(secs);
+                i += 1;
+            }
             "--no-preflight" => {}
             "--git-bin" => {
                 a.git_bin = take("--git-bin")?;
@@ -1202,6 +1308,10 @@ fn resolve_pr_worktree_for_push(pr: &str, cwd: &Path, gh_bin: &str) -> Result<Pa
 
 fn unknown_flag(other: &str) -> String {
     format!("unknown flag: {other}")
+}
+
+fn in_flight_hint() -> &'static str {
+    "to replace that run with your commit, run fno do pr push --force-ci-cancel."
 }
 
 /// The state-root `push-stamps` folder under `${FNO_HOME:-~/.fno}`,
@@ -1384,6 +1494,7 @@ fn docs_gate_bounded(
             continue;
         }
         let script = path.to_string_lossy().into_owned();
+        eprintln!("pr-push: running {gate}");
         match crate::loopcheck::bounded_read(
             script.as_ref(),
             &[],
@@ -1657,6 +1768,90 @@ fn integrate_origin_main(git: &str, cwd: &Path) -> Result<&'static str, i32> {
 }
 
 /// The guarded push, command entry. Sequence: refuse protected/dirty, fetch, measure behind-before, integrate origin/main only when GitHub reads the PR dirty or behind (one fold merge; a conflict stays in progress for the caller; otherwise none), measure behind-after, compare against the fetched remote branch (refuse remote-only commits), preflight, in-flight read on the remote head, push exactly once (leased only when a caller-rebased head demands it), stamp, receipt. Exit codes: 0 pushed, 1 preflight red, 2 in flight, 3 refusal, 4 read error.
+pub fn run_push_with_deadline(argv: &[String]) -> i32 {
+    let args = match parse_command_args(argv) {
+        Ok(args) => args,
+        Err(err) => {
+            eprintln!("pr-push: {err}; local_head=unknown github_head=unknown verdict=not pushed step=arguments");
+            return 4;
+        }
+    };
+    if args.in_flight.is_some() {
+        return run_push(argv);
+    }
+    PUSH_RECEIPT_TARGET.with(|target| *target.borrow_mut() = None);
+    PUSH_RECEIPT_CWD.with(|cwd| *cwd.borrow_mut() = None);
+    PUSH_ATTEMPTED.with(|attempted| attempted.set(false));
+    crate::bounded_cmd::push_deadline_start(args.timeout);
+    let code = run_push(argv);
+    let (expired, step) = crate::bounded_cmd::push_deadline_finish();
+    let attempted = PUSH_ATTEMPTED.with(|attempted| attempted.replace(false));
+    let target = PUSH_RECEIPT_TARGET.with(|target| target.borrow_mut().take());
+    let receipt_cwd = PUSH_RECEIPT_CWD.with(|cwd| cwd.borrow_mut().take());
+    let cwd = receipt_cwd.as_ref().unwrap_or(&args.cwd);
+    let read = |arguments: &[&str]| {
+        run_labeled(
+            "pr-push-receipt",
+            &args.git_bin,
+            arguments,
+            cwd,
+            Duration::from_secs(5),
+        )
+        .ok()
+        .filter(|(ok, _, _)| *ok)
+        .map(|(_, out, _)| out.trim().to_string())
+        .filter(|s| !s.is_empty())
+    };
+    let identity_known = args.pr.is_none() || receipt_cwd.is_some();
+    let local = identity_known
+        .then(|| read(&["rev-parse", "HEAD"]))
+        .flatten()
+        .unwrap_or_else(|| "unknown".into());
+    let branch = identity_known
+        .then(|| {
+            target
+                .as_ref()
+                .map(|(_, branch)| branch.clone())
+                .or_else(|| {
+                    let branch = read(&["rev-parse", "--abbrev-ref", "HEAD"])?;
+                    crate::bounded_cmd::push_deadline_start(Duration::from_secs(5));
+                    let resolved = push_target(&args.git_bin, &args.gh_bin, cwd, &branch).ok();
+                    let _ = crate::bounded_cmd::push_deadline_finish();
+                    resolved
+                })
+        })
+        .flatten();
+    let remote = branch
+        .as_ref()
+        .and_then(|b| {
+            let reference = format!("refs/heads/{b}");
+            read(&["ls-remote", "origin", &reference])
+                .and_then(|s| s.split_whitespace().next().map(str::to_string))
+        })
+        .unwrap_or_else(|| "unknown".into());
+    let landed = attempted && local != "unknown" && remote == local;
+    let verdict = if code == 0 || landed {
+        "pushed"
+    } else if attempted && (remote == "unknown" || local == "unknown") {
+        "unknown"
+    } else {
+        "not pushed"
+    };
+    let step = if code == 0 || landed {
+        "completed"
+    } else if attempted {
+        "push"
+    } else {
+        step.as_str()
+    };
+    println!("pr-push: local_head={local} github_head={remote} verdict={verdict} step={step} deadline={}s expired={expired}", args.timeout.as_secs());
+    if landed {
+        0
+    } else {
+        code
+    }
+}
+
 pub fn run_push(argv: &[String]) -> i32 {
     let mut a = match parse_command_args(argv) {
         Ok(a) => a,
@@ -1675,6 +1870,7 @@ pub fn run_push(argv: &[String]) -> i32 {
         }
     }
     let cwd = a.cwd.clone();
+    PUSH_RECEIPT_CWD.with(|receipt| *receipt.borrow_mut() = Some(cwd.clone()));
     let git = a.git_bin.clone();
 
     if let Some(probe_branch) = a.in_flight.as_deref() {
@@ -1778,9 +1974,10 @@ pub fn run_push(argv: &[String]) -> i32 {
             return code;
         }
     };
+    PUSH_RECEIPT_TARGET.with(|receipt| *receipt.borrow_mut() = Some((cwd.clone(), target.clone())));
 
     // (2c) A PR below a full CI tier waits for a slot (ci_tier.rs).
-    if let Some(refusal) = crate::ci_tier::push_hold(&cwd, &target) {
+    if let Some(refusal) = crate::ci_tier::push_hold(&cwd, &target, &git) {
         eprintln!("pr-push: {refusal}");
         return 3;
     }
@@ -1964,9 +2161,9 @@ pub fn run_push(argv: &[String]) -> i32 {
 
     // (5d) The scoped test-delta gate, the same `--scopes
     // docs/test-audit/scopes.tsv` table the guards workflow reads in CI.
-    // Scope G3 caps net additions at 0 over plan/lead/review/pr_/eval
-    // paths, so a branch that adds such a test passes the unscoped cap and
-    // dies only in CI without this. A malformed table refuses too: a cap
+    // Scope G3 caps net additions over plan/lead/review/pr_/eval paths, so a
+    // branch that exceeds its cap passes the unscoped cap and dies only in
+    // CI without this. A malformed table refuses too: a cap
     // that cannot be read is never read as no cap, and CI would refuse the
     // same branch one full round later.
     if let Err(gate) = crate::test_delta::scoped_gate(&git, &cwd, "origin/main", "HEAD") {
@@ -2034,7 +2231,7 @@ pub fn run_push(argv: &[String]) -> i32 {
                 "pr-push: origin/main behind-before={before} behind-after={after} \
                  integrate=none sha={sha} ref=refs/heads/{target} pushed=0 nothing to push"
             );
-            return 0;
+            return 3;
         }
     }
     let mut lease = None;
@@ -2153,9 +2350,10 @@ pub fn run_push(argv: &[String]) -> i32 {
             Ok(Some(flight)) if !flight.red => {
                 eprintln!(
                     "pr-push: a run is in flight on the remote head, nothing pushed: \
-                     check '{}' job {}.",
+                     check '{}' job {}. {}",
                     flight.check,
-                    flight.job.as_deref().unwrap_or("?")
+                    flight.job.as_deref().unwrap_or("?"),
+                    in_flight_hint()
                 );
                 return 2;
             }
@@ -2261,8 +2459,9 @@ pub fn run_push(argv: &[String]) -> i32 {
         PushOutcome::InFlight { check, job } => {
             eprintln!(
                 "pr-push: a run is in flight on the remote head, nothing pushed: \
-                 check '{check}' job {}.",
-                job.as_deref().unwrap_or("?")
+                 check '{check}' job {}. {}",
+                job.as_deref().unwrap_or("?"),
+                in_flight_hint()
             );
             2
         }

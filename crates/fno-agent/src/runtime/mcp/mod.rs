@@ -9,7 +9,7 @@ pub mod client;
 pub mod server;
 pub mod sidecar;
 
-const USAGE: &str = "usage: fno-agent-worker --mcp-exec <sub-op> [flags]
+const USAGE: &str = "usage: fno agent internal runtime worker --mcp-exec <sub-op> [flags]
 
 sub-ops:
   send --session-id <id>      route one stdin envelope to a registered channel

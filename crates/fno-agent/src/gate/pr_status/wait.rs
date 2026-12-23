@@ -5,10 +5,13 @@
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::pr_status_facts::{GhProbe, RealGhProbe};
+use crate::proc_table::ProcRow;
 use serde_json::{json, Value};
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 pub(crate) const MIN_INTERVAL: f64 = 5.0;
 
@@ -48,7 +51,7 @@ fn now_ms() -> i64 {
 /// The local HEAD sha, free: the cache tick's head guard. The wait
 /// runs from a worktree, so `git rev-parse HEAD` answers without GitHub;
 /// None on any failure sends the tick down the network path.
-fn local_head_sha(cwd: &Path) -> Option<String> {
+pub(super) fn local_head_sha(cwd: &Path) -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(cwd)
@@ -215,8 +218,9 @@ pub(crate) fn wait_status(
         };
         // One failed check already decides this head: cancel its runs still
         // in flight and wake now, so the fix starts and the CI slots free.
-        // `green` waits for every check instead. A degraded serve cannot
-        // prove the failure belongs to the current head, so it rides out.
+        // `green` waits on the ci-required aggregate instead. A degraded
+        // serve cannot prove the failure belongs to the current head, so it
+        // rides out.
         let red = until != "green"
             && payload.get("verdict").and_then(Value::as_str) == Some("red")
             && payload.get("stale_reason").is_none();
@@ -415,32 +419,189 @@ impl std::fmt::Display for WaitHeld {
 
 /// Take the one-wait-per-shape lock, or name the wait that holds it. `Ok(None)`
 /// is the no-guard answer: no session id or no lock dir means nothing to key
-/// on, and a wait never fails for want of a guard.
+/// on, and a wait never fails for want of a guard. A holder `orphaned` proves
+/// to be outside this session's host wakes nobody when it exits, so its lock
+/// file is replaced and the process is left to end at its own bound.
 fn single_wait_guard(
     dir: Option<&Path>,
     session: Option<&str>,
     slug: &str,
     pr: u64,
     until: &str,
+    orphaned: &dyn Fn(u32) -> bool,
 ) -> Result<Option<crate::gh_budget::FileLock>, WaitHeld> {
     let (Some(dir), Some(session)) = (dir, session) else {
         return Ok(None);
     };
     let path = wait_lock_path(dir, session, slug, pr, until);
-    match crate::gh_budget::FileLock::try_acquire_with(&path, 1, 0) {
-        Ok(lock) => Ok(Some(lock)),
-        // An unwritable lock dir is no reason to refuse the wait: only the
-        // "locked elsewhere" error from `FileLock` means a live holder.
-        Err(err) if !err.contains("locked elsewhere") => Ok(None),
-        Err(_) => Err(WaitHeld {
-            pr,
-            until: until.to_string(),
-            pid: std::fs::read_to_string(&path)
-                .unwrap_or_default()
-                .trim()
-                .to_string(),
-        }),
+    let holder = || {
+        std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let mut replaced = false;
+    loop {
+        match crate::gh_budget::FileLock::try_acquire_with(&path, 1, 0) {
+            Ok(lock) => return Ok(Some(lock)),
+            // An unwritable lock dir is no reason to refuse the wait: only the
+            // "locked elsewhere" error from `FileLock` means a live holder.
+            Err(err) if !err.contains("locked elsewhere") => return Ok(None),
+            Err(_) => {
+                let pid = holder();
+                // The second read drops a race with another taker: the file
+                // must still name the orphan when it is unlinked.
+                if !replaced
+                    && pid.parse::<u32>().is_ok_and(orphaned)
+                    && holder() == pid
+                    && std::fs::remove_file(&path).is_ok()
+                {
+                    replaced = true;
+                    continue;
+                }
+                return Err(WaitHeld {
+                    pr,
+                    until: until.to_string(),
+                    pid,
+                });
+            }
+        }
     }
+}
+
+/// The process that hears a background command exit: the nearest harness
+/// ancestor. `session_identity_from_table` answers a different question and
+/// refuses a `claude bg-spare` row, the very host a background session runs
+/// in.
+#[derive(Debug, PartialEq)]
+enum WaitHost {
+    Pid(u32),
+    /// Every ancestor was read and none is a harness: the host is gone.
+    Detached,
+    Unreadable,
+}
+
+fn wait_host(
+    table: &BTreeMap<u32, ProcRow>,
+    hidden: &dyn Fn(u32) -> Option<(u32, String)>,
+    start_pid: u32,
+) -> WaitHost {
+    const MAX_DEPTH: usize = 25;
+    let mut pid = start_pid;
+    for _ in 0..MAX_DEPTH {
+        let row = table.get(&pid).map(|r| (r.ppid, r.command.clone()));
+        let Some((ppid, command)) = row.or_else(|| hidden(pid)) else {
+            return WaitHost::Unreadable;
+        };
+        if crate::self_identity::harness_name_of_command(&command).is_some() {
+            return WaitHost::Pid(pid);
+        }
+        if ppid == 0 || ppid == pid {
+            return WaitHost::Detached;
+        }
+        pid = ppid;
+    }
+    WaitHost::Unreadable
+}
+
+/// Whether `holder` runs outside `me`'s host, so its exit wakes another host
+/// or nobody. A start-time compare cannot say this: Claude forks a spare
+/// before the session that later binds to it, so a fresh host can be older
+/// than the orphan. An unreadable side proves nothing.
+fn holder_is_orphan(
+    table: &BTreeMap<u32, ProcRow>,
+    hidden: &dyn Fn(u32) -> Option<(u32, String)>,
+    me: u32,
+    holder: u32,
+) -> bool {
+    let WaitHost::Pid(host) = wait_host(table, hidden, me) else {
+        return false;
+    };
+    match wait_host(table, hidden, holder) {
+        WaitHost::Pid(other) => other != host,
+        WaitHost::Detached => true,
+        WaitHost::Unreadable => false,
+    }
+}
+
+/// How long past `--timeout` the whole command may run: room for one slow
+/// read that began inside the bound.
+const WAIT_GRACE: Duration = Duration::from_secs(60);
+
+/// The read in progress, shared so the bound can name the one that hung.
+#[derive(Clone)]
+struct Step(Arc<Mutex<&'static str>>);
+
+impl Step {
+    fn new(name: &'static str) -> Self {
+        Step(Arc::new(Mutex::new(name)))
+    }
+
+    fn set(&self, name: &'static str) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = name;
+    }
+
+    fn name(&self) -> &'static str {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Run `work` on a second thread and answer within `timeout` plus `grace`.
+/// The loops read their deadline only between reads, so a read that never
+/// returns would hold them for good. Past the limit the caller returns, the
+/// process ends, and its wait lock ends with it.
+fn bounded_wait(
+    timeout: f64,
+    grace: Duration,
+    step: &Step,
+    work: impl FnOnce() -> (i32, String, String) + Send + 'static,
+) -> (i32, String, String) {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        // The receiver is gone once the limit passed; nobody reads this.
+        tx.send(work()).ok();
+    });
+    let limit = Duration::try_from_secs_f64(timeout)
+        .unwrap_or(Duration::MAX)
+        .saturating_add(grace);
+    let why = match rx.recv_timeout(limit) {
+        Ok(answer) => return answer,
+        Err(mpsc::RecvTimeoutError::Timeout) => format!(
+            "{} never came back; stopped {}s past the {}s timeout",
+            step.name(),
+            grace.as_secs(),
+            timeout as i64
+        ),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            format!("the wait died during {}", step.name())
+        }
+    };
+    (
+        2,
+        String::new(),
+        format!("wait: {why}. Re-arm the wait or read the PR.\n"),
+    )
+}
+
+/// One armed wait past its argument checks.
+struct WaitCall<'a> {
+    cwd: &'a Path,
+    pr: u64,
+    until: &'a str,
+    timeout: f64,
+    interval: f64,
+    /// The repo the session node's rows pin for this PR, when one does.
+    slug_override: Option<String>,
+    step: &'a Step,
+}
+
+fn sleep_secs(s: f64) {
+    std::thread::sleep(Duration::from_secs_f64(s));
+}
+
+fn elapsed_clock() -> impl Fn() -> f64 + Copy {
+    let start = Instant::now();
+    move || start.elapsed().as_secs_f64()
 }
 
 /// The `status-wait` door op: `{cwd, pr, until, timeout, interval}`.
@@ -476,18 +637,33 @@ pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
             "fno do pr wait: --until must be one of settled/red/green/review/slot\n".into(),
         );
     }
+    let step = Step::new("the PR lookup");
+    let worker_step = step.clone();
+    let payload = payload.clone();
+    let cwd = PathBuf::from(cwd_str);
+    let until = until.to_string();
+    bounded_wait(timeout, WAIT_GRACE, &step, move || {
+        armed_wait(&payload, &cwd, &until, timeout, interval, &worker_step)
+    })
+}
+
+/// Resolve the PR, take the one-wait lock and run the loop `until` names.
+fn armed_wait(
+    payload: &Value,
+    cwd: &Path,
+    until: &str,
+    timeout: f64,
+    interval: f64,
+    step: &Step,
+) -> (i32, String, String) {
     // The bare spelling (pr 0) resolves the current branch's PR once, up
     // front, over the same branch-scoped read bare `pr info` uses; a resolve
     // failure is a usage refusal naming the explicit spelling, never a
     // 404-per-tick loop against PR 0.
-    let cwd = Path::new(cwd_str);
     let pr = match super::lists::operand_pr_number(payload, cwd, "fno do pr wait") {
         Ok(pr) => pr,
         Err(reason) => return (2, String::new(), format!("{}\n", reason.text)),
     };
-    let sleeper = |s: f64| std::thread::sleep(std::time::Duration::from_secs_f64(s));
-    let start = Instant::now();
-    let clock = move || start.elapsed().as_secs_f64();
     // The session node's PR repo pins every PR read: the repo the node's
     // rows record for THIS pr, so a cross-repo additional_prs row pins its
     // own repo and a number no row names keeps the ambient origin (the
@@ -502,14 +678,58 @@ pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
         .into_iter()
         .next();
     let locks = crate::agents_config::machine_locks_dir();
-    let _one_wait =
-        match single_wait_guard(locks.as_deref(), session.as_deref(), &guard_slug, pr, until) {
-            Ok(guard) => guard,
-            Err(held) => return (7, String::new(), held.to_string()),
-        };
-    if until == "slot" {
+    let orphaned = |holder: u32| {
+        holder_is_orphan(
+            &crate::self_identity::ancestry_table(),
+            &crate::proc_table::hidden_process,
+            std::process::id(),
+            holder,
+        )
+    };
+    let _one_wait = match single_wait_guard(
+        locks.as_deref(),
+        session.as_deref(),
+        &guard_slug,
+        pr,
+        until,
+        &orphaned,
+    ) {
+        Ok(guard) => guard,
+        Err(held) => return (7, String::new(), held.to_string()),
+    };
+    let call = WaitCall {
+        cwd,
+        pr,
+        until,
+        timeout,
+        interval,
+        slug_override,
+        step,
+    };
+    match until {
+        "slot" => call.slot(),
+        "review" => call.review(),
+        _ => match resolve_expect_head(payload) {
+            ExpectHead::None => call.status(None),
+            ExpectHead::Sha(sha) => call.status(Some(&sha)),
+            ExpectHead::LocalUnresolved => (
+                4,
+                String::new(),
+                "fno do pr wait: --expect-head HEAD cannot resolve in this checkout; \
+                 run it from the worktree that holds the commit\n"
+                    .into(),
+            ),
+        },
+    }
+}
+
+impl WaitCall<'_> {
+    fn slot(&self) -> (i32, String, String) {
+        self.step.set("the merge slot read");
+        let (cwd, pr) = (self.cwd, self.pr);
         // The base ref resolves once; an unresolved one retries per tick.
-        let pinned = slug_override
+        let pinned = self
+            .slug_override
             .clone()
             .or_else(|| super::cache::git_slug(cwd));
         let mut base: Option<String> = None;
@@ -522,14 +742,25 @@ pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
                 .is_some_and(|m| m != pr);
             Some(held || !crate::merge_command::merge_lock_is_free(cwd))
         };
-        return wait_slot(pr, timeout, interval, busy, sleeper, clock);
+        wait_slot(
+            pr,
+            self.timeout,
+            self.interval,
+            busy,
+            sleep_secs,
+            elapsed_clock(),
+        )
     }
-    if until == "review" {
+
+    fn review(&self) -> (i32, String, String) {
+        self.step.set("the review read");
+        let (cwd, pr) = (self.cwd, self.pr);
         // The slug resolves once, not per tick; an unresolvable slug retries
         // per tick, so a transient failure never wedges the wait. The node
         // pin outranks the ambient origin on both the first resolve and the
         // per-tick retry.
-        let pinned = slug_override
+        let pinned = self
+            .slug_override
             .clone()
             .or_else(|| super::cache::git_slug(cwd));
         let probe = crate::pr_status::cache::CountingProbe {
@@ -551,7 +782,8 @@ pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
             // counts reviews instead of riding out to hold expiry.
             let slug = match &pinned {
                 Some(s) => s.clone(),
-                None => match slug_override
+                None => match self
+                    .slug_override
                     .clone()
                     .or_else(|| super::cache::git_slug(cwd))
                 {
@@ -562,97 +794,105 @@ pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
             review_count(&probe, cwd, &slug, pr)
         };
         let calls = || probe.calls.load(Ordering::SeqCst);
-        return wait_review(pr, timeout, interval, counter, sleeper, clock, calls);
+        wait_review(
+            pr,
+            self.timeout,
+            self.interval,
+            counter,
+            sleep_secs,
+            elapsed_clock(),
+            calls,
+        )
     }
-    let expect_head = match resolve_expect_head(payload) {
-        ExpectHead::None => None,
-        ExpectHead::Sha(sha) => Some(sha),
-        ExpectHead::LocalUnresolved => {
-            return (
-                4,
-                String::new(),
-                "fno do pr wait: --expect-head HEAD cannot resolve in this checkout; \
-                 run it from the worktree that holds the commit\n"
-                    .into(),
-            )
-        }
-    };
-    // The resume spread keys on the repo and PR: resolved once here, and
-    // the hold state carried across ticks so the live->clear edge fires
-    // the phase sleep exactly once.
-    let slug = super::cache::git_slug(cwd);
-    let mut prev_hold_live = crate::gh_budget::snapshot(&crate::gh_budget::ledger_path(), now_ms())
-        .backoff_remaining_s
-        > 0;
-    let mut poll = || {
-        // The hold read here only spaces the fleet's first post-hold read
-        // (the transition beat below): it no longer gates the tick's reads.
-        // The route chain answers through a live hold, so the old skip
-        // manufactured "no answer" while the app-token and GraphQL routes
-        // were still untried. Retrying on a fixed interval is what
-        // sustained the 2026-10-18 secondary-refusal herd, so the spread
-        // beat stays.
-        let hold_live = crate::gh_budget::snapshot(&crate::gh_budget::ledger_path(), now_ms())
-            .backoff_remaining_s
-            > 0;
-        if prev_hold_live && !hold_live {
-            if let Some(s) = &slug {
-                // The spread never spends past the caller's deadline: a hold
-                // clearing on the last scheduled tick would otherwise sleep
-                // a full interval and read after the timeout expired.
-                let remaining = (timeout - start.elapsed().as_secs_f64()).max(0.0);
-                let phase = resume_phase(&s.replace('/', "--"), pr, interval).min(remaining);
-                if phase > 0.0 {
-                    std::thread::sleep(std::time::Duration::from_secs_f64(phase));
+
+    fn status(&self, expect_head: Option<&str>) -> (i32, String, String) {
+        let (cwd, pr, step) = (self.cwd, self.pr, self.step);
+        let cwd_str = cwd.to_string_lossy();
+        let clock = elapsed_clock();
+        // The resume spread keys on the repo and PR: resolved once here, and
+        // the hold state carried across ticks so the live->clear edge fires
+        // the phase sleep exactly once.
+        let slug = super::cache::git_slug(cwd);
+        let mut prev_hold_live =
+            crate::gh_budget::snapshot(&crate::gh_budget::ledger_path(), now_ms())
+                .backoff_remaining_s
+                > 0;
+        let mut poll = || {
+            step.set("the local head and cache read");
+            // The hold read here only spaces the fleet's first post-hold read
+            // (the transition beat below): it no longer gates the tick's reads.
+            // The route chain answers through a live hold, so the old skip
+            // manufactured "no answer" while the app-token and GraphQL routes
+            // were still untried. Retrying on a fixed interval is what
+            // sustained the 2026-10-18 secondary-refusal herd, so the spread
+            // beat stays.
+            let hold_live = crate::gh_budget::snapshot(&crate::gh_budget::ledger_path(), now_ms())
+                .backoff_remaining_s
+                > 0;
+            if prev_hold_live && !hold_live {
+                if let Some(s) = &slug {
+                    // The spread never spends past the caller's deadline: a hold
+                    // clearing on the last scheduled tick would otherwise sleep
+                    // a full interval and read after the timeout expired.
+                    let remaining = (self.timeout - clock()).max(0.0);
+                    let phase =
+                        resume_phase(&s.replace('/', "--"), pr, self.interval).min(remaining);
+                    if phase > 0.0 {
+                        sleep_secs(phase);
+                    }
                 }
             }
-        }
-        prev_hold_live = hold_live;
-        // The cache tick: a young row minted for the local HEAD answers
-        // with no gh call - the head guard is the sha local git read for
-        // free. One exception: a settled-plateau serve re-checks the head's
-        // newest run (one conditional listing read, a 304 when unchanged),
-        // so a row minted before a same-head re-fire cannot replay its
-        // green. A miss (no row, expired, a pushed head) falls to the
-        // network path below, same as today.
-        if let Some(sha) = local_head_sha(cwd) {
-            if let Some((code, payload, lines, calls)) =
-                super::cache::fresh_tick(cwd, pr, Some(&sha), slug_override.as_deref())
-            {
-                return (code, payload, lines, calls);
+            prev_hold_live = hold_live;
+            // The cache tick: a young row minted for the local HEAD answers
+            // with no gh call - the head guard is the sha local git read for
+            // free. One exception: a settled-plateau serve re-checks the head's
+            // newest run (one conditional listing read, a 304 when unchanged),
+            // so a row minted before a same-head re-fire cannot replay its
+            // green. A miss (no row, expired, a pushed head) falls to the
+            // network path below, same as today.
+            if let Some(sha) = local_head_sha(cwd) {
+                if let Some((code, payload, lines, calls)) =
+                    super::cache::fresh_tick(cwd, pr, Some(&sha), self.slug_override.as_deref())
+                {
+                    return (code, payload, lines, calls);
+                }
             }
-        }
-        // No hold gate on the head read: the route chain answers through a
-        // live hold, so the tick reads the head it would have skipped and
-        // the cache serves the row minted for THAT answer. The spread beat
-        // above still spaces the fleet's first post-hold read.
-        let (head, head_calls) = super::cache::head_read_in(cwd, pr, slug_override.as_deref());
-        let block = head.unwrap_or_else(|| json!({"head_sha": ""}));
-        let (code, payload, lines, tick_calls) = super::cache::cached_status_in(
-            cwd_str,
+            // No hold gate on the head read: the route chain answers through a
+            // live hold, so the tick reads the head it would have skipped and
+            // the cache serves the row minted for THAT answer. The spread beat
+            // above still spaces the fleet's first post-hold read.
+            step.set("the live head read");
+            let (head, head_calls) =
+                super::cache::head_read_in(cwd, pr, self.slug_override.as_deref());
+            let block = head.unwrap_or_else(|| json!({"head_sha": ""}));
+            step.set("the live status read");
+            let (code, payload, lines, tick_calls) = super::cache::cached_status_in(
+                &cwd_str,
+                pr,
+                false,
+                Some(&block),
+                true,
+                self.slug_override.as_deref(),
+            );
+            (code, payload, lines, tick_calls + head_calls)
+        };
+        let on_red = |payload: &Value| {
+            step.set("the red-run cancel");
+            let head = payload.get("head").and_then(Value::as_str).unwrap_or("");
+            cancel_in_flight("gh", cwd, pr, head)
+        };
+        wait_status(
             pr,
-            false,
-            Some(&block),
-            true,
-            slug_override.as_deref(),
-        );
-        (code, payload, lines, tick_calls + head_calls)
-    };
-    let on_red = |payload: &Value| {
-        let head = payload.get("head").and_then(Value::as_str).unwrap_or("");
-        cancel_in_flight("gh", cwd, pr, head)
-    };
-    wait_status(
-        pr,
-        until,
-        expect_head.as_deref(),
-        timeout,
-        interval,
-        &mut poll,
-        on_red,
-        sleeper,
-        clock,
-    )
+            self.until,
+            expect_head,
+            self.timeout,
+            self.interval,
+            &mut poll,
+            on_red,
+            sleep_secs,
+            clock,
+        )
+    }
 }
 
 /// Whether the red holds no live verdict. A cancelled check is no result,
@@ -728,9 +968,6 @@ fn red_is_stale(latest: &[Value], runs: &[Value]) -> bool {
         })
 }
 
-/// The aggregate's job name, which is also its check-run name.
-const AGGREGATE_JOB: &str = "ci-required";
-
 /// Whether every failed row is the ci-required aggregate itself. The row
 /// matches by its workflow file or by its job name. The aggregate fails
 /// seconds after a hold label lands, and the runs listing can lag the
@@ -744,7 +981,7 @@ fn hold_only_red(latest: &[Value]) -> bool {
         .collect();
     !failed.is_empty()
         && failed.iter().all(|row| {
-            row.name.as_deref() == Some(AGGREGATE_JOB)
+            row.name.as_deref() == Some(super::AGGREGATE_JOB)
                 || row
                     .workflow
                     .as_deref()

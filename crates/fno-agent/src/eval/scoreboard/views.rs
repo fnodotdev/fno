@@ -83,7 +83,7 @@ pub(crate) fn is_planned_row(row: &Value) -> bool {
     )
 }
 
-fn in_window(
+pub(crate) fn in_window(
     ts_raw: Option<&Value>,
     cutoff: chrono::DateTime<chrono::Local>,
     now: chrono::DateTime<chrono::Local>,
@@ -913,7 +913,7 @@ pub(crate) fn build_lanes(
         })
         .collect();
     let mut sizes: HashMap<String, String> = HashMap::new();
-    for node in &inputs.graph_nodes {
+    for node in inputs.graph_nodes.iter() {
         if let (Some(id), Some(size)) = (
             node.get("id").and_then(Value::as_str),
             node.get("size").and_then(Value::as_str),

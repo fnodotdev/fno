@@ -321,12 +321,13 @@ fn build_argv_resume_repins_the_bounded_posture_in_a_repo() {
         roots.contains(want.to_str().unwrap()),
         "{roots} should grant {want:?}"
     );
-    // Each override rides its own -c token: mode, network, roots.
-    assert_eq!(argv.iter().filter(|a| *a == "-c").count(), 3);
+    // Each override rides its own -c token: memory off, mode, network, roots.
+    assert_eq!(argv.iter().filter(|a| *a == "-c").count(), 4);
 
     // Full yolo is already unsandboxed: there is no posture to re-pin.
     let yolo = build_argv_resume(dir.path(), "s123", "p", true, None);
-    assert!(!yolo.iter().any(|a| a == "-c"));
+    assert_eq!(yolo.iter().filter(|a| *a == "-c").count(), 1);
+    assert!(!yolo.iter().any(|a| a.starts_with("sandbox_")));
 }
 
 #[test]
@@ -382,4 +383,14 @@ fn fenced_tokens_ride_before_the_prompt_fence() {
         &["-c".to_string(), "key=1".to_string()],
         "the fenced tokens land before the prompt fence: {argv:?}"
     );
+}
+
+#[test]
+fn worker_launch_argv_turns_codex_memory_off() {
+    let tokens = ["-c".to_string(), "features.memories=false".to_string()];
+    assert_eq!(fno_agent::codex_ask::lean_worker_flags(), tokens);
+    let create = build_argv_create(&PathBuf::from("/x"), "m", false, None, None, None, &[]);
+    assert!(create.windows(2).any(|pair| pair == tokens));
+    let resume = build_argv_resume(&PathBuf::from("/x"), "s1", "p", false, None);
+    assert!(resume.windows(2).any(|pair| pair == tokens));
 }

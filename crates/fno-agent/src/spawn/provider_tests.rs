@@ -134,6 +134,8 @@ fn codex_create_argv_defaults_to_workspace_write_sandbox() {
             "workspace-write",
             "-c",
             crate::codex_posture::BOUNDED_NETWORK_OVERRIDE,
+            "-c",
+            "features.memories=false",
             "--add-dir",
             &expected_plan_grant(),
             "--",

@@ -17,7 +17,7 @@ RESULT: BLOCKED step=<step-name> reason=<one line> draft=.fno/pr-body.md
 
 | Failure | Detected by | Action |
 |---|---|---|
-| no upstream | nothing; `fno do pr push` sets it | proceed |
+| no upstream | nothing; `git push -u origin HEAD` sets it | proceed |
 | no remote | `git remote` prints nothing, or push exit 4 naming fetch | draft, `BLOCKED step=push`, name `git remote add origin <url>` then re-run `/fno:ship pr create` |
 | dirty tree | `git status --short` non-empty | draft from committed work only, list dirty paths, `BLOCKED step=clean-tree` |
 | detached HEAD | `git rev-parse --abbrev-ref HEAD` prints `HEAD` | draft, `BLOCKED step=branch`, name one `git switch -c <name>` from the first commit subject |
@@ -215,11 +215,10 @@ Proceed to push.
 ### 5. Push Branch
 
 ```bash
-# Fetch, bring in origin/main (rebase, or merge when the branch holds merges), push once
-fno do pr push
+git push -u origin HEAD
 ```
 
-Handle the command's refusals like any other refusal here. **Every push refusal keeps the draft.** Report it instead of stopping empty. Exit 3 names the fix: a protected branch, a dirty tree, or a conflict. A conflict leaves the rebase in progress: resolve it, run `fno do pr rebase --continue`, then re-run the push. A branch that already merges origin/main uses merge, not rebase. If that merge conflicts, abort it. Merge origin/main by hand, commit, then re-run the push. Exit 2 means a CI run is in flight: wait with `fno do pr wait <n> --until settled`, then re-run. Exit 1 means preflight is red. A failed fetch (exit 4) names the missing remote. The reply then names `git remote add origin <url>` and ends `RESULT: BLOCKED step=push reason=<command refusal> draft=.fno/pr-body.md`. Do not open the PR yet.
+If the push fails, keep the draft and report the refusal. Do not rewrite the branch. If remote commits need integration, report the divergence to the lead. If GitHub reports a conflict with the base after the PR opens, follow the target ship-phase conflict procedure.
 
 If `git rev-parse --abbrev-ref HEAD` printed `HEAD` (detached), the draft already exists. Name one `git switch -c <name>` from the first commit subject and end `RESULT: BLOCKED step=branch reason=detached HEAD draft=.fno/pr-body.md`. Never create the branch yourself.
 
@@ -247,13 +246,9 @@ For each item line under that heading, in order:
      # into two argv entries under bash but not zsh; and NO array form is
      # portable either - plain "${a[@]}" errors under bash set -u, while the
      # guarded "${a[@]+...}" form passes one EMPTY argument under zsh.
-     if [ -n "$NODE_ID" ]; then
-       RECEIPT=$(fno backlog idea "<item title>" -t task -p p2 --audience <who it serves> --why "<the goal>" --done-means "<what done reads as>" --description "deferred from PR: <pr title> (<branch>)" --parent "$NODE_ID")
-     else
-       RECEIPT=$(fno backlog idea "<item title>" -t task -p p2 --audience <who it serves> --why "<the goal>" --done-means "<what done reads as>" --description "deferred from PR: <pr title> (<branch>)")
-     fi
+     RECEIPT=$(fno backlog idea "<item title>" -t feature -p p2 --audience <who it serves> --why "<the goal>" --done-means "<what done reads as>" --parent <epic-id> --description "deferred from PR: <pr title> (<branch>)")
      ```
-   - a genuine **nice-to-have / future feature**: the same command with `-p p3` (and drop `-t task`).
+   - a genuine **nice-to-have / future feature**: the same command with `-p p3` (and drop `-t feature`).
    - Extract the id from the JSON receipt and **validate it before appending** - a command can exit 0 yet print an empty/unparsable receipt, and appending a blank id leaves the line untracked while reading as cited:
      ```bash
      NEW_ID=$(printf '%s' "$RECEIPT" | grep -o '"id": *"[^"]*"' | head -1 | sed -E 's/.*"id": *"([^"]*)".*/\1/')
@@ -279,7 +274,7 @@ else
 fi
 if [[ $RC -eq 4 ]]; then
   echo "fail: closure trailer: the graph reader is dead (exit 4); nothing downstream is trustworthy" >&2
-  echo "repair: bring the graph store back (probe fno-agent-worker --store-keeper), then re-run this step" >&2
+  echo "repair: bring the graph store back (probe `fno agent internal runtime worker --store-keeper`), then re-run this step" >&2
   exit 1
 elif [[ $RC -ne 0 ]]; then
   echo "warn: closure trailer: current branch resolves to no single real node; the CI annotation carries the remedy" >&2

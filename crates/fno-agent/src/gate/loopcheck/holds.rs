@@ -288,6 +288,11 @@ pub(crate) enum QuestionGateStop {
     Block {
         reason: String,
     },
+    /// The session waits on a person and the daemon wakes it. The turn ends
+    /// and the run does not.
+    Park {
+        message: String,
+    },
     Terminate {
         reason: super::TerminationReason,
         message: String,
@@ -344,15 +349,12 @@ fn unrecorded_decision_hold(
     })
 }
 
-pub(crate) fn question_gates(
+/// The journals whose union holds this run's questions and decisions.
+pub(super) fn question_journals(
     project_events: &std::path::Path,
     global_events: &std::path::Path,
     cwd: &std::path::Path,
-    session_id: &str,
-    node_id: &str,
-    node_done: &dyn Fn(&str) -> bool,
-    emit: &dyn Fn(&str, serde_json::Value),
-) -> QuestionGateStop {
+) -> Vec<PathBuf> {
     let mut journals = vec![project_events.to_path_buf(), global_events.to_path_buf()];
     if let Some(canon) = crate::paths::canonical_repo_root(cwd) {
         let canonical_journal = crate::paths::events_path(&canon);
@@ -360,6 +362,18 @@ pub(crate) fn question_gates(
             journals.push(canonical_journal);
         }
     }
+    journals
+}
+
+pub(super) fn question_gates(
+    project_events: &std::path::Path,
+    global_events: &std::path::Path,
+    fire: &super::person_park::Fire<'_>,
+    node_done: &dyn Fn(&str) -> bool,
+    emit: &dyn Fn(&str, serde_json::Value),
+) -> QuestionGateStop {
+    let (cwd, session_id, node_id) = (fire.cwd, fire.session_id, fire.node_id);
+    let journals = question_journals(project_events, global_events, cwd);
     // Step 3b: a session that closed one of ITS OWN operator questions WITH
     // an answer but emitted no matching operator_decision event is held, and
     // the hold names the question. Scopes to questions this session asked so
@@ -412,6 +426,15 @@ pub(crate) fn question_gates(
                     qid = h.question_id
                 ),
             };
+        }
+        // The answer wakes a session the daemon can reach, whoever asked.
+        // Any other session, such as a loop child, ends with the digest.
+        if (fire.can_wake)() {
+            let hold = super::person_park::Hold::Question {
+                id: h.question_id.clone(),
+                text: h.question.clone(),
+            };
+            return super::person_park::park(&hold, None, None, fire, emit);
         }
         let options_line = if h.options.is_empty() {
             String::new()

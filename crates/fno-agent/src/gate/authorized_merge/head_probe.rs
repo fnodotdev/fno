@@ -1,6 +1,6 @@
 use super::{parse_pr_facts, PrFacts};
 use crate::pr_status_facts::GhProbe;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
@@ -97,19 +97,6 @@ fn pulls_facts(payload: &Value, pr: u64) -> Result<PrFacts, String> {
             .map(|v| !v.is_null())
             .unwrap_or(false),
     })
-}
-
-pub(super) fn receipt(payload: &Value) -> Value {
-    let Some(cwd) = payload.get("cwd").and_then(Value::as_str) else {
-        return json!({"head": null, "error": "payload needs cwd"});
-    };
-    let Some(pr) = payload.get("pr").and_then(Value::as_u64) else {
-        return json!({"head": null, "error": "payload needs numeric pr"});
-    };
-    match read(Path::new(cwd), Some(pr)) {
-        Ok(facts) => json!({"head": facts.head_sha}),
-        Err(error) => json!({"head": null, "error": error}),
-    }
 }
 
 #[cfg(test)]

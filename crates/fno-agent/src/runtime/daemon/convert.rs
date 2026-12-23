@@ -462,7 +462,7 @@ fn run_client_resume(ctx: &Ctx, req: &Request, plan: &ConvertPlan, allow_new_id:
     // and then reports "never appeared on the roster" - which names the
     // symptom and hides the cause.
     let config_dir = match crate::claude_roster::removal_config_dir(
-        &crate::claude_roster::read_all_agents_union(),
+        &crate::claude_roster::read_all_agents_union_fresh(),
         &snapshot.short_id,
         entry.launch_account.as_deref(),
     ) {
@@ -637,7 +637,7 @@ fn rolled_back(
 /// answers EMPTY, which makes every row look new and so makes the relaunch
 /// identifiable only by its own session id - strictly the safer error.
 fn roster_short_ids() -> Vec<String> {
-    match crate::claude_roster::read_all_agents_union() {
+    match crate::claude_roster::read_all_agents_union_fresh() {
         crate::claude_roster::ClaudeAgentsSnapshot::Known { rows, .. } => {
             rows.into_iter().map(|row| row.short_id).collect()
         }
@@ -653,7 +653,7 @@ fn settle_roster(
 ) -> Option<crate::claude_roster::ClaudeAgentRow> {
     let deadline = std::time::Instant::now() + ROSTER_SETTLE;
     loop {
-        let snapshot = crate::claude_roster::read_all_agents_union();
+        let snapshot = crate::claude_roster::read_all_agents_union_fresh();
         let rows = match &snapshot {
             crate::claude_roster::ClaudeAgentsSnapshot::Known { rows, .. }
             | crate::claude_roster::ClaudeAgentsSnapshot::Unknown { rows, .. } => rows.as_slice(),

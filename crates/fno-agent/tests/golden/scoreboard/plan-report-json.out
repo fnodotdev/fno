@@ -1,0 +1,446 @@
+{
+  "state": "ok",
+  "since_days": 20000,
+  "coverage": {
+    "planned": 5,
+    "joined": 4,
+    "joined_pct": 80,
+    "with_lane": 2,
+    "unmeasured": {
+      "plan_unreadable": 1,
+      "lane_unrecorded": 3,
+      "session_batch_size": 5,
+      "no_close_hash": 3
+    }
+  },
+  "questions": {
+    "creation": {
+      "plans": 5,
+      "with_vision": 0,
+      "under_epic": 0,
+      "by_model": {
+        "claude-opus-4-6": 2,
+        "claude-sonnet-5-5": 1,
+        "gpt-5.4": 1,
+        "unrecorded": 1
+      },
+      "by_harness": {
+        "claude": 4,
+        "codex": 1
+      },
+      "duration_minutes": {
+        "n": 4,
+        "median": 52.5
+      }
+    },
+    "outcome": {
+      "plans": 5,
+      "merged_clean": 1,
+      "reverted": 1,
+      "bounced": 0,
+      "unshipped": 3,
+      "never_executed": 2,
+      "merged_prs": 2
+    },
+    "implementation": {
+      "plans": 5,
+      "re_blueprinted": 1,
+      "changed_after_close": 1,
+      "execute_before_blueprint_end": 1,
+      "stale_plan_helps": 1
+    },
+    "timing": {
+      "buckets": {
+        "under_1h": {
+          "n": 1,
+          "merged_clean": 0,
+          "reverted": 0,
+          "bounced": 0
+        },
+        "h1_24": {
+          "n": 1,
+          "merged_clean": 1,
+          "reverted": 0,
+          "bounced": 0
+        },
+        "over_24h": {
+          "n": 1,
+          "merged_clean": 0,
+          "reverted": 1,
+          "bounced": 0
+        },
+        "never_executed": {
+          "n": 2
+        }
+      },
+      "by_kind": {
+        "bug": {
+          "under_1h": 0,
+          "h1_24": 0,
+          "over_24h": 0,
+          "never_executed": 1
+        },
+        "feature": {
+          "under_1h": 1,
+          "h1_24": 1,
+          "over_24h": 1,
+          "never_executed": 1
+        }
+      }
+    }
+  },
+  "plans": [
+    {
+      "node": "x-1",
+      "slug": "one",
+      "kind": "feature",
+      "vision": "none",
+      "epic": "none",
+      "model": "claude-opus-4-6",
+      "harness": "claude",
+      "lane": "execute",
+      "session_batch_size": {
+        "unmeasured": "no writer records it"
+      },
+      "duration_minutes": 60.0,
+      "expected": {
+        "acceptance": 2,
+        "done_probes": 1,
+        "close_probes": 2,
+        "files_to_modify": 2
+      },
+      "came_out": {
+        "merged_prs": 1,
+        "surfaces": [
+          "cli",
+          "migrations"
+        ],
+        "child_nodes": 0,
+        "outcome": "merged_clean"
+      },
+      "full_plan": {
+        "untouched": 2,
+        "probes": {
+          "declared": 1,
+          "passed": 1
+        },
+        "ac_coverage": {
+          "verified": 2,
+          "total": 2,
+          "pct": 100
+        },
+        "unknowns_open": 1
+      },
+      "weak_parts": {
+        "re_blueprint": 1,
+        "plan_changed_after_close": false,
+        "execute_before_blueprint_end": false,
+        "stale_plan_helps": 0
+      },
+      "ahead_of_plan": {
+        "unplanned": 3,
+        "data_model_surprise": 1,
+        "routes_chosen": 1
+      },
+      "timing": {
+        "gap_hours": 1.0
+      }
+    },
+    {
+      "node": "x-2",
+      "slug": "two",
+      "kind": "feature",
+      "vision": "none",
+      "epic": "none",
+      "model": {
+        "unmeasured": "no observed_model"
+      },
+      "harness": "claude",
+      "lane": {
+        "unmeasured": "lane unrecorded"
+      },
+      "session_batch_size": {
+        "unmeasured": "no writer records it"
+      },
+      "duration_minutes": {
+        "unmeasured": "blueprint window unstamped"
+      },
+      "expected": {
+        "acceptance": 1,
+        "done_probes": 0,
+        "close_probes": 0,
+        "files_to_modify": {
+          "unmeasured": "no file table"
+        }
+      },
+      "came_out": {
+        "merged_prs": 0,
+        "surfaces": {
+          "unmeasured": "no diff"
+        },
+        "child_nodes": 0,
+        "outcome": "unshipped"
+      },
+      "full_plan": {
+        "untouched": {
+          "unmeasured": "no diff"
+        },
+        "probes": {
+          "declared": 0,
+          "passed": 0
+        },
+        "ac_coverage": {
+          "unmeasured": "no summary"
+        },
+        "unknowns_open": 0
+      },
+      "weak_parts": {
+        "re_blueprint": 1,
+        "plan_changed_after_close": {
+          "unmeasured": "no close hash"
+        },
+        "execute_before_blueprint_end": false,
+        "stale_plan_helps": 0
+      },
+      "ahead_of_plan": {
+        "unplanned": {
+          "unmeasured": "no diff"
+        },
+        "data_model_surprise": {
+          "unmeasured": "no diff"
+        },
+        "routes_chosen": 0
+      },
+      "timing": {
+        "gap_hours": {
+          "unmeasured": "no blueprint end"
+        }
+      }
+    },
+    {
+      "node": "x-3",
+      "slug": "three",
+      "kind": "feature",
+      "vision": "none",
+      "epic": "none",
+      "model": "claude-sonnet-5-5",
+      "harness": "claude",
+      "lane": {
+        "unmeasured": "lane unrecorded"
+      },
+      "session_batch_size": {
+        "unmeasured": "no writer records it"
+      },
+      "duration_minutes": 45.0,
+      "expected": {
+        "acceptance": {
+          "unmeasured": "plan unreadable"
+        },
+        "done_probes": {
+          "unmeasured": "plan unreadable"
+        },
+        "close_probes": {
+          "unmeasured": "plan unreadable"
+        },
+        "files_to_modify": {
+          "unmeasured": "plan unreadable"
+        }
+      },
+      "came_out": {
+        "merged_prs": 0,
+        "surfaces": {
+          "unmeasured": "no diff"
+        },
+        "child_nodes": 0,
+        "outcome": "unshipped"
+      },
+      "full_plan": {
+        "untouched": {
+          "unmeasured": "plan unreadable"
+        },
+        "probes": {
+          "declared": {
+            "unmeasured": "plan unreadable"
+          },
+          "passed": {
+            "unmeasured": "plan unreadable"
+          }
+        },
+        "ac_coverage": {
+          "unmeasured": "plan unreadable"
+        },
+        "unknowns_open": {
+          "unmeasured": "plan unreadable"
+        }
+      },
+      "weak_parts": {
+        "re_blueprint": 1,
+        "plan_changed_after_close": {
+          "unmeasured": "no close hash"
+        },
+        "execute_before_blueprint_end": false,
+        "stale_plan_helps": 0
+      },
+      "ahead_of_plan": {
+        "unplanned": {
+          "unmeasured": "plan unreadable"
+        },
+        "data_model_surprise": {
+          "unmeasured": "plan unreadable"
+        },
+        "routes_chosen": {
+          "unmeasured": "plan unreadable"
+        }
+      },
+      "timing": {
+        "gap_hours": 0.5
+      }
+    },
+    {
+      "node": "x-4",
+      "slug": "four",
+      "kind": "bug",
+      "vision": "none",
+      "epic": "none",
+      "model": "gpt-5.4",
+      "harness": "codex",
+      "lane": "review",
+      "session_batch_size": {
+        "unmeasured": "no writer records it"
+      },
+      "duration_minutes": 60.0,
+      "expected": {
+        "acceptance": 0,
+        "done_probes": 1,
+        "close_probes": 0,
+        "files_to_modify": 1
+      },
+      "came_out": {
+        "merged_prs": 1,
+        "surfaces": [
+          "cli",
+          "migrations"
+        ],
+        "child_nodes": 0,
+        "outcome": "unshipped"
+      },
+      "full_plan": {
+        "untouched": 0,
+        "probes": {
+          "declared": 1,
+          "passed": 1
+        },
+        "ac_coverage": {
+          "unmeasured": "no summary"
+        },
+        "unknowns_open": 0
+      },
+      "weak_parts": {
+        "re_blueprint": 2,
+        "plan_changed_after_close": true,
+        "execute_before_blueprint_end": true,
+        "stale_plan_helps": 1
+      },
+      "ahead_of_plan": {
+        "unplanned": 2,
+        "data_model_surprise": 0,
+        "routes_chosen": 0
+      },
+      "timing": {
+        "gap_hours": null
+      }
+    },
+    {
+      "node": "x-8",
+      "slug": "eight",
+      "kind": "feature",
+      "vision": "none",
+      "epic": "none",
+      "model": "claude-opus-4-6",
+      "harness": "claude",
+      "lane": {
+        "unmeasured": "lane unrecorded"
+      },
+      "session_batch_size": {
+        "unmeasured": "no writer records it"
+      },
+      "duration_minutes": 30.0,
+      "expected": {
+        "acceptance": 1,
+        "done_probes": 0,
+        "close_probes": 0,
+        "files_to_modify": {
+          "unmeasured": "no file table"
+        }
+      },
+      "came_out": {
+        "merged_prs": 0,
+        "surfaces": {
+          "unmeasured": "no diff"
+        },
+        "child_nodes": 0,
+        "outcome": "reverted"
+      },
+      "full_plan": {
+        "untouched": {
+          "unmeasured": "no diff"
+        },
+        "probes": {
+          "declared": 0,
+          "passed": 0
+        },
+        "ac_coverage": {
+          "unmeasured": "no summary"
+        },
+        "unknowns_open": 0
+      },
+      "weak_parts": {
+        "re_blueprint": 1,
+        "plan_changed_after_close": {
+          "unmeasured": "no close hash"
+        },
+        "execute_before_blueprint_end": false,
+        "stale_plan_helps": 0
+      },
+      "ahead_of_plan": {
+        "unplanned": {
+          "unmeasured": "no diff"
+        },
+        "data_model_surprise": {
+          "unmeasured": "no diff"
+        },
+        "routes_chosen": 0
+      },
+      "timing": {
+        "gap_hours": 30.0
+      }
+    }
+  ],
+  "event_coverage": {
+    "complete": true,
+    "malformed_lines": 0,
+    "unreadable_paths": 0,
+    "paths": [
+      {
+        "path": "<CASE>/state/events.jsonl",
+        "status": "ok",
+        "malformed_lines": 0
+      },
+      {
+        "path": "<CASE>/state/events.jsonl.ephemeral",
+        "status": "missing",
+        "malformed_lines": 0
+      },
+      {
+        "path": "<CASE>/state/agents/events.jsonl.ephemeral",
+        "status": "ok",
+        "malformed_lines": 0
+      },
+      {
+        "path": "<CASE>/state/spaces/<SPACEREPO>/events.jsonl",
+        "status": "missing",
+        "malformed_lines": 0
+      }
+    ]
+  }
+}

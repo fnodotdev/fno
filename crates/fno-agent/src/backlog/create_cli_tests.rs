@@ -342,13 +342,31 @@ fn concurrent_tombstone_records_keep_every_id() {
 #[test]
 fn idea_prechecks_refuse_a_bad_audience_before_any_prior_work_read() {
     let parse = |extra: &[&str]| {
-        let mut tail: Vec<String> = ["a title", "--why", "w"].map(String::from).to_vec();
+        let mut tail: Vec<String> = ["a title", "--why", "the goal behind it"]
+            .map(String::from)
+            .to_vec();
         tail.extend(extra.iter().map(|s| s.to_string()));
         match parse_idea(&tail) {
             ParsedIdea::Args(a) => a.add,
             _ => panic!("tail must parse to args"),
         }
     };
+    let mut machine = vec!["machine finding".to_string()];
+    machine.extend(machine_filing_args("repair the observed failure"));
+    match parse_idea(&machine) {
+        ParsedIdea::Args(args) => {
+            assert!(check_filing_flags(&args.add).is_ok());
+            assert!(!requires_epic_answer(&args.add, true));
+            assert!(args.add.no_epic.is_none(), "machine orphans stay visible");
+            let ordinary = AddArgs {
+                machine_filing: false,
+                ..args.add
+            };
+            assert!(requires_epic_answer(&ordinary, true));
+            assert!(!requires_epic_answer(&ordinary, false));
+        }
+        _ => panic!("machine filing facts must parse"),
+    }
     let bad = parse(&["--audience", "user"]);
     assert!(check_filing_flags(&bad).is_ok());
     let r = check_audience_word(&bad).unwrap_err();
@@ -357,4 +375,48 @@ fn idea_prechecks_refuse_a_bad_audience_before_any_prior_work_read() {
     assert!(check_audience_word(&parse(&["--audience", "internal"])).is_ok());
     assert!(check_audience_word(&parse(&["--audience", "ask"])).is_ok());
     assert!(check_filing_flags(&parse(&["--priority", "p9"])).is_err());
+    assert_eq!(flag_name("--scope"), Some("--audience"), "the alias parses");
+    let answer = parse(&["--no-epic", "  independent maintenance  "]);
+    assert_eq!(answer.no_epic.as_deref(), Some("independent maintenance"));
+    assert!(check_filing_flags(&answer).is_ok());
+    for extra in [
+        vec!["--no-epic", "tiny"],
+        vec!["--no-epic", "independent maintenance", "--parent", "x-epic"],
+    ] {
+        let refusal = check_filing_flags(&parse(&extra)).unwrap_err();
+        assert_eq!(refusal.exit, 2);
+        assert!(refusal.message.contains("--no-epic"));
+    }
+}
+
+#[test]
+fn a_placeholder_why_is_refused_and_a_phrase_is_admitted() {
+    for stub in ["s", "w", "  s  ", "tbd", "todo", "n/a", "", "       "] {
+        let m = why_text_refusal("--why", stub).unwrap_or_else(|| panic!("`{stub}` must refuse"));
+        assert!(m.contains("too short"), "{m}");
+        assert!(m.contains("minimum 8"), "{m}");
+    }
+    assert!(why_text_refusal("why=", "s")
+        .unwrap()
+        .starts_with("Error: why= `s`"));
+    assert_eq!(why_text_refusal("--why", "the goal"), None);
+    assert_eq!(why_text_refusal("--why", "  fix the CI  "), None);
+}
+
+#[test]
+fn a_plan_claims_its_id_by_frontmatter_and_by_file_name() {
+    let dir = std::env::temp_dir().join(format!("plan-ids-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("20260720-merged-wording-x-ccfa.md"),
+        "no frontmatter\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("plain.md"), "---\nclaims: x-beef\n---\n").unwrap();
+    let ids = plan_frontmatter_ids_in(&dir);
+    assert!(ids.contains("x-ccfa"), "{ids:?}");
+    assert!(ids.contains("x-beef"), "{ids:?}");
+    assert_eq!(id_from_plan_file_name(Path::new("notes.md")), None);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

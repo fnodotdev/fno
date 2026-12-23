@@ -138,5 +138,14 @@
    "--json"
   ],
   "key": "by-provider-json"
+ },
+ "plan_report_json": {
+  "argv": [
+   "--since",
+   "20000",
+   "--plan-report",
+   "--json"
+  ],
+  "key": "plan-report-json"
  }
 }

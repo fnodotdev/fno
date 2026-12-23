@@ -15,8 +15,6 @@ use std::time::{Duration, Instant};
 
 /// A keeper younger than this is left alone: a fresh keeper is a keeper.
 pub const REAP_MIN_AGE_S: f64 = 600.0;
-/// argv[0] basename, matched exactly, so a renamed lookalike never matches.
-pub const KEEPER_BIN_NAME: &str = "fno-agent-worker";
 const LANE_FLAGS: [(&str, &str); 3] = [
     ("--pane", "pane"),
     ("--keeper", "thread"),
@@ -479,8 +477,7 @@ fn parse_argv(argv: &[String]) -> (Option<String>, Option<PathBuf>, Option<PathB
 }
 
 fn keeper_lane_of(row: &Row) -> Option<&'static str> {
-    let first = row.argv.first()?;
-    if first.rsplit('/').next() != Some(KEEPER_BIN_NAME) {
+    if !crate::lane::is_lane_process(crate::lane::Lane::Worker, &row.argv) {
         return None;
     }
     LANE_FLAGS

@@ -137,6 +137,13 @@ fn derive_core(core: &QuestionCore) -> Option<Probe> {
             return Probe::parse(explicit);
         }
     }
+    // A run named in a command says nothing about the held request.
+    if core
+        .subject
+        .contains(crate::thread_permission::SUBJECT_MARK)
+    {
+        return None;
+    }
     derive_from_text(&core.question, &core.subject)
 }
 
@@ -389,6 +396,10 @@ pub fn daemon_tick(home: &AgentsHome, now: i64) {
         let home = home.clone();
         let emitter = crate::events::EventEmitter::new(home.events_jsonl(), "daemon");
         tokio::task::spawn_blocking(move || {
+            let _pass = crate::runtime::arm_pass::Pass::enter(
+                "question_probe",
+                std::time::Duration::from_secs(5),
+            );
             let _gate = Gate(&QUESTION_PROBE_IN_FLIGHT);
             let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             let fno_dir = home

@@ -498,7 +498,7 @@ fn poll_gone(seams: &PaneStopSeams, pid: u32, ticks: usize) -> bool {
 /// observe. The classifier separates them and consults the harness's own
 /// reader before declaring anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PanePrecheck {
+pub enum PanePrecheck {
     /// The recorded process no longer runs AND the harness's own reader
     /// finds no live holder of the session.
     AlreadyStopped(String),
@@ -676,7 +676,7 @@ fn session_holder_live(e: &RegistryEntry) -> SessionHolder {
             );
             match answer {
                 SessionHolder::Unmeasured(why) => {
-                    let snapshot = crate::claude_roster::read_all_agents_union();
+                    let snapshot = crate::claude_roster::read_all_agents_union_fresh();
                     match crate::daemon::row_death_reason(e, &snapshot) {
                         Some(reason) => SessionHolder::NotHeld(reason),
                         None => SessionHolder::Unmeasured(format!(
@@ -852,6 +852,16 @@ fn pane_list_checked(session: Option<&str>) -> Result<Vec<PaneSighting>, MuxCall
 }
 
 fn pane_list_for_session(session: &str) -> Result<Vec<PaneSighting>, MuxCallError> {
+    if let Some(panes) = crate::runtime::mux_client::pane_ls(Some(session)) {
+        return Ok(panes
+            .into_iter()
+            .map(|pane| PaneSighting {
+                session: session.to_string(),
+                pane_id: pane.pane_id,
+                child_pid: pane.child_pid,
+            })
+            .collect());
+    }
     let run = run_fno(&["mux", "pane", "ls", "--server", session, "--json"])?;
     if !run.ok {
         if mux_pane_is_absent(&run.stderr) {

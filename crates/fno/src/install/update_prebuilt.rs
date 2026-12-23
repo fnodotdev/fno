@@ -27,13 +27,17 @@ const FETCH_SECS: &str = "45";
 const LOCAL_PROBE_SECS: u64 = 30;
 const UNPACK_SECS: u64 = 120;
 
-/// The four binaries every tarball must carry: the fno-agent triad and the
-/// `fno` front door. The standalone `footnote` harness left the tarball when
+/// The pair every tarball must carry: the `fno-agent` client and the
+/// `fno` image. The standalone `footnote` harness left the tarball when
 /// crates/footnote was retired; requiring it here refused every update. This
 /// is the required core, not the inventory: swap_into lands every binary the
 /// tarball carries, so a bin added to crates/fno-agent reaches machines
 /// without this list learning about it.
-pub(crate) const BINARIES: [&str; 4] = ["fno-agent", "fno-agent-daemon", "fno-agent-worker", "fno"];
+pub(crate) const BINARIES: [&str; 2] = ["fno-agent", "fno"];
+
+/// Shims the tarball carries only so an updater that predates the fold finds
+/// the bins it requires (crates/fno/compat-bins). This updater never lands them.
+const COMPAT_SHIMS: [&str; 2] = ["fno-agent-daemon", "fno-agent-worker"];
 
 /// The compat stub's own markers: a sh shebang on the first line plus the
 /// retirement line anywhere in the file. Only a file carrying both is the
@@ -477,7 +481,7 @@ pub(crate) fn swap_into(unpacked: &Path, bin_dir: &Path) -> Result<(), String> {
             .filter(|e| e.path().is_file())
             .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
             .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| !is_release_archive(n))
+            .filter(|n| !is_release_archive(n) && !COMPAT_SHIMS.contains(&n.as_str()))
             .collect(),
         Err(e) => return Err(format!("{}: {e}", unpacked.display())),
     };
@@ -502,7 +506,6 @@ pub(crate) fn swap_into(unpacked: &Path, bin_dir: &Path) -> Result<(), String> {
     }
     remove_installed_stub(bin_dir);
     remove_stray_archives(bin_dir);
-    crate::install::legacy_links::retarget(bin_dir);
     Ok(())
 }
 
@@ -576,10 +579,32 @@ mod tests {
     }
 
     #[test]
+    fn swap_skips_the_compat_shims_and_the_shims_delegate_to_the_image() {
+        let src = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        for name in BINARIES.iter().chain(COMPAT_SHIMS.iter()) {
+            std::fs::write(src.path().join(name), b"new").unwrap();
+        }
+        swap_into(src.path(), dest.path()).unwrap();
+        for name in COMPAT_SHIMS {
+            assert!(!dest.path().join(name).exists(), "{name} landed");
+        }
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("compat-bins");
+        for (name, lane) in COMPAT_SHIMS.iter().zip(["daemon", "worker"]) {
+            let text = std::fs::read_to_string(shipped.join(name)).unwrap();
+            assert!(text.starts_with("#!/bin/sh\n"), "{text}");
+            assert!(
+                text.contains(&format!("agent internal runtime {lane} ")),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn swap_moves_every_tarball_binary_or_none() {
         let src = tempfile::tempdir().unwrap();
         let dest = tempfile::tempdir().unwrap();
-        for name in &BINARIES[..3] {
+        for name in &BINARIES[..1] {
             std::fs::write(src.path().join(name), b"new").unwrap();
         }
         std::fs::write(dest.path().join("fno-agent"), b"old").unwrap();
@@ -590,9 +615,9 @@ mod tests {
             b"old"
         );
 
-        // The core four swap; so does anything else the tarball carries (a
-        // bin added to crates/fno-agent after this machine's first install).
-        std::fs::write(src.path().join(BINARIES[3]), b"new").unwrap();
+        // The pair swaps; so does anything else the tarball carries (a bin
+        // added to crates/fno-agent after this machine's first install).
+        std::fs::write(src.path().join(BINARIES[1]), b"new").unwrap();
         std::fs::write(src.path().join("fno-gh-proxy"), b"proxy").unwrap();
         swap_into(src.path(), dest.path()).unwrap();
         for name in BINARIES {

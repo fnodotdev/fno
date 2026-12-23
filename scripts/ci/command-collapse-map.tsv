@@ -110,9 +110,6 @@ agents whoami	T1	agents whoami	9
 backlog advance	KEEP	backlog advance	43	deliberate readability slack for a high-traffic distinct operation
 backlog contain	T1	backlog contain	3
 backlog album	T1	backlog album	0
-backlog annotate add	T1	backlog annotate add	7
-backlog annotate list	T1	backlog annotate list	0
-backlog annotate resolve	T1	backlog annotate resolve	5
 backlog archive	T1	backlog archive	2
 backlog bases	T1	backlog bases	0
 backlog backfill-deferred-kind	T1	backlog backfill-deferred-kind	1
@@ -175,19 +172,17 @@ backlog worked	T1	backlog worked	2
 bundle check	T1	bundle check	11
 bundle lint	T1	bundle lint	2
 config accounts	KEEP	config accounts	71	deliberate readability slack for a high-traffic distinct operation
-config active-backlog	T1	config active-backlog	5
+backlog active	T1	backlog active	5
 config assert-subagent-budget	T1	config assert-subagent-budget	6
 config build-dir	T1	config build-dir	0
 config doctor	T1	config doctor	20
 config get	KEEP	config get	69	deliberate readability slack for a high-traffic distinct operation
 config history	T1	config history	1
 config project	T1	config project	9
-config rm	T1	config rm	0
-config route	T1	config route	16
-config routing	T1	config routing	6
-config schema	T1	config schema	10
+config accounts route	T1	config accounts route	16
+doctor schema	T1	doctor schema	10
+config remote sinks	T1	config remote sinks	2
 config set	KEEP	config set	43	deliberate readability slack for a high-traffic distinct operation
-config status-sinks	T1	config status-sinks	2
 config unset	T1	config unset	5
 cost	KEEP	cost	7	single-leaf group
 delivery evaluate	KEEP	delivery evaluate	7	single-leaf group
@@ -245,7 +240,7 @@ doctor observer replay	T1	doctor observer replay	2
 doctor observer judge	T1	doctor observer judge	2
 doctor observer sweep	T1	doctor observer sweep	4
 doctor plugin-file	T1	doctor plugin-file	2
-doctor route	T1	doctor route	6
+config accounts route inventory	T1	config accounts route inventory	6
 doctor stalls	T1	doctor stalls	0
 doctor test	T1	doctor test	107
 doctor update	T1	doctor update	109
@@ -291,3 +286,4 @@ agents select-read	T1	agents select-read	1
 agents worked-nodes	T1	agents worked-nodes	0
 agents transcript	T1	agents transcript	0	
 agents liveness	T1	agents liveness	0
+config setup	T1	config setup	0

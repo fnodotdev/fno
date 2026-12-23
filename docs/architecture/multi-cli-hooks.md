@@ -153,7 +153,7 @@ flowchart TD
 | `emit_allow()` | `hooks/target-stop-hook.sh` | Platform-specific allow output |
 | `session-start.sh` | `hooks/session-start.sh` | Cross-platform SessionStart wrapper |
 | (none) | (none) | Gemini CLI wires no footnote hook file. `fno config setup cli-hooks` merges one SessionStart group into `~/.gemini/settings.json` and nothing else, so gemini declares `loop_participation = "none"`. |
-| `hooks-codex.json` | `hooks/hooks-codex.json` | Codex CLI hook configuration |
+| `codex-hooks.json` | `hooks/codex-hooks.json` | Codex CLI hook configuration |
 | `gemini-extension.json` | repo root | Gemini CLI extension manifest |
 | `.codex-plugin/plugin.json` | repo root | Codex CLI plugin manifest |
 | `GEMINI.md` | repo root | Gemini CLI context file |
@@ -288,6 +288,7 @@ A session already bricked recovers without a shell. Write to any watched setting
 5. **Gemini has no project-agent dispatch.** The experimental mode was removed when Google deprecated the Gemini CLI, so a parallel wave always downgrades to sequential main-thread execution and records the reason
 6. **Inline Python with interpolated shell vars** (planning session title extraction, line 462) could break on paths with special characters
 7. **The first-turn node bind is claude only today** (`hooks/node-bind-prompt-submit.sh`, `UserPromptSubmit`). The hook entry lands in claude hook config only. Codex and opencode sessions name no node through any fno prompt hook. A codex first-turn bind needs its own prompt hook. The `node-bind` door itself takes stdin and answers one line on any harness.
+8. **The permission relay is claude only** (`hooks/permission-relay.sh`, `PermissionRequest`). The holder's `fno agent ask --answer allow_once` or `deny` on a claude thread row becomes the waiting hook's decision. No key reaches the pane. The hook waits 540 s under a 600 s registration. Four cases keep the key path: an agent caller, `allow_always`, no waiting hook, or two waiting hooks. Codex and opencode prompts are answered by keys only.
 
 ## Validation
 
@@ -295,7 +296,7 @@ Run these checks after changing the Codex adapter or hook surface:
 
 ```bash
 python3 scripts/sync-codex-agents.py --check
-bash scripts/test-sync-codex-agents.sh
-bash scripts/test_stop_hook_events.sh
+bash tests/hooks/test_loop_check_shim.sh
+bash tests/hooks/test_target_stop_hook_codex_uuid.sh
 bash tests/test-target-state-recovery.sh
 ```

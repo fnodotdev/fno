@@ -61,8 +61,60 @@ pub fn outcome_line(label: &str, outcome: &Outcome) -> String {
         Outcome::Already(note) if note.is_empty() => format!("  {label}: already installed"),
         Outcome::Already(note) => format!("  {label}: already installed ({note})"),
         Outcome::Manual(note) => format!("  {label}: needs a manual finish - {note}"),
-        Outcome::Failed(note) => format!("  {label}: FAILED ({note})"),
+        Outcome::Failed(note) => format!("  {label}: FAILED ({})", one_line(note)),
     }
+}
+
+/// The longest reason a FAILED line carries; the full detail goes to the log.
+const REASON_MAX: usize = 240;
+
+/// One plain line out of a failure detail. A captured run's detail is its
+/// "`cmd` exited N" header plus the whole stderr, warnings first, so the
+/// last line is the one that names the failure. The command echo is
+/// dropped: the label already names the harness, a wrapped argv runs past
+/// the cap, and the full command stays in the failure log.
+pub fn one_line(detail: &str) -> String {
+    let lines: Vec<&str> = detail
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let line = match lines.as_slice() {
+        [] => String::new(),
+        [only] => drop_command(only).to_string(),
+        [first, .., last] => match drop_command(first).split_once(": ") {
+            Some((head, _)) if head.starts_with("exited ") => format!("{head}: {last}"),
+            _ => (*last).to_string(),
+        },
+    };
+    if line.chars().count() <= REASON_MAX {
+        return line;
+    }
+    let cut: String = line.chars().take(REASON_MAX).collect();
+    format!("{cut}...")
+}
+
+/// "`cmd` exited N: why" -> "exited N: why"; any other line is unchanged.
+fn drop_command(line: &str) -> &str {
+    line.strip_prefix('`')
+        .and_then(|rest| rest.find("` exited ").and_then(|i| rest.get(i + 2..)))
+        .unwrap_or(line)
+}
+
+/// The receipt in a `--json` door's stdout: the last line that parses as a
+/// JSON object. A door can print human lines (hook trust, warnings) ahead
+/// of its receipt, and whole-stdout parsing read those runs as failures.
+fn receipt_json(out: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(out.trim())
+        .ok()
+        .filter(Value::is_object)
+        .or_else(|| {
+            out.lines().rev().find_map(|l| {
+                serde_json::from_str::<Value>(l.trim())
+                    .ok()
+                    .filter(Value::is_object)
+            })
+        })
 }
 
 /// A captured subprocess: exit code plus both streams, lossy-UTF-8. `Err`
@@ -76,16 +128,22 @@ type Run<'a> = &'a dyn Fn(&[&str]) -> Result<String, String>;
 /// call dies as that harness's FAILED line instead of holding the run.
 const SUBPROCESS_TIMEOUT_SECS: u64 = 120;
 
-fn real_run(argv: &[&str]) -> Result<String, String> {
-    let mut cmd = std_command(argv[0]);
+/// The codex door runs several codex commands in a row, first in a throwaway
+/// CODEX_HOME and then in the real one, each allowed 120s, so its one outer
+/// call needs more than a single command's cap.
+const CODEX_TIMEOUT_SECS: u64 = 600;
+
+fn run_capped(argv: &[&str], timeout_secs: u64) -> Result<String, String> {
+    let program = argv.first().copied().unwrap_or_default();
+    let mut cmd = std_command(program);
     if let Some(rest) = argv.get(1..) {
         cmd.args(rest);
     }
-    let bounded = output_with_timeout(&mut cmd, SUBPROCESS_TIMEOUT_SECS)
-        .map_err(|e| format!("{}: {e}", argv[0]))?;
+    let bounded =
+        output_with_timeout(&mut cmd, timeout_secs).map_err(|e| format!("{program}: {e}"))?;
     if bounded.timed_out {
         return Err(format!(
-            "timed out after {SUBPROCESS_TIMEOUT_SECS}s: {}",
+            "timed out after {timeout_secs}s: {}",
             argv.join(" ")
         ));
     }
@@ -137,6 +195,22 @@ pub fn claude_list_has_fno(list_json: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// The version of the release-marketplace `fno@fno` row, when one is listed.
+pub fn claude_fno_version(list_json: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        version: Option<String>,
+    }
+    serde_json::from_str::<Vec<Row>>(list_json)
+        .ok()?
+        .into_iter()
+        .find(|row| row.id == "fno@fno")?
+        .version
+}
+
 fn id_starts_fno(row: &Value) -> bool {
     row.get("id")
         .and_then(Value::as_str)
@@ -144,7 +218,10 @@ fn id_starts_fno(row: &Value) -> bool {
         .unwrap_or(false)
 }
 
-pub fn claude_wire(home: &Path, run: Run) -> Outcome {
+/// `want` is this binary's version: the release plugin ships with the same
+/// number, so any other `fno@fno` version is stale, older or not (the
+/// version scheme was reset once, so 0.4.x predates 0.0.x).
+pub fn claude_wire(home: &Path, want: &str, run: Run) -> Outcome {
     // The skills-dir fallback drop loads as fno@skills-dir; detect it by the
     // plugin manifest it lands.
     let dest = home.join(".claude").join("skills").join(SKILLS_DROP);
@@ -153,7 +230,10 @@ pub fn claude_wire(home: &Path, run: Run) -> Outcome {
     }
     if let Ok(list) = run(&["claude", "plugin", "list", "--json"]) {
         if claude_list_has_fno(&list) {
-            return Outcome::Already(String::new());
+            return match claude_fno_version(&list) {
+                Some(old) if old != want => claude_upgrade(&old, want, run),
+                _ => Outcome::Already(String::new()),
+            };
         }
     }
     // Preferred path: marketplace add + plugin install. An old `claude`
@@ -180,6 +260,35 @@ pub fn claude_wire(home: &Path, run: Run) -> Outcome {
     ]) {
         Ok(_) => Outcome::Installed("skills-dir; no `claude plugin update`".into()),
         Err(e) => Outcome::Failed(e),
+    }
+}
+
+/// Refresh the catalog, update the plugin, and re-read the version: a run
+/// that leaves the old version names the command that finishes it.
+fn claude_upgrade(old: &str, want: &str, run: Run) -> Outcome {
+    const FIX: &str = "claude plugin marketplace update fno && claude plugin update fno@fno";
+    for argv in [
+        &["claude", "plugin", "marketplace", "update", "fno"][..],
+        &["claude", "plugin", "update", "fno@fno"][..],
+    ] {
+        if let Err(e) = run(argv) {
+            return Outcome::Failed(format!(
+                "the fno plugin is {old} but this fno is {want}; run `{FIX}`; the update failed: {}",
+                one_line(&e)
+            ));
+        }
+    }
+    match run(&["claude", "plugin", "list", "--json"])
+        .ok()
+        .and_then(|list| claude_fno_version(&list))
+    {
+        Some(now) if now == want => {
+            Outcome::Installed(format!("upgraded {old} -> {want}; restart Claude Code"))
+        }
+        now => Outcome::Failed(format!(
+            "the fno plugin is still {} after `claude plugin update` but this fno is {want}; run `{FIX}`",
+            now.as_deref().unwrap_or("unreadable")
+        )),
     }
 }
 
@@ -263,7 +372,7 @@ pub fn gemini_wire(tree: Option<&Path>, run: Run) -> Outcome {
 
 /// Map the codex arm's `--json` receipt to an outcome. Pure.
 pub fn parse_codex_receipt(out: &str) -> Outcome {
-    let Ok(v) = serde_json::from_str::<Value>(out.trim()) else {
+    let Some(v) = receipt_json(out) else {
         return Outcome::Failed("unreadable receipt from the codex arm".into());
     };
     let note = v
@@ -278,9 +387,11 @@ pub fn parse_codex_receipt(out: &str) -> Outcome {
     }
 }
 
+const CODEX_FINISH: &str = "fno config plugin install codex --release";
+
 /// A fresh install and any dev-channel install stay; anything else converges
 /// onto release, through a candidate proven in a throwaway CODEX_HOME.
-fn codex_wire(agents: &Path, run: Run) -> Outcome {
+pub fn codex_wire(agents: &Path, run: Run) -> Outcome {
     match run(&[
         agents_str(agents),
         "plugin-install",
@@ -289,6 +400,9 @@ fn codex_wire(agents: &Path, run: Run) -> Outcome {
         "codex",
     ]) {
         Ok(out) => parse_codex_receipt(&out),
+        Err(e) if e.starts_with("timed out after") => Outcome::Failed(format!(
+            "timed out after {CODEX_TIMEOUT_SECS}s; finish it with `{CODEX_FINISH}`"
+        )),
         Err(e) => Outcome::Failed(e),
     }
 }
@@ -298,7 +412,7 @@ fn codex_wire(agents: &Path, run: Run) -> Outcome {
 /// The opencode receipt's `status` decides: installed/partial count as
 /// installed. Pure.
 pub fn parse_opencode_receipt(out: &str) -> Outcome {
-    let Ok(v) = serde_json::from_str::<Value>(out.trim()) else {
+    let Some(v) = receipt_json(out) else {
         return Outcome::Failed("unreadable install receipt".into());
     };
     let note = format!(
@@ -324,7 +438,7 @@ pub fn opencode_wire(agents: &Path, tree: Option<&Path>, run: Run) -> Outcome {
         "--json",
         "opencode",
     ]) {
-        if let Ok(v) = serde_json::from_str::<Value>(out.trim()) {
+        if let Some(v) = receipt_json(&out) {
             if v.get("status").and_then(Value::as_str) == Some("installed") {
                 return Outcome::Already(String::new());
             }
@@ -333,7 +447,14 @@ pub fn opencode_wire(agents: &Path, tree: Option<&Path>, run: Run) -> Outcome {
     // A CLI-only install has no stage and no checkout; the door's plugin-root hint
     // names the Claude leg's copy instead of refusing with nothing to read.
     let hint = tree.map(|t| format!("CLAUDE_PLUGIN_ROOT={}", t.display()));
-    let mut argv: Vec<&str> = Vec::new();
+    // Exit 3 is the door's `partial`: installed, with the person's edited
+    // files kept and named. The receipt on stdout decides, not the exit.
+    let mut argv: Vec<&str> = vec![
+        "sh",
+        "-c",
+        "\"$@\"; s=$?; [ \"$s\" -eq 3 ] && exit 0; exit \"$s\"",
+        "sh",
+    ];
     if let Some(h) = hint.as_deref() {
         argv.extend(["env", h]);
     }
@@ -401,9 +522,23 @@ fn pi_asset_path() -> PathBuf {
     root.join("install/assets/pi/footnote.ts")
 }
 
+/// The two fields of the pi door's `--status` receipt this wire decides on.
+#[derive(serde::Deserialize)]
+struct PiStatus {
+    installed: bool,
+    #[serde(default)]
+    skills: String,
+}
+
 /// Wire the pi extension into `harness` (pi, or omp, which loads the same
-/// file from its own agent dir).
-fn pi_wire(harness: &str, agents: &Path, src: Option<&str>, run: Run) -> Outcome {
+/// file from its own agent dir). `tree` is the Claude leg's plugin copy.
+pub fn pi_wire(
+    harness: &str,
+    agents: &Path,
+    src: Option<&str>,
+    tree: Option<&Path>,
+    run: Run,
+) -> Outcome {
     let Some(src) = src else {
         return Outcome::Failed(format!(
             "no plugin tree carries {PI_EXTENSION_REL}; cannot locate the pi extension source"
@@ -418,20 +553,35 @@ fn pi_wire(harness: &str, agents: &Path, src: Option<&str>, run: Run) -> Outcome
         src,
         "--json",
     ]) {
-        if let Ok(v) = serde_json::from_str::<Value>(out.trim()) {
-            if v.get("installed").and_then(Value::as_bool) == Some(true) {
-                return Outcome::Already(String::new());
+        if let Ok(s) = serde_json::from_str::<PiStatus>(out.trim()) {
+            // An install whose skills do not resolve runs again once a tree
+            // can supply them, and says so until then.
+            let unresolved = s.skills.starts_with("unresolved");
+            if s.installed && !(unresolved && tree.is_some()) {
+                return Outcome::Already(if unresolved {
+                    format!("skills: {}", s.skills)
+                } else {
+                    String::new()
+                });
             }
         }
     }
-    match run(&[
+    // The door persists the hinted tree as the plugin-root pointer when none
+    // is set, so a later pi session finds its skills too.
+    let hint = tree.map(|t| format!("CLAUDE_PLUGIN_ROOT={}", t.display()));
+    let mut argv: Vec<&str> = Vec::new();
+    if let Some(h) = hint.as_deref() {
+        argv.extend(["env", h]);
+    }
+    argv.extend([
         agents_str(agents),
         "plugin-install",
         harness,
         "--extension-src",
         src,
         "--json",
-    ]) {
+    ]);
+    match run(&argv) {
         Ok(out) => match serde_json::from_str::<Value>(out.trim()) {
             Ok(v) => {
                 let note = v
@@ -604,26 +754,39 @@ pub fn run() -> i32 {
     let agents_ok = std::fs::metadata(&agents)
         .map(|m| m.is_file())
         .unwrap_or(false);
-    let mut lines: Vec<String> = Vec::new();
-    let mut skipped: Vec<&str> = Vec::new();
+    let list: &'static [Harness] = &HARNESS_LIST;
+    let (found, skipped): (Vec<&Harness>, Vec<&Harness>) =
+        list.iter().partition(|h| on_path(h.name));
+    fn labels(hs: &[&Harness]) -> String {
+        hs.iter().map(|h| h.label).collect::<Vec<_>>().join(", ")
+    }
+    if found.is_empty() {
+        println!("  no agent CLIs detected on PATH - nothing to wire.");
+        return 0;
+    }
+    println!("found: {}", labels(&found));
+    if !skipped.is_empty() {
+        println!("  skipped (not on PATH): {}", labels(&skipped));
+    }
+    let want = env!("CARGO_PKG_VERSION");
+    let mut failures: Vec<String> = Vec::new();
     // An unset HOME would resolve the claude/agy config paths against the
     // working directory; refuse those two rather than wire into the CWD.
     let home_missing = home.as_os_str().is_empty();
     let no_home =
         || Outcome::Failed("HOME is not set; cannot resolve the harness config dir".into());
-    for h in HARNESS_LIST {
-        if !on_path(h.name) {
-            skipped.push(h.label);
-            continue;
-        }
+    let real_run = |argv: &[&str]| run_capped(argv, SUBPROCESS_TIMEOUT_SECS);
+    let codex_run = |argv: &[&str]| run_capped(argv, CODEX_TIMEOUT_SECS);
+    for h in found {
+        println!("  {}: wiring...", h.label);
         let outcome = match h.name {
             "claude" if home_missing => no_home(),
-            "claude" => claude_wire(&home, &real_run),
+            "claude" => claude_wire(&home, want, &real_run),
             "gemini" => gemini_wire(claude_tree(&home).as_deref(), &real_run),
             "codex" if !agents_ok => {
                 Outcome::Failed("the fno-agent binary is missing; run `fno doctor update`".into())
             }
-            "codex" => codex_wire(&agents, &real_run),
+            "codex" => codex_wire(&agents, &codex_run),
             "opencode" => {
                 if agents_ok {
                     opencode_wire(&agents, claude_tree(&home).as_deref(), &real_run)
@@ -640,7 +803,13 @@ pub fn run() -> i32 {
                     )
                 } else {
                     let src = pi_extension_src();
-                    pi_wire(h.name, &agents, src.as_deref(), &real_run)
+                    pi_wire(
+                        h.name,
+                        &agents,
+                        src.as_deref(),
+                        claude_tree(&home).as_deref(),
+                        &real_run,
+                    )
                 }
             }
             "footnote" if home_missing => no_home(),
@@ -660,18 +829,27 @@ pub fn run() -> i32 {
                 }
             }
         };
-        lines.push(outcome_line(h.label, &outcome));
+        if let Outcome::Failed(detail) = &outcome {
+            failures.push(format!("== {} ==\n{detail}\n", h.label));
+        }
+        println!("{}", outcome_line(h.label, &outcome));
     }
-    if !skipped.is_empty() {
-        lines.push(format!("  skipped (not on PATH): {}", skipped.join(", ")));
-    }
-    if lines.iter().all(|l| l.starts_with("  skipped")) {
-        println!("  no agent CLIs detected on PATH - nothing to wire.");
-        return 0;
-    }
-    println!("wired the fno plugin into your agent CLIs:");
-    for line in &lines {
-        println!("{line}");
+    if !failures.is_empty() {
+        let log = failure_log();
+        let written = log
+            .parent()
+            .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+            && std::fs::write(&log, failures.concat()).is_ok();
+        if written {
+            println!("  full failure output: {}", log.display());
+        }
     }
     0
+}
+
+/// Where the last auto-wire run keeps each failure's whole output, beside
+/// the wizard's report.
+fn failure_log() -> PathBuf {
+    crate::state_layout::place(&crate::model_catalog::state_dir(), "sidecar")
+        .join("auto-wire-failures.log")
 }

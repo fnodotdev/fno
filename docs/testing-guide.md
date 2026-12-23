@@ -14,7 +14,7 @@ Testing guide for the footnote Claude Code plugin. Covers test infrastructure, v
   - [Reading a gate's result](#reading-a-gates-result-assert-a-positive-marker)
 - [TDD Discipline](#tdd-discipline)
 - [Quality Gates](#quality-gates)
-- [Review Agent Testing](#review-agent-testing)
+- [Review Testing](#review-testing)
 - [Verification Levels](#verification-levels)
 - [Iteration Protocols](#iteration-protocols)
   - [Fix Loop](#fix-loop)
@@ -33,16 +33,15 @@ Testing guide for the footnote Claude Code plugin. Covers test infrastructure, v
 
 ### Shell Test Scripts
 
-Located in `scripts/`, these shell test scripts cover core plugin features:
+These shell test scripts under `tests/` cover core plugin features:
 
 | Script | Purpose |
 |--------|---------|
-| `test_stop_hook_events.sh` | Stop hook event validation and state transitions |
+| `tests/hooks/test_loop_check_e2e.sh` | The stop decision, from the hook input to the exit code |
+| `tests/hooks/test_manifest_immutable.sh` | The session manifest stays unchanged after init |
+| `test_config.sh` | The shell config library |
 | `test-target-state-recovery.sh` | State file recovery after crashes or corruption |
-| `test-thrashing-detection.sh` | Thrashing loop detection (unit) |
-| `test-thrashing-integration.sh` | Thrashing loop detection (integration, end-to-end) |
 | `test-scan-antipatterns.sh` | Antipattern scanning correctness in plans |
-| `test-sync-codex-agents.sh` | Codex agent synchronization from shared sources |
 | `test-validate-plan.sh` | Plan validation logic and format checking |
 
 All test scripts follow the same convention:
@@ -65,7 +64,7 @@ When you kill, rename, or nest a CLI command, run the shell layer explicitly: `b
 
 ### Validation Scripts
 
-Three validation scripts enforce structural and process rules:
+These validation scripts enforce structural and process rules:
 
 | Script | Purpose |
 |--------|---------|
@@ -77,8 +76,6 @@ Three validation scripts enforce structural and process rules:
 | Script | Purpose |
 |--------|---------|
 | `crates/fno-agent/src/backlog/wave_ready.rs` | Wave commands behind `fno agent internal target wave` |
-| `scripts/metrics/register-task.py` | Task registration for metrics tracking |
-| `scripts/metrics/session-cost.py` | Session cost calculation and reporting |
 
 ### Supporting Infrastructure
 
@@ -86,7 +83,6 @@ Three validation scripts enforce structural and process rules:
 |-----------|------|---------|
 | Events library | `scripts/lib/events.sh` | Event logging for test assertions |
 | Config library | `scripts/lib/config.sh` | Settings reader used in tests |
-| Config tests | `scripts/lib/test_config.sh` | Tests for the config library itself |
 | Flock library | `scripts/lib/flock.sh` | File locking for concurrent test safety |
 
 ---
@@ -96,18 +92,11 @@ Three validation scripts enforce structural and process rules:
 ### Quick Start
 
 ```bash
-# Run all test scripts
-for f in scripts/test*.sh; do
-  echo "--- Running: $f ---"
-  bash "$f"
-  echo ""
-done
-
-# Run a specific test
-bash scripts/test-thrashing-detection.sh
-
 # Run the config library tests
-bash scripts/lib/test_config.sh
+bash tests/test_config.sh
+
+# Run the state recovery tests
+bash tests/test-target-state-recovery.sh
 ```
 
 ### Wave CLI
@@ -179,18 +168,15 @@ Last, and it is the one a control does not save you from: believe the reading on
 # ./scripts/validate-test-first.sh
 
 # Validate a plan file for format issues and antipatterns
-./scripts/validate-plan.sh path/to/plan-directory
+./scripts/validate-plan.sh path/to/plan.md
 
-# Scan for antipatterns in plans
-./scripts/scan-antipatterns.sh path/to/plan-directory
+# Scan a source directory for antipatterns
+./scripts/scan-antipatterns.sh path/to/directory
 ```
 
-### Metrics and Health
+### Health
 
 ```bash
-# Register a completed task
-python scripts/metrics/register-task.py --task-id 1.1 --status done
-
 # Run doctor health check for the plugin installation
 ./scripts/doctor.sh
 ```
@@ -236,7 +222,7 @@ Agents that skip the red phase risk producing tests that pass vacuously (testing
 
 #### 3. Skills-Level Enforcement
 
-The `/tdd` skill provides the TDD protocol definition. The `/verification` skill requires evidence before any completion claims. Doing agents that skip this protocol will be flagged by the sigma-review agents during the review phase.
+The `/tdd` skill provides the TDD protocol definition. The `/verification` skill requires evidence before any completion claims. The review reports work that skips this protocol.
 
 ### Test Naming Convention
 
@@ -256,12 +242,15 @@ Where `AC<N>` = acceptance criterion number, `HP` = happy path (or `EP` for erro
 
 ## Completion (external truth)
 
-The target pipeline has no completion gates. The gate machinery (gate booleans, the `fno gate` surface, `gate_reality_map.yaml`, phase verifiers) was deleted in the control-plane collapse. A session is done when external reality agrees, decided by the read-only `fno agent loop check` command:
+<!-- docs-drift-ok -->
+The target pipeline has no completion gates. The gate machinery (gate booleans, the `fno gate` surface, `gate_reality_map.yaml`, phase verifiers) was deleted in the control-plane collapse.
+
+When external reality agrees, the session is done. The read-only `fno agent loop check` command decides this:
 
 | Read | What it checks |
 |------|----------------|
 | PR exists | A PR is open for the HEAD commit (`gh pr view`) |
-| CI green | CI passes on that PR (`gh pr checks`) |
+| CI green | CI passes on the current commit of that PR (`fno do pr status <n>`) |
 | Required-bot review | Every bot in `config.review.required_bots` has a completed review pass with no unaddressed blocking inline finding |
 | Budget | A cost / wall-clock ceiling is not exceeded |
 
@@ -291,37 +280,15 @@ When agents encounter issues not covered by the plan:
 
 ---
 
-## Review Agent Testing
+## Review Testing
 
-The `sigma-review` skill orchestrates 6 parallel review agents. Each agent focuses on a specific quality dimension.
+`/fno:review` runs one reviewer inline by default. That reviewer reads the diff from several angles and checks each finding before it reports it. A finding with no source line is dropped. A clean pass records a verdict for the current commit.
 
-### Review Agents
+- `--fresh` gives the same review to one subagent with an empty context.
+- `peer` asks a model from another vendor.
+- `sigma`, the old panel of six agents, is retired. The command refuses that word.
 
-| Agent | Focus | Trigger |
-|-------|-------|---------|
-| `code-reviewer` | CLAUDE.md compliance, bugs, code quality | Always runs (confidence threshold >= 80) |
-| `silent-failure-hunter` | Swallowed errors, empty catch blocks, missing error handling | Always runs |
-| `type-design-analyzer` | Type invariants, encapsulation, type safety | Runs when type definitions change |
-| `integration-test-analyzer` | Journey test coverage gaps, missing integration tests | Runs when API or data flow changes |
-| `ux-flow-tester` | Simulates human QA testing of user flows | Runs when UI components change |
-| `multi-device-checker` | Responsive design across viewports | Runs when layout or styling changes |
-
-### Conditional Execution
-
-Agents run based on the type of changes detected:
-
-- **UI changes** (components, styles, layouts) - triggers `ux-flow-tester` and `multi-device-checker`
-- **Type changes** (interfaces, type definitions) - triggers `type-design-analyzer`
-- **API changes** (endpoints, data flow) - triggers `integration-test-analyzer`
-- **All changes** - always triggers `code-reviewer` and `silent-failure-hunter`
-
-### Review Output Format
-
-Each agent returns findings with severity levels:
-
-- **BLOCK** - Must fix before merge
-- **CONCERN** - Should fix, may be acceptable with justification
-- **NOTE** - Informational, no action required
+The [review guide](guides/review.md) compares the forms, and [review lanes](architecture/review-lanes.md) has the full rules.
 
 ---
 
@@ -429,7 +396,9 @@ The target pipeline runs as a persistent loop until the feature is complete.
 
 **Cross-session loop:**
 
-- One Rust runtime drives the loop: `fno agent loop run --driver target`. The megawalk and megatron arms are removed. The old `fno loop` command is gone too
+- One Rust runtime drives the loop: `fno agent loop run --driver target`. The megawalk and megatron arms are removed.
+<!-- docs-drift-ok -->
+- The old `fno loop` command is gone too.
 - The walk stops on a `TerminationReason` event (DonePRGreen, DoneAdvisory, DoneDelivery, NoWork, Budget, NoProgress, Interrupted, Aborted) or the iteration ceiling
 
 **External review polling:**
@@ -451,29 +420,20 @@ The target pipeline runs as a persistent loop until the feature is complete.
 
 ### State File Testing
 
-The target pipeline manages three state files. Test scripts validate their lifecycle:
+A target run uses three files. The manifest is in the state folder of the project, outside the checkout. Run `fno agent internal target state path target-state` to print its path.
 
 | File | Purpose | Owner |
 |------|---------|-------|
-| `.fno/target-state.md` | Pipeline iteration tracking, gate status | target |
-| `.fno/STATE.md` | Wave and task progress within a plan | /execute, /execute waves |
-| `.fno/SUMMARY.md` | Task completion notes and concerns | archer agents |
+| `target-state.md` | The inputs of the session. It holds no progress and no status. | target |
+| `STATE.md` | Wave and task progress within a plan | `/execute waves` |
+| `SUMMARY.md` | Task completion notes and concerns | archer agents |
 
 **What tests verify:**
 
-- Files are created at pipeline start with correct initial structure
-- Files are updated at each gate transition
-- Status transitions follow valid paths (PENDING -> IN_PROGRESS -> DONE)
-- Files are cleaned up or archived on completion
-- Recovery works when files are corrupted or missing (see `test-target-state-recovery.sh`)
-
-**Key scenarios in `test-target-state-recovery.sh`:**
-
-- State file missing closing `---` delimiter
-- State file with unknown extra fields
-- State file from a different provider (provider migration)
-- Empty state file (zero-byte)
-- State file locked by another process
+- `fno do target init` creates the manifest with the session inputs.
+- Nothing changes the manifest after init, except the writes that the init contract allows (`tests/hooks/test_manifest_immutable.sh`).
+- `STATE.md` follows valid task states (PENDING -> IN_PROGRESS -> DONE).
+- Recovery works from a damaged or missing file (`tests/test-target-state-recovery.sh`).
 
 ### Hook Testing
 
@@ -481,15 +441,10 @@ Hooks are shell scripts triggered by CLI lifecycle events. Testing covers:
 
 **Stop hook (`target-stop-hook.sh`):**
 
-- Prevents premature session exit when work is in progress
-- Allows exit when promise tag is present in output
-- Handles edge cases (missing state file, corrupted state)
-- Detects thrashing (repeated identical outputs)
-- Tested by `test_stop_hook_events.sh`
-
-**`init-target-state.sh` age guard:**
-
-Before resetting a `COMPLETE` or `BLOCKED` state file, the helper checks the `created_at` timestamp. Files newer than 300 seconds are preserved - this prevents an infinite loop where a freshly-completed session would be reset to `IN_PROGRESS`, causing the stop hook to block exit again. Files older than 300 seconds are treated as stale (from a previous session) and reset.
+- It passes the hook input to `fno agent hook stop` and returns the answer. The script holds no policy.
+- A `<promise>` tag starts the check of the PR, CI and review. The tag alone never ends a run.
+- With no `fno-agent` binary, the hook prints one line and allows the stop.
+- Tested by `tests/hooks/test_loop_check_shim.sh` and `tests/hooks/test_loop_check_e2e.sh`
 
 **Session-start hook (`session-start.sh`):**
 
@@ -508,20 +463,8 @@ Before resetting a `COMPLETE` or `BLOCKED` state file, the helper checks the `cr
 **Testing hook scripts manually:**
 
 ```bash
-# Pipe JSON to stdin to simulate the hook trigger
-mkdir -p "$TMPDIR/.fno"
-cat > "$TMPDIR/.fno/target-state.md" << 'EOF'
----
-status: IN_PROGRESS
-iteration: 3
-gates:
-  all_tests_passing: false
----
-EOF
-
-echo '{"transcript_path": "/tmp/transcript"}' | \
-    CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" \
-    bash "$PLUGIN_ROOT/hooks/target-stop-hook.sh"
+bash tests/hooks/test_loop_check_shim.sh
+bash tests/hooks/test_loop_check_e2e.sh
 ```
 
 ### Cross-CLI Testing
@@ -541,7 +484,7 @@ The plugin supports three CLI platforms. Provider capability tests verify behavi
 **Codex CLI:**
 
 - Skill linking and adapter layer
-- Agent synchronization tested by `test-sync-codex-agents.sh`
+- Agent synchronization checked by `python3 scripts/sync-codex-agents.py --check`
 - Hook configuration via `hooks-codex.json`
 
 **What cross-CLI tests verify:**
@@ -698,14 +641,10 @@ exit $FAILURES
 - Install jq: `brew install jq` (macOS) or `apt install jq` (Linux)
 - The stop hook exits silently without jq (enhancement hook pattern)
 
-**Thrashing detection test gives false positives:**
-- Ensure test transcript files have different content between iterations
-- Check similarity threshold in the detection logic
-
 **Plan validation test fails on valid plans:**
-- Check phase file naming: must match `NN-*.md` pattern (two-digit prefix)
-- Check 00-INDEX.md has valid YAML frontmatter between `---` delimiters
-- Check wave task references match actual phase file numbers
+- Pass the path of the plan file, not a folder
+- Check that the plan has valid YAML frontmatter between `---` delimiters
+- Check that each task in a wave exists in the plan
 
 **State recovery test fails:**
 - Ensure temp directory is writable
@@ -721,7 +660,7 @@ A test exceeded the 120-second per-test ceiling in `tests/py/pytest.ini`, and py
 
 The stack in the failure report (the `~~ Stack of MainThread ~~` block) is the evidence. It points at the call the test was blocked in, usually a wait on a subprocess, a lock, or a keeper process. Read the stack before touching the test. A rerun tells you nothing the hang did not.
 
-File what the stack shows as its own finding. Two known consumers wait on exactly this evidence. One is the open node about a leaked `fno-agent-worker` keeper process surviving job cleanup. The other is the pr-watch work that classifies a pytest red as rerunnable. A named pytest failure is an input that classifier already parses. The ceiling itself is guarded by `tests/py/unit/test_pytest_timeout_configured.py`, so an edit to `pytest.ini` cannot quietly drop it.
+File what the stack shows as its own finding. Two known consumers wait on exactly this evidence. One is the open node about a leaked worker-lane keeper process surviving job cleanup. The other is the pr-watch work that classifies a pytest red as rerunnable. A named pytest failure is an input that classifier already parses. The ceiling itself is guarded by `tests/py/unit/test_pytest_timeout_configured.py`, so an edit to `pytest.ini` cannot quietly drop it.
 
 ### Debug Mode
 

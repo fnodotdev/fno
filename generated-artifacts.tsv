@@ -22,9 +22,9 @@ docs/harnesses/capability-matrix.md	crates/fno-agent/src/harness_capabilities.to
 docs/harnesses/command-matrix.md	crates/fno-agent/src/harness_capabilities.toml and skills/*/SKILL.md frontmatter	crates/fno-agent/target/debug/fno-agent harness-matrix --write
 skills/agent/references/launch-*.md	docs/harnesses/launch/launch-*.md and docs/harnesses/help/*.txt	crates/fno-agent/target/debug/fno-agent harness-matrix --write
 .codex/agents/*.toml	agents/*.md	python3 scripts/sync-codex-agents.py
-docs/configuration-guide.md	crates/fno/config_schema.json	fno config schema --markdown --write
-docs/config.example.toml	crates/fno/config_schema.json	fno config schema --toml --write
-crates/fno/config.example.toml	crates/fno/config_schema.json	fno config schema --toml --write
+docs/configuration-guide.md	crates/fno/config_schema.json	fno doctor schema --markdown --write
+docs/config.example.toml	crates/fno/config_schema.json	fno doctor schema --toml --write
+crates/fno/config.example.toml	crates/fno/config_schema.json	fno doctor schema --toml --write
 *Cargo.lock	the sibling Cargo.toml	cargo build in that crate
 docs/loops.md	crates/fno-agent/src/eval/tick_ledger.rs KNOWN_ARMS	cargo run --manifest-path crates/fno-agent/Cargo.toml --bin fno-agent -- loops table --markdown > docs/loops.md
 crates/fno/src/otel_read.rs	crates/fno-agent/src/eval/otel_read.rs	FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml
@@ -32,7 +32,6 @@ crates/fno/src/registry_read.rs	crates/fno-agent/src/runtime/registry_read.rs	FN
 crates/fno/src/rules.rs	crates/fno-agent/src/backlog/rules.rs	FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml
 crates/fno/src/glob.rs	crates/fno-agent/src/glob.rs	FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml
 crates/fno/src/lenient_de.rs	crates/fno-agent/src/lenient_de.rs	FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml
-crates/fno/src/legacy_env.rs	crates/fno-agent/src/legacy_env.rs	FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml
 crates/fno/src/harness.rs	crates/fno-agent/src/spawn/harness.rs	FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml
 crates/fno/src/trusted_config.rs	crates/fno-agent/src/trusted_config.rs	FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml
 crates/fno/src/debug_log.rs	crates/fno-agent/src/debug_log.rs	FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml

@@ -419,6 +419,10 @@ crates/fno-agent/src/runtime/claude_drive.rs
 crates/fno-agent/src/runtime/claude_roster.rs
 crates/fno-agent/src/runtime/whoami.rs
 crates/fno-agent/src/backlog/plans_path.rs
+# receipt_model.rs reads the project's own Claude settings files to name the model a
+# worker will run on; it reads that tree and writes no footnote state there.
+crates/fno-agent/src/spawn/receipt_model.rs
+crates/fno-agent/src/spawn/receipt_model_tests.rs
 # plan_carry.rs tests build a per-project Claude settings fixture (the same
 # Claude's-own-config class as plans_path.rs); footnote state never lands there.
 crates/fno-agent/src/backlog/plan_carry.rs

@@ -60,8 +60,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 // (mirrors Python's SCHEMA_VERSION): a pre-v8 reader rejects the store rather than
 // silently dropping the canonical fields on a read-modify-write.
 //
-// v9 removes `claude_short_id`: the claude jobId (a pure prefix of the
-// session UUID) now lives in `short_id`, unifying the transport-key field across
+// v9 removes `claude_short_id`: the claude jobId (the session head at
+// birth) now lives in `short_id`, unifying the transport-key field across
 // providers. A legacy row's `claude_short_id` backfills into `short_id` on load
 // (see `backfill_short_id`); a pre-v9 reader must reject a v9 store rather than
 // drop the jobId on a read-modify-write. Accepted set widens to 1..=9.

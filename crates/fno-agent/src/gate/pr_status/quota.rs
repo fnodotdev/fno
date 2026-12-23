@@ -12,9 +12,6 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-#[cfg(test)]
-use serde_json::Value;
-
 use crate::pr_status::gh_run::{run, RunError, RunResult};
 
 pub(crate) const REFUSED: i32 = 75;
@@ -28,7 +25,7 @@ pub(crate) const PROXY_DEPTH_ENV: &str = "FNO_GH_PROXY_DEPTH";
 /// The exec line older installs wrote into the gh shim, when the proxy was
 /// its own binary. Still classified, so a stale shim reads as ours.
 pub(crate) const PROXY_EXEC_LINE: &str = "exec fno-gh-proxy \"$@\"";
-/// The tail of the exec line `ensure_proxy` writes now:
+/// The tail of the exec line older installs wrote into the shim:
 /// `exec <abs path>/fno-agent gh "$@"`.
 const PROXY_EXEC_TAIL: &str = " gh \"$@\"";
 /// The OTHER shape a shim takes: a pip/uv console script importing the entry
@@ -131,7 +128,7 @@ pub(crate) fn proxy_dirs() -> Result<Vec<PathBuf>, ProxyIdentityError> {
 /// the logical spawn targets (budget, spend and probe logic read them), but
 /// no file carries them: a reinstall that dropped the helper binaries once
 /// broke gh in every session, the stop hook and every review read.
-fn helper_subcommand(program: &OsStr) -> Option<&'static [&'static str]> {
+pub(crate) fn helper_subcommand(program: &OsStr) -> Option<&'static [&'static str]> {
     match program.to_str()? {
         "fno-gh-proxy" => Some(&["gh"][..]),
         "fno-gh-loopcheck" => Some(&["gh-adapter", "discretionary"][..]),
@@ -143,17 +140,7 @@ fn helper_subcommand(program: &OsStr) -> Option<&'static [&'static str]> {
 /// The `fno-agent` client: this process when it is the client, else its
 /// sibling (the daemon and worker ship beside it), else the PATH name.
 fn client_exe() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if exe.file_name().and_then(|n| n.to_str()) == Some("fno-agent") {
-            return exe;
-        }
-        if let Some(sibling) = exe.parent().map(|dir| dir.join("fno-agent")) {
-            if sibling.is_file() {
-                return sibling;
-            }
-        }
-    }
-    PathBuf::from("fno-agent")
+    crate::agent_binary::resolve()
 }
 
 /// `Command::new(program)`, except a bare helper name runs the matching
@@ -191,7 +178,8 @@ pub(crate) fn dispatch_helper(cmd: std::process::Command) -> std::process::Comma
 }
 
 /// The state-root's `bin/github-cli` dir (twin of `fno::gh_proxy::proxy_dir`,
-/// which installs the shim): `$HOME/.fno` or `$FNO_STATE_DIR`, never a settings load.
+/// where older installs left a shim the update now removes): `$HOME/.fno`
+/// or `$FNO_STATE_DIR`, never a settings load.
 fn machine_state_bin_github_cli() -> Option<PathBuf> {
     let root = non_empty_env("FNO_STATE_DIR")
         .map(PathBuf::from)
@@ -293,7 +281,7 @@ pub(crate) fn resolve_real_gh() -> Result<Option<String>, ProxyIdentityError> {
     Ok(None)
 }
 
-/// The backup name `fno::setup::gh_proxy::install_shim` gives the real gh.
+/// The backup name older installs gave the real gh they shadowed.
 const PRE_FNO_GH: &str = "gh.pre-fno";
 
 fn is_executable(path: &Path) -> bool {

@@ -26,7 +26,8 @@ pub(super) struct SpawnOrder {
     /// never argv (the mail-attach ruling).
     pub(super) env: Vec<(String, String)>,
     pub(super) permit: crate::process_admission::AdmissionPermit,
-    /// `true` routes through a `fno-agent-worker --pane` keeper; the inline
+    /// `true` routes through a worker-lane keeper (the fno image at the
+    /// nested `agent internal runtime worker --pane` argv); the inline
     /// pty is then only the named fallback for a keeper that cannot start.
     pub(super) keeper: bool,
 }
@@ -84,8 +85,14 @@ pub(crate) fn walk_shell_candidates(
                 return Err(e.to_string());
             }
         };
+        let Some(keeper_launch) = keeper_worker_launch() else {
+            let _ = std::fs::remove_dir_all(&rc_dir);
+            return Err("the pane lane is unavailable: no fno image found \
+                 (set FNO_AGENT_WORKER, or install fno)"
+                .into());
+        };
         match PtyShell::spawn_cmd_keeper_with_permit(
-            &keeper_worker_bin(),
+            &keeper_launch,
             &argv,
             rows,
             cols,
@@ -281,8 +288,37 @@ impl SpawnJob {
             })
             .map_err(|e| e.to_string());
         }
+        let Some(keeper_launch) = keeper_worker_launch() else {
+            // No lane, no keeper: the same inline fallback a failed keeper
+            // launch takes, with the reason carried in the entry's fallback.
+            let fallback_permit =
+                crate::process_admission::admit_fleet().map_err(|e| e.to_string())?;
+            let shell = PtyShell::spawn_cmd_with_permit(
+                &argv,
+                rows,
+                cols,
+                dir,
+                &session,
+                id,
+                out_tx,
+                exit_tx,
+                fallback_permit,
+                &env,
+            )
+            .map_err(|e| e.to_string())?;
+            return Ok(SpawnedPane {
+                shell,
+                ring: Vec::new(),
+                fell_back: Some(
+                    "the pane lane is unavailable: no fno image found \
+                     (set FNO_AGENT_WORKER, or install fno)"
+                        .into(),
+                ),
+                rc_dir: None,
+            });
+        };
         match PtyShell::spawn_cmd_keeper_with_permit(
-            &keeper_worker_bin(),
+            &keeper_launch,
             &argv,
             rows,
             cols,

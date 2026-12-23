@@ -24,7 +24,13 @@ pub(crate) async fn end_codex_thread_confirmed(
     ctx: &Ctx,
     entry: &RegistryEntry,
 ) -> Result<String, String> {
-    if !ctx.codex_threads.lock().await.contains_key(&entry.name) {
+    let hosted = ctx.codex_threads.lock().await.get(&entry.name).cloned();
+    // A dropped connection with an approval pending means codex still runs the
+    // turn, so a dead handle must reattach before it can end anything.
+    let reaches = hosted.is_some_and(|handle| {
+        !handle.is_gone() || !crate::codex_approval::is_waiting(&ctx.home, &entry.name)
+    });
+    if !reaches {
         super::codex_thread_resume::ensure_codex_thread_handle(ctx, entry)
             .await
             .map_err(|reason| {
@@ -76,6 +82,7 @@ pub(crate) async fn end_codex_thread(ctx: &Ctx, name: &str) -> Result<String, St
         return Err(interrupt_report);
     }
     ctx.codex_threads.lock().await.remove(name);
+    crate::codex_approval::abandon(&ctx.home, name);
     Ok(interrupt_report)
 }
 
@@ -103,6 +110,7 @@ pub(crate) async fn codex_rm_refusal(
         // with it: ensure_codex_thread_handle hands a respawned row the
         // stale actor when the name matches.
         ctx.codex_threads.lock().await.remove(&name);
+        crate::codex_approval::abandon(&ctx.home, &name);
     }
     None
 }

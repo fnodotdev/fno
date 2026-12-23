@@ -315,7 +315,8 @@ pub fn shell_candidates(env_shell: Option<&OsStr>) -> Vec<OsString> {
 /// Two ownership forms. `Local` is today's inline master: the mux server
 /// process holds the pty master, and a server death hangs the child up
 /// (SIGHUP through the closing master) - correct for plain shells. `Keeper`
-/// holds only a unix socket to a `fno-agent-worker --pane` process that
+/// holds only a unix socket to a worker-lane keeper process (the fno image
+/// at the nested `agent internal runtime worker --pane` argv) that
 /// owns the master out-of-process; the child survives the server and a
 /// fresh server re-adopts it. No trait: one enum, two variants, and there
 /// will never be a third.
@@ -384,13 +385,14 @@ pub struct LocalPty {
     // (fail-closed, same policy as input-after-exit) - never unbounded memory.
     input_tx: std::sync::mpsc::SyncSender<Vec<u8>>,
     child: Mutex<Box<dyn portable_pty::Child + Send + Sync>>,
+    exit_note: Mutex<Option<String>>,
     reader_done: Arc<AtomicBool>,
     // Shell-integration rc temp dir, held purely for cleanup (RAII): dropped
     // when the pane closes / the server exits. `None` for non-shell / off panes.
     _shell_rc: Option<ShellRc>,
 }
 
-/// The keeper-hosted form: the master lives in a `fno-agent-worker --pane`
+/// The keeper-hosted form: the master lives in a worker-lane keeper
 /// process; this side holds the single-client unix socket to it.
 pub struct KeeperPty {
     // The socket path, for diagnostics, the keeper list, and the
@@ -403,6 +405,7 @@ pub struct KeeperPty {
     // Set when the Exited frame arrives OR the socket dies without one
     // (a dead keeper takes its child's terminal down with it).
     exited: Arc<AtomicBool>,
+    exit_code: Arc<Mutex<Option<i32>>>,
     reader_done: Arc<AtomicBool>,
     // Encoded frames queued for the writer thread: Input, Resize, Kill.
     // Same shape and rationale as LocalPty's input queue - the socket write
@@ -594,7 +597,15 @@ impl LocalPty {
     pub fn is_child_alive(&self) -> bool {
         let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
         match child.try_wait() {
-            Ok(Some(_)) => false,
+            Ok(Some(status)) => {
+                let mut note = self.exit_note.lock().unwrap_or_else(|e| e.into_inner());
+                note.get_or_insert_with(|| {
+                    status
+                        .to_string()
+                        .replace("Exited with code ", "exit code ")
+                });
+                false
+            }
             Ok(None) => true,
             Err(e) => {
                 eprintln!(
@@ -604,6 +615,13 @@ impl LocalPty {
                 true
             }
         }
+    }
+
+    pub fn exit_note(&self) -> Option<String> {
+        self.exit_note
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// True only after the child is dead and the PTY reader has enqueued every
@@ -627,6 +645,17 @@ impl LocalPty {
 }
 
 impl PtyShell {
+    pub fn exit_note(&self) -> Option<String> {
+        match self {
+            PtyShell::Local(local) => local.exit_note(),
+            PtyShell::Keeper(keeper) => keeper
+                .exit_code
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .map(|code| format!("exit code {code}")),
+        }
+    }
     #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         candidates: &[OsString],
@@ -708,7 +737,7 @@ impl PtyShell {
     }
 
     /// Spawn `argv` inside a keeper process (the worker-pane path): the
-    /// master is born in `fno-agent-worker --pane`, so the child outlives
+    /// master is born in the worker-lane keeper, so the child outlives
     /// this server. This server holds only the keeper socket. Admission is
     /// recorded against the CHILD's pid (the keeper's Identify answer), so
     /// a fleet count and any later kill aim at the process the user sees.
@@ -718,7 +747,7 @@ impl PtyShell {
     /// feed those bytes into the pane's VT once registered.
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_cmd_keeper_with_permit(
-        keeper_bin: &std::path::Path,
+        keeper_launch: &fno_proto::lane::LaneLaunch,
         argv: &[String],
         rows: u16,
         cols: u16,
@@ -746,7 +775,15 @@ impl PtyShell {
             .map_err(|e| PtyError::Spawn(format!("create keeper directory: {e}")))?;
         let sock_path = dir.join(format!("{session}-{pane_id}.sock"));
         let mut keeper_child = launch_keeper(
-            keeper_bin, &sock_path, session, pane_id, rows, cols, cwd, argv, env,
+            keeper_launch,
+            &sock_path,
+            session,
+            pane_id,
+            rows,
+            cols,
+            cwd,
+            argv,
+            env,
         )?;
         // The failure paths below kill and reap the keeper; a success hands
         // it to a waiter thread that reaps it when it exits.
@@ -755,7 +792,7 @@ impl PtyShell {
             match keeper_handshake(&sock_path, keeper_handshake_quiet(), false) {
                 Ok(Some(found)) => found,
                 Ok(None) => {
-                    let note = keeper_exit_note(&mut keeper_child);
+                    let note = keeper_exit_note(&mut keeper_child, false);
                     cleanup(keeper_child);
                     return Err(PtyError::Spawn(format!(
                         "keeper at {} died before answering Identify ({}); its stderr \
@@ -767,7 +804,10 @@ impl PtyShell {
                     )));
                 }
                 Err(e) => {
-                    let note = keeper_exit_note(&mut keeper_child);
+                    let note = keeper_exit_note(
+                        &mut keeper_child,
+                        matches!(e, HandshakeError::SocketEnded(_)),
+                    );
                     cleanup(keeper_child);
                     return Err(PtyError::Spawn(format!("keeper handshake: {e}; {note}")));
                 }
@@ -1074,11 +1114,15 @@ fn reply_holds_seat(reply: &serde_json::Value) -> bool {
 }
 
 /// The keeper's exit status, for a failure message that must name the death.
-/// A just-died keeper may not be reapable on the first `try_wait`, so give
-/// it a beat; one still running reads `keeper still running`.
-fn keeper_exit_note(child: &mut std::process::Child) -> String {
+/// `await_exit` is true when the handshake saw the socket end (EOF, reset,
+/// Exited frame): the keeper is dying, so wait for the reap up to
+/// `KEEPER_EXIT_WAIT`, since a loaded host can be slow to deliver a SIGKILL.
+/// After a spent deadline or a protocol error the keeper may be alive: read
+/// `try_wait` once, and a keeper still running reads `keeper still running`.
+fn keeper_exit_note(child: &mut std::process::Child, await_exit: bool) -> String {
     use std::os::unix::process::ExitStatusExt;
-    for _ in 0..20 {
+    let give_up = std::time::Instant::now() + KEEPER_EXIT_WAIT;
+    loop {
         match child.try_wait() {
             Ok(Some(status)) => {
                 return match (status.code(), status.signal()) {
@@ -1087,12 +1131,17 @@ fn keeper_exit_note(child: &mut std::process::Child) -> String {
                     _ => format!("keeper exited: {status}"),
                 };
             }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Ok(None) if await_exit && std::time::Instant::now() < give_up => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Ok(None) => return "keeper still running".into(),
             Err(e) => return format!("keeper wait failed: {e}"),
         }
     }
-    "keeper still running".into()
 }
+
+/// How long a failed handshake waits for a dying keeper to be reaped.
+const KEEPER_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Adopt a live keeper through its socket: handshake synchronously (ring
 /// drained, child pid learned), then wire the reader/writer threads. A held
@@ -1108,7 +1157,7 @@ pub fn adopt_keeper_socket(
 ) -> Result<KeeperAdopt, String> {
     let mut held = 0u32;
     let (stream, reply, ring, seed_buf) = loop {
-        match keeper_handshake(sock, keeper_handshake_quiet(), true)? {
+        match keeper_handshake(sock, keeper_handshake_quiet(), true).map_err(|e| e.to_string())? {
             None => return Ok(KeeperAdopt::NoListener),
             Some((stream, reply, ring, seed_buf)) => {
                 if reply_holds_seat(&reply) {
@@ -1152,7 +1201,7 @@ pub fn adopt_keeper_socket(
 /// out of this process group before anything else.
 #[allow(clippy::too_many_arguments)]
 fn keeper_command(
-    keeper_bin: &std::path::Path,
+    keeper_launch: &fno_proto::lane::LaneLaunch,
     sock_path: &std::path::Path,
     session: &str,
     pane_id: u64,
@@ -1162,7 +1211,8 @@ fn keeper_command(
     argv: &[String],
     env: &[(String, String)],
 ) -> std::process::Command {
-    let mut cmd = std::process::Command::new(keeper_bin);
+    let mut cmd = std::process::Command::new(&keeper_launch.image);
+    cmd.args(keeper_launch.lane_argv);
     cmd.args([
         "--pane",
         "--sock",
@@ -1210,7 +1260,7 @@ fn keeper_command(
 /// fork guard (never overlap a fork with another spawn's fork window).
 #[allow(clippy::too_many_arguments)]
 fn launch_keeper(
-    keeper_bin: &std::path::Path,
+    keeper_launch: &fno_proto::lane::LaneLaunch,
     sock_path: &std::path::Path,
     session: &str,
     pane_id: u64,
@@ -1221,13 +1271,21 @@ fn launch_keeper(
     env: &[(String, String)],
 ) -> Result<std::process::Child, PtyError> {
     let mut cmd = keeper_command(
-        keeper_bin, sock_path, session, pane_id, rows, cols, cwd, argv, env,
+        keeper_launch,
+        sock_path,
+        session,
+        pane_id,
+        rows,
+        cols,
+        cwd,
+        argv,
+        env,
     );
     let _fork = fork_guard();
     cmd.spawn().map_err(|e| {
         PtyError::Spawn(format!(
             "cannot launch keeper {}: {e}",
-            keeper_bin.display()
+            keeper_launch.image.display()
         ))
     })
 }
@@ -1255,6 +1313,36 @@ fn stale_connect(e: &std::io::Error) -> bool {
     }
 }
 
+/// Why a keeper handshake failed. `SocketEnded` means the keeper's end
+/// closed or reset (it is dying or dead), so the caller may wait for its
+/// reap. `Other` is a spent deadline, a protocol error or a bad reply: the
+/// keeper may still be alive, and the caller must not wait on it.
+#[derive(Debug)]
+enum HandshakeError {
+    SocketEnded(String),
+    Other(String),
+}
+
+impl std::fmt::Display for HandshakeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SocketEnded(m) | Self::Other(m) => f.write_str(m),
+        }
+    }
+}
+
+impl From<String> for HandshakeError {
+    fn from(m: String) -> Self {
+        Self::Other(m)
+    }
+}
+
+impl From<&str> for HandshakeError {
+    fn from(m: &str) -> Self {
+        Self::Other(m.to_string())
+    }
+}
+
 /// Connect to a keeper and run the Identify handshake synchronously.
 /// Returns (stream, IdentifyReply json, ring bytes). The stream is returned
 /// with blocking reads restored. `None`-valued Ok means the socket never
@@ -1275,14 +1363,14 @@ fn keeper_handshake(
         Vec<u8>,
         Vec<u8>,
     )>,
-    String,
+    HandshakeError,
 > {
     let hand_deadline = std::time::Instant::now() + KEEPER_HANDSHAKE_DEADLINE;
     let expired = || {
-        format!(
+        HandshakeError::Other(format!(
             "keeper at {} did not finish the handshake within 3s",
             sock_path.display()
-        )
+        ))
     };
     let time_left = || hand_deadline.checked_duration_since(std::time::Instant::now());
     let mut stream = loop {
@@ -1298,12 +1386,10 @@ fn keeper_handshake(
     let Some(left) = time_left() else {
         return Err(expired());
     };
-    stream
-        .set_read_timeout(Some(left))
-        .map_err(|e| e.to_string())?;
+    set_keeper_timeout(&stream, Some(left))?;
     stream
         .write_all(&keeper_frame_identify())
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| HandshakeError::SocketEnded(e.to_string()))?;
 
     let mut buf: Vec<u8> = Vec::with_capacity(4096);
     let mut ring = Vec::new();
@@ -1314,7 +1400,7 @@ fn keeper_handshake(
     let reply = loop {
         // Parse whatever whole frames are already buffered.
         let mut answered = None;
-        loop {
+        'frames: loop {
             match keeper_decode(&buf) {
                 KeeperRead::NeedMore => break,
                 KeeperRead::Frame(tag, payload, used) => {
@@ -1329,15 +1415,19 @@ fn keeper_handshake(
                                     return Err(format!(
                                         "keeper speaks protocol v{v}; this client speaks \
                                          v{KEEPER_PROTOCOL_VERSION} - update fno"
-                                    ));
+                                    )
+                                    .into());
                                 }
                                 None => return Err("identify reply carries no version".into()),
                             }
                             answered = Some(value);
+                            break 'frames;
                         }
                         KEEPER_TAG_OUTPUT => ring.extend_from_slice(&payload),
                         KEEPER_TAG_EXITED => {
-                            return Err("keeper's child exited during the handshake".into());
+                            return Err(HandshakeError::SocketEnded(
+                                "keeper's child exited during the handshake".into(),
+                            ));
                         }
                         _ => {}
                     }
@@ -1350,9 +1440,7 @@ fn keeper_handshake(
         let Some(left) = time_left() else {
             return Err(expired());
         };
-        stream
-            .set_read_timeout(Some(left))
-            .map_err(|e| e.to_string())?;
+        set_keeper_timeout(&stream, Some(left))?;
         let n = match stream.read(&mut read_buf) {
             Ok(n) => n,
             // A signal landing mid-read is not the keeper's answer: read again
@@ -1366,21 +1454,39 @@ fn keeper_handshake(
             {
                 return Err(expired());
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(HandshakeError::SocketEnded(e.to_string())),
         };
         if n == 0 {
-            return Err("keeper closed the socket before answering Identify".into());
+            return Err(HandshakeError::SocketEnded(
+                "keeper closed the socket before answering Identify".into(),
+            ));
         }
         buf.extend_from_slice(&read_buf[..n]);
     };
     // Phase 2: the ring replay follows the reply in one burst; drain until
     // `quiet` of silence, but never past the deadline even when the child
     // prints without pause.
-    loop {
+    'drain: loop {
+        'frames: loop {
+            match keeper_decode(&buf) {
+                KeeperRead::NeedMore => break 'frames,
+                KeeperRead::Frame(tag, payload, used) => {
+                    buf.drain(..used);
+                    match tag {
+                        KEEPER_TAG_OUTPUT => ring.extend_from_slice(&payload),
+                        KEEPER_TAG_EXITED => {
+                            buf.extend_from_slice(&keeper_encode(tag, &payload));
+                            break 'drain;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         let Some(left) = time_left() else {
             return Err(expired());
         };
-        let _ = stream.set_read_timeout(Some(left.min(quiet)));
+        set_keeper_timeout(&stream, Some(left.min(quiet)))?;
         let n = match stream.read(&mut read_buf) {
             Ok(0) => break,
             // The quiet window closing ends the drain; only a spent deadline
@@ -1394,25 +1500,25 @@ fn keeper_handshake(
             Ok(n) => n,
         };
         buf.extend_from_slice(&read_buf[..n]);
-        loop {
-            match keeper_decode(&buf) {
-                KeeperRead::NeedMore => break,
-                KeeperRead::Frame(tag, payload, used) => {
-                    buf.drain(..used);
-                    if tag == KEEPER_TAG_OUTPUT {
-                        ring.extend_from_slice(&payload);
-                    }
-                }
-            }
-        }
     }
     // The reader thread inherits this fd; it needs clean blocking reads.
     // `buf` may hold a PARTIAL frame the quiet window cut in half: it must
     // seed the reader, or the tail arrives unanchored and the stream
     // desyncs (a payload byte read as a tag decodes as garbage - observed
     // as a phantom Exited that reaped a live pane).
-    stream.set_read_timeout(None).map_err(|e| e.to_string())?;
+    set_keeper_timeout(&stream, None)?;
     Ok(Some((stream, reply, ring, buf)))
+}
+
+fn set_keeper_timeout(
+    stream: &std::os::unix::net::UnixStream,
+    timeout: Option<std::time::Duration>,
+) -> Result<(), HandshakeError> {
+    match stream.set_read_timeout(timeout) {
+        Ok(()) => Ok(()),
+        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => Ok(()),
+        Err(error) => Err(HandshakeError::Other(error.to_string())),
+    }
 }
 
 /// Wire a handshaken keeper connection into the mux: the reader thread
@@ -1430,6 +1536,7 @@ fn wire_keeper(
     exit_tx: tokio::sync::mpsc::Sender<u64>,
 ) -> KeeperPty {
     let exited = Arc::new(AtomicBool::new(false));
+    let exit_code = Arc::new(Mutex::new(None));
     let reader_done = Arc::new(AtomicBool::new(false));
     let read_half = stream.try_clone().expect("clone keeper stream");
     let shutdown = stream
@@ -1442,6 +1549,7 @@ fn wire_keeper(
         out_tx,
         exit_tx,
         Arc::clone(&exited),
+        Arc::clone(&exit_code),
         Arc::clone(&reader_done),
     );
     let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(256);
@@ -1464,6 +1572,7 @@ fn wire_keeper(
         sock_path,
         child_pid,
         exited,
+        exit_code,
         reader_done,
         frame_tx,
         shutdown,
@@ -1484,6 +1593,7 @@ fn spawn_keeper_reader(
     out_tx: tokio::sync::mpsc::Sender<(u64, PaneChunk)>,
     exit_tx: tokio::sync::mpsc::Sender<u64>,
     exited: Arc<AtomicBool>,
+    exit_code: Arc<Mutex<Option<i32>>>,
     reader_done: Arc<AtomicBool>,
 ) {
     std::thread::Builder::new()
@@ -1522,6 +1632,11 @@ fn spawn_keeper_reader(
                                     }
                                 }
                                 KEEPER_TAG_EXITED => {
+                                    if let Ok(bytes) = <[u8; 4]>::try_from(payload.as_slice()) {
+                                        let code = i32::from_le_bytes(bytes);
+                                        *exit_code.lock().unwrap_or_else(|e| e.into_inner()) =
+                                            Some(code);
+                                    }
                                     exited.store(true, Ordering::Release);
                                     break 'outer;
                                 }
@@ -1619,6 +1734,7 @@ impl KeeperPty {
         child_pid: Option<u32>,
     ) -> KeeperPty {
         let exited = Arc::new(AtomicBool::new(false));
+        let exit_code = Arc::new(Mutex::new(None));
         let reader_done = Arc::new(AtomicBool::new(false));
         let read_half = stream.try_clone().expect("clone keeper test stream");
         let shutdown = stream
@@ -1633,6 +1749,7 @@ impl KeeperPty {
             out_tx,
             exit_tx,
             Arc::clone(&exited),
+            Arc::clone(&exit_code),
             Arc::clone(&reader_done),
         );
         let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(16);
@@ -1651,6 +1768,7 @@ impl KeeperPty {
             sock_path: PathBuf::from("/fno-test/keeper.sock"),
             child_pid,
             exited,
+            exit_code,
             reader_done,
             frame_tx,
             shutdown,
@@ -2251,6 +2369,7 @@ fn wire(
         master: pair.master,
         input_tx,
         child: Mutex::new(child),
+        exit_note: Mutex::new(None),
         reader_done,
         _shell_rc: shell_rc,
     })
@@ -2353,13 +2472,66 @@ fn spawn_reader(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeper_handshake_preserves_exit_frame_after_output() {
+        let path =
+            std::env::temp_dir().join(format!("keeper-handshake-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 5];
+            stream.read_exact(&mut request).unwrap();
+            let mut frames =
+                keeper_encode(KEEPER_TAG_IDENTIFY_REPLY, br#"{"v":1,"child_pid":123}"#);
+            frames.extend_from_slice(&keeper_encode(KEEPER_TAG_OUTPUT, b"bad flag"));
+            frames.extend_from_slice(&keeper_encode(KEEPER_TAG_EXITED, &12i32.to_le_bytes()));
+            stream.write_all(&frames).unwrap();
+        });
+        let Some((stream, _, ring, seed)) =
+            keeper_handshake(&path, std::time::Duration::from_millis(100), true).unwrap()
+        else {
+            panic!("listener did not accept the handshake");
+        };
+        assert_eq!(ring, b"bad flag");
+        let (out_tx, _out_rx) = tokio::sync::mpsc::channel(4);
+        let (exit_tx, _exit_rx) = tokio::sync::mpsc::channel(4);
+        let keeper = wire_keeper(stream, Some(123), path.clone(), 9, seed, out_tx, exit_tx);
+        let pane = PtyShell::Keeper(keeper);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while pane.exit_note().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(pane.exit_note().as_deref(), Some("exit code 12"));
+        server.join().unwrap();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn keeper_exit_frame_retains_child_exit_code() {
+        let (mut peer, stream) = std::os::unix::net::UnixStream::pair().unwrap();
+        let keeper = KeeperPty::for_test(stream, None);
+        peer.write_all(&keeper_encode(KEEPER_TAG_EXITED, &2i32.to_le_bytes()))
+            .unwrap();
+        let pane = PtyShell::Keeper(keeper);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while pane.exit_note().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(pane.exit_note().as_deref(), Some("exit code 2"));
+    }
+
     #[test]
     fn keeper_shape_rows() {
         // AC7: under cfg(test) the builder stamps the owner identity the
         // worker watchdog reads, so the keeper reaps when the test process
         // exits. No keeper binary is needed to assert the command shape.
         let cmd = keeper_command(
-            std::path::Path::new("fno-agent-worker"),
+            &fno_proto::lane::LaneLaunch::for_image(
+                std::path::PathBuf::from("fno"),
+                fno_proto::lane::Lane::Worker,
+            ),
             std::path::Path::new("/tmp/keeper-command-test.sock"),
             "test",
             7,

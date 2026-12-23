@@ -135,7 +135,7 @@ fn maybe_tick_with(
     let flag = Arc::clone(&arm.in_flight);
     let state = Arc::clone(&arm.state);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "remote_control_watch", interval);
         emit_one(&home, &state, pass(&state));
     });
 }

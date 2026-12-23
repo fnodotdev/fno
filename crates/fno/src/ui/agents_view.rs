@@ -2474,14 +2474,61 @@ pub fn supervisor_sock_path() -> PathBuf {
     runtime_home().join("supervisor.sock")
 }
 
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub(crate) struct NeedsRead {
+    pub answer: serde_json::Value,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DaemonReadError(pub String);
+
+impl From<String> for DaemonReadError {
+    fn from(message: String) -> Self {
+        Self(message)
+    }
+}
+
+/// Give the daemon half the read budget. Any daemon error falls back with the
+/// remaining time, while semantic source errors stay in `NeedsRead.error`.
+pub(crate) async fn daemon_first<T, D, S, F, Fut, E>(
+    budget: std::time::Duration,
+    socket: D,
+    fallback: F,
+) -> Result<T, E>
+where
+    D: std::future::Future<Output = Result<T, S>>,
+    F: FnOnce(std::time::Duration) -> Fut,
+    Fut: std::future::Future<Output = Result<T, E>>,
+{
+    let started = tokio::time::Instant::now();
+    let socket_budget = budget / 2;
+    match tokio::time::timeout(socket_budget, socket).await {
+        Ok(Ok(answer)) => Ok(answer),
+        Ok(Err(_)) | Err(_) => {
+            let remaining = budget.saturating_sub(started.elapsed());
+            fallback(remaining).await
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct DaemonRpcResponse {
+    result: Option<serde_json::Value>,
+    error: Option<DaemonRpcError>,
+}
+
+#[derive(serde::Deserialize)]
+struct DaemonRpcError {
+    code: String,
+    message: String,
+}
+
 /// One daemon RPC round trip: connect, write one length-prefixed request
-/// frame, read one length-prefixed answer frame, decode the envelope. The
-/// framing (a 4-byte little-endian body length, then the body, no newline
-/// anywhere) is the daemon's wire contract
-/// (crates/fno-agent/src/protocol.rs), so it lives in exactly one place;
-/// [`watch_registry`] and [`agent_list_rpc`] bound their own round trips
-/// and read their own result shapes. The 16 MiB cap mirrors the daemon's
-/// MAX_FRAME_BYTES, so an oversize answer is refused, not read.
+/// frame, read one length-prefixed answer frame, and decode the envelope.
+/// The framing (a 4-byte little-endian body length, then the body, no newline
+/// anywhere) is the daemon's wire contract. The 16 MiB cap mirrors the
+/// daemon's MAX_FRAME_BYTES, so an oversize answer is refused, not read.
 async fn daemon_rpc(
     sock: &std::path::Path,
     method: &str,
@@ -2516,13 +2563,12 @@ async fn daemon_rpc(
     conn.read_exact(&mut answer)
         .await
         .map_err(|e| format!("read: {e}"))?;
-    let resp: serde_json::Value =
+    let resp: DaemonRpcResponse =
         serde_json::from_slice(&answer).map_err(|e| format!("decode: {e}"))?;
-    if let Some(err) = resp.get("error") {
-        return Err(format!("{method} error: {err}"));
+    if let Some(error) = resp.error {
+        return Err(format!("{method} error: {}: {}", error.code, error.message));
     }
-    resp.get("result")
-        .cloned()
+    resp.result
         .ok_or_else(|| format!("{method}: answer carried neither result nor error"))
 }
 
@@ -2634,6 +2680,48 @@ pub async fn gate_probe_rpc(
         .get("answer")
         .cloned()
         .ok_or_else(|| "agent.gate-probe: answer carried no probe payload".to_string())
+}
+
+/// Read a caller-scoped needs projection from the daemon. The CLI remains the
+/// fallback when the daemon is absent or its bounded round trip fails.
+pub(crate) async fn needs_rpc(
+    sock: &std::path::Path,
+    cwd: &std::path::Path,
+    leg: &str,
+    since_epoch: Option<u64>,
+) -> Result<NeedsRead, DaemonReadError> {
+    let mut params = serde_json::Map::from_iter([
+        ("cwd".to_string(), serde_json::json!(cwd.to_string_lossy())),
+        ("leg".to_string(), serde_json::json!(leg)),
+    ]);
+    if let Some(since) = since_epoch {
+        params.insert("since_epoch".to_string(), serde_json::json!(since));
+    }
+    let result = daemon_rpc(sock, "agent.needs", serde_json::Value::Object(params))
+        .await
+        .map_err(DaemonReadError)?;
+    serde_json::from_value(result)
+        .map_err(|error| DaemonReadError(format!("agent.needs: invalid projection: {error}")))
+}
+
+/// Read the caller-scoped lane snapshot through the daemon cache.
+pub(crate) async fn lanes_rpc(
+    sock: &std::path::Path,
+    cwd: &std::path::Path,
+) -> Result<serde_json::Value, DaemonReadError> {
+    let result = daemon_rpc(
+        sock,
+        "agent.lanes",
+        serde_json::json!({"cwd": cwd.to_string_lossy()}),
+    )
+    .await
+    .map_err(DaemonReadError)?;
+    let read: NeedsRead = serde_json::from_value(result)
+        .map_err(|error| DaemonReadError(format!("agent.lanes: invalid lane reading: {error}")))?;
+    if let Some(error) = read.error {
+        return Err(DaemonReadError(error));
+    }
+    Ok(read.answer)
 }
 
 /// One probe compute costs ~2s of blocking-pool work daemon-side; the
@@ -3064,6 +3152,7 @@ mod tests {
     use super::*;
 
     // Test families live in their own modules; this file is shrink-only.
+    mod daemon_read_tests;
     mod lineage_kind_tests;
     mod liveness_rule_tests;
     mod parked_child_tests;

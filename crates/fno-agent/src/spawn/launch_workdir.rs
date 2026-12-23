@@ -70,7 +70,7 @@ fn decide(payload: &Value) -> (Value, Option<String>) {
         "rev-parse".to_string(),
         "--show-toplevel".to_string(),
     ];
-    let repo = crate::org_board::budget::run_with_timeout(&git_cmd, Path::new("."), GIT_TIMEOUT);
+    let repo = run_retry_timeout(&git_cmd, GIT_TIMEOUT).map(|out| out.stdout);
 
     if !cwd.is_dir() {
         return (json!({ "workdir": recorded }), None);
@@ -111,7 +111,7 @@ fn decide(payload: &Value) -> (Value, Option<String>) {
     if !branch.is_empty() {
         cmd.extend(["--branch".to_string(), branch.to_string()]);
     }
-    match crate::org_board::budget::run_with_timeout_full(&cmd, Path::new("."), ENSURE_TIMEOUT) {
+    match run_retry_timeout(&cmd, ENSURE_TIMEOUT) {
         Err(e) => (json!({ "hold": e.message() }), None),
         Ok(out) => {
             let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -145,6 +145,21 @@ fn decide(payload: &Value) -> (Value, Option<String>) {
             let created = stderr.contains("created=true");
             (json!({ "workdir": stdout, "created": created }), receipt)
         }
+    }
+}
+
+fn run_retry_timeout(
+    cmd: &[String],
+    timeout: Duration,
+) -> Result<crate::org_board::budget::RunOutput, crate::org_board::budget::RunFailure> {
+    let result = crate::org_board::budget::run_with_timeout_full(cmd, Path::new("."), timeout);
+    if result.as_ref().is_err_and(|error| {
+        let message = error.message().to_ascii_lowercase();
+        error.over_budget() || message.contains("timed out") || message.contains("timeout")
+    }) {
+        crate::org_board::budget::run_with_timeout_full(cmd, Path::new("."), timeout)
+    } else {
+        result
     }
 }
 

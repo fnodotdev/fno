@@ -17,7 +17,6 @@
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::Value;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -30,11 +29,9 @@ pub fn run(_args: &[String]) -> i32 {
     if let Some(line) = budget_line(&payload) {
         let context = serde_json::to_string(&line).unwrap_or_default();
         if !context.is_empty() {
-            let mut stdout = std::io::stdout().lock();
-            let _ = writeln!(
-                stdout,
+            super::emit_line(&format!(
                 "{{\"hookSpecificOutput\":{{\"hookEventName\":\"PostToolUse\",\"additionalContext\":{context}}}}}"
-            );
+            ));
         }
     }
     0

@@ -243,6 +243,11 @@ fn pressure_check(
         general_trigger
     };
     let (fire_ctx, preparation) = probe.fire(trigger);
+    // A reading back under the trigger means the session compacted: free its
+    // band latches so the next climb nudges again. No reading clears nothing.
+    if !fire_ctx && probe.used_pct.is_some_and(|p| p < trigger) {
+        cx.latches.clear_ctx();
+    }
     if !fire_ctx || cx.latches.ctx.exists() {
         return None;
     }
@@ -588,6 +593,7 @@ struct AgentRow {
     role_scope: Option<String>,
     cwd: Option<String>,
     spawned_by_session: Option<String>,
+    role_grantor: Option<String>,
     origin: Option<String>,
     liveness: Option<String>,
     spawn_provenance: Value,
@@ -659,6 +665,9 @@ struct Buckets {
 
 impl Buckets {
     fn of(rows: &[AgentRow], sid: &str) -> Self {
+        let grantor = my_row(rows, sid)
+            .and_then(|row| row.role_grantor.as_deref())
+            .filter(|g| !g.is_empty());
         let mut b = Buckets::default();
         for r in rows {
             let name = r.name.clone().unwrap_or_default();
@@ -678,10 +687,20 @@ impl Buckets {
                 .as_deref()
                 .or(r.harness_session_id.as_deref())
                 .unwrap_or("");
+            // A top-level lead is level 0, so the scope is what proves a role.
+            let holds_role = r.role_scope.as_deref().is_some_and(|s| !s.is_empty());
+            // A grantor is stored as a session id or as a name.
+            let granted_me = grantor.is_some_and(|g| {
+                r.session_id.as_deref() == Some(g)
+                    || r.harness_session_id.as_deref() == Some(g)
+                    || r.name.as_deref() == Some(g)
+            });
             let unlinked = r.spawned_by_session.as_deref().unwrap_or("").is_empty()
                 && r.origin.as_deref() != Some("operator")
                 && level_is_zero(&r.role_level)
                 && own != sid
+                && !holds_role
+                && !granted_me
                 && r.spawn_provenance.is_null();
             if unlinked {
                 if alive {
@@ -1086,6 +1105,8 @@ fn foreign_rooted_writers(
 /// The latch files for one transcript and band, byte-for-byte the shell
 /// names so old and new sessions share one state.
 struct Latches {
+    dir: PathBuf,
+    ctx_prefix: String,
     ctx: PathBuf,
     orphan: PathBuf,
     flush: PathBuf,
@@ -1099,11 +1120,31 @@ struct Latches {
 impl Latches {
     fn new(dir: &Path, tbase: &str, band: u64) -> Self {
         Latches {
+            dir: dir.to_path_buf(),
+            ctx_prefix: format!(".context-nudge-ctx-{tbase}-"),
             ctx: dir.join(format!(".context-nudge-ctx-{tbase}-{band}")),
             orphan: dir.join(format!(".context-nudge-orphan-{tbase}-{band}")),
             flush: dir.join(format!(".context-nudge-flush-latch-{tbase}-{band}")),
             foreign: dir.join(format!(".context-nudge-flush-foreign-{tbase}-{band}")),
             flush_state: dir.join(format!(".context-nudge-flush-{tbase}")),
+        }
+    }
+}
+
+impl Latches {
+    /// Remove every band's context latch for this transcript.
+    fn clear_ctx(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&self.ctx_prefix)
+            {
+                std::fs::remove_file(entry.path()).ok();
+            }
         }
     }
 }
@@ -1135,7 +1176,7 @@ fn sweep_latches(dir: &Path) {
     }
 }
 
-/// The live state root (`fno config paths shell-stub`'s STATE_DIR), or
+/// The live state root (`fno config doctor --paths shell-stub`'s STATE_DIR), or
 /// `$HOME/.fno` when it cannot be resolved.
 fn state_dir(cwd: &Path) -> PathBuf {
     crate::paths_cli::state_dir_absolute(cwd)

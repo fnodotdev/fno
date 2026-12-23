@@ -48,6 +48,7 @@ pub mod key {
     /// Legacy and stamp keys the model carries in `extras`, verbatim.
     pub const CLAIMED_AT: &str = "claimed_at";
     pub const PARENTED_AT: &str = "parented_at";
+    pub const WAVES_DECLARED: &str = "waves_declared";
 
     /// Keys inside one `sessions[]` item.
     pub const PHASE: &str = "phase";

@@ -35,8 +35,10 @@ pub(crate) const DEAD_HOLDER_GRACE_S: i64 = 300;
 /// a missing exclusion shape is fixable from the page alone.
 const ARGV_CAP: usize = 120;
 
-/// The argv tokens that mark a long-lived shape: not hung, by design.
-const LONG_LIVED_TOKENS: [&str; 3] = ["daemon", "attach", "mux"];
+/// The argv tokens that mark a long-lived shape: not hung, by design. The
+/// lane prefix covers the folded runtime lanes (`agent internal runtime
+/// daemon|worker`), whose daemon and keepers run for days by design.
+const LONG_LIVED_TOKENS: [&str; 4] = ["daemon", "attach", "mux", "runtime"];
 
 /// One stuck thing, self-describing. `key` is the dedupe token part the
 /// arm_watch tick folds it into; `line` is the only text a reader prints.

@@ -122,20 +122,6 @@ jobs:
                 node: ''
                 live: false
                 readme: []
-              # The last pre-rename release: the install must fall back to the
-              # fno-agents asset spelling and verify against it.
-              - id: fno-sh-legacy-pin
-                runs-on: ubuntu-24.04
-                expect: pass
-                node: ''
-                live: false
-                readme: []
-              - id: fno-sh-legacy-pin-macos
-                runs-on: macos-15
-                expect: pass
-                node: ''
-                live: false
-                readme: []
               # Fails until a nightly is built from a main carrying the binary
               # front door: the older nightly fno answers --version by
               # bootstrapping the stable wheel. The first such nightly flips it.
@@ -219,7 +205,9 @@ jobs:
     needs: rows
     name: channel (${{ matrix.row.id }})
     runs-on: ${{ matrix.row.runs-on }}
-    timeout-minutes: 30
+    # The macOS source-install row cold-builds the full runtime (the smoke
+    # row's own bound is 2700s); 45m left it no room on slow runners.
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:

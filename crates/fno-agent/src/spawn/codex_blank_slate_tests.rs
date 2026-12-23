@@ -13,7 +13,7 @@ fn every_plugin_but_fno_goes_off() {
         blank_slate_tokens(CONFIG, &[]),
         [
             "-c",
-            "plugins.\"browser@openai-bundled\".enabled=false",
+            "plugins={\"browser@openai-bundled\"={enabled=false}}",
             "-c",
             "features.memories=false"
         ]
@@ -31,4 +31,16 @@ fn an_operator_key_keeps_its_own_value_and_a_bad_config_leaves_only_memories() {
         blank_slate_tokens("not = [toml", &[]),
         ["-c", "features.memories=false"]
     );
+}
+
+#[test]
+fn two_fno_plugins_list_once() {
+    let both =
+        "[plugins.\"fno@footnote\"]\nenabled = true\n[plugins.\"fno@fno\"]\nenabled = true\n";
+    assert_eq!(
+        plugin_off_tokens(both, &[]),
+        ["-c", "plugins={\"fno@footnote\"={enabled=false}}"]
+    );
+    let one = "[plugins.\"fno@footnote\"]\nenabled = true\n";
+    assert!(plugin_off_tokens(one, &[]).is_empty());
 }

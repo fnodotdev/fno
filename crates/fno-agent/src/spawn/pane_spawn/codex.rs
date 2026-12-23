@@ -144,8 +144,13 @@ impl PaneArm for CodexArm {
         // which is why the door answers one spawn per process.
         let baseline = take_baseline();
         if pane.child_pid.is_none() {
-            // Nothing to correlate the rollout fd against; the row is left
-            // id-less (mux_spawn.py:4118, the Codex P1/P2 guard).
+            if let Err(failure) =
+                super::readiness::wait_alive_for_arm(&pane.session, pane.pane_id, &super::FsMux)
+            {
+                return Ok(ArmBind::Died {
+                    reason: failure.detail,
+                });
+            }
             return Ok(ArmBind::Unbound {
                 reason: "no-child-pid-to-correlate".to_string(),
             });
@@ -308,6 +313,8 @@ pub(crate) fn build_wrapped(ctx: &PaneContext) -> ArmPlan {
         .expect("the lane default posture is in the vocabulary");
     argv.extend(posture);
     argv.extend(crate::codex_ask::hook_trust_flag());
+    argv.extend(crate::codex_ask::lean_worker_flags());
+    argv.extend(crate::spawn::codex_blank_slate::plugin_off_for_user());
     // Provider passthrough appends after fno's own tokens (`mux_spawn.py:970`),
     // then the whole argv is add-dir-stripped (`strip_remote_add_dirs`,
     // writable_dirs.py:95): codex >= 0.156.1 refuses --add-dir on a --remote
@@ -465,47 +472,19 @@ fn capture_baseline(ctx: &PaneContext) -> Option<HashSet<String>> {
 /// realpath matches. Every `Err` is "the daemon could not answer" and rides
 /// the same `'static str` vocabulary the inject lane uses.
 fn discover_loaded_for_cwd(cwd: &Path) -> Result<HashSet<String>, &'static str> {
-    let run = || -> Result<HashSet<String>, &'static str> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| "io-error")?;
-        runtime
-            .block_on(crate::codex_inject::discover_loaded_threads())
+    let cwd = cwd.to_path_buf();
+    crate::runtime::sync_future::run(async move {
+        crate::codex_inject::discover_loaded_threads()
+            .await
             .map(|threads| {
                 threads
                     .into_iter()
-                    .filter(|thread| same_cwd(&thread.cwd, cwd))
+                    .filter(|thread| same_cwd(&thread.cwd, &cwd))
                     .map(|thread| thread.session_id)
                     .collect()
             })
-    };
-    if tokio::runtime::Handle::try_current().is_ok() {
-        // A caller inside a runtime gets a helper thread, mirroring
-        // codex_inject's own sync wrappers. The path clones in: threads
-        // need 'static.
-        let owned = cwd.to_path_buf();
-        return std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build();
-            match runtime {
-                Ok(rt) => rt
-                    .block_on(crate::codex_inject::discover_loaded_threads())
-                    .map(|threads| {
-                        threads
-                            .into_iter()
-                            .filter(|thread| same_cwd(&thread.cwd, &owned))
-                            .map(|thread| thread.session_id)
-                            .collect()
-                    }),
-                Err(_) => Err("io-error"),
-            }
-        })
-        .join()
-        .map_err(|_| "io-error")?;
-    }
-    run()
+    })
+    .ok_or("io-error")?
 }
 
 /// realpath-normalized cwd compare; raw compare is the fallback when either
@@ -653,9 +632,10 @@ fn await_binding(
             tail = fresh;
         }
         if pane_alive(mux, &pane.session, pane.pane_id) == Some(false) {
+            let detail = super::readiness::pane_read_detail(&pane.session, pane.pane_id, mux);
             eprintln!(
-                "codex pane bind: pane {} died before binding; last output:\n{tail}",
-                pane.pane_id
+                "codex pane bind: pane {} died before binding ({detail}); last output:\n{tail}",
+                pane.pane_id,
             );
             return ArmBind::Died {
                 reason: "pane-died-before-binding".to_string(),

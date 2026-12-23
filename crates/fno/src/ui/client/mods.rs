@@ -2,8 +2,8 @@
 //! packs declare, each with its switch, its summary, its preview and its
 //! recipe, plus an install row and the published gallery.
 //!
-//! The rows come from `fno config plugins ls --json` and the gallery from
-//! `fno config plugins gallery --json`, the same feeds the GPUI app reads,
+//! The rows come from `fno config plugin ls --json` and the gallery from
+//! `fno config plugin gallery --json`, the same feeds the GPUI app reads,
 //! so both hosts show one list. Both reads run off the input loop
 //! (`kick`) and land through the org channel (`apply`). While the tab is
 //! open the installed list re-reads every few seconds, so an install that
@@ -38,9 +38,9 @@ pub(crate) enum Act {
     Browse,
     /// A gallery row: open the URL field holding its URL.
     Pick(String),
-    /// Show `pack/mod` in a pane on the right through `fno config plugins open`.
+    /// Show `pack/mod` in a pane on the right through `fno config plugin open`.
     Show(String),
-    /// Uninstall the whole pack through `fno config plugins remove`.
+    /// Uninstall the whole pack through `fno config plugin remove`.
     Remove(String),
 }
 
@@ -112,7 +112,7 @@ pub(super) fn snapshot_seam(view: &mut View, gallery: bool, confirm: bool) {
                 name: "demo-org/fno-weather".into(),
                 description: "Weather for the cwd's city in a side pane".into(),
                 stars: 42,
-                install: "fno config plugins install https://github.com/demo-org/fno-weather.git"
+                install: "fno config plugin install https://github.com/demo-org/fno-weather.git"
                     .into(),
                 reviewed: false,
             },
@@ -120,9 +120,8 @@ pub(super) fn snapshot_seam(view: &mut View, gallery: bool, confirm: bool) {
                 name: "demo-org/fno-zen-layout".into(),
                 description: "One agent, full width, no sideline".into(),
                 stars: 7,
-                install:
-                    "fno config plugins install https://github.com/demo-org/fno-zen-layout.git"
-                        .into(),
+                install: "fno config plugin install https://github.com/demo-org/fno-zen-layout.git"
+                    .into(),
                 reviewed: false,
             },
         ]))
@@ -154,7 +153,7 @@ pub(super) fn kick(view: &mut View, tx: &OrgTx) {
         page.last_read = Some(Instant::now());
         let tx = tx.clone();
         tokio::spawn(async move {
-            let read = tokio::task::spawn_blocking(|| feed::fno_json(&feed::LS))
+            let read = tokio::task::spawn_blocking(|| feed::fno_read_json(&feed::LS))
                 .await
                 .unwrap_or_else(|e| Err(ReadFailed(e.to_string())));
             let _ = tx.send((0, OrgMsg::Mods(Landed::Installed(read))));

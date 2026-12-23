@@ -738,6 +738,58 @@ fn a_pr_hold_ruling_refuses_text_that_is_neither_the_phrase_nor_a_release() {
 }
 
 #[test]
+fn an_agent_pr_hold_refuses_a_wait_on_pr_and_names_blocked_by() {
+    assert!(text_names_another_pr(
+        "do not merge this pull request: waiting on #2"
+    ));
+    assert!(text_names_another_pr("wait for PR 288"));
+    assert!(!text_names_another_pr(
+        "do not merge this pull request: user look first"
+    ));
+    let env = DoorEnv::new();
+    crate::paths::pin_test_claims_root(env.0.path());
+    let before = all_decision_rows().map(|r| r.0.len()).unwrap_or(0);
+    let code = decide_door_write(
+        decide_argv(&[
+            "pr-hold:fixture/repo#1",
+            "do not merge this pull request: waiting on #2",
+            "--authority",
+            "agent",
+            "--why",
+            "plain wait on another PR",
+        ]),
+        DecideIdentity::Forced(Some("cl-hold1")),
+    );
+    assert_eq!(code, 3);
+    let after = all_decision_rows().map(|r| r.0.len()).unwrap_or(0);
+    assert_eq!(
+        after, before,
+        "nothing recorded for an agent wait-on-PR hold"
+    );
+}
+
+#[test]
+fn an_agent_pr_hold_for_a_user_look_is_still_recorded() {
+    let env = DoorEnv::new();
+    crate::paths::pin_test_claims_root(env.0.path());
+    let before = all_decision_rows().map(|r| r.0.len()).unwrap_or(0);
+    let code = decide_door_write(
+        decide_argv(&[
+            "pr-hold:fixture/repo#1",
+            "do not merge this pull request: user look first",
+            "--authority",
+            "agent",
+            "--why",
+            "operator needs to review the change",
+        ]),
+        DecideIdentity::Forced(Some("cl-hold1")),
+    );
+    assert_eq!(code, 0);
+    let after = all_decision_rows().map(|r| r.0.len()).unwrap_or(0);
+    assert_eq!(after, before + 1, "the user-look hold was recorded");
+}
+
+#[test]
 fn the_reach_stamp_pins_door_subjects_and_follows_the_flag_or_the_derivation() {
     // A hold binds by repo and number, whatever the recorder's cwd.
     assert_eq!(
@@ -866,4 +918,75 @@ fn a_wide_reach_without_a_user_certificate_refuses() {
             "nothing recorded on a refused wide reach"
         );
     }
+}
+
+#[test]
+fn decide_canonicalizes_a_display_number_subject_to_its_node_id() {
+    let env = DoorEnv::new();
+    crate::paths::pin_test_claims_root(env.0.path());
+    let graph = crate::backlog::database_path(&crate::graph_get::default_graph_path());
+    save_node(
+        &crate::graph_get::default_graph_path(),
+        "x-c6f3",
+        "quiet-park-subject",
+    );
+    // The `n:` marker mints a node display number in "x-15" form; a bare
+    // key classifies by hash shape and would mint a decision number.
+    crate::numbers::sweep(&graph, None, vec!["n:x-c6f3".to_string()], "h").expect("mint");
+    let number = crate::numbers::label("x-c6f3").expect("numbered");
+    assert_ne!(
+        number, "x-c6f3",
+        "the fixture mints a display number, not the id"
+    );
+    let argv = [
+        number.as_str(),
+        "Park x-c6f3 under the merge hold.",
+        "--authority",
+        "agent",
+        "--why",
+        "the merge hold parks the worker until the hold expires",
+    ];
+    let code = decide_door_write(
+        decide_argv(&argv),
+        DecideIdentity::Forced(Some("cl-canonical")),
+    );
+    assert_eq!(code, 0);
+    let (rows, _) = all_decision_rows().expect("reads");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        decision_row_str(rows.first().expect("one row"), "subject"),
+        "x-c6f3",
+        "the stored subject is the canonical id, not the typed number"
+    );
+}
+
+#[test]
+fn decide_stores_an_unresolvable_display_shaped_subject_verbatim() {
+    let env = DoorEnv::new();
+    crate::paths::pin_test_claims_root(env.0.path());
+    // The token reads as a display number but nothing holds it, so the
+    // door has no canonical id to substitute: verbatim, not a refusal.
+    let argv = [
+        "x-9999999",
+        "Note for the topic",
+        "--authority",
+        "agent",
+        "--why",
+        "the note records the topic in the decision log",
+    ];
+    let code = decide_door_write(
+        decide_argv(&argv),
+        DecideIdentity::Forced(Some("cl-verbatim")),
+    );
+    assert_eq!(
+        code, 0,
+        "an unresolvable subject stores verbatim, it never refuses"
+    );
+    let (rows, _) = all_decision_rows().expect("reads");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        decision_row_str(rows.first().expect("one row"), "subject"),
+        "x-9999999",
+        "an unresolvable subject stores exactly as typed"
+    );
 }

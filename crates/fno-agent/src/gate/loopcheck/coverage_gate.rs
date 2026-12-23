@@ -665,7 +665,9 @@ fn ordinary_verdict<P: Probes>(
     // summing. The probe runs without a head: it only keys the memo.
     let (facts, lane_required) = std::thread::scope(|scope| {
         let payload = (lane == LaneStart::PayloadDecides).then(|| {
-            scope.spawn(|| timed("coverage: review_lane", || payload_is_code(cwd, pr, None)))
+            scope.spawn(crate::runtime::arm_pass::inherit_work(|| {
+                timed("coverage: review_lane", || payload_is_code(cwd, pr, None))
+            }))
         });
         let facts = probes.pr_facts(cwd, Some(pr));
         let required = payload.is_none_or(|probe| {
@@ -727,7 +729,7 @@ fn ordinary_verdict<P: Probes>(
     // The coverage row and the journal text read independent sources (gh
     // and the event stores), so they overlap instead of summing.
     let (row_value, events_text) = std::thread::scope(|scope| {
-        let journal = scope.spawn(|| {
+        let journal = scope.spawn(crate::runtime::arm_pass::inherit_work(|| {
             timed("coverage: review_journal_text", || {
                 review_journal_text(
                     &inputs.project_events,
@@ -735,7 +737,7 @@ fn ordinary_verdict<P: Probes>(
                     &inputs.repo_slug,
                 )
             })
-        });
+        }));
         let row = timed("coverage: read_review_coverage", || {
             read_review_coverage(cwd, pr, Some(&head), recompute, recompute)
         });

@@ -837,7 +837,7 @@ fn fleet_read_doors(command: &str, args: &[String]) -> Option<i32> {
     }
 
     // `territory-rows`: the territory fact set's daemon-free reads. Direct
-    // dispatch like graph-get: the Python `fno config active-backlog-*`
+    // dispatch like graph-get: the Python `fno backlog active-*`
     // passthroughs invoke the binary directly.
     if command == "territory-rows" {
         return Some(fno_agent::territory::run_territory_rows(rest));
@@ -1013,7 +1013,7 @@ async fn pr_and_event_doors(command: &str, args: &[String]) -> Option<i32> {
         return Some(fno_agent::heal::run_heal(rest));
     }
     if matches!(command, "pr-push") {
-        return Some(fno_agent::pr_push::run_push(rest));
+        return Some(fno_agent::pr_push::run_push_with_deadline(rest));
     }
     // The binary-direct `pr-*` commands (body-check, create, base-lineage-check,
     // and the ports that follow them) route through one door, so a new command

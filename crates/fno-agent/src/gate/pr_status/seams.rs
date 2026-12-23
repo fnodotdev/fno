@@ -24,7 +24,7 @@ fn no_recovery() -> Value {
 /// earlier attempt failed; `failed` names jobs, optional diagnostics.
 fn recovery_from_run_rows(
     run_rows: &[Value],
-    attempts_of: &dyn Fn(&str) -> Vec<Value>,
+    attempts_of: &dyn Fn(&str, i64) -> Vec<Value>,
     failed_jobs_of: &dyn Fn(&str, i64) -> Vec<String>,
 ) -> Value {
     let mut recovered = false;
@@ -48,7 +48,7 @@ fn recovery_from_run_rows(
         if run_id.is_empty() || run_id == "null" {
             continue;
         }
-        for attempt in attempts_of(&run_id) {
+        for attempt in attempts_of(&run_id, latest) {
             let n = attempt
                 .get("run_attempt")
                 .and_then(Value::as_i64)
@@ -79,16 +79,25 @@ fn gh_get_json<P: GhProbe>(probe: &P, cwd: &Path, path: &str) -> Option<Value> {
 /// recovered failure reads green to the verdict; this names it. ANY read
 /// error fails open: a fact beside the verdict, never a second red. `runs`
 /// is the head's actions/runs listing when the caller (the reader) already
-/// read it; None keeps a live read.
+/// read it; None keeps a live read. `deadline` bounds the whole probe's gh
+/// fan-out between calls: each call carries its own transport bound, the
+/// fan-out (a listing plus up to 20 runs x two reads) does not, and a probe
+/// that outlives its budget reads Null - an unavailable probe for the
+/// caller - never a no-recovery fact.
 pub(crate) fn rerun_recovery<P: GhProbe>(
     probe: &P,
     cwd: &Path,
     slug: &str,
     sha: &str,
     runs: Option<&[Value]>,
+    deadline: Option<std::time::Instant>,
 ) -> Value {
     if sha.is_empty() || slug.is_empty() {
         return no_recovery();
+    }
+    let spent = |d: Option<std::time::Instant>| d.is_some_and(|d| std::time::Instant::now() >= d);
+    if spent(deadline) {
+        return Value::Null;
     }
     let owned_rows: Vec<Value>;
     let rows: &[Value] = match runs {
@@ -108,16 +117,31 @@ pub(crate) fn rerun_recovery<P: GhProbe>(
     if rows.is_empty() {
         return no_recovery();
     }
-    let attempts_of = |run_id: &str| -> Vec<Value> {
-        gh_get_json(
-            probe,
-            cwd,
-            &format!("repos/{slug}/actions/runs/{run_id}/attempts?per_page=100"),
-        )
-        .and_then(|v| v.get("workflow_runs").and_then(Value::as_array).cloned())
-        .unwrap_or_default()
+    let bailed = std::cell::Cell::new(false);
+    // GitHub serves one attempt per call (`attempts/<n>`); it has no listing
+    // of a run's attempts, and a `.../attempts` read is a 404.
+    let attempts_of = |run_id: &str, latest: i64| -> Vec<Value> {
+        let mut rows = Vec::new();
+        for n in 1..latest {
+            if spent(deadline) {
+                bailed.set(true);
+                return Vec::new();
+            }
+            if let Some(row) = gh_get_json(
+                probe,
+                cwd,
+                &format!("repos/{slug}/actions/runs/{run_id}/attempts/{n}"),
+            ) {
+                rows.push(row);
+            }
+        }
+        rows
     };
     let failed_jobs_of = |run_id: &str, attempt: i64| -> Vec<String> {
+        if spent(deadline) {
+            bailed.set(true);
+            return Vec::new();
+        }
         gh_get_json(
             probe,
             cwd,
@@ -143,7 +167,11 @@ pub(crate) fn rerun_recovery<P: GhProbe>(
         .unwrap_or_default()
     };
     let capped = &rows[..rows.len().min(RERUN_MAX_RUNS)];
-    recovery_from_run_rows(capped, &attempts_of, &failed_jobs_of)
+    let fact = recovery_from_run_rows(capped, &attempts_of, &failed_jobs_of);
+    if bailed.get() {
+        return Value::Null;
+    }
+    fact
 }
 
 /// The GitHub platform-incident fact for a cancelled-only take-away: the

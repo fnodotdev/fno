@@ -162,6 +162,7 @@ pub mod law_filters;
 pub mod law_firings;
 pub mod law_match;
 pub mod law_pr_shape;
+pub mod law_prune;
 pub mod law_reach;
 pub mod law_recheck;
 pub mod law_renew;
@@ -175,6 +176,7 @@ pub mod list_render;
 pub mod list_row;
 pub mod live_store_fence;
 pub mod needs;
+pub(crate) mod needs_rpc;
 pub mod node_bind;
 pub mod node_branch;
 pub mod node_liveness;
@@ -1093,6 +1095,16 @@ pub fn rendered_version(graph: &Path) -> Result<Option<String>, StoreDbError> {
 pub fn set_rendered_version(graph: &Path, value: &str) -> Result<(), StoreDbError> {
     let connection = open(graph)?;
     stamp_meta(&connection, "rendered_version", value)
+}
+
+/// Owe the canonical view pass for a change the version counter cannot see
+/// (the stranded arm's provenance cache). Forgetting the stamp returns the
+/// store to the state a newborn counter is in, so the next settled trigger
+/// renders.
+pub fn owe_render(graph: &Path) -> Result<(), StoreDbError> {
+    let connection = open(graph)?;
+    connection.execute("DELETE FROM graph_meta WHERE key = 'rendered_version'", [])?;
+    Ok(())
 }
 
 /// Publish rows to the sole graph store and return its content digest.

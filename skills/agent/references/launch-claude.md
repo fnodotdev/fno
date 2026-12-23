@@ -44,7 +44,7 @@ fno translates none of claude's flags. The flag tables below come from `claude -
 - A `--name` that a live row already holds takes a suffix: `<name>-2`.
 - Stop a worker with `fno agent stop <name>`. Remove it with `fno agent rm <name>`, which removes claude's record and then the fno row. `fno agent adopt <session-id>` reverses it.
 
-Back to [the harness choice table](../SKILL.md#launch-a-worker).
+Back to [the harness choice table](../../../skills/agent/SKILL.md#launch-a-worker).
 
 ## Flags from --help
 

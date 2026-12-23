@@ -395,9 +395,8 @@ fn labels_spawn_argv(name: &str, prompt: &str, cwd: &Path) -> Result<Vec<String>
     crate::reader_route::reader_tools_argv(name, prompt, cwd, JUDGE_TIMEOUT_S, &route, &extra_owned)
 }
 
-fn spawn_judge(name: &str, prompt: &str) -> Result<(String, String), String> {
-    let cwd = crate::evals::canonical_repo_root();
-    let argv = labels_spawn_argv(name, prompt, &cwd).map_err(|e| e.to_string())?;
+fn spawn_judge(cwd: &Path, name: &str, prompt: &str) -> Result<(String, String), String> {
+    let argv = labels_spawn_argv(name, prompt, cwd).map_err(|e| e.to_string())?;
     let (code, out, err) = crate::blueprint_judge::headless_spawn(&argv, JUDGE_TIMEOUT_S + 30)?;
     if code != 0 {
         return Err(format!("spawn exit {code}: {}", err.trim()));
@@ -560,9 +559,10 @@ fn max_sessions(repo: &Path) -> usize {
     }
 }
 
-fn daily(state: &Path) -> Result<Value, String> {
-    let repo = crate::evals::canonical_repo_root();
-    score(state, now_ms(), max_sessions(&repo), &spawn_judge)
+fn daily(state: &Path, repo: &Path) -> Result<Value, String> {
+    score(state, now_ms(), max_sessions(repo), &|name, prompt| {
+        spawn_judge(repo, name, prompt)
+    })
 }
 
 /// The categorical recall floor a judge's hand pairs must clear per label
@@ -813,7 +813,9 @@ pub fn run(args: &[String]) -> i32 {
     }
     if args.iter().any(|a| a == "--pass") {
         let repo = crate::evals::canonical_repo_root();
-        return match score(&state, now_ms(), max_sessions(&repo), &spawn_judge) {
+        return match score(&state, now_ms(), max_sessions(&repo), &|name, prompt| {
+            spawn_judge(&repo, name, prompt)
+        }) {
             Ok(receipt) => {
                 println!("{receipt}");
                 0
@@ -1156,9 +1158,17 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     let flag = Arc::clone(&arm.in_flight);
     let next = Arc::clone(&arm.next);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(
+            flag,
+            "evals_labels",
+            std::time::Duration::from_secs(86400),
+        );
         if let Some(state) = home.root().parent() {
-            match daily(state) {
+            let result = match crate::evals::daemon_repo_root() {
+                Ok(repo) => daily(state, &repo),
+                Err(error) => Err(error.to_owned()),
+            };
+            match result {
                 Ok(_) => crate::evals_traces::stamp_daily(&stamp),
                 Err(e) => {
                     eprintln!("eval labels: {e}");

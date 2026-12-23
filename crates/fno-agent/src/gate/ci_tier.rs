@@ -40,6 +40,7 @@ pub(crate) type Rank = (bool, bool, u8, u64);
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Head {
     pub in_flight: Vec<u64>,
+    pub cancellable_in_flight: Vec<u64>,
     pub cancelled: Vec<u64>,
     pub recancelled: Vec<u64>,
     pub failed: bool,
@@ -105,8 +106,19 @@ pub(crate) fn head_of(runs: &[Value], gate: &str) -> Head {
                     head.recancelled.push(id(run));
                 }
             }
+            // The ci-required aggregate's own red is a pr-hold label or the
+            // aggregate's timeout: a real failure also fails the code run
+            // itself. Read as failed, a held head's cancelled code runs
+            // would never rerun, and its code CI would never finish.
+            ("completed", _) if word(run, "/name") == crate::pr_status::AGGREGATE_JOB => {}
             ("completed", _) => head.failed = true,
-            _ => head.in_flight.push(id(run)),
+            _ => {
+                let run_id = id(run);
+                head.in_flight.push(run_id);
+                if word(run, "/name") != crate::pr_status::AGGREGATE_JOB {
+                    head.cancellable_in_flight.push(run_id);
+                }
+            }
         }
     }
     head
@@ -134,27 +146,45 @@ fn recancelled_after_rerun(run: &Value, now_ms: i64) -> bool {
 /// the PRs whose visual approval is pinned to the head under test: their CI
 /// cannot restart by a push, so the tier never cancels one and reruns its
 /// cancelled runs at once, outside the slot count.
-pub(crate) fn plan(ranked: &[(Rank, Head)], slots: usize, approved: &HashSet<u64>) -> Plan {
+pub(crate) fn plan(
+    ranked: &[(Rank, Head)],
+    slots: usize,
+    approved: &HashSet<u64>,
+    holders: &HashSet<u64>,
+) -> Plan {
     let mut plan = Plan::default();
-    for ((.., pr), head) in ranked {
-        let idle = head.in_flight.is_empty();
+    let mut ordered: Vec<_> = ranked.iter().collect();
+    ordered.sort_by_key(|(rank, head)| {
+        (
+            rank.0,
+            !(holders.contains(&rank.3) && !head.in_flight.is_empty()),
+            *rank,
+        )
+    });
+    for ((.., pr), head) in ordered {
+        let idle = head.cancellable_in_flight.is_empty();
+        let rerunnable =
+            !head.failed && head.cancellable_in_flight.is_empty() && !head.cancelled.is_empty();
         if idle && (head.cancelled.is_empty() || head.failed) {
             continue;
         }
         if approved.contains(pr) {
-            if idle {
+            if rerunnable {
                 plan.rerun.push((*pr, head.cancelled.clone()));
             }
             continue;
         }
         if plan.active.len() < slots {
             plan.active.push(*pr);
-            if idle {
+            if rerunnable {
                 plan.rerun.push((*pr, head.cancelled.clone()));
             }
-        } else if !idle && (head.passed as f64) < SPARE_PASS_SHARE * head.total as f64 {
+        } else if !idle
+            && !head.cancellable_in_flight.is_empty()
+            && (head.passed as f64) < SPARE_PASS_SHARE * head.total as f64
+        {
             // A head at 80 percent passed finishes instead.
-            plan.cancel.push((*pr, head.in_flight.clone()));
+            plan.cancel.push((*pr, head.cancellable_in_flight.clone()));
         }
     }
     plan
@@ -208,8 +238,10 @@ type Repo = (Vec<(Rank, Head)>, Vec<Value>, usize, Vec<(u64, String)>);
 /// The open PRs, ranked, each with its head's runs; the same order as
 /// `{pr, branch}` rows; and the gate runs in flight.
 fn read_repo(root: &Path) -> Result<Repo, String> {
-    let store = crate::backlog::api::Store::new(&crate::org_board::scope::graph_json_path(root));
-    let entries = crate::backlog::api::rows(&store).map_err(|e| e.0)?;
+    let entries = crate::gc_sweep::graph_snapshot::working_rows(
+        &crate::org_board::scope::graph_json_path(root),
+    )
+    .map_err(|e| e.0)?;
     let mut prs = Vec::new();
     for page in pages(root, "repos/{owner}/{repo}/pulls?state=open&per_page=100")? {
         for pull in page.as_array().into_iter().flatten() {
@@ -299,6 +331,65 @@ fn rows_of(path: &Path, kind: &str, slug: &str, since_ms: i64) -> Result<Vec<Val
         .collect())
 }
 
+fn session_waits_for_wake(
+    holds: &[Value],
+    wakes: &[Value],
+    session: &str,
+    pr: u64,
+    head: &str,
+) -> bool {
+    holds.iter().any(|held| {
+        if word(held, "/data/session_id") != session
+            || held.pointer("/data/pr").and_then(Value::as_u64) != Some(pr)
+            || head.is_empty()
+            || word(held, "/data/head") != head
+        {
+            return false;
+        }
+        let Some(held_ms) = crate::ci_cadence::ts_ms(held) else {
+            return false;
+        };
+        let branch = word(held, "/data/branch");
+        !branch.is_empty()
+            && !wakes.iter().any(|wake| {
+                word(wake, "/data/branch") == branch
+                    && wake
+                        .pointer("/data/held_ms")
+                        .and_then(Value::as_i64)
+                        .is_some_and(|ms| ms >= held_ms)
+            })
+    })
+}
+
+pub(crate) fn session_push_wait(
+    path: &Path,
+    root: &Path,
+    slug: &str,
+    session: &str,
+    pr: u64,
+    head: &str,
+    now: i64,
+) -> bool {
+    if session.is_empty() || session == "unknown" || !tier_on(root) {
+        return false;
+    }
+    if newest_pass_row(path, slug, FRESH_MS)
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        return false;
+    }
+    let since = now - 7 * DAY_MS;
+    match (
+        rows_of(path, HELD_EVENT, slug, since),
+        rows_of(path, WAKE_EVENT, slug, since),
+    ) {
+        (Ok(holds), Ok(wakes)) => session_waits_for_wake(&holds, &wakes, session, pr, head),
+        _ => false,
+    }
+}
+
 /// The runs this tier cancelled, from its own rows. No longer the rerun
 /// gate: it attributes each rerun the pass row carries.
 fn ours(passes: &[Value]) -> HashSet<u64> {
@@ -371,6 +462,20 @@ fn stays_on_ledger(
     rerunnable(run, named) || (wait_named.contains(&run) && ours.contains(&run))
 }
 
+fn wait_cause_is_clear(cause: &[String], checks: &[Value]) -> bool {
+    let causes: Vec<_> = cause
+        .iter()
+        .filter(|name| name.as_str() != crate::pr_status::AGGREGATE_JOB)
+        .collect();
+    !causes.is_empty()
+        && causes.iter().all(|name| {
+            checks.iter().any(|row| {
+                word(row, "/name") == name.as_str()
+                    && matches!(word(row, "/bucket"), "pass" | "skipping")
+            })
+        })
+}
+
 /// The PR a push of `branch` must wait for, and the refusal sentence. A
 /// push waits only when the pass row is under 20 minutes old, its tier is
 /// full, and the branch's PR ranks below every PR in the tier.
@@ -430,7 +535,7 @@ pub(crate) fn newest_pass_row(
 /// The refusal for a push of `branch` from `cwd`, or None to push. A tier
 /// that is off never holds. A held push writes one `ci_tier_held` row,
 /// which the arm wakes from.
-pub(crate) fn push_hold(cwd: &Path, branch: &str) -> Option<String> {
+pub(crate) fn push_hold(cwd: &Path, branch: &str, git: &str) -> Option<String> {
     if !tier_on(cwd) {
         return None;
     }
@@ -440,9 +545,23 @@ pub(crate) fn push_hold(cwd: &Path, branch: &str) -> Option<String> {
     let now = crate::ci_cadence::millis_now();
     let passes = rows_of(&path, PASS_EVENT, &slug, now - FRESH_MS).ok()?;
     let (pr, sentence) = hold_reason(passes.last()?, branch, now)?;
+    let head = crate::pr_push::run_labeled(
+        "pr-push",
+        git,
+        &["rev-parse", "HEAD"],
+        cwd,
+        crate::pr_push::READ_TIMEOUT,
+    )
+    .ok()
+    .filter(|(ok, _, _)| *ok)
+    .map(|(_, out, _)| out.trim().to_string())
+    .unwrap_or_default();
+    if head.is_empty() {
+        eprintln!("pr-push: could not read HEAD; this hold cannot park the session");
+    }
     let (session_id, _) = crate::claims::resolve_identity();
     let row = json!({"slug": slug, "branch": branch, "pr": pr,
-        "cwd": cwd.to_string_lossy(), "session_id": session_id});
+        "cwd": cwd.to_string_lossy(), "session_id": session_id, "head": head});
     let emitter = crate::events::EventEmitter::new(path, "rust");
     if let Err(e) = emitter.emit(HELD_EVENT, &row) {
         eprintln!("pr-push: the {HELD_EVENT} row did not land ({e}); no wake for this hold");
@@ -714,14 +833,62 @@ fn pass_repo(root: &Path, slug: &str, path: &Path) -> Result<(), String> {
     let passes = rows_of(path, PASS_EVENT, slug, now - DAY_MS)?;
     let ours = ours(&passes);
     let (named, wait_named) = named_cancels(path, slug, now - DAY_MS)?;
-    for (_, head) in &mut ranked {
+    let wait_rows = rows_of(path, "ci_wait_cancel", slug, now - DAY_MS)?;
+    for ((_, head), (pr, sha)) in ranked.iter_mut().zip(&shas) {
+        let has_wait_run = head.cancelled.iter().any(|run| wait_named.contains(run));
+        if !head.failed && has_wait_run {
+            if let Ok(rows) = crate::pr_push::read_checks_rows("gh", root, sha) {
+                let latest = crate::check_supersession::latest_per_name(&Value::Array(rows));
+                let checks = latest.as_array().cloned().unwrap_or_default();
+                let causes: std::collections::HashMap<u64, Vec<String>> = wait_rows
+                    .iter()
+                    .filter(|row| {
+                        row.pointer("/data/pr").and_then(Value::as_u64) == Some(*pr)
+                            && word(row, "/data/head") == sha
+                    })
+                    .flat_map(|row| {
+                        let cause = row
+                            .pointer("/data/cause")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect::<Vec<_>>();
+                        row.pointer("/data/runs")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter(|post| post["ok"] == json!(true))
+                            .filter_map(|post| post["run"].as_u64())
+                            .map(move |run| (run, cause.clone()))
+                    })
+                    .collect();
+                head.cancelled.retain(|run| {
+                    stays_on_ledger(*run, &named, &wait_named, &ours)
+                        || causes
+                            .get(run)
+                            .is_some_and(|cause| wait_cause_is_clear(cause, &checks))
+                });
+                continue;
+            }
+        }
         head.cancelled
             .retain(|run| stays_on_ledger(*run, &named, &wait_named, &ours));
     }
     // Each merge-queue-gate run in flight holds one slot.
     let slots = SIZE.saturating_sub(gates);
     let approved = approved_heads(root, slug, &ranked, &shas);
-    let plan = plan(&ranked, slots, &approved);
+    let holders: HashSet<u64> = passes
+        .last()
+        .filter(|row| crate::ci_cadence::ts_ms(row).is_some_and(|ts| now - ts < FRESH_MS))
+        .and_then(|row| row.pointer("/data/active"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .collect();
+    let plan = plan(&ranked, slots, &approved, &holders);
     let cancelled = act(root, &plan.cancel, "cancel", "ci_tier");
     // A full rerun: a cancelled run has no failed job for rerun-failed-jobs.
     let rerun = attribute_reruns(act(root, &plan.rerun, "rerun", "ci_tier"), &ours);
@@ -793,7 +960,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     }
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "ci_tier", INTERVAL);
         if let Err(error) = run_pass(&home) {
             eprintln!("ci-tier: {error}");
         }

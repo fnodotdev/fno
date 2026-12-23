@@ -17,6 +17,62 @@ pub(super) fn make_fingerprint(
     format!("{head_sha}|{pr_state}|{ci_conclusion}|{latest_ts}")
 }
 
+/// Observe edits without writing Git's index or including ignored runtime journals.
+pub(super) fn working_tree_digest(git_bin: &str, cwd: &Path) -> Option<String> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::process::Command;
+
+    let read = |args: &[&str]| {
+        let mut command = Command::new(git_bin);
+        command
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .current_dir(cwd)
+            .args(args);
+        let output = crate::bounded_cmd::output_with_timeout(command, 5)?;
+        output.status.success().then_some(output.stdout)
+    };
+    let mut digest = blake3::Hasher::new();
+    for args in [
+        vec!["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        vec![
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--binary",
+            "HEAD",
+            "--",
+        ],
+    ] {
+        let bytes = read(&args)?;
+        digest.update(&(bytes.len() as u64).to_le_bytes());
+        digest.update(&bytes);
+    }
+    let untracked = read(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+    for name in untracked
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+    {
+        let path = cwd.join(OsStr::from_bytes(name));
+        let kind = path.symlink_metadata().ok()?.file_type();
+        let bytes = if kind.is_symlink() {
+            std::fs::read_link(&path)
+                .ok()?
+                .as_os_str()
+                .as_bytes()
+                .to_vec()
+        } else if kind.is_file() {
+            std::fs::read(&path).ok()?
+        } else {
+            return None;
+        };
+        digest.update(&(name.len() as u64).to_le_bytes());
+        digest.update(name);
+        digest.update(&(bytes.len() as u64).to_le_bytes());
+        digest.update(&bytes);
+    }
+    Some(digest.finalize().to_hex().to_string())
+}
+
 /// Default debounce window: an unchanged fingerprint seen again inside this many
 /// seconds is the SAME observation, not a new one. The streak counts independent
 /// observations of an unchanged world, not stop-hook fires -- a session taking
@@ -187,6 +243,18 @@ pub(super) fn read_prior_fires(
         .unwrap_or(0);
 
     (total, consecutive, last_fp, streak_window_secs)
+}
+
+/// When the session's last stop declared this same wait, that stop's stamp.
+/// Only the newest row counts: any other stop in between is a changed reply.
+pub(super) fn repeated_wait(fires: Option<&SessionFires>, key: &str) -> Option<String> {
+    let row: Value = serde_json::from_str(fires?.newest_first.first()?).ok()?;
+    (row.pointer("/data/wait_key").and_then(Value::as_str) == Some(key)).then(|| {
+        row.pointer("/ts")
+            .and_then(Value::as_str)
+            .unwrap_or("an earlier stop")
+            .to_string()
+    })
 }
 
 /// The newest recorded loop_check row's `pr_state`/`ci` components for this

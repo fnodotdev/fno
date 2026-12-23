@@ -703,7 +703,7 @@ pub(crate) fn build_seams(
             .filter(|m| crate::chats::required_fields_present(&m.row))
             .map(|m| m.row.clone())
             .collect();
-        crate::mail_control_drain::unread_count(&bus_dir, &msgs, address) > 0
+        has_wake_mail(&bus_dir, &msgs, address)
     });
     let answered: Arc<dyn Fn() -> Vec<Value> + Send + Sync> = {
         let questions_path = questions_path.clone();
@@ -789,6 +789,7 @@ fn projection_rows(questions_path: &Path, mode: &str, query: &Value) -> Result<V
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("projection door spawn failed: {e}"))?;
+    crate::runtime::arm_pass::note_launch();
     use std::io::Write as _;
     if let Some(stdin) = child.stdin.as_mut() {
         let _ = stdin.write_all(query.to_string().as_bytes());
@@ -905,7 +906,9 @@ fn dispatch_walk_detached(
         .stderr(std::process::Stdio::null())
         .process_group(0)
         .spawn();
-    spawned.map(|_| ()).map_err(|_| "walk-spawn-failed")
+    spawned
+        .map(|_| crate::runtime::arm_pass::note_launch())
+        .map_err(|_| "walk-spawn-failed")
 }
 
 /// The walk binary: this daemon's own executable, so a drift-retired
@@ -1427,6 +1430,14 @@ fn now_epoch() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// Whether `address` holds unread mail that should wake it. A routine row
+/// waits for the next prompt's drain and never wakes.
+pub(crate) fn has_wake_mail(bus_dir: &Path, msgs: &[Value], address: &str) -> bool {
+    crate::mail_control_drain::unread_messages(bus_dir, msgs, address)
+        .iter()
+        .any(|m| m.pointer("/routine").and_then(Value::as_bool) != Some(true))
 }
 
 fn iso_stamp(epoch: i64) -> String {

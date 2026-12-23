@@ -370,6 +370,12 @@ pub fn problems(item: &AttentionItem) -> Vec<String> {
 }
 
 impl AttentionItem {
+    pub(crate) fn is_permission_ask(&self) -> bool {
+        self.subject
+            .as_deref()
+            .is_some_and(|s| s.contains(crate::thread_permission::SUBJECT_MARK))
+    }
+
     /// `ready` and `missing` derived from [`problems`], so the gate and the
     /// message the asker receives can never disagree.
     pub fn seal_readiness(&mut self) {
@@ -481,6 +487,10 @@ fn strip_marker_bracket(line: &str) -> &str {
         Some(ch) if ch.is_whitespace() => after.trim_start(),
         Some(_) => line,
     }
+}
+
+pub(crate) fn question_item(row: &Value, ts: &str) -> Option<AttentionItem> {
+    item_from_question_row(row, ts)
 }
 
 /// Build one item from an `operator_question` row (`data` fields read
@@ -1169,12 +1179,19 @@ pub fn answered(journals_raw: &str, now: u64) -> Vec<Answered> {
                     row.get("data").and_then(|d| d.get("words")),
                     row.get("data").and_then(|d| d.get("done")),
                 ) {
-                    (Some(Value::Number(n)), _, _) => {
+                    (Some(Value::Number(n)), words, _) => {
                         let n = n.as_u64().unwrap_or(0) as usize;
-                        item.as_ref()
+                        let text = item
+                            .as_ref()
                             .and_then(|i| i.options.get(n.saturating_sub(1)))
                             .map(|o| o.text.clone())
-                            .unwrap_or_else(|| format!("option {n}"))
+                            .unwrap_or_else(|| format!("option {n}"));
+                        match words {
+                            Some(Value::String(w)) if !w.is_empty() => {
+                                format!("{text} - notes: {w}")
+                            }
+                            _ => text,
+                        }
                     }
                     (_, Some(Value::String(w)), _) if !w.is_empty() => w.clone(),
                     (_, _, Some(Value::Bool(true))) => "done".to_string(),

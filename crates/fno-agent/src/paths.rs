@@ -9,8 +9,10 @@
 //!   registry.json            registry (schema v4)
 //!   registry-snapshots/      rolling pre-write copies kept by update_registry
 //!   events.jsonl             operator-facing audit log
-//!   route-settings/          --settings floors the spawn arms write (0600,
-//!                            content-addressed; read by claude, not by us)
+//!   route-settings/          model-scrub-<digest>.json --settings floors the
+//!                            spawn arms write (0600, content-addressed; read
+//!                            by claude, not by us). Route overlays live under
+//!                            the state root's route-settings/, not here
 //!   supervisor.sock          daemon's client-facing socket (mode 0600)
 //!   <short_id>/
 //!     state.json             per-agent state (schema v1)
@@ -471,6 +473,16 @@ impl AgentsHome {
     /// public half.
     pub fn remote_daemon_key(&self) -> PathBuf {
         self.remote_dir().join("daemon.key")
+    }
+
+    /// The remote audit trail (0600): pairings, revokes, session opens and
+    /// refusals of the door and the gateway.
+    pub fn remote_audit_jsonl(&self) -> PathBuf {
+        self.remote_dir().join("audit.jsonl")
+    }
+
+    pub fn remote_ledger_json(&self) -> PathBuf {
+        self.remote_dir().join("acts.json")
     }
 
     /// Paired devices and open pairing offers (0600).
