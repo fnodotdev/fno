@@ -75,7 +75,7 @@ A row is quoted far more often than it is read in the list, and a quoted row car
 |---|---|---|
 | `decided_by` | stamped from the ambient session, always, when one resolves | who recorded the ruling. This is the field to trust. It cannot be typed. |
 | `attested_by` | only a caller with no session identity AND a terminal on stdin | a name a person stood behind, rather than a handle a process stamped |
-| `proven` | the question board and `outstanding clear`, on an answer in the user's name | `true` when the lane that recorded it proves the user. It is not proof of a trust store row, so no gate reads it. An older answer has no field, and the listing prints `before proof`. See [which answers prove the user](authorized-merge.md#which-answers-prove-the-user). |
+| `proven` | the question board and `outstanding clear`, on an answer in the user's name | `true` when the lane that recorded it proves the user. It is not proof of a trust store row, so a gate must read the trust store instead. An older answer has no field, and the listing prints `before proof`. See [which answers prove the user](authorized-merge.md#which-answers-prove-the-user). |
 | `needs_board` | the needs door, on a paired device answer | `true` when the question asks for a merge grant or a retraction. The device can give neither, so the user answers again on the board. |
 | `relayed_by` | filled from `--decided-by` when the caller is not the decider | a name the caller supplied for someone else. A claim, not a stamp. |
 | `session_provenance` | every decide door, when the caller resolves as a session | the full session id, the harness, the transcript path, and the user turn the row answers. `fno inbox decisions <subject> --provenance` prints it. |
