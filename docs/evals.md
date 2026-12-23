@@ -7,18 +7,20 @@ A live-execution eval harness: give the pipeline a known task, run it, grade the
 **Capability vs regression tiers.** Every bank task declares `tier: capability | regression`.
 
 - `capability` - a hill to climb: a hard task the pipeline currently fails. Failures are informational, not alarms.
-- `regression` - must stay ~100%: a task that used to pass and must keep passing (e.g. the CLI starts, a known-flaky suite is green). Any regression-tier task below 100% fires the **regression alarm**.
+- `regression` - must stay ~100%: a task that used to pass and must keep passing (e.g. the CLI starts). Any regression-tier task below 100% fires the **regression alarm**.
+
+A task that compiles our own crates does not belong in the bank. CI already builds each crate change and runs its tests. On the daemon machine the build can take longer than the task's limit, or the test door can refuse to start the test after it. Eight such tasks left the bank on 2026-12-23: six `regression` and two `capability`. Their old rows stay in the history. Weekly scores in both tiers count fewer tasks from that date.
 
 A capability task that passes its last N consecutive full runs (default 3) becomes graduation-eligible. `fno doctor evals graduate <id>` retags its YAML to `regression`. Graduation is a reviewed edit, never a silent runtime flip. After each weekly capability run, the daemon opens one PR on `evals/graduate-<date>` that retags every eligible task. A person merges it. The command alone only edits the file. When the task lives in a generated pack copy, graduation resolves the canonical plugin source. It retags source and copy together, so the bundle freshness gate stays green.
 
-**pass^k reliability.** `--repeat K` runs a task K times. The report shows `pass@1` (single-run success rate) and `pass^k` (every run passed) per task, plus a flake list (tasks that passed sometimes but not always). This turns "we re-run CI and it clears" folklore into a graded flake rate - the CI-flake regression tasks (e.g. the `loop_check` suite) are the first targets.
+**pass^k reliability.** `--repeat K` runs a task K times. The report shows `pass@1` (single-run success rate) and `pass^k` (every run passed) per task, plus a flake list (tasks that passed sometimes but not always). This turns "we re-run CI and it clears" folklore into a graded flake rate.
 
 ## Bank format
 
 Each task is one file under `evals/bank/*.yaml`. A task that grades one skill goes under `skills/<name>/evals/*.yaml` instead. `fno doctor evals run` loads both. A PR that edits a `SKILL.md` must leave a case in that skill's `evals/` folder. The same folder can hold `claude plugin eval` case directories. A case that tests one skill moves there from `evals/claude-plugin`. `claude plugin eval` refuses an eval dir inside `skills/`, because that folder holds loaded components. To run one skill's cases, copy the case directory to a plain-named folder at the repo root, such as `evalscratch/`, and run `claude plugin eval . --eval-dir evalscratch --scaffold`. The eval sandbox loads no skill from the fixture's own `.claude/skills`. On macOS it also blocks the Xcode git behind `/usr/bin/git`. A case that needs either one cannot pass there. The README in `evals/claude-plugin` still names the original cases at their old paths. A task file looks like this:
 
 ```yaml
-id: capability-add-hello-command
+id: capability-my-task
 tier: capability            # capability | regression
 prompt: |                   # optional: omit for a grade-only task (no worker step)
   <the task the worker is asked to perform>
