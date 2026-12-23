@@ -359,8 +359,8 @@ fn starve_rows() {
 #[test]
 fn journal_rows() {
     let dir = temp_dir();
-    let project = dir.join("events.jsonl");
-    let journal = Journal::new_raw(project.clone(), dir.join("global.jsonl"));
+    let (project, global) = (dir.join("events.jsonl"), dir.join("global.jsonl"));
+    let journal = Journal::new_raw(project.clone(), global.clone());
     emit_tick(
         &journal,
         "active_backlog",
@@ -371,7 +371,11 @@ fn journal_rows() {
         300,
     );
 
-    let text = crate::events::committed_journal_text(&project);
+    assert!(
+        !crate::event_store::store_path(&project).exists(),
+        "no arms readout reads a project journal"
+    );
+    let text = crate::events::committed_journal_text(&global);
     let lines: Vec<Value> = text
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())

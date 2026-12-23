@@ -100,13 +100,15 @@ run_hook() {
 }
 # shellcheck source=scripts/lib/store-bin.sh
 source "$REPO_ROOT/scripts/lib/store-bin.sh"
-events_has() { "$ROWS_BIN" doctor event rows --events "$SBX/.fno/events.jsonl" 2>/dev/null | jq -r '.[]' 2>/dev/null | grep -q "\"type\":\"$1\""; }
+# The project journal, from the resolver the hook uses.
+JOURNAL=$(cd "$SBX" && "$AGENTS_BIN" state path events)
+events_has() { "$ROWS_BIN" doctor event rows --events "$JOURNAL" 2>/dev/null | jq -r '.[]' 2>/dev/null | grep -q "\"type\":\"$1\""; }
 reset_events() {
   local store root
-  store=$("$ROWS_BIN" doctor event rows --events "$SBX/.fno/events.jsonl" --store-path-only | jq -er '.store') || return 1
+  store=$("$ROWS_BIN" doctor event rows --events "$JOURNAL" --store-path-only | jq -er '.store') || return 1
   root=$(cd "$SBX" && pwd -P)
   [[ "$store" == "$root/"* ]] || { bad "event reset escaped its sandbox"; return 1; }
-  rm -f "$SBX/.fno/events.jsonl" "$store" "$store-wal" "$store-shm"
+  rm -f "$JOURNAL" "$store" "$store-wal" "$store-shm"
 }
 
 # The hook reads the manifest from the role row's cwd space: the resolver

@@ -75,7 +75,7 @@ fn pin(question: &str) -> String {
 fn journal_text(root: &Path) -> String {
     // Writes commit to the store beside the journal; the raw file is
     // never appended, so tests read committed rows.
-    crate::events::committed_journal_text(&root.join(".fno/events.jsonl"))
+    crate::events::committed_journal_text(&crate::paths::project_journal(root))
 }
 
 const QUESTION_FILE: &str = "\

@@ -222,7 +222,7 @@ fn e2e_binary_missing_driver_binary() {
     );
 
     // No loop_unit_dispatched should be in the journal (preflight fails before dispatch).
-    let events_file = dir.path().join(".fno").join("events.jsonl");
+    let events_file = fno_agent::paths::project_journal(dir.path());
     assert_eq!(
         count_events(&events_file, "loop_unit_dispatched"),
         0,
@@ -467,7 +467,10 @@ fn lead_walk_terminates_budget_at_the_respawn_ceiling() {
         stderr.contains("respawn ceiling"),
         "names the ceiling: {stderr}"
     );
-    let events = read_jsonl(&dir.path().join(".fno").join("events.jsonl"));
+    let space = dir.path().join("spaces").join(fno_agent::paths::space_slug(
+        &fs::canonicalize(dir.path()).unwrap(),
+    ));
+    let events = read_jsonl(&space.join("events.jsonl"));
     let budget = events
         .iter()
         .find(|v| v["type"].as_str() == Some("loop_terminated"))

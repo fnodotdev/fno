@@ -1238,6 +1238,28 @@ pub fn events_path(cwd: &Path) -> PathBuf {
     path
 }
 
+/// The project event journal of the repository that holds `root`: the space
+/// journal, under the state root a sandboxed worker holds. Every linked
+/// worktree of a repo answers the same file, so a row outlives its worktree.
+/// A process with no declared state root has no space and keeps
+/// [`checkout_journal`].
+pub fn project_journal(root: &Path) -> PathBuf {
+    match space_dir_opt(root) {
+        Some(space) => space.join("events.jsonl"),
+        None => checkout_journal(root),
+    }
+}
+
+/// Where project rows landed before they moved to the space: the main
+/// checkout's own `.fno`. Read for history; new rows go to
+/// [`project_journal`].
+pub fn checkout_journal(root: &Path) -> PathBuf {
+    canonical_repo_root(root)
+        .unwrap_or_else(|| root.to_path_buf())
+        .join(".fno")
+        .join("events.jsonl")
+}
+
 /// One-shot lazy migration of a legacy `<repo>/.fno/<rel>` file onto the
 /// space, mirroring Python `paths.migrate_from_checkout`. Moves `old` to
 /// `new` when `old` exists, is not a symlink, and `new` does not; leaves a

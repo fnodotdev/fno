@@ -423,7 +423,7 @@ pub fn advance_events_path(project_root: Option<&Path>) -> Option<PathBuf> {
         return Some(PathBuf::from(pin));
     }
     match project_root {
-        Some(root) => Some(root.join(".fno").join("events.jsonl")),
+        Some(root) => Some(crate::paths::project_journal(root)),
         None => {
             let cwd = std::env::current_dir().ok()?;
             crate::paths::space_dir_opt(&cwd).map(|space| space.join("events.jsonl"))
@@ -1100,9 +1100,15 @@ pub(super) fn read_failure_events(node_cwd: Option<&str>) -> Vec<Value> {
     }
     journals.dedup();
     if let Some(cwd) = node_cwd {
-        let project = Path::new(cwd).join(".fno").join("events.jsonl");
-        if project.is_file() {
-            journals.push(project);
+        let cwd = Path::new(cwd);
+        for project in [
+            crate::paths::checkout_journal(cwd),
+            crate::paths::project_journal(cwd),
+        ] {
+            let held = project.is_file() || crate::event_store::store_path(&project).is_file();
+            if held && !journals.contains(&project) {
+                journals.push(project);
+            }
         }
     }
     let histories = journals

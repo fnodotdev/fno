@@ -1497,18 +1497,13 @@ fn spawn_needs<'scope>(
 fn needs_read(cwd: &Path) -> SourceRead {
     let home = crate::paths::AgentsHome::from_env();
     let (mut event_paths, runs_journal) = default_needs_sources(&home);
-    // The canonical checkout's journal, exactly as `run_needs`
-    // adds it: a question asked from a worktree writes the
-    // CANONICAL .fno/events.jsonl, never the worktree's. The
-    // project journal anchors on the BOARD's cwd (the caller's
-    // --cwd for an in-process reader), never the process cwd.
-    event_paths[0] = cwd.join(".fno").join("events.jsonl");
-    if let Some(root) = crate::paths::canonical_repo_root(&cwd) {
-        let canonical_events = root.join(".fno").join("events.jsonl");
-        let cwd_events = cwd.join(".fno").join("events.jsonl");
-        if canonical_events != cwd_events && !event_paths.contains(&canonical_events) {
-            event_paths.push(canonical_events);
-        }
+    // The project journal anchors on the BOARD's cwd (the caller's
+    // --cwd for an in-process reader), never the process cwd. The
+    // checkout store still holds closes from before the move.
+    event_paths[0] = crate::paths::project_journal(cwd);
+    let history = crate::paths::checkout_journal(cwd);
+    if crate::event_store::store_path(&history).is_file() && !event_paths.contains(&history) {
+        event_paths.push(history);
     }
     let since = now_secs_board().saturating_sub(crate::needs::DEFAULT_WINDOW_SECS);
     let items = crate::needs::collect_needs_items(

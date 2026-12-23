@@ -85,14 +85,21 @@ def _events(rows: list[dict], partial: str) -> str:
     return body + partial
 
 
+OURS = {"session_id": "20260512T010101Z-99999-fixaaa"}
+
+# The project journal holds every session's rows; only this session's show.
 PLAIN_EVENTS = _events(
-    [{"ts": "T1", "type": "phase_init"}, {"ts": "T2", "type": "phase_transition"}],
+    [
+        {"ts": "T0", "type": "phase_init", "data": {"session_id": "someone-else"}},
+        {"ts": "T1", "type": "phase_init", "data": OURS},
+        {"ts": "T2", "type": "phase_transition", "data": OURS},
+    ],
     '{"ts":"T3","type":"phase_truncated_marker_xyz',
 )
 
 TERMINATION_EVENTS = _events(
     [
-        {"ts": "T1", "type": "phase_init"},
+        {"ts": "T1", "type": "phase_init", "data": OURS},
         {
             "ts": "T2",
             "type": "termination",
@@ -100,6 +107,11 @@ TERMINATION_EVENTS = _events(
                 "session_id": "20260512T010101Z-99999-fixaaa",
                 "termination_reason": "DonePRGreen",
             },
+        },
+        {
+            "ts": "T4",
+            "type": "termination",
+            "data": {"session_id": "someone-else", "reason": "Budget"},
         },
     ],
     '{"ts":"T3","type":"phase_truncated_marker_xyz',

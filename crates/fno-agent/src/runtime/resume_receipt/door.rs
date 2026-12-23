@@ -488,11 +488,15 @@ fn run_validate(args: &[String]) -> i32 {
         record.map(|r| r.holder).filter(|h| !h.is_empty())
     };
 
-    let events_path = value_of(&pairs, "--events")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| wt.join(".fno").join("events.jsonl"));
+    let journals = match value_of(&pairs, "--events") {
+        Some(path) => vec![PathBuf::from(path)],
+        None => vec![
+            crate::paths::checkout_journal(&wt),
+            crate::paths::project_journal(&wt),
+        ],
+    };
     // The store beside the journal answers even when no journal file exists.
-    let node_events: Vec<Value> = revalidate::read_node_events(&[events_path])
+    let node_events: Vec<Value> = revalidate::read_node_events(&journals, node)
         .into_iter()
         .filter(|e| revalidate::event_node(e) == Some(node))
         .collect();
