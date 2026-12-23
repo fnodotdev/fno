@@ -129,7 +129,6 @@ pub enum Action {
     ToggleKeySheet,
     /// Open or close one chat thinking row.
     ToggleChat(usize),
-    /// A mail band, card, reply or panel action.
     Mail(MailAct),
     /// Open the sheet of one chat tool call.
     OpenSheet(usize),
@@ -333,7 +332,6 @@ pub struct Root {
     /// The composer's draft and its send state.
     pub(super) board_draft: Draft,
     pub(super) mail: Option<MailState>,
-    /// Unread mail rows; `None` when the read broke and the badge hides.
     pub(super) mail_unread: Option<Vec<fno::app_api::mail_door::UnreadRow>>,
     /// The persisted fold keys (workspace cwds, or names when the cwd is
     /// empty); absence means open.
