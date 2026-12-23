@@ -818,7 +818,9 @@ fn git_discovery_redirected() -> bool {
 /// saturated the per-user process table. Git stops at a filesystem boundary by
 /// default; so does this walk, handing the question back to git there.
 fn probe_repo(cwd: &Path) -> RepoProbe {
-    if !cwd.is_absolute() {
+    // Git reads an empty `-C` as the current folder. A relative path needs no
+    // git: the real path below is what git would climb.
+    if cwd.as_os_str().is_empty() {
         return RepoProbe::Unsure;
     }
     match std::fs::metadata(cwd) {
