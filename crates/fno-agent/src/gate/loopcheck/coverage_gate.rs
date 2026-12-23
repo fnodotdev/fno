@@ -803,10 +803,12 @@ fn ordinary_verdict<P: Probes>(
     let (row_value, events_text) = std::thread::scope(|scope| {
         let journal = scope.spawn(crate::runtime::arm_pass::inherit_work(|| {
             timed("coverage: review_journal_text", || {
-                review_journal_text(
+                pr_review_journal_text(
                     &inputs.project_events,
                     &inputs.global_events,
                     &inputs.repo_slug,
+                    &facts_head_ref,
+                    &head,
                 )
             })
         }));
@@ -1028,11 +1030,15 @@ PR merges on green CI; the operator lever is config.review.max_rounds"
     // the generic "0 reviewed" text that taught the loop to re-review.
     if failed == "uncovered"
         && !disposition_named.is_empty()
-        && events_text
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|val| val.get("type").and_then(Value::as_str) == Some("review_attestation"))
-            .any(|val| val.pointer("/data/verdict").and_then(Value::as_str) != Some("pass"))
+        && review_journal_text(
+            &inputs.project_events,
+            &inputs.global_events,
+            &inputs.repo_slug,
+        )
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|val| val.get("type").and_then(Value::as_str) == Some("review_attestation"))
+        .any(|val| val.pointer("/data/verdict").and_then(Value::as_str) != Some("pass"))
     {
         let remaining = rounds_remaining_note(rounds, max_rounds);
         let note = join_notes(Some(&remaining));

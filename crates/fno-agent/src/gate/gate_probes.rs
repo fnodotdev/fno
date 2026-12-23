@@ -654,17 +654,78 @@ pub(crate) fn merge_result_verdict(
             "could not resolve the canonical repo root for the merge-result script".into(),
         );
     };
-    run_merge_script(&top, &format!("origin/{base}"), head_oid, cwd)
+    let base_rev = format!("origin/{base}");
+    let merge = || run_merge_script(&top, &base_rev, head_oid, cwd);
+    if reads == RefReads::Live {
+        return merge();
+    }
+    let memo = crate::agents_config::pr_status_cache_dir(cwd)
+        .map(|dir| dir.join(format!("merge-result-{}.json", facts.number)));
+    let script = std::fs::read(merge_script(&top)).unwrap_or_default();
+    let base_oid = rev(cwd, &base_rev, run);
+    match memo {
+        Some(memo) if !base_oid.is_empty() && !script.is_empty() => {
+            let script = blake3::hash(&script).to_hex();
+            remembered_merge(&memo, &format!("{base_oid} {head_oid} {script}"), merge)
+        }
+        _ => merge(),
+    }
+}
+
+/// One preview's merge-result answer and the inputs it holds for.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct MergeMemo {
+    inputs: String,
+    verdict: String,
+    reason: String,
+}
+
+/// How long a preview reuses an answer: the lint tools can change under it.
+const MERGE_MEMO_MAX: Duration = Duration::from_secs(3_600);
+
+/// The answer for `inputs`, from `memo` when it holds one. The script's answer
+/// is a pure read of two commits, and a status read repeats it each minute
+/// while neither moves. An `unknown` is never kept.
+fn remembered_merge(
+    memo: &Path,
+    inputs: &str,
+    merge: impl FnOnce() -> (String, String),
+) -> (String, String) {
+    let fresh = std::fs::metadata(memo)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < MERGE_MEMO_MAX));
+    let held = std::fs::read(memo)
+        .ok()
+        .filter(|_| fresh)
+        .and_then(|bytes| serde_json::from_slice::<MergeMemo>(&bytes).ok())
+        .filter(|held| held.inputs == inputs);
+    if let Some(held) = held {
+        return (held.verdict, held.reason);
+    }
+    let (verdict, reason) = merge();
+    if verdict != "unknown" {
+        let row = MergeMemo {
+            inputs: inputs.to_string(),
+            verdict: verdict.clone(),
+            reason: reason.clone(),
+        };
+        let staged = memo.with_extension(format!("{}.tmp", std::process::id()));
+        if serde_json::to_vec(&row).is_ok_and(|row| std::fs::write(&staged, row).is_ok()) {
+            std::fs::rename(&staged, memo).ok();
+        }
+    }
+    (verdict, reason)
+}
+
+fn merge_script(top: &str) -> PathBuf {
+    Path::new(top).join("scripts/ci/check-merge-result.sh")
 }
 
 /// The static step: the repo's own `check-merge-result.sh` (merge-tree +
 /// repo-wide ruff + mypy on the merged tree), bounded at the command's 180s and
 /// resolved against the canonical checkout's `cli/` the way the command does.
 fn run_merge_script(top: &str, base_rev: &str, head_oid: &str, cwd: &Path) -> (String, String) {
-    let script = PathBuf::from(top)
-        .join("scripts")
-        .join("ci")
-        .join("check-merge-result.sh");
+    let script = merge_script(top);
     let on_path = |tool: &str| {
         std::env::var_os("PATH")
             .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(tool).is_file()))

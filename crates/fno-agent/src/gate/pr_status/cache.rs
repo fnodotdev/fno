@@ -911,6 +911,16 @@ pub(crate) fn newest_row(dir: &Path, slug_key: &str, pr: &str) -> Option<Value> 
         })
 }
 
+/// The PR's head branch, from a row young enough to serve.
+pub(crate) fn fresh_branch(cwd: &Path, pr: u64) -> Option<String> {
+    let slug =
+        crate::gate::loopcheck::pr_read::session_node_pr_repo(cwd, pr).or_else(|| git_slug(cwd))?;
+    let row = newest_row(&cache_dir(cwd)?, &slug.replace('/', "--"), &pr.to_string())?;
+    let branch = row.pointer("/branch").and_then(Value::as_str)?;
+    (now_secs() - num(&row, "ts") < row_ttl(&row, false) && !branch.is_empty())
+        .then(|| branch.to_string())
+}
+
 /// A row's head, from the payload it was written from.
 fn row_head(row: &Value) -> Option<&str> {
     row.pointer("/output/head").and_then(Value::as_str)
@@ -1309,6 +1319,7 @@ fn live_through(
             "checkout_repo": git_slug(cwd).unwrap_or_default(),
             "freeze_store": crate::pr_status_facts::freeze_store_word(),
             "architect": {"repo": repo, "material": material},
+            "branch": pulls.and_then(|p| p.get("headRefName")),
         });
         write_row(dir, key, &row);
         let slug_key = slug.replace('/', "--");

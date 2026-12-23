@@ -553,3 +553,23 @@ fn only_a_preview_reuses_a_fetched_base_and_a_local_head() {
     head_code.set(128);
     assert_eq!(asked(RefReads::Reuse), ["head"], "the head is not here");
 }
+
+#[test]
+fn a_preview_remembers_a_settled_merge_answer_for_the_same_inputs_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let memo = dir.path().join("merge-result-9.json");
+    let runs = std::cell::Cell::new(0);
+    let ask = |inputs: &str, verdict: &str| {
+        remembered_merge(&memo, inputs, || {
+            runs.set(runs.get() + 1);
+            (verdict.to_string(), "why".to_string())
+        })
+        .0
+    };
+    assert_eq!(ask("b1 h1 s", "unknown"), "unknown");
+    assert_eq!(ask("b1 h1 s", "red"), "red", "an unknown is asked again");
+    assert_eq!(ask("b1 h1 s", "ok"), "red", "the same inputs answer alike");
+    assert_eq!(runs.get(), 2);
+    assert_eq!(ask("b2 h1 s", "ok"), "ok", "a moved base asks again");
+    assert_eq!(runs.get(), 3);
+}
