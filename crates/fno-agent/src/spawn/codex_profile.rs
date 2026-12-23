@@ -184,9 +184,11 @@ pub(crate) fn resume_config(definition: &Value) -> Map<String, Value> {
 
 /// The command that loads a saved thread on the shared server before a pane
 /// resumes it there. codex takes no profile on a remote resume, and a server
-/// that dropped the thread refuses one without a definition.
+/// that dropped the thread refuses one without a definition. The command does
+/// nothing for a thread without the profile, so no codex runs here to ask its
+/// version: the mux composes a pane on its core loop.
 pub(crate) fn load_command(argv: &[String]) -> Option<Vec<String>> {
-    if !supported() {
+    if !cfg!(target_os = "macos") || cfg!(test) {
         return None;
     }
     let thread = remote_resume_thread(argv)?;
