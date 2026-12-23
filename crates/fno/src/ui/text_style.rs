@@ -60,8 +60,9 @@ impl TextStyle {
     /// `(fg, bg, flags)` of this level under `t`. Every level but `Section`
     /// and `Lane` (the configured lane color) follows the emulator's palette
     /// (attributes and palette indexes, never a fixed color), so the same
-    /// render reads on a dark and a light ground. Index 8, not the DIM flag: DIM washes the default fg out on a
-    /// light terminal, while index 8 stays a readable gray under both.
+    /// render reads on a dark and a light ground. Index 8, not the DIM flag:
+    /// DIM washes the default fg out on a light terminal, while index 8 stays
+    /// a readable gray under both.
     pub fn resolve(self, t: &Theme) -> (Color, Color, u8) {
         let d = Color::Default;
         match self {
