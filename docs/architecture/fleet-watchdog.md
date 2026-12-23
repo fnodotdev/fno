@@ -78,6 +78,7 @@ A resume can outlast the 30 seconds the `watchdog` phase gets. A phase cut kills
 2. The session is read again just before the start. A new turn stops the start, and so does a person's turn in the last 30 minutes. A park, a halt, a node hold or a ruling stops it too. So does a source that cannot be read.
 3. The next pass looks for proof. For a reroute or a return, that is the wake message in the transcript. For a signed-out session it is a new process.
 4. A start with no process and no proof is a refusal. So is a start that still runs after 15 minutes. The lead gets one mail with the command that brings the session back. The watchdog does not try that session again for 24 hours.
+5. A signed-out session that came back is left alone until its next turn. Its transcript still ends in the signed-out reply.
 
 `fno do pr watch status` shows an open or failed restart. The last restart's output is in `recovery/watchdog-restart.log`.
 

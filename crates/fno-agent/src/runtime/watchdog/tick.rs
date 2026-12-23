@@ -152,7 +152,8 @@ fn restart_lane(
         host: None,
     };
     let mut wants = super::stranded::return_wants(rows, &last_turn, &alive, now);
-    let signed_out = signed_out_rows(rows, entries);
+    let mut signed_out = signed_out_rows(rows, entries);
+    signed_out.retain(|(row, _)| !super::restart::revived(&row.row_id, last_turn(&row.row_id)));
     wants.extend(signed_out.iter().map(|(row, _)| Want {
         host: pid_of(&row.row_id),
         ..want(Kind::SignedOut, row)

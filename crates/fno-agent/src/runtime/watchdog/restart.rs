@@ -24,6 +24,8 @@ use std::process::Stdio;
 const GIVE_UP_AFTER_S: f64 = 900.0;
 /// A session whose restart failed gets no second one for a day.
 const FORGET_AFTER_S: f64 = 24.0 * 3600.0;
+/// How long a restart that worked is remembered.
+const REVIVED_FOR_S: f64 = 30.0 * 24.0 * 3600.0;
 /// A person who typed this recently still has the session.
 const TYPED_WINDOW_S: i64 = 30 * 60;
 
@@ -74,6 +76,9 @@ struct Failed {
 struct Journal {
     open: Option<Open>,
     failed: BTreeMap<String, Failed>,
+    /// When each signed-out session was proved back. Its transcript still ends
+    /// in the signed-out reply until somebody types.
+    revived: BTreeMap<String, f64>,
 }
 
 /// The world one pass reads and changes, so a test can stand in for it.
@@ -120,6 +125,9 @@ pub(crate) fn pass(
     journal
         .failed
         .retain(|_, failed| now_s - failed.epoch < FORGET_AFTER_S);
+    journal
+        .revived
+        .retain(|_, epoch| now_s - *epoch < REVIVED_FOR_S);
     if let Some(open) = journal.open.take() {
         let back = (seams.back)(&open);
         let young = now_s - open.started_epoch < GIVE_UP_AFTER_S;
@@ -127,10 +135,17 @@ pub(crate) fn pass(
             return Ok(None);
         }
         (seams.tell)(&open.want, back);
+        let Want {
+            kind,
+            session,
+            name,
+            ..
+        } = open.want;
         if !back {
-            let Want { session, name, .. } = open.want;
             let epoch = now_s;
             journal.failed.insert(session, Failed { name, epoch });
+        } else if kind == Kind::SignedOut {
+            journal.revived.insert(session, now_s);
         }
         save(path, &journal)?;
     }
@@ -195,6 +210,20 @@ pub(crate) fn run(
         eprintln!("pr-watch: watchdog restart journal: {error}");
         None
     })
+}
+
+/// Did a restart already bring this signed-out session back, with no turn since?
+/// An unreadable journal says no: the operator is still told, and [`pass`]
+/// starts nothing on it.
+pub(crate) fn revived(session: &str, last_turn: Option<f64>) -> bool {
+    revived_in(&journal_path(), session, last_turn)
+}
+
+fn revived_in(path: &Path, session: &str, last_turn: Option<f64>) -> bool {
+    let revived = load(path).unwrap_or_default().revived;
+    revived
+        .get(session)
+        .is_some_and(|epoch| last_turn.is_some_and(|turn| turn <= *epoch))
 }
 
 /// A message is proved by its own record in the transcript. A signed-out

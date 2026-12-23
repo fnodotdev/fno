@@ -68,11 +68,28 @@ fn a_start_is_proved_by_a_later_pass_and_no_session_is_started_twice() {
     assert_eq!(*told.borrow(), answers);
     assert_eq!(*started.borrow(), ["a", "a", "b"]);
 
+    // A signed-out session that came back still ends in its signed-out reply.
+    let mut c = want("c");
+    c.kind = Kind::SignedOut;
+    let only_c = |now: f64| pass(&path, std::slice::from_ref(&c), now, &seams).expect("journal");
+    running.set(false);
+    assert_eq!(only_c(3000.0).as_deref(), Some("c"));
+    assert!(!revived_in(&path, "c", Some(100.0)), "not proved yet");
+    back.set(true);
+    held.set(true);
+    assert_eq!(only_c(3300.0), None);
+    assert!(revived_in(&path, "c", Some(100.0)));
+    assert!(
+        !revived_in(&path, "c", Some(3400.0)),
+        "a new turn asks again"
+    );
+
+    held.set(false);
     std::fs::write(&path, "{torn").expect("write");
     assert!(pass(&path, &wants, 9000.0, &seams).is_err());
     assert_eq!(
         started.borrow().len(),
-        3,
+        4,
         "an unreadable journal starts nothing"
     );
 }
