@@ -153,12 +153,15 @@ fn no_place_the_resolver_knows_is_writable_but_the_workers_own_worktree() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let repo = root.join("repo");
-    std::fs::create_dir_all(repo.join(".fno")).unwrap();
     std::fs::create_dir_all(root.join("state/spaces")).unwrap();
     // The claims store sits in a second state root, which is granted too.
-    std::fs::create_dir_all(root.join("claims/.fno/spaces")).unwrap();
-    let claims = root.join("claims");
-    let _claims = crate::claims::EnvVarGuard::set("FNO_CLAIMS_ROOT", claims.to_str().unwrap());
+    let other = root.join("other");
+    let _claims = crate::claims::EnvVarGuard::set("FNO_CLAIMS_ROOT", other.to_str().unwrap());
+    let claims = crate::claims_root::global_claims_dir().unwrap();
+    let second = claims.parent().unwrap();
+    std::fs::create_dir_all(second.join("spaces")).unwrap();
+
+    std::fs::create_dir_all(repo.join(".fno")).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["config", "user.email", "t@t"]);
     git(&repo, &["config", "user.name", "t"]);
@@ -204,9 +207,9 @@ fn no_place_the_resolver_knows_is_writable_but_the_workers_own_worktree() {
                         "{config}{harness:?} {other}"
                     );
                 }
-                for state in ["state", "claims/.fno"] {
+                for state in [&root.join("state"), second] {
                     for base in ["spaces/worktrees", "worktrees"] {
-                        let other = root.join(state).join(base).join("b/w/.git");
+                        let other = state.join(base).join("b/w/.git");
                         assert_eq!(access(&profile, other.to_str().unwrap()), "read");
                     }
                 }
