@@ -298,6 +298,13 @@ echo open tmpdir; echo asked
     assert_eq!(Open::saved(&repo, had), kept);
     assert_eq!(Open::saved(&repo, OPEN), OPEN);
     assert_eq!(Open::recorded(None), Open::default());
+    // No answer closes its temp folders, never the network it had.
+    crate::write_exec_stub(tmp.path(), "codex", "#!/bin/sh\nexit 1\n");
+    let unanswered = Open {
+        network: true,
+        ..Open::default()
+    };
+    assert_eq!(Open::saved(&repo, OPEN), unanswered);
 
     // A later folder list replaces the one before it.
     let lists = [

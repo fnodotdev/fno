@@ -223,11 +223,12 @@ impl Typed {
 /// codex's older sandbox table.
 const TABLE: &str = "sandbox_workspace_write";
 
-/// The check that [`Open::asked`] runs inside the older sandbox.
-const ASK: &str = r#"try() { f=$(mktemp "$2/fno-ask.XXXXXX") && rm "$f" && echo "open $1"; }
-try slash_tmp /tmp
-# Below /tmp an open TMPDIR says nothing about its own setting.
-case "$TMPDIR" in /tmp*|/private/tmp*) ;; *) try tmpdir "$TMPDIR" ;; esac
+/// The check that [`Open::answer`] runs inside the older sandbox. Its `TMPDIR`
+/// is a new folder in a new folder. When the outer one is open too, something
+/// else opened both, and that says nothing about the temp folder setting.
+const ASK: &str = r#"try() { f=$(mktemp "$1/fno-ask.XXXXXX") && rm "$f"; }
+try /tmp && echo "open slash_tmp"
+try "$TMPDIR" && ! try "${TMPDIR%/*}" && echo "open tmpdir"
 (exec 3<>/dev/udp/127.0.0.1/9) && echo "open network"
 echo asked"#;
 
@@ -250,7 +251,12 @@ impl Open {
     /// codex's own answer for a worker in `cwd` with these typed settings: only
     /// codex knows its config layers, their order and which it trusts.
     fn answer(cwd: &Path, settings: &[String]) -> Option<Self> {
-        let mut argv = vec!["codex".to_string(), "sandbox".into()];
+        let own = tempfile::Builder::new().prefix("fno-ask-").tempdir().ok()?;
+        let inner = own.path().join("in");
+        std::fs::create_dir(&inner).ok()?;
+        let tmpdir = format!("TMPDIR={}", inner.display());
+        let mut argv = vec!["/usr/bin/env".to_string(), tmpdir];
+        argv.extend(["codex", "sandbox"].map(String::from));
         let mode = r#"sandbox_mode="workspace-write""#.to_string();
         for setting in std::iter::once(&mode).chain(settings) {
             argv.extend(["-c".to_string(), setting.clone()]);
@@ -262,8 +268,8 @@ impl Open {
         if !has("asked") {
             let reason = error.lines().next().unwrap_or("no answer");
             eprintln!(
-                "sandbox-probe: codex did not say what your sandbox settings allow ({reason}); a \
-                 new worker gets no temp folder"
+                "sandbox-probe: codex did not say what your sandbox settings allow ({reason}); the \
+                 temp folders stay closed for this worker"
             );
             return None;
         }
@@ -278,7 +284,7 @@ impl Open {
     /// config can close a temp folder since then. The network was typed on the
     /// first launch, and codex does not know it here.
     pub(crate) fn saved(cwd: &Path, had: Self) -> Self {
-        let now = Self::answer(cwd, &[]).unwrap_or(had);
+        let now = Self::asked(cwd, &[]);
         Self {
             slash_tmp: had.slash_tmp && now.slash_tmp,
             tmpdir: had.tmpdir && now.tmpdir,
