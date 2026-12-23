@@ -1103,91 +1103,99 @@ fn the_once_note_outlives_a_scope_exit() {
     assert_eq!(load_noted(&home, "../escape"), Noted::default());
 }
 
-#[test]
-fn a_refused_send_types_the_text_then_journals_one_delivery_row() {
-    let mut rows: Vec<(String, String, String)> = Vec::new();
-    let mut calls: Vec<Vec<String>> = Vec::new();
-    let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
-        calls.push(argv.to_vec());
-        if argv.get(2).is_some_and(|step| step == "mail") {
-            (1, String::new(), "refused".into())
-        } else {
-            (0, String::new(), String::new())
-        }
-    };
-    let mut journal = |sender: &str, sid: &str, text: &str| -> Option<String> {
-        rows.push((sender.into(), sid.into(), text.into()));
-        Some("fmail-0123456789ab".to_string())
-    };
-    let (landed, via) = wake_with_text_journaling(
-        "s-1",
-        false,
-        "body",
-        "fno/notice-router",
-        &mut runner,
-        &mut journal,
-    );
-    assert_eq!((landed, via), (true, "resume"));
-    assert_eq!(
-        rows,
-        vec![("fno/notice-router".into(), "s-1".into(), "body".into())]
-    );
-    let resume = calls.last().expect("the wake resume ran");
-    assert!(!resume.iter().any(|a| a == "--message-already-queued"));
-    assert!(resume.iter().any(|a| a == "body"));
+/// The text a resume argv carries.
+fn resume_turn(argv: &[String]) -> String {
+    let at = argv.iter().position(|arg| arg == "--message");
+    at.and_then(|at| argv.get(at + 1))
+        .cloned()
+        .expect("the wake resume carries a message")
 }
 
 #[test]
-fn a_send_that_printed_an_id_never_journals_a_second_row() {
+fn a_resumed_wake_carries_one_header_the_store_backs() {
+    let _root = crate::paths::DeclaredRoot::declare("wake-header");
+    let mut turns: Vec<String> = Vec::new();
     let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
         if argv.get(2).is_some_and(|step| step == "mail") {
-            (
+            return (1, String::new(), "refused".into());
+        }
+        let turn = resume_turn(argv);
+        let id = crate::mail_header::delivered_msg_id(&turn).expect("the turn names its mail id");
+        // The claude resume refuses a header the store does not back, so the
+        // row stands before the resume runs.
+        assert_eq!(
+            crate::chats::message_sender(&id).as_deref(),
+            Some("fno/notice-router")
+        );
+        turns.push(turn);
+        // The first resume fails, and the next pass sends the same text.
+        let code = if turns.len() == 1 { 16 } else { 0 };
+        (code, String::new(), String::new())
+    };
+    let sender = "fno/notice-router";
+    assert_eq!(
+        wake_with_text("s-1", false, "body", sender, &mut runner),
+        (false, "resume")
+    );
+    assert!(
+        !crate::mail_paths::live_bus_log().exists(),
+        "a wake that missed records no delivery"
+    );
+    assert_eq!(
+        wake_with_text("s-1", false, "body", sender, &mut runner),
+        (true, "resume")
+    );
+    let headed = turns.first().cloned().unwrap_or_default();
+    let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
+        if argv.get(2).is_some_and(|step| step == "mail") {
+            return (1, String::new(), "refused".into());
+        }
+        turns.push(resume_turn(argv));
+        (0, String::new(), String::new())
+    };
+    assert_eq!(
+        wake_with_text("s-1", false, &headed, sender, &mut runner),
+        (true, "resume")
+    );
+    assert!(
+        headed.starts_with("`@fno/notice-router \u{b7} fmail-"),
+        "{headed}"
+    );
+    assert_eq!(headed.lines().nth(1), Some("body"));
+    assert_eq!(
+        turns,
+        vec![headed.clone(); 3],
+        "a repeat keeps its id, and a text with a header gets no second one"
+    );
+    let rows = std::fs::read_to_string(crate::mail_paths::live_bus_log()).unwrap();
+    assert_eq!(rows.lines().count(), 1, "one delivery row: {rows}");
+    assert!(rows.contains("hosted"), "{rows}");
+}
+
+#[test]
+fn a_resume_after_a_queued_send_carries_the_queued_id() {
+    let _root = crate::paths::DeclaredRoot::declare("wake-queued-id");
+    let mut turns: Vec<String> = Vec::new();
+    let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
+        if argv.get(2).is_some_and(|step| step == "mail") {
+            return (
                 1,
                 "{\"msg_id\":\"fmail-0123456789ab\",\"status\":\"not-confirmed\"}".into(),
                 String::new(),
-            )
-        } else {
-            (0, String::new(), String::new())
+            );
         }
+        turns.push(resume_turn(argv));
+        (0, String::new(), String::new())
     };
-    let mut journal = |_: &str, _: &str, _: &str| -> Option<String> {
-        panic!("the send already wrote the durable row")
-    };
-    let (landed, via) = wake_with_text_journaling(
-        "s-1",
-        false,
-        "body",
-        "fno/notice-router",
-        &mut runner,
-        &mut journal,
-    );
+    let (landed, via) = wake_with_text("s-1", false, "body", "fno/notice-router", &mut runner);
     assert_eq!((landed, via), (true, "resume"));
-}
-
-#[test]
-fn a_refused_journal_write_never_undoes_a_landed_wake() {
-    let mut calls: Vec<Vec<String>> = Vec::new();
-    let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
-        calls.push(argv.to_vec());
-        (
-            if argv.get(2).is_some_and(|step| step == "mail") {
-                1
-            } else {
-                0
-            },
-            String::new(),
-            String::new(),
-        )
-    };
-    let mut journal = |_: &str, _: &str, _: &str| -> Option<String> { None };
-    let (landed, via) = wake_with_text_journaling(
-        "s-1",
-        false,
-        "body",
-        "fno/notice-router",
-        &mut runner,
-        &mut journal,
+    let turn = turns.first().cloned().unwrap_or_default();
+    assert!(
+        turn.starts_with("`@fno/notice-router \u{b7} fmail-0123456789ab`\nbody"),
+        "{turn}"
     );
-    assert_eq!((landed, via), (true, "resume"));
-    assert_eq!(calls.len(), 2, "one send, one resume, no retry");
+    assert!(
+        !crate::mail_paths::live_bus_log().exists(),
+        "the send already wrote the row"
+    );
 }

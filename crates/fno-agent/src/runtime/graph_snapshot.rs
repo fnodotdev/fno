@@ -217,9 +217,22 @@ pub(crate) fn working_rows(
     snapshot.read_with_age(token(graph, &[]), background(), || read_working_rows(graph))
 }
 
+#[cfg(test)]
+thread_local! {
+    static WHOLE_READS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Whole-graph loads this test thread paid for.
+#[cfg(test)]
+pub(crate) fn whole_reads() -> usize {
+    WHOLE_READS.with(Cell::get)
+}
+
 fn read_working_rows(
     graph: &Path,
 ) -> Result<Arc<Vec<serde_json::Value>>, crate::backlog::api::ApiError> {
+    #[cfg(test)]
+    WHOLE_READS.with(|reads| reads.set(reads.get() + 1));
     let started = crate::runtime::arm_pass::thread_cpu_ns();
     let rows = crate::backlog::api::rows(&crate::backlog::api::Store::new(graph))?;
     if let Some(cpu) = started

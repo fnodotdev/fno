@@ -40,6 +40,8 @@ pub(crate) enum Queued {
     },
     Decision {
         event: Value,
+        /// Where the follow-up question close lands; the ruling itself goes
+        /// to the machine journal beside `index`.
         journal: PathBuf,
         index: PathBuf,
         graph: PathBuf,
@@ -325,7 +327,6 @@ fn write(conn: &Connection, queued: &mut Queued, label: &str) -> Result<(), File
         }
         Queued::Decision {
             event,
-            journal,
             index,
             graph,
             sign,
@@ -340,7 +341,7 @@ fn write(conn: &Connection, queued: &mut Queued, label: &str) -> Result<(), File
                 }
             }
             let line = event.to_string();
-            for path in [&*journal, &*index] {
+            for path in [&crate::law_match::ruling_journal(index), &*index] {
                 crate::event_store::append_envelope(path, &line, None)
                     .map_err(|e| FileError::Write(e.to_string()))?;
             }

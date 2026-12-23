@@ -27,12 +27,14 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::mail_envelope::{render_turn_at, RenderRefused};
+use crate::mail_header::{classify, Framing};
 use crate::paths::AgentsHome;
 use crate::spawn_gate::LiveRead;
 
@@ -1155,16 +1157,6 @@ pub(crate) fn wake_reached(sent: bool, lane: &str) -> bool {
     sent || lane == "durable"
 }
 
-pub(crate) fn wake_with_text(
-    sid: &str,
-    busy: bool,
-    text: &str,
-    sender: &str,
-    runner: Runner,
-) -> (bool, &'static str) {
-    wake_with_text_journaling(sid, busy, text, sender, runner, &mut journal_wake_mail)
-}
-
 /// The mail id the send door printed, when it wrote a row: an `fmail-` token
 /// with a valid id after it. A send that printed one left a durable copy.
 fn printed_mail_id(stdout: &str) -> Option<&str> {
@@ -1175,17 +1167,36 @@ fn printed_mail_id(stdout: &str) -> Option<&str> {
     fno_mail::address::is_mail_id(token).then_some(token)
 }
 
-/// The delivery record for a wake the resume leg typed after the send door
-/// refused before it wrote a row. The row carries a fresh `fmail-` id and a
-/// `hosted` delivery mark, so Messages shows the notice and the recipient's
-/// drain, which matches `to` against a mail name, never types it a second
-/// time.
-fn journal_wake_mail(sender: &str, sid: &str, text: &str) -> Option<String> {
-    let id = crate::announce::new_msg_id();
+/// Ids of wakes whose resume has not landed yet, by session, sender and text.
+/// The callers try a failed wake again on every pass, and each try reuses its
+/// row.
+static UNLANDED: LazyLock<Mutex<HashMap<[String; 3], String>>> = LazyLock::new(Default::default);
+
+/// The turn a resume types: the header line a delivered mail has, then `text`.
+fn wake_turn(id: &str, sender: &str, sid: &str, text: &str) -> Result<String, RenderRefused> {
+    let input = serde_json::json!({
+        "mode": "wrap",
+        "id": id,
+        "from": sender,
+        "to": sid,
+        "to_session": sid,
+        "origin": "scheduler",
+        "body": text,
+    });
+    render_turn_at(&input, &AgentsHome::shared_registry_json())
+        .map(|turn| turn.as_str().to_string())
+}
+
+/// The mail row for a wake the send door refused before it wrote one. It is
+/// recorded before the resume, because the claude resume refuses a header the
+/// store does not back. Once the turn landed, the `hosted` mark shows the
+/// delivery in Messages and keeps the recipient's drain from typing the
+/// notice a second time.
+fn record_wake_mail(id: &str, sender: &str, sid: &str, text: &str, landed: bool) {
     let mut env = fno_mail::envelope::Envelope::new(
-        &id,
+        id,
         &crate::announce::now_iso(),
-        &id,
+        id,
         sender,
         sid,
         "send",
@@ -1196,34 +1207,33 @@ fn journal_wake_mail(sender: &str, sid: &str, text: &str) -> Option<String> {
     env.word_count = Some(text.split_whitespace().count() as i64);
     let mut value = env.into_value();
     if let Some(obj) = value.as_object_mut() {
-        obj.insert("delivery".to_string(), serde_json::json!("hosted"));
         obj.insert("meta".to_string(), serde_json::json!({"to_session": sid}));
-    }
-    match crate::announce::append_line(
-        &crate::mail_paths::live_bus_log(),
-        &value,
-        &crate::chats::chats_dir(),
-    ) {
-        Ok(()) => Some(id),
-        Err(e) => {
-            eprintln!("wake: delivery row refused: {e}");
-            None
+        if landed {
+            obj.insert("delivery".to_string(), serde_json::json!("hosted"));
         }
+    }
+    let chats = crate::chats::chats_dir();
+    let stored = if landed {
+        crate::announce::append_line(&crate::mail_paths::live_bus_log(), &value, &chats)
+    } else {
+        crate::announce::fence_test_store(&chats)
+            .and_then(|()| crate::chats::record(&chats, &value).map(|_| ()))
+    };
+    if let Err(e) = stored {
+        eprintln!("wake: mail row refused: {e}");
     }
 }
 
-/// `wake_with_text` with the journal write injected. A send that refused
-/// without a durable copy still falls back to the resume that types the
-/// text. When that resume lands, `journal` records the delivery as one mail
-/// row with an id, so the notice shows in Messages. A refused journal write
-/// only warns: the wake already reached the session.
-fn wake_with_text_journaling(
+/// Wake a session with `text`: mail first, then the resume. Both legs deliver
+/// the same turn, headed with the sender and the mail id, so no wake reads as
+/// words the user typed. A `text` that already starts with a header keeps it
+/// and gets no second one.
+pub(crate) fn wake_with_text(
     sid: &str,
     busy: bool,
     text: &str,
     sender: &str,
     runner: Runner,
-    journal: &mut dyn FnMut(&str, &str, &str) -> Option<String>,
 ) -> (bool, &'static str) {
     if crate::retired_lead::refuses_wake(sid) {
         return (false, "retired-lead");
@@ -1244,11 +1254,39 @@ fn wake_with_text_journaling(
     if crate::mail_inject::mail_send_accepted(code, &stdout) {
         return (true, "mail");
     }
+    let printed = printed_mail_id(&stdout);
     let durable = crate::mail_inject::mail_send_receipt(&stdout).contains("durable")
         || crate::mail_inject::mail_send_queued_for_drain(&stdout)
-        || printed_mail_id(&stdout).is_some();
+        || printed.is_some();
     if durable && busy {
         return (false, "durable");
+    }
+    let headed = classify(text) == Framing::Header;
+    let key = [sid, sender, text].map(str::to_string);
+    let unlanded = || UNLANDED.lock().unwrap_or_else(|e| e.into_inner());
+    let id = match printed {
+        Some(id) => id.to_string(),
+        None => {
+            let kept = unlanded().get(&key).cloned();
+            kept.unwrap_or_else(crate::announce::new_msg_id)
+        }
+    };
+    let turn = if headed {
+        text.to_string()
+    } else {
+        match wake_turn(&id, sender, sid, text) {
+            Ok(turn) => turn,
+            // The bare text would land as the user's own words, so nothing is
+            // typed.
+            Err(why) => {
+                eprintln!("wake: no turn for {sid} from {sender}: {why}");
+                return (false, if durable { "durable" } else { "resume" });
+            }
+        }
+    };
+    let owns_row = !headed && !durable;
+    if owns_row {
+        record_wake_mail(&id, sender, sid, text, false);
     }
     let mut resume_argv = vec![
         "fno".to_string(),
@@ -1256,7 +1294,7 @@ fn wake_with_text_journaling(
         "resume".to_string(),
         sid.to_string(),
         "--message".to_string(),
-        text.to_string(),
+        turn,
         "--from-name".to_string(),
         sender.to_string(),
     ];
@@ -1273,8 +1311,11 @@ fn wake_with_text_journaling(
         // pass re-mailed the same unchanged set.
         return (false, "durable");
     }
-    if code == 0 && !durable {
-        journal(sender, sid, text);
+    if owns_row && code == 0 {
+        unlanded().remove(&key);
+        record_wake_mail(&id, sender, sid, text, true);
+    } else if owns_row {
+        unlanded().insert(key, id);
     }
     (code == 0, "resume")
 }

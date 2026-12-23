@@ -128,7 +128,7 @@ There is no new recording gate, and none is needed. `crates/fno-agent/src/gate/l
 
 | Store | What it is for | Path |
 |---|---|---|
-| Project journal | Durability and the project audit trail | `<canonical-repo>/.fno/events.jsonl` |
+| Machine journal | Durability: the first write of a decide, standing-door or retract row | `~/.fno/events.jsonl` (store: `~/.fno/db/events.db`) |
 | Decision index | Local project-policy recall | `~/.fno/decisions.jsonl` |
 | Graph projection | The node view, for anyone reading the node | the subject node's `decisions` array |
 
@@ -157,13 +157,15 @@ A plan ruling is coordination between sessions. It is never a standing decision:
 
 ## Why the index is separate from the global journal
 
-The event stays project-local because it is durable there. The event GC refuses to compact the global journal but does compact project journals, and it deletes rows classified `retention: ephemeral`. `operator_decision` carries an explicit `retention: durable` key, so the GC keeps it.
+The first write of a ruling goes to the machine journal, under the state root. It went to the project journal until 2026-12-22. A sandboxed Codex worker can write the state root, but not the main checkout's `.fno` folder. So the first write failed and the worker recorded nothing, not even its own park order. The folder stays outside the worker's grants, because it holds the `config.toml` its gates read. An answer from `fno inbox outstanding clear` still mirrors to the project journal, beside its question. Older rulings stay there too. The stop hook and `fno backlog decide-reindex` read both places.
+
+The event GC deletes rows classified `retention: ephemeral`. `operator_decision` carries an explicit `retention: durable` key, so the GC keeps it.
 
 That key changes no behavior today, and it is not decoration. The schema default is already `durable`, so the record survived by inheriting it. The whole recall promise rested on a default three thousand lines away, one edit from not holding. The key states the guarantee at the entry instead.
 
 Recall needs one machine-wide file, and two candidates were rejected.
 
-- The global journal rotates. `~/.fno/events.jsonl.1` already holds 13.5 MB here. A rotated-away ruling is the exact failure this record exists to prevent.
+- The machine journal holds every event kind, not only rulings. Its store is 2.3 GB on this Mac. A recall read wants one small file.
 - Folding every project journal per read does not scale. The machine-wide graph names 83 project roots, and their journals total 793 MB.
 
 So the index is its own file, it never rotates, and it holds nothing else. It carries the same `operator_decision` envelopes and is written with the same `append_event`, so it inherits validation and the mutex and needs no second parser.

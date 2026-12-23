@@ -1040,12 +1040,23 @@ pub fn build_argv(
 
 /// The claude session's own plugin root when it names a real plugin, else the
 /// machine pointer. `CODEX_PLUGIN_ROOT` is never read: its stage drops trees a
-/// claude hook reads.
+/// claude hook reads. Codex also exports `CLAUDE_PLUGIN_ROOT` to its hooks, so
+/// a root inside the Codex plugin cache is refused too.
 pub(crate) fn claude_plugin_root() -> Option<std::path::PathBuf> {
+    let codex_home = crate::codex_converge::codex_home();
     std::env::var_os("CLAUDE_PLUGIN_ROOT")
         .map(std::path::PathBuf::from)
         .filter(|root| root.join(".claude-plugin").join("plugin.json").is_file())
+        .filter(|root| !in_codex_plugin_cache(root, &codex_home))
         .or_else(crate::runtime::whoami::plugin_root_from_pointer)
+}
+
+/// Claude writes `.claude-plugin/types` and `tsconfig.json` into the plugin it
+/// loads. Codex fingerprints its cached bundle, so those writes make it refuse
+/// every fno hook.
+fn in_codex_plugin_cache(root: &std::path::Path, codex_home: &std::path::Path) -> bool {
+    let real = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    real(root).starts_with(real(&codex_home.join("plugins").join("cache")))
 }
 
 /// The flags that start a worker with the fno plugin and the project's own

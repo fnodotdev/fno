@@ -78,6 +78,8 @@ struct TranscriptEvidence {
     key: String,
     rows: Result<Vec<Value>, String>,
     bypassed: std::collections::BTreeSet<String>,
+    /// Refused turns a later call can still bypass.
+    open: std::collections::BTreeSet<String>,
 }
 
 impl Default for TranscriptEvidence {
@@ -87,6 +89,7 @@ impl Default for TranscriptEvidence {
             key: String::new(),
             rows: Err("transcript unavailable".into()),
             bypassed: Default::default(),
+            open: Default::default(),
         }
     }
 }
@@ -99,11 +102,12 @@ impl TranscriptEvidence {
         }
         self.rows = Err("transcript unavailable".into());
         self.bypassed.clear();
+        self.open.clear();
         let rows = transcript(data, &self.resolver)
             .ok_or_else(|| "transcript unavailable".to_string())
             .and_then(|p| read_rows(&p));
         if let Ok(rows) = &rows {
-            self.bypassed = bypassed_turns(rows);
+            (self.bypassed, self.open) = refused_turns(rows);
         }
         self.rows = rows;
         self.key = key;
@@ -284,7 +288,14 @@ fn write_trace(
     )
 }
 
-fn bypassed_turns(rows: &[Value]) -> std::collections::BTreeSet<String> {
+/// The refused turns a retry got past, and those whose ten-step window is
+/// still open.
+fn refused_turns(
+    rows: &[Value],
+) -> (
+    std::collections::BTreeSet<String>,
+    std::collections::BTreeSet<String>,
+) {
     let mut calls = std::collections::BTreeMap::<String, (Value, usize)>::new();
     let mut pending = Vec::<(Value, String, usize)>::new();
     let mut refused = std::collections::BTreeSet::new();
@@ -330,7 +341,12 @@ fn bypassed_turns(rows: &[Value]) -> std::collections::BTreeSet<String> {
             }
         }
     }
-    proven
+    let open = pending
+        .into_iter()
+        .map(|(_, blocked, _)| blocked)
+        .filter(|blocked| !proven.contains(blocked))
+        .collect();
+    (proven, open)
 }
 
 fn routed_around(data: &Value, evidence: &mut TranscriptEvidence) -> bool {
@@ -338,6 +354,53 @@ fn routed_around(data: &Value, evidence: &mut TranscriptEvidence) -> bool {
     data["turn"]
         .as_str()
         .is_some_and(|turn| evidence.bypassed.contains(turn))
+}
+
+/// Whether a later pass can still find this refusal bypassed: its window is
+/// open, or its transcript did not read.
+fn unsettled(data: &Value, evidence: &TranscriptEvidence) -> bool {
+    evidence.rows.is_err()
+        || data["turn"]
+            .as_str()
+            .is_some_and(|turn| evidence.open.contains(turn))
+}
+
+/// How long an unsettled refusal is revisited. A session quiet for longer is
+/// over, and its window never closes on its own.
+const REVISIT_MS: i64 = 7 * 86_400_000;
+
+/// The rows this pass reads, grouped by transcript: everything past the
+/// watermark, and the refusals the last pass left unsettled.
+fn due_rows(
+    journal: &Path,
+    after: i64,
+    held_path: &Path,
+) -> Result<Vec<crate::event_store::EventRow>, crate::event_store::EventStoreError> {
+    let query = crate::event_store::EventQuery {
+        types: vec![
+            "agent_corrected".into(),
+            "termination".into(),
+            "review_attestation".into(),
+        ],
+        ..Default::default()
+    };
+    // Unsettled refusals are revisited: the successful call may arrive after yesterday's watermark.
+    let held = std::fs::read_to_string(held_path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<std::collections::BTreeSet<i64>>(&text).ok());
+    let oldest = crate::claims::now_ms() - REVISIT_MS;
+    let mut rows = crate::event_store::query_events(journal, &query)?;
+    rows.retain(|event| {
+        event.seq > after
+            || (event.ts_ms >= oldest && held.as_ref().is_none_or(|held| held.contains(&event.seq)))
+    });
+    rows.sort_by_cached_key(|event| {
+        serde_json::from_str::<Value>(&event.line)
+            .ok()
+            .map(|v| transcript_key(&v["data"]))
+            .unwrap_or_default()
+    });
+    Ok(rows)
 }
 
 fn pass(state: &Path, journal: &Path, repo: &Path, prs: &[Value]) -> Result<Value, String> {
@@ -355,25 +418,12 @@ fn pass(state: &Path, journal: &Path, repo: &Path, prs: &[Value]) -> Result<Valu
         .ok()
         .and_then(|t| t.parse().ok())
         .unwrap_or(0);
-    let query = crate::event_store::EventQuery {
-        types: vec![
-            "agent_corrected".into(),
-            "termination".into(),
-            "review_attestation".into(),
-        ],
-        ..Default::default()
-    };
-    // Unsettled refusals are revisited: the successful call may arrive after yesterday's watermark.
-    let mut rows = crate::event_store::query_events(journal, &query)?;
-    rows.sort_by_cached_key(|event| {
-        serde_json::from_str::<Value>(&event.line)
-            .ok()
-            .map(|v| transcript_key(&v["data"]))
-            .unwrap_or_default()
-    });
+    let held_path = dir.join(".unsettled-refusals");
+    let rows = due_rows(journal, after, &held_path)?;
     let mut evidence = TranscriptEvidence::default();
     let mut count = 0;
     let mut last = after;
+    let mut unsettled_seqs = std::collections::BTreeSet::new();
     for event in rows {
         let line: Value = serde_json::from_str(&event.line).map_err(|e| e.to_string())?;
         let mut data = line["data"].clone();
@@ -411,6 +461,9 @@ fn pass(state: &Path, journal: &Path, repo: &Path, prs: &[Value]) -> Result<Valu
             }
             _ => None,
         };
+        if machine && kind.is_none() && unsettled(&data, &evidence) {
+            unsettled_seqs.insert(event.seq);
+        }
         if let Some(kind) = kind {
             count += u64::from(write_trace(
                 state,
@@ -430,6 +483,8 @@ fn pass(state: &Path, journal: &Path, repo: &Path, prs: &[Value]) -> Result<Valu
         count += u64::from(write_trace(state, "revert", &key, &data, &mut evidence)?);
     }
     count += write_closed(state, prs, &mut evidence)?;
+    let held = serde_json::to_vec(&unsettled_seqs).map_err(|e| e.to_string())?;
+    std::fs::write(held_path, held).map_err(|e| e.to_string())?;
     std::fs::write(mark, last.to_string()).map_err(|e| e.to_string())?;
     Ok(json!({"new":count}))
 }

@@ -76,9 +76,9 @@ impl Root {
         let Some((sender, id)) = self.chat.reply.clone() else {
             return false;
         };
-        if self.chat.draft.attachment().is_some() {
+        if self.chat.draft.attachment().is_some() || !self.chat.draft.files().is_empty() {
             self.say(
-                "A mail reply carries text only: remove the image".into(),
+                "A mail reply carries text only: remove the attachment".into(),
                 cx,
             );
             return true;

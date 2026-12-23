@@ -1194,6 +1194,7 @@ fn a_graph_obligation_opened_after_the_decision_holds_before_the_effects() {
             &|_| None,
         )
     };
+    let reads = gc_sweep::graph_snapshot::whole_reads();
     let dry = run_once(
         true,
         std::rc::Rc::clone(&stop_calls),
@@ -1203,6 +1204,11 @@ fn a_graph_obligation_opened_after_the_decision_holds_before_the_effects() {
         false,
         std::rc::Rc::clone(&stop_calls),
         std::rc::Rc::clone(&surface_calls),
+    );
+    assert_eq!(
+        gc_sweep::graph_snapshot::whole_reads(),
+        reads,
+        "the re-check reads one session, never the whole graph"
     );
     for (mode, summary) in [("dry", dry), ("apply", acting)] {
         assert!(summary.retired.is_empty(), "{mode}: {:?}", summary.retired);
