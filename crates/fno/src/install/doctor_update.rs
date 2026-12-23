@@ -578,7 +578,7 @@ fn resolve_last_green(
 /// Where `source` sits inside the last green checkout.
 fn last_green_source(source: &Path) -> PathBuf {
     let prefix = git_in(source, &["rev-parse", "--show-prefix"]).unwrap_or_default();
-    install_dir().join("last-green").join(prefix)
+    fno_agent::paths::last_green_dir().join(prefix)
 }
 
 /// Check `rev` out, detached, in the update's own worktree under the install
@@ -587,7 +587,7 @@ fn last_green_source(source: &Path) -> PathBuf {
 fn stage_last_green(source: &Path, rev: &str) -> Result<PathBuf, String> {
     let repo = git_in(source, &["rev-parse", "--show-toplevel"])
         .ok_or("--published needs a git source checkout")?;
-    let dir = install_dir().join("last-green");
+    let dir = fno_agent::paths::last_green_dir();
     let dir_s = dir.to_string_lossy().into_owned();
     let git = |cwd: &str, args: &[&str]| {
         let mut argv: Vec<String> = ["-C", cwd, "-c", "core.hooksPath=/dev/null"]

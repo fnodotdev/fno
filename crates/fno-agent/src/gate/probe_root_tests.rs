@@ -39,6 +39,33 @@ fn repo_with_origin() -> (tempfile::TempDir, PathBuf, PathBuf) {
 }
 
 #[test]
+fn a_killed_add_leaves_no_entry_behind() {
+    let (tmp, _seed, canonical) = repo_with_origin();
+    for (name, lost) in [("gone", ""), ("half", ".git")] {
+        let dir = tmp.path().join(name);
+        let path = dir.to_string_lossy().into_owned();
+        git(&canonical, &["worktree", "add", "-q", "--detach", &path]);
+        git(
+            &canonical,
+            &["worktree", "lock", "--reason", "initializing", &path],
+        );
+        if lost.is_empty() {
+            std::fs::remove_dir_all(&dir).unwrap();
+        } else {
+            std::fs::remove_file(dir.join(lost)).unwrap();
+        }
+        drop(Tree {
+            dir: dir.clone(),
+            canonical: canonical.clone(),
+        });
+        assert!(!dir.exists(), "{name}: the folder stays");
+        let entries =
+            std::fs::read_dir(canonical.join(".git/worktrees")).map_or(0, Iterator::count);
+        assert_eq!(entries, 0, "{name}: the entry stays");
+    }
+}
+
+#[test]
 fn a_canonical_checkout_behind_origin_probes_the_merged_tree_and_cleans_up() {
     let (_tmp, seed, canonical) = repo_with_origin();
     commit_file(&seed, "merged.md", "landed");
