@@ -4,11 +4,12 @@
 //! acts. Characterized by the `stranded_classify_*`, `resolve_node_*`,
 //! `sweep_*` and `apply_*` goldens.
 
+use super::heads::Heads;
 use super::{git_bounded, git_out, sorted_json};
 use crate::AgentStatus;
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 const FETCH_TIMEOUT_SECS: u64 = 15;
 /// Matches `pr_push::PUSH_TIMEOUT`: the push runs the repo pre-push hook.
@@ -207,78 +208,43 @@ fn state_file_arm(path: &str, rows: &[Value]) -> Option<(String, Value)> {
 
 // --- the sweep driver -------------------------------------------------------
 
-static REMOTE_REFS_FRESH: AtomicBool = AtomicBool::new(false);
-static REMOTE_REFS_STALE: AtomicBool = AtomicBool::new(false);
-
-/// (count, ok); ok false means the read itself is untrustworthy. FAIL TOWARD
-/// KEEP: only a literal 0 says "nothing unique"; a failed fetch caches too.
-fn wt_unpushed_count(path: &str) -> (i64, bool) {
-    if path.is_empty() || !Path::new(path).is_dir() {
-        return (1, false);
-    }
-    if !REMOTE_REFS_FRESH.load(Ordering::SeqCst) {
-        if REMOTE_REFS_STALE.load(Ordering::SeqCst) {
-            return (1, false);
-        }
-        let fetch = git_bounded(
-            Path::new(path),
-            &["fetch", "--all", "--prune"],
-            FETCH_TIMEOUT_SECS,
-        );
-        let ok = fetch.map(|o| o.status.success()).unwrap_or(false);
-        if !ok {
-            REMOTE_REFS_STALE.store(true, Ordering::SeqCst);
-            return (1, false);
-        }
-        REMOTE_REFS_FRESH.store(true, Ordering::SeqCst);
-    }
-    let rev = git_out(
-        Path::new(path),
-        &["rev-list", "--count", "HEAD", "--not", "--remotes"],
-    );
-    match rev {
-        Some(out) if out.status.success() => {
-            let text = String::from_utf8_lossy(&out.stdout);
-            match text.trim().parse::<i64>() {
-                Ok(n) => (n, true),
-                Err(_) => (1, false),
-            }
-        }
-        _ => (1, false),
-    }
+/// What git answers about every worktree of a repo.
+struct GitFacts {
+    heads: Heads,
+    /// Commits on no remote, by worktree path. An absent path is an
+    /// untrustworthy read. FAIL TOWARD KEEP: only a literal 0 says "nothing
+    /// unique", so after a failed fetch every path is absent.
+    unpushed: HashMap<String, i64>,
+    /// The branches `origin` has; None when the read failed.
+    on_origin: Option<HashSet<String>>,
 }
 
-/// Some(true/false) resolving/absent; None when the probe itself fails.
-fn has_remote(branch: Option<&str>, path: &str) -> Option<bool> {
-    let branch = branch?;
-    let out = git_out(
-        Path::new(path),
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("refs/remotes/origin/{branch}"),
-        ],
-    )?;
-    match out.status.code() {
-        Some(0) => Some(true),
-        Some(1) => Some(false),
-        _ => None,
-    }
-}
-
-/// git log -1 --format=%cr stripped, or "unknown".
-fn commit_age(path: &str) -> String {
-    match git_out(Path::new(path), &["log", "-1", "--format=%cr"]) {
-        Some(out) if out.status.success() => {
-            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if text.is_empty() {
-                "unknown".to_string()
-            } else {
-                text
-            }
-        }
-        _ => "unknown".to_string(),
+fn git_facts(repo: &Path, listing: &str) -> GitFacts {
+    let fetched = git_bounded(repo, &["fetch", "--all", "--prune"], FETCH_TIMEOUT_SECS)
+        .is_some_and(|out| out.status.success());
+    let heads = Heads::read(repo, listing);
+    let unpushed = if fetched {
+        heads.beyond(repo, "--remotes")
+    } else {
+        HashMap::new()
+    };
+    let refs = [
+        "for-each-ref",
+        "--format=%(refname:lstrip=3)",
+        "refs/remotes/origin/",
+    ];
+    let on_origin = git_out(repo, &refs)
+        .filter(|out| out.status.success())
+        .map(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::to_string)
+                .collect()
+        });
+    GitFacts {
+        heads,
+        unpushed,
+        on_origin,
     }
 }
 
@@ -303,11 +269,13 @@ pub fn sweep(repo: &Path) -> Vec<Row> {
         Err(_) => graph_ok = false,
     }
     let (join_map, registry_ok) = super::status::registry_join();
-    sweep_over(worktrees, entries, graph_ok, join_map, registry_ok)
+    let facts = git_facts(repo, &listing);
+    sweep_over(worktrees, &facts, entries, graph_ok, join_map, registry_ok)
 }
 
 fn sweep_over(
     worktrees: Vec<(Option<String>, String)>,
+    facts: &GitFacts,
     entries: Vec<Value>,
     graph_ok: bool,
     join_map: super::status::JoinMap,
@@ -315,9 +283,16 @@ fn sweep_over(
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     for (branch, path) in worktrees {
-        let (unpushed, unpushed_ok) = wt_unpushed_count(&path);
-        let remote = has_remote(branch.as_deref(), &path);
-        let age = commit_age(&path);
+        // A folder that is gone answers nothing, though git still lists it.
+        let exists = Path::new(&path).is_dir();
+        let counted = facts.unpushed.get(&path).filter(|_| exists);
+        let (unpushed, unpushed_ok) = counted.map_or((1, false), |n| (*n, true));
+        let on_origin = facts.on_origin.as_ref().filter(|_| exists);
+        let remote = branch
+            .as_deref()
+            .and_then(|b| on_origin.map(|names| names.contains(b)));
+        let age = facts.heads.age(&path).filter(|_| exists);
+        let age = age.unwrap_or("unknown").to_string();
         let Some((node_id, node_entry)) = resolve_node_id(&path, branch.as_deref(), &entries)
         else {
             let registry_status = join_map.get(&path).map(|(_, s)| s.clone());

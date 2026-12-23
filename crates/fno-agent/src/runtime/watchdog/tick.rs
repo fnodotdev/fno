@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 /// A budget under the roster probe's measured cost buys a guaranteed timeout.
 const ROSTER_FLOOR_S: f64 = 8.0;
 /// `fno agent resume` waits up to 180s and the landing confirmation polls after.
-const WAKE_APPLY_FLOOR_S: f64 = 200.0;
+pub(crate) const WAKE_APPLY_FLOOR_S: f64 = 200.0;
 /// One Codex recovery scan's cost over a root.
 const RECOVERY_ROOT_FLOOR_S: f64 = 3.0;
 const RECOVERY_RECENCY_S: f64 = 24.0 * 3600.0;
@@ -28,6 +28,11 @@ const RECOVERY_RECENCY_S: f64 = 24.0 * 3600.0;
 /// answers a new turn - so without a TTL every tick would re-fire the
 /// respawn until that answer lands.
 const SIGNED_OUT_TTL_S: f64 = 1800.0;
+/// One leg of the signed-out restart: the resume, then the reconcile.
+const RESTART_LEG_S: u64 = 120;
+/// The phase cut kills the running child, so a restart starts only with time
+/// for both legs. Under it the lane only tells the operator.
+const RESTART_FLOOR_S: f64 = 250.0;
 
 struct Clock {
     deadline: Instant,
@@ -328,8 +333,9 @@ fn mark_signed_out_acted(session_id: &str) {
 /// logout that burned a lead's prompts for an hour while every instrument
 /// read the row as fine. The StopFailure hook is the primary detector; this
 /// lane catches what a hook that never fired misses. Per hit: one line to
-/// the operator, the same-id respawn door (`fno agent resume`, which runs
-/// `claude respawn`), then `fno agent reconcile` so the team row re-seats.
+/// the operator, then with `RESTART_FLOOR_S` left the same-id respawn door
+/// (`fno agent resume`, which runs `claude respawn`) and `fno agent reconcile`
+/// so the team row re-seats.
 /// Only a logout acts: a weekly limit waits on the account and an API 400
 /// poisons the transcript (a fresh worker is the fix), so neither respawns.
 fn signed_out_mode(
@@ -362,17 +368,24 @@ fn signed_out_mode(
             continue;
         }
         mark_signed_out_acted(&row.row_id);
+        let restarts = clock.left() >= RESTART_FLOOR_S;
+        let next = if restarts {
+            "respawn and reconcile running"
+        } else {
+            "it needs a restart"
+        };
         let notified = crate::operator_notice::notify_operator_confirmed(
             "fno: signed-out session",
-            &format!(
-                "{} is signed out ({}); respawn and reconcile running",
-                row.name, tail.excerpt
-            ),
+            &format!("{} is signed out ({}); {next}", row.name, tail.excerpt),
             None,
         );
-        let respawn =
-            super::apply::run_fno_bounded(&["agent", "resume", &row.row_id], &row.cwd, 120);
-        let reconciled = super::apply::run_fno_bounded(&["agent", "reconcile"], &row.cwd, 120);
+        let leg = |args: &[&str]| {
+            restarts
+                .then(|| super::apply::run_fno_bounded(args, &row.cwd, RESTART_LEG_S))
+                .flatten()
+        };
+        let respawn = leg(&["agent", "resume", &row.row_id]);
+        let reconciled = leg(&["agent", "reconcile"]);
         // The ask's landing is the door's business - and which door answered
         // depends on the installed binary's age - so the outcome records what
         // THIS lane did, never a respawn it cannot see.
