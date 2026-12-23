@@ -4117,12 +4117,16 @@ event_types:
             type: string
 
   - name: question_sweep_sent_back
-    description: "The daemon's question sweep mailed the asker of each open ask the readiness fold reads as not ready, once per ask, naming the fields it lacks. The asks stay open; ids names the asks sent back on this pass."
+    description: "The daemon's question sweep mailed the asker of each open ask the readiness fold reads as not ready, once per ask, naming the fields it lacks. The asks stay open; ids names the asks sent back on this pass. asker_gone names the asks whose asker no longer exists: nobody was told, and no later pass tries again."
     sources: [daemon]
     data:
       required: [ids]
       properties:
         ids:
+          type: array
+          items:
+            type: string
+        asker_gone:
           type: array
           items:
             type: string
@@ -9103,10 +9107,14 @@ event_types:
     data:
       required: []
   - name: agent_send_failed
-    description: "An fno-agent send RPC failed."
+    description: "An fno-agent send RPC failed. sender names who sent it. A row with stage unknown-name says that the registry does not hold the name; the send can still land on a live session that discovery finds."
     sources: [daemon, agents]
     data:
       required: []
+      properties:
+        stage: { type: string }
+        name: { type: string }
+        sender: { type: string }
   - name: agent_mail_drained
     description: "An agent's held mail queue was drained."
     sources: [daemon, agents]

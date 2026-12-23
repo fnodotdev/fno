@@ -657,6 +657,9 @@ fn live_cases() -> Vec<Live> {
             seed: |r| { seed_registry(r, &[row_worker()]); std::fs::write(r.join("bus"), "not a dir").unwrap() },
             env: &[], argv: &["worker-1", BODY],
             want: vec![Exit(12), Lines(Events, r#""stage":"envelope-write""#, 1), Joined] },
+        Live { contract: "4b-unknown-name-row-names-its-sender", seed: |_| {}, env: &[],
+            argv: &["ghost-name", BODY, "--from-name", "fno/questions"],
+            want: vec![Exit(16), Lines(Events, r#""stage":"unknown-name","name":"ghost-name","sender":"fno/questions""#, 1)] },
     ]
 }
 
