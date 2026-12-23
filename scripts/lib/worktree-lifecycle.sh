@@ -853,9 +853,6 @@ _wt_holder_live() {
     return 2
 }
 
-# One sweep at a time, shared by cleanup callers. The lock lives in the
-# git common dir, resolved absolutely so the answer holds from any cwd;
-# the function leaves the trap armed on success.
 # Read worktree paths on stdin and print the leftovers of the close-probe
 # checkouts (crates/fno-agent/src/gate/probe_root.rs): a process that died
 # leaves its checkout, or a locked entry with no folder that `git worktree
@@ -897,6 +894,9 @@ _wt_save_position() {
     printf '%s\n' "$1" > "$POSITION_FILE.$$" 2>/dev/null && mv -f "$POSITION_FILE.$$" "$POSITION_FILE"
 }
 
+# One sweep at a time, shared by cleanup callers. The lock lives in the
+# git common dir, resolved absolutely so the answer holds from any cwd;
+# the function leaves the trap armed on success.
 _acquire_sweep_lock() {
     # --- mutual exclusion --------------------------------------------------
     # A sweep is idempotent read-only-ish work (the --merged path only mutates
