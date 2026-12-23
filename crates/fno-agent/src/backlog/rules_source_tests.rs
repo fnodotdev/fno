@@ -85,6 +85,10 @@ fn the_report_reads_window_spans_from_the_store_the_writer_fills() {
     let td = tempfile::TempDir::new().unwrap();
     let _home =
         crate::claims::EnvVarGuard::set("FNO_HOME", td.path().join("fno-home").to_str().unwrap());
+    let _spaces = crate::claims::EnvVarGuard::set(
+        "FNO_SPACES_DIR",
+        td.path().join("spaces").to_str().unwrap(),
+    );
     let cwd = td.path().join("project");
     std::fs::create_dir_all(&cwd).unwrap();
 
@@ -93,22 +97,24 @@ fn the_report_reads_window_spans_from_the_store_the_writer_fills() {
     assert_eq!(at(&empty, "/ok"), serde_json::json!(true), "{empty}");
     let named = at(&empty, "/unread/0");
     let named = named.as_str().unwrap_or("");
-    assert!(named.contains(".fno/events.jsonl"), "{empty}");
+    assert!(named.contains("/spaces/"), "{empty}");
 
+    // One fire landed before the journal moved to the space, two after.
     let journal = crate::law_match::project_events_journal_in(&cwd);
-    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    let before = crate::law_match::checkout_events_journal_in(&cwd);
+    assert_ne!(journal, before);
     let ago = |days: i64| (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339();
-    for (rule, verdict, ts) in [
-        ("r-a", "block", ago(1)),
-        ("r-a", "warn", ago(2)),
-        ("r-b", "warn", ago(30)),
+    for (journal, rule, verdict, ts) in [
+        (&journal, "r-a", "block", ago(1)),
+        (&before, "r-a", "warn", ago(2)),
+        (&journal, "r-b", "warn", ago(30)),
     ] {
         let envelope = serde_json::json!({
             "ts": ts, "type": "decision_span", "source": "target",
             "data": {"span_kind": "rule", "rule": rule, "verdict": verdict, "event": "pre-tool",
                      "trace": {"trace_id": "none", "span_id": rule.to_string() + verdict, "actor_kind": "worker", "comms": "chat"}},
         });
-        crate::event_store::append_envelope(&journal, &envelope.to_string(), None).unwrap();
+        crate::event_store::append_envelope(journal, &envelope.to_string(), None).unwrap();
     }
 
     let out = rules_report_in(&cwd, Some("7d"));

@@ -385,9 +385,12 @@ pub fn run_lens(days: u64, json: bool) -> i32 {
     let succession = lead_checkin_sessions(&crate::paths::events_path(&cwd));
     // Guard spans land in the project journal (emit_span's target), not the
     // agents-home journal the submit witness reads.
-    let span_journal = crate::law_match::project_events_journal();
-    let span_text = crate::event_store::journal_text(&span_journal, &["decision_span"]);
-    let span_lines: Vec<&str> = span_text.lines().collect();
+    let spans = crate::law_match::project_rows_in(
+        &cwd,
+        &crate::event_store::EventQuery::of_types(&["decision_span"]),
+    )
+    .unwrap_or_default();
+    let span_lines: Vec<&str> = spans.iter().map(|row| row.line.as_str()).collect();
     let cutoff = if days == 0 {
         None
     } else {
