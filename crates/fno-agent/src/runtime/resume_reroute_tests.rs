@@ -7,6 +7,7 @@ const SHORT: &str = "77770021";
 
 /// A `claude` that keeps one job: it lists, stops, removes and launches it,
 /// and logs each call. `fail` holds a word; a launch that carries it fails.
+/// With `late` a launch starts the session and still reports a failure.
 const CLAUDE: &str = r#"#!/bin/sh
 S='@S@'; J="$HOME/.claude/jobs/77770021"
 echo "$*" >> "$S/log"
@@ -20,7 +21,8 @@ rm) rm -f "$S/state"; rm -rf "$J" ;;
 --bg)
   if [ -s "$S/fail" ] && echo "$*" | grep -q -- "$(cat "$S/fail")"; then echo 'no route' >&2; exit 1; fi
   mkdir -p "$J"; echo '{"state":"working","updatedAt":"2026-12-23T00:00:00Z"}' > "$J/state.json"
-  echo working > "$S/state"; echo 'backgrounded · 77770021 · rr-test' ;;
+  echo working > "$S/state"; [ ! -f "$S/late" ] || exit 1
+  echo 'backgrounded · 77770021 · rr-test' ;;
 esac
 "#;
 
@@ -227,6 +229,18 @@ fn a_failed_launch_brings_the_session_back_on_its_old_route() {
         )
     );
     assert_eq!(calls.len(), 4, "one try, one way back: {calls:?}");
+}
+
+/// Nothing but the new launch can run once the old job is gone, so the row
+/// keeps the new route and no second launch starts a copy.
+#[test]
+fn a_launch_that_comes_up_late_is_never_called_the_old_route() {
+    let stage = Stage::new();
+    std::fs::write(stage.dir.path().join("stub/late"), "").unwrap();
+    let code = stage.reroute("zai/glm-5.3-flash[1m]", "");
+    assert_eq!(code, LAUNCH_UNCONFIRMED_EXIT);
+    assert_eq!(stage.row().provider.as_deref(), Some("zai"));
+    assert_eq!(stage.calls().len(), 3, "{:?}", stage.calls());
 }
 
 #[test]

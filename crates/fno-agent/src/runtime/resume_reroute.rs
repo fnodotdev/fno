@@ -129,9 +129,9 @@ enum OldJob {
     Gone,
 }
 
-/// Move the session, and return the exit code: 0 moved, 20 not moved and back
-/// on its old route, 21 not moved and not back, else a refusal that changed
-/// nothing.
+/// Move the session, and return the exit code: 0 moved, 16 not confirmed, 20
+/// not moved and back on its old route, 21 not moved and not back, else a
+/// refusal that changed nothing.
 pub(crate) fn run(home: &AgentsHome, entry: &Value, ask: Ask<'_>) -> i32 {
     let (name, from_name) = (ask.name.to_string(), ask.from_name);
     let (step, message) = match prepare(home, entry, ask) {
@@ -144,9 +144,16 @@ pub(crate) fn run(home: &AgentsHome, entry: &Value, ask: Ask<'_>) -> i32 {
     };
     let code = carry_out(home, &step);
     remove_old_route_files(home, &step);
-    match message.filter(|_| code == 0) {
-        Some(text) => {
+    match message {
+        Some(text) if code == 0 => {
             crate::resume_wake::deliver_to_relaunched(&step.to, &name, &text, from_name, home)
+        }
+        Some(_) => {
+            eprintln!(
+                "fno agent resume: the message was NOT delivered: {name} is not confirmed on {}",
+                step.route
+            );
+            code
         }
         None => code,
     }
@@ -470,7 +477,9 @@ fn carry_out(home: &AgentsHome, step: &Move) -> i32 {
     if code == 0 {
         return 0;
     }
-    if is_up(step) && is_on_new_route(step) {
+    // The old process is gone and its job is off the list, so what runs now is
+    // this launch, late.
+    if is_up(step) {
         eprintln!(
             "fno agent resume: {} runs on {}, but the start was not confirmed; look at it \
              before the next resume",
@@ -560,18 +569,6 @@ fn listed_up(step: &Move) -> bool {
 
 fn is_up(step: &Move) -> bool {
     crate::census::live_claude_holds_session(&step.session_id) || listed_up(step)
-}
-
-/// The process or its saved job names the new route file.
-fn is_on_new_route(step: &Move) -> bool {
-    let Some(path) = step.now.route_settings_path.as_deref() else {
-        return false;
-    };
-    let state = ClaudeHome::from_env()
-        .jobs_dir_for(&step.job.short)
-        .join("state.json");
-    crate::census::live_argv_contains(path)
-        || crate::reentry::saved_job_settings(&state).as_deref() == Some(path)
 }
 
 /// Remove this session's own route files that nothing names any more. Each
