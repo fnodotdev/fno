@@ -1276,7 +1276,7 @@ pub(super) fn queue_durable_fallback(
             // The minted msg id joins this row to its agent_send_started row.
             emit_event(
                 "agent_send_failed",
-                json!({"stage": "envelope-write", "name": str_field(row, "name"), "msg_id": msg_id}),
+                json!({"stage": "envelope-write", "name": str_field(row, "name"), "sender": mail_ctx.from_, "msg_id": msg_id}),
             );
             let tail = if exc.contains(NO_ENVELOPE_CLAUSE) {
                 String::new()
@@ -1440,6 +1440,7 @@ pub(super) fn validate_send_inputs(
 /// The registry load + one dispatch-address resolution.
 pub(super) fn load_and_resolve_target(
     requested_name: &str,
+    from_name: &str,
 ) -> Result<(Vec<Value>, Value), (String, i32)> {
     let registry = AgentsHome::shared_registry_json();
     let rows = match crate::client_commands::load_registry_entries(&registry) {
@@ -1447,7 +1448,7 @@ pub(super) fn load_and_resolve_target(
         Err(exc) => {
             emit_event(
                 "agent_send_failed",
-                json!({"stage": "registry-read", "name": requested_name}),
+                json!({"stage": "registry-read", "name": requested_name, "sender": from_name}),
             );
             return Err((format!("registry read failed: {exc}"), 12));
         }
@@ -1457,7 +1458,7 @@ pub(super) fn load_and_resolve_target(
         Err(_) => {
             emit_event(
                 "agent_send_failed",
-                json!({"stage": "unknown-name", "name": requested_name}),
+                json!({"stage": "unknown-name", "name": requested_name, "sender": from_name}),
             );
             return Err((
                 format!(
@@ -1551,7 +1552,7 @@ pub(super) fn dispatch_send(
             2,
         ));
     }
-    let (_, initial) = load_and_resolve_target(requested_name)?;
+    let (_, initial) = load_and_resolve_target(requested_name, from_name)?;
     let canonical_name = str_field(&initial, "name").to_string();
     let canonical_identity = recipient_identity(&initial);
     let mut discovered: Option<Vec<ReachableSession>> = None;
@@ -1605,7 +1606,7 @@ pub(super) fn dispatch_send_locked(
     _lock: &mut AgentLock,
     discovered: &mut Option<Vec<ReachableSession>>,
 ) -> Result<DispatchSendResult, (String, i32)> {
-    let (entries, existing) = load_and_resolve_target(requested_name)?;
+    let (entries, existing) = load_and_resolve_target(requested_name, from_name)?;
     if str_field(&existing, "name") != canonical_name {
         return Err((
             format!(
@@ -1926,7 +1927,7 @@ pub(super) fn dispatch_send_lock_timeout(
         Err(still_held) => {
             emit_event(
                 "agent_send_failed",
-                json!({"stage": "lock-timeout", "name": canonical_name, "reason": "unverified_recipient"}),
+                json!({"stage": "lock-timeout", "name": canonical_name, "sender": from_name, "reason": "unverified_recipient"}),
             );
             return Err((
                 format!(
@@ -1968,7 +1969,7 @@ pub(super) fn dispatch_send_lock_timeout_locked(
     timeout_err: &LockTimeout,
     grace_lock: AgentLock,
 ) -> Result<DispatchSendResult, (String, i32)> {
-    let (timeout_entries, timeout_entry) = load_and_resolve_target(requested_name)?;
+    let (timeout_entries, timeout_entry) = load_and_resolve_target(requested_name, from_name)?;
     if recipient_identity(&timeout_entry) != canonical_identity {
         return Err((
             format!(
@@ -1986,7 +1987,7 @@ pub(super) fn dispatch_send_lock_timeout_locked(
     if opt_str_field(&timeout_entry, "harness_session_id").is_none() {
         emit_event(
             "agent_send_failed",
-            json!({"stage": "durable-address", "name": canonical_name, "reason": "missing_harness_session_id", "caller_reason": LOCK_TIMEOUT_REASON}),
+            json!({"stage": "durable-address", "name": canonical_name, "sender": from_name, "reason": "missing_harness_session_id", "caller_reason": LOCK_TIMEOUT_REASON}),
         );
         return Err((
             format!(

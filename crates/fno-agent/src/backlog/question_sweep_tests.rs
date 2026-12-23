@@ -7,6 +7,7 @@ const TEST_LADDER: LadderDoors = LadderDoors {
         Some(json!({"level": "lead", "holder_session": "lead-sid", "holder_name": "muriel"}))
     },
     wake: |_, _, _, _| {},
+    mail: |_| 0,
 };
 
 fn tmp_home(tag: &str) -> AgentsHome {
@@ -184,6 +185,52 @@ fn a_done_node_with_a_live_pr_moves_its_question_to_the_lead_and_keeps_it_open()
     assert!(
         rows.contains("node x-gone reads done; PR 3212 is still open"),
         "{rows}"
+    );
+}
+
+/// A gone asker never answers, so its ask is mailed once. A timeout says
+/// nothing about the asker, so that one is mailed again.
+#[test]
+fn a_gone_asker_is_mailed_once_and_a_timed_out_send_again() {
+    static MAILED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let ladder = LadderDoors {
+        mail: |argv| {
+            let to = argv.get(3).cloned().unwrap_or_default();
+            let code = match to.as_str() {
+                "gone" => crate::mail_arm::UNKNOWN_HANDLE_EXIT,
+                "slow" => 124,
+                _ => 0,
+            };
+            MAILED.lock().unwrap().push(to);
+            code
+        },
+        ..TEST_LADDER
+    };
+    let home = tmp_home("asker-gone");
+    let emitter = crate::events::EventEmitter::new(home.events_jsonl(), "daemon");
+    let ask = |who: &str| {
+        json!({"ts": "2026-09-17T10:00:00Z", "type": "operator_question", "source": "target",
+               "data": {"question_id": format!("q-{who}"), "question": format!("which way, {who}?"), "asker": who}})
+        .to_string()
+    };
+    let read = fixture_read(vec![], [ask("gone"), ask("live"), ask("slow")].join("\n"));
+    let cwd = home.root().parent().unwrap().to_path_buf();
+    for now in [1_000_000, 1_000_000 + QUESTION_SWEEP_INTERVAL_SECS] {
+        question_sweep_in_at(&home, &emitter, now, &cwd, &read, &ladder);
+    }
+    assert_eq!(*MAILED.lock().unwrap(), ["gone", "live", "slow", "slow"]);
+    let events = crate::events::committed_journal_text(&home.events_jsonl());
+    let sent_back: Vec<&str> = events
+        .lines()
+        .filter(|line| line.contains("question_sweep_sent_back"))
+        .collect();
+    assert_eq!(sent_back.len(), 1, "{sent_back:?}");
+    assert!(
+        sent_back
+            .iter()
+            .all(|line| line.contains(r#""ids":["q-live"]"#)
+                && line.contains(r#""asker_gone":["q-gone"]"#)),
+        "{sent_back:?}"
     );
 }
 
