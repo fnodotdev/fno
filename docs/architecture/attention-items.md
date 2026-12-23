@@ -34,7 +34,7 @@ A worker's question goes to its lead first. Only a lead files to the user's boar
 
 A lead can withdraw an ask in its scope that nobody needs. `--duplicate-of <id>` closes a copy whose twin is open or answered. A worker parked on the copy then waits on the twin. `--expired --evidence "<what was checked>"` closes a dead one, and refuses while its asker is live. A withdrawal writes no answer and no decision, so it is open to a user-only class too. For a copy from another machine, the withdrawal and the user's `chat_attested` answer travel to the machine that asked. A chat answer mints no merge grant and no law retraction there.
 
-A worker that waits on a row parks with `<watching reason="person" on="<id>">` and no timer. The daemon compares each park with the local stores every 60 s. Once the row closes, it wakes the session.
+A worker that waits on a row parks with `<watching reason="person" on="<id>">` and no timer. The daemon compares each park with the local stores every 60 s. Once the row closes, it wakes the session. The wake carries the answer, or the closer's reason when the row closed with no answer. A session whose node is done gets no wake.
 
 The knob is `questions.route` in `.fno/config.toml`:
 
