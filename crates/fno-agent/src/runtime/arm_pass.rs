@@ -273,11 +273,8 @@ fn ceiling(name: &str, interval: Duration) -> Option<Duration> {
         "worktree_sweep" => 120 * MINUTE,
         "park_sweep" => 30 * MINUTE,
         // A runaway, a full account, a lost worker or a red main waits here.
-        "machine_watch"
-        | "provider_cap_commands"
-        | "node_liveness"
-        | "slot_cutover"
-        | "main_revert" => 10 * MINUTE,
+        "machine_watch" => 15 * MINUTE,
+        "provider_cap_commands" | "node_liveness" | "slot_cutover" | "main_revert" => 10 * MINUTE,
         _ if lane(name) == Lane::Wake => MINUTE,
         _ => return None,
     };
@@ -290,7 +287,9 @@ fn ceiling(name: &str, interval: Duration) -> Option<Duration> {
 fn rest(name: &str) -> Duration {
     const HOUR: Duration = Duration::from_secs(3_600);
     match name {
-        "correction_fold" => 3 * HOUR,
+        // One pass reads 64 MiB. In a busy week a rest of 90 minutes left it
+        // behind for 18 hours, and one hour for 2.
+        "correction_fold" => HOUR,
         "lead_eval" => 2 * HOUR,
         _ => Duration::ZERO,
     }
@@ -604,7 +603,7 @@ mod tests {
             ("retirement_sweep", 300, 7_200),
             ("worktree_sweep", 600, 7_200),
             ("park_sweep", 600, 1_800),
-            ("machine_watch", 300, 600),
+            ("machine_watch", 300, 900),
             ("provider_cap_commands", 120, 600),
             ("node_liveness", 300, 600),
             ("slot_cutover", 120, 600),
@@ -630,7 +629,7 @@ mod tests {
     #[test]
     fn a_job_nobody_waits_on_rests_even_when_its_pass_is_cheap() {
         for (name, interval, longest) in
-            [("correction_fold", 300, 10_800), ("lead_eval", 600, 7_200)]
+            [("correction_fold", 300, 3_600), ("lead_eval", 600, 7_200)]
         {
             assert_eq!(
                 gap_for(name, Duration::from_secs(interval), 10_000_000, 0.1),
