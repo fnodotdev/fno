@@ -713,7 +713,10 @@ pub(crate) fn steer_line(text: &str) -> String {
 /// submit; the node's spike proved that per harness), then a wire-level
 /// CR. The CR is a distinct write, NOT `\r` appended to the text. A
 /// non-empty `clear_keys` is its own write ahead of the line, so residue a
-/// past delivery left in the composer never prefixes the turn. Refuses
+/// past delivery left in the composer never prefixes the turn; it settles
+/// before the line, because claude drops a clear read in the same chunk as
+/// the text (one 66-byte read of 48 Ctrl-U plus text kept the residue,
+/// 2026-12-23). Refuses
 /// text carrying a detach sentinel before any write. Extracted so the raw
 /// sequence is unit-testable against a `Fake` transport (settle=ZERO).
 fn inject_with_submit<T: crate::claude_attach::ControlTransport>(
@@ -729,6 +732,7 @@ fn inject_with_submit<T: crate::claude_attach::ControlTransport>(
         transport
             .send_line(clear_keys)
             .map_err(|e| DriveError::Io(e.to_string()))?;
+        std::thread::sleep(settle.min(Duration::from_millis(100)));
     }
     let line = one_line(text);
     transport
