@@ -8218,6 +8218,7 @@ crates/fno-agent/src/runtime/org_board_tests.rs	clippy::indexing_slicing	assert_
 crates/fno-agent/src/runtime/org_board_tests.rs	clippy::indexing_slicing	assert_eq!(held_rows[0]["question_id"], json!("q-1"));
 crates/fno-agent/src/runtime/org_board_tests.rs	clippy::indexing_slicing	assert_eq!(payload["exit_code"], 1, "{payload}");
 crates/fno-agent/src/runtime/org_board_tests.rs	clippy::indexing_slicing	assert_eq!(rows[0]["id"], "x-dddd");
+crates/fno-agent/src/runtime/org_board.rs	clippy::indexing_slicing	event_paths[0] = cwd.join(".fno").join("events.jsonl");
 crates/fno-agent/src/runtime/org_board_tests.rs	clippy::indexing_slicing	let queue = board["queues"]
 crates/fno-agent/src/runtime/org_board_tests.rs	clippy::indexing_slicing	let queues = board["queues"].as_array().unwrap();
 crates/fno-agent/src/runtime/org_board_tests.rs	clippy::indexing_slicing	let warnings = board["warnings"].as_array().unwrap();
