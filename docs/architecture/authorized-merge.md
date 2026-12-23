@@ -266,13 +266,13 @@ Local branches and worktrees keep their own lifecycle. See [worktree-mechanics](
 
 ## Merge provenance
 
-Every merge hop writes one `decision_span` row to the project journal beside the repo. The row carries `trace.actor_session` and `trace.actor_kind`, so "who merged PR N" has a durable answer that survives the session.
+Every merge hop writes one `decision_span` row to the project journal, in the repo's space under the state root. The row carries `trace.actor_session` and `trace.actor_kind`, so "who merged PR N" has a durable answer that survives the session.
 
 The merge owner (`authorized_merge::run`, via `crates/fno-agent/src/gate/merge_provenance.rs`) writes `merge_landed` or `merge_armed`. The `path` attr names the lane: `pr_merge`, `pr_watch`, or `finalize`. The gh proxy's draft door writes `merge_requested` with `path: gh_proxy` for every delegated gh merge argv. A PostToolUse Bash hook (`hooks/merge-capture.sh`, through the `graph-get` stdin door) writes `merge_requested` with `path: hook`. It is the backstop for gh that skipped the proxy.
 
 When reconcile closes a node whose PR merged with no fno record anywhere, it writes `merged_outside_fno` with `merged_at` and `merge_sha`. No record means the user in the GitHub UI or another machine. The Rust close also stamps `closed_by: {session, actor_kind}` on the node row, and the daemon close adds `path: reconcile`. The close sweep and the detached finalize run with no ambient session. Their launcher stamps `FNO_ACTOR_KIND=sweep` on the child, so their rows read `sweep`, not `user`.
 
-GitHub alone cannot tell a fleet merge from a user merge while both share one token. The query that answers the node's own record is `jq 'select(.type=="decision_span" and .data.pr==N)' <repo>/.fno/events.jsonl`. A GitHub App identity for fleet merges is the standing question that will make GitHub itself show the difference.
+GitHub alone cannot tell a fleet merge from a user merge while both share one token. The query that answers the node's own record is `fno doctor event find decision_span`. Pick the row with that PR number. A GitHub App identity for fleet merges is the standing question that will make GitHub itself show the difference.
 
 ## A PR waits on its node's open blockers
 

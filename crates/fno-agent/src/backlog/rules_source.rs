@@ -687,7 +687,7 @@ fn rules_report_in(cwd: &Path, since: Option<&str>) -> Value {
         since_ms: Some(cutoff * 1000),
         ..crate::event_store::EventQuery::of_types(&["decision_span"])
     };
-    match crate::event_store::query_events(&journal, &query) {
+    match crate::law_match::project_rows_in(cwd, &query) {
         Ok(rows) => {
             for row in rows {
                 let Ok(row) = serde_json::from_str::<Value>(&row.line) else {

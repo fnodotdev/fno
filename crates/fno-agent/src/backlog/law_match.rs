@@ -1914,18 +1914,18 @@ pub(crate) fn evidence_repo_root() -> std::path::PathBuf {
     cwd
 }
 
-/// The project journal beside the carveout ledger under the CANONICAL (main)
-/// worktree: `canonical_repo_root` + `events_path`. The canonical root
-/// honors the FNO_REPO_ROOT test hook first, then the first `git worktree
-/// list` row.
+/// The project journal: the `FNO_EVENTS_PATH` pin, else the space journal of
+/// `FNO_REPO_ROOT`, else of the process cwd's repository.
 pub(crate) fn project_events_journal() -> std::path::PathBuf {
-    if let Some(root) = std::env::var_os("FNO_REPO_ROOT") {
-        return std::path::PathBuf::from(root)
-            .join(".fno")
-            .join("events.jsonl");
+    let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+    if let Some(pin) = set("FNO_EVENTS_PATH") {
+        return std::path::PathBuf::from(pin);
     }
-    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    project_events_journal_in(&cwd)
+    let anchor = set("FNO_REPO_ROOT")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    project_events_journal_in(&anchor)
 }
 
 /// The journal the decide, law and retract doors write before any other
@@ -1938,30 +1938,42 @@ pub(crate) fn ruling_journal(index: &std::path::Path) -> std::path::PathBuf {
     index.with_file_name("events.jsonl")
 }
 
-/// The same canonical-root walk, run from a caller-named directory instead
-/// of the process cwd. The env-free form exists because a process-wide
-/// `FNO_REPO_ROOT` pin would race the daemon's concurrent emitters. A cwd
-/// outside any checkout that is a state root (it holds `db/`) answers its
-/// own journal anchor, so a hook run from `~/.fno` never creates
-/// `~/.fno/.fno/`.
+/// The project journal of a caller-named directory: the space journal every
+/// other door reads and writes, under the state root a sandboxed worker
+/// holds. The env-free form exists because a process-wide pin would race the
+/// daemon's concurrent emitters.
 pub(crate) fn project_events_journal_in(cwd: &std::path::Path) -> std::path::PathBuf {
-    let main_root = std::process::Command::new("git")
-        .args(["worktree", "list", "--porcelain"])
-        .current_dir(cwd)
-        .output_bounded(LOCAL_SECS)
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .find_map(|l| l.strip_prefix("worktree ").map(str::to_string))
-        })
-        .map(std::path::PathBuf::from);
-    match main_root {
-        Some(root) => root.join(".fno").join("events.jsonl"),
-        None if cwd.join("db").is_dir() => cwd.join("events.jsonl"),
-        None => cwd.join(".fno").join("events.jsonl"),
+    match crate::paths::space_dir_opt(cwd) {
+        Some(space) => space.join("events.jsonl"),
+        None => checkout_events_journal_in(cwd),
     }
+}
+
+/// Where decision spans and rulings landed until 2026-12-23: the main
+/// checkout's own `.fno`. Read for history; no span or ruling goes there now.
+pub(crate) fn checkout_events_journal_in(cwd: &std::path::Path) -> std::path::PathBuf {
+    crate::paths::canonical_repo_root(cwd)
+        .unwrap_or_else(|| cwd.to_path_buf())
+        .join(".fno")
+        .join("events.jsonl")
+}
+
+/// The project journal's rows with the history the checkout still holds,
+/// oldest store first. For readers whose window can start before the move.
+pub(crate) fn project_rows_in(
+    cwd: &std::path::Path,
+    query: &crate::event_store::EventQuery,
+) -> Result<Vec<crate::event_store::EventRow>, crate::event_store::EventStoreError> {
+    let checkout = checkout_events_journal_in(cwd);
+    let mut rows = Vec::new();
+    if crate::event_store::store_path(&checkout).is_file() {
+        rows = crate::event_store::query_events(&checkout, query)?;
+    }
+    let journal = project_events_journal_in(cwd);
+    if rows.is_empty() || crate::event_store::store_path(&journal).is_file() {
+        rows.extend(crate::event_store::query_events(&journal, query)?);
+    }
+    Ok(rows)
 }
 
 /// Open questions the new law may answer: `read_open_questions`' fold over
@@ -4004,6 +4016,8 @@ pub(crate) mod scope_tests {
             std::env::set_var("FNO_HOME", home.path());
             std::env::set_var("FNO_STATE_DIR", home.path());
             std::env::set_var("FNO_REPO_ROOT", root.path());
+            std::env::set_var("FNO_SPACES_DIR", home.path().join("spaces"));
+            std::env::remove_var("FNO_EVENTS_PATH");
             let map = root.path().join("settings.yaml");
             // The map names THIS process's cwd: the door resolves the scope
             // from std::env::current_dir against the work map.
@@ -4041,6 +4055,7 @@ pub(crate) mod scope_tests {
             std::env::remove_var("FNO_HOME");
             std::env::remove_var("FNO_STATE_DIR");
             std::env::remove_var("FNO_REPO_ROOT");
+            std::env::remove_var("FNO_SPACES_DIR");
             std::env::remove_var("FNO_GLOBAL_SETTINGS_PATH");
         }
     }
