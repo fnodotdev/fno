@@ -21,7 +21,7 @@ fn want(session: &str) -> Want {
 fn a_start_is_proved_by_a_later_pass_and_no_session_is_started_twice() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("watchdog-restart.json");
-    let (back, running, held) = (Cell::new(false), Cell::new(false), Cell::new(false));
+    let (back, running, held) = (Cell::new(Some(false)), Cell::new(false), Cell::new(false));
     let started = RefCell::new(Vec::new());
     let told = RefCell::new(Vec::new());
     let seams = Seams {
@@ -52,19 +52,23 @@ fn a_start_is_proved_by_a_later_pass_and_no_session_is_started_twice() {
     assert_eq!(run(1000.0), "a", "one start in a pass");
     running.set(true);
     assert_eq!(run(1300.0), "", "the open start blocks the next one");
-    assert!(told.borrow().is_empty(), "still running is not an answer");
     running.set(false);
-    back.set(true);
+    back.set(None);
+    assert_eq!(run(1400.0), "", "unread is not a failure");
+    assert!(told.borrow().is_empty(), "neither is an answer");
+    back.set(Some(true));
     assert_eq!(run(1600.0), "a", "proved, so the lane is free again");
-    back.set(false);
+    back.set(Some(false));
     assert_eq!(
         run(1900.0),
         "b",
         "a did not come back and gets no second try"
     );
-    running.set(true);
-    assert_eq!(run(1900.0 + GIVE_UP_AFTER_S), "", "b ran too long");
-    let answers = [("a", true), ("a", false), ("b", false)].map(|(s, b)| (s.to_string(), b));
+    back.set(None);
+    let late = 1900.0 + GIVE_UP_AFTER_S;
+    assert_eq!(run(late), "", "b stayed unread too long");
+    let answers = [("a", Some(true)), ("a", Some(false)), ("b", None)];
+    let answers = answers.map(|(session, back)| (session.to_string(), back));
     assert_eq!(*told.borrow(), answers);
     assert_eq!(*started.borrow(), ["a", "a", "b"]);
 
@@ -72,21 +76,20 @@ fn a_start_is_proved_by_a_later_pass_and_no_session_is_started_twice() {
     let mut c = want("c");
     c.kind = Kind::SignedOut;
     let only_c = |now: f64| pass(&path, std::slice::from_ref(&c), now, &seams).expect("journal");
-    running.set(false);
-    assert_eq!(only_c(3000.0).as_deref(), Some("c"));
+    assert_eq!(only_c(late + 100.0).as_deref(), Some("c"));
     assert!(!revived_in(&path, "c", Some(100.0)), "not proved yet");
-    back.set(true);
+    back.set(Some(true));
     held.set(true);
-    assert_eq!(only_c(3300.0), None);
+    assert_eq!(only_c(late + 400.0), None);
     assert!(revived_in(&path, "c", Some(100.0)));
     assert!(
-        !revived_in(&path, "c", Some(3400.0)),
+        !revived_in(&path, "c", Some(late + 500.0)),
         "a new turn asks again"
     );
 
     held.set(false);
     std::fs::write(&path, "{torn").expect("write");
-    assert!(pass(&path, &wants, 9000.0, &seams).is_err());
+    assert!(pass(&path, &wants, late + 900.0, &seams).is_err());
     assert_eq!(
         started.borrow().len(),
         4,

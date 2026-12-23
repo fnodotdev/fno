@@ -105,7 +105,8 @@ fn apply_stranded(v: &Verdict, cwd: &str, agent: &str) -> (String, String) {
     let capped_epoch =
         tail_facts(&v.row_id, cwd, agent, TAIL_RECORDS).and_then(|f| f.last_event_epoch);
     let now_s = super::sweep::now_epoch_s();
-    let (route, home) = super::stranded::plan(&v.row_id, cwd, capped_epoch, now_s);
+    let routes = super::stranded::routes(cwd).unwrap_or_default();
+    let (route, home) = super::stranded::plan(routes.get(&v.row_id), capped_epoch, now_s);
     let result = apply_wake(v, cwd, agent, Some(&route));
     if let ("applied", Some(entry)) = (result.0.as_str(), home) {
         super::stranded::moved(&v.row_id, &v.name, cwd, entry);

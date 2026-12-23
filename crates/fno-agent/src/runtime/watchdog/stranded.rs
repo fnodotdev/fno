@@ -100,33 +100,42 @@ fn route_of(provider: Option<&str>, model: &str) -> String {
     }
 }
 
-/// The route a row runs now, read before the reroute restamps the row.
-fn current_route(row_id: &str, cwd: &str) -> Option<String> {
+/// The route each row runs now, read before a reroute restamps it. None when the
+/// list cannot be read.
+pub(crate) fn routes(cwd: &str) -> Option<BTreeMap<String, String>> {
     let output = run_fno_bounded(&["agent", "session", "list", "--json"], cwd, LIST_TIMEOUT_S)?;
     let roster: Roster = serde_json::from_slice(&output.stdout).ok()?;
-    let row = roster.agents.into_iter().find(|row| {
-        [&row.session_id, &row.harness_session_id]
+    let mut out = BTreeMap::new();
+    for row in roster.agents {
+        let observed = row.observed_model.and_then(|m| m.model);
+        let Some(model) = row
+            .requested_model
+            .or(row.model)
+            .filter(|m| !m.is_empty())
+            .or(observed)
+        else {
+            continue;
+        };
+        let route = route_of(row.provider.as_deref(), &model);
+        for id in [row.session_id, row.harness_session_id]
             .into_iter()
-            .any(|id| id.as_deref() == Some(row_id))
-    })?;
-    let observed = row.observed_model.and_then(|m| m.model);
-    row.requested_model
-        .or(row.model)
-        .filter(|m| !m.is_empty())
-        .or(observed)
-        .map(|model| route_of(row.provider.as_deref(), &model))
+            .flatten()
+        {
+            out.insert(id, route.clone());
+        }
+    }
+    Some(out)
 }
 
 /// Where a stranded row goes, and the way home it then owes. A row found after
 /// the window already reset goes straight back to its own route: moving it to
 /// the native lane first would stop the session twice.
 pub(crate) fn plan(
-    row_id: &str,
-    cwd: &str,
+    current: Option<&String>,
     capped_epoch: Option<f64>,
     now_s: f64,
 ) -> (String, Option<Entry>) {
-    let origin = current_route(row_id, cwd).filter(|route| route != STRANDED_ROUTE);
+    let origin = current.filter(|route| *route != STRANDED_ROUTE).cloned();
     match (origin, capped_epoch) {
         (Some(origin), Some(epoch)) if window_passed(epoch, now_s) => (origin, None),
         (Some(origin_route), Some(capped_epoch)) => (

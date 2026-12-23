@@ -27,11 +27,6 @@ pub(crate) const START_FLOOR_S: f64 = 5.0;
 /// One Codex recovery scan's cost over a root.
 const RECOVERY_ROOT_FLOOR_S: f64 = 3.0;
 const RECOVERY_RECENCY_S: f64 = 24.0 * 3600.0;
-/// How long one signed-out session stays deduped. A respawn does not clear
-/// the synthetic tail - the transcript only moves again when the model
-/// answers a new turn - so without a TTL every tick would re-fire the
-/// respawn until that answer lands.
-const SIGNED_OUT_TTL_S: f64 = 1800.0;
 
 struct Clock {
     deadline: Instant,
@@ -127,6 +122,41 @@ fn last_turn(entries: &Entries, session: &str) -> Option<f64> {
     facts_from_entries(records, TAIL_RECORDS)?.last_event_epoch
 }
 
+/// The stranded rows, each with its new route. One list read serves them all: a
+/// provider outage strands many sessions together. An unread list moves none,
+/// because the way home would be lost.
+fn reroute_wants(
+    rows: &[FleetRow],
+    verdicts: &[Verdict],
+    want: &dyn Fn(Kind, &FleetRow) -> Want,
+    now: f64,
+) -> Vec<Want> {
+    let stranded: Vec<&FleetRow> = verdicts
+        .iter()
+        .zip(rows)
+        .filter(|(verdict, _)| verdict.verdict == STRANDED)
+        .map(|(_, row)| row)
+        .collect();
+    if stranded.is_empty() {
+        return Vec::new();
+    }
+    let Some(routes) = super::stranded::routes(&cwd().to_string_lossy()) else {
+        eprintln!("pr-watch: watchdog cannot read the session routes, no reroute");
+        return Vec::new();
+    };
+    stranded
+        .into_iter()
+        .map(|row| {
+            let mut reroute = want(Kind::Reroute, row);
+            let current = routes.get(&row.row_id);
+            let (route, home) = super::stranded::plan(current, reroute.last_turn, now);
+            reroute.route = Some(route);
+            reroute.home = home;
+            reroute
+        })
+        .collect()
+}
+
 /// Start at most one restart, and tell the operator of each signed-out session.
 fn restart_lane(
     clock: &Clock,
@@ -140,7 +170,12 @@ fn restart_lane(
     // pid for a claude session, so the vendor's own listing answers.
     let roster = LazyCell::new(crate::claude_roster::read_all_agents_union_fresh);
     let alive = |session: &str| roster.is_known().then(|| roster.holds_session(session));
-    let pid_of = |session: &str| roster.job_for_session(session).and_then(|job| job.pid);
+    let pid_of = |session: &str| match roster.job_for_session(session) {
+        _ if !roster.is_known() => None,
+        Some(job) => Some(job.pid),
+        // Held, but by more than one job: which process is not known.
+        None => (!roster.holds_session(session)).then_some(None),
+    };
     let want = |kind: Kind, row: &FleetRow| Want {
         kind,
         session: row.row_id.clone(),
@@ -151,31 +186,26 @@ fn restart_lane(
         last_turn: last_turn(&row.row_id),
         host: None,
     };
-    let mut wants = super::stranded::return_wants(rows, &last_turn, &alive, now);
     let mut signed_out = signed_out_rows(rows, entries);
     signed_out.retain(|(row, _)| !super::restart::revived(&row.row_id, last_turn(&row.row_id)));
-    wants.extend(signed_out.iter().map(|(row, _)| Want {
-        host: pid_of(&row.row_id),
-        ..want(Kind::SignedOut, row)
-    }));
-    for (_, row) in verdicts
-        .iter()
-        .zip(rows)
-        .filter(|(verdict, _)| verdict.verdict == STRANDED)
-    {
-        let mut reroute = want(Kind::Reroute, row);
-        let (route, home) = super::stranded::plan(&row.row_id, &row.cwd, reroute.last_turn, now);
-        reroute.route = Some(route);
-        reroute.home = home;
-        wants.push(reroute);
-    }
-    let started = if clock.left() < START_FLOOR_S {
+    let mut started = None;
+    if clock.left() < START_FLOOR_S {
         eprintln!("pr-watch: watchdog restart budget spent, left for the next pass");
-        None
     } else {
-        super::restart::run(&wants, &pid_of, now)
-    };
-    tell_signed_out(&signed_out, started.as_deref());
+        let mut wants = super::stranded::return_wants(rows, &last_turn, &alive, now);
+        // The process to replace must be known, or any process reads as the new
+        // one. A session with no process has ended, and is not brought back.
+        wants.extend(signed_out.iter().filter_map(|(row, _)| {
+            let pid = pid_of(&row.row_id)??;
+            Some(Want {
+                host: Some(pid),
+                ..want(Kind::SignedOut, row)
+            })
+        }));
+        wants.extend(reroute_wants(rows, verdicts, &want, now));
+        started = super::restart::run(&wants, &pid_of, now);
+    }
+    tell_signed_out(&signed_out, started.as_deref(), &last_turn);
     i64::from(started.is_some())
 }
 
@@ -308,8 +338,8 @@ fn wake_mode(
     (acted, results)
 }
 
-/// The dedupe stamp for one signed-out session, under the sweep state root
-/// in a session-keyed subfolder.
+/// When the operator was last told of one signed-out session, under the sweep
+/// state root in a session-keyed subfolder.
 fn signed_out_stamp_path(session_id: &str) -> Option<PathBuf> {
     let clean: String = session_id
         .chars()
@@ -325,26 +355,18 @@ fn signed_out_stamp_path(session_id: &str) -> Option<PathBuf> {
     )
 }
 
-/// True when this session already took a respawn inside the TTL: the
-/// transcript still reads synthetic until the model answers a new turn, so
-/// the stamp, not the tail, is what stops the second respawn.
-fn signed_out_recently_acted(session_id: &str) -> bool {
+/// Was the operator told of this signed-out turn? Only a newer turn tells again.
+fn told_of_turn(session_id: &str, last_turn: Option<f64>) -> bool {
     let Some(path) = signed_out_stamp_path(session_id) else {
         return true;
     };
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return false;
-    };
-    let Ok(modified) = meta.modified() else {
-        return true;
-    };
-    match modified.elapsed() {
-        Ok(age) => age.as_secs_f64() < SIGNED_OUT_TTL_S,
-        Err(_) => true,
-    }
+    let told = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.trim().parse::<f64>().ok());
+    told.is_some_and(|told| last_turn.is_none_or(|turn| turn <= told))
 }
 
-fn mark_signed_out_acted(session_id: &str) {
+fn mark_told(session_id: &str) {
     if let Some(path) = signed_out_stamp_path(session_id) {
         if let Some(dir) = path.parent() {
             drop(std::fs::create_dir_all(dir));
@@ -370,20 +392,21 @@ fn signed_out_rows<'a>(
         .filter_map(|row| {
             let records = entries.get(&row.row_id)?.as_ref()?;
             let tail = crate::synthetic_tail::from_records(records)?;
-            (tail.why == crate::synthetic_tail::SyntheticWhy::SignedOut
-                && !signed_out_recently_acted(&row.row_id))
-            .then_some((row, tail))
+            (tail.why == crate::synthetic_tail::SyntheticWhy::SignedOut).then_some((row, tail))
         })
         .collect()
 }
 
-/// One notice per signed-out session, which says what this pass did for it.
+/// One notice for one signed-out turn, which says what this pass did for it.
 fn tell_signed_out(
     signed_out: &[(&FleetRow, crate::synthetic_tail::SyntheticTail)],
     started: Option<&str>,
+    last_turn: &dyn Fn(&str) -> Option<f64>,
 ) {
     for (row, tail) in signed_out {
-        mark_signed_out_acted(&row.row_id);
+        if told_of_turn(&row.row_id, last_turn(&row.row_id)) {
+            continue;
+        }
         let restarted = started == Some(row.row_id.as_str());
         let next = if restarted {
             "a restart is running"
@@ -395,6 +418,9 @@ fn tell_signed_out(
             &format!("{} is signed out ({}); {next}", row.name, tail.excerpt),
             None,
         );
+        if notified {
+            mark_told(&row.row_id);
+        }
         let outcome = match (notified, restarted) {
             (true, true) => "asked",
             (true, false) => "page_only",

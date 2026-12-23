@@ -20,8 +20,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-/// A restart still running after this is not coming back.
-const GIVE_UP_AFTER_S: f64 = 900.0;
+/// A restart still running, or still unread, after this counts as failed. The
+/// passes are about half an hour apart and at times two hours, so a shorter
+/// limit would end it on the first look.
+const GIVE_UP_AFTER_S: f64 = 2.0 * 3600.0;
 /// A session whose restart failed gets no second one for a day.
 const FORGET_AFTER_S: f64 = 24.0 * 3600.0;
 /// How long a restart that worked is remembered.
@@ -83,14 +85,14 @@ struct Journal {
 
 /// The world one pass reads and changes, so a test can stand in for it.
 pub(crate) struct Seams<'a> {
-    /// Is the session back since this start?
-    pub(crate) back: &'a dyn Fn(&Open) -> bool,
+    /// Is the session back since this start? None when that cannot be read.
+    pub(crate) back: &'a dyn Fn(&Open) -> Option<bool>,
     pub(crate) running: &'a dyn Fn(&Open) -> bool,
     /// Why this session must not be restarted now.
     pub(crate) hold: &'a dyn Fn(&Want) -> Option<String>,
     pub(crate) start: &'a dyn Fn(&Want) -> io::Result<(u32, Option<u64>)>,
     /// Told before the journal forgets the start: a cut repeats it, never drops it.
-    pub(crate) tell: &'a dyn Fn(&Want, bool),
+    pub(crate) tell: &'a dyn Fn(&Want, Option<bool>),
 }
 
 fn journal_path() -> PathBuf {
@@ -131,7 +133,12 @@ pub(crate) fn pass(
     if let Some(open) = journal.open.take() {
         let back = (seams.back)(&open);
         let young = now_s - open.started_epoch < GIVE_UP_AFTER_S;
-        if !back && young && (seams.running)(&open) {
+        let waits = match back {
+            Some(true) => false,
+            Some(false) => young && (seams.running)(&open),
+            None => young,
+        };
+        if waits {
             return Ok(None);
         }
         (seams.tell)(&open.want, back);
@@ -141,7 +148,7 @@ pub(crate) fn pass(
             name,
             ..
         } = open.want;
-        if !back {
+        if back != Some(true) {
             let epoch = now_s;
             journal.failed.insert(session, Failed { name, epoch });
         } else if kind == Kind::SignedOut {
@@ -186,12 +193,12 @@ pub(crate) fn pass(
     Ok(None)
 }
 
-/// The live pass. `pid_of` names the process behind a session, when it has one.
-pub(crate) fn run(
-    wants: &[Want],
-    pid_of: &dyn Fn(&str) -> Option<u32>,
-    now_s: f64,
-) -> Option<String> {
+/// The process behind a session, in two steps: None when the roster cannot
+/// say, and Some(None) when it says there is none.
+pub(crate) type PidOf<'a> = &'a dyn Fn(&str) -> Option<Option<u32>>;
+
+/// The live pass.
+pub(crate) fn run(wants: &[Want], pid_of: PidOf, now_s: f64) -> Option<String> {
     let path = journal_path();
     let home = AgentsHome::from_env();
     let started = pass(
@@ -228,13 +235,13 @@ fn revived_in(path: &Path, session: &str, last_turn: Option<f64>) -> bool {
 
 /// A message is proved by its own record in the transcript. A signed-out
 /// restart sends none, so its proof is a new process behind the session.
-fn is_back(open: &Open, pid_of: &dyn Fn(&str) -> Option<u32>) -> bool {
+fn is_back(open: &Open, pid_of: PidOf) -> Option<bool> {
     let want = &open.want;
     if want.kind == Kind::SignedOut {
-        return pid_of(&want.session).is_some_and(|pid| Some(pid) != want.host);
+        return pid_of(&want.session).map(|pid| pid.is_some() && pid != want.host);
     }
     tail_facts(&want.session, &want.cwd, "claude", CONFIRM_RECORDS)
-        .is_some_and(|facts| confirm_in_records(&facts.records, WAKE_MESSAGE, want.last_turn))
+        .map(|facts| confirm_in_records(&facts.records, WAKE_MESSAGE, want.last_turn))
 }
 
 fn is_running(open: &Open) -> bool {
@@ -346,8 +353,8 @@ fn start(journal: &Path, want: &Want) -> io::Result<(u32, Option<u64>)> {
 
 /// The event, and the lead's mail. A failed restart can leave the session
 /// down, so its mail names the command that brings the session back.
-fn tell(journal: &Path, want: &Want, back: bool) {
-    if back {
+fn tell(journal: &Path, want: &Want, back: Option<bool>) {
+    if back == Some(true) {
         match (want.kind, want.home.clone()) {
             (Kind::Reroute, Some(entry)) => {
                 stranded::moved(&want.session, &want.name, &want.cwd, entry);
@@ -358,7 +365,7 @@ fn tell(journal: &Path, want: &Want, back: bool) {
     }
     let said = std::fs::read_to_string(log_path(journal)).unwrap_or_default();
     let said = said.trim().lines().last().unwrap_or("nothing").to_string();
-    let (event, outcome) = if back {
+    let (event, outcome) = if back == Some(true) {
         ("watchdog_applied", "applied")
     } else {
         ("watchdog_refused", "refused")
@@ -367,11 +374,13 @@ fn tell(journal: &Path, want: &Want, back: bool) {
         event,
         json!({"row_id": want.session, "verdict": want.kind, "detail": said, "outcome": outcome}),
     );
-    if back {
-        return;
-    }
+    let seen = match back {
+        Some(true) => return,
+        Some(false) => "saw it do nothing since",
+        None => "could not read whether it came back",
+    };
     let body = format!(
-        "{} may be stopped: the watchdog restarted it and saw it do nothing since. The restart said: {said}. Bring it back with: fno agent session resume {}. The watchdog does not try again today.",
+        "{} may be stopped: the watchdog restarted it and {seen}. The restart said: {said}. Bring it back with: fno agent session resume {}. The watchdog does not try again today.",
         want.name, want.session
     );
     match lead_of(&want.session) {
