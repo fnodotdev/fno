@@ -523,3 +523,18 @@ fn an_unparseable_ambient_settings_stages_verbatim() {
         None => unsafe { std::env::remove_var("CLAUDE_CONFIG_DIR") },
     }
 }
+
+#[test]
+fn only_a_code_worker_on_this_machines_codex_server_needs_its_login() {
+    let hosted = |extra: &[&str]| {
+        let mut args = argv(&["spawn", "--harness", "codex"]);
+        args.extend(argv(extra));
+        is_hosted_codex_code_spawn(&args)
+    };
+    assert!(hosted(&["--node", "x-1"]));
+    assert!(hosted(&["--node", "x-1", "--yolo"]), "posture is no login");
+    assert!(!hosted(&["what does this do?"]), "a question needs no push");
+    assert!(!hosted(&["--node", "x-1", "--substrate", "headless"]));
+    assert!(!hosted(&["--node", "x-1", "--machine", "mac2"]));
+    assert!(!hosted(&["--node", "x-1", "--print"]));
+}
