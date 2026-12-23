@@ -292,6 +292,36 @@ fn composer_replays_the_goldens() {
         assert_eq!((verdict.as_str(), code), expected, "failed status verdict");
     }
 
+    // A run GitHub listed before its first job: the finished rows alone read
+    // green, so the run still going holds the verdict pending.
+    {
+        let mut fake = FakeGh::from_fixture("green_settled");
+        if let Some(raw) = fake.raw.as_object_mut() {
+            raw.insert(
+                "runs_listing".into(),
+                json!({"workflow_runs": [{
+                    "id": 9001, "name": "ci-required",
+                    "path": ".github/workflows/ci-required.yml",
+                    "status": "in_progress", "conclusion": null,
+                    "created_at": "2026-12-22T14:41:25Z",
+                    "html_url": "https://github.com/Owner/Repo/actions/runs/9001",
+                }]}),
+            );
+        }
+        let pr_json = read_pr(&fake, Path::new("/tmp"), "Owner/Repo", 42, None).unwrap();
+        let rollup = pr_json
+            .get("statusCheckRollup")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let (verdict, code, _counts) = verdict_for(&generic_ci_rollup(&rollup));
+        assert_eq!(
+            (verdict.as_str(), code),
+            ("pending", 2),
+            "run with no job yet"
+        );
+    }
+
     {
         for (name, expected) in [
             ("green_settled", "green"),
