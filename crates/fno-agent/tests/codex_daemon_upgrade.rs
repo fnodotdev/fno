@@ -284,8 +284,8 @@ async fn a_server_born_over_ssh_alerts_once_and_a_desktop_restart_repairs_it() {
     assert!(first.contains("fno agent restart"), "{first}");
     assert!(code_spawn_refusal().is_some());
     let alerts = open_alerts(&root);
-    assert_eq!(alerts.len(), 1, "one alert for every worker: {alerts:?}");
-    assert_eq!(alerts[0].run, "fno agent restart");
+    let steps: Vec<&str> = alerts.iter().map(|alert| alert.run.as_str()).collect();
+    assert_eq!(steps, ["fno agent restart"], "one alert for every worker");
 
     match codex_daemon_upgrade_transaction().await {
         UpgradeOutcome::Held { kind, reason, .. } => {

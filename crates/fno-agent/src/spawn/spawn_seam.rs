@@ -463,7 +463,7 @@ fn is_codex_code_payload(args: &[String]) -> bool {
 
 fn is_headless(args: &[String]) -> bool {
     has_flag(args, "", &["--once"])
-        || flag_value(&args[1..], &["--substrate"])
+        || flag_value(args.get(1..).unwrap_or_default(), &["--substrate"])
             .is_some_and(|s| s.trim().to_lowercase() == "headless")
 }
 
@@ -475,7 +475,7 @@ fn is_hosted_codex_code_spawn(args: &[String]) -> bool {
         && is_codex_code_payload(args)
         && !is_headless(args)
         && !has_flag(args, "", &["--print"])
-        && flag_value(&args[1..], &["--machine"]).is_none()
+        && flag_value(args.get(1..).unwrap_or_default(), &["--machine"]).is_none()
 }
 
 /// A code worker on a shared server with no GitHub login builds a change it

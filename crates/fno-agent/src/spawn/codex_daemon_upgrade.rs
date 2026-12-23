@@ -439,9 +439,9 @@ async fn verify_after_restart(
 #[path = "codex_daemon_upgrade_tests.rs"]
 mod tests;
 
-/// The vendor drains the old server for up to 60 s before it starts the next,
-/// and a kill in between leaves no server at all.
-const VENDOR_SWAP_SECS: u64 = 180;
+/// The vendor drains the old server for as long as its settings allow, 300 s
+/// at most, then starts the next. A kill in between leaves no server at all.
+const VENDOR_SWAP_SECS: u64 = 420;
 
 /// The one provider setting `bootstrap` overwrites instead of keeping.
 #[derive(Default, serde::Deserialize)]
