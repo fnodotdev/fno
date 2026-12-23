@@ -25,12 +25,9 @@ fn start_without_exit_names_the_dead_predecessor_and_the_gap() {
     assert_eq!(got["exit_code_recovered"], false);
     // 22:27:12 to 22:50:12; the later hook line does not shorten it.
     assert_eq!(got["quiet_secs"], 1380);
-}
 
-/// The daemon's rows sit in the agents store with no raw file beside it. The
-/// tail read finds the dead daemon's start there.
-#[test]
-fn the_tail_reads_the_store() {
+    // The daemon's rows sit in the agents store with no raw file beside it.
+    // The tail read finds the dead daemon's start there.
     let dir = tempfile::tempdir().unwrap();
     let journal = dir.path().join("events.jsonl");
     for row in [
