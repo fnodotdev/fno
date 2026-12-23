@@ -104,6 +104,10 @@ pub struct Behavior {
     /// incarnation serving the new build. The fake models the protocol side
     /// of the swap; the state file is the script's to rewrite.
     pub upgrade_marker: Option<(String, String)>,
+    /// The launchd session and the `gh auth status` exit code that
+    /// `command/exec` answers with. Unset answers an error frame. Once the
+    /// upgrade marker exists, the server reads as reborn on the desktop.
+    pub login: Option<(String, i64)>,
     /// Close the connection on `turn/start` without answering: the ack-loss
     /// shape the seed lane must read as in-flight, never as a failed delivery.
     pub unacked_turn_start: bool,
@@ -149,6 +153,7 @@ impl Default for Behavior {
             loaded_ids: vec!["thread-t".to_string()],
             thread_status: "idle".to_string(),
             upgrade_marker: None,
+            login: None,
             unacked_turn_start: false,
             failed_turns: 0,
             fail_archive: false,
@@ -233,6 +238,11 @@ impl Behavior {
 
     pub fn with_upgrade_marker(mut self, marker: &str, version: &str) -> Self {
         self.upgrade_marker = Some((marker.to_string(), version.to_string()));
+        self
+    }
+
+    pub fn with_login(mut self, manager: &str, gh_exit: i64) -> Self {
+        self.login = Some((manager.to_string(), gh_exit));
         self
     }
 
@@ -473,6 +483,28 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                 }}})
             }
             Some("initialized") => continue,
+            Some("command/exec") => {
+                let reborn = behavior
+                    .upgrade_marker
+                    .as_ref()
+                    .is_some_and(|(marker, _)| home.join(marker).exists());
+                let login = if reborn {
+                    behavior.login.as_ref().map(|_| ("Aqua".to_string(), 0))
+                } else {
+                    behavior.login.clone()
+                };
+                let asks_manager = msg.pointer("/params/command/0").and_then(Value::as_str)
+                    == Some("launchctl");
+                match login {
+                    None => json!({"id": id, "error": {"message": "failed to spawn command"}}),
+                    Some((manager, _)) if asks_manager => json!({"id": id, "result": {
+                        "exitCode": 0, "stdout": format!("{manager}\n"), "stderr": ""
+                    }}),
+                    Some((_, gh_exit)) => json!({"id": id, "result": {
+                        "exitCode": gh_exit, "stdout": "", "stderr": ""
+                    }}),
+                }
+            }
             Some("thread/loaded/list") => json!({"id": id, "result": {
                 "data": loaded_ids_now(&behavior.loaded_ids, &behavior.thread_id, archived),
                 "nextCursor": null
