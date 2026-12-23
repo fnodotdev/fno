@@ -251,17 +251,47 @@ fn fno_home_escape(graph: &Path, fno_home: Option<OsString>) -> Option<String> {
     ))
 }
 
+/// The board read's whole reply envelope as text, with its row count. The
+/// lane serves this one read without building the reply as values, which cost
+/// several times the reply's own size. `None` for every other request, and for
+/// a read that failed: the ordinary dispatch then names the refusal.
+fn board_reply_text(cfg: &ExecConfig, req: &KeeperRequest) -> Option<(Vec<u8>, usize)> {
+    if req.method != KeeperMethod::Api || fno_home_write_fence(req, &cfg.graph).is_some() {
+        return None;
+    }
+    let read = crate::backlog::board_rows::BoardRows::of(&req.params)?;
+    let mut text = format!("{{\"id\":{},\"ok\":true,\"result\":", req.id).into_bytes();
+    let rows = read
+        .write_result(&cfg.graph, crate::claims::now_ms(), &mut text)
+        .ok()?;
+    text.push(b'}');
+    Some((text, rows))
+}
+
 /// Opt-in request log for sizing a shared store. With this env var set to a
 /// file path, each request appends one JSON line; unset, the lane pays nothing.
 pub const REQUEST_LOG_ENV: &str = "FNO_STORE_EXEC_LOG";
 
+/// The rows a reply carries: the result's `entries` array when it has one (so
+/// a by-id read never counts its `missing` tokens), else the sum of its
+/// top-level arrays.
+fn reply_rows(reply: &KeeperReply) -> usize {
+    match &reply.outcome {
+        Ok(Value::Array(a)) => a.len(),
+        Ok(Value::Object(o)) => match o.get("entries").and_then(Value::as_array) {
+            Some(entries) => entries.len(),
+            None => o.values().filter_map(Value::as_array).map(Vec::len).sum(),
+        },
+        _ => 0,
+    }
+}
+
 /// One request log row: the method (with the op name for `op`/`api`), read or
-/// write, outcome, rows in the reply, reply bytes, and serve time. `rows` is
-/// the result's `entries` array when it has one (so a by-id read never counts
-/// its `missing` tokens), else the sum of its top-level arrays.
+/// write, outcome, rows in the reply, reply bytes, and serve time.
 fn request_log_row(
     req: Option<&KeeperRequest>,
-    reply: &KeeperReply,
+    ok: bool,
+    rows: usize,
     reply_bytes: usize,
     wall: Duration,
 ) -> Value {
@@ -269,14 +299,6 @@ fn request_log_row(
     let op = req
         .and_then(|r| r.params.get("name").or_else(|| r.params.get("op")))
         .and_then(Value::as_str);
-    let rows: usize = match &reply.outcome {
-        Ok(Value::Array(a)) => a.len(),
-        Ok(Value::Object(o)) => match o.get("entries").and_then(Value::as_array) {
-            Some(entries) => entries.len(),
-            None => o.values().filter_map(Value::as_array).map(Vec::len).sum(),
-        },
-        _ => 0,
-    };
     let ts_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -289,7 +311,7 @@ fn request_log_row(
         "method": method.map_or("", KeeperMethod::as_str),
         "op": op,
         "kind": if write { "write" } else { "read" },
-        "ok": reply.is_ok(),
+        "ok": ok,
         "rows": rows,
         "reply_bytes": reply_bytes,
         "wall_us": wall.as_micros().min(u64::MAX as u128) as u64,
@@ -317,7 +339,7 @@ fn append_request_log(path: &Path, row: &Value) {
 /// is the completion record, so a lost reply means the process died - the
 /// same terminal state the socket path's `write_status` resolution reaches.
 pub fn run_exec(cfg: ExecConfig) -> Result<(), String> {
-    use std::io::Read as _;
+    use std::io::{Read as _, Write as _};
 
     let mut payload = Vec::new();
     std::io::stdin()
@@ -325,17 +347,31 @@ pub fn run_exec(cfg: ExecConfig) -> Result<(), String> {
         .map_err(|e| format!("cannot read request from stdin: {e}"))?;
     let started = std::time::Instant::now();
     let req = parse_exec_payload(&payload);
-    let reply = match &req {
-        Ok(req) => exec_request(&cfg, req),
-        Err(refusal) => refusal.clone(),
+    let board = req
+        .as_ref()
+        .ok()
+        .and_then(|req| board_reply_text(&cfg, req));
+    let (ok, rows, mut text) = match board {
+        Some((text, rows)) => (true, rows, text),
+        None => {
+            let reply = match &req {
+                Ok(req) => exec_request(&cfg, req),
+                Err(refusal) => refusal.clone(),
+            };
+            let text = crate::graph_keeper::reply_bytes(&reply);
+            (reply.is_ok(), reply_rows(&reply), text)
+        }
     };
-    let ok = reply.is_ok();
-    let text = String::from_utf8(crate::graph_keeper::reply_bytes(&reply)).unwrap_or_default();
     if let Some(log) = std::env::var_os(REQUEST_LOG_ENV).filter(|v| !v.is_empty()) {
-        let row = request_log_row(req.as_ref().ok(), &reply, text.len(), started.elapsed());
+        let row = request_log_row(req.as_ref().ok(), ok, rows, text.len(), started.elapsed());
         append_request_log(Path::new(&log), &row);
     }
-    println!("{text}");
+    text.push(b'\n');
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(&text)
+        .and_then(|()| stdout.flush())
+        .map_err(|e| format!("cannot write the reply to stdout: {e}"))?;
     if ok {
         Ok(())
     } else {
