@@ -218,7 +218,7 @@ fn the_beat_route_folds_and_paints_the_seat_glyph_in_its_lane() {
             .find(|l| l.text.contains(&format!("\u{25cf} {name}")))
             .unwrap_or_else(|| panic!("{name} has a table row"));
         let at = l.text.chars().position(|c| c == '\u{25cf}').unwrap();
-        l.roles[at]
+        *l.roles.get(at).expect("the glyph has a role")
     };
     let lane = crate::sideline_color::resolve_lane_color(
         routed.harness.as_deref(),
