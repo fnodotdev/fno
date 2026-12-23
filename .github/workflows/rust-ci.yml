@@ -634,6 +634,9 @@ jobs:
       - name: Run the leaf-publish door test
         run: bash tests/ci/test_release_leaf_door.sh
 
+      - name: Run the macOS signing retry test
+        run: bash tests/ci/test_release_macos_sign.sh
+
   no-python:
     name: no Python on the user path (strace)
     # The product ships no Python. Everyday commands run under strace, and
