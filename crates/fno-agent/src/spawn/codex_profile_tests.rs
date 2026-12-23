@@ -269,7 +269,7 @@ fn a_worker_gets_only_what_codex_says_its_older_table_leaves_open() {
     let _codex = codex_stub(
         tmp.path(),
         r#"case "$*" in *network_access=off*) exit 1 ;; esac
-case "$*" in *exclude_slash_tmp=true*|*"--profile strict"*) ;; *) echo open slash_tmp ;; esac
+case "$*" in *exclude_slash_tmp=true*|*"--profile strict"*|*"--disable tmp"*) ;; *) echo open slash_tmp ;; esac
 case "$*" in *network_access=false*) ;; *) echo open network ;; esac
 echo open tmpdir; echo asked"#,
     );
@@ -297,7 +297,10 @@ echo open tmpdir; echo asked"#,
     assert_eq!(access(&profile, shared.to_str().unwrap()), "write");
 
     // A config profile brings limits of its own, and stays on the argv.
-    assert_eq!(limits(&fenced(&["--profile=strict"])), (false, true, true));
+    // So does a feature.
+    for own in ["--profile=strict", "--disable=tmp"] {
+        assert_eq!(limits(&fenced(&[own])), (false, true, true), "{own}");
+    }
 
     // A value codex refuses closes all, whatever stands beside it.
     let refused = fenced(&[on, "network_access=off"]);
@@ -315,6 +318,25 @@ echo open tmpdir; echo asked"#,
     assert_eq!(Open::saved(&repo, had), Some(kept));
     assert_eq!(Open::saved(&repo, OPEN), Some(OPEN));
     assert_eq!(Open::recorded(None), Open::default());
+
+    // The question itself, run with another `TMPDIR` than codex's own, as a
+    // config can set it. Only the inner folder counts, and only alone.
+    for (outer, inner, is_open) in [(555, 755, true), (755, 555, false), (755, 755, false)] {
+        let script = format!(
+            r#"#!/bin/sh
+while [ "$1" != -- ]; do shift; done; shift
+inner=$TMPDIR; outer=${{inner%/*}}
+chmod {inner} "$inner"; chmod {outer} "$outer"
+TMPDIR=/ "$@"
+chmod 755 "$outer"
+"#
+        );
+        crate::write_exec_stub(tmp.path(), "codex", &script);
+        let answer = Open::answer(&repo, &[]).expect("an answer");
+        assert_eq!(answer.tmpdir, is_open, "{outer} {inner}");
+        assert!(answer.slash_tmp);
+    }
+
     // Without an answer a thread does not load, so it loses nothing for good.
     crate::write_exec_stub(tmp.path(), "codex", "#!/bin/sh\nexit 1\n");
     assert_eq!(Open::saved(&repo, OPEN), None);
@@ -384,7 +406,16 @@ fn every_bounded_argv_lane_carries_the_profile_and_no_older_setting() {
         CodexProvider.resume_argv(&resume),
         pane.wrapped,
     ];
+    crate::sandbox_launch::ARMED.set(true);
+    let contained = crate::codex_ask::build_argv_create(cwd, "do it", false, None, None, None, &[]);
+    crate::sandbox_launch::ARMED.set(false);
     IN_FORCE.set(false);
+    // The relay finds the setting it turns off in a container.
+    let (inside, _) = crate::sandbox::relay::rewrite_argv(&contained, cwd).unwrap();
+    assert!(
+        inside.iter().any(|token| token == "danger-full-access"),
+        "{inside:?}"
+    );
     for fenced in lanes {
         let is_flag = |token: &&String| *token != "--";
         let flags: Vec<&String> = fenced.iter().take_while(is_flag).collect();

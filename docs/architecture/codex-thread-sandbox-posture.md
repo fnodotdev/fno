@@ -39,6 +39,7 @@ A bounded codex worker can no longer change repository settings. fno gives it a 
 - **A saved thread.** It keeps what its last turn had, from the rollout. A temp folder that the config closes later is closed on the next load.
 - **The name.** Each launch gives its profile a new random name after `fno-bounded-`. codex merges the tables of its config files. A config file with a fixed name in it can thus add to that profile. A saved thread takes the new name on a resume.
 - **Folders in your codex config.** The profile does not take `writable_roots` from the config. Name the folder with `--add-dir`. A pane takes no typed folder.
+- **fno's own container.** A headless worker that runs in the container of `[sandbox] provider` gets no profile. The container is the boundary there, and codex's own sandbox is off in it.
 - **Subfolders.** A worker can start below the top of its worktree. When a grant reaches that worktree, it writes the whole worktree. In any other worktree folder it writes only that subfolder.
 - **Git settings.** The worker's shell gets `branch.autoSetupMerge=false` and `rerere.enabled=false`. Without them git writes where the profile refuses. It then stops half way through a checkout or a merge.
 - **The probe.** Before a code spawn on a thread or pane, the probe tries two writes. The profile must refuse both. If one lands, no worker starts.

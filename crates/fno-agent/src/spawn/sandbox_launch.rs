@@ -226,8 +226,16 @@ static ACTIVE: OnceLock<(SandboxPlan, PathBuf)> = OnceLock::new();
 /// path to its argv (a plugin dir) skips it there: the guest refuses host
 /// paths and loads its own plugin from the image.
 pub(crate) fn armed() -> bool {
+    #[cfg(test)]
+    if ARMED.get() {
+        return true;
+    }
     ACTIVE.get().is_some()
 }
+
+/// A test arms its own thread, because [`ACTIVE`] stays set for the process.
+#[cfg(test)]
+thread_local!(pub(crate) static ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 
 /// The spawn's second sandbox leg, after the gate: ask the daemon for the
 /// plan and arm [`sandboxed`]. The daemon reads the policy with its own env;

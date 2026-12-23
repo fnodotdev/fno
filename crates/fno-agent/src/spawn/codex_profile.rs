@@ -247,13 +247,15 @@ impl Typed {
 /// codex's older sandbox table.
 const TABLE: &str = "sandbox_workspace_write";
 
-/// The check that [`Open::answer`] runs inside the older sandbox. Its `TMPDIR`
-/// is a new folder in a new folder. When the outer one is open too, something
-/// else opened both, and that says nothing about the temp folder setting. With
+/// The check that [`Open::answer`] runs inside the older sandbox. codex's own
+/// `TMPDIR` is a new folder in a new folder, and comes as an argument, because
+/// a config can give the command another `TMPDIR`. When the outer folder is
+/// open too, something else opened both, and that says nothing about the temp
+/// folder setting. With
 /// codex's network proxy only the proxy is reachable, and codex marks a sandbox
 /// without network.
 const ASK: &str = r#"test -w /tmp && echo "open slash_tmp"
-test -w "$TMPDIR" && ! test -w "${TMPDIR%/*}" && echo "open tmpdir"
+test -w "$1" && ! test -w "${1%/*}" && echo "open tmpdir"
 proxied() { case "$HTTPS_PROXY" in http://127.0.0.1:*) test -z "$CODEX_SANDBOX_NETWORK_DISABLED" ;; *) false ;; esac; }
 { (exec 3<>/dev/udp/127.0.0.1/9) || proxied; } && echo "open network"
 echo asked"#;
@@ -323,7 +325,8 @@ impl Open {
         argv.extend(["codex", "sandbox", "-c", mode].map(String::from));
         argv.extend(config.iter().cloned());
         argv.push("--".into());
-        let script = ["/bin/bash", "-c", ASK];
+        let inner = inner.to_string_lossy();
+        let script = ["/bin/bash", "-c", ASK, "ask", &inner];
         let (_, report, _) =
             crate::sandbox_probe::run_bounded(&argv, &script, true, cwd, ASK_LIMIT);
         let has = |wanted: &str| report.lines().any(|line| line == wanted);
@@ -534,7 +537,7 @@ pub(crate) fn fence_params(params: &mut Value, profile: &Profile) {
 
 /// The config a resume of a saved thread needs. codex refuses to load a thread
 /// whose profile has no definition, and takes one under a new name. Only for a
-/// thread that has the profile: codex refuses to load any other thread with it.
+/// thread that has the profile: any other thread would load under it too.
 /// codex saves no environment, so that goes along.
 pub(crate) fn resume_config(profile: &Profile) -> Map<String, Value> {
     let mut config = Map::new();
@@ -672,8 +675,12 @@ fn toml_inline(value: &Value) -> String {
 /// Move a finished codex argv from the older sandbox setting to the profile.
 /// The `--add-dir` grants become profile entries. Any other posture keeps its
 /// argv, and so does a machine or folder the profile does not serve, which
-/// prints a line.
+/// prints a line. A worker in fno's own container keeps its argv too: the
+/// container is the boundary, and the relay turns codex's sandbox off there.
 pub(crate) fn fence_argv(argv: Vec<String>, cwd: &Path) -> Vec<String> {
+    if crate::sandbox_launch::armed() {
+        return argv;
+    }
     fence_argv_with(argv, |typed| definition_or_note(cwd, &typed))
 }
 

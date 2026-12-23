@@ -2039,8 +2039,8 @@ const NO_SANDBOX_ANSWER: &str = "codex-gave-no-sandbox-answer";
 
 /// The config that lets the server load `thread_id` when it holds it no
 /// longer: the bounded profile's definition, with the roots its row records.
-/// `None` for a thread without the profile, whose resume codex refuses when it
-/// carries a definition.
+/// `None` for a thread without the profile, which would load under the profile
+/// when its resume carries one.
 pub(crate) async fn saved_thread_config(
     thread_id: &str,
     cwd: &Path,
