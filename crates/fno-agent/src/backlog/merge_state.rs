@@ -304,7 +304,11 @@ fn read_info(pr: i64, repo: Option<&str>, cwd: &Path) -> Result<Value, PrReadErr
 
 /// The production files seam: every changed-file path from the paginated
 /// REST files endpoint.
-fn read_files(pr: i64, repo: Option<&str>, cwd: &Path) -> Result<Vec<String>, PrReadError> {
+pub(crate) fn read_files(
+    pr: i64,
+    repo: Option<&str>,
+    cwd: &Path,
+) -> Result<Vec<String>, PrReadError> {
     let slug = repo_slug_or_err(repo, cwd)?;
     paginate_files(|page| {
         let path = format!("repos/{slug}/pulls/{pr}/files?per_page={FILES_PAGE_SIZE}&page={page}");

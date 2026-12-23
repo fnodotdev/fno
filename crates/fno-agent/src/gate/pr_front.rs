@@ -26,7 +26,7 @@ const HELP_ROWS: &[(&str, &str)] = &[
     ("status <pr>|main [--refresh] [--expect-head SHA|HEAD]", "One authoritative CI verdict from statusCheckRollup; prints a JSON line {pr, verdict, settled, green, checks[, evals_gate]}. The evals gate is warning evidence, separate from CI. It does not block a merge by itself or cancel the head's runs. exit 0 green, 1 red, 2 pending, 3 unknown, 4 read failed, 6 head_mismatch, 127 gh-missing. `main` reads every workflow run at main's head sha instead: red if any one failed, pending while any one runs. --refresh bypasses the coalescing cache for one live read (manual use only). A live read past 10s answers the newest row degraded (exit 3, blocker status_slow) and a detached read fills the cache; --no-deadline waits for the live read instead. --expect-head SHA pins the read: when the PR head is not SHA the answer is settled false plus a head_mismatch blocker at exit 6; a MERGED or CLOSED PR names itself as one that will never test SHA. HEAD spells the local checkout's own sha, read free from git."),
     ("wait <pr> [--until settled|red|green|review|slot] [--timeout 15m] [--interval 60] [--expect-head SHA|HEAD]", "The sanctioned watcher through the coalescing cache; exits the status command's own code. A red a push can fix cancels the head's runs; an evals-gate red and an outside hold cancel nothing (a budget-held gate re-greens at the daily reset); a red made only of cancelled runs, left by the attempt before a rerun, or superseded by a newer run of its workflow waits for that run; CONFLICTING exits 5 with a rebase receipt. A second wait on the same PR and --until from one session exits 7 and names the first wait's pid (a different --until runs beside it). --expect-head SHA (or HEAD for the checkout's own sha) exits 6 the moment a live read shows the PR head is not it (a degraded backoff serve names no head and rides out)."),
     ("coverage-publish <pr> [--head H] [--repo R]", "Publish the review-coverage verdict for a PR head as the commit status fno/review-coverage. Never recomputes. exit 0 posted, 1 not posted."),
-    ("info [<pr>] [--repo R]", "Read PR state, URL, head SHA, refs, and mergeability; the read runs in the Rust op door. Prints JSON; exit 4 when the read cannot answer."),
+    ("info [<pr>] [--repo R] [--files]", "Read PR state, URL, head SHA, refs, and mergeability; the read runs in the Rust op door. --files adds github_files, the changed files GitHub lists. Prints JSON; exit 4 when the read cannot answer."),
     ("list [--state open] [--repo R] [--since YYYY-MM-DD]", "List PR number, state, title, head ref, URL, and created, closed and merged stamps through REST. --since keeps PRs created on or after that UTC day."),
     ("graphql-exec --purpose discretionary -- <gh argv>", "Run one gh GraphQL read under the reserve accounting. Everything after -- is gh's full argv, command words first; a flag-first argv is refused, because gh answers flags with no command word by printing its root command list."),
     ("logs [<pr>] [--job J] [--lines 40] [--full]", "Why did CI fail: spool the failing job's log to .fno/last-ci.log and print its last 40 lines. exit 0 green, 1 red, 2 pending, 3 no checks, 4 fetch error, 127 gh-missing."),
@@ -421,15 +421,25 @@ fn dispatch(sub: &str, tail: &[String]) -> i32 {
                     .1
                 }
             };
+            let repo = pr_repo(tail).or(node_repo);
             let mut ask = json!({
                 "op": "status-pr-info",
                 "cwd": cwd,
-                "repo": pr_repo(tail).or(node_repo),
+                "repo": repo,
             });
             if let Some(pr) = operand {
                 ask["pr"] = json!(pr);
             }
-            let answer = crate::pr_info::run_op(&ask);
+            let mut answer = crate::pr_info::run_op(&ask);
+            if tail.iter().any(|a| a == "--files") {
+                crate::pr_info::add_github_files(&mut answer, |pr| {
+                    crate::backlog::merge_state::read_files(
+                        pr,
+                        repo.as_deref(),
+                        std::path::Path::new(&cwd),
+                    )
+                });
+            }
             if let Ok(line) = serde_json::to_string(&answer) {
                 println!("{line}");
             }

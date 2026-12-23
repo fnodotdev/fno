@@ -12,6 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
@@ -50,6 +51,13 @@ pub(crate) struct Claim<'a> {
 pub(crate) enum ScopeError {
     Git(&'static str),
     Journal(String),
+    /// The range holds other files than the PR does on GitHub.
+    Files {
+        pr: u64,
+        base: String,
+        local: usize,
+        github: usize,
+    },
 }
 
 impl std::fmt::Display for ScopeError {
@@ -57,6 +65,15 @@ impl std::fmt::Display for ScopeError {
         match self {
             Self::Git(what) => write!(f, "git gave no answer for {what}"),
             Self::Journal(why) => write!(f, "the attestation journals could not be read: {why}"),
+            Self::Files {
+                pr,
+                base,
+                local,
+                github,
+            } => write!(
+                f,
+                "the range from {base} changes {local} files and PR #{pr} changes {github} on GitHub, so this diff is not the PR. No receipt was recorded. Check the PR's base branch, then run `fno do review read` again"
+            ),
         }
     }
 }
@@ -114,17 +131,27 @@ fn receipt_file(head: &str, session: &str) -> String {
     format!("{head}-{safe}.json")
 }
 
-/// Does any session hold a receipt for this head?
-fn has_receipt(head: &str) -> bool {
+/// The receipt files that any session holds for this head.
+fn receipts_for(head: &str) -> Vec<PathBuf> {
     let prefix = format!("{head}-");
-    receipts_dir()
-        .and_then(|dir| std::fs::read_dir(dir).ok())
-        .is_some_and(|mut entries| {
-            entries.any(|e| {
-                e.ok()
-                    .is_some_and(|e| e.file_name().to_string_lossy().starts_with(&prefix))
-            })
-        })
+    let Some(entries) = receipts_dir().and_then(|dir| std::fs::read_dir(dir).ok()) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|e| e.path())
+        .collect()
+}
+
+/// The base branch that the newest receipt for this head was read from.
+fn receipt_base_branch(head: &str) -> Option<String> {
+    let mut files = receipts_for(head);
+    files.sort_by_key(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok());
+    files.iter().rev().find_map(|path| {
+        let receipt: Receipt = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+        (!receipt.base_branch.is_empty()).then_some(receipt.base_branch)
+    })
 }
 
 /// The newest attested head that also has a receipt and is an ancestor of
@@ -140,7 +167,7 @@ fn prior_base(branch: &str, head: &str, merge_base: &str) -> Result<Option<Strin
     let found = super::review_prior_head::resolve_prior_head(branch, head, &journals)
         .map_err(|lines| ScopeError::Journal(lines.join("; ")))?;
     let Some(prior) = found else { return Ok(None) };
-    let carried = has_receipt(&prior.sha)
+    let carried = !receipts_for(&prior.sha).is_empty()
         && git_bytes(&["merge-base", "--is-ancestor", &prior.sha, head]).is_some()
         && git_bytes(&["merge-base", "--is-ancestor", merge_base, &prior.sha]).is_some();
     Ok(carried.then_some(prior.sha))
@@ -150,12 +177,31 @@ fn prior_base(branch: &str, head: &str, merge_base: &str) -> Result<Option<Strin
 struct PrBase {
     pr: Option<u64>,
     base_ref: Option<String>,
+    head_sha: Option<String>,
     error: Option<String>,
 }
 
-fn remote_base() -> Result<String, ScopeError> {
+#[derive(Deserialize)]
+struct PrFiles {
+    #[serde(default)]
+    head_sha: Option<String>,
+    #[serde(default)]
+    github_files: Option<BTreeSet<String>>,
+}
+
+/// The branch a review is measured from. If the branch has a PR, also its number and
+/// the head that GitHub holds for it.
+struct RemoteBase {
+    branch: String,
+    pr: Option<(u64, String)>,
+}
+
+fn remote_base() -> Result<RemoteBase, ScopeError> {
     if git_text(&["remote", "get-url", "origin"]).is_none() {
-        return Ok("origin/main".into());
+        return Ok(RemoteBase {
+            branch: "origin/main".into(),
+            pr: None,
+        });
     }
     let mut command = Command::new(crate::digest_overlay::fno_agent_bin());
     command.args(["do", "pr", "info"]);
@@ -192,7 +238,70 @@ fn remote_base() -> Result<String, ScopeError> {
         &format!("+refs/heads/{name}:refs/remotes/origin/{name}"),
     ])
     .ok_or(ScopeError::Git("the fetched base branch"))?;
-    Ok(format!("origin/{name}"))
+    Ok(RemoteBase {
+        branch: format!("origin/{name}"),
+        pr: info.pr.zip(info.head_sha),
+    })
+}
+
+/// Refuse a range that is not the PR. Only a PR whose head on GitHub is this
+/// head can be compared. A list GitHub did not serve is no evidence, so it
+/// never refuses.
+fn check_against_github(base: &RemoteBase, head: &str) -> Result<(), ScopeError> {
+    let Some((pr, _)) = base.pr.as_ref().filter(|(_, sha)| sha == head) else {
+        return Ok(());
+    };
+    let Some(github) = github_files(*pr, head) else {
+        return Ok(());
+    };
+    let range = format!("{}...{head}", base.branch);
+    let (Some(all), Some(kept)) = (
+        changed_paths(&["diff", "--no-renames", "--name-only", "-z", &range]),
+        changed_paths(&[
+            "diff",
+            "--no-renames",
+            "--diff-filter=d",
+            "--name-only",
+            "-z",
+            &range,
+        ]),
+    ) else {
+        return Ok(());
+    };
+    // GitHub names a renamed file by its new path only. So a deletion that
+    // it does not list is no difference.
+    if github.is_subset(&all) && kept.is_subset(&github) {
+        return Ok(());
+    }
+    Err(ScopeError::Files {
+        pr: *pr,
+        base: base.branch.clone(),
+        local: all.len(),
+        github: github.len(),
+    })
+}
+
+fn changed_paths(args: &[&str]) -> Option<BTreeSet<String>> {
+    let names = String::from_utf8(git_bytes(args)?).ok()?;
+    Some(
+        names
+            .split('\0')
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
+/// The PR's files as GitHub lists them, or none when it did not answer or
+/// the PR moved to another head since the base was read.
+fn github_files(pr: u64, head: &str) -> Option<BTreeSet<String>> {
+    let mut command = Command::new(crate::digest_overlay::fno_agent_bin());
+    command.args(["do", "pr", "info", &pr.to_string(), "--files"]);
+    let out =
+        crate::config_doctor::bounded_output(&mut command, None, Duration::from_secs(120)).ok()?;
+    let info: PrFiles = serde_json::from_slice(&out.stdout).ok()?;
+    info.github_files
+        .filter(|_| info.head_sha.as_deref() == Some(head))
 }
 
 fn scope_from_branch(base_branch: String) -> Result<Scope, ScopeError> {
@@ -212,7 +321,26 @@ fn scope_from_branch(base_branch: String) -> Result<Scope, ScopeError> {
 }
 
 pub(crate) fn scope() -> Result<Scope, ScopeError> {
-    scope_from_branch(remote_base()?)
+    let base = remote_base()?;
+    let scope = scope_from_branch(base.branch.clone())?;
+    check_against_github(&base, &scope.head)?;
+    Ok(scope)
+}
+
+/// `--base`: the branch the review record measures from. A receipt for this
+/// head answers offline, so the record and the read use one base.
+fn print_base() -> i32 {
+    let recorded = git_text(&["rev-parse", "HEAD"]).and_then(|head| receipt_base_branch(&head));
+    match recorded.map_or_else(|| remote_base().map(|base| base.branch), Ok) {
+        Ok(branch) => {
+            println!("{branch}");
+            0
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            3
+        }
+    }
 }
 
 pub(crate) fn serve(scope: &Scope) -> Option<Served> {
@@ -324,18 +452,25 @@ fn write_receipt(receipt: &Receipt) -> bool {
         .is_ok()
 }
 
-const HELP: &str = "Usage: fno do review read
+const HELP: &str = "Usage: fno do review read [--base]
 
   Print the whole diff this review round must read, then record a receipt for
   this session and head. The scope comes from git and the attestation
   journals: a later round starts at the newest attested head that has a
-  receipt within the PR range, else at the merge base. The command takes no flags.
+  receipt within the PR range, else at the merge base.
+
+  When the PR on GitHub has this head, its file list must match the range. If
+  the two differ, the command refuses and names both counts.
+
+  --base prints only the branch the scope is measured from, and records
+  nothing. A receipt for this head answers it. With no receipt, it is the
+  base branch of the PR, else the default branch of the remote.
 
   A clean code-review attestation needs this receipt. The receipt proves the
   diff was served to this session. It does not prove it was read.
 
 Exit codes: 0 served and recorded, 2 bad usage, 3 git, the journals or the
-session identity gave no answer.
+session identity gave no answer, or the range is not the PR.
 ";
 
 pub fn run(args: &[OsString]) -> i32 {
@@ -343,8 +478,11 @@ pub fn run(args: &[OsString]) -> i32 {
         print!("{HELP}");
         return 0;
     }
+    if args == ["--base"] {
+        return print_base();
+    }
     if !args.is_empty() {
-        eprintln!("error: this command takes no arguments; the scope comes from git");
+        eprintln!("error: this command takes only --base; the scope comes from git");
         return 2;
     }
     let Some(session) = attester_session() else {
