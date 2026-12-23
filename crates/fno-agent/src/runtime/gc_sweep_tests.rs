@@ -55,7 +55,7 @@ fn graph_rows_share_the_working_rows_until_an_archive_has_rows() {
     .unwrap();
     let joined = read_graph_rows_uncached(&home).unwrap();
     assert!(!std::sync::Arc::ptr_eq(&joined, &working));
-    let ids: Vec<&str> = joined.iter().filter_map(|r| r["id"].as_str()).collect();
+    let ids: Vec<&str> = joined.iter().filter_map(RowFacts::id_of).collect();
     assert_eq!(ids, vec!["x-work", "x-arch"]);
 }
 
