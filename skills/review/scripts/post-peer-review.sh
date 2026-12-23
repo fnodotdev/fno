@@ -85,9 +85,11 @@ split_by_age() {
     jq -r --arg src "$src" '[.[] | select(.src == $src)] | group_by(.n)[]
         | select(all(.[]; .pre_existing == false)) | .[0].n' "$work/tagged.json" > "$work/$src.keep"
   done
-  awk 'NR == FNR { keep[$1] = 1; next } (FNR in keep)' "$work/body.keep" "$body" > "$work/shown.txt"
-  awk 'NR == FNR { keep[$1] = 1; next } !(FNR in keep)' "$work/body.keep" "$body" > "$work/held.txt"
-  awk 'NR == FNR { keep[$1] = 1; next } (FNR in keep)' "$work/p1.keep" "$work/p1_in.txt" > "$work/p1s.txt"
+  # FILENAME, not NR == FNR: an empty keep file must not make awk read the
+  # body as the list, or a review with nothing to show prints nothing held.
+  awk 'FILENAME == ARGV[1] { keep[$1] = 1; next } (FNR in keep)' "$work/body.keep" "$body" > "$work/shown.txt"
+  awk 'FILENAME == ARGV[1] { keep[$1] = 1; next } !(FNR in keep)' "$work/body.keep" "$body" > "$work/held.txt"
+  awk 'FILENAME == ARGV[1] { keep[$1] = 1; next } (FNR in keep)' "$work/p1.keep" "$work/p1_in.txt" > "$work/p1s.txt"
   jq -r '.[] | select(.pre_existing != false) | "\(.file)\t\(.line)"' "$work/tagged.json" | sort -u \
     | while IFS=$'\t' read -r path rest; do
         git cat-file -e "HEAD:$path" 2>/dev/null && echo "$path:$rest"
@@ -118,7 +120,7 @@ main() {
 
   # Resolve the current head sha so the marker + inline commit_id pin to HEAD.
   local info head_sha
-  info="$(GH_TOKEN="$tok" fno do pr info "$pr")" && head_sha="$(jq -er .head_sha <<<"$info")" \
+  info="$(GH_TOKEN="$tok" fno "do" pr info "$pr")" && head_sha="$(jq -er .head_sha <<<"$info")" \
     || die "fno do pr info failed for PR #$pr (gate stays unmet)"
   local marker; marker="$(head_marker "$provider" "$head_sha")"
 

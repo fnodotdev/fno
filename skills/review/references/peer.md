@@ -334,10 +334,7 @@ review, or whose post to GitHub failed, must be reported, not papered over.
    load (fail-early for the dominant claude author) and loop-check's gate-time
    guard holds the gate for any same-model author - this RESOLVE refusal
    is the earliest, advisory layer.
-4. **Advisory by default; explicit evidence carrier for gating.** Bare `/review peer` is advisory.
-   `--attest` gates identity-free peers through a strictly validated, head-pinned local verdict and requires no GitHub identity.
-   `--post` is the legacy explicit-identity carrier: it posts under `peer_identity`, and loop-check matches that login.
-   Both modes relay provider output verbatim in your session and fail loud rather than mark the gate met when validation or delivery fails. What `--post` puts on a PR that is not private is the split in step 7.
+4. **Advisory by default; explicit evidence carrier for gating.** Bare `/review peer` is advisory. `--attest` gates identity-free peers through a strictly validated, head-pinned local verdict and requires no GitHub identity. `--post` is the legacy explicit-identity carrier: it posts under `peer_identity`, and loop-check matches that login. Both modes relay provider output verbatim in your session. If validation or delivery fails, both fail loud and never mark the gate met. On a PR that is not private, `--post` shows only the split in step 7.
 
 ## Multi-CLI
 

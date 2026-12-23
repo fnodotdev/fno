@@ -63,6 +63,15 @@ for VISIBLE in false fail; do
   check "$VISIBLE: the session still sees it" grep -qF OLD-FAULT "$TMP/err"
 done
 
+# Every line is about older code: a count goes out, and the session sees all.
+VISIBLE=false
+cp "$TMP/review.txt" "$TMP/full.txt"; grep OLD-FAULT "$TMP/full.txt" > "$TMP/review.txt"
+check "all held: posts" post
+check "all held: shows the count" has "1 older finding is held privately."
+check "all held: holds the text" lacks OLD-FAULT
+check "all held: the session sees it" grep -qF OLD-FAULT "$TMP/err"
+cp "$TMP/full.txt" "$TMP/review.txt"
+
 # No proof of age posts nothing: a short path, then a checkout off the PR head.
 VISIBLE=false
 check "a short path is refused" eval '! post --p1 "app.rs:2:NEW-P1" && [[ ! -s "$SENT" ]]'
