@@ -158,14 +158,14 @@ fi
 # on its own this returned 1 for every live session and the merged-cleanup
 # sweep would prune a running target's worktree.
 _wt_live() {
-    local st="$1/.fno/target-state.md"
-    [[ -f "$st" ]] || return 1
-    local guard_lib
+    local st="$1/.fno/target-state.md" guard_lib
     guard_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/target-guard.sh"
     # shellcheck source=./target-guard.sh
     if [[ -f "$guard_lib" ]] && source "$guard_lib" 2>/dev/null; then
+        st="$(target_state_path "$1")"
         target_claim_is_live "$st" && return 0
     fi
+    [[ -f "$st" ]] || return 1
     local pid
     # Pipeline-free extraction so a no-match never SIGPIPEs an upstream grep.
     pid="$(sed -nE '/^owner_pid:[[:space:]]*[0-9]+/{s/^owner_pid:[[:space:]]*//;p;q;}' "$st" 2>/dev/null)"
@@ -1408,7 +1408,9 @@ case "${1:-status}" in
                 # names this path in the worktree_removed event row it emits. No
                 # --yes is passed: the removal-time classification re-reads the
                 # tree and only inert rows are signalled.
-                FNO_WT_REMOVE_CALLER="cleanup --merged" bash "$ARCHIVE" "$wt" $DN_FLAG $YES >&2
+                # The gate flag goes along, so an open node's claim and status
+                # are read again there too.
+                WT_REAPABLE_DONE_NODE=1 FNO_WT_REMOVE_CALLER="cleanup --merged" bash "$ARCHIVE" "$wt" $DN_FLAG $YES >&2
                 rc=$?
                 case "$rc" in
                     0) printf '%-18s %-34s %s\n' "archived" "$branch" "$wt"; N_REAP=$((N_REAP + 1))

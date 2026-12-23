@@ -1244,6 +1244,22 @@ fn space_dir_from_root(root: PathBuf, cwd: &Path) -> Option<PathBuf> {
     Some(root.join(space_slug(&space_root_for(cwd))))
 }
 
+/// The checkout `fno doctor update` builds from, reused from one update to the
+/// next. The root is the updater's own chain, which reads no config.
+pub fn last_green_dir() -> PathBuf {
+    std::env::var_os("FNO_STATE_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dirs_home().join(".fno"))
+        .join("install")
+        .join("last-green")
+}
+
+/// Do two paths name one place, symlinks resolved?
+pub(crate) fn same_place(a: &Path, b: &Path) -> bool {
+    resolve_loose(a) == resolve_loose(b)
+}
+
 /// The per-worktree slice: `<space>/worktrees/<name>/` from a linked
 /// worktree, the space root itself from canonical. Session-keyed state
 /// (target-state.md, run-log.jsonl) resolves here; mirrors Python

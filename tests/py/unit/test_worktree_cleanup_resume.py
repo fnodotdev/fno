@@ -11,6 +11,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 LIFECYCLE = REPO_ROOT / "scripts" / "lib" / "worktree-lifecycle.sh"
+ARCHIVE = REPO_ROOT / "scripts" / "setup" / "archive-worktree.sh"
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -109,3 +110,81 @@ def test_only_a_dead_and_old_probe_checkout_is_a_leftover(tmp_path: Path) -> Non
     assert f"worktree {dead}" not in listed
     for tree in kept:
         assert f"worktree {tree}" in listed
+
+
+def _archive(tree: Path, tmp: Path, receipt: str, *args: str) -> subprocess.CompletedProcess:
+    """The gate answers `receipt`, the state file is in a space, `fno` reads its claim."""
+    bin_dir, manifest = tmp / "bin", tmp / "space" / "target-state.md"
+    bin_dir.mkdir(exist_ok=True)
+    manifest.parent.mkdir(exist_ok=True)
+    manifest.write_text('graph_node_id: x-aaaa\ntarget_claim_key: "node:x-aaaa"\n')
+    gate, fno = bin_dir / "gate", bin_dir / "fno"
+    gate.write_text(
+        "#!/bin/sh\n"
+        f'[ "$1" = worktree-reapable ] && {{ echo "{receipt}"; exit 0; }}\n'
+        f'[ "$1 $2" = "state path" ] && {{ echo "{manifest}"; exit 0; }}\n'
+        "exit 2\n"
+    )
+    fno.write_text(f'#!/bin/sh\ncat "{tmp}/claim" 2>/dev/null || exit 1\n')
+    gate.chmod(0o755)
+    fno.chmod(0o755)
+    env = {**os.environ, "FNO_AGENT_BIN": str(gate), "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    return subprocess.run(
+        ["bash", str(ARCHIVE), str(tree), "--yes", *args],
+        cwd=tree.parent / "repo", env=env, capture_output=True, text=True, timeout=90,
+    )
+
+
+def test_a_changed_tree_goes_only_after_its_save_reads_back(tmp_path: Path) -> None:
+    tmp = tmp_path.resolve()
+    repo = _repo(tmp, [])
+    (repo / "f").write_text("one\n")
+    (repo / "g").write_text("one\n")
+    _git(repo, "add", "f", "g")
+    _git(repo, "commit", "-q", "-m", "files")
+    _git(repo, "push", "-q", "origin", "main")
+    (tmp / "claim").write_text('{"state": "free"}')
+    receipt = "reapable=yes reason=done-node recoverable_deletions=0 discounted=0 prune_done=aggressive"
+    saved, stuck = tmp / "saved", tmp / "stuck"
+    for tree in (saved, stuck):
+        _git(repo, "worktree", "add", "-q", "-b", tree.name, str(tree))
+    (saved / "f").write_text("staged\n")
+    _git(saved, "add", "f")
+    (saved / "f").write_text("edited\n")
+
+    r = _archive(saved, tmp, receipt, "--done-node")
+    assert r.returncode == 0, r.stderr
+    assert not saved.exists()
+    assert _git(repo, "show", "refs/fno/salvage/x-aaaa:f") == "edited\n"
+    assert _git(repo, "show", "refs/fno/salvage/x-aaaa^2:f") == "staged\n"
+
+    # Git cannot save an index that holds an unmerged entry.
+    (stuck / "f").write_text("theirs\n")
+    _git(stuck, "commit", "-q", "-am", "theirs")
+    (repo / "f").write_text("ours\n")
+    _git(repo, "commit", "-q", "-am", "ours")
+    subprocess.run(["git", "merge", "-q", "main"], cwd=stuck, capture_output=True)
+    (stuck / "g").write_text("edited\n")
+    r = _archive(stuck, tmp, receipt, "--done-node")
+    assert r.returncode == 5, r.stderr
+    assert "cannot save the tracked diff: f: needs merge" in r.stderr
+    assert (stuck / "g").read_text() == "edited\n"
+
+
+def test_a_held_claim_named_by_the_space_state_file_keeps_the_tree(tmp_path: Path) -> None:
+    tmp = tmp_path.resolve()
+    _repo(tmp, ["parked"])
+    receipt = "reapable=yes reason=clean recoverable_deletions=0 discounted=0"
+    (tmp / "claim").write_text('{"state": "suspect"}')
+    r = _archive(tmp / "parked", tmp, receipt)
+    assert r.returncode == 2, r.stderr
+    assert "live node claim" in r.stderr
+    # No answer about the claim counts as held.
+    (tmp / "claim").unlink()
+    assert _archive(tmp / "parked", tmp, receipt).returncode == 2
+    assert (tmp / "parked").is_dir()
+
+    (tmp / "claim").write_text('{"state": "free"}')
+    r = _archive(tmp / "parked", tmp, receipt)
+    assert r.returncode == 0, r.stderr
+    assert not (tmp / "parked").exists()

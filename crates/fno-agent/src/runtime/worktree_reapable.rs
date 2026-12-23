@@ -326,6 +326,14 @@ pub(crate) fn branch_merged(cwd: &str) -> Option<bool> {
 pub(crate) fn classify(porcelain: &str, discount: Option<&dyn Fn(&str) -> bool>) -> Verdict {
     let mut deletions: u32 = 0;
     let mut discounted: Vec<String> = Vec::new();
+    // Read first over the whole list: git prints by path, so an edited file
+    // can come before the conflict, and a conflicted index cannot be saved.
+    if let Some(raw) = porcelain
+        .lines()
+        .find(|l| l.get(..2).is_some_and(|code| UNMERGED.contains(&code)))
+    {
+        return Verdict::block("unmerged", path_of(raw));
+    }
     for raw in porcelain.lines() {
         if raw.trim().is_empty() {
             continue;
@@ -334,9 +342,6 @@ pub(crate) fn classify(porcelain: &str, discount: Option<&dyn Fn(&str) -> bool>)
             continue;
         }
         let code = &raw[..2];
-        if UNMERGED.contains(&code) {
-            return Verdict::block("unmerged", path_of(raw));
-        }
         if code == "??" {
             let path = path_of(raw).to_string();
             if discount.is_some_and(|d| d(&path)) {
@@ -383,7 +388,7 @@ pub(crate) struct DoneNodeReaders<'a> {
     /// Working graph plus archive rows, or None when the store cannot be
     /// read (every node then reads unknown -> fail closed).
     pub(crate) read_rows: &'a dyn Fn() -> Option<std::sync::Arc<Vec<serde_json::Value>>>,
-    /// Does a live or suspect `node:<id>` claim exist?
+    /// Is `node:<id>` claimed? A claim that cannot be read counts as held.
     pub(crate) claim_live: &'a dyn Fn(&str) -> bool,
     /// Is the tree's own session live per its registry row
     /// (`row_verdict::fno_verdict`)? The claim lapsed for the
@@ -401,9 +406,9 @@ pub(crate) fn production_readers() -> DoneNodeReaders<'static> {
             crate::gc_sweep::read_graph_rows(&home)
         },
         claim_live: &|id: &str| {
-            matches!(
+            !matches!(
                 crate::claims::status(&format!("node:{id}"), None).0,
-                crate::claims::ClaimState::Live | crate::claims::ClaimState::Suspect
+                crate::claims::ClaimState::Free | crate::claims::ClaimState::Stale
             )
         },
         session_live: &|session: &str| {
@@ -465,6 +470,9 @@ fn done_node_arm(
     if matches!(base.reason.as_str(), "unmerged" | "unborn" | "probe-failed") {
         return base;
     }
+    if machine_checkout(target) {
+        return Verdict::block("machine-owned", "a machine job keeps this checkout");
+    }
     // A modified tracked file keeps the tree under `balanced` (the default):
     // the diff is uncommitted work nobody named. Under `aggressive`
     // (`worktree.prune_done`) the caller's salvage pass writes it to a
@@ -505,7 +513,15 @@ fn done_node_arm(
     let ids = resolve_node_ids(target, branch.as_deref());
     let evidence;
     if !ids.is_empty() {
+        // Before the status read: a parked worker's tree can be clean and hold
+        // no commit yet, whatever its node reads.
+        for id in &ids {
+            if (readers.claim_live)(id) {
+                return Verdict::block("claim-live", format!("node:{id} holds a live claim"));
+            }
+        }
         let rows = (readers.read_rows)().unwrap_or_default();
+        let mut open = false;
         for id in &ids {
             // Working-graph rows come before archive rows; the first match
             // wins so the live store outranks its own archive.
@@ -517,14 +533,20 @@ fn done_node_arm(
                     return Verdict::block("node-unknown", format!("no store knows {id}"));
                 }
                 Some(Some("done" | "superseded")) => {}
+                Some(Some(status @ ("in_progress" | "in_review"))) => {
+                    return Verdict::block("node-open", format!("{id} is {status}"));
+                }
                 // open or blocked still owns its tree (blocked treated as open)
-                Some(_) => return base,
+                Some(_) => open = true,
             }
         }
-        for id in &ids {
-            if (readers.claim_live)(id) {
-                return Verdict::block("claim-live", format!("node:{id} holds a live claim"));
+        if open {
+            // The caller judges a branch against main. A detached tree has no
+            // branch to judge, so nothing shows its commits are on main.
+            if detached && base.reapable {
+                return Verdict::block("node-open", "detached HEAD of an open node");
             }
+            return base;
         }
         // The grace window on the NODE path: a tree younger than 30 minutes
         // stays whatever its node reads. An unreadable mtime reads as young.
@@ -565,10 +587,25 @@ fn done_node_arm(
     }
 }
 
+/// A checkout some machine job keeps and rebuilds for itself. Each place comes
+/// from the job's own path function, so a moved folder stays covered.
+fn machine_checkout(target: &Path) -> bool {
+    crate::paths::same_place(target, &crate::paths::last_green_dir())
+        || crate::evals_gate::owns_checkout(target)
+}
+
+/// The target manifest of a tree: in the repo's space, or inside a tree older
+/// than that move.
+fn manifest_text(target: &Path) -> Option<String> {
+    crate::paths::worktree_space_dir_opt(target)
+        .and_then(|space| std::fs::read_to_string(space.join("target-state.md")).ok())
+        .or_else(|| std::fs::read_to_string(target.join(".fno").join("target-state.md")).ok())
+}
+
 /// The tree's node ids: `graph_node_id` from the target manifest, else every
 /// node-id token in the branch name, else in the directory basename.
 fn resolve_node_ids(target: &Path, branch: Option<&str>) -> Vec<String> {
-    if let Ok(content) = std::fs::read_to_string(target.join(".fno").join("target-state.md")) {
+    if let Some(content) = manifest_text(target) {
         let fields = crate::finalize::parse_manifest_fields(&content);
         if let Some(id) = fields.graph_node_id {
             let id = id.trim().trim_matches('"').to_string();
@@ -596,7 +633,7 @@ fn resolve_node_ids(target: &Path, branch: Option<&str>) -> Vec<String> {
 /// resolve the registry row whose verdict holds the tree (the claim
 /// lapsed but the worker lived).
 fn resolve_manifest_sessions(target: &Path) -> Vec<String> {
-    let Ok(content) = std::fs::read_to_string(target.join(".fno").join("target-state.md")) else {
+    let Some(content) = manifest_text(target) else {
         return Vec::new();
     };
     let fields = crate::finalize::parse_manifest_fields(&content);

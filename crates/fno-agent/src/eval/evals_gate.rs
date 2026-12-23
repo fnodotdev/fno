@@ -1068,8 +1068,21 @@ fn commit_present(p: &Paths, d: &Deps, sha: &str) -> bool {
     (d.slot_run)(&["git", "cat-file", "-e", &spec], p.repo).is_some_and(|r| r.ok)
 }
 
+const REF_PREFIX: &str = "ref-";
+
 fn ref_dir(p: &Paths, slot: &str) -> PathBuf {
-    p.state_dir.join(format!("ref-{slot}"))
+    p.state_dir.join(format!("{REF_PREFIX}{slot}"))
+}
+
+/// True for a checkout the gate keeps for itself (`ref_dir`), whatever the slot.
+pub(crate) fn owns_checkout(tree: &Path) -> bool {
+    let named = tree
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with(REF_PREFIX));
+    named
+        && tree.parent().is_some_and(|parent| {
+            crate::paths::same_place(parent, &state_dir(&crate::evals::history_path()))
+        })
 }
 
 /// The checkout of `sha` the gate reads the bank at: a detached worktree

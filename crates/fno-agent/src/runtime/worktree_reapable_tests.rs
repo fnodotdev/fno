@@ -455,11 +455,19 @@ fn done_node_rows() {
         claims: vec![],
     };
 
-    let porcelain = "UU conflicted.py\n";
+    // Git prints by path, so an edited file can come before the conflict.
+    let porcelain = " M also.py\nUU conflicted.py\n";
     let v = fakes.reap_arm(wt.as_path(), porcelain);
 
     assert!(!v.reapable);
     assert_eq!(v.reason, "unmerged");
+
+    assert!(machine_checkout(&crate::paths::last_green_dir()));
+    let history = crate::evals::history_path();
+    let gate = history.parent().unwrap().join("evals-gate");
+    assert!(machine_checkout(&gate.join("ref-main")));
+    assert!(!machine_checkout(&gate.join("other")));
+    assert!(!machine_checkout(&wt));
 
     use crate::agents_config::{worktree_prune_done, WorktreePruneDone};
     let tmp = tempfile::tempdir().unwrap();
@@ -474,7 +482,12 @@ fn done_node_rows() {
     write_prune_cfg(&wt, "balanced");
     assert_eq!(worktree_prune_done(&wt), WorktreePruneDone::Balanced);
 
-    for status in ["in_progress", "deferred", "blocked", "triage"] {
+    for (status, reason) in [
+        ("in_progress", "node-open"),
+        ("in_review", "node-open"),
+        ("deferred", "untracked"),
+        ("blocked", "untracked"),
+    ] {
         let tmp = tempfile::tempdir().unwrap();
         let wt = done_node_fixture(tmp.path(), "x-abc123");
         let fakes = FakeReaders {
@@ -485,7 +498,32 @@ fn done_node_rows() {
         let v = fakes.reap(wt.to_str().unwrap(), true);
 
         assert!(!v.reapable, "status {status} must not reap");
-        assert_eq!(v.reason, "untracked", "status {status}");
+        assert_eq!(v.reason, reason, "status {status}");
+    }
+
+    // A parked worker's tree can be clean and hold no commit yet. The claim
+    // keeps it in every state; without one, only a deferred node lets it go.
+    for (status, claimed, reason) in [
+        ("deferred", true, "claim-live"),
+        ("in_progress", true, "claim-live"),
+        ("in_progress", false, "node-open"),
+        ("deferred", false, "clean"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let wt = done_node_fixture(tmp.path(), "x-abc123");
+        fs::remove_file(wt.join("scratch.py")).unwrap();
+        let fakes = FakeReaders {
+            rows: vec![value_row("x-abc123", status)],
+            claims: claimed
+                .then(|| "x-abc123".to_string())
+                .into_iter()
+                .collect(),
+        };
+
+        let v = fakes.reap(wt.to_str().unwrap(), true);
+
+        assert_eq!(v.reason, reason, "status {status} claimed {claimed}");
+        assert_eq!(v.reapable, reason == "clean");
     }
 
     let tmp = tempfile::tempdir().unwrap();
