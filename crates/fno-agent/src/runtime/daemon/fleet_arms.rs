@@ -142,12 +142,12 @@ pub(super) struct FleetArms {
     shell_writers_sweep_in_flight: Arc<std::sync::atomic::AtomicBool>,
 }
 
-/// The merged-cleanup command the sweep arm runs, shared by the apply
-/// pass and the orders probe's dry-run read.
 /// The longest one cleanup pass may take. It stops itself before that, and
 /// the next pass goes on from the same place in the list.
 const CLEANUP_SECS: u64 = 120;
 
+/// The merged-cleanup command the sweep arm runs, shared by the apply
+/// pass and the orders probe's dry-run read.
 fn cleanup_command(
     home: &crate::paths::AgentsHome,
     root: &str,
