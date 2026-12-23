@@ -94,6 +94,12 @@ fn pick(entries: &[Value], launched_for: &dyn Fn(&str) -> Option<String>) -> Pic
     picked
 }
 
+/// Whether a merge gate reads rulings at this subject.
+fn opens_a_gate(subject: &str) -> bool {
+    crate::decision_index::is_pr_door_subject(subject)
+        || subject.starts_with(crate::law_match::WAIVER_SUBJECT_PREFIX)
+}
+
 /// The user's PR rulings that the journal and graph.db hold with the same
 /// words, plus a line for each one left out.
 fn pick_rulings(journal: &str, stored: &[Value]) -> (Vec<Value>, Vec<String>) {
@@ -110,9 +116,7 @@ fn pick_rulings(journal: &str, stored: &[Value]) -> (Vec<Value>, Vec<String>) {
         let Ok(row) = serde_json::from_value::<RulingRow>(envelope.clone()) else {
             continue;
         };
-        if !is_user(row.data.authority_source.as_deref())
-            || !crate::decision_index::is_pr_door_subject(&row.data.subject)
-        {
+        if !is_user(row.data.authority_source.as_deref()) || !opens_a_gate(&row.data.subject) {
             continue;
         }
         if stored.get(&row.data.decision_id) == Some(&row.data) {
@@ -135,7 +139,12 @@ fn copy(again: bool) -> Result<(), TrustError> {
             return Ok(());
         }
     }
+    let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let graph = crate::graph_get::default_graph_path();
+    if !crate::backlog::database_path(&graph).exists() {
+        println!("trust-copy: no backlog here, so nothing to copy");
+        return store.mark_copied(&now);
+    }
     let entries = crate::graph_store::read_rows_strict(&graph)
         .map_err(|e| TrustError::Store(e.to_string()))?;
     let home = crate::paths::AgentsHome::from_env();
@@ -153,7 +162,6 @@ fn copy(again: bool) -> Result<(), TrustError> {
     )
     .map_err(|e| TrustError::Store(e.to_string()))?;
     let (rulings, rulings_left_out) = pick_rulings(&journal, &stored);
-    let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     for (node, session) in &picked.grants {
         let Some(grant) = &session.merge_grant else {
             continue;

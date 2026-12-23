@@ -28,23 +28,37 @@ fn a_grant_with_no_launch_record_is_listed_and_left_out() {
 
 #[test]
 fn a_ruling_whose_words_differ_between_the_stores_is_left_out() {
-    let data = |id: &str, words: &str, authority: &str| {
-        json!({"decision_id": id, "subject": "pr-hold:example/app#7", "decision": words,
+    let ruling = |id: &str, subject: &str, words: &str, authority: &str| {
+        json!({"decision_id": id, "subject": subject, "decision": words,
             "authority_source": authority, "decided_by": "operator"})
     };
+    let data = |id: &str, words: &str, authority: &str| {
+        ruling(id, "pr-hold:example/app#7", words, authority)
+    };
+    let waiver = ruling(
+        "d-4",
+        "review-coverage-waiver:example/app#7@abc",
+        "waived",
+        "operator",
+    );
+    let law = ruling("d-5", "ask-length", "short", "operator");
     let journal = [
         data("d-1", "hold", "operator"),
         data("d-2", "release", "operator"),
         data("d-3", "hold", "agent"),
+        waiver.clone(),
+        law.clone(),
     ]
     .map(|data| json!({"ts": "t", "type": "operator_decision", "data": data}).to_string())
     .join("\n");
     let stored = [
         data("d-1", "hold", "operator"),
         data("d-2", "hold", "operator"),
+        waiver,
+        law,
     ];
     let (kept, left_out) = pick_rulings(&journal, &stored);
-    assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0]["data"]["decision_id"], "d-1");
+    let kept: Vec<_> = kept.iter().map(|r| &r["data"]["decision_id"]).collect();
+    assert_eq!(kept, ["d-1", "d-4"]);
     assert_eq!(left_out.len(), 1);
 }
