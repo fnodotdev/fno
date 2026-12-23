@@ -1,7 +1,6 @@
 // Test harness: these children are short local git commands; a hung one is the test runner's timeout to catch.
 #![allow(clippy::disallowed_methods)]
 use super::*;
-use std::os::unix::fs::PermissionsExt;
 
 /// The sweep pushes with nobody present: no hook runs, and the default branch
 /// is never written.
@@ -40,10 +39,10 @@ fn a_stranded_push_runs_no_hook_and_never_writes_the_default_branch() {
     git(&repo, &["remote", "set-head", "origin", "main"]);
     let old = git(&origin, &["rev-parse", "main"]);
     let ran = tmp.path().join("hook-ran");
-    let hook = repo.join(".git/hooks/pre-push");
-    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let hooks = repo.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let body = format!("#!/bin/sh\ntouch '{}'\n", ran.display());
+    crate::write_exec_stub(&hooks, "pre-push", &body);
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "b"]);
     let head = git(&repo, &["rev-parse", "HEAD"]);
 

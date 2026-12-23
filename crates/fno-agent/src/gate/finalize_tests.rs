@@ -414,17 +414,18 @@ fn project_id_rejects_invalid_chars() {
 /// ref that the post-commit hook writes for other commits is still written.
 #[test]
 fn the_wip_commit_runs_no_hook_and_keeps_its_salvage_ref() {
-    use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();
-    let d = tmp.path();
+    // git refuses a leading dot in a ref, and a folder name can have one.
+    let d = &tmp.path().join(".w");
+    fs::create_dir(d).unwrap();
     git_fixture(d);
     commit_at(d, "base", 1000, 1000);
     let ran = d.join(".git/hook-ran");
+    let hooks = d.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
     for hook in ["pre-commit", "post-commit"] {
-        let path = d.join(".git/hooks").join(hook);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        let body = format!("#!/bin/sh\ntouch '{}'\n", ran.display());
+        crate::write_exec_stub(&hooks, hook, &body);
     }
     fs::write(d.join("work.txt"), "in flight").unwrap();
 
@@ -432,9 +433,8 @@ fn the_wip_commit_runs_no_hook_and_keeps_its_salvage_ref() {
 
     assert_eq!(head_of(d), rescue.sha);
     assert!(!ran.exists(), "a hook ran on a commit nobody started");
-    let name = d.file_name().unwrap().to_str().unwrap();
     assert_eq!(
-        git_capture(d, &["rev-parse", &format!("refs/fno/salvage/{name}")]),
+        git_capture(d, &["rev-parse", "refs/fno/salvage/-w"]),
         Some(rescue.sha)
     );
 }

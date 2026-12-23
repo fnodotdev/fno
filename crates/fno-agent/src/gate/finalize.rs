@@ -2607,6 +2607,17 @@ fn rescue_wip_to_branch(
     })
 }
 
+/// A folder name that git refuses in a ref, with each odd byte as a dash. The
+/// post-commit hook applies the same rule.
+fn ref_safe(name: &str) -> String {
+    name.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' => char::from(byte),
+            _ => '-',
+        })
+        .collect()
+}
+
 /// The ref the post-commit hook would have written: it keeps the commit from
 /// git's cleanup and names it for a later recovery.
 fn keep_salvage_ref(cwd: &Path, sha: &str) {
@@ -2616,7 +2627,10 @@ fn keep_salvage_ref(cwd: &Path, sha: &str) {
     let Some(name) = Path::new(&top).file_name().and_then(|name| name.to_str()) else {
         return;
     };
-    let salvage = format!("refs/fno/salvage/{name}");
+    let mut salvage = format!("refs/fno/salvage/{name}");
+    if git_capture(cwd, &["check-ref-format", &salvage]).is_none() {
+        salvage = format!("refs/fno/salvage/{}", ref_safe(name));
+    }
     if git_capture(cwd, &["update-ref", &salvage, sha]).is_none() {
         eprintln!("finalize: could not write {salvage}; the WIP commit is on the branch only");
     }
