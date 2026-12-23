@@ -173,6 +173,22 @@ fn an_evals_gate_red_arms_no_push_cancel() {
         .expect("a live run is in flight");
     assert!(!flight.red, "the evals gate red armed a cancel: {flight:?}");
     assert_eq!(flight.runs, vec![302]);
+    // The channel (fno-sh-fresh) stub, renamed to the ci-required aggregate:
+    // an old summary red beside a live run arms no cancel either.
+    std::fs::remove_file(dir.path().join("new-run")).unwrap();
+    std::fs::write(dir.path().join("hold-red"), b"").unwrap();
+    let stub = std::fs::read_to_string(&gh).unwrap();
+    for (name, red) in [("ci-required", false), ("node-closure", true)] {
+        let gh = write_exec(
+            dir.path(),
+            "gh",
+            &stub.replace("channel (fno-sh-fresh)", name),
+        );
+        let flight = in_flight(&flight_ctx(&gh, dir.path()), "feature/x", "abc123")
+            .unwrap()
+            .expect("a live run is in flight");
+        assert_eq!(flight.red, red, "{name}: {flight:?}");
+    }
 }
 
 /// A work repo off a pushed bare origin: base commit on main carrying
