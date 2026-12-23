@@ -371,21 +371,40 @@ pass "render: legacy result is left intact and the reconcile still fires"
 
 # ============================================================================
 # AC: a retro sentinel the background job has yet to reach is routine, so it
-# never spends a line in every session. One a day old means a stuck harvest.
+# never spends a line in every session. Past 24 hours the harvest is stuck and
+# the line says how old the oldest one is. An unreadable age still prints.
 # ============================================================================
-log "retro: fresh sentinel silent, day-old sentinel surfaced"
-REPO_RP="$WORK/repo-retro"; mkdir -p "$REPO_RP/.fno" "$WORK/retro-pending"
+log "retro: silent under 24 hours, surfaced past it or with no readable age"
+REPO_RP="$WORK/repo-retro"; RP_DIR="$WORK/retro-pending"
+mkdir -p "$REPO_RP/.fno" "$RP_DIR"
 git -C "$REPO_RP" init -q
 touch "$REPO_RP/.fno/.reconcile-stamp"
-echo '{}' > "$WORK/retro-pending/x-new.json"
-OUT=$(CLAUDE_PROJECT_DIR="$REPO_RP" RETRO_PENDING_DIR="$WORK/retro-pending" bash "$HOOK" 2>/dev/null)
-grep -q "retro:" <<<"$OUT" && fail "retro: a fresh sentinel was surfaced (got: $OUT)"
-echo '{}' > "$WORK/retro-pending/x-old.json"
-touch -t 202001010000 "$WORK/retro-pending/x-old.json"
-OUT=$(CLAUDE_PROJECT_DIR="$REPO_RP" RETRO_PENDING_DIR="$WORK/retro-pending" bash "$HOOK" 2>/dev/null)
-grep -q "retro: 1 sentinel(s) not harvested" <<<"$OUT" \
-    || fail "retro: a day-old sentinel was not surfaced (got: $OUT)"
-pass "retro: only a sentinel past 24 hours is surfaced"
+# sentinel_aged <name> <hours>: BSD date reads -r EPOCH, GNU date -d @EPOCH.
+sentinel_aged() {
+    local at stamp
+    at=$(( $(date +%s) - $2 * 3600 ))
+    stamp=$(date -r "$at" +%Y%m%d%H%M.%S 2>/dev/null || date -d "@$at" +%Y%m%d%H%M.%S)
+    echo '{}' > "$RP_DIR/$1.json"
+    touch -t "$stamp" "$RP_DIR/$1.json"
+}
+retro_hook() {
+    CLAUDE_PROJECT_DIR="$REPO_RP" RETRO_PENDING_DIR="$RP_DIR" bash "$HOOK" 2>/dev/null
+}
+sentinel_aged x-new 23
+OUT=$(retro_hook) || fail "retro: hook failed on a young sentinel"
+grep -q "retro:" <<<"$OUT" && fail "retro: a 23 h sentinel was surfaced (got: $OUT)"
+sentinel_aged x-day 25
+sentinel_aged x-old 50
+OUT=$(retro_hook) || fail "retro: hook failed on an old sentinel"
+grep -q "2 sentinel(s) older than 24 h, the oldest 50 h" <<<"$OUT" \
+    || fail "retro: old sentinels were not surfaced with their age (got: $OUT)"
+rm -f "$RP_DIR"/*.json; sentinel_aged x-new 23
+NOSTAT_BIN="$WORK/no-stat-bin"; mkdir -p "$NOSTAT_BIN"
+printf '#!/bin/sh\nexit 1\n' > "$NOSTAT_BIN/stat"; chmod +x "$NOSTAT_BIN/stat"
+OUT=$(PATH="$NOSTAT_BIN:$PATH" retro_hook) || fail "retro: hook failed on an unreadable age"
+grep -q "1 sentinel(s) with no readable age" <<<"$OUT" \
+    || fail "retro: an unreadable age was not surfaced (got: $OUT)"
+pass "retro: silent under 24 h, surfaced past it or with no readable age"
 
 # ============================================================================
 # AC: _reconcile_mtime must return DIGITS on either stat dialect.
