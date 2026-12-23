@@ -301,14 +301,22 @@ impl Index {
         ))
     }
 
-    /// The ids [`pick_rows`] loads. The parent's closed children say whether
-    /// its epic is under way, a row's own closed children make it a container,
-    /// and a deferred row still counts as waiting on its blocker.
+    /// The ids [`pick_rows`] loads. A hold binds through a parent or a
+    /// delivery owner, so both walks go to the top. The parent's closed
+    /// children say whether its epic is under way, a row's own closed children
+    /// make it a container, and a deferred row still waits on its blocker.
     fn pick(&self, epic: Option<&str>) -> Option<HashSet<String>> {
         let is_open = |id: &String| self.rows.get(id).is_some_and(|edges| edges.open);
         let mut load: HashSet<String> = HashSet::new();
-        for (id, _) in self.rows.iter().filter(|(_, edges)| edges.open) {
-            self.climb(id, &mut load);
+        let mut stack: Vec<&String> = Vec::new();
+        stack.extend(self.rows.iter().filter(|(_, e)| e.open).map(|(id, _)| id));
+        while let Some(id) = stack.pop() {
+            let Some(edges) = self.rows.get(id) else {
+                continue;
+            };
+            if load.insert(id.clone()) {
+                stack.extend(edges.parent.iter().chain(&edges.contained_in));
+            }
         }
         for id in load.clone() {
             load.extend(self.kids(&id).cloned());
@@ -434,10 +442,11 @@ pub(crate) fn repaint_rows(graph: &Path, nodes: &[String]) -> Option<Vec<Value>>
     Some(rows)
 }
 
-/// The rows a pick over the whole graph reads: each open row, its ancestors,
-/// the children of both, the rows it blocks and every blocker, plus everything
-/// under `epic`. A closed row outside that set can neither be picked nor move
-/// the order. None sends the caller to the whole graph.
+/// The rows a pick over the whole graph reads: each open row, its ancestors
+/// and delivery owners, the children of all these, the rows it blocks and every
+/// blocker, plus everything under `epic`. A closed row outside that set can
+/// neither be picked nor move the order. None sends the caller to the whole
+/// graph.
 pub(crate) fn pick_rows(graph: &Path, epic: Option<&str>) -> Option<Vec<Value>> {
     let connection = super::read_connection(graph).ok()?;
     let transaction = connection.unchecked_transaction().ok()?;

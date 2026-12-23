@@ -238,7 +238,8 @@ fn a_scoped_write_rolls_up_a_plan_that_moved_two_levels_down() {
 /// Every way a row that is not open can move a pick: a closed blocker, direct
 /// and behind a superseded row, a finished child that puts its epic under way
 /// or makes its parent a container, a deferred row that waits on an open one,
-/// a deferred ancestor two levels up, and a deferred row under a closed epic.
+/// a deferred ancestor two levels up, a hold on the closed delivery owner of a
+/// closed parent, and a deferred row under a closed epic.
 fn pick_world(graph: &Path) {
     let row = |id: &str, status: &str, parent: Option<&str>, day: u8, extra: Value| {
         let stamp = format!("2026-01-{day:02}T00:00:00+00:00");
@@ -258,6 +259,9 @@ fn pick_world(graph: &Path) {
         row
     };
     let epic = || json!({"type": "epic"});
+    let hold = json!({"dispatch_hold": {
+        "reason": "r", "release_when": "w", "review_on": "2099-01-01", "set_by": "lead",
+    }});
     let rows = [
         row("x-5003", "deferred", None, 1, json!({})),
         row("x-b001", "done", None, 1, json!({})),
@@ -298,6 +302,9 @@ fn pick_world(graph: &Path) {
         row("x-c007", "done", Some("x-1003"), 1, json!({})),
         row("x-5002", "done", Some("x-5003"), 1, json!({})),
         row("x-1004", "idea", Some("x-5002"), 1, json!({})),
+        row("x-5004", "done", None, 1, hold),
+        row("x-5005", "done", None, 1, json!({"contained_in": "x-5004"})),
+        row("x-1005", "idea", Some("x-5005"), 1, json!({})),
         row("x-9001", "done", None, 1, json!({})),
     ];
     graph_store::seed_rows(graph, &rows).unwrap();
