@@ -1499,7 +1499,7 @@ pub(crate) fn tag_commit(repo: &Path, tag: &str) -> Option<String> {
 }
 
 /// Byte comparison, the `filecmp.cmp(shallow=False)` port.
-pub(crate) fn file_eq(a: &Path, b: &Path) -> bool {
+fn file_eq(a: &Path, b: &Path) -> bool {
     match (std::fs::read(a), std::fs::read(b)) {
         (Ok(x), Ok(y)) => x == y,
         _ => false,

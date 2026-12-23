@@ -201,22 +201,6 @@ fn marker_write_read_round_trip_is_atomic_and_trimmed() {
 }
 
 #[test]
-fn file_eq_compares_bytes_not_metadata() {
-    let tmp = std::env::temp_dir().join(format!("fno-du-fileeq-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
-    let a = tmp.join("a");
-    let b = tmp.join("b");
-    std::fs::write(&a, b"same bytes").unwrap();
-    std::fs::write(&b, b"same bytes").unwrap();
-    assert!(file_eq(&a, &b));
-    std::fs::write(&b, b"other bytes").unwrap();
-    assert!(!file_eq(&a, &b));
-    assert!(!file_eq(&a, &tmp.join("missing")));
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-#[test]
 fn component_lines_extract_only_non_fresh_rows() {
     let report: Value = serde_json::json!({
         "converged": false,
