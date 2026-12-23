@@ -47,7 +47,7 @@ impl Fixture {
         let _ = std::fs::remove_file(self.at("log"));
         let mut owners = Owners::open(Some(self.at("state/owners.json")), Path::new("/base"));
         let answer = owners.answer(&self.at("tree")).unwrap();
-        owners.save(SystemTime::now(), false, 0);
+        owners.save(SystemTime::now(), None);
         let log = std::fs::read_to_string(self.at("log")).unwrap_or_default();
         (answer, log.lines().count())
     }
@@ -88,13 +88,18 @@ fn cargo_is_asked_again_only_when_something_it_reads_has_changed() {
 #[test]
 fn doctor_names_a_cap_that_is_late_or_waits_for_a_person() {
     let now = SystemTime::now();
-    let mut store = Store {
-        cap_ran_at: unix_secs(now) - 3600,
-        ..Store::default()
+    let mut store = Store::default();
+    let mut cap = |base: &str, hours: u64, waiting_bytes| {
+        let ran_at = unix_secs(now) - hours * 3600;
+        let cap = Cap {
+            ran_at,
+            waiting_bytes,
+        };
+        store.caps.insert(base.to_string(), cap);
+        warning(&store, now)
     };
-    assert_eq!(warning(&store, now), None);
-    store.cap_ran_at -= 24 * 3600;
-    assert!(warning(&store, now).unwrap().contains("25 hours"));
-    store.waiting_bytes = 79 << 30;
-    assert!(warning(&store, now).unwrap().contains("79 GB"));
+    assert_eq!(cap("/a", 1, 0), None);
+    assert!(cap("/b", 25, 0).unwrap().contains("/b has not run for 25"));
+    assert!(cap("/a", 1, 79 << 30).unwrap().contains("/a need"));
+    assert!(cap("/c", 1, 0).unwrap().contains("79 GB"));
 }

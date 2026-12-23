@@ -549,16 +549,29 @@ fn the_cap_leaves_a_tree_in_use_and_a_cut_over_the_limit_waits() {
         claimed: |_| false,
     };
     let roots = [env.root.clone()];
+    let store = env.fb_parent.join("owners.json");
 
     let rep = sweep_roots_with(
         &roots,
         &pass(Some(unit / 2)),
-        None,
+        Some(store.clone()),
         &session(crate::AgentStatus::Live),
     );
     assert!(held.exists() && other.exists(), "nobody has seen this cut");
     assert_eq!((rep.reaped, rep.waiting_bytes), (0, unit));
     assert!(rep.lines.last().unwrap().contains("mode=waiting"));
+
+    // A person reads the list first. That must not end the wait.
+    let waiting = std::fs::read_to_string(&store).unwrap();
+    assert!(waiting.contains(&format!("\"waiting_bytes\":{unit}")));
+    let dry = Pass {
+        apply: false,
+        now: SystemTime::now() + Duration::from_secs(60),
+        ..pass(None)
+    };
+    let live = session(crate::AgentStatus::Live);
+    sweep_roots_with(&roots, &dry, Some(store.clone()), &live);
+    assert_eq!(std::fs::read_to_string(&store).unwrap(), waiting);
 
     let rep = sweep_roots_with(
         &roots,
@@ -641,11 +654,14 @@ fn a_failing_manifest_disables_the_orphan_lane_and_names_itself() {
     )
     .unwrap();
     let orphan = plant(&env.fb_base, "00", "cafefe99", seven_h(), true);
+    // Past the age limit, and it can be the folder of the tree that failed.
+    let aged = plant(&env.fno_base, "00", "a9ed01", 2 * AGE_SECS, true);
 
     let rep = sweep(&env.root, true, SystemTime::now());
 
     assert_eq!(rep.orphans, 0);
     assert_eq!(rep.reaped, 0);
+    assert!(aged.exists(), "{:?}", rep.lines);
     assert!(
         orphan.exists(),
         "a blind orphan sweep is the one mistake this lane cannot undo"

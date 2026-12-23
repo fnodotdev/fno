@@ -30,10 +30,12 @@ const LOOKED_UP: [&str; 5] = [
 ];
 
 /// Values outside any file that move a build folder or change the cargo.
-const ENV: [&str; 5] = [
+const ENV: [&str; 7] = [
     "HOME",
     "CARGO",
     "CARGO_HOME",
+    "CARGO_TARGET_DIR",
+    "CARGO_BUILD_TARGET_DIR",
     "RUSTUP_HOME",
     "RUSTUP_TOOLCHAIN",
 ];
@@ -42,9 +44,17 @@ const ENV: [&str; 5] = [
 #[serde(default)]
 struct Store {
     trees: BTreeMap<String, Kept>,
+    /// By fno build base: one lane run sweeps each base on its own.
+    caps: BTreeMap<String, Cap>,
+}
+
+/// The size cap of one build base. Only an apply run writes it.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Cap {
     /// Unix seconds of the last sweep that read every size. The first sweep
     /// sets it too, so a new machine has a day before it reads late.
-    cap_ran_at: u64,
+    ran_at: u64,
     /// Bytes a first cut would remove, while it waits for a person.
     waiting_bytes: u64,
 }
@@ -137,8 +147,9 @@ impl Owners {
     }
 
     /// Everything a tree's answer was read from, absent files included. `None`
-    /// means the answer cannot be kept: a file did not read, or a workspace
-    /// lists `members`, whose patterns can match a folder nobody has made yet.
+    /// means the answer cannot be kept: a file did not read, a workspace lists
+    /// `members`, whose patterns can match a folder nobody has made yet, or a
+    /// config names an `include`, a file this list does not hold.
     fn fingerprint(&self, tree: &Path, packages: &[PathBuf]) -> Option<String> {
         let mut files: BTreeSet<PathBuf> = BTreeSet::new();
         let manifests = workspace_manifests(tree);
@@ -176,8 +187,11 @@ impl Owners {
             add(file.to_string_lossy().as_bytes());
             match std::fs::read(&file) {
                 Ok(bytes) => {
-                    let manifest = file.file_name().is_some_and(|n| n == "Cargo.toml");
-                    if manifest && String::from_utf8_lossy(&bytes).contains("members") {
+                    let elsewhere = match file.file_name().and_then(|n| n.to_str()) {
+                        Some("Cargo.toml") => "members",
+                        _ => "include",
+                    };
+                    if String::from_utf8_lossy(&bytes).contains(elsewhere) {
                         return None;
                     }
                     add(b"file");
@@ -192,52 +206,61 @@ impl Owners {
         Some(format!("{:x}", hash.finalize()))
     }
 
-    /// Store the answers of every tree still on disk. `sizes_read` marks a
-    /// sweep that measured every folder, so its cap had figures to judge.
-    pub(crate) fn save(mut self, now: SystemTime, sizes_read: bool, waiting_bytes: u64) {
+    /// Store the answers of every tree still on disk. `waiting` is `None` for a
+    /// dry run, which says nothing about the cap. For an apply run it holds the
+    /// bytes that wait for a person, or `None` when a size was not read and the
+    /// cap had nothing to judge.
+    pub(crate) fn save(mut self, now: SystemTime, waiting: Option<Option<u64>>) {
         let Some(path) = &self.path else {
             return;
         };
         self.store.trees.retain(|tree, _| Path::new(tree).is_dir());
-        if sizes_read || self.store.cap_ran_at == 0 {
-            self.store.cap_ran_at = unix_secs(now);
-        }
-        if sizes_read {
-            self.store.waiting_bytes = waiting_bytes;
+        // Another sweep can have ended since this one opened the store.
+        self.store.caps = load(path).caps;
+        self.store.caps.retain(|base, _| Path::new(base).is_dir());
+        if let Some(waiting) = waiting {
+            let base = self.fno_base.to_string_lossy().into_owned();
+            let cap = self.store.caps.entry(base).or_default();
+            if waiting.is_some() || cap.ran_at == 0 {
+                cap.ran_at = unix_secs(now);
+            }
+            cap.waiting_bytes = waiting.unwrap_or(cap.waiting_bytes);
         }
         let Ok(bytes) = serde_json::to_vec(&self.store) else {
             return;
         };
         if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            std::fs::create_dir_all(dir).ok();
         }
         let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
         if std::fs::write(&tmp, bytes).is_err() || std::fs::rename(&tmp, path).is_err() {
             eprintln!("cargo-build-dirs: cannot keep owners at {}", path.display());
-            let _ = std::fs::remove_file(&tmp);
+            std::fs::remove_file(&tmp).ok();
         }
     }
 }
 
 /// What `fno doctor` says about the build-folder cap, `None` when it runs.
 pub fn cap_warning() -> Option<String> {
-    let path = Owners::default_path()?;
-    path.is_file()
-        .then(|| warning(&load(&path), SystemTime::now()))
-        .flatten()
+    warning(&load(&Owners::default_path()?), SystemTime::now())
 }
 
+/// The worst base speaks: the largest cut that waits, else the oldest cap.
 fn warning(store: &Store, now: SystemTime) -> Option<String> {
-    if store.waiting_bytes > 0 {
+    let (base, cap) = store
+        .caps
+        .iter()
+        .max_by_key(|(_, cap)| (cap.waiting_bytes, std::cmp::Reverse(cap.ran_at)))?;
+    if cap.waiting_bytes > 0 {
         return Some(format!(
-            "the cargo build folders need a first cut of {} GB, which waits for a person. See the list: fno-agent reclaim cargo-build-dirs. Fix: add --apply",
-            store.waiting_bytes >> 30
+            "the cargo build folders of {base} need a first cut of {} GB, which waits for a person. See the list: fno-agent reclaim cargo-build-dirs. Fix: add --apply",
+            cap.waiting_bytes >> 30
         ));
     }
-    let late = unix_secs(now).saturating_sub(store.cap_ran_at);
+    let late = unix_secs(now).saturating_sub(cap.ran_at);
     (late >= CAP_LATE.as_secs()).then(|| {
         format!(
-            "the size cap of the cargo build folders has not run for {} hours: each sweep ended before it had read every size. Fix: fno-agent reclaim cargo-build-dirs --apply",
+            "the size cap of the cargo build folders of {base} has not run for {} hours: each sweep ended before it had read every size. Fix: fno-agent reclaim cargo-build-dirs --apply",
             late / 3600
         )
     })
