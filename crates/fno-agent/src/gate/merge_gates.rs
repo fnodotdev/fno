@@ -462,12 +462,16 @@ fn pr_url_names_this_repo(url: &str, slug: &str) -> bool {
 fn origin_slug(cwd: &Path) -> String {
     use std::process::Command;
 
-    let origin = Command::new("git")
-        .args(["config", "--get", "remote.origin.url"])
-        .current_dir(cwd)
-        .output_bounded(LOCAL_SECS)
-        .ok()
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    let asked = || {
+        Command::new("git")
+            .args(["config", "--get", "remote.origin.url"])
+            .current_dir(cwd)
+            .output_bounded(LOCAL_SECS)
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let origin = crate::paths::configured_origin_url(cwd)
+        .or_else(asked)
         .unwrap_or_default();
     // The pr_url names `owner/repo` inside its path; the remote url names the
     // same pair in ssh, https, and .git-suffixed spellings. Compare the

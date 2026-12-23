@@ -6,9 +6,12 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
+use crate::gate_probes::RefReads;
+
 use super::{
-    facts_from_pulls, is_terminal_state, preview_walk, preview_walk_with, Effect, EvalsGateRead,
-    GitLane, GitReads, PrFacts, PreviewVerdict, ProbeOutcome, Probes, RealProbes, Request,
+    facts_from_pulls, is_terminal_state, merge_result_with, preview_walk, preview_walk_with,
+    Effect, EvalsGateRead, GitLane, GitReads, PrFacts, PreviewVerdict, ProbeOutcome, Probes,
+    RealProbes, Request,
 };
 
 /// The preview receipt for one request, in process. The status composer and
@@ -73,7 +76,7 @@ fn walk_with_git_lane(request: &Request, facts: &PrFacts) -> PreviewVerdict {
         }
         let lane = scope.spawn(crate::runtime::arm_pass::inherit_work(|| GitReads {
             lineage: RealProbes.base_lineage(cwd, facts),
-            merge_result: RealProbes.merge_result(cwd, facts),
+            merge_result: merge_result_with(cwd, facts, RefReads::Reuse),
         }));
         let join: GitLane<'_> = Box::new(move || {
             lane.join().unwrap_or_else(|_| GitReads {

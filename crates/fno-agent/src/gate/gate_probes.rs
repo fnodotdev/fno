@@ -524,12 +524,51 @@ pub fn run_base_lineage_command(argv: &[String]) -> i32 {
     }
 }
 
+/// Whether the merge-result walk may stand on refs this repo already holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefReads {
+    /// Fetch the base and the head every time: the answer decides a merge.
+    Live,
+    /// A preview. The base may be up to [`BASE_FRESH`] old, and a head commit
+    /// already in the repo is not fetched again.
+    Reuse,
+}
+
+/// How long one base fetch serves the previews of this process. A pass over
+/// the open PRs asks for the same base once per PR, seconds apart.
+const BASE_FRESH: Duration = Duration::from_secs(120);
+
+fn fetch_base(cwd: &Path, base: &str, reads: RefReads, run: RunProbe) -> bool {
+    type Fetched = std::collections::BTreeMap<(PathBuf, String), Instant>;
+    static FETCHED: std::sync::Mutex<Fetched> = std::sync::Mutex::new(Fetched::new());
+    let repo = crate::paths::canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    let key = (repo, base.to_string());
+    let fetched = || FETCHED.lock().unwrap_or_else(|e| e.into_inner());
+    if reads == RefReads::Reuse
+        && fetched()
+            .get(&key)
+            .is_some_and(|at| at.elapsed() < BASE_FRESH)
+    {
+        return true;
+    }
+    let ok = fetch_ref(cwd, base, run);
+    if ok {
+        fetched().insert(key, Instant::now());
+    }
+    ok
+}
+
 /// The merge-result probe in process: the cheap ancestry answer first (the
 /// head already contains its base, so CI on the head IS the merge result),
 /// then the race-guarded pull-head fetch and the repo-wide script, exactly
 /// the spawned command's order.
-pub(crate) fn merge_result(cwd: &Path, facts: &PrFacts, run: RunProbe) -> ProbeOutcome {
-    let (verdict, reason) = merge_result_verdict(cwd, facts, run);
+pub(crate) fn merge_result(
+    cwd: &Path,
+    facts: &PrFacts,
+    reads: RefReads,
+    run: RunProbe,
+) -> ProbeOutcome {
+    let (verdict, reason) = merge_result_verdict(cwd, facts, reads, run);
     match verdict.as_str() {
         "ok" => ProbeOutcome::Clear,
         "red" => ProbeOutcome::Refused(reason),
@@ -540,7 +579,12 @@ pub(crate) fn merge_result(cwd: &Path, facts: &PrFacts, run: RunProbe) -> ProbeO
 /// The same walk in the command's own vocabulary (`ok|red|unknown` plus the
 /// reason the Python command printed), so the standalone command and the in-process
 /// gate share one implementation.
-pub(crate) fn merge_result_verdict(cwd: &Path, facts: &PrFacts, run: RunProbe) -> (String, String) {
+pub(crate) fn merge_result_verdict(
+    cwd: &Path,
+    facts: &PrFacts,
+    reads: RefReads,
+    run: RunProbe,
+) -> (String, String) {
     let base = facts.base_ref.as_str();
     let head_oid = facts.head_sha.as_str();
     if base.is_empty() || head_oid.is_empty() {
@@ -549,7 +593,7 @@ pub(crate) fn merge_result_verdict(cwd: &Path, facts: &PrFacts, run: RunProbe) -
             "merge-result probe could not read the PR base/head".into(),
         );
     }
-    if !fetch_ref(cwd, base, run) {
+    if !fetch_base(cwd, base, reads, run) {
         return (
             "unknown".into(),
             format!("could not fetch base branch '{base}'"),
@@ -564,37 +608,43 @@ pub(crate) fn merge_result_verdict(cwd: &Path, facts: &PrFacts, run: RunProbe) -
             head_oid,
         ],
         cwd,
-    );
-    if ancestor.map(|r| r.code == Some(0)).unwrap_or(false) {
+    )
+    .and_then(|r| r.code);
+    if ancestor == Some(0) {
         return (
             "ok".into(),
             format!("head already contains {base} - CI on the head is the merge result"),
         );
     }
-    let spec = format!("refs/pull/{}/head:refs/fno/merge-result/head", facts.number);
-    let fetched = run(
-        &[
-            "git",
-            "fetch",
-            "--no-tags",
-            "--no-write-fetch-head",
-            "origin",
-            &spec,
-        ],
-        cwd,
-    )
-    .filter(|r| r.ok)
-    .map(|_| rev(cwd, "refs/fno/merge-result/head", run))
-    .unwrap_or_default();
-    if fetched != head_oid {
-        return (
-            "unknown".into(),
-            format!(
-                "PR head moved during the probe ({} != {})",
-                &fetched[..8.min(fetched.len())],
-                &head_oid[..8.min(head_oid.len())]
-            ),
-        );
+    // Exit 1 is "not an ancestor", which git says only after it resolved both
+    // commits. A missing head exits 128, so 1 proves the head is already here.
+    let head_is_local = ancestor == Some(1);
+    if reads == RefReads::Live || !head_is_local {
+        let spec = format!("refs/pull/{}/head:refs/fno/merge-result/head", facts.number);
+        let fetched = run(
+            &[
+                "git",
+                "fetch",
+                "--no-tags",
+                "--no-write-fetch-head",
+                "origin",
+                &spec,
+            ],
+            cwd,
+        )
+        .filter(|r| r.ok)
+        .map(|_| rev(cwd, "refs/fno/merge-result/head", run))
+        .unwrap_or_default();
+        if fetched != head_oid {
+            return (
+                "unknown".into(),
+                format!(
+                    "PR head moved during the probe ({} != {})",
+                    &fetched[..8.min(fetched.len())],
+                    &head_oid[..8.min(head_oid.len())]
+                ),
+            );
+        }
     }
     let Some(top) =
         crate::paths::canonical_repo_root(cwd).map(|p| p.to_string_lossy().into_owned())

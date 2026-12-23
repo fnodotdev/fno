@@ -405,7 +405,7 @@ fn fetch_only_run(args: &[&str], _dir: &Path) -> Option<Run> {
 fn merge_result_verdict_unknown_when_facts_blank() {
     let run = |args: &[&str], dir: &Path| fetch_only_run(args, dir);
     let facts = PrFacts::default();
-    let (verdict, reason) = merge_result_verdict(Path::new("/repo"), &facts, &run);
+    let (verdict, reason) = merge_result_verdict(Path::new("/repo"), &facts, RefReads::Live, &run);
     assert_eq!(verdict, "unknown");
     assert_eq!(reason, "merge-result probe could not read the PR base/head");
 }
@@ -488,4 +488,44 @@ fn a_hold_declared_on_an_ancestor_survives_the_narrowed_read() {
     std::fs::create_dir_all(db.parent().unwrap()).unwrap();
     std::fs::write(&db, "not a database, and long enough to say so").unwrap();
     assert!(crate::authorized_merge::node_projection(&broken).is_err());
+}
+
+#[test]
+fn only_a_preview_reuses_a_fetched_base_and_a_local_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let head_code = std::cell::Cell::new(1);
+    let fetches = std::cell::RefCell::new(Vec::new());
+    let run = |args: &[&str], _: &Path| {
+        let code = match args.get(1) {
+            Some(&"fetch") => {
+                let spec = args.last().unwrap();
+                let base = spec.starts_with("+refs/heads/main:");
+                fetches
+                    .borrow_mut()
+                    .push(if base { "base" } else { "head" });
+                0
+            }
+            Some(&"merge-base") => head_code.get(),
+            _ => 0,
+        };
+        Some(Run {
+            ok: code == 0,
+            code: Some(code),
+            stdout: String::new(),
+            stderr: String::new(),
+        })
+    };
+    let asked = |reads: RefReads| {
+        merge_result_verdict(dir.path(), &facts(9), reads, &run);
+        fetches.take()
+    };
+    assert_eq!(asked(RefReads::Reuse), ["base"], "the head is local");
+    assert!(asked(RefReads::Reuse).is_empty(), "the base is fresh");
+    assert_eq!(
+        asked(RefReads::Live),
+        ["base", "head"],
+        "a merge asks again"
+    );
+    head_code.set(128);
+    assert_eq!(asked(RefReads::Reuse), ["head"], "the head is not here");
 }
