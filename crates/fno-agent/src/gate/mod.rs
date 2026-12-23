@@ -44,6 +44,7 @@ pub mod gh_retry;
 pub mod gh_spend;
 pub mod github_app;
 pub mod green_carry;
+pub(crate) mod held_findings;
 pub mod hold_label;
 pub mod incident_claim;
 pub mod install_verify;
