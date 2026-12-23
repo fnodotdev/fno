@@ -7,18 +7,25 @@ const SHORT: &str = "77770021";
 
 /// A `claude` that keeps one job: it lists, stops, removes and launches it,
 /// and logs each call. `fail` holds a word; a launch that carries it fails.
-/// With `late` a launch starts the session and still reports a failure.
+/// With `late` a launch starts the session and still reports a failure; with
+/// `later` the session shows up only after the next listing. With `stuck` a
+/// failed launch leaves a job that cannot be removed.
 const CLAUDE: &str = r#"#!/bin/sh
 S='@S@'; J="$HOME/.claude/jobs/77770021"
 echo "$*" >> "$S/log"
 case "$1" in
 agents)
+  if [ -f "$S/soon" ]; then rm "$S/soon"; echo working > "$S/state"; echo '[]'; exit 0; fi
   [ -f "$S/state" ] || { echo '[]'; exit 0; }
   pid=null; [ "$(cat "$S/state")" = working ] && pid=4242
   printf '[{"id":"77770021","sessionId":"@SID@","state":"%s","pid":%s}]' "$(cat "$S/state")" "$pid" ;;
 stop) echo stopped > "$S/state" ;;
-rm) rm -f "$S/state"; rm -rf "$J" ;;
+rm)
+  if [ -f "$S/kept" ]; then echo 'in use' >&2; exit 1; fi
+  rm -f "$S/state"; rm -rf "$J" ;;
 --bg)
+  if [ -f "$S/later" ]; then touch "$S/soon"; exit 1; fi
+  if [ -f "$S/stuck" ]; then echo stopped > "$S/state"; touch "$S/kept"; exit 1; fi
   if [ -s "$S/fail" ] && echo "$*" | grep -q -- "$(cat "$S/fail")"; then echo 'no route' >&2; exit 1; fi
   mkdir -p "$J"; echo '{"state":"working","updatedAt":"2026-12-23T00:00:00Z"}' > "$J/state.json"
   echo working > "$S/state"; [ ! -f "$S/late" ] || exit 1
@@ -232,15 +239,32 @@ fn a_failed_launch_brings_the_session_back_on_its_old_route() {
 }
 
 /// Nothing but the new launch can run once the old job is gone, so the row
-/// keeps the new route and no second launch starts a copy.
+/// keeps the new route and no second launch starts a copy. It can come up
+/// before the first look or between the first and the second.
 #[test]
 fn a_launch_that_comes_up_late_is_never_called_the_old_route() {
+    for when in ["late", "later"] {
+        let stage = Stage::new();
+        std::fs::write(stage.dir.path().join("stub").join(when), "").unwrap();
+        let code = stage.reroute("zai/glm-5.3-flash[1m]", "");
+        assert_eq!(code, LAUNCH_UNCONFIRMED_EXIT, "{when}");
+        assert_eq!(stage.row().provider.as_deref(), Some("zai"), "{when}");
+        assert_eq!(stage.calls().len(), 3, "{when}: {:?}", stage.calls());
+    }
+}
+
+#[test]
+fn a_failed_launch_that_stays_listed_gets_no_second_launch_beside_it() {
     let stage = Stage::new();
-    std::fs::write(stage.dir.path().join("stub/late"), "").unwrap();
+    let before = stage.row();
+    std::fs::write(stage.dir.path().join("stub/stuck"), "").unwrap();
     let code = stage.reroute("zai/glm-5.3-flash[1m]", "");
-    assert_eq!(code, LAUNCH_UNCONFIRMED_EXIT);
-    assert_eq!(stage.row().provider.as_deref(), Some("zai"));
-    assert_eq!(stage.calls().len(), 3, "{:?}", stage.calls());
+    assert_eq!(code, LEFT_STOPPED_EXIT);
+    assert_eq!(stage.row(), before);
+    let calls = stage.calls();
+    let launches = calls.iter().filter(|call| call.starts_with("--bg")).count();
+    assert_eq!(launches, 1, "{calls:?}");
+    assert_eq!(calls.last().unwrap(), &format!("rm {SHORT}"));
 }
 
 #[test]

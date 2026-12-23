@@ -118,6 +118,27 @@ impl Job {
     fn act(&self, action: &str) -> std::io::Result<std::process::Output> {
         run_job_action(action, &self.short, self.root.as_deref())
     }
+
+    /// Take the job off claude's list. `claude rm` says no with its exit code.
+    fn remove(&self) -> std::io::Result<()> {
+        let out = self.act("rm")?;
+        if out.status.success() {
+            return Ok(());
+        }
+        Err(std::io::Error::other(format!(
+            "{}, {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        )))
+    }
+
+    /// The same removal, for a person to type.
+    fn rm_line(&self) -> String {
+        let root = self.root.as_ref().map_or_else(String::new, |root| {
+            format!("CLAUDE_CONFIG_DIR={} ", root.display())
+        });
+        format!("{root}claude rm {}", self.short)
+    }
 }
 
 /// What is left of the old job when a step fails.
@@ -477,15 +498,8 @@ fn carry_out(home: &AgentsHome, step: &Move) -> i32 {
     if code == 0 {
         return 0;
     }
-    // The old process is gone and its job is off the list, so what runs now is
-    // this launch, late.
     if is_up(step) {
-        eprintln!(
-            "fno agent resume: {} runs on {}, but the start was not confirmed; look at it \
-             before the next resume",
-            step.name, step.route
-        );
-        return LAUNCH_UNCONFIRMED_EXIT;
+        return came_up_late(step);
     }
     if let Err(e) = write_row(home, step, &step.was) {
         eprintln!("fno agent resume: {e}");
@@ -493,31 +507,57 @@ fn carry_out(home: &AgentsHome, step: &Move) -> i32 {
     bring_back(home, step, &StepError::Launch(code), OldJob::Gone)
 }
 
-/// The session is not on its new route and the row names the old one. Bring
-/// it up on the old launch, once, and say how that went.
+/// The old process is gone and its job is off the list, so what runs now is
+/// the new launch, and the row names its route.
+fn came_up_late(step: &Move) -> i32 {
+    eprintln!(
+        "fno agent resume: {} runs on {}, but the start was not confirmed; look at it before \
+         the next resume",
+        step.name, step.route
+    );
+    LAUNCH_UNCONFIRMED_EXIT
+}
+
+/// The session is not on its new route. Bring it up on the old launch, once,
+/// and say how that went.
 fn bring_back(home: &AgentsHome, step: &Move, why: &StepError, old: OldJob) -> i32 {
     let name = &step.name;
+    if old == OldJob::Gone && is_up(step) {
+        if let Err(e) = write_row(home, step, &step.now) {
+            eprintln!("fno agent resume: {e}; the row does not name the route it runs on");
+        }
+        return came_up_late(step);
+    }
     eprintln!(
         "fno agent resume: {name} did not move to {}: {why}. Bringing it back on its old route",
         step.route
     );
-    let back = is_up(step) || {
-        let listed = matches!(step.job.listing(&step.session_id), JobListing::Listed(_));
-        if listed && old == OldJob::Kept {
+    let listed = matches!(step.job.listing(&step.session_id), JobListing::Listed(_));
+    let back = match old {
+        OldJob::Kept if is_up(step) => true,
+        OldJob::Kept if listed => {
             let mut plan = step.to.clone();
             plan.mechanism = "respawn".into();
             plan.argv = ["claude", "respawn", &step.job.short]
                 .map(str::to_string)
                 .to_vec();
             launch(home, step, &plan) == 0
-        } else {
+        }
+        _ => {
             if listed {
                 // The failed launch left a job. Its saved flags are the new
                 // route's, and a resume beside it would start a copy.
-                for action in ["stop", "rm"] {
-                    if let Err(e) = step.job.act(action) {
-                        eprintln!("fno agent resume: {action} of the failed launch: {e}");
-                    }
+                if let Err(e) = step.job.act("stop") {
+                    eprintln!("fno agent resume: stop of the failed launch: {e}");
+                }
+                if let Err(e) = step.job.remove() {
+                    eprintln!(
+                        "fno agent resume: {name} is STOPPED: it was not moved, and the job of \
+                         the failed launch could not be removed ({e}). First run: {}. {}",
+                        step.job.rm_line(),
+                        row_says(home, step)
+                    );
+                    return LEFT_STOPPED_EXIT;
                 }
             }
             step.back
@@ -526,14 +566,33 @@ fn bring_back(home: &AgentsHome, step: &Move, why: &StepError, old: OldJob) -> i
         }
     };
     if back || is_up(step) {
-        eprintln!("fno agent resume: {name} is back on its old route. It was not moved");
+        eprintln!(
+            "fno agent resume: {name} is back on its old route. It was not moved. {}",
+            row_says(home, step)
+        );
         return BACK_ON_OLD_ROUTE_EXIT;
     }
     eprintln!(
-        "fno agent resume: {name} is STOPPED: it was not moved, and the way back failed too. \
-         Its row names the old route. Bring it back with: fno agent session resume {name}"
+        "fno agent resume: {name} is STOPPED: it was not moved, and the way back failed too. {}",
+        row_says(home, step)
     );
     LEFT_STOPPED_EXIT
+}
+
+/// What the row names now, read back, and what a plain resume does with it.
+fn row_says(home: &AgentsHome, step: &Move) -> String {
+    let resume = format!("fno agent session resume {}", step.name);
+    match registry_row(home, &step.session_id).map(|row| RouteFields::of(&row)) {
+        Ok(row) if row == step.was => {
+            format!("Its row names the old route, and a plain resume starts it there: {resume}")
+        }
+        Ok(_) => format!(
+            "Its row could not be written back and names {}, so do not use a plain resume. Name \
+             the old route: {resume} --route <provider/model>",
+            step.route
+        ),
+        Err(_) => "It has no readable row".to_string(),
+    }
 }
 
 fn write_row(home: &AgentsHome, step: &Move, fields: &RouteFields) -> Result<(), StepError> {
@@ -853,14 +912,7 @@ fn clear_saved_job(step: &Move) -> Result<(), StepError> {
         }
     }
     if job.remove {
-        let out = job.act("rm").map_err(StepError::Remove)?;
-        if !out.status.success() {
-            return Err(StepError::Remove(std::io::Error::other(format!(
-                "{}, {}",
-                out.status,
-                String::from_utf8_lossy(&out.stderr).trim()
-            ))));
-        }
+        job.remove().map_err(StepError::Remove)?;
     }
     Ok(())
 }
