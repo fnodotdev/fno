@@ -335,6 +335,7 @@ pub(crate) fn read_checks_rows(gh_bin: &str, cwd: &Path, head: &str) -> Result<V
             .map(str::to_string)
             .unwrap_or_else(|| suite.to_string())
     };
+    let slug = resolved_slug(cwd).unwrap_or_default();
     let mut rows: Vec<Value> = Vec::new();
     let mut raw: Vec<Value> = Vec::new();
     for page in pages {
@@ -343,29 +344,11 @@ pub(crate) fn read_checks_rows(gh_bin: &str, cwd: &Path, head: &str) -> Result<V
         };
         for run in runs {
             raw.push(run.clone());
-            let timeout = if run.get("conclusion").and_then(Value::as_str) == Some("cancelled")
-                && run
-                    .pointer("/output/annotations_count")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0)
-                    > 0
-            {
-                run.get("id")
-                    .and_then(Value::as_u64)
-                    .and_then(|id| {
-                        gh_api_pages_conditional(
-                            gh_bin,
-                            cwd,
-                            &format!("repos/{{owner}}/{{repo}}/check-runs/{id}/annotations"),
-                        )
-                        .ok()
-                    })
-                    .and_then(|pages| {
-                        crate::pr_status_facts::timeout_annotation(&Value::Array(pages))
-                    })
-            } else {
-                None
-            };
+            let timeout = crate::pr_status_facts::run_timeout(cwd, &slug, run, |id| {
+                let path = format!("repos/{{owner}}/{{repo}}/check-runs/{id}/annotations");
+                let pages = gh_api_pages_conditional(gh_bin, cwd, &path).ok()?;
+                Some(Value::Array(pages))
+            });
             let mut row = json!({
                 "name": run.get("name").and_then(|v| v.as_str()).unwrap_or(""),
                 "bucket": if timeout.is_some() { "fail" } else { rest_bucket(run) },

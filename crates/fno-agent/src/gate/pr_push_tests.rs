@@ -191,6 +191,40 @@ fn an_evals_gate_red_arms_no_push_cancel() {
     }
 }
 
+/// A finished run's annotations never change, so the second pass must not ask
+/// GitHub again. The stub fails that read once the answer should be kept.
+#[test]
+fn a_cancelled_runs_timeout_is_read_once_and_a_failed_read_is_not_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    // The repo name keeps the kept answer apart when tests share a state root.
+    let name = repo.file_name().unwrap().to_string_lossy();
+    let url = format!("https://github.com/o/{name}.git");
+    for args in [vec!["init", "-q"], vec!["remote", "add", "origin", &url]] {
+        let git = Command::new("git").args(&args).current_dir(repo).output();
+        assert!(git.unwrap().status.success(), "git {args:?}");
+    }
+    std::fs::create_dir(repo.join(".fno")).unwrap();
+    let state = format!("state_dir = {:?}\n", repo.join("state"));
+    std::fs::write(repo.join(".fno/config.toml"), state).unwrap();
+    let gh = stub_gh(repo);
+    std::fs::write(repo.join("timeout-run"), b"").unwrap();
+    let broken = repo.join("fail-timeout-annotations");
+    let bucket = || {
+        let rows = read_checks_rows(gh.to_str().unwrap(), repo, "abc123").unwrap();
+        let named = |row: &&Value| row.pointer("/name") == Some(&"stress".into());
+        let row = rows.iter().find(named).unwrap();
+        row.pointer("/bucket").cloned().unwrap()
+    };
+
+    std::fs::write(&broken, b"").unwrap();
+    assert_ne!(bucket(), "fail", "the read failed, so no timeout is known");
+    std::fs::remove_file(&broken).unwrap();
+    assert_eq!(bucket(), "fail", "the failed read was not kept");
+    std::fs::write(&broken, b"").unwrap();
+    assert_eq!(bucket(), "fail", "the found timeout was kept");
+}
+
 /// A work repo off a pushed bare origin: base commit on main carrying
 /// one test, then the feature branch. `base_body`/`feat_body` write
 /// lib.rs at each commit so one fixture serves refuse and allow.
