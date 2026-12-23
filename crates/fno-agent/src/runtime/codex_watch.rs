@@ -169,9 +169,28 @@ pub(crate) fn run_pass_with(
         Ok(set) => Some(set),
         Err(_) => None,
     };
+    // Only a ci watch has an early wake; the expiry arm owns the rest.
+    // A claude session runs its own watcher on the same PR, so a poll
+    // here would pay for one answer twice.
+    let polled = |watch: &SettleWatch| {
+        watch.watch.blocker == "ci" && watch.harness.as_harness() != Harness::Claude
+    };
     // One claim read per pass, the expiry arm's eligibility map: session ->
     // its single live node claim (or the error that says unreadable).
-    let claims = watch_expiry::current_node_claims(home)?;
+    let claims = watch_expiry::current_node_claims(
+        home,
+        &watches
+            .iter()
+            .filter(|watch| polled(watch))
+            .flat_map(|watch| {
+                [
+                    Some(watch.watch.session_id.as_str()),
+                    watch.codex_thread_id.as_deref(),
+                ]
+            })
+            .flatten()
+            .collect(),
+    )?;
     for watch in watches {
         let w = &watch.watch;
         if !should_act(w, now_ms, &evidence) {
@@ -195,10 +214,7 @@ pub(crate) fn run_pass_with(
                 }
             }
         }
-        // Only a ci watch has an early wake; the expiry arm owns the rest.
-        // A claude session runs its own watcher on the same PR, so a poll
-        // here would pay for one answer twice.
-        if w.blocker != "ci" || watch.harness.as_harness() == Harness::Claude {
+        if !polled(&watch) {
             continue;
         }
         // Grace before expiry belongs to the timeout wake: inside it the two
