@@ -1689,7 +1689,7 @@ fn chained_restart_if_drifted(binary: &Path, dry_run: bool) {
         return;
     }
     if let Some(failure) = restart_failure(binary, &args, fno_agent::restart_run::RESTART_LIMIT) {
-        let _ = RESTART_FAILURE.set(failure);
+        RESTART_FAILURE.set(failure).ok();
     }
 }
 
