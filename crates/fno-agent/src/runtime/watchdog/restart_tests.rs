@@ -72,9 +72,25 @@ fn a_start_is_proved_by_a_later_pass_and_no_session_is_started_twice() {
     assert_eq!(*told.borrow(), answers);
     assert_eq!(*started.borrow(), ["a", "a", "b"]);
 
-    // A signed-out session that came back still ends in its signed-out reply.
+    // A signed-out session is proved by a process other than the one it had.
     let mut c = want("c");
     c.kind = Kind::SignedOut;
+    let open = Open {
+        want: c.clone(),
+        started_epoch: late,
+        pid: None,
+        pid_start: None,
+    };
+    let answers = [
+        (vec![7], true),
+        (vec![7], false),
+        (vec![], false),
+        (vec![7, 8], false),
+    ];
+    let answers = answers.map(|listing| is_back(&open, &|_| listing.clone()));
+    assert_eq!(answers, [Some(false), None, None, Some(true)]);
+
+    // One that came back still ends in its signed-out reply.
     let only_c = |now: f64| pass(&path, std::slice::from_ref(&c), now, &seams).expect("journal");
     assert_eq!(only_c(late + 100.0).as_deref(), Some("c"));
     assert!(!revived_in(&path, "c", Some(100.0)), "not proved yet");

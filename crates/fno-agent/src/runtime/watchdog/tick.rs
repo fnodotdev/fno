@@ -169,13 +169,13 @@ fn restart_lane(
     // Read on the first question: most passes ask none. A fleet row carries no
     // pid for a claude session, so the vendor's own listing answers.
     let roster = LazyCell::new(crate::claude_roster::read_all_agents_union_fresh);
-    let alive = |session: &str| roster.is_known().then(|| roster.holds_session(session));
-    let pid_of = |session: &str| match roster.job_for_session(session) {
-        _ if !roster.is_known() => None,
-        Some(job) => Some(job.pid),
-        // Held, but by more than one job: which process is not known.
-        None => (!roster.holds_session(session)).then_some(None),
+    // A session missing from a partial listing can still be alive.
+    let whole = || roster.is_known() && roster.warning_text().is_empty();
+    let alive = |session: &str| {
+        let held = roster.holds_session(session);
+        (held || whole()).then_some(held)
     };
+    let pids_of = |session: &str| (roster.live_pids(session), whole());
     let want = |kind: Kind, row: &FleetRow| Want {
         kind,
         session: row.row_id.clone(),
@@ -193,17 +193,22 @@ fn restart_lane(
         eprintln!("pr-watch: watchdog restart budget spent, left for the next pass");
     } else {
         let mut wants = super::stranded::return_wants(rows, &last_turn, &alive, now);
-        // The process to replace must be known, or any process reads as the new
-        // one. A session with no process has ended, and is not brought back.
+        // The one process to replace must be known, or any process reads as the
+        // new one. A session with no process has ended, and is not brought back.
         wants.extend(signed_out.iter().filter_map(|(row, _)| {
-            let pid = pid_of(&row.row_id)??;
+            let (pids, true) = pids_of(&row.row_id) else {
+                return None;
+            };
+            let &[host] = pids.as_slice() else {
+                return None;
+            };
             Some(Want {
-                host: Some(pid),
+                host: Some(host),
                 ..want(Kind::SignedOut, row)
             })
         }));
         wants.extend(reroute_wants(rows, verdicts, &want, now));
-        started = super::restart::run(&wants, &pid_of, now);
+        started = super::restart::run(&wants, &pids_of, now);
     }
     tell_signed_out(&signed_out, started.as_deref(), &last_turn);
     i64::from(started.is_some())

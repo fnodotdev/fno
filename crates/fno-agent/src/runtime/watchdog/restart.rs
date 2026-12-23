@@ -193,12 +193,12 @@ pub(crate) fn pass(
     Ok(None)
 }
 
-/// The process behind a session, in two steps: None when the roster cannot
-/// say, and Some(None) when it says there is none.
-pub(crate) type PidOf<'a> = &'a dyn Fn(&str) -> Option<Option<u32>>;
+/// The live processes behind a session, and whether the listing is whole: a
+/// process missing from a partial one can still be running.
+pub(crate) type PidsOf<'a> = &'a dyn Fn(&str) -> (Vec<u32>, bool);
 
 /// The live pass.
-pub(crate) fn run(wants: &[Want], pid_of: PidOf, now_s: f64) -> Option<String> {
+pub(crate) fn run(wants: &[Want], pids_of: PidsOf, now_s: f64) -> Option<String> {
     let path = journal_path();
     let home = AgentsHome::from_env();
     let started = pass(
@@ -206,7 +206,7 @@ pub(crate) fn run(wants: &[Want], pid_of: PidOf, now_s: f64) -> Option<String> {
         wants,
         now_s,
         &Seams {
-            back: &|open| is_back(open, pid_of),
+            back: &|open| is_back(open, pids_of),
             running: &is_running,
             hold: &|want| hold(&home, want, now_s),
             start: &|want| start(&path, want),
@@ -235,10 +235,12 @@ fn revived_in(path: &Path, session: &str, last_turn: Option<f64>) -> bool {
 
 /// A message is proved by its own record in the transcript. A signed-out
 /// restart sends none, so its proof is a new process behind the session.
-fn is_back(open: &Open, pid_of: PidOf) -> Option<bool> {
+fn is_back(open: &Open, pids_of: PidsOf) -> Option<bool> {
     let want = &open.want;
     if want.kind == Kind::SignedOut {
-        return pid_of(&want.session).map(|pid| pid.is_some() && pid != want.host);
+        let (pids, whole) = pids_of(&want.session);
+        let new = pids.iter().any(|pid| Some(*pid) != want.host);
+        return (new || whole).then_some(new);
     }
     tail_facts(&want.session, &want.cwd, "claude", CONFIRM_RECORDS)
         .map(|facts| confirm_in_records(&facts.records, WAKE_MESSAGE, want.last_turn))
