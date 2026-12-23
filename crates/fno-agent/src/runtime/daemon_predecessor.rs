@@ -14,8 +14,14 @@ use crate::paths::AgentsHome;
 use serde_json::{json, Value};
 use std::sync::OnceLock;
 
-/// How many of the store's newest rows the clean-exit check looks through.
+/// How many of the store's newest rows the last-proof-of-life read looks
+/// through. The start and exit rows are read by type, not from this window:
+/// a busy store adds thousands of rows an hour.
 const TAIL_ROWS: i64 = 2_000;
+
+/// How far back the start and exit rows are read. A predecessor started
+/// before it names no death, as a rotated log did.
+const LIFE_LOOKBACK_MS: i64 = 30 * 86_400_000;
 
 /// The previous lock holder, read before the new daemon overwrote the lockfile.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,8 +68,9 @@ pub fn announce_start(home: &AgentsHome, emitter: &crate::events::EventEmitter) 
 /// a `daemon_started` in the events log with no `daemon_exited` after it.
 pub fn unexpected_death(home: &AgentsHome, new_pid: u32) -> Option<Value> {
     let pred = CAPTURED.get()?.as_ref()?;
-    let tail = read_tail(&home.events_jsonl())?;
-    payload_for(pred, &tail, new_pid, chrono::Utc::now())
+    let now = chrono::Utc::now();
+    let tail = read_tail(&home.events_jsonl(), now.timestamp_millis())?;
+    payload_for(pred, &tail, new_pid, now)
 }
 
 fn payload_for(
@@ -118,16 +125,28 @@ fn payload_for(
     Some(payload)
 }
 
-/// The daemon's own rows among the journal's newest, oldest first. The rows
-/// live in the store; no raw file is written beside it any more.
-fn read_tail(journal: &std::path::Path) -> Option<String> {
-    let last = crate::event_store::max_seq(journal).ok()?;
-    let query = crate::event_store::EventQuery {
+/// The daemon rows the death check reads, oldest first: every start and exit
+/// row of the lookback, read by the type index however busy the store is,
+/// and the daemon's rows among the store's newest, which hold its last proof
+/// of life. No raw file is written beside the store any more.
+fn read_tail(journal: &std::path::Path, now_ms: i64) -> Option<String> {
+    use crate::event_store::{max_seq, query_events, EventQuery};
+    let lives = EventQuery {
+        types: vec!["daemon_started".to_string(), "daemon_exited".to_string()],
         source: Some("daemon".to_string()),
-        after_seq: Some((last - TAIL_ROWS).max(0)),
+        since_ms: Some(now_ms - LIFE_LOOKBACK_MS),
         ..Default::default()
     };
-    crate::event_store::journal_text_checked(journal, &query).ok()
+    let recent = EventQuery {
+        source: Some("daemon".to_string()),
+        after_seq: Some((max_seq(journal).ok()? - TAIL_ROWS).max(0)),
+        ..Default::default()
+    };
+    let mut rows = query_events(journal, &lives).ok()?;
+    rows.extend(query_events(journal, &recent).ok()?);
+    rows.sort_by_key(|row| row.seq);
+    rows.dedup_by_key(|row| row.seq);
+    Some(rows.into_iter().map(|row| row.line + "\n").collect())
 }
 
 #[cfg(test)]
