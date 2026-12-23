@@ -1415,7 +1415,7 @@ fn live_root_pids(
             }
             Some(false) => {
                 if snapshot_pids.contains(&pid) && !pid_recycled(pid, Some(start)) {
-                    unjudge(row, pid, "not live and recycling is unproven");
+                    dead_rows.push(format!("{} (pid={pid})", name_or(row)));
                     continue;
                 }
                 recycled_idx.push(idx);
