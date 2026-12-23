@@ -120,9 +120,9 @@ pub struct ProjectJournalPath(pub PathBuf);  // writes are FATAL
 pub struct GlobalJournalPath(pub PathBuf);   // writes are best-effort
 ```
 
-**Project journal (`<repo-root>/.fno/events.jsonl`) is authoritative.**
+**Project journal (`~/.fno/spaces/<repo>/events.jsonl`) is authoritative.**
 
-Worktrees symlink that path to the canonical checkout's journal, and a write failure there stops dispatch loudly (`LoopError::Journal`).
+`paths::project_journal` answers that path for every worktree of a repo, and a write failure there stops dispatch loudly (`LoopError::Journal`). The older `<repo-root>/.fno/events.jsonl` is read for history only. An arm tick row goes to the journals the arms readout reads, never to the project journal.
 
 An unobservable walk that continues spending compute is worse than stopping.
 
@@ -357,7 +357,7 @@ Every worktree resolves its local journal from the worktree root, and setup syml
 
 `review_coverage` still goes to **both** the project and global logs with the full `host/owner/repo` identity. Cross-project readers cannot confuse repositories sharing a final path segment.
 
-The project symlink removes the former cross-worktree visibility dependency. The global `~/.fno/events.jsonl` stays a cross-project mirror, not the mechanism that makes sibling worktrees agree.
+One project journal per repo removes the former cross-worktree visibility dependency. The global `~/.fno/events.jsonl` stays a cross-project mirror, not the mechanism that makes sibling worktrees agree.
 
 Two sibling worktrees on the same exact HEAD share attestations by design. Session identity records whether the coverage came from the author or another reviewer.
 `finalize.rs` reads the project log alone (`coverage_satisfied_in_latest_event`) because finalize is invoked by the loop-check that just wrote the event, in that same directory; if finalize ever gains a caller that can stand elsewhere, that read becomes the same bug.
@@ -522,7 +522,7 @@ Three consequences flow from this:
 
 1. The `termination` event emitted by the worker's stop hook carries `session_id = session_key`, which `Journal::find_termination` matches against `unit.session_key`.
 
-   Cross-worktree delivery works because each worktree journal symlinks to the canonical repository journal. The global `~/.fno/events.jsonl` mirror remains a fallback for cross-project observation.
+   Cross-worktree delivery works because every worktree of a repo writes one project journal. The global `~/.fno/events.jsonl` mirror remains a fallback for cross-project observation.
 
    `find_termination` scans the project journal first, then falls back to the global mirror.
 

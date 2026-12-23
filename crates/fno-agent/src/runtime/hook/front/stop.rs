@@ -1196,7 +1196,7 @@ impl Events {
         let global = env_nonempty("GLOBAL_EVENTS_PATH")
             .map(PathBuf::from)
             .unwrap_or_else(|| self.state_dir.join("events.jsonl"));
-        append_bounded_event(&self.repo_root.join(".fno/events.jsonl"), &line);
+        append_bounded_event(&crate::paths::project_journal(&self.repo_root), &line);
         append_bounded_event(&global, &line);
     }
 }

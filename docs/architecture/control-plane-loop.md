@@ -317,7 +317,7 @@ When a node is found, these **graph node** fields append: `graph_node_id`, `targ
 
 ## Event types
 
-All events land in BOTH `<cwd>/.fno/events.jsonl` AND `~/.fno/events.jsonl` with envelope `{ts, type, source:"hook", data}`.
+All events land in BOTH the project journal `~/.fno/spaces/<repo>/events.jsonl` AND `~/.fno/events.jsonl` with envelope `{ts, type, source:"hook", data}`.
 
 | Event type | Emitted by | When |
 |---|---|---|
