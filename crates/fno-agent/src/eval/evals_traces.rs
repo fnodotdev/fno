@@ -369,6 +369,40 @@ fn unsettled(data: &Value, evidence: &TranscriptEvidence) -> bool {
 /// over, and its window never closes on its own.
 const REVISIT_MS: i64 = 7 * 86_400_000;
 
+/// The rows this pass reads, grouped by transcript: everything past the
+/// watermark, and the refusals the last pass left unsettled.
+fn due_rows(
+    journal: &Path,
+    after: i64,
+    held_path: &Path,
+) -> Result<Vec<crate::event_store::EventRow>, String> {
+    let query = crate::event_store::EventQuery {
+        types: vec![
+            "agent_corrected".into(),
+            "termination".into(),
+            "review_attestation".into(),
+        ],
+        ..Default::default()
+    };
+    // Unsettled refusals are revisited: the successful call may arrive after yesterday's watermark.
+    let held = std::fs::read_to_string(held_path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<std::collections::BTreeSet<i64>>(&text).ok());
+    let oldest = crate::claims::now_ms() - REVISIT_MS;
+    let mut rows = crate::event_store::query_events(journal, &query)?;
+    rows.retain(|event| {
+        event.seq > after
+            || (event.ts_ms >= oldest && held.as_ref().is_none_or(|held| held.contains(&event.seq)))
+    });
+    rows.sort_by_cached_key(|event| {
+        serde_json::from_str::<Value>(&event.line)
+            .ok()
+            .map(|v| transcript_key(&v["data"]))
+            .unwrap_or_default()
+    });
+    Ok(rows)
+}
+
 fn pass(state: &Path, journal: &Path, repo: &Path, prs: &[Value]) -> Result<Value, String> {
     let dir = crate::evals::state_evals_dir(state).join("traces");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -384,31 +418,8 @@ fn pass(state: &Path, journal: &Path, repo: &Path, prs: &[Value]) -> Result<Valu
         .ok()
         .and_then(|t| t.parse().ok())
         .unwrap_or(0);
-    let query = crate::event_store::EventQuery {
-        types: vec![
-            "agent_corrected".into(),
-            "termination".into(),
-            "review_attestation".into(),
-        ],
-        ..Default::default()
-    };
-    // Unsettled refusals are revisited: the successful call may arrive after yesterday's watermark.
     let held_path = dir.join(".unsettled-refusals");
-    let held = std::fs::read_to_string(&held_path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<std::collections::BTreeSet<i64>>(&text).ok());
-    let oldest = crate::claims::now_ms() - REVISIT_MS;
-    let mut rows = crate::event_store::query_events(journal, &query)?;
-    rows.retain(|event| {
-        event.seq > after
-            || (event.ts_ms >= oldest && held.as_ref().is_none_or(|held| held.contains(&event.seq)))
-    });
-    rows.sort_by_cached_key(|event| {
-        serde_json::from_str::<Value>(&event.line)
-            .ok()
-            .map(|v| transcript_key(&v["data"]))
-            .unwrap_or_default()
-    });
+    let rows = due_rows(journal, after, &held_path)?;
     let mut evidence = TranscriptEvidence::default();
     let mut count = 0;
     let mut last = after;

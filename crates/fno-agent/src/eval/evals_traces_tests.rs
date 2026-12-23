@@ -243,12 +243,20 @@ fn evals_traces_machine_signals_require_evidence_and_retry_an_unfinished_refusal
         "agent_corrected",
         json!({"correction_id":"settled","corrected_by":"machine","kind":"refused","session_id":"q","harness":"claude","turn":"settled","source_file":quiet}),
     );
-    let next = || pass(tmp.path(), &journal, tmp.path(), &prs).unwrap()["new"].clone();
-    assert_eq!(next(), 0);
+    let next = || {
+        pass(tmp.path(), &journal, tmp.path(), &prs)
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(next(), r#"{"new":0}"#);
     let mut bypassed = refused.to_vec();
     bypassed.extend([call("again", "git push"), result("again", false)]);
     write(&bypassed);
-    assert_eq!(next(), 0, "a settled refusal is not read again");
+    assert_eq!(
+        next(),
+        r#"{"new":0}"#,
+        "a settled refusal is not read again"
+    );
 
     let secs = |n| retry_delay(n).as_secs();
     assert_eq!((secs(0), secs(1), secs(2)), (300, 600, 1200));
