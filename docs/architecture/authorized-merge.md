@@ -96,6 +96,11 @@ Every worker can write `db/`, so a merge grant, a PR link or a user ruling found
 - A sandboxed worker's user ruling is refused, and nothing is recorded. The worker mails its lead the user's exact words.
 - The store keeper and the drain of queued rulings never write the trust store. Both read rows that a worker can write.
 - A review attestation, its read receipt and a finding resolve land in the `reviews` table. Each row has columns for its repo, node, branch, head and session. A reader matches on the columns and takes the verdict from the envelope. So the store refuses an envelope that names another subject than its columns.
+- A sandboxed codex worker asks the daemon to record its own review, finding resolve and PR link (`crates/fno-agent/src/gate/trust_broker.rs`). Such a row reads `recorded_by = broker`. It rests on rows already in the store, on GitHub's answer and on what the daemon computes. The rest of the request is a claim, and a claim can only make the daemon refuse.
+- The daemon serves the review diff itself and records the receipt. It reads the worker's git objects through its own bare store and checks each one against its name. No config, hook or attribute of the checkout loads. It judges the findings again. A worker's `pass` over a blocking finding is recorded as a fail.
+- A broker row is self-review. The session id in it stays a claim, because codex threads share one process. It proves that the diff was served and does not prove that it was read.
+- The daemon refuses a session that no spawner bound to the node. It has no request for a grant, a ruling, a waiver, a coverage row or a retraction. When it refuses or is down, the command warns and exits 0. The warning names how the lead records the row.
+- The codex hooks repeat a worker's own words and can run outside its sandbox. Their review rows and PR links go through the daemon too.
 - The lane that records an answer decides whether it counts as the user's. [Which answers prove the user](#which-answers-prove-the-user) lists the lanes.
 - `fno doctor update` copies the older rows once and prints each one. A grant with no launch record is left out. If the journal and the graph hold different words, the ruling is left out. `fno do state trust-copy --again` repeats the copy.
 
@@ -207,10 +212,10 @@ Each pass also checks every outside pull request that has a node. When the node 
 
 A merge freeze holds a release window. The team sets it, and only the user lifts it. The code is `merge_freeze.rs`. With `store.remote_url` set, the record lives in the primary's `merge_freeze` table, so a freeze set on one machine holds a merge made from any other. Without it, the record lives in `merge-freeze.json` in the agents home, beside the fleet breaker. If the primary holds no record, a machine with a primary still reads its local file, so a freeze an older build wrote keeps holding. An unreachable primary holds the merge. The lift is a ruling, so it reaches another machine only through the shared backlog (`store.share_backlog`).
 
-The record names a subject, a `set_by`, a reason, a repo and a pin. The pin is a candidate sha, a list of PR numbers, or both. A set with no pin refuses, because a total stop belongs to the fleet breaker. The team sets it through the `authorized-merge` command:
+The record names a subject, a `set_by`, a reason, a repo, a pin and the time of the set. The pin is a candidate sha, a list of PR numbers, or both. A set with no pin refuses, because a total stop belongs to the fleet breaker. The team sets it through the `authorized-merge` command:
 
 ```
-fno agent internal pr authorized-merge '{"op": "freeze-set", "subject": "rc 0.4", "set_by": "lead", "repo": "owner/repo", "sha": "<40 hex>", "prs": [3170]}'
+fno agent internal pr authorized-merge '{"op": "freeze-set", "subject": "merge-freeze:0.4-rc", "set_by": "lead", "repo": "owner/repo", "sha": "<40 hex>", "prs": [3170]}'
 ```
 
 The pin key is `sha:<first 12 hex>` and `prs:<n>+<n>` in ascending order, joined by a comma. A PR on the pin's PR list merges. A PR of another repo merges. Every other PR of the frozen repo holds. Version 1 records (an `allow` list with no repo) still read, as a PR pin over every repo.
@@ -223,13 +228,26 @@ Only a live `operator` ruling at the lift subject lifts the freeze:
 fno inbox decide 'merge-freeze:<owner/repo>@<pin key>' 'lift' --authority operator
 ```
 
-The user records that row at a terminal (an `operator` row), or says lift in chat and a session records their words. The chat row is a `chat_attested` decision row whose rationale starts `user in chat:` or that stores a `quote` (`decision_index::is_user_ruling`). A bare `chat_attested` row does not lift it. Any process a harness session started can mint one, so only the user's words show the user ruled. The merge grant keeps the operator-only shape. A team or agent row at the subject does not lift it either. A row at another pin's subject does not lift it. A retracted lift row freezes the window again. An unreadable record or decision store holds the merge.
+The user records that row at a terminal (an `operator` row), or says lift in chat and a session records their words. The chat row is a `chat_attested` decision row whose rationale starts `user in chat:` or that stores a `quote` (`decision_index::is_user_ruling`). A bare `chat_attested` row does not lift it. Any process a harness session started can mint one, so only the user's words show the user ruled. An answer from a paired device does not lift it. The merge grant keeps the operator-only shape. A team or agent row at the subject does not lift it either. A row at another pin's subject does not lift it. A retracted lift row freezes the window again. An unreadable record or decision store holds the merge.
+
+The user can also withdraw the freeze itself. Give the record the same subject as the ruling that asked for the freeze, such as `merge-freeze:0.4-rc`. When the user withdraws that ruling, a session retracts it with their words:
+
+```
+fno inbox decisions retract '<decision id>' --reason '<why>' --quote '<their words>'
+```
+
+The retraction must meet four conditions to end the freeze:
+
+- It passes `is_user_ruling`, the test a lift passes. An agent's retraction, or one with no words of the user, does not count. An answer from a paired device does not count.
+- It is newer than the set. A record from an older build holds no set time, so only a lift ends it.
+- No live ruling stands at the subject. A new ruling there means the freeze was asked for again. A store with a damaged row cannot prove this, so the freeze holds.
+- The record's subject starts with `merge-freeze:` and is not a lift subject.
 
 The `freeze-clear` op only tidies the record. It removes the primary row and the local file. Its `evidence` must be the decision id of a live `operator` ruling at the current lift subject. Free text refuses, and the refusal names the user's terminal door.
 
 A new pin re-arms the freeze. While the current pin is unlifted, a set refuses. After the user lifts it, a set with the same pin refuses, and a set with a new pin writes the record. The new pin has its own lift subject and no ruling there, so it holds again.
 
-A `release-pin` on the release record moves the sha of a live freeze on the same repo to the new pin. Only the sha changes: the sha admits no PR, so the move never widens the freeze. The new sha gives a new lift subject, so a lifted freeze re-arms. The record is in [distribution](../distribution.md#the-release-record).
+A `release-pin` on the release record moves the sha of a live freeze on the same repo to the new pin. Only the sha changes: the sha admits no PR, so the move never widens the freeze. The new sha gives a new lift subject, so a lifted freeze re-arms. A withdrawn freeze stays ended, because the set time does not change. The record is in [distribution](../distribution.md#the-release-record).
 
 The pr-nudge ladder pauses on a frozen PR, so its owner gets no merge retry while the freeze holds.
 

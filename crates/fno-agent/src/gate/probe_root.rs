@@ -8,6 +8,7 @@
 //! shape (not canonical, level, ahead, diverged, any git failure) runs where
 //! the caller said.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -16,10 +17,39 @@ use crate::canonical_check::{is_canonical_checkout, probe};
 
 const GIT_SECS: u64 = 30;
 
-/// The directory a probe list runs in. Dropping it removes a temporary tree.
+/// A temporary checkout of `canonical`. Dropping it removes it.
+struct Tree {
+    dir: PathBuf,
+    canonical: PathBuf,
+}
+
+thread_local! {
+    /// The tree the next [`resolve`] may take over. The outer `None` is no
+    /// open [`keep_tree`] scope.
+    static KEPT: RefCell<Option<Option<Tree>>> = const { RefCell::new(None) };
+}
+
+/// While this lives, the probe lists of this thread take turns in one
+/// temporary tree. Dropping it removes the tree.
+pub(crate) struct KeepTree(());
+
+pub(crate) fn keep_tree() -> KeepTree {
+    KEPT.with(|kept| *kept.borrow_mut() = Some(None));
+    KeepTree(())
+}
+
+impl Drop for KeepTree {
+    fn drop(&mut self) {
+        let tree = KEPT.with(|kept| kept.borrow_mut().take());
+        drop(tree);
+    }
+}
+
+/// The directory a probe list runs in. Dropping it removes a temporary tree,
+/// or hands it on inside a [`keep_tree`] scope.
 pub(crate) struct ProbeRoot {
     dir: PathBuf,
-    temp_of: Option<PathBuf>,
+    tree: Option<Tree>,
 }
 
 impl ProbeRoot {
@@ -30,26 +60,66 @@ impl ProbeRoot {
     fn as_given(cwd: &Path) -> Self {
         ProbeRoot {
             dir: cwd.to_path_buf(),
-            temp_of: None,
+            tree: None,
+        }
+    }
+
+    fn in_tree(tree: Tree) -> Self {
+        ProbeRoot {
+            dir: tree.dir.clone(),
+            tree: Some(tree),
         }
     }
 }
 
 impl Drop for ProbeRoot {
     fn drop(&mut self) {
-        let Some(canonical) = self.temp_of.take() else {
+        let Some(tree) = self.tree.take() else {
             return;
         };
+        let replaced = KEPT.with(|kept| match kept.borrow_mut().as_mut() {
+            Some(slot) => slot.replace(tree),
+            None => Some(tree),
+        });
+        drop(replaced);
+    }
+}
+
+impl Tree {
+    /// Put the tree at `target` with nothing left of the last probe list.
+    /// `--detach` moves no branch a probe checked out. The ceiling keeps git
+    /// out of a repo around the temp dir if a probe removed the tree's `.git`.
+    /// An inherited `GIT_DIR` would win over `-C` and move that repo's HEAD.
+    fn reset_to(&self, target: &str) -> bool {
+        let git = |args: &[&str]| {
+            let mut cmd = Command::new("git");
+            cmd.arg("-C").arg(&self.dir).args(args);
+            cmd.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .env_remove("GIT_COMMON_DIR");
+            output_with_timeout(cmd, GIT_SECS).is_some_and(|o| o.status.success())
+        };
+        git(&["checkout", "--quiet", "--force", "--detach", target]) && git(&["clean", "-ffdxq"])
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
         let mut rm = Command::new("git");
         rm.arg("-C")
-            .arg(&canonical)
+            .arg(&self.canonical)
             .args(["worktree", "remove", "--force"])
             .arg(&self.dir);
         let removed = output_with_timeout(rm, GIT_SECS).is_some_and(|o| o.status.success());
         if !removed {
             remove_tree(&self.dir);
             let mut prune = Command::new("git");
-            prune.arg("-C").arg(&canonical).args(["worktree", "prune"]);
+            prune
+                .arg("-C")
+                .arg(&self.canonical)
+                .args(["worktree", "prune"]);
             let _ = output_with_timeout(prune, GIT_SECS);
         }
     }
@@ -79,6 +149,11 @@ pub(crate) fn resolve(cwd: &Path) -> ProbeRoot {
     if !strictly_behind {
         return ProbeRoot::as_given(cwd);
     }
+    let target = format!("origin/{}", state.default);
+    let kept = KEPT.with(|kept| kept.borrow_mut().as_mut().and_then(Option::take));
+    if let Some(tree) = kept.filter(|tree| tree.canonical == cwd && tree.reset_to(&target)) {
+        return ProbeRoot::in_tree(tree);
+    }
     let dir = std::env::temp_dir().join(format!(
         "fno-probe-root-{}-{}",
         std::process::id(),
@@ -91,12 +166,12 @@ pub(crate) fn resolve(cwd: &Path) -> ProbeRoot {
         .arg(cwd)
         .args(["worktree", "add", "--detach", "--quiet"])
         .arg(&dir)
-        .arg(format!("origin/{}", state.default));
+        .arg(&target);
     match output_with_timeout(add, GIT_SECS) {
-        Some(out) if out.status.success() => ProbeRoot {
+        Some(out) if out.status.success() => ProbeRoot::in_tree(Tree {
             dir,
-            temp_of: Some(cwd.to_path_buf()),
-        },
+            canonical: cwd.to_path_buf(),
+        }),
         _ => {
             remove_tree(&dir);
             ProbeRoot::as_given(cwd)
