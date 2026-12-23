@@ -1,6 +1,7 @@
 //! One bounded-age graph source serves daemon advisory reads. Content and
 //! claim writes do not invalidate that source inside its freshness window.
-//! Exact source reads bypass it and never publish a replacement into it.
+//! Exact source reads reuse only a full-token match and publish refreshes
+//! back into the same slot for the advisory readers.
 //! Derived projections retain weak source identity, so they cannot keep an
 //! obsolete full graph alive or restart its age.
 
@@ -204,9 +205,6 @@ pub(crate) fn last_read_cpu_ns(graph: &Path) -> Option<u64> {
 pub(crate) fn working_rows(
     graph: &Path,
 ) -> Result<Arc<Vec<serde_json::Value>>, crate::backlog::api::ApiError> {
-    if !background() {
-        return read_working_rows(graph);
-    }
     type Rows = Arc<Vec<serde_json::Value>>;
     static ROWS: LazyLock<Mutex<HashMap<PathBuf, Arc<Snapshot<Rows>>>>> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -216,16 +214,7 @@ pub(crate) fn working_rows(
         .entry(graph.to_path_buf())
         .or_insert_with(|| Arc::new(Snapshot::new()))
         .clone();
-    // Advisory hits inspect no store version or claims. Writes cannot
-    // restart the window; exact reads never publish into this slot.
-    let token = SnapshotToken {
-        graph: graph.to_path_buf(),
-        version: 0,
-        files: Vec::new(),
-        claims: 0,
-        source: None,
-    };
-    snapshot.read_with_age(Some(token), true, || read_working_rows(graph))
+    snapshot.read_with_age(token(graph, &[]), background(), || read_working_rows(graph))
 }
 
 fn read_working_rows(
@@ -245,6 +234,26 @@ fn read_working_rows(
     Ok(Arc::new(rows))
 }
 
+/// The one daemon-wide slot of the whole graph rows. Every arm that reads
+/// the working graph plus archive shares it, so a hit is a refcount bump and
+/// one miss serves them all.
+pub(crate) fn shared_rows(
+    graph: &Path,
+    extra: &[PathBuf],
+    read: impl FnOnce() -> Result<Vec<serde_json::Value>, ()>,
+) -> Option<Arc<Vec<serde_json::Value>>> {
+    static ROWS: Snapshot<Arc<Vec<serde_json::Value>>> = Snapshot::new();
+    // Weak identity invalidates derived caches on source refresh without
+    // retaining the old full graph or extending its freshness window.
+    let source = working_rows(graph).ok()?;
+    ROWS.read_with_age(
+        token(graph, extra).map(|t| t.with_source(source)),
+        false,
+        || read().map(Arc::new),
+    )
+    .ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,12 +270,20 @@ mod tests {
 
     #[test]
     fn a_store_read_records_thread_cost_for_its_graph() {
+        let _lock = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
+        let claims = dir.path().join("claims");
+        let _claims = crate::claims::EnvVarGuard::set("FNO_CLAIMS_ROOT", claims.to_str().unwrap());
         let graph = dir.path().join("graph.db");
         crate::graph_store::seed_rows(&graph, &[]).unwrap();
         assert_eq!(last_read_cpu_ns(&graph), None);
-        assert!(working_rows(&graph).unwrap().is_empty());
+        let first = working_rows(&graph).unwrap();
+        assert!(first.is_empty());
+        assert!(Arc::ptr_eq(&first, &working_rows(&graph).unwrap()));
         let held = advisory(|| working_rows(&graph)).unwrap();
+        assert!(Arc::ptr_eq(&first, &held));
         crate::graph_store::seed_rows(
             &graph,
             &[serde_json::json!({"id": "x-aaaa", "status": "ready"})],
@@ -282,7 +299,7 @@ mod tests {
         assert_eq!(fresh.len(), 1);
         assert!(held.is_empty());
         assert!(Arc::ptr_eq(
-            &held,
+            &fresh,
             &advisory(|| working_rows(&graph)).unwrap()
         ));
         let cost = last_read_cpu_ns(&graph);

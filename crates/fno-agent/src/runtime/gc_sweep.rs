@@ -558,7 +558,8 @@ pub(crate) fn graph_path(home: &AgentsHome) -> PathBuf {
 /// from the SQLite archive the import actually maintains, not from a legacy
 /// JSON file that no longer exists.
 pub(crate) fn read_graph_rows(home: &AgentsHome) -> Option<std::sync::Arc<Vec<Value>>> {
-    read_graph_rows_uncached(home).map(std::sync::Arc::new).ok()
+    let (graph, extra) = snapshot_inputs(home);
+    graph_snapshot::shared_rows(&graph, &extra, || read_graph_rows_uncached(home))
 }
 
 /// The working graph path plus the archive spellings `archive_rows` folds
@@ -575,13 +576,8 @@ fn snapshot_inputs(home: &AgentsHome) -> (PathBuf, Vec<PathBuf>) {
 
 fn snapshot_token(home: &AgentsHome) -> Option<graph_snapshot::SnapshotToken> {
     let (graph, extra) = snapshot_inputs(home);
-    let token = graph_snapshot::token(&graph, &extra)?;
-    if graph_snapshot::background() {
-        let rows = graph_snapshot::working_rows(&graph).ok()?;
-        Some(token.with_source(rows))
-    } else {
-        Some(token)
-    }
+    let rows = graph_snapshot::working_rows(&graph).ok()?;
+    graph_snapshot::token(&graph, &extra).map(|token| token.with_source(rows))
 }
 
 fn read_graph_rows_uncached(home: &AgentsHome) -> Result<Vec<Value>, ()> {

@@ -352,8 +352,12 @@ fn advisory_render_cannot_hide_a_reopened_hold_from_authorization() {
         let Some(Answer::Bytes(bytes)) = payload(&args) else {
             panic!("readable decisions")
         };
-        let value: Value = serde_json::from_slice(&bytes).unwrap();
-        value["decisions"].as_array().unwrap().len()
+        #[derive(serde::Deserialize)]
+        struct Decisions {
+            decisions: Vec<Value>,
+        }
+        let value: Decisions = serde_json::from_slice(&bytes).unwrap();
+        value.decisions.len()
     };
     assert_eq!(crate::gc_sweep::graph_snapshot::advisory(count), 0);
     crate::graph_store::seed_rows(&graph, &[node(false)]).unwrap();
