@@ -48,9 +48,10 @@ pub(crate) fn resolve_from_files(cwd: &Path, branch: &str) -> Option<Option<Path
     }
     let want = format!("ref: refs/heads/{branch}");
     let on_branch = |dir: &Path| {
-        std::fs::read_to_string(dir.join("HEAD")).is_ok_and(|head| head.trim_end() == want)
+        let head = std::fs::read_to_string(dir.join("HEAD")).ok()?;
+        Some(head.trim_end() == want)
     };
-    if on_branch(&common) {
+    if on_branch(&common)? {
         return Some(Some(root));
     }
     let entries = match std::fs::read_dir(common.join("worktrees")) {
@@ -60,7 +61,7 @@ pub(crate) fn resolve_from_files(cwd: &Path, branch: &str) -> Option<Option<Path
     };
     for entry in entries {
         let admin = entry.ok()?.path();
-        if !on_branch(&admin) {
+        if !on_branch(&admin)? {
             continue;
         }
         let dot_git = PathBuf::from(
