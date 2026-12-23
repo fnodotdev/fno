@@ -2014,17 +2014,7 @@ pub(crate) fn make_decision(
             decision.insert("rationale".into(), json!(answer));
         }
     }
-    let by_user = crate::trust_store::is_user(
-        decision
-            .get(crate::decision_index::de::AUTHORITY)
-            .and_then(Value::as_str),
-    );
-    if by_user {
-        // An answer that waits for its number is written later from a queue
-        // in `db/`, so it carries no proof.
-        let numbered = decision.contains_key("decision_id");
-        decision.insert("proven".into(), json!(numbered));
-    }
+    crate::decision_index::stamp_proof(&mut decision);
     let knobs = ClearKnobs::of(&req.provenance);
     let subject_now = decision
         .get("subject")

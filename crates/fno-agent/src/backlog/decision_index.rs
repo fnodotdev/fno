@@ -727,6 +727,17 @@ pub fn is_law(row: &Value) -> bool {
     decision_lane(row) == "user"
 }
 
+/// Mark an answer in the user's name with whether its door can prove it. One
+/// that waits for its number is written later from a queue in `db/`, so it
+/// carries no proof.
+pub(crate) fn stamp_proof(data: &mut serde_json::Map<String, Value>) {
+    let authority = data.get(de::AUTHORITY).and_then(Value::as_str);
+    if crate::trust_store::is_user(authority) && data.contains_key("question_id") {
+        let numbered = data.contains_key(de::DECISION_ID);
+        data.insert("proven".into(), json!(numbered));
+    }
+}
+
 /// What a listing prints beside the name on an answer that carries no proof.
 /// A row from before `proven` was recorded says so instead of reading as
 /// forged: many are the user's own, and the row cannot tell.
