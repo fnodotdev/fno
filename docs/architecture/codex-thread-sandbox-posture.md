@@ -29,7 +29,7 @@ The grant rides every turn rather than only the first, because a turn-level poli
 
 A bounded codex worker can no longer change repository settings. fno gives it a codex permission profile, `fno-bounded`, in place of the older sandbox setting. The worker still adds, commits, rebases, fetches, pushes and tags. `spawn/codex_profile.rs` builds the profile, and every bounded lane uses it: thread start and resume, exec, exec resume, pane, and the spawn probe.
 
-- **Turns.** A turn on a thread with the profile sends no `sandboxPolicy`, because codex would use that policy in place of the profile. The registry row then records `turn_policy_source: profile`. The grant described above applies to threads without the profile.
+- **Turns.** A turn on a thread with the profile sends no `sandboxPolicy`. codex uses such a policy in place of the profile. The registry row then records `turn_policy_source: profile`. The grant described above applies to threads without the profile.
 - **Resume.** codex saves the name of the profile with the thread, not its contents. fno sends the contents again on each resume. A resume without them fails with an error.
 - **Panes.** A pane that resumes a thread on the shared server cannot carry the profile. fno loads the thread there first, then starts the pane.
 - **The probe.** Before a spawn, the probe tries two writes that the profile must refuse. If one lands, no worker starts.
