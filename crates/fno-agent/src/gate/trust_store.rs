@@ -224,23 +224,21 @@ impl TrustStore {
             .optional()?)
     }
 
-    /// The heads this branch was reviewed at, newest first, without a head
-    /// whose review was retracted.
-    pub(crate) fn reviewed_heads(
-        &self,
-        node: &str,
-        branch: &str,
-        head: &str,
-    ) -> Result<Vec<String>, TrustError> {
+    /// The other heads this repo's branch was reviewed at, newest first,
+    /// without a head whose review was retracted.
+    pub(crate) fn reviewed_heads(&self, row: &Review<'_>) -> Result<Vec<String>, TrustError> {
         let mut statement = self.connection.prepare(
             "SELECT head_sha FROM reviews AS r
              WHERE type = 'review_attestation' AND node_id = ?1 AND branch = ?2
-               AND head_sha <> ?3 AND NOT EXISTS (
+               AND head_sha <> ?3 AND repo = ?4 AND NOT EXISTS (
                  SELECT 1 FROM reviews AS x WHERE x.head_sha = r.head_sha
                    AND json_extract(x.envelope, '$.data.retracts_attester') IS NOT NULL)
              GROUP BY head_sha ORDER BY max(recorded_at) DESC LIMIT 5",
         )?;
-        let heads = statement.query_map(params![node, branch, head], |row| row.get(0))?;
+        let heads = statement.query_map(
+            params![row.node_id, row.branch, row.head_sha, row.repo],
+            |row| row.get(0),
+        )?;
         Ok(heads.collect::<Result<_, _>>()?)
     }
 

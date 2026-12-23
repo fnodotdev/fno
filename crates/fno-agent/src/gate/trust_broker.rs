@@ -15,7 +15,7 @@ use crate::trust_store::{Review, TrustError, TrustStore};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
@@ -68,9 +68,15 @@ pub enum Ask {
     },
 }
 
-#[derive(Debug, Deserialize)]
-struct DiffAnswer {
+/// What the daemon did. A request for a link or a resolve fills none of it.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Answer {
+    /// The served diff in base64, and the commit it starts at.
     diff: String,
+    base: String,
+    /// The verdict the daemon recorded for a review.
+    passed: Option<bool>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -85,7 +91,7 @@ pub enum AskError {
 
 impl Ask {
     /// Ask the running daemon. It is never started for this.
-    fn send(&self) -> Result<Value, AskError> {
+    fn send(&self) -> Result<Answer, AskError> {
         let sock = crate::client::client_sock(&crate::paths::AgentsHome::from_env());
         let params = serde_json::to_value(self).map_err(|_| AskError::Unreadable)?;
         let budget = match self {
@@ -97,7 +103,9 @@ impl Ask {
             tries += 1;
             let answer = crate::protocol::blocking_response(&sock, METHOD, params.clone(), budget)?;
             match answer.payload {
-                ResponsePayload::Ok(value) => return Ok(value),
+                ResponsePayload::Ok(value) => {
+                    return serde_json::from_value(value).map_err(|_| AskError::Unreadable)
+                }
                 ResponsePayload::Err(e) if e.code == ErrorCode::Busy && tries < ASK_TRIES => {
                     std::thread::sleep(Duration::from_secs(3));
                 }
@@ -111,7 +119,7 @@ impl Ask {
     pub fn record(&self) {
         match self.send() {
             Err(error) => self.say_unrecorded(&error),
-            Ok(answer) if answer["verdict"] == "fail" => {
+            Ok(answer) if answer.passed == Some(false) => {
                 if let Self::Review { passed: true, .. } = self {
                     eprintln!(
                         "trust: recorded as a fail: the findings hold a blocking one, or \
@@ -126,8 +134,6 @@ impl Ask {
     /// The bytes of the diff the daemon served and recorded a receipt for.
     pub fn read_diff(&self) -> Option<Vec<u8>> {
         let read = self.send().and_then(|answer| {
-            let answer: DiffAnswer =
-                serde_json::from_value(answer).map_err(|_| AskError::Unreadable)?;
             STANDARD
                 .decode(answer.diff)
                 .map_err(|_| AskError::Unreadable)
@@ -189,7 +195,7 @@ pub(crate) fn handle(request: &Request, peer: Option<i32>) -> Response {
         proven: &|harness| proven_session(u32::try_from(peer?).ok()?, harness),
     };
     match broker.answer(&request.params) {
-        Ok(value) => Response::ok(request.id, value),
+        Ok(answer) => Response::ok(request.id, json!(answer)),
         Err(error) => {
             let code = match error {
                 BrokerError::Busy => ErrorCode::Busy,
@@ -240,7 +246,7 @@ struct Broker<'a> {
 }
 
 impl Broker<'_> {
-    fn answer(&self, params: &Value) -> Result<Value, BrokerError> {
+    fn answer(&self, params: &Value) -> Result<Answer, BrokerError> {
         if params.to_string().len() > MAX_REQUEST_BYTES {
             return refuse(format!("the request is over {MAX_REQUEST_BYTES} bytes"));
         }
@@ -320,7 +326,7 @@ impl Broker<'_> {
         store: &TrustStore,
         subject: &Subject<'_>,
         objects: &Path,
-    ) -> Result<Value, BrokerError> {
+    ) -> Result<Answer, BrokerError> {
         self.witness(store, &subject.node, subject.session)?;
         self.check_quota(store, &subject.node)?;
         // A colon would name a second folder.
@@ -328,7 +334,7 @@ impl Broker<'_> {
         if !named || !objects.is_absolute() || !objects.is_dir() {
             return refuse("the object folder is not one absolute folder");
         }
-        let reviewed = store.reviewed_heads(&subject.node, subject.branch, subject.head)?;
+        let reviewed = store.reviewed_heads(&subject.row(""))?;
         let served = served_diff(self, subject, objects, reviewed)?;
         let sha = {
             use sha2::{Digest, Sha256};
@@ -339,10 +345,14 @@ impl Broker<'_> {
             subject.head, subject.session
         );
         let mut data = subject.data();
-        data["base"] = json!(served.base);
-        data["diff_sha256"] = json!(sha);
+        data.insert("base".to_string(), json!(served.base));
+        data.insert("diff_sha256".to_string(), json!(sha));
         self.write(store, subject, &id, "review_receipt", data)?;
-        Ok(json!({"diff": STANDARD.encode(&served.bytes), "base": served.base}))
+        Ok(Answer {
+            diff: STANDARD.encode(&served.bytes),
+            base: served.base.clone(),
+            passed: None,
+        })
     }
 
     fn review(
@@ -351,7 +361,7 @@ impl Broker<'_> {
         subject: &Subject<'_>,
         passed: bool,
         findings: &Value,
-    ) -> Result<Value, BrokerError> {
+    ) -> Result<Answer, BrokerError> {
         let witness = self.witness(store, &subject.node, subject.session)?;
         self.check_quota(store, &subject.node)?;
         let Some(base) = store.served_base(&subject.row(""))? else {
@@ -367,7 +377,8 @@ impl Broker<'_> {
                 .findings
                 .iter()
                 .any(crate::disposition_gate::gate_finding_blocks);
-        let verdict = if passed && !blocked { "pass" } else { "fail" };
+        let passed = passed && !blocked;
+        let verdict = if passed { "pass" } else { "fail" };
         let mut data = subject.data();
         for (key, value) in [
             ("reviewer", json!("code-review")),
@@ -379,7 +390,7 @@ impl Broker<'_> {
             ("reviewed_head_sha", json!(subject.head)),
             ("findings", findings.clone()),
         ] {
-            data[key] = value;
+            data.insert(key.to_string(), value);
         }
         // A later round at one head is its own row, so the id is new.
         let id = crate::identity::mint_fno_id().map_err(BrokerError::Refused)?;
@@ -390,7 +401,10 @@ impl Broker<'_> {
             "review_attestation",
             data,
         )?;
-        Ok(json!({"verdict": verdict}))
+        Ok(Answer {
+            passed: Some(passed),
+            ..Default::default()
+        })
     }
 
     fn write(
@@ -399,7 +413,7 @@ impl Broker<'_> {
         subject: &Subject<'_>,
         event_id: &str,
         kind: &str,
-        data: Value,
+        data: Map<String, Value>,
     ) -> Result<(), BrokerError> {
         let envelope = json!({"ts": stamp(chrono::Utc::now()), "type": kind, "data": data});
         Ok(store.review(&subject.row(event_id), "broker", &envelope)?)
@@ -413,7 +427,7 @@ impl Broker<'_> {
         session: &str,
         node: &str,
         finding: &str,
-    ) -> Result<Value, BrokerError> {
+    ) -> Result<Answer, BrokerError> {
         let witness = self.witness(store, node, session)?;
         self.check_quota(store, node)?;
         let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
@@ -436,7 +450,7 @@ impl Broker<'_> {
             },
         });
         store.review(&row, "broker", &envelope)?;
-        Ok(json!({}))
+        Ok(Answer::default())
     }
 
     fn link(
@@ -445,7 +459,7 @@ impl Broker<'_> {
         session: &str,
         node: &str,
         url: &str,
-    ) -> Result<Value, BrokerError> {
+    ) -> Result<Answer, BrokerError> {
         self.witness(store, node, session)?;
         use crate::backlog::pr_link::{pr_number_from_url, pr_url_from_slug, repo_slug_from_url};
         let (Some(slug), Some(number)) =
@@ -478,7 +492,7 @@ impl Broker<'_> {
         }
         let at = stamp(chrono::Utc::now());
         store.pr_link(node, &url, &at, Some("broker"), Some(session))?;
-        Ok(json!({}))
+        Ok(Answer::default())
     }
 }
 
@@ -501,7 +515,7 @@ impl<'a> Subject<'a> {
         let plain = |c: char| c.is_ascii_alphanumeric() || "_.-".contains(c);
         let part = |p: &str| p.chars().all(plain) && !p.is_empty() && !p.starts_with(['.', '-']);
         let parts: Vec<&str> = repo.split('/').collect();
-        if !matches!(parts[..], ["github.com", owner, name] if part(owner) && part(name)) {
+        if !matches!(parts.as_slice(), ["github.com", owner, name] if part(owner) && part(name)) {
             return refuse("the repo is not one on github.com");
         }
         if head.len() != 40 || !head.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -530,11 +544,17 @@ impl<'a> Subject<'a> {
         }
     }
 
-    fn data(&self) -> Value {
-        json!({
-            "repo": self.repo, "node_id": self.node, "branch": self.branch,
-            "head_sha": self.head, "attester_session_id": self.session,
-        })
+    fn data(&self) -> Map<String, Value> {
+        [
+            ("repo", self.repo),
+            ("node_id", self.node.as_str()),
+            ("branch", self.branch),
+            ("head_sha", self.head),
+            ("attester_session_id", self.session),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_string(), json!(value)))
+        .collect()
     }
 }
 

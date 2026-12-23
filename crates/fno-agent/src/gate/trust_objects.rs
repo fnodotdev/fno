@@ -71,6 +71,14 @@ impl<'a> ObjectStore<'a> {
         let merge_base = String::from_utf8_lossy(&read("merge-base", &[&tip, head])?.stdout)
             .trim()
             .to_string();
+        // The worker's folder also answers for ancestry. Our own copy of the
+        // default branch must hold the base too.
+        let ours = ["--is-ancestor", merge_base.as_str(), tip.as_str()];
+        run(
+            "merge-base",
+            self.git(None).arg("merge-base").args(ours),
+            READ_SECS,
+        )?;
         let within =
             |older: &str, newer: &str| read("merge-base", &["--is-ancestor", older, newer]).is_ok();
         let base = reviewed
@@ -176,7 +184,10 @@ impl<'a> ObjectStore<'a> {
         command
             .arg("--git-dir")
             .arg(&self.dir)
-            .args(["-c", "core.attributesFile=/dev/null"]);
+            .args(["-c", "core.attributesFile=/dev/null"])
+            // Both are caches beside the objects, and git trusts them unread.
+            .args(["-c", "core.commitGraph=false"])
+            .args(["-c", "core.multiPackIndex=false"]);
         command
     }
 }

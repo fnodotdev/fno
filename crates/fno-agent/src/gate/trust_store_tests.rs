@@ -141,11 +141,12 @@ fn each_row_lands_once() {
 fn a_codex_hook_row_is_not_recorded_as_a_direct_one() {
     let env = crate::law_match::scope_tests::DoorEnv::new();
     let store = TrustStore::open_at(env.0.path()).unwrap();
-    let mut row = envelope("review_attestation");
-    row["data"]["reviewer"] = json!("code-review");
-    row["data"]["stamp_provenance"] = json!("derived");
     for (harness, rows) in [("codex", 0), ("claude", 1)] {
-        row["data"]["harness"] = json!(harness);
+        let row = json!({"ts": "2026-12-23T00:00:00Z", "type": "review_attestation", "data": {
+            "reviewer": "code-review", "verdict": "pass", "stamp_provenance": "derived",
+            "harness": harness, "repo": "example/app", "branch": "feature/x-aaaa-thing",
+            "head_sha": "h1", "attester_session_id": "s-1",
+        }});
         record_review(harness, None, None, &row);
         assert_eq!(count(&store, "reviews"), rows, "{harness}");
     }

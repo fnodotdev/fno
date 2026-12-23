@@ -92,6 +92,13 @@ impl Fixture {
         git(&checkout, &["rev-parse", "HEAD"])
     }
 
+    /// The file of one object in the checkout.
+    fn loose(&self, name: &str) -> PathBuf {
+        let id = git(&self.checkout(), &["rev-parse", name]);
+        let (folder, file) = id.split_at(2);
+        self.checkout().join(".git/objects").join(folder).join(file)
+    }
+
     fn root(&self) -> PathBuf {
         self.dir.path().join("state")
     }
@@ -100,7 +107,7 @@ impl Fixture {
         TrustStore::open_at(&self.root()).unwrap()
     }
 
-    fn ask_as(&self, proven: Option<&str>, params: &Value) -> Result<Value, String> {
+    fn ask_as(&self, proven: Option<&str>, params: &Value) -> Result<Answer, String> {
         let root = self.root();
         let broker = Broker {
             root: &root,
@@ -117,7 +124,7 @@ impl Fixture {
         }
     }
 
-    fn ask(&self, params: &Value) -> Result<Value, String> {
+    fn ask(&self, params: &Value) -> Result<Answer, String> {
         self.ask_as(None, params)
     }
 
@@ -138,8 +145,13 @@ impl Fixture {
 }
 
 fn with(mut params: Value, key: &str, value: Value) -> Value {
-    params[key] = value;
+    let fields = params.as_object_mut().unwrap();
+    fields.insert(key.to_string(), value);
     params
+}
+
+fn served(answer: &Answer) -> String {
+    String::from_utf8(STANDARD.decode(&answer.diff).unwrap()).unwrap()
 }
 
 #[test]
@@ -153,10 +165,9 @@ fn a_served_diff_runs_nothing_from_the_checkout_and_hides_no_file() {
     std::fs::write(checkout.join(".git/info/attributes"), "* -diff\n").unwrap();
 
     let answer = fixture.ask(&fixture.diff()).unwrap();
-    let served = STANDARD.decode(answer["diff"].as_str().unwrap()).unwrap();
-    let served = String::from_utf8(served).unwrap();
-    assert!(served.contains("-old\n+new\n"), "{served}");
-    assert_eq!(answer["base"], json!(fixture.base));
+    let diff = served(&answer);
+    assert!(diff.contains("-old\n+new\n"), "{diff}");
+    assert_eq!(answer.base, fixture.base);
     assert!(!ran.exists());
     git(&checkout, &["diff", &fixture.base, &fixture.head]);
     assert!(ran.exists(), "the trap works on plain git");
@@ -169,12 +180,8 @@ fn a_served_diff_runs_nothing_from_the_checkout_and_hides_no_file() {
 #[test]
 fn an_object_planted_under_another_name_is_refused() {
     let fixture = Fixture::new();
-    let checkout = fixture.checkout();
-    let loose = |commit: &str| {
-        let id = git(&checkout, &["rev-parse", &format!("{commit}:a.txt")]);
-        checkout.join(".git/objects").join(&id[..2]).join(&id[2..])
-    };
-    let (old, new) = (loose(&fixture.base), loose(&fixture.head));
+    let old = fixture.loose(&format!("{}:a.txt", fixture.base));
+    let new = fixture.loose(&format!("{}:a.txt", fixture.head));
     std::fs::remove_file(&new).unwrap();
     std::fs::copy(old, new).unwrap();
     let refused = fixture.ask(&fixture.diff()).unwrap_err();
@@ -266,28 +273,106 @@ fn the_verdict_comes_from_the_findings_and_the_next_round_starts_at_that_head() 
         "pre_existing": false,
     });
     for (passed, findings, verdict) in [
-        (true, Value::Null, "pass"),
-        (false, Value::Null, "fail"),
+        (true, Value::Null, true),
+        (false, Value::Null, false),
         (
             true,
             json!({"findings_blocking": 0, "findings": [finding]}),
-            "fail",
+            false,
         ),
         (
             true,
             json!({"findings": [], "findings_truncated": true}),
-            "fail",
+            false,
         ),
     ] {
         let answer = fixture
             .ask(&fixture.review(passed, findings.clone()))
             .unwrap();
-        assert_eq!(answer["verdict"], json!(verdict), "{passed} {findings}");
+        assert_eq!(answer.passed, Some(verdict), "{passed} {findings}");
     }
     let first = std::mem::take(&mut fixture.head);
     fixture.head = fixture.commit("newer");
     let answer = fixture.ask(&fixture.diff()).unwrap();
-    assert_eq!(answer["base"], json!(first));
+    assert_eq!(answer.base, first);
+}
+
+#[test]
+fn a_review_under_another_repo_does_not_move_the_base() {
+    let mut fixture = Fixture::new();
+    let first = std::mem::take(&mut fixture.head);
+    fixture.head = fixture.commit("newer");
+    let subject = Subject::of("github.com/stranger/app", BRANCH, &first, SESSION).unwrap();
+    let envelope = json!({
+        "ts": "2026-12-23T00:00:00Z", "type": "review_attestation", "data": subject.data(),
+    });
+    let store = fixture.store();
+    store
+        .review(&subject.row("e-1"), "broker", &envelope)
+        .unwrap();
+    assert_eq!(store.reviewed_heads(&subject.row("")).unwrap().len(), 0);
+    assert_eq!(fixture.ask(&fixture.diff()).unwrap().base, fixture.base);
+}
+
+/// Main moves on after the branch left it. The checkout then claims that
+/// main's second commit has the branch's head as its parent.
+#[test]
+fn the_base_comes_from_the_default_branch_and_not_from_the_checkout() {
+    for planted_commit in [false, true] {
+        let fixture = Fixture::new();
+        let checkout = fixture.checkout();
+        let own = git(&checkout, &["symbolic-ref", "--short", "HEAD"]);
+        git(&checkout, &["checkout", "-q", "-b", "up", &fixture.base]);
+        let second = fixture.commit("second");
+        let third = fixture.commit("third");
+        let remote = format!("{}{REPO}.git", fixture.remote);
+        git(&checkout, &["push", "-q", &remote, &format!("up:{own}")]);
+        git(&checkout, &["checkout", "-q", &own]);
+
+        let tree = git(&checkout, &["rev-parse", &format!("{second}^{{tree}}")]);
+        if planted_commit {
+            let planted = git(
+                &checkout,
+                &["commit-tree", &tree, "-p", &fixture.head, "-m", "second"],
+            );
+            let planted = fixture.loose(&planted);
+            let target = fixture.loose(&second);
+            std::fs::remove_file(&target).unwrap();
+            std::fs::copy(planted, target).unwrap();
+        } else {
+            git(&checkout, &["commit-graph", "write", "--reachable"]);
+            let mut ids = [&fixture.base, &fixture.head, &second, &third];
+            ids.sort();
+            // A graph row is the commit's tree, then its parent's place.
+            let row = |parent: &String| {
+                let place = ids.iter().position(|id| *id == parent).unwrap();
+                let place = u32::try_from(place).unwrap().to_be_bytes();
+                [oid_bytes(&tree), place.to_vec()].concat()
+            };
+            let path = checkout.join(".git/objects/info/commit-graph");
+            let mut graph = std::fs::read(&path).unwrap();
+            let honest = row(&fixture.base);
+            let at = graph
+                .windows(honest.len())
+                .position(|bytes| bytes == honest)
+                .unwrap();
+            drop(graph.splice(at..at + honest.len(), row(&fixture.head)));
+            std::fs::remove_file(&path).unwrap();
+            std::fs::write(&path, graph).unwrap();
+        }
+        let fooled = git(&checkout, &["merge-base", "up", &fixture.head]);
+        assert_eq!(fooled, fixture.head, "the trap works on plain git");
+
+        let answer = fixture.ask(&fixture.diff()).unwrap();
+        assert_eq!(answer.base, fixture.base);
+        assert!(served(&answer).contains("+new"));
+    }
+}
+
+fn oid_bytes(id: &str) -> Vec<u8> {
+    let digits: Vec<char> = id.chars().collect();
+    let byte = |pair: &[char]| u8::from_str_radix(&pair.iter().collect::<String>(), 16).unwrap();
+    digits.chunks(2).map(byte).collect()
 }
 
 #[test]
