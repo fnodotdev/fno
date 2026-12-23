@@ -45,6 +45,7 @@
 //! waited over an hour for a tick with room. Both graders take the state-dir settle lock, so one finished
 //! run grades exactly once; an idle gate costs the sweep one state read.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::os::unix::io::AsRawFd;
@@ -1847,7 +1848,7 @@ fn head_leg(
     state: &mut State,
     slug: &str,
     prs: &[Pr],
-    rows: &[Value],
+    rows: &OnceCell<Vec<Value>>,
     can_launch: bool,
     daily_usd: f64,
 ) -> String {
@@ -1918,7 +1919,7 @@ fn head_leg(
             state,
             slug,
             pr,
-            rows,
+            rows.get_or_init(|| history_rows(p.history)),
             baseline.as_deref(),
             daily_usd,
             &today,
@@ -2520,8 +2521,9 @@ fn tick_with(p: &Paths, d: &Deps, can_launch: bool) -> String {
     };
     let mut state = load_state(&p.state_dir);
     let main_note = main_leg(p, d, &mut state, can_launch, daily_usd);
-    // One parse serves the whole pass: the history runs past 100 MB.
-    let rows = history_rows(p.history);
+    // One parse serves the whole pass: the history runs past 100 MB. The first
+    // reader fills it, after the settle has dropped its own read.
+    let rows = OnceCell::new();
     let (head_note, disarm_notes) = match crate::stacked_base_stamp::origin_slug(p.repo, d.run) {
         Some(slug) => match open_prs(p, d, &slug) {
             Some(prs) => {
@@ -2538,7 +2540,11 @@ fn tick_with(p: &Paths, d: &Deps, can_launch: bool) -> String {
         note.push_str("; ");
         note.push_str(&disarm_notes.join("; "));
     }
-    let (overdue, cleared) = drought(&mut state, &rows, d.now.timestamp());
+    let (overdue, cleared) = drought(
+        &mut state,
+        rows.get_or_init(|| history_rows(p.history)),
+        d.now.timestamp(),
+    );
     if let Some(since) = overdue {
         page_drought(p.repo, since, d.now.timestamp());
     } else if cleared {
