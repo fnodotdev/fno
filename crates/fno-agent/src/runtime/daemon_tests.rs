@@ -1109,7 +1109,7 @@ fn a_list_reads_each_transcript_folder_once_however_many_rows_miss() {
     }
     // One row's transcript exists and ends in a logout, so the listing is
     // proven read; the other rows' transcripts do not exist.
-    let sid = |n: usize| format!("00000000-0000-4000-8000-{n:012}");
+    let sid = |n: usize| format!("{n:08}-0000-4000-8000-{n:012}");
     std::fs::write(
         config.join(format!("projects/-b/{}.jsonl", sid(0))),
         concat!(
