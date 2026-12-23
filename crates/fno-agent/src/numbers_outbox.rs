@@ -3,7 +3,7 @@
 //! own append paths, and only then drops the row.
 
 use super::{answer_key_at, authority, reserve, MintError};
-use crate::numbers::{open_read_at, open_write_at, retired};
+use crate::numbers::{canonical, open_read_at, open_write_at, retired};
 use crate::store_remote::Remote;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -204,6 +204,28 @@ pub(crate) fn queued_questions(db: &Path) -> Vec<Waiting> {
             })
         })
         .collect()
+}
+
+/// Whether an answer to `question` is queued for its number.
+pub(crate) fn answer_waits(graph: &Path, question: &str) -> bool {
+    let Some(conn) = open_read_at(&crate::backlog::database_path(graph)) else {
+        return false;
+    };
+    let rows = match rows_of(&conn) {
+        Ok(rows) => rows,
+        Err(error) => {
+            // Waiting is the safe reading: the caller tries again.
+            eprintln!("numbers outbox: cannot list the queued answers ({error})");
+            return true;
+        }
+    };
+    rows.iter().any(|(_, record)| {
+        serde_json::from_str::<Queued>(record)
+            .ok()
+            .filter(|queued| matches!(queued, Queued::Decision { .. }))
+            .and_then(|queued| queued.envelope().ok()?.data.question_id)
+            .is_some_and(|id| canonical(&id) == canonical(question))
+    })
 }
 
 fn rows_of(conn: &Connection) -> Result<Vec<(i64, String)>, MintError> {

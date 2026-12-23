@@ -1545,10 +1545,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn events_path() -> PathBuf {
-    // The wheel's journal path, kept verbatim: the deferrals gate's stop-hook
-    // reader and the Python store clients resolve this same file, so a space
-    // resolver here would write a store the gate never reads.
-    repo_root().join(".fno").join("events.jsonl")
+    crate::paths::project_journal(&repo_root())
 }
 
 /// Read session_id from target-state.md; fall back to "manual". Resolves
@@ -1996,7 +1993,8 @@ fn cmd_empty_pass(rest: &[String]) -> i32 {
         ) > 0;
     if !landed {
         eprintln!(
-            "error: capture_empty_pass event did not land; the deferrals gate would be rejected later. Check .fno/events.jsonl and re-run."
+            "error: capture_empty_pass event did not land; the deferrals gate would be rejected later. Check {} and re-run.",
+            events_path().display()
         );
         return 1;
     }

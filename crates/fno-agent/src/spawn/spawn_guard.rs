@@ -925,7 +925,7 @@ fn open_session_row(graph: &Path, hold: &SpawnHold, name: &str) {
     let effort = row.as_ref().and_then(|r| r.effort.clone());
     let started = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let store = crate::backlog::api::Store::new(graph);
-    match crate::backlog::api::session_open_parked(
+    let opened = crate::backlog::api::session_open_parked(
         &store,
         node,
         &hold.phase,
@@ -934,12 +934,14 @@ fn open_session_row(graph: &Path, hold: &SpawnHold, name: &str) {
         effort.as_deref(),
         grant.clone(),
         &started,
-    ) {
-        Ok(true) => {
-            if let Some(grant) = &grant {
-                crate::trust_store::record_grant(node, &harness, &session, grant);
-            }
-        }
+    );
+    // The grant is this spawner's own word. A graph too busy to take the row
+    // does not take the grant back.
+    if let Some(grant) = grant.as_ref().filter(|_| !matches!(opened, Ok(false))) {
+        crate::trust_store::record_grant(node, &harness, &session, grant);
+    }
+    match opened {
+        Ok(true) => {}
         Ok(false) => eprintln!(
             "spawn: session row open skipped for {node} (node not in graph); the row was \
              not written. Skipped."

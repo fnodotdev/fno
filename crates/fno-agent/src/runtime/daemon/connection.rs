@@ -86,6 +86,17 @@ pub(super) async fn serve_connection(
         crate::logs::handle_logs(&ctx.home, &req, stream).await;
         return;
     }
+    // The broker needs the caller's process, which only the stream names.
+    if req.method == crate::trust_broker::METHOD {
+        let peer = stream.peer_cred().ok().and_then(|cred| cred.pid());
+        let id = req.id;
+        let answer =
+            tokio::task::spawn_blocking(move || crate::trust_broker::handle(&req, peer)).await;
+        let response = answer
+            .unwrap_or_else(|_| Response::err(id, ErrorCode::Internal, "the trust broker failed"));
+        let _ = write_response(&mut stream, &response).await;
+        return;
+    }
     let response = super::dispatch(&ctx, &req).await;
     let _ = write_response(&mut stream, &response).await;
 }

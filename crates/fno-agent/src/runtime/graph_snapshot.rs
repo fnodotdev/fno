@@ -2,8 +2,10 @@
 //! claim writes do not invalidate that source inside its freshness window.
 //! Exact source reads reuse only a full-token match and publish refreshes
 //! back into the same slot for the advisory readers.
-//! Derived projections retain weak source identity, so they cannot keep an
-//! obsolete full graph alive or restart its age.
+//! Derived projections retain weak source identity, so they cannot restart
+//! the source's age. The shared rows slot is the one exception to holding no
+//! source: with no archive rows it holds the source Arc itself, so an
+//! obsolete graph lives until that slot's next read replaces it.
 
 use std::cell::Cell;
 use std::collections::{hash_map::DefaultHasher, HashMap};
@@ -253,16 +255,17 @@ fn read_working_rows(
 pub(crate) fn shared_rows(
     graph: &Path,
     extra: &[PathBuf],
-    read: impl FnOnce() -> Result<Vec<serde_json::Value>, ()>,
+    read: impl FnOnce() -> Result<Arc<Vec<serde_json::Value>>, ()>,
 ) -> Option<Arc<Vec<serde_json::Value>>> {
     static ROWS: Snapshot<Arc<Vec<serde_json::Value>>> = Snapshot::new();
-    // Weak identity invalidates derived caches on source refresh without
-    // retaining the old full graph or extending its freshness window.
+    // Weak identity invalidates this slot on source refresh without
+    // extending the source's freshness window. With no archive rows the slot
+    // holds the source Arc itself, until the next read replaces it.
     let source = working_rows(graph).ok()?;
     ROWS.read_with_age(
         token(graph, extra).map(|t| t.with_source(source)),
         false,
-        || read().map(Arc::new),
+        read,
     )
     .ok()
 }

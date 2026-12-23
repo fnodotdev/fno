@@ -275,11 +275,15 @@ plan_path: ""
 ---
 MANIFEST
 
-    # Pre-seed a DonePRGreen termination event so resume guard fires.
+    # Pre-seed a DonePRGreen termination event so resume guard fires. The loop
+    # reads the project journal, so the spaces root is pinned in the sandbox.
+    export FNO_SPACES_DIR="$E2E_DIR/spaces"
+    E2E_EVENTS=$(cd "$E2E_DIR" && env -u FNO_EVENTS_PATH "$REAL_DEBUG" state path events)
+    mkdir -p "$(dirname "$E2E_EVENTS")"
     # source must be "hook" (loopcheck.rs:1302 - hook events carry source="hook").
     TS=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "2026-01-01T00:00:00Z")
     printf '{"ts":"%s","type":"termination","source":"hook","data":{"session_id":"%s","reason":"DonePRGreen","message":"done"}}\n' \
-      "$TS" "$SESS" > "$E2E_DIR/.fno/events.jsonl"
+      "$TS" "$SESS" > "$E2E_EVENTS"
 
     # Run shim FROM the fake project dir so --cwd "$PWD" resolves correctly.
     _stdout="" _stderr="" _ec=""
@@ -291,6 +295,7 @@ MANIFEST
     _stdout=$(cat "$__e2e_outfile" 2>/dev/null || true)
     _stderr=$(cat "$__e2e_errfile" 2>/dev/null || true)
     _ec="$__e2e_ec"
+    unset FNO_SPACES_DIR
 
     if [[ "$_ec" != "0" ]]; then
       fail "e2e_resume_no_duplicate: exit code $_ec (expected 0), stderr: $_stderr"

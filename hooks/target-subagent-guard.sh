@@ -25,10 +25,7 @@ else
     [[ "$STATUS" == "IN_PROGRESS" ]] || exit 0
 fi
 
-# REPO_ROOT-anchored (not bare cwd-relative) events.jsonl, per the placement
-# rule (ab-f063 Wave 2) - avoids the nested ~/.fno/.fno accident class.
-REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || echo "$PWD")
-EVENTS_LOG="${REPO_ROOT}/.fno/events.jsonl"
+# events.sh resolves EVENTS_FILE, the project journal, when it is sourced.
 # shellcheck source=../scripts/lib/events.sh
 source "$PLUGIN_ROOT/scripts/lib/events.sh" 2>/dev/null || true
 
@@ -38,7 +35,7 @@ append_subagent_event() {
         echo "target subagent guard: event helper unavailable; skipping event" >&2
         return
     fi
-    _append_bounded_event target_subagent_guard "$line" "$EVENTS_LOG" || true
+    _append_bounded_event target_subagent_guard "$line" "$EVENTS_FILE" || true
 }
 
 INPUT=$(cat)

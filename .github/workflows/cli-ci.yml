@@ -1006,7 +1006,8 @@ jobs:
           RUSTUP_HOME: /home/runner/.rustup
           FNO_TEST_HERMETIC: "0"
         # --no-fail-fast keeps the old contract: nextest stops scheduling new tests after a failure by default, and the suite must run whole.
-        run: cargo nextest run --lib --bins --no-fail-fast
+        # wrapper_outcome_eval is named because its tests live in an example, which --lib --bins and --test '*' both skip.
+        run: cargo nextest run --lib --bins --example wrapper_outcome_eval --no-fail-fast
 
       - name: cargo nextest --lib --bins (fno setup)
         # The front door's unit suite has no CI leg; this runs the setup

@@ -2525,6 +2525,12 @@ mod tests {
             .collect()
     }
 
+    /// The tick row is one the arms readout folds, and the readout reads the
+    /// global journal, never a repo's.
+    fn tick_lines(tmp: &std::path::Path) -> Vec<String> {
+        journal_lines(&tmp.join("global-events.jsonl"))
+    }
+
     #[test]
     fn resolve_dispatch_done_records_success_and_marks_done() {
         let _env = env_guard();
@@ -2670,7 +2676,7 @@ mod tests {
         let record = tmp.path().join("fno-calls.txt");
         let fno = stub_fno_drain_recorder(&tmp.path().join("bin"), &record, tmp.path());
         let cfg = test_cfg(tmp.path(), fno, 3);
-        let (journal, project_journal) = test_journal(tmp.path());
+        let (journal, _) = test_journal(tmp.path());
         let mut breaker = CircuitBreaker::new(3);
         let mut pending: Vec<PendingDispatch> = Vec::new();
 
@@ -2692,7 +2698,7 @@ mod tests {
             None => std::env::remove_var("FNO_AGENT_HOME"),
         }
 
-        let rows: Vec<serde_json::Value> = journal_lines(&project_journal)
+        let rows: Vec<serde_json::Value> = tick_lines(tmp.path())
             .iter()
             .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
             .filter(|v| v["type"] == "control_plane_tick")
@@ -2834,7 +2840,7 @@ mod tests {
         mission_drain_tick(&cfg, &mut breaker, &mut pending, &journal);
 
         assert_eq!(pending.len(), 1, "dispatched child must enter pending");
-        let row = journal_lines(&project_journal)
+        let row = tick_lines(tmp.path())
             .iter()
             .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
             .find(|v| v["type"] == "control_plane_tick")

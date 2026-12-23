@@ -135,6 +135,23 @@ fn each_row_lands_once() {
     }
 }
 
+/// That hook repeats the worker's own last message, so its row is the
+/// daemon's to check. No daemon answers here.
+#[test]
+fn a_codex_hook_row_is_not_recorded_as_a_direct_one() {
+    let env = crate::law_match::scope_tests::DoorEnv::new();
+    let store = TrustStore::open_at(env.0.path()).unwrap();
+    for (harness, rows) in [("codex", 0), ("claude", 1)] {
+        let row = json!({"ts": "2026-12-23T00:00:00Z", "type": "review_attestation", "data": {
+            "reviewer": "code-review", "verdict": "pass", "stamp_provenance": "derived",
+            "harness": harness, "repo": "example/app", "branch": "feature/x-aaaa-thing",
+            "head_sha": "h1", "attester_session_id": "s-1",
+        }});
+        record_review(harness, None, None, &row);
+        assert_eq!(count(&store, "reviews"), rows, "{harness}");
+    }
+}
+
 /// A store that exists but may not be written must refuse, not open
 /// read-only, and only a user ruling is refused for it.
 #[cfg(unix)]
