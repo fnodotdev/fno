@@ -542,20 +542,40 @@ pub fn pid_start_time(pid: u32) -> Option<u64> {
 /// with its start time when this platform can supply one, else a bare pid
 /// (the two shapes `parse_pid_sidecar` reads). The write/read pair lives here
 /// so writer and parser cannot drift on the format.
+///
+/// The rename makes the write one step. The server accepts connections before
+/// it blocks SIGTERM, so it can be killed at any point in here, and a file
+/// truncated in place would stay on disk empty. Only the process that holds
+/// the bound socket writes, so the temp name needs no per-process part.
 pub fn write_pid_sidecar(socket: &Path) -> std::io::Result<()> {
     let own_pid = std::process::id();
     let contents = match pid_start_time(own_pid) {
         Some(start) => format!("{own_pid}:{start}"),
         None => own_pid.to_string(),
     };
-    std::fs::write(pid_sidecar_path(socket), contents)
+    let tmp = socket.with_extension("pid.tmp");
+    std::fs::write(&tmp, contents)?;
+    std::fs::rename(&tmp, pid_sidecar_path(socket))
+}
+
+/// True for a pid sidecar whose writer died part way: empty, or a pid and its
+/// `:` with no start time. Servers that wrote the file in place left these.
+/// It names no process, so a caller may take the path over only on other
+/// proof that nothing holds it. Any other text is not ours to explain away.
+fn pid_sidecar_unfinished(socket: &Path) -> bool {
+    std::fs::read_to_string(pid_sidecar_path(socket)).is_ok_and(|raw| match raw.trim() {
+        "" => true,
+        text => text
+            .strip_suffix(':')
+            .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit())),
+    })
 }
 
 /// Parse a `.pid` sidecar's contents: `"<pid>:<start_time>"` (the
 /// identity-checked format) or bare `"<pid>"` (a platform `pid_start_time`
 /// cannot supply one for). Tolerant of trailing whitespace/newline. A `:` is
 /// present only when the writer meant to supply a start time, so a present
-/// but unparseable one (a write torn mid-`fs::write`) fails the whole parse
+/// but unparseable one (a write that stopped part way) fails the whole parse
 /// rather than silently degrading to the unverified bare-pid shape - a torn
 /// write must read as corrupt, not as a platform that never verifies.
 pub fn parse_pid_sidecar(s: &str) -> Option<(i32, Option<u64>)> {
@@ -645,46 +665,42 @@ pub fn bind_or_probe(path: &Path) -> std::io::Result<BindOutcome> {
         StartupClaim::Running => return Ok(BindOutcome::AlreadyRunning),
         StartupClaim::Own => {}
     }
-    match UnixListener::bind(path) {
+    let outcome = match UnixListener::bind(path) {
         Ok(l) => Ok(BindOutcome::Bound(l)),
         Err(e) if socket_in_use(&e) => match probe_status(path) {
-            ProbeOutcome::Alive => {
-                remove_startup_guard(path);
-                Ok(BindOutcome::AlreadyRunning)
-            }
+            ProbeOutcome::Alive => Ok(BindOutcome::AlreadyRunning),
+            // Every connect was refused and we hold the marker a server keeps
+            // from bind to exit, so no holder is left to stop. A probe that is
+            // only Unknown goes to the reclaim below, which refuses.
+            ProbeOutcome::Dead if pid_sidecar_unfinished(path) => rebind_after_release(path),
             ProbeOutcome::Unknown | ProbeOutcome::Dead if pid_sidecar_path(path).exists() => {
-                reclaim_unresponsive_holder(path)?;
-                rebind_after_release(path)
+                reclaim_unresponsive_holder(path).and_then(|()| rebind_after_release(path))
             }
             // No holder identity: the legacy stale-socket recovery. The claim
             // we hold says no startup is in flight, so nothing live claimed
             // the path between our probes.
             ProbeOutcome::Unknown | ProbeOutcome::Dead => rebind_after_release(path),
         },
-        Err(e) => {
-            remove_startup_guard(path);
-            Err(e)
-        }
+        Err(e) => Err(e),
+    };
+    // Not Bound means the marker we claimed must not outlive the claim: a
+    // starter after us would wait it out.
+    if !matches!(outcome, Ok(BindOutcome::Bound(_))) {
+        remove_startup_guard(path);
     }
+    outcome
 }
 
 /// Take the path from a holder that is dead or has been terminated. Session
 /// files, not just the socket, so a dead holder's .pid cannot outlive the
 /// rebind and name an unrelated pid. Losing the rebind means a peer won it;
-/// that peer is the server. Not Bound means the marker we claimed must not
-/// outlive the claim: a starter after us would wait out its dead pid.
+/// that peer is the server.
 fn rebind_after_release(path: &Path) -> std::io::Result<BindOutcome> {
     remove_session_files(path)?;
     match UnixListener::bind(path) {
         Ok(l) => Ok(BindOutcome::Bound(l)),
-        Err(e) if socket_in_use(&e) => {
-            remove_startup_guard(path);
-            Ok(BindOutcome::AlreadyRunning)
-        }
-        Err(e) => {
-            remove_startup_guard(path);
-            Err(e)
-        }
+        Err(e) if socket_in_use(&e) => Ok(BindOutcome::AlreadyRunning),
+        Err(e) => Err(e),
     }
 }
 
