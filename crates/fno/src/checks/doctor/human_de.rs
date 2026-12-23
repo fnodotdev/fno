@@ -538,6 +538,8 @@ pub(crate) struct HookFailure {
 pub(crate) struct CodexAppServer {
     #[serde(default, deserialize_with = "opt_bool")]
     pub(crate) present: Option<bool>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) login_lost: Option<String>,
 }
 
 /// The `--codex-hooks` arm's result payload.

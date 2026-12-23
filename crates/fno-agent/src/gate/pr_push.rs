@@ -2471,6 +2471,12 @@ pub fn run_push(argv: &[String]) -> i32 {
         }
         PushOutcome::PushFailed(err) => {
             eprintln!("pr-push: the push failed: {}", err.trim());
+            // git's own words when no credential helper answered it.
+            if err.contains("could not read Username") {
+                if let Some(note) = crate::codex_daemon_login::worker_note() {
+                    eprintln!("pr-push: {note}");
+                }
+            }
             4
         }
     }
