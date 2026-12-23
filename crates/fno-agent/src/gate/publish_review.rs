@@ -37,6 +37,7 @@
 //! PR's author, never a comment-type one.
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
+use crate::gate::held_findings::{self, RoundFinding};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -451,9 +452,9 @@ pub(crate) fn round_marker(branch: &str, reviewed_head: &str) -> String {
 /// The review body: a one-line summary (level, round, finding count, verdict,
 /// head) so a zero-finding clean pass still posts proof of itself, then one
 /// bullet per finding (`file:line [category] summary`, with a
-/// ` [pre-existing]` marker when the blame tag says so) when any exist, the
-/// moved-head caveat when the PR advanced past the reviewed commit, and the
-/// marker last.
+/// ` [pre-existing]` marker when the blame tag says so) when any exist, a bare
+/// count of the older findings held off a public PR, the moved-head caveat
+/// when the PR advanced past the reviewed commit, and the marker last.
 fn round_comment_body(
     branch: &str,
     reviewed_head: &str,
@@ -461,12 +462,13 @@ fn round_comment_body(
     level: &str,
     round_label: &str,
     verdict: &str,
-    findings: &[Value],
+    findings: &[RoundFinding],
+    held: usize,
 ) -> String {
     let short_head: String = reviewed_head.chars().take(8).collect();
     let mut body = format!(
         "fno review: level={level} round={round_label} findings={} verdict={verdict} head={short_head}\n",
-        findings.len()
+        findings.len() + held
     );
     if reviewed_head != pr_head {
         body.push_str(&format!(
@@ -474,20 +476,23 @@ fn round_comment_body(
         ));
     }
     for f in findings {
-        let key = f.get("finding_key").and_then(Value::as_str).unwrap_or("");
-        let category = f.get("category").and_then(Value::as_str).unwrap_or("");
+        let key = f.finding_key.as_deref().unwrap_or_default();
+        let category = f.category.as_deref().unwrap_or_default();
         let suffix = format!(":{category}");
         let file_line = match key.strip_suffix(&suffix) {
             Some(head) => head,
             None => key,
         };
-        let summary = f.get("summary").and_then(Value::as_str).unwrap_or("");
-        let tag = if f.get("pre_existing").and_then(Value::as_bool) == Some(true) {
+        let summary = f.summary.as_deref().unwrap_or_default();
+        let tag = if f.pre_existing == Some(true) {
             " [pre-existing]"
         } else {
             ""
         };
         body.push_str(&format!("\n- `{file_line}` [{category}]{tag} {summary}"));
+    }
+    if held > 0 {
+        body.push_str(&format!("\n\n{}", held_findings::held_line(held)));
     }
     body.push_str(&format!("\n\n{}", round_marker(branch, reviewed_head)));
     body
@@ -504,6 +509,8 @@ pub struct RoundAnswer {
     pub pr_head: String,
     pub reason: String,
     pub findings: Vec<Value>,
+    /// The findings this round keeps off the PR, for the door to file.
+    pub(crate) held: Vec<RoundFinding>,
     /// How many findings got their own anchored inline comment, best-effort,
     /// never blocking the review post above. None when there was nothing to
     /// anchor (zero findings, or the review post itself never landed).
@@ -527,6 +534,7 @@ impl RoundAnswer {
             pr_head: pr_head.to_string(),
             reason: reason.into(),
             findings: Vec::new(),
+            held: Vec::new(),
             inline_posted: None,
             review_url: None,
         }
@@ -570,16 +578,16 @@ fn post_inline_comments(
     slug: &str,
     number: u64,
     commit_id: &str,
-    findings: &[Value],
+    findings: &[RoundFinding],
 ) -> usize {
     let mut posted = 0usize;
     for f in findings {
-        let key = f.get("finding_key").and_then(Value::as_str).unwrap_or("");
-        let category = f.get("category").and_then(Value::as_str).unwrap_or("");
+        let key = f.finding_key.as_deref().unwrap_or_default();
+        let category = f.category.as_deref().unwrap_or_default();
         let Some((path, line)) = finding_location(key, category) else {
             continue;
         };
-        let summary = f.get("summary").and_then(Value::as_str).unwrap_or("");
+        let summary = f.summary.as_deref().unwrap_or_default();
         let body = format!("[{category}] {summary}");
         let post: Vec<String> = [
             "api",
@@ -768,6 +776,7 @@ pub fn publish_round(payload: &Value, gh: &dyn Gh, journals: &[PathBuf]) -> Roun
         .with_findings(findings);
     }
 
+    let (shown, held) = held_findings::split(gh, cwd, &slug, &findings);
     let body = round_comment_body(
         &branch,
         &reviewed_head,
@@ -775,7 +784,8 @@ pub fn publish_round(payload: &Value, gh: &dyn Gh, journals: &[PathBuf]) -> Roun
         &level,
         &round_label,
         &verdict,
-        &findings,
+        &shown,
+        held.len(),
     );
     let review_post = |commit: &str| -> Vec<String> {
         [
@@ -837,10 +847,10 @@ pub fn publish_round(payload: &Value, gh: &dyn Gh, journals: &[PathBuf]) -> Roun
     // the pin the review landed at, so a re-pinned round anchors its findings
     // on a commit GitHub holds too.
     let pin = if repinned { &pr_head } else { &reviewed_head };
-    let inline_posted = if findings.is_empty() {
+    let inline_posted = if shown.is_empty() {
         None
     } else {
-        Some(post_inline_comments(gh, cwd, &slug, number, pin, &findings))
+        Some(post_inline_comments(gh, cwd, &slug, number, pin, &shown))
     };
     let posted_reason = if repinned {
         format!(
@@ -851,6 +861,7 @@ pub fn publish_round(payload: &Value, gh: &dyn Gh, journals: &[PathBuf]) -> Roun
     };
     let mut answer = RoundAnswer::done(status, posted_reason.as_str(), &reviewed_head, &pr_head)
         .with_findings(findings);
+    answer.held = held;
     answer.inline_posted = inline_posted;
     answer.review_url = review_url;
     journal_round_review(
@@ -899,6 +910,18 @@ impl RoundAnswer {
         self.findings = findings;
         self
     }
+}
+
+/// Both doors post here: the round, then a backlog node for each finding the
+/// PR does not show. The filing runs once, on the call that posted.
+fn post_round(payload: &Value, cwd: &Path) -> RoundAnswer {
+    let journals = [crate::paths::events_path(cwd)];
+    let mut round = publish_round(payload, &GhReal, &journals);
+    if !round.held.is_empty() {
+        let filed = held_findings::file_on_backlog(&round.held, &round.reviewed_head, cwd);
+        round.reason = format!("{}; {filed}", round.reason);
+    }
+    round
 }
 
 fn git_head(cwd: &Path) -> Option<String> {
@@ -1220,8 +1243,9 @@ pub fn run_publish_review(args: &[String]) -> i32 {
     };
     let mut answer = publish(&parsed, &GhReal, &|name: &str| std::env::var(name).ok()).to_json();
     let cwd = Path::new(parsed.get("cwd").and_then(Value::as_str).unwrap_or("."));
-    let journals = [crate::paths::events_path(cwd)];
-    answer["round"] = publish_round(&parsed, &GhReal, &journals).to_json();
+    if let Some(answer) = answer.as_object_mut() {
+        answer.insert("round".to_string(), post_round(&parsed, cwd).to_json());
+    }
     println!("{answer}");
     0
 }
@@ -1307,8 +1331,7 @@ The alias will be removed in a future release.\n"
     });
     let bot = publish(&payload, &GhReal, &|name: &str| std::env::var(name).ok());
     let cwd = Path::new(payload.get("cwd").and_then(Value::as_str).unwrap_or("."));
-    let journals = [crate::paths::events_path(cwd)];
-    let round = publish_round(&payload, &GhReal, &journals);
+    let round = post_round(&payload, cwd);
     eprint!("{}\n", bot.receipt);
     eprint!("{}\n", round_receipt(round.status, &round.reason));
     // The lift needs a bot-leg SKIP, never a refusal or failure: a refused
