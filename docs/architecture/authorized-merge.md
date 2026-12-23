@@ -51,7 +51,7 @@ After a main merge, every open PR with older CI is stale. A stale PR can prove i
 5. Respect dispatch holds, per-PR holds, freezes and explicit rules.
 6. Pin the exact head from fresh PR facts, independently of review coverage. A moved or unreadable explicit pin never authorizes an unpinned effect.
 7. Read lineage and the merge result. A proven code failure retains its outcome.
-8. Collect review posture, coverage, in-flight review, looks, docs and plan fidelity as receipt warnings. Also retain overlap, flake, optional-review and eval evidence.
+8. Hold a PR whose review is not finished on the head (see [The review hold](#the-review-hold)). Collect the review-posture floor, looks, docs and plan fidelity as receipt warnings. Also retain overlap, flake, optional-review and eval evidence.
 9. Honor a user's recorded visual decline only at the PR head it names. A later head carries that decline as evidence, with no automatic look veto. Read or run the [architect judgment](merge-architect.md). Only grounded plan or project conflicts hold. Status reads the stored judgment without running a reader.
 10. Reject an unreconciled contract stub manifest.
 11. Respect GitHub's actual merge refusal.
@@ -60,7 +60,20 @@ After a main merge, every open PR with older CI is stale. A stale PR can prove i
 
 `fno do pr status` uses the same preview decision. Its CI verdict remains separate from `ready`: pending or unknown CI never becomes a false green. The warning list is present beside both allowed and blocked outcomes. These process demotions need no setting.
 
-The raw merge hook and operator hold-check use the native dispatch-hold reader. Missing looks, review coverage and registered reviews warn without disarming GitHub's queue. An explicit user decline still vetoes and disarms only its named head. An open look question with screens that names the PR in its title holds the merge until the user answers it. The raw hook retains its separate merge-consent and lineage checks. It no longer requires a completed external-review artifact as a permission factor.
+The raw merge hook and operator hold-check use the native dispatch-hold reader. Missing looks, review coverage and registered reviews do not disarm GitHub's queue. The arm itself holds on an unfinished review, so such a PR never enters the queue through fno. An explicit user decline still vetoes and disarms only its named head. An open look question with screens that names the PR in its title holds the merge until the user answers it. The raw hook retains its separate merge-consent and lineage checks. It no longer requires a completed external-review artifact as a permission factor.
+
+## The review hold
+
+Two blockers hold the merge, the arm and the preview alike.
+
+- `review_coverage_uncovered`: the review gate read the record, and it does not cover the head. D2100 sets the bar at two rounds, or a first round with zero findings. A head within 100 changed lines of the reviewed one carries the review. A user waiver still clears the hold.
+- `review_in_flight`: a live review hold names the PR head. A hold on an older head only warns, because the coverage verdict already answers for the new head.
+
+Each reason names one command that clears it. That is a review round at the PR head, `fno mux app approve <pr>` for the person gate, or `fno do pr review-hold release --branch <branch>`.
+
+A record that is absent is no review, so the hold stands. A record that is present and unreadable is a failed read. The gate reads it once more after two seconds. If the second read fails too, the receipt carries `review_coverage_unknown` with the name of the record, and the merge goes on (D3173). Failed reads include the review journal, the coverage row, its recompute, the PR reviews, the file list and the override label.
+
+A PR that changes only documentation needs no review. Documentation is a `.md` or `.mdx` file anywhere, plus every file under `docs/`. No size makes a code PR exempt.
 
 ## Whose refusal binds
 

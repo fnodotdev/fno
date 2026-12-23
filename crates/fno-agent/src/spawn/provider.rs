@@ -781,13 +781,16 @@ pub(crate) fn codex_writable_roots(cwd: &std::path::Path) -> Vec<String> {
 /// says nothing about the thread being steered.
 pub(crate) fn codex_writable_roots_for(cwd: &std::path::Path, sealed: bool) -> Vec<String> {
     let mut roots: Vec<String> = git_write_roots(cwd);
-    // The state root rides here too, and it MUST: `writable_roots` is a
-    // whole-value override, so a list that omits ~/.fno leaves a resumed bounded
-    // worker unable to create its claim lockfile. It then holds no claim and the
+    // The named state-root folders ride here too, and they MUST:
+    // `writable_roots` is a whole-value override, so a list that omits them
+    // leaves a resumed bounded worker unable to claim. It holds no claim and the
     // graph reads that node free while it runs. The dirs resolve from `cwd`,
     // never from the sender's `FNO_WORKER_ADD_DIRS`: a lead has none, and a
     // worker's belong to its own project.
-    let granted = crate::spawn_seam::granted_dirs(cwd, sealed);
+    let mut granted = crate::spawn_seam::granted_dirs(cwd, sealed);
+    if !sealed {
+        granted.extend(crate::spawn_seam::worker_writable_files(cwd));
+    }
     for extra in granted {
         if !roots.contains(&extra) {
             roots.push(extra);

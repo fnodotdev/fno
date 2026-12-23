@@ -771,9 +771,10 @@ static CANONICAL_ROOT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(()
 /// What the filesystem alone says about the repo around a cwd.
 enum RepoProbe {
     /// Something git may read differently (env redirect, malformed marker,
-    /// relative or missing cwd): ask git.
+    /// relative or unreadable cwd): ask git.
     Unsure,
-    /// No ancestor carries a `.git`: git would find no work tree either.
+    /// No ancestor carries a `.git`, or the cwd is gone: git would find no
+    /// work tree either.
     NoRepo,
     /// The nearest ancestor with a valid `.git`, and that marker's shape.
     Found(PathBuf, DotGit),
@@ -817,8 +818,15 @@ fn git_discovery_redirected() -> bool {
 /// saturated the per-user process table. Git stops at a filesystem boundary by
 /// default; so does this walk, handing the question back to git there.
 fn probe_repo(cwd: &Path) -> RepoProbe {
-    if !cwd.is_absolute() || !cwd.is_dir() {
+    if !cwd.is_absolute() {
         return RepoProbe::Unsure;
+    }
+    match std::fs::metadata(cwd) {
+        Ok(meta) if meta.is_dir() => {}
+        // `git -C` fails on a folder that is gone. A claim or a cargo job can
+        // name a removed worktree for days, and each read forked git twice.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return RepoProbe::NoRepo,
+        _ => return RepoProbe::Unsure,
     }
     // Real path first: a symlinked cwd must climb its target's ancestors, not
     // the link's, or a repo above the target reads as no repo at all.

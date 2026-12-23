@@ -510,11 +510,11 @@ Each harness row now carries a `fresh_review` field (`native`, `package`, or `no
 
 ## The pass condition and the four verdict states
 
-The review classifier reports whether the recorded ranges cover the head and whether findings have dispositions. Those facts remain in the review ledger. Missing coverage, unfinished review and a posture mismatch are process evidence, so the merge owner carries them as warnings.
+The review classifier reports whether the recorded ranges cover the head and whether findings have dispositions. Those facts remain in the review ledger. The merge owner holds a PR whose record does not cover the head, and a PR whose review still runs at the head. An unreadable record and a review-posture floor mismatch stay warnings. See [The review hold](authorized-merge.md#the-review-hold).
 
 A rebase replaces every sha on the branch, so a tiling keyed by sha alone resets coverage on every rebase the merge gate forces. When `review_freshness` proves the attestation's pinned head still is the current head by content identity, the producer carries the tile. The proof is git content on both sides, base divided out. Only a whole-range verdict grants the carry: `fresh`, `carried_base_sync`, `carried_docs_only`, `carried_subset`, or `carried_interdiff` at zero lines. `carried_interdiff` above zero still counts as a review under decision D1050, and still grants no tile: a tile asserts every shipping line was read. Each carry is named on the row as `{head, freshness}` in `range_tiling.carried`.
 
-`fno do pr coverage-check` retains its classification states: COVERED is exit 0, REFUSED is exit 3 and UNANSWERED is exit 4. There is no exit 5. The merge command and raw hook treat missing or unreadable coverage as warning evidence. The review phase still observes its configured round budget. When that budget is spent, findings remain visible.
+`fno do pr coverage-check` retains its classification states: COVERED is exit 0, REFUSED is exit 3 and UNANSWERED is exit 4. There is no exit 5. The merge command holds on REFUSED. It reads an UNANSWERED record once more, then warns and names the unreadable record. The raw hook does not read coverage. The review phase still observes its configured round budget. When that budget is spent, findings remain visible.
 
 The round budget is `config.review.max_rounds` (default 2). A round is one reviewed HEAD, counted across the whole life of the PR, so two verdicts at one unchanged head are one round. A pass is one round like any other and refunds nothing, though it still satisfies coverage. CI failures, lint failures and rebases are not rounds. A PR merges after one to three reviews and never waits for a clean round. The full statement, with the honest-limits contract, is [review-coverage-termination.md](review-coverage-termination.md). That contract covers what class-gating does and does not close, the CONFIRMED axis, and GitHub's per-identity limit.
 
@@ -539,7 +539,7 @@ worker; a role table cannot enforce it.
 
 ## The in-flight review hold
 
-The review-hold claim records a running review. Status reports registration, worktree edits and read failures as warning evidence. A running review does not veto merging or disarm the queue. Review coverage describes verdicts already recorded for a head. It also contributes evidence rather than merge permission.
+The review-hold claim records a running review. A hold that names the PR head holds the merge, and `ready` reads false. A hold on an older head, worktree edits and read failures are warning evidence. A running review does not disarm a queue that is already armed. Review coverage describes verdicts already recorded for a head.
 
 Dispatch still registers `review:branch:<branch>`. Attestation releases that registration. The existing TTL and reaper handle abandoned registrations, and expiry records retain the holder and expiry. The raw hook reports a registration without denying every merge in the repository.
 

@@ -59,6 +59,11 @@ pub(crate) fn codex_app_server_report() -> Value {
         "socket_path": socket_path.to_string_lossy(),
     });
     if present {
+        let login = fno_agent::codex_daemon_login::login();
+        let lost = fno_agent::codex_daemon_login::report(&login);
+        if let (Some(line), Some(map)) = (lost, row.as_object_mut()) {
+            map.insert("login_lost".into(), json!(line));
+        }
         if let Some(identity) =
             daemon_identity_at(&codex_home().join("app-server-daemon/daemon.pid"))
         {
@@ -69,12 +74,6 @@ pub(crate) fn codex_app_server_report() -> Value {
                     json!(now_secs().saturating_sub(identity.started_epoch)),
                 );
                 map.insert("daemon_started_epoch".into(), json!(identity.started_epoch));
-                map.insert(
-                    "credential_remedy".into(),
-                    json!(
-                        "restart the daemon from a GUI login (`fno agent restart`, session-preserving); the boot env then carries GH_TOKEN, and threads stop losing keychain reads"
-                    ),
-                );
             }
         }
     }

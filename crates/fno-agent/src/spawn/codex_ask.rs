@@ -234,10 +234,14 @@ pub fn build_argv_create(
         argv.push(crate::claude_ask::resolve_grant_root(d));
     }
     // fno's computed writable-dir set, published by the Python spawn seam.
-    // Without it a worker on this lane cannot write ~/.fno/claims, so it takes
+    // Without it a worker on this lane cannot write the claim store, so it takes
     // no node claim and the graph reads free while it works. Emitted after the
     // operator's own grant so theirs leads; empty when the seam published none.
-    for dir in crate::claude_ask::state_dirs_from_env() {
+    let mut grants = crate::claude_ask::state_dirs_from_env();
+    if !grants.is_empty() {
+        grants.extend(crate::spawn_seam::worker_writable_files(cwd));
+    }
+    for dir in grants {
         if dir.is_empty() {
             continue;
         }

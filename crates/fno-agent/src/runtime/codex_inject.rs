@@ -232,6 +232,12 @@ impl crate::harness_daemon::HarnessDaemonAdapter for CodexDaemonAdapter {
                 return Ok(state);
             }
         }
+        let credential_env = github_credential_env_for_boot();
+        if credential_env.is_empty() {
+            if let Some(reason) = crate::codex_daemon_login::birth_refusal() {
+                return Err(reason);
+            }
+        }
         // The daemon is a detached service: its startup output must never
         // land on the spawning client's stdout, whose bytes are the reply
         // stream by contract (`.status()` inherits, and an inherited child
@@ -244,7 +250,7 @@ impl crate::harness_daemon::HarnessDaemonAdapter for CodexDaemonAdapter {
         // Rex markers must not fossil into it (same rule as the supervisor
         // birth, which carries them out through the identity scrub).
         crate::claims::scrub_terminal_host_env(&mut cmd);
-        for (key, value) in github_credential_env_for_boot() {
+        for (key, value) in credential_env {
             cmd.env(key, value);
         }
         let status = cmd

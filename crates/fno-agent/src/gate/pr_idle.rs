@@ -13,10 +13,10 @@
 //! do-not-merge order there records the documented `pr-hold` row, so the
 //! merge door and the GitHub label hold the PR too, and the alarm carries
 //! no clock while the order stands. The status `ready` verdict answers
-//! one question only: does the merge decision list a blocker. Missing review
-//! coverage and a missing `Docs:` line are warnings there, though the merge
-//! door holds on the Docs line and review law holds on coverage. The alarm
-//! reads those warnings itself and stays quiet while one stands. `green`
+//! one question only: does the merge decision list a blocker. An unread
+//! review record and a missing `Docs:` line are warnings there, though the
+//! merge door holds on the Docs line. The alarm reads those warnings itself
+//! and stays quiet while one stands. `green`
 //! keeps an unmeasured head out, because ready stays true while CI sits
 //! queued (unmeasured CI warns, never blocks). The first clear sighting of a
 //! head starts the clock under `pr-idle/<repo>-<pr>.json`. At 2 hours mail
@@ -377,13 +377,11 @@ pub(crate) fn route_recipients(
 }
 
 /// The decision warnings that hold the alarm though `ready` reads true: the
-/// merge door holds the first, and review law holds the two coverage codes,
-/// which the merge door only warns on.
+/// merge door holds the first, and nobody could read the review record behind
+/// the second. A review that does not cover the head is a blocker, so it
+/// already reads not ready.
 fn warning_holds(code: &str) -> bool {
-    matches!(
-        code,
-        "docs_line_missing" | "review_coverage_uncovered" | "review_coverage_unknown"
-    )
+    matches!(code, "docs_line_missing" | "review_coverage_unknown")
 }
 
 /// The status door's verdict for one PR, or None when the door did not answer.
