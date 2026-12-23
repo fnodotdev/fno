@@ -991,9 +991,10 @@ pub(crate) fn is_machine_blocker(subject: Option<&str>, class: &str, has_options
 /// so the same wait can raise again.
 const WAIT_OVER: &str = "the session's later stop no longer carries this wait";
 
-/// Whether somebody settled a blocker on this key, and on this node when one
-/// is given: answered it, or closed it for a reason other than the end of the
-/// wait.
+/// Whether somebody settled a blocker on this key. On a node, that is an
+/// answer or a close for a reason other than the end of the wait. With no
+/// node, the key is a hold of the user's that stops many nodes, so one node's
+/// close settles nothing and only an answer does.
 pub(crate) fn blocker_answered(node: Option<&str>, key: &str) -> bool {
     let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
     let (asked, closed) = crate::question_intake::question_rows(&index);
@@ -1016,7 +1017,12 @@ pub(crate) fn blocker_answered(node: Option<&str>, key: &str) -> bool {
         .any(|close| {
             let text = |path: &str| close.pointer(path).and_then(Value::as_str);
             text("/data/question_id").is_some_and(|qid| ours.contains(&qid))
-                && !text("/data/reason").is_some_and(|reason| reason.contains(WAIT_OVER))
+                && match node {
+                    Some(_) => {
+                        !text("/data/reason").is_some_and(|reason| reason.contains(WAIT_OVER))
+                    }
+                    None => text("/data/answer").is_some_and(|answer| !answer.trim().is_empty()),
+                }
         })
 }
 

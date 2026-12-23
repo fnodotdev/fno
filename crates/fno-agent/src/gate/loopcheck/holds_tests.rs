@@ -246,13 +246,14 @@ fn a_repeated_review_wait_asks_the_lead_and_never_ends_the_fire() {
     let mut card = |argv: &[String], _: &str| {
         let after = |flag: &str| &argv[argv.iter().position(|arg| arg == flag).unwrap() + 1];
         cards.push(std::fs::read_to_string(after("--question-file")).unwrap());
+        let id = format!("q-bb{:02}", cards.len());
         store(
             "operator_question",
-            serde_json::json!({"question_id": "q-aa12", "session_id": "run",
+            serde_json::json!({"question_id": id, "session_id": "run",
                 "question": "Lift it?", "node": after("--node"),
                 "subject": after("--subject"), "blocks": []}),
         );
-        (0, "q-aa12".to_string(), String::new())
+        (0, id, String::new())
     };
     let next = Fire {
         session_id: "run-2",
@@ -268,13 +269,19 @@ fn a_repeated_review_wait_asks_the_lead_and_never_ends_the_fire() {
     assert!(note.contains("asks the user"), "{note}");
     // The open card answers for the next commit and the next worker.
     assert!(held(user("d-1"), &next).is_some());
-    store(
-        "operator_question_closed",
-        serde_json::json!({"question_id": "q-aa12", "answer": "Keep it"}),
-    );
-    assert_eq!(held(user("d-1"), &next), None, "an answer settles the hold");
+    let close = |id: &str, field: &str, words: &str| {
+        store(
+            "operator_question_closed",
+            serde_json::json!({"question_id": id, field: words}),
+        );
+    };
+    close("q-bb01", "reason", "node-closed: x-1 done");
+    let again = held(user("d-1"), &next);
+    assert!(again.is_some(), "one node's close is no answer");
+    close("q-bb02", "answer", "Keep it");
+    assert_eq!(held(user("d-1"), &fire), None, "an answer settles the hold");
     assert!(held(user("d-2"), &next).is_some(), "a new hold asks again");
-    assert_eq!(cards.len(), 2, "{cards:?}");
+    assert_eq!(cards.len(), 3, "{cards:?}");
     let options = crate::escalation::parse(&cards[0]).options;
     assert_eq!(options.len(), 2, "{}", cards[0]);
     assert!(options.iter().all(|option| !option.next.trim().is_empty()));
