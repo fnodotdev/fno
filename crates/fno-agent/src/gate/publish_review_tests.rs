@@ -1,4 +1,5 @@
 use super::*;
+use crate::backlog::create_cli::{parse_idea, ParsedIdea};
 
 /// Scripted gh: pops one GhOut per call and records the argv so tests can
 /// assert both answers and the exact commands (no POST may fire on a
@@ -571,6 +572,7 @@ fn an_old_finding_stays_off_a_pr_that_is_not_private() {
         let filed = std::sync::Mutex::new(Vec::new());
         let known = ["review-finding:src/untagged.rs:8:security".to_string()].into();
         let receipt = held_findings::file_held(&answer.held, "head1", Some(known), &|args| {
+            assert!(matches!(parse_idea(args), ParsedIdea::Args(_)), "{args:?}");
             filed.lock().unwrap().push(args.join(" "));
             Ok(())
         });

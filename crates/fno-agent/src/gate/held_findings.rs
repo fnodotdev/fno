@@ -16,7 +16,6 @@ use std::path::Path;
 /// The `origin_evidence` prefix of a node filed for one finding. The review
 /// lane files under the same key, so neither files a finding twice.
 const ORIGIN_PREFIX: &str = "review-finding:";
-const FILE_SECS: u64 = 30;
 
 /// One finding of an attested round, as the posting routes read it.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -114,8 +113,6 @@ pub(crate) fn file_held(
         }
         let summary = finding.summary.as_deref().unwrap_or_default();
         let mut args: Vec<String> = [
-            "backlog",
-            "idea",
             &format!("Older review finding at {key}"),
             "--type",
             "bug",
@@ -160,16 +157,19 @@ pub(crate) fn file_on_backlog(held: &[RoundFinding], reviewed_head: &str, cwd: &
                 .map(str::to_string)
                 .collect()
         });
-    file_held(held, reviewed_head, known, &|args: &[String]| {
-        let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
-        cmd.args(args)
-            .current_dir(cwd)
-            .stdin(std::process::Stdio::null());
-        let out = crate::bounded_cmd::output_with_timeout_result(cmd, FILE_SECS)?;
-        if out.status.success() {
-            return Ok(());
-        }
-        let refusal = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Err(std::io::Error::other(refusal))
-    })
+    file_held(held, reviewed_head, known, &file_node)
+}
+
+/// The filing door, in process: the parse and birth path of `fno backlog
+/// idea`, less its fold offer, as `--separate` asks.
+fn file_node(args: &[String]) -> std::io::Result<()> {
+    use crate::backlog::create_cli::{create_node, parse_idea, ParsedIdea};
+    let idea = match parse_idea(args) {
+        ParsedIdea::Args(idea) => idea,
+        ParsedIdea::Refusal { message, .. } => return Err(std::io::Error::other(message)),
+        ParsedIdea::Help => return Err(std::io::Error::other("the filing did not parse")),
+    };
+    create_node(&idea.add, &|_| None)
+        .map(|_| ())
+        .map_err(|refusal| std::io::Error::other(refusal.message))
 }
