@@ -67,11 +67,12 @@ pub(crate) fn sweep_listing() -> Vec<Hit> {
 /// A session's parsed tail records. None means the transcript could not be
 /// resolved, read or decoded. `agent` has no default: a defaulted read opens the
 /// claude store for every other harness and reads every such worker as a ghost.
+/// A miss in a shared `listing` is final; `None` walks the store for one row.
 pub(crate) fn tail_entries(
     session_id: &str,
     cwd: &str,
     agent: &str,
-    listing: &[Hit],
+    listing: Option<&[Hit]>,
 ) -> Option<Vec<Value>> {
     let path: PathBuf = resolve_transcript(agent, session_id, cwd, listing)?;
     read_tail(&path)
@@ -166,16 +167,15 @@ pub(crate) fn facts_from_entries(
     })
 }
 
-/// Resolve and tail-read a session. Never fails loudly: a missing transcript is
-/// None, which the classifier renders as a fact.
+/// Resolve and tail-read one session on a fresh store walk. Never fails loudly:
+/// a missing transcript is None, which the classifier renders as a fact.
 pub(crate) fn tail_facts(
     session_id: &str,
     cwd: &str,
     agent: &str,
     max_records: usize,
-    listing: &[Hit],
 ) -> Option<TailFacts> {
-    let entries = tail_entries(session_id, cwd, agent, listing)?;
+    let entries = tail_entries(session_id, cwd, agent, None)?;
     facts_from_entries(Some(&entries), max_records)
 }
 

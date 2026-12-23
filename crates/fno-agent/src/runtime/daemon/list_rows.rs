@@ -774,7 +774,7 @@ pub(crate) fn synthetic_tail_row(
     if session_id.is_empty() {
         return None;
     }
-    let records = crate::watchdog::tail::tail_entries(session_id, &e.cwd, "claude", listing)?;
+    let records = crate::watchdog::tail::tail_entries(session_id, &e.cwd, "claude", Some(listing))?;
     crate::synthetic_tail::from_records(&records)
 }
 

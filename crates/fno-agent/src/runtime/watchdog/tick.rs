@@ -592,7 +592,7 @@ pub fn run_tail(args: &[String]) -> i32 {
         index += 2;
     }
     let harness = harness.unwrap_or_else(|| harness_for_session(&session));
-    let facts = tail_facts(&session, &cwd_arg, &harness, TAIL_RECORDS, &[]);
+    let facts = tail_facts(&session, &cwd_arg, &harness, TAIL_RECORDS);
     let now = now_epoch_s();
     let word = facts.as_ref().and_then(|f| {
         f.last_event_epoch.map(|epoch| {
