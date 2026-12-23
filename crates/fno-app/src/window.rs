@@ -133,6 +133,9 @@ pub enum Action {
     CloseSheet,
     Copy(String),
     SendChat,
+    AttachChat,
+    RemoveChatFile(usize),
+    RemoveChatImage,
     /// Move the open question's pick to one row.
     PickChoice(usize),
     /// Answer the open question with the picked row.
@@ -193,6 +196,9 @@ fn click_id(action: &Action) -> &'static str {
         Action::CloseSheet => "close_sheet",
         Action::Copy(_) => "copy",
         Action::SendChat => "send_chat",
+        Action::AttachChat => "attach_chat",
+        Action::RemoveChatFile(_) => "remove_chat_file",
+        Action::RemoveChatImage => "remove_chat_image",
         Action::PickChoice(_) => "pick_choice",
         Action::AnswerChoice => "answer_choice",
         Action::SubmitLaunch => "submit_launch",
@@ -1383,6 +1389,15 @@ impl Root {
                 self.say(format!("copied {n} characters"), cx);
             }
             Action::SendChat => self.submit_chat(cx),
+            Action::AttachChat => self.pick_chat_attachment(cx),
+            Action::RemoveChatFile(index) => {
+                self.chat.draft.remove_file(index);
+                self.chat_moved(cx);
+            }
+            Action::RemoveChatImage => {
+                self.chat.draft.take_attachment();
+                self.chat_moved(cx);
+            }
             Action::PickChoice(i) => {
                 // A second click on the picked row answers with it.
                 if self.chat.pick == i {
@@ -1765,44 +1780,6 @@ impl Root {
         cx.notify();
     }
 
-    /// Send the draft as the TUI reply path does: a paste addressed to the
-    /// session's own pane, then Enter to that same pane once the harness has
-    /// taken it. Focus moving in between changes nothing. The draft leaves
-    /// the composer only after the pane resolved, so a refused send keeps it.
-    fn submit_chat(&mut self, cx: &mut Context<Self>) {
-        if self.chat.closed.is_some() {
-            return;
-        }
-        let attach_now = self.chat.draft.attachment().cloned();
-        if self.chat.draft.text().trim().is_empty() && attach_now.is_none() {
-            return;
-        }
-        let Some(key) = self.chat.key.clone() else {
-            self.say(Self::PANE_SEND_REFUSAL.into(), cx);
-            return;
-        };
-        let Some(((pane, identity), link)) = chat::target_pane(self, &key).zip(self.link.clone())
-        else {
-            self.say(Self::PANE_SEND_REFUSAL.into(), cx);
-            return;
-        };
-        let attachment = self.chat.draft.take_attachment();
-        let text = self.chat.draft.take();
-        let sent = text.clone();
-        self.deliver_feedback(
-            pane,
-            identity,
-            link,
-            text,
-            attachment,
-            key.harness.clone(),
-            cx,
-        );
-        if !sent.is_empty() {
-            self.chat.pending.push(sent);
-        }
-    }
-
     /// Answer the open question with the picked row. Where the mux already
     /// read the harness's own menu off the pane and pinned a keystroke per
     /// row, the answer goes through `PaneAnswer`, which the server checks
@@ -1904,6 +1881,7 @@ impl Root {
                         return;
                     }
                     self.chat.draft.attach(Attachment {
+                        path: None,
                         format: image.format,
                         bytes: image.bytes.into(),
                     });
@@ -2786,7 +2764,7 @@ impl Root {
     }
 
     /// The caret moved or the text changed: repaint and scroll the caret in.
-    fn chat_moved(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn chat_moved(&mut self, cx: &mut Context<Self>) {
         self.chat.field.reveal.set(true);
         // The draft lives here, not in the pane, until submit_chat pastes
         // it: while text sits unsent, the hint opens the pane's USER draft
@@ -4938,6 +4916,11 @@ pub(super) fn root_for_shot(
                 notes: "The app now checks for new releases in the background and downloads a signed build. When one is ready, a card offers Restart.".to_string(),
             },
         });
+        if root.main == MainView::Chat && !empty_chat {
+            for name in ["design-notes.pdf", "screenshot.png", "report.csv", "draft.txt", "archive.zip", "A very long attachment name that wraps beyond the composer width.pdf"] {
+                root.chat.draft.attach(Attachment::file(std::path::PathBuf::from(name)));
+            }
+        }
         root.first_run = first_run == Some(crate::FirstRunShot::KeyCard);
         if empty_chat {
             root.shot_empty_chat = true;
