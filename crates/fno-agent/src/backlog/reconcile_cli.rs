@@ -263,24 +263,24 @@ fn gate(args: &Args, repo_resolved: Option<String>, run: impl FnOnce() -> i32) -
         reason: Some("single-flight".into()),
         ..Default::default()
     };
-    match crate::claims::acquire(&key, &holder, opts) {
+    // A pass killed at its time limit cannot release its claim.
+    match crate::flight_gate::acquire_from_the_dead(&key, &holder, opts) {
         crate::claims::AcquireOutcome::Acquired(_record) => {
             let code = run();
             let _ = crate::claims::release(&key, &holder, None, None);
             code
         }
-        outcome => {
-            // Held, or the lock itself unavailable: the in-flight run owns
-            // the work (held), or the gate is fail-open the way the Python
-            // acquire_flight is (error: the caller owns its action and the
-            // sweep proceeds ungated).
-            if let crate::claims::AcquireOutcome::HeldByOther {
-                holder: held_by, ..
-            } = outcome
-            {
-                report_held(&key, &held_by, args.json_out);
-            }
+        // The in-flight run owns the work.
+        crate::claims::AcquireOutcome::HeldByOther {
+            holder: held_by, ..
+        } => {
+            report_held(&key, &held_by, args.json_out);
             0
+        }
+        // The gate is fail-open: with no lock to ask, the sweep runs ungated.
+        crate::claims::AcquireOutcome::Error(error) => {
+            eprintln!("reconcile: the flight gate is unavailable, running without it: {error}");
+            run()
         }
     }
 }
