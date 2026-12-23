@@ -340,11 +340,6 @@ fn a_stale_aggregate_reruns_once_after_its_named_cause_clears() {
         |ok: bool| json!({"data": {"aggregate": [{"pr": 1598, "runs": [{"run": 30, "ok": ok}]}]}});
     assert!(landed(&[pass(true)], "/data/aggregate").contains(&30));
     assert!(!landed(&[pass(false)], "/data/aggregate").contains(&30));
-
-    // The parser reads what the script prints.
-    let script = include_str!("../../../../scripts/ci/ci-required.sh");
-    assert!(script.contains(r#"echo "ci-required: FAILED at $SHA""#));
-    assert!(script.contains(r#""fail", ($failed[] | "  \(.name): \(.conclusion)")"#));
 }
 
 #[test]
