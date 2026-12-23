@@ -504,6 +504,30 @@ fn read_stage_stamp(stage: &Path) -> Option<StageStamp> {
     serde_json::from_str(&text).ok()
 }
 
+/// The commit the full plugin stage was built from, or None with no stage.
+pub fn staged_rev() -> Option<String> {
+    read_stage_stamp(&stage_parent().join(Profile::Full.stage_dir()))?.source_head
+}
+
+/// The finding for a stage whose crates/ rev is not `binary_crates`, the one
+/// this binary was built from: a script of one side can call a command the
+/// other lacks. None when they agree, or when git holds no answer for the
+/// stage's commit.
+fn mixed_pair(source_dir: &Path, stage_head: Option<&str>, binary_crates: &str) -> Option<String> {
+    let staged = stage_head?;
+    let args = ["git", "log", "-1", "--format=%H", staged, "--", "crates/"];
+    let stage_crates = run_checked(&args.map(String::from), Some(source_dir)).ok()?;
+    if stage_crates.is_empty() || binary_crates == "unknown" || stage_crates == binary_crates {
+        return None;
+    }
+    let short = |rev: &str| rev.chars().take(12).collect::<String>();
+    Some(format!(
+        "the plugin is staged from {} and the fno-agent binary is built from {}: a mixed pair, so a script can call a command the binary lacks. Fix: fno doctor update",
+        short(staged),
+        short(binary_crates)
+    ))
+}
+
 /// `build_stage` for one profile. A pack stage lives at `install/plugin-stage/fno-pack`
 /// and holds no mux path and no hook entry that runs one.
 fn build_stage_as(
@@ -1553,6 +1577,7 @@ fn check_roots_report(
     scan: &[PluginRoot],
     detail: Vec<String>,
     source_dir: &Path,
+    binary_crates: &str,
 ) -> (RootsReport, i32) {
     // Worst status reads stale above unknown: stale carries a remedy and the
     // doctor exit gate keys on it, while unknown only names its gap.
@@ -1575,7 +1600,21 @@ fn check_roots_report(
         let check = check_stage_report(&root.path, source_dir);
         let drift = check.differing_count + check.missing_count;
         let retired = !root.live && any_live;
-        let blocker = if check.status == "stale" && !retired {
+        // A stage at the source tip reads fresh beside an older binary, so the
+        // pair is judged apart from the byte verdict.
+        let mixed = (!retired)
+            .then(|| mixed_pair(source_dir, check.stage_head.as_deref(), binary_crates))
+            .flatten();
+        // The update stages a live root from the binary's own build. The
+        // install command stages the source tip, whatever the binary is.
+        let remedy = if root.live {
+            "fno doctor update"
+        } else {
+            check.remedy.as_str()
+        };
+        let blocker = if mixed.is_some() {
+            mixed
+        } else if check.status == "stale" && !retired {
             let role = if root.live { "live" } else { "second copy" };
             Some(format!(
                 "plugin root {} ({}) differs from source HEAD in {} file(s) ({}; e.g. {}). Fix: {}",
@@ -1584,7 +1623,7 @@ fn check_roots_report(
                 drift,
                 check.lag_summary(),
                 check.sample.first().map(String::as_str).unwrap_or("?"),
-                check.remedy
+                remedy
             ))
         } else {
             None
@@ -1630,7 +1669,7 @@ fn check_roots_report(
             None
         },
         stage: live.map(|r| r.path.clone()),
-        remedy: live.map(|r| r.check.remedy.clone()),
+        remedy: live.map(|_| "fno doctor update".to_string()),
         detail: joined,
         enumeration_detail: detail,
         roots,
@@ -1648,6 +1687,9 @@ fn print_roots_report(report: &RootsReport) {
         let role = if root.live { "live" } else { "second copy" };
         println!("plugin root ({}, {role}): {}", root.origin, root.path);
         print_check(&root.check, false);
+        if let Some(blocker) = &root.blocker {
+            println!("{blocker}");
+        }
     }
     for f in &report.rename_findings {
         println!("old-name install: {} fix: {}", f.detail, f.command);
@@ -2565,7 +2607,8 @@ pub fn run_plugin_install(args: &[String]) -> i32 {
                 check_exit_code(report.status)
             } else {
                 let (roots, detail) = plugin_roots();
-                let (mut report, worst) = check_roots_report(&roots, detail, &source_dir);
+                let (mut report, worst) =
+                    check_roots_report(&roots, detail, &source_dir, env!("FNO_AGENT_CRATES_REV"));
                 report.rename_findings = rename_findings();
                 if json {
                     match serde_json::to_string(&report) {
@@ -4579,7 +4622,7 @@ mod tests {
 
         let (roots, detail) = plugin_roots_for(&home);
         assert_eq!(roots.len(), 2, "roots: {roots:?} detail: {detail:?}");
-        let (report, exit) = check_roots_report(&roots, detail, &source);
+        let (report, exit) = check_roots_report(&roots, detail, &source, "unknown");
         // B7: the registered cache nobody loads must not fail a correct
         // directory-source install.
         assert_eq!(exit, 0);
@@ -4604,6 +4647,41 @@ mod tests {
                 "hooks/live.sh".to_string()
             ]
         );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// A stage at the source tip reads fresh, yet beside an older binary it is
+    /// a mixed pair. The report names both commits; a matching binary is clean.
+    #[test]
+    fn a_fresh_stage_beside_an_older_binary_is_a_finding() {
+        let base = std::env::temp_dir().join(format!("pi-mixed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let source = base.join("source");
+        new_repo(&source);
+        fs::create_dir_all(source.join("crates")).unwrap();
+        let mut revs = Vec::new();
+        for n in ["1", "2"] {
+            fs::write(source.join("crates/a"), n).unwrap();
+            git_in(&source, &["add", "-A"]);
+            git_in(&source, &["commit", "-q", "-m", n]);
+            let argv = ["git", "rev-parse", "HEAD"].map(String::from);
+            revs.push(run_checked(&argv, Some(&source)).unwrap());
+        }
+        let (stage, _) = build_stage(&source, &base).unwrap();
+        let live = [PluginRoot {
+            path: stage,
+            origin: "marketplace",
+            live: true,
+        }];
+
+        let (report, _) = check_roots_report(&live, Vec::new(), &source, &revs[0]);
+        assert_eq!(report.roots[0].check.status, "fresh");
+        let blocker = report.roots[0].blocker.as_deref().expect("a mixed pair");
+        assert!(blocker.contains(&revs[0][..12]), "{blocker}");
+        assert!(blocker.contains(&revs[1][..12]), "{blocker}");
+
+        let (report, _) = check_roots_report(&live, Vec::new(), &source, &revs[1]);
+        assert_eq!(report.roots[0].blocker, None);
         let _ = fs::remove_dir_all(&base);
     }
 

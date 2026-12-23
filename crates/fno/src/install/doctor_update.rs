@@ -575,6 +575,29 @@ fn resolve_last_green(
     Ok(Some((rev, published)))
 }
 
+/// Where the plugin stage copies from. Its scripts call commands of the
+/// binary, so both carry one crates/ rev: the source when this run `proved`
+/// the binary current with it, else a checkout of the newest commit that has
+/// the crates/ rev of `binary`, the commit the installed binary reports.
+pub(crate) fn plugin_source(
+    source: &Path,
+    proved: bool,
+    binary: &str,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    if proved {
+        return Ok(source.to_path_buf());
+    }
+    let repo = git_in(source, &["rev-parse", "--show-toplevel"])
+        .map(PathBuf::from)
+        .ok_or("the source is not a git checkout")?;
+    let crates_of = |rev: &str| git_in(&repo, &["log", "-1", "--format=%H", rev, "--", "crates/"]);
+    let carried = crates_of(binary).ok_or("the source checkout does not hold that commit")?;
+    if crates_of("HEAD").as_deref() == Some(carried.as_str()) {
+        return Ok(source.to_path_buf());
+    }
+    Ok(stage_last_green(source, &last_green_rev(&repo, &carried)?)?)
+}
+
 /// Where `source` sits inside the last green checkout.
 fn last_green_source(source: &Path) -> PathBuf {
     let prefix = git_in(source, &["rev-parse", "--show-prefix"]).unwrap_or_default();
@@ -2495,6 +2518,7 @@ pub(crate) fn phase_breakdown(phases: &[PhaseTime], total: Duration) -> String {
 
 fn post_install_steps(
     resolved: &Path,
+    proved: bool,
     failed: &mut Vec<String>,
     phases: &mut Vec<PhaseTime>,
 ) -> bool {
@@ -2530,7 +2554,22 @@ fn post_install_steps(
     for line in crate::gh_proxy::remove_shims() {
         println!("fno doctor update: {line}");
     }
-    restage_plugin(resolved, failed, phases)
+    let binary = crate::install::downgrade_guard::probe_rev(&fno_agent_bin());
+    let plugin = plugin_source(resolved, proved, &binary);
+    match &plugin {
+        Ok(from) if from != resolved => println!(
+            "fno doctor update: the binary ({}) trails the source; staging the plugin from its own build at {}",
+            short_rev(&binary),
+            from.display()
+        ),
+        Ok(_) => {}
+        Err(why) => eprintln!(
+            "fno doctor update: WARNING: kept the plugin at {}: the binary is at {}, and no plugin source matches it ({why})",
+            short_rev(fno_agent::plugin_install::staged_rev().as_deref().unwrap_or("unknown")),
+            short_rev(&binary)
+        ),
+    }
+    restage_plugin(plugin.ok().as_deref(), failed, phases)
 }
 
 /// The plugin-stage restage, plus the codex refresh when its channel marker
@@ -2538,27 +2577,33 @@ fn post_install_steps(
 /// compiled. Returns whether the codex refresh ran; that refresh used to
 /// chain the reclaim inline (plugin-install chains it after every full
 /// install), and the update passes --no-reclaim and runs the janitor after
-/// its budget fold instead.
-fn restage_plugin(resolved: &Path, failed: &mut Vec<String>, phases: &mut Vec<PhaseTime>) -> bool {
+/// its budget fold instead. No `source` keeps every staged copy as it is.
+fn restage_plugin(
+    source: Option<&Path>,
+    failed: &mut Vec<String>,
+    phases: &mut Vec<PhaseTime>,
+) -> bool {
     let agents_bin = fno_agent_bin();
-    let started = Instant::now();
-    let args: Vec<String> = [
-        "plugin-install".into(),
-        "--restage".into(),
-        "--source".into(),
-        resolved.to_string_lossy().into_owned(),
-    ]
-    .to_vec();
-    let code = run_inherit(&agents_bin, &args);
-    phases.push(PhaseTime {
-        name: "plugin restage",
-        took: started.elapsed(),
-    });
-    if code != 0 {
-        eprintln!(
-            "fno doctor update: WARNING: post-install plugin restage exited {code}; continuing"
-        );
-        failed.push("post-install plugin restage".into());
+    if let Some(source) = source {
+        let started = Instant::now();
+        let args: Vec<String> = [
+            "plugin-install".into(),
+            "--restage".into(),
+            "--source".into(),
+            source.to_string_lossy().into_owned(),
+        ]
+        .to_vec();
+        let code = run_inherit(&agents_bin, &args);
+        phases.push(PhaseTime {
+            name: "plugin restage",
+            took: started.elapsed(),
+        });
+        if code != 0 {
+            eprintln!(
+                "fno doctor update: WARNING: post-install plugin restage exited {code}; continuing"
+            );
+            failed.push("post-install plugin restage".into());
+        }
     }
     // It copies once and answers "already ran" after that.
     let code = run_inherit(&agents_bin, &["state".into(), "trust-copy".into()]);
@@ -2568,8 +2613,8 @@ fn restage_plugin(resolved: &Path, failed: &mut Vec<String>, phases: &mut Vec<Ph
     }
     // A restage keeps the version; codex re-copies its plugin cache only on a
     // forced converge, so the dev-channel marker gates the refresh.
-    let codex_refresh_ran = codex_channel_is_dev();
-    if codex_refresh_ran {
+    let codex_source = source.filter(|_| codex_channel_is_dev());
+    if let Some(source) = codex_source {
         let started = Instant::now();
         let args: Vec<String> = [
             "plugin-install".into(),
@@ -2577,7 +2622,7 @@ fn restage_plugin(resolved: &Path, failed: &mut Vec<String>, phases: &mut Vec<Ph
             "--force".into(),
             "--no-reclaim".into(),
             "--source".into(),
-            resolved.to_string_lossy().into_owned(),
+            source.to_string_lossy().into_owned(),
         ]
         .to_vec();
         let code = run_inherit(&agents_bin, &args);
@@ -2592,7 +2637,7 @@ fn restage_plugin(resolved: &Path, failed: &mut Vec<String>, phases: &mut Vec<Ph
             failed.push("post-install codex refresh".into());
         }
     }
-    codex_refresh_ran
+    codex_source.is_some()
 }
 
 /// The codex dev-channel marker: `$CODEX_HOME/footnote/plugin-channel.json`
@@ -3004,7 +3049,7 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
             refresh_rust_bins(&resolved, flags.rust, true, &mut failed, true);
         }
         println!(
-            "Would run: fno-agent pr-watch refresh, then restage the plugin from {}",
+            "Would run: fno-agent pr-watch refresh, then restage the plugin from {}, or from the binary's own build when the binary trails it",
             resolved.display()
         );
         return 0;
@@ -3215,7 +3260,11 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
     }
     // The codex dev refresh passes --no-reclaim; the janitor runs after the
     // budget fold below, so a big reclaim never counts against the update.
-    let codex_refresh_ran = post_install_steps(&resolved, &mut failed, &mut phases);
+    let proved = matches!(
+        rust_outcome.as_deref(),
+        Some("refreshed" | "fresh" | "refreshed-no-marker")
+    );
+    let codex_refresh_ran = post_install_steps(&resolved, proved, &mut failed, &mut phases);
 
     release_update_claim();
 
