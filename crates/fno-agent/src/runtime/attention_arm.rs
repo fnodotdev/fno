@@ -1579,22 +1579,26 @@ static PROJECTION: Mutex<Option<(Vec<String>, Vec<AttentionItem>, Vec<String>)>>
 /// when a journal holds bytes its store has not ingested, or a store cannot
 /// be read: then only a full read answers.
 pub(crate) fn inputs_mark(fno_dir: &Path, cwd: &Path) -> Option<Vec<String>> {
-    let stamp = |path: &Path| {
-        std::fs::metadata(path).ok().map(|m| {
-            let mtime = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_nanos());
-            format!("{}:{}", m.len(), mtime)
+    let mut mark: Vec<String> = journal_seqs(fno_dir, cwd)?
+        .into_iter()
+        .map(|(store, seq)| match seq {
+            Some(seq) => format!("j:{}:{seq}", store.display()),
+            None => format!("j:{}:absent", store.display()),
         })
-    };
-    let mut mark = Vec::new();
+        .collect();
+    mark.extend(page_stamps(cwd));
+    Some(mark)
+}
+
+/// Each question store and its committed seq, `None` for a store that is not
+/// there yet.
+pub(crate) fn journal_seqs(fno_dir: &Path, cwd: &Path) -> Option<Vec<(PathBuf, Option<i64>)>> {
+    let mut seqs = Vec::new();
     for journal in crate::needs::question_journals(fno_dir, cwd) {
         let live = crate::event_store::live_journal(&journal);
         let store = crate::event_store::store_path(&live);
         if !live.exists() && !store.exists() {
-            mark.push(format!("j:{}:absent", live.display()));
+            seqs.push((store, None));
             continue;
         }
         // A store with no raw journal beside it has no bytes left to ingest.
@@ -1602,23 +1606,42 @@ pub(crate) fn inputs_mark(fno_dir: &Path, cwd: &Path) -> Option<Vec<String>> {
             return None;
         }
         let seq = crate::event_store::max_seq(&live).ok()?;
-        mark.push(format!("j:{}:{seq}", live.display()));
+        seqs.push((store, Some(seq)));
     }
+    Some(seqs)
+}
+
+/// A file's length and mtime, empty when it is not there.
+pub(crate) fn file_stamp(path: &Path) -> String {
+    let Ok(m) = std::fs::metadata(path) else {
+        return String::new();
+    };
+    let mtime = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    format!("{}:{}", m.len(), mtime)
+}
+
+/// The escalation notes and the operator lane, one stamp for each file.
+pub(crate) fn page_stamps(cwd: &Path) -> Vec<String> {
+    let mut mark = Vec::new();
     let notes = crate::escalation::dir(cwd);
     if let Ok(entries) = std::fs::read_dir(&notes) {
         let mut names: Vec<String> = entries
             .flatten()
             .map(|e| {
                 let path = e.path();
-                format!("n:{}:{}", path.display(), stamp(&path).unwrap_or_default())
+                format!("n:{}:{}", path.display(), file_stamp(&path))
             })
             .collect();
         names.sort();
         mark.extend(names);
     }
     let lane = crate::org_board::scope::operator_lane_path(cwd);
-    mark.push(format!("l:{}", stamp(&lane).unwrap_or_default()));
-    Some(mark)
+    mark.push(format!("l:{}", file_stamp(&lane)));
+    mark
 }
 
 fn attach_registry_reach(items: &mut [AttentionItem]) {
