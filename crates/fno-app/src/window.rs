@@ -901,33 +901,16 @@ impl Root {
                     let now = fno::app_api::digest_overlay::now_secs();
                     // The lookup reads the same rows the pane paints, so a
                     // focus naming the launched row's task label resolves.
-                    let streamed = match self.main {
-                        MainView::Chat => self.chat.key.as_ref().map(|k| k.session_id.as_str()),
-                        _ => None,
-                    };
-                    let launched = self
-                        .launch
-                        .show
-                        .as_deref()
-                        .zip(self.launch.show_task.as_deref());
-                    let hit = super::left_pane::rows(
-                        &self.layout,
-                        &self.board,
-                        now,
-                        &self.folds,
-                        self.group_by,
-                        streamed,
-                        launched,
-                    )
-                    .into_iter()
-                    .find_map(|r| match r {
-                        super::left_pane::Row::Item {
-                            label,
-                            action: Some(a),
-                            ..
-                        } if label == *agent => Some(a),
-                        _ => None,
-                    });
+                    let hit = super::left_pane::window_rows(self, now)
+                        .into_iter()
+                        .find_map(|r| match r {
+                            super::left_pane::Row::Item {
+                                label,
+                                action: Some(a),
+                                ..
+                            } if label == *agent => Some(a),
+                            _ => None,
+                        });
                     match hit {
                         Some(a) => self.act(a, cx),
                         None => {
@@ -2446,6 +2429,9 @@ impl Root {
 
     /// A double-click on a tab: its name becomes a field in the tab itself.
     pub(super) fn rename_tab(&mut self, tab: u64, cx: &mut Context<Self>) {
+        if self.refuse_remote_action(cx) {
+            return;
+        }
         match mux_modes::Rename::open_tab(&self.layout, tab) {
             Some(rename) => {
                 self.rename = Some(rename);
@@ -2457,6 +2443,9 @@ impl Root {
 
     /// prefix+`,`: the rename prompt for the active tab.
     fn rename_open(&mut self, cx: &mut Context<Self>) {
+        if self.refuse_remote_action(cx) {
+            return;
+        }
         match mux_modes::Rename::open(&self.layout) {
             Some(rename) => {
                 self.rename = Some(rename);
@@ -2622,7 +2611,7 @@ impl Root {
         let now = fno::app_api::digest_overlay::now_secs();
         match mux_modes::next_waiting(&self.layout.agents, self.layout.focus, now) {
             Some((pane, name, at, of)) => {
-                self.send(ClientMsg::Command(Command::FocusPane(pane)));
+                self.act(Action::Send(Command::FocusPane(pane)), cx);
                 self.say(format!("{name} ({at} of {of} waiting)"), cx);
             }
             None => {
@@ -2661,6 +2650,12 @@ impl Root {
                 }
                 MenuKey::Swallow => {}
             }
+            return true;
+        }
+        if self.rename.is_some() && self.watching_host().is_some() {
+            self.rename = None;
+            self.refuse_remote_action(cx);
+            cx.stop_propagation();
             return true;
         }
         if let Some(r) = self.rename.as_mut() {

@@ -2,7 +2,7 @@ use super::*;
 use gpui::TestAppContext;
 use std::os::unix::net::UnixStream;
 
-fn remote_root(window: &mut Window, cx: &mut Context<Root>) -> Root {
+pub(super) fn remote_root(window: &mut Window, cx: &mut Context<Root>) -> Root {
     let mut root = Root::unstarted(
         "test".into(),
         MainView::Terminal,
@@ -92,12 +92,31 @@ fn remote_actions_refuse_local_reads_and_launches(cx: &mut TestAppContext) {
         assert!(root.corner_toast().is_some());
     });
     root.update(cx, |root, cx| {
+        let watched = root.target.clone();
+        root.rename = Some(mux_modes::Rename::for_agent("old-agent".into()));
+        root.switch_target(watched, cx);
+        assert!(root.rename.is_none());
+        root.rename = Some(mux_modes::Rename::for_agent("old-agent".into()));
         root.switch_target(crate::link::Target::local("board-return-test"), cx);
+        assert!(
+            root.rename.is_none(),
+            "switching targets closes an open rename"
+        );
         assert!(
             root.poller.is_some(),
             "returning to This Mac starts an immediate board read"
         );
         assert!(root._hq.is_some());
+        let rows = crate::left_pane::window_rows(root, 0);
+        assert!(rows.iter().any(|row| matches!(row,
+            crate::left_pane::Row::Item { label, .. } if label == "Questions")));
+        assert!(rows.iter().any(|row| matches!(
+            row,
+            crate::left_pane::Row::Header {
+                title: "Machines",
+                ..
+            }
+        )));
     });
     assert!(proto::read_msg_sync::<_, ClientMsg>(&mut server).is_err());
 }
@@ -122,6 +141,21 @@ fn remote_row_focus_follows_chat_without_mux_focus(cx: &mut TestAppContext) {
         root
     });
     root.update(cx, |root, cx| {
+        root.group_by = GroupBy::Machine;
+        let rows = crate::left_pane::window_rows(root, 0);
+        assert!(rows.iter().any(|row| matches!(row,
+            crate::left_pane::Row::Group { title, .. } if title == "demo-host")));
+        assert!(!rows.iter().any(|row| matches!(
+            row,
+            crate::left_pane::Row::Header {
+                title: "Questions" | "Machines",
+                ..
+            }
+        )));
+        assert!(!rows.iter().any(|row| matches!(row,
+            crate::left_pane::Row::Item { label, .. } if label.starts_with("Questions"))));
+        assert!(!rows.iter().any(|row| matches!(row,
+            crate::left_pane::Row::Group { title, .. } if title == "this machine")));
         root.act(Action::Send(Command::FocusPane(2)), cx);
         assert_eq!(root.layout.focus, 2);
         assert_eq!(
@@ -129,6 +163,11 @@ fn remote_row_focus_follows_chat_without_mux_focus(cx: &mut TestAppContext) {
             "remote-session"
         );
         assert!(root.link.is_some());
+        root.layout.agents[0].badge = Some(proto::AgentBadge::Blocked);
+        root.layout.focus = 1;
+        root.focus_next_waiting(cx);
+        assert_eq!(root.layout.focus, 2);
+        assert!(root.corner_toast().is_some());
         let later = root.layout.clone();
         root.apply(vec![Event::Layout(Layout { focus: 1, ..later })], cx);
         assert_eq!(root.layout.focus, 2);

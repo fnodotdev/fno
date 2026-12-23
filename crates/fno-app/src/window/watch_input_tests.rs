@@ -9,36 +9,7 @@ fn remote_window_keys_paste_tabs_and_resize_never_write(cx: &mut TestAppContext)
     peer.set_read_timeout(Some(Duration::from_millis(50)))
         .unwrap();
     let (root, cx) = cx.add_window_view(|window, cx| {
-        let mut root = Root::unstarted(
-            "watch-test".into(),
-            MainView::Terminal,
-            None,
-            HashSet::new(),
-            GroupBy::Workspaces,
-            None,
-            None,
-            None,
-            Metrics {
-                font: gpui::font("Menlo"),
-                font_size: px(13.0),
-                cell: size(px(8.0), px(16.0)),
-            },
-            window,
-            cx,
-        );
-        root.target = crate::link::Target::Remote {
-            host: fno::app_api::gateway_dial::PairedHost {
-                name: "remote-test".into(),
-                host: "remote-test".into(),
-                port: 443,
-                path: "/gateway".into(),
-                gateway_public: [0; 32],
-                device_private: [0; 32],
-                session: "watch-test".into(),
-                paired_at: 0,
-            },
-            session: "watch-test".into(),
-        };
+        let mut root = super::remote_tests::remote_root(window, cx);
         root.link = Some(Link::over(client));
         root
     });
@@ -48,6 +19,35 @@ fn remote_window_keys_paste_tabs_and_resize_never_write(cx: &mut TestAppContext)
         window.refresh();
     });
     cx.run_until_parked();
+    root.update(cx, |root, cx| {
+        root.layout = Layout {
+            active_squad: 1,
+            focus: 7,
+            squads: vec![proto::SquadMeta {
+                id: 1,
+                name: "watch".into(),
+                canonical_cwd: String::new(),
+                project: None,
+                active_tab: 0,
+                panes: 0,
+                tabs: vec![proto::TabMeta {
+                    id: 9,
+                    name: "original".into(),
+                    named: true,
+                    panes: Vec::new(),
+                }],
+            }],
+            ..Layout::default()
+        };
+        root.rename_tab(9, cx);
+        assert!(root.rename.is_none());
+        assert!(root.corner_toast().is_some());
+        root.rename_open(cx);
+        assert!(root.rename.is_none());
+        root.rename = Some(mux_modes::Rename::for_agent("stale-agent".into()));
+    });
+    cx.simulate_keystrokes("enter");
+    root.update(cx, |root, _| assert!(root.rename.is_none()));
     cx.simulate_keystrokes("x enter ctrl-b c");
     cx.write_to_clipboard(ClipboardItem::new_string("must not send".into()));
     cx.simulate_keystrokes("cmd-v enter");
