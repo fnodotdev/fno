@@ -375,7 +375,7 @@ fn due_rows(
     journal: &Path,
     after: i64,
     held_path: &Path,
-) -> Result<Vec<crate::event_store::EventRow>, String> {
+) -> Result<Vec<crate::event_store::EventRow>, crate::event_store::EventStoreError> {
     let query = crate::event_store::EventQuery {
         types: vec![
             "agent_corrected".into(),
