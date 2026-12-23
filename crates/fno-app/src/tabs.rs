@@ -8,6 +8,7 @@
 use gpui::{div, prelude::*, px, rgb, Context, Div, ElementId, Stateful};
 
 use super::link::Layout;
+use super::mail_act::MailAct;
 use super::mux_modes;
 use super::ui::{self, Role};
 use super::window::{Action, MainView, Root};
@@ -323,7 +324,7 @@ fn mail_button(root: &Root, cx: &mut Context<Root>) -> Stateful<Div> {
         .px_2()
         .cursor_pointer()
         .hover(move |s| s.bg(rgb(p.hover)))
-        .on_click(cx.listener(move |root, _, _, cx| root.act(Action::OpenMail, cx)))
+        .on_click(cx.listener(move |root, _, _, cx| root.act(Action::Mail(MailAct::Open), cx)))
         .child(ui::role(div(), Role::Body, &p).child("✉"))
         .when(unread > 0, |d| {
             d.child(ui::text(unread.to_string(), Role::Meta, &p))

@@ -21,6 +21,7 @@ use gpui::{div, img, prelude::*, px, rgb, Context, Div, ElementId, ObjectFit, St
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
 use super::keys::Key;
+use super::mail_act::MailAct;
 use super::palette::Palette;
 use super::ui::{self, Button, Edit, LineField, Role};
 use super::window::{Action, MainView, Root};
@@ -252,7 +253,7 @@ fn kind_words(c: &Component) -> &'static str {
 fn native_open(target: &str) -> Action {
     match target.rsplit('/').next() {
         Some("backlog-board") => Action::Show(MainView::Orchestration),
-        Some("mail") => Action::OpenMail,
+        Some("mail") => Action::Mail(MailAct::Open),
         Some("questions") => Action::Show(MainView::Inbox),
         _ => Action::Notice("Open this view from the mux menu".into()),
     }
@@ -1345,7 +1346,7 @@ mod tests {
 
     #[test]
     fn mail_and_questions_open_where_the_app_has_the_view() {
-        assert_eq!(native_open("fno-panels/mail"), Action::OpenMail);
+        assert_eq!(native_open("fno-panels/mail"), Action::Mail(MailAct::Open));
         assert_eq!(
             native_open("fno-panels/questions"),
             Action::Show(MainView::Inbox)

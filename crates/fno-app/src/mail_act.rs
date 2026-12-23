@@ -7,19 +7,46 @@ use fno::app_api::mail_door::MailVerdict;
 
 use super::hq::MailReply;
 use super::right_pane;
-use super::window::{Action, MainView, Root};
+use super::window::{MainView, Root};
+
+/// What a click on a mail band, card, reply banner or the Mail icon does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MailAct {
+    /// Open or close one band.
+    ToggleBand(usize),
+    /// Open or close one mail body inside a band: (band row, turn).
+    ToggleBody(usize, usize),
+    /// The card's Reply: the composer answers this message.
+    Reply { sender: String, id: String },
+    /// Drop the reply banner.
+    ReplyCancel,
+    /// Open the Mail panel in the right pane.
+    Open,
+}
+
+impl MailAct {
+    pub fn click_id(&self) -> &'static str {
+        match self {
+            MailAct::ToggleBand(_) => "toggle_mail_band",
+            MailAct::ToggleBody(..) => "toggle_mail_body",
+            MailAct::Reply { .. } => "reply_mail",
+            MailAct::ReplyCancel => "mail_reply_cancel",
+            MailAct::Open => "open_mail",
+        }
+    }
+}
 
 impl Root {
-    pub(super) fn mail_act(&mut self, action: Action, cx: &mut Context<Self>) {
+    pub(super) fn mail_act(&mut self, action: MailAct, cx: &mut Context<Self>) {
         match action {
-            Action::ToggleMailBand(i) => {
+            MailAct::ToggleBand(i) => {
                 let open = &mut self.chat.conv.band_open;
                 if !open.remove(&i) {
                     open.insert(i);
                 }
                 self.chat.list.splice(i..i + 1, 1);
             }
-            Action::ToggleMailBody(b, m) => {
+            MailAct::ToggleBody(b, m) => {
                 let open = &mut self.chat.conv.mail_open;
                 if !open.remove(&(b, m)) {
                     open.insert((b, m));
@@ -29,9 +56,9 @@ impl Root {
                 }
                 self.chat.list.splice(b..b + 1, 1);
             }
-            Action::ReplyMail { sender, id } => self.chat.reply = Some((sender, id)),
-            Action::MailReplyCancel => self.chat.reply = None,
-            Action::OpenMail => {
+            MailAct::Reply { sender, id } => self.chat.reply = Some((sender, id)),
+            MailAct::ReplyCancel => self.chat.reply = None,
+            MailAct::Open => {
                 self.right.mode = right_pane::Mode::Mail;
                 self.right.saved.open = true;
                 // A view with no right pane would swallow the click.
@@ -39,7 +66,6 @@ impl Root {
                     self.show(MainView::Chat, cx);
                 }
             }
-            _ => {}
         }
     }
 

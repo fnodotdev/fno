@@ -15,6 +15,7 @@ use super::markdown::{Block, Inline, Runs};
 use super::model::{Ask, Choice, Content, Item, MailTurn, Picture};
 use super::{Closed, EMPTY_AFTER};
 use crate::find;
+use crate::mail_act::MailAct;
 use crate::palette::Palette;
 use crate::ui::{self, Role};
 use crate::window::{Action, MainView, Root};
@@ -474,7 +475,7 @@ fn mail_band(root: &Root, ix: usize, turns: &[MailTurn], cx: &mut Context<Root>)
         d = d.child(
             clickable(
                 ElementId::NamedInteger("mailband".into(), ix as u64),
-                Action::ToggleMailBand(ix),
+                Action::Mail(MailAct::ToggleBand(ix)),
                 p,
                 cx,
             )
@@ -507,16 +508,16 @@ fn mail_card(root: &Root, ix: usize, mi: usize, t: &MailTurn, cx: &mut Context<R
     };
     let row = clickable(
         ElementId::NamedInteger("mail".into(), mail_id),
-        Action::ToggleMailBody(ix, mi),
+        Action::Mail(MailAct::ToggleBody(ix, mi)),
         p,
         cx,
     )
     .child(label);
     let when = t.at_ms.and_then(clock).unwrap_or_else(|| "·".to_string());
-    let reply = Action::ReplyMail {
+    let reply = Action::Mail(MailAct::Reply {
         sender: t.sender.clone(),
         id: t.id.clone(),
-    };
+    });
     div().flex().flex_col().child(row).when(open, |d| {
         // A flat tinted block, no accent stripe. Its padding matches the
         // row's, so the text and the button share one left edge.
@@ -1131,7 +1132,7 @@ fn reply_banner(sender: &str, id: &str, p: Palette, cx: &mut Context<Root>) -> D
             button(
                 "mail-reply-cancel",
                 "Cancel",
-                Action::MailReplyCancel,
+                Action::Mail(MailAct::ReplyCancel),
                 p,
                 cx,
             )
