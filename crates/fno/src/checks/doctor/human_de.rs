@@ -212,6 +212,8 @@ pub(crate) struct ArmRow {
     pub(crate) producer_evidence: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) arm: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) cause: Option<String>,
     #[serde(default, deserialize_with = "opt_i64")]
     pub(crate) age_s: Option<i64>,
     #[serde(default, deserialize_with = "opt_i64")]

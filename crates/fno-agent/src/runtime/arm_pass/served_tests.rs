@@ -65,4 +65,16 @@ fn a_row_is_judged_by_its_last_pass_and_never_ok_without_one() {
         assert!(line.contains(words), "{words}: {line}");
     }
     assert_eq!(line(None, Some(pass(60, Some(40), None)), &UP), "");
+
+    // Two names for one job: one row stays, the one its own rows carry.
+    let named = |arm| ArmStatus::unobserved(arm, Some(SCHED_DAEMON), 60);
+    let mut rows = vec![named("evals"), named("evals_arm")];
+    let mut evals = pass(60, Some(40), None);
+    evals.job = "evals_arm".into();
+    overlay(&mut rows, &[evals]);
+    let left: Vec<_> = rows
+        .iter()
+        .map(|row| (row.arm.as_str(), row.age_s))
+        .collect();
+    assert_eq!(left, [("evals", Some(40))]);
 }

@@ -113,20 +113,28 @@ impl JobPass {
 }
 
 /// Give each row the age of its job's last pass. The row keeps the words of its
-/// newest journal row, but not a hold: the pass is the newer fact. A job with no
-/// row gets one only when it is late or hangs.
+/// newest journal row, but not a hold: the pass is the newer fact. A job whose
+/// rows carry another name keeps one row, under that name. A job with no row gets
+/// one only when it is late or hangs.
 pub(crate) fn overlay(rows: &mut Vec<ArmStatus>, passes: &[JobPass]) {
     for pass in passes {
         let fault = pass.fault();
         let arm = pass.arm();
-        if fault.is_some() && !rows.iter().any(|row| row.arm == arm) {
+        // Only the daemon's own rows are the daemon's to judge.
+        let ours = |row: &ArmStatus, name: &str| {
+            row.arm == name && matches!(row.scheduler.as_deref(), None | Some(SCHED_DAEMON))
+        };
+        if arm != pass.job {
+            rows.retain(|row| !ours(row, &pass.job));
+        }
+        if fault.is_some() && !rows.iter().any(|row| ours(row, arm)) {
             rows.push(ArmStatus::unobserved(
                 arm,
                 Some(SCHED_DAEMON),
                 pass.interval_s,
             ));
         }
-        let Some(row) = rows.iter_mut().find(|row| row.arm == arm) else {
+        let Some(row) = rows.iter_mut().find(|row| ours(row, arm)) else {
             continue;
         };
         row.producer_evidence = ProducerEvidence::Observed;
