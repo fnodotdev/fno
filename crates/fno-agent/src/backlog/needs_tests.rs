@@ -231,7 +231,6 @@ fn fold_facts(
             .map(|(n, s)| (n.to_string(), s.to_string()))
             .collect(),
         merged_prs,
-        raw: String::new(),
         ..Default::default()
     }
 }
@@ -1046,4 +1045,41 @@ fn shared_questions_match_cold_folds_after_append_close_and_replacement() {
     .unwrap();
     std::fs::write(first, ask("q-tail", "tail-node") + "\n{torn").unwrap();
     check();
+}
+
+#[test]
+fn an_idle_answer_set_drops_out_and_rebuilds_byte_equal() {
+    let _root = crate::paths::DeclaredRoot::declare("idle_answer_set");
+    let tmp = tempfile::tempdir().unwrap();
+    let [shared, mine, other] =
+        ["shared", "mine", "other"].map(|n| tmp.path().join(format!("{n}.jsonl")));
+    for (journal, qid) in [
+        (&shared, "q-shared"),
+        (&mine, "q-mine"),
+        (&other, "q-other"),
+    ] {
+        let ask = json!({"type":"operator_question", "source":"test", "ts":"2026-07-03T02:00:00Z", "data":{"question_id":qid,"blocks":["node"],"question":"choose","subject":"node"}});
+        crate::event_store::append_envelope(journal, &ask.to_string(), None).unwrap();
+    }
+    let set = [shared.clone(), mine.clone()];
+    let next = [shared.clone(), other];
+    let mut caches = QuestionCaches::default();
+    let start = std::time::Instant::now();
+    let first = question_snapshot_in(&mut caches, &set, start);
+    // A second read at the same revisions lends the same text.
+    let lent = question_snapshot_in(&mut caches, &set, start);
+    assert!(std::sync::Arc::ptr_eq(&first.raw, &lent.raw));
+    question_snapshot_in(&mut caches, &next, start + ANSWER_IDLE / 2);
+    assert!(
+        caches.answers.contains_key(set.as_slice()),
+        "inside the window"
+    );
+    // Past the window the unread set drops out, with the journal only it named.
+    question_snapshot_in(&mut caches, &next, start + ANSWER_IDLE);
+    assert!(!caches.answers.contains_key(set.as_slice()));
+    assert!(!caches.journals.contains_key(&mine));
+    assert!(caches.journals.contains_key(&shared));
+    let again = question_snapshot_in(&mut caches, &set, start + ANSWER_IDLE);
+    assert_eq!((&*again.raw, &*again.open), (&*first.raw, &*first.open));
+    assert!(first.raw.contains("q-mine") && first.open.contains("q-shared"));
 }
