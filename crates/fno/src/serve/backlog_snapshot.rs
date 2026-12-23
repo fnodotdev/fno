@@ -284,6 +284,7 @@ fn render_request_within_locks(
         written: Vec::new(),
         failed: Vec::new(),
     };
+    let node_index = backlog_model::NodeIndex::new(&inputs);
     for target in &request.targets {
         let scope = target
             .scope
@@ -291,6 +292,7 @@ fn render_request_within_locks(
             .filter(|s| !s.is_empty() && *s != "all");
         match render_one(
             &inputs,
+            &node_index,
             scope,
             request.vault.as_deref(),
             leads_at,
@@ -349,6 +351,7 @@ fn cap_sessions(view: &mut Value) {
 /// the Python renderer's rule).
 fn render_one(
     inputs: &backlog_model::Inputs,
+    node_index: &backlog_model::NodeIndex<'_>,
     scope: Option<&str>,
     vault: Option<&str>,
     leads_at: Option<u64>,
@@ -400,8 +403,9 @@ fn render_one(
         if nodes.contains_key(id) {
             continue;
         }
-        let node =
-            backlog_model::node(inputs, id).ok_or_else(|| format!("node read failed for {id}"))?;
+        let node = node_index
+            .node(id)
+            .ok_or_else(|| format!("node read failed for {id}"))?;
         let plan_path = node.plan_path.clone();
         let mut view = capped_view(node).map_err(|e| format!("node serialization failed: {e}"))?;
         if let (Some(vault), Some(plan)) = (vault, plan_path.as_deref()) {
@@ -959,12 +963,46 @@ mod tests {
             read_at: 1790856000,
             ..Default::default()
         };
-        let (page, count) = render_one(&inputs, None, None, None, false, None).unwrap();
+        let (page, count) = render_one(
+            &inputs,
+            &backlog_model::NodeIndex::new(&inputs),
+            None,
+            None,
+            None,
+            false,
+            None,
+        )
+        .unwrap();
         assert_eq!(count, 2);
         let marker = "id=\"fno-snapshot\">";
         let start = page.find(marker).unwrap() + marker.len();
         let end = page[start..].find("</script>").unwrap() + start;
         let payload: Value = serde_json::from_str(&page[start..end]).unwrap();
+        let mut legacy_payload = payload.clone();
+        for row in &inputs.rows {
+            let id = row.id().unwrap();
+            legacy_payload
+                .as_object_mut()
+                .unwrap()
+                .get_mut("nodes")
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(
+                    id.to_owned(),
+                    capped_view(backlog_model::node(&inputs, id).unwrap()).unwrap(),
+                );
+        }
+        assert_eq!(
+            page.as_bytes(),
+            snapshot_page(
+                &crate::web_core::house(crate::web_core::BACKLOG_PAGE),
+                &legacy_payload
+            )
+            .unwrap()
+            .as_bytes(),
+            "the indexed views must leave the complete page byte-identical"
+        );
         let search = payload.get("search").expect("the search maps ride");
         assert!(search.get("x-s1").is_some() && search.get("x-s2").is_some());
         assert_eq!(
@@ -1074,12 +1112,30 @@ mod tests {
         assert_eq!(ids, vec!["x-1", "x-ext-pub"]);
 
         let inputs = inputs_from_rows(selected);
-        let (private, _) = render_one(&inputs, None, None, None, false, None).unwrap();
+        let (private, _) = render_one(
+            &inputs,
+            &backlog_model::NodeIndex::new(&inputs),
+            None,
+            None,
+            None,
+            false,
+            None,
+        )
+        .unwrap();
         assert!(
             private.contains("fno agent registry adopt 9b1c2d3e-0000-4000-8000-00000000leak"),
             "the private page carries the recovery command"
         );
-        let (page, count) = render_one(&inputs, None, None, None, true, None).unwrap();
+        let (page, count) = render_one(
+            &inputs,
+            &backlog_model::NodeIndex::new(&inputs),
+            None,
+            None,
+            None,
+            true,
+            None,
+        )
+        .unwrap();
         assert_eq!(count, 2, "the published external row renders beside x-1");
         assert!(page.contains("Public thing"), "{page}");
         for secret in [
@@ -1139,6 +1195,7 @@ mod tests {
         );
         let (page_with_requests, _) = render_one(
             &inputs,
+            &backlog_model::NodeIndex::new(&inputs),
             None,
             None,
             None,
