@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+pub(crate) mod served;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lane {
     Wake,
@@ -137,6 +139,8 @@ pub(crate) struct Arm {
     pub total_launches: u64,
     pub cost_ns: u64,
     pub ended: Instant,
+    /// When the newest pass finished, whatever it cost. `ended` skips the cheap ones.
+    pub last_pass: Instant,
 }
 
 fn ledger() -> &'static Mutex<BTreeMap<&'static str, Arm>> {
@@ -158,11 +162,14 @@ pub(crate) fn admit_on(name: &'static str, home: &crate::paths::AgentsHome) -> b
         return true;
     }
     static SKIPS: OnceLock<Mutex<BTreeMap<&'static str, Instant>>> = OnceLock::new();
-    let interval = rows()
-        .iter()
-        .find(|row| row.name == name)
-        .map(|row| row.interval)
-        .unwrap_or(Duration::from_secs(60));
+    let row = rows().into_iter().find(|row| row.name == name);
+    // A wake job asked before its interval has passed is early, not held.
+    if row.as_ref().is_some_and(|row| {
+        lane(name) == Lane::Wake && wake_gap(name, row.interval, row.cost_ns) <= row.interval
+    }) {
+        return false;
+    }
+    let interval = row.map_or(Duration::from_secs(60), |row| row.interval);
     let mut skips = SKIPS
         .get_or_init(|| Mutex::new(BTreeMap::new()))
         .lock()
@@ -326,12 +333,7 @@ pub(crate) async fn measured<F: std::future::Future>(
     future: F,
 ) -> F::Output {
     let mut future = Box::pin(future);
-    let context = Context(std::sync::Arc::new(PassCost {
-        name,
-        interval,
-        launches: std::sync::atomic::AtomicU64::new(0),
-        cpu: std::sync::atomic::AtomicU64::new(0),
-    }));
+    let context = Context(std::sync::Arc::new(PassCost::start(name, interval)));
     std::future::poll_fn(|cx| {
         let _pass = Pass::inherit(context.clone());
         future.as_mut().poll(cx)
@@ -456,12 +458,9 @@ impl Pass {
     }
 
     pub(crate) fn enter(name: &'static str, interval: Duration) -> Self {
-        Self::inherit(Context(std::sync::Arc::new(PassCost {
-            name,
-            interval,
-            launches: std::sync::atomic::AtomicU64::new(0),
-            cpu: std::sync::atomic::AtomicU64::new(0),
-        })))
+        Self::inherit(Context(std::sync::Arc::new(PassCost::start(
+            name, interval,
+        ))))
     }
 }
 
@@ -481,8 +480,22 @@ impl Drop for Pass {
     }
 }
 
+impl PassCost {
+    fn start(name: &'static str, interval: Duration) -> Self {
+        let pass = Self {
+            name,
+            interval,
+            launches: std::sync::atomic::AtomicU64::new(0),
+            cpu: std::sync::atomic::AtomicU64::new(0),
+        };
+        served::started(&pass);
+        pass
+    }
+}
+
 impl Drop for PassCost {
     fn drop(&mut self) {
+        served::finished(self.name);
         let cpu = *self.cpu.get_mut();
         let mut rows = ledger().lock().unwrap_or_else(|e| e.into_inner());
         let row = rows.entry(self.name).or_insert_with(|| Arm {
@@ -493,7 +506,9 @@ impl Drop for PassCost {
             total_launches: 0,
             cost_ns: 0,
             ended: Instant::now(),
+            last_pass: Instant::now(),
         });
+        row.last_pass = Instant::now();
         row.launches = *self.launches.get_mut();
         row.total_launches = row.total_launches.saturating_add(row.launches);
         row.cpu_ns = row.cpu_ns.saturating_add(cpu);
@@ -642,20 +657,25 @@ mod tests {
     #[test]
     fn helper_cpu_is_committed_once_and_idle_checks_preserve_cost() {
         let name = "ledger_helper_contract";
-        let context = Context(std::sync::Arc::new(PassCost {
+        let served = || {
+            let passes = served::passes();
+            let pass = passes.iter().find(|pass| pass.job == name).unwrap();
+            (pass.running_s.is_some(), pass.finished_s.is_some())
+        };
+        let context = Context(std::sync::Arc::new(PassCost::start(
             name,
-            interval: Duration::from_secs(60),
-            launches: std::sync::atomic::AtomicU64::new(0),
-            cpu: std::sync::atomic::AtomicU64::new(12_000_000),
-        }));
+            Duration::from_secs(60),
+        )));
         let helper = context.clone();
         helper
             .0
             .cpu
-            .fetch_add(20_000_000, std::sync::atomic::Ordering::Relaxed);
+            .fetch_add(32_000_000, std::sync::atomic::Ordering::Relaxed);
         drop(context);
+        assert_eq!(served(), (true, false), "a first pass that runs is named");
         assert!(!rows().iter().any(|row| row.name == name));
         drop(helper);
+        assert_eq!(served(), (false, true));
         let row = rows().into_iter().find(|row| row.name == name).unwrap();
         assert_eq!((row.cpu_ns, row.cost_ns), (32_000_000, 32_000_000));
         let ended = row.ended;
@@ -668,6 +688,7 @@ mod tests {
         let row = rows().into_iter().find(|row| row.name == name).unwrap();
         assert_eq!((row.cpu_ns, row.cost_ns), (33_000_000, 32_000_000));
         assert_eq!(row.ended, ended);
+        assert!(row.last_pass > ended, "a cheap pass is still a pass");
     }
 }
 

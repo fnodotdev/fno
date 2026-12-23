@@ -937,7 +937,7 @@ fn explain_rows() {
     let reap = rows.iter().find(|r| r.arm == "reap").unwrap();
     assert_eq!(reap.producer_evidence, ProducerEvidence::Observed);
     assert_eq!(reap.cause.as_deref(), Some("daemon_down"));
-    assert!(reap.line.contains("STALE"), "line: {}", reap.line);
+    assert!(reap.line.contains("UNKNOWN"), "line: {}", reap.line);
     // A launchd arm names its overdue tick tier, not the daemon:
     // pr_watch_merge is itself stale, so the stamps are tier-wide overdue.
     let kw = rows.iter().find(|r| r.arm == "lead_wake").unwrap();

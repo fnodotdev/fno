@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::paths::AgentsHome;
+use crate::runtime::arm_pass::served;
 use crate::stuck_work::Finding;
 use crate::tick_ledger::{ArmStatus, DaemonFacts, ProducerEvidence};
 
@@ -305,6 +306,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
         let mut rows = {
             let mut rows = crate::tick_ledger::read_arms(&journals, now_unix);
             crate::tick_ledger::fill_arm_values(&mut rows, &config_cwd);
+            served::overlay(&mut rows, &served::passes());
             rows
         };
         let trace = crate::tick_ledger::read_tick_trace_live(&journals, &rows, now_unix);
