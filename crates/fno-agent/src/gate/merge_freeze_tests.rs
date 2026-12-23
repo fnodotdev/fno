@@ -112,6 +112,17 @@ fn freeze_gate_contract() {
         Verdict::Clear
     );
 
+    // An answer from a paired device lifts no hold.
+    let mut device = row("d-6", &lift, "operator");
+    device
+        .as_object_mut()
+        .unwrap()
+        .insert("attested_by".into(), json!("device:phone"));
+    assert!(matches!(
+        verdict_for_in(&home, Some(8), Some("o/r"), &store(vec![device])),
+        Verdict::Frozen { .. }
+    ));
+
     // AC4: an unreadable store fails closed.
     let broken =
         |_: &[&str]| -> Result<SubjectRows, CoreError> { Err(CoreError::Read("gone".to_string())) };

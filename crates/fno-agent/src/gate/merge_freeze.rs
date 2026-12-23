@@ -227,10 +227,15 @@ fn read_record(store: &Store) -> Result<Option<Record>, String> {
     }))
 }
 
-/// A live user ruling at `subject` (`decision_index::is_user_ruling`): the
-/// one row that lifts.
+/// The user's own word, not an answer from a paired device, which lifts no
+/// hold. The needs door refuses that route; this gate does not rely on it.
+fn is_users_word(row: &Value) -> bool {
+    decision_index::is_user_ruling(row) && !decision_index::from_device(row)
+}
+
+/// A live user ruling at `subject`: the one row that lifts.
 fn is_operator_lift(row: &Value, subject: &str) -> bool {
-    decision_index::is_user_ruling(row)
+    is_users_word(row)
         && row
             .get("subject")
             .and_then(Value::as_str)
@@ -261,8 +266,7 @@ fn is_retracted(record: &Record, found: &SubjectRows) -> bool {
     found.live.damaged == 0
         && !found.live.rows.iter().any(|row| named(&row))
         && found.retractions.iter().filter(named).any(|row| {
-            decision_index::is_user_ruling(row)
-                && !decision_index::from_device(row)
+            is_users_word(row)
                 && when(row.get(de::TS).and_then(Value::as_str)).is_some_and(|at| at > set_at)
         })
 }
