@@ -253,7 +253,10 @@ head_sha="$(run_git rev-parse HEAD 2>/dev/null)" || {
 # refuse rather than record "" - the empty string is byte-identical to the
 # pre-branch-field backlog, so a live emit would mint a fresh legacy member
 # no later carry can scope. A receipt for this head answers with no network
-# read, and an unanswered base read never refuses the emit.
+# read. An unanswered base read never refuses the base below: the remote's
+# default, then `main`, answer. The branch read below refuses only for a
+# checkout at the tip of an upstream with another name, when no receipt and
+# no PR base answer.
 base="$(cd "${repo_root_target:-.}" && "${FNO:-fno}" do review read --base 2>/dev/null || true)"
 if [[ "$base" != origin/* || "$base" == *$'\n'* ]]; then
   base="$(run_git ls-remote --symref origin HEAD 2>/dev/null | sed -n 's|^ref: refs/heads/\(.*\)[[:space:]]HEAD$|origin/\1|p' || true)"

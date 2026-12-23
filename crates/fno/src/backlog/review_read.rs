@@ -113,8 +113,8 @@ fn git_text(args: &[&str]) -> Option<String> {
 /// has commits ahead of its upstream, and a fresh one tracks the base: both
 /// answer the local name. A detached HEAD answers none. The receipt and the
 /// emit both take the branch from here, so they cannot disagree. The base is
-/// read only for a checkout at its upstream's tip, so an author emit needs no
-/// network read.
+/// read only for a checkout at the tip of an upstream with another name, so
+/// an author emit, pushed or not, needs no network read.
 fn pr_branch_with(
     git: impl Fn(&[&str]) -> Option<String>,
     base_branch: impl FnOnce() -> Result<String, ScopeError>,
@@ -131,6 +131,9 @@ fn pr_branch_with(
     let Some((_, name)) = upstream.as_deref().and_then(|u| u.split_once('/')) else {
         return Ok(local);
     };
+    if name == local {
+        return Ok(local);
+    }
     if git(&["rev-list", "--count", "@{upstream}..HEAD"]).as_deref() != Some("0") {
         return Ok(local);
     }
@@ -662,7 +665,9 @@ mod tests {
 
     /// A reviewer worktree names the PR branch it sits on the tip of; an
     /// author ahead of its upstream and a fresh worktree on the base name
-    /// their own branch.
+    /// their own branch. A pushed author at its own upstream's tip names its
+    /// branch without reading the base, so an unanswered base read cannot
+    /// refuse it.
     #[test]
     fn the_pr_branch_is_the_upstream_only_for_a_reviewer_worktree() {
         let tmp = tempfile::tempdir().unwrap();
@@ -715,6 +720,10 @@ mod tests {
             let got = pr_branch_with(&git, || Ok("origin/main".to_string()));
             assert_eq!(got.ok().as_deref(), Some(want));
         }
+        run(&work, &["checkout", "-q", "-b", "feature/w", "origin/main"]);
+        run(&work, &["push", "-q", "-u", "origin", "feature/w"]);
+        let pushed = pr_branch_with(&git, || Err(ScopeError::Git("the base")));
+        assert_eq!(pushed.ok().as_deref(), Some("feature/w"));
     }
 
     #[test]
