@@ -141,6 +141,19 @@ fn unread_record(
     label_unread.then(|| LABEL_UNREAD.to_string())
 }
 
+/// The first journal that is there and does not open. An absent journal is no
+/// review on record, so it answers None and the refusal stands.
+fn unread_journal(journals: &[&Path]) -> Option<String> {
+    let probe = crate::event_store::EventQuery {
+        since_ms: Some(i64::MAX),
+        ..crate::event_store::EventQuery::of_types(&["review_attestation"])
+    };
+    journals.iter().find_map(|journal| {
+        let error = crate::event_store::journal_text_checked(journal, &probe).err()?;
+        Some(format!("the review journal could not be read: {error}"))
+    })
+}
+
 /// The disposition refusal sentence: the key list and the standing
 /// fix-delta remedy, with one exact-fix clause appended per diagnosed
 /// blocker. A diagnosed blocker's own row is the defect (a suffix-less
@@ -1182,6 +1195,10 @@ pub(crate) fn verdict<P: Probes>(probes: &P, cwd: &Path, pr: u64, recompute: boo
             note: "operator waiver authority unknown (decision probe)".to_string(),
         };
     }
+    let unread = unread.or_else(|| {
+        let inputs = resolve_review_inputs(cwd, None, None, None, None, None);
+        unread_journal(&[&inputs.project_events, &inputs.global_events])
+    });
     if let Some(what) = unread {
         return GateVerdict {
             state: GateState::Unanswered,

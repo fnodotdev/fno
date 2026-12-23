@@ -13,10 +13,10 @@
 //! do-not-merge order there records the documented `pr-hold` row, so the
 //! merge door and the GitHub label hold the PR too, and the alarm carries
 //! no clock while the order stands. The status `ready` verdict answers
-//! one question only: does the merge decision list a blocker. Missing review
-//! coverage and a missing `Docs:` line are warnings there, though the merge
-//! door holds on the Docs line and review law holds on coverage. The alarm
-//! reads those warnings itself and stays quiet while one stands. `green`
+//! one question only: does the merge decision list a blocker. An unread
+//! review record and a missing `Docs:` line are warnings there, though the
+//! merge door holds on the Docs line. The alarm reads those warnings itself
+//! and stays quiet while one stands. `green`
 //! keeps an unmeasured head out, because ready stays true while CI sits
 //! queued (unmeasured CI warns, never blocks). The first clear sighting of a
 //! head starts the clock under `pr-idle/<repo>-<pr>.json`. At 2 hours mail

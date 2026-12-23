@@ -18,6 +18,14 @@ fn a_stale_review_refuses_and_a_failed_read_is_named() {
     );
     assert_eq!(unread_record(&stale, "recomputed", "", false, false), None);
 
+    // No journal is no review on record. A journal that is there and does not
+    // open is a failed read.
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("events.jsonl");
+    assert_eq!(unread_journal(&[&journal]), None);
+    std::fs::write(dir.path().join("events.db"), "not a database, at all").unwrap();
+    assert!(unread_journal(&[&journal]).is_some_and(|why| why.contains("review journal")));
+
     let named = |row: &Value, recompute: &str, reviews: &str, payload: bool, label: bool| {
         unread_record(row, recompute, reviews, payload, label).unwrap_or_default()
     };

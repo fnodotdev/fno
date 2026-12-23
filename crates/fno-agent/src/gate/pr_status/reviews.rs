@@ -689,7 +689,18 @@ pub(crate) fn read_review_coverage(
                     return finish(data, &note, &pin);
                 }
                 note = "recompute produced no row".to_string();
-                return finish(None, &note, "");
+                // GitHub answered and no row is on record: that is no review,
+                // not a failed read. Exit 4 is the failed read.
+                let absent = (code != 4).then(|| {
+                    json!({
+                        "coverage": "uncovered",
+                        "reviewed_count": 0,
+                        "stale_verdicts": [],
+                        "verdicts": [],
+                        "reason": note,
+                    })
+                });
+                return finish(absent, &note, "");
             }
             let why = stdout
                 .trim()
