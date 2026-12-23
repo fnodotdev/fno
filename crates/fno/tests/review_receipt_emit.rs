@@ -12,7 +12,8 @@ if [ \"$1\" = \"attest\" ]; then
 fi
 if [ \"$1\" = \"do\" ]; then
   cat \"$(dirname \"$0\")/pr-info\"
-  exit $?
+  grep -q base_ref \"$(dirname \"$0\")/pr-info\" || exit 4
+  exit 0
 fi
 exit 1
 ";
