@@ -150,6 +150,18 @@ grep -q "(HTTP 403)" "$STUBDIR/log-403 refusal fails fast" || {
   fails=$((fails + 1))
 }
 
+# The CI tier reads the cause of a red from this block, one row per failure
+# (ci_tier.rs aggregate_causes). A changed shape ends its reruns in silence.
+cp "$STUBDIR/checks.json" "$STUBDIR/checks.green"
+printf '%s' '{"total_count":1,"check_runs":[{"id":1,"name":"sandbox journey (podman)","status":"completed","conclusion":"failure","check_suite":{"id":200}}]}' >"$STUBDIR/checks.json"
+loop_expect "red names its cause" 1 0
+mv "$STUBDIR/checks.green" "$STUBDIR/checks.json"
+want_block=$'ci-required: FAILED at deadbeef999\n  sandbox journey (podman): failure'
+[[ "$(cat "$STUBDIR/log-red names its cause")" == "$want_block" ]] || {
+  echo "FAIL loop red names its cause: $(cat "$STUBDIR/log-red names its cause")"
+  fails=$((fails + 1))
+}
+
 # A sustained 5xx is an absent result, never a verdict: the script keeps
 # waiting (alive at the bound, log names the read failure, never self-exited).
 sust_state="$STUBDIR/state-sustained" sustained_log="$STUBDIR/log-sustained"

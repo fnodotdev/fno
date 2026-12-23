@@ -882,7 +882,7 @@ impl WaitCall<'_> {
 
             cancel_in_flight("gh", cwd, pr, head, self.slug_override.as_deref())
         };
-        wait_status(
+        let (code, stdout, mut stderr) = wait_status(
             pr,
             self.until,
             expect_head,
@@ -892,7 +892,23 @@ impl WaitCall<'_> {
             on_red,
             sleep_secs,
             clock,
-        )
+        );
+        // An unsettled or red end can be the CI tier's own cancel. Say so,
+        // or the reader hunts for a failure that is not there.
+        #[derive(serde::Deserialize, Default)]
+        struct LastTick {
+            head: Option<String>,
+        }
+        if matches!(code, 1 | 2) {
+            step.set("the slot pause read");
+            // A tick that prints no JSON names no head, so no pause is read.
+            let tick: LastTick = serde_json::from_str(&stdout).unwrap_or_default();
+            let head = tick.head.unwrap_or_default();
+            if let Some(note) = crate::ci_tier::slot_pause(cwd, pr, &head) {
+                stderr.push_str(&format!("wait: {note}\n"));
+            }
+        }
+        (code, stdout, stderr)
     }
 }
 
@@ -1015,7 +1031,8 @@ fn pr_hold_label_live(gh_bin: &str, cwd: &Path, pr: u64) -> bool {
 /// None when the live rows show the red belongs to an earlier attempt, or
 /// when the red is the pr-hold label speaking through the ci-required
 /// aggregate with no real failing row beside it - a red no commit on this
-/// branch heals, so the wait keeps polling until the hold releases.
+/// branch heals, so the wait keeps polling until the hold releases. The
+/// same aggregate-only red over runs the CI tier paused is None too.
 /// A failed read or cancel is printed, never hidden. The cancel lands one
 /// `ci_wait_cancel` row naming its cause: the failing checks, the head,
 /// the PR, and each run's result.
@@ -1081,27 +1098,21 @@ pub(crate) fn cancel_in_flight(
     // and keep polling until the hold releases; the reruns a cancel bought
     // would red again on the same label. A real failing row beside the
     // hold, or a label read that answers empty, cancels as today.
-    if hold_only_red(latest.as_array().map(Vec::as_slice).unwrap_or(&[]))
-        && pr_hold_label_live(gh_bin, cwd, pr)
-    {
+    let aggregate_only = hold_only_red(latest.as_array().map(Vec::as_slice).unwrap_or(&[]));
+    if aggregate_only && pr_hold_label_live(gh_bin, cwd, pr) {
         return None;
     }
     // An unreadable runs listing proves nothing stale: the law's cancel runs.
-    let listing: Vec<Value> = crate::pr_push::gh_api_pages_conditional(
-        gh_bin,
-        cwd,
-        &format!("repos/{{owner}}/{{repo}}/actions/runs?head_sha={head}&per_page=100"),
-    )
-    .unwrap_or_default()
-    .iter()
-    .filter_map(|page| page.get("workflow_runs").and_then(Value::as_array))
-    .flatten()
-    .cloned()
-    .collect();
+    let listing = crate::pr_push::head_runs(gh_bin, cwd, head).unwrap_or_default();
     if red_is_stale(
         latest.as_array().map(Vec::as_slice).unwrap_or(&[]),
         &listing,
     ) {
+        return None;
+    }
+    // A slot pause under a left-over aggregate red: the runs beside it were
+    // cancelled, not failed, and the tier reruns them. Keep polling.
+    if aggregate_only && crate::ci_tier::slot_pause_in(cwd, pr, head, &listing).is_some() {
         return None;
     }
     let pending: Vec<&Value> = latest

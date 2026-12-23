@@ -212,7 +212,7 @@ fn a_pinned_wait_exits_six_the_moment_the_head_differs() {
 /// `"lag"` keys the aggregate by its job name and drops its run from the
 /// runs listing (the listing trails the check-runs one); `"coverage"` adds a
 /// failing review-coverage status; `"closure"` names row 201
-/// check-pr-node-closure, a PR-body guard.
+/// check-pr-node-closure, a PR-body guard; `"paused"` cancels the rust-ci run.
 fn hold_gate_stub(
     dir: &std::path::Path,
     labels: &str,
@@ -229,7 +229,7 @@ fn hold_gate_stub(
         ("", "")
     };
     let lag = quirk == Some("lag");
-    let (row_name, row_path) = if lag {
+    let (row_name, row_path) = if lag || quirk == Some("paused") {
         ("ci-required", ".github/workflows/ci-required.yml")
     } else if ci_only {
         (
@@ -287,7 +287,13 @@ exit 1
             .replace("@ROW_NAME@", row_name)
             .replace("@ROW_PATH@", row_path)
     };
-    let script = script.replace("@RUN_301@", &run_301);
+    let mut script = script.replace("@RUN_301@", &run_301);
+    if quirk == Some("paused") {
+        script = script.replace(
+            r#""status":"in_progress","conclusion":null"#,
+            r#""status":"completed","conclusion":"cancelled""#,
+        );
+    }
     crate::write_exec_stub(dir, "gh", &script)
 }
 
@@ -434,6 +440,41 @@ fn a_cancel_journals_its_cause_and_a_hold_only_red_cancels_nothing() {
         lines.iter().all(|l| l.contains("cancelled run 302")),
         "{lines:?}"
     );
+
+    // A slot pause: the aggregate alone is red and the CI tier cancelled the
+    // run beside it. With the tier off the same red ends the wait.
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["init"],
+        vec![
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme/widget.git",
+        ],
+    ] {
+        assert!(std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success());
+    }
+    crate::events::EventEmitter::new(journal.clone(), "daemon")
+        .emit(
+            "ci_tier_pass",
+            &json!({"slug": "acme/widget", "slots": 6, "active": [],
+                "cancelled": [{"pr": 4254, "runs": [{"run": 302, "ok": true}]}]}),
+        )
+        .unwrap();
+    let gh = hold_gate_stub(dir.path(), "[]", true, false, Some("paused"));
+    std::fs::create_dir_all(dir.path().join(".fno")).unwrap();
+    let config = dir.path().join(".fno/config.toml");
+    for (enabled, waits) in [(false, false), (true, true)] {
+        std::fs::write(&config, format!("[ci_tier]\nenabled = {enabled}\n")).unwrap();
+        let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123", None);
+        assert_eq!(lines.is_none(), waits, "tier enabled={enabled}: {lines:?}");
+    }
 
     // Admit, real row beside the hold: a node-closure failure beside
     // the aggregate red cancels even with the label live.

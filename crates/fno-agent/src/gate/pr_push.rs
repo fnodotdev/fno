@@ -391,7 +391,7 @@ pub(crate) fn read_checks_rows(gh_bin: &str, cwd: &Path, head: &str) -> Result<V
 
 /// The head_sha-scoped Actions runs listing. A failed runs read is an
 /// `Err`, like a failed check-runs read.
-fn head_runs(gh_bin: &str, cwd: &Path, head: &str) -> Result<Vec<Value>, String> {
+pub(crate) fn head_runs(gh_bin: &str, cwd: &Path, head: &str) -> Result<Vec<Value>, String> {
     let pages = gh_api_pages_conditional(
         gh_bin,
         cwd,
