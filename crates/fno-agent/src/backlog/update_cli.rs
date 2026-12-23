@@ -1175,15 +1175,15 @@ fn write_update(
                 repaint_old_parent,
                 details_counts,
             } => {
+                let conflicts = match snapshot.scope {
+                    Some(_) => SCOPED_ATTEMPTS,
+                    None => ATTEMPTS,
+                };
                 // A scoped plan checks every row it read at the commit. A
                 // whole-graph plan keeps the whole-graph version check on its
                 // first attempt, and on each attempt for a parent or type
                 // change: its cycle and epic-depth checks read rows the write
                 // does not touch.
-                let conflicts = match snapshot.scope {
-                    Some(_) => SCOPED_ATTEMPTS,
-                    None => ATTEMPTS,
-                };
                 let reads_other_rows = snapshot.scope.is_none()
                     && (attempt == 0 || reparents_or_retypes(&snapshot.rows, &working, &node_id));
                 let input = MutateInput {
