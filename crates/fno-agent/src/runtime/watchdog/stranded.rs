@@ -66,7 +66,6 @@ struct RosterRow {
     observed_model: Option<ObservedModel>,
     requested_model: Option<String>,
     model: Option<String>,
-    spawned_by_session: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
