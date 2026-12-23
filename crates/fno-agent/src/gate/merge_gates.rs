@@ -201,7 +201,7 @@ pub(crate) fn coverage_gate<P: Probes>(
             let line = refusal_line(&v.refusal, &v.note);
             let clear = review_clearing_command(cwd, pr, &v.refusal);
             let mut detail = format!(
-                "review_coverage_uncovered: the review is not finished on the code that merges; \
+                "the review is not finished on the code that merges; \
                  clear it with `{clear}` at the PR head"
             );
             if !line.is_empty() {

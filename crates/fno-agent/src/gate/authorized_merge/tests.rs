@@ -1164,7 +1164,6 @@ fn an_unfinished_review_holds_every_merge_path() {
                     },
                 );
                 assert_eq!(outcome.word(), "held", "{code}: {outcome:?}");
-                assert!(outcome.detail().starts_with(code), "{outcome:?}");
                 assert!(outcome.detail().contains(command), "{outcome:?}");
             }
         }
