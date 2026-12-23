@@ -219,21 +219,6 @@ pub struct ReviewResult {
     pub review_thread_id: String,
 }
 
-/// Build the `thread/start` request with the unattended permission posture.
-/// The nested `result.thread.id` is the only accepted identity shape.
-pub fn thread_start_request_json(cwd: &str, approval_policy: &str) -> String {
-    json!({
-        "id": 1,
-        "method": "thread/start",
-        "params": {
-            "cwd": cwd,
-            "sandbox": "workspace-write",
-            "approvalPolicy": approval_policy,
-        }
-    })
-    .to_string()
-}
-
 /// Build the `thread/archive` request (task 3): the history-preserving
 /// active-surface removal. The stored conversation survives; `thread/resume`
 /// searches the archived store, and `thread/unarchive` (the matching builder

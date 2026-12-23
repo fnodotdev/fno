@@ -190,13 +190,20 @@ pub(crate) fn load_command(argv: &[String]) -> Option<Vec<String>> {
         return None;
     }
     let thread = remote_resume_thread(argv)?;
-    let agent = crate::hook::front::common::fno_agent_bin()?;
-    Some(vec![
-        agent.to_string_lossy().into_owned(),
-        "sandbox-probe".into(),
-        "--load-thread".into(),
-        thread.into(),
-    ])
+    let fno = crate::scrape::fno_bin();
+    let mut load = vec![fno.to_string_lossy().into_owned()];
+    load.extend(
+        [
+            "agent",
+            "internal",
+            "target",
+            "sandbox-probe",
+            "--load-thread",
+            thread,
+        ]
+        .map(String::from),
+    );
+    Some(load)
 }
 
 fn remote_resume_thread(argv: &[String]) -> Option<&str> {
