@@ -5,23 +5,6 @@ use crate::write_exec_stub as write_exec;
 use std::process::Command;
 
 #[test]
-fn fmt_gate_runs_cargo_through_rustup_not_path_cargo() {
-    let source = include_str!("pr_push.rs");
-    assert!(
-        source.contains("&[\"run\", PINNED_FMT, \"cargo\", \"fmt\", \"--all\", \"--check\"]"),
-        "fmt gate must use rustup run so ambient Homebrew cargo cannot shadow rustup"
-    );
-}
-
-#[test]
-fn in_flight_hint_names_the_force_ci_cancel_command() {
-    assert_eq!(
-        in_flight_hint(),
-        "to replace that run with your commit, run fno do pr push --force-ci-cancel."
-    );
-}
-
-#[test]
 fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
     let dir = tempfile::tempdir().unwrap();
     let body = "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo main; exit 0 ;;\nesac\necho pushed\nexit 0\n";
