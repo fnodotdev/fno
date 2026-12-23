@@ -112,8 +112,8 @@ fn lost_line(manager: &str) -> String {
     format!(
         "Codex workers on this Mac have no GitHub login. The shared Codex server was started \
          outside the desktop login (launchd session {manager}), so it cannot read the keychain. \
-         The login itself is fine. One step repairs every worker: when no Codex turn is running, \
-         run `{REPAIR}` in a terminal on this Mac's desktop, not over ssh."
+         One step repairs every worker: when no Codex turn is running, run `{REPAIR}` in a \
+         terminal on this Mac's desktop, not over ssh."
     )
 }
 
@@ -166,16 +166,9 @@ pub fn worker_note() -> Option<String> {
     ))
 }
 
-/// Why this process must not start the shared server, or `None`. The server
-/// keeps its starter's session for life. A caller that already carries a
-/// GitHub token variable does not depend on the keychain.
+/// Why this process, which found no GitHub credential to hand on, must not
+/// start the shared server. The server keeps its starter's session for life.
 pub fn birth_refusal() -> Option<String> {
-    let carries_token = ["GH_TOKEN", "GITHUB_TOKEN"]
-        .iter()
-        .any(|key| std::env::var(key).is_ok_and(|value| !value.trim().is_empty()));
-    if carries_token {
-        return None;
-    }
     let manager = crate::launchd_labels::outside_desktop_session()?;
     Some(format!(
         "this process runs in the launchd {manager} session, and a Codex server started here \

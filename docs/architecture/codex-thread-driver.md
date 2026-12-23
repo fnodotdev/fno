@@ -157,7 +157,7 @@ macOS opens the login keychain only to processes of the desktop login session. W
 - A Codex code spawn on such a server refuses with exit 85 before any row, and the node stays dispatchable. Headless, `--machine` and seedless spawns pass.
 - One `fleet_task` alert reaches the board, whatever the number of workers. The next healthy read closes it. `fno doctor` prints the same line.
 - A worker already on the server reads that line on its failed GitHub call, and is told to file no question.
-- fno refuses to start a server from outside the desktop login, unless the caller carries `GH_TOKEN` or `GITHUB_TOKEN`.
+- fno refuses to start a server from outside the desktop login, unless the caller itself reaches a GitHub login there.
 
 **The repair is `fno agent restart` in a terminal on the Mac's desktop, when no Codex turn is running.** It runs `codex app-server daemon bootstrap`, not `restart`. A restart keeps the vendor's updater process, and that updater starts the next server in its own SSH session at the next codex release. Bootstrap replaces both. An active turn refuses the swap. A shell outside the desktop login holds it and says where to run.
 
