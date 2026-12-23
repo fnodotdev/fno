@@ -267,6 +267,64 @@ pub(super) struct Fire<'a> {
     pub can_wake: &'a dyn Fn() -> bool,
 }
 
+fn waits_on_a_person(reason: &str) -> bool {
+    matches!(reason, "person" | "merge_hold")
+}
+
+/// Park a stop that no manifest owns, when the registry binds its session to
+/// an open node. Quiet recovery judges such a worker by that row, so a wait
+/// that leaves no park reads to it as a dead worker. The tag comes first: a
+/// stop with no person wait reads nothing more. A visitor has no gate, so a
+/// refused park or a failed read leaves the stop as it was.
+pub(crate) fn park_visitor(cwd: &Path, session_ids: &[String], last_message: Option<&str>) {
+    let Some(text) = last_message else {
+        return;
+    };
+    let intent = super::intent::detect_intent_from_text(text);
+    if !matches!(&intent, Intent::Watching { reason, .. } if waits_on_a_person(reason)) {
+        return;
+    }
+    let Some(home) = crate::paths::AgentsHome::from_env_opt() else {
+        return;
+    };
+    let Ok(registry) = crate::state::load_registry(&home.registry_json()) else {
+        return;
+    };
+    let Some((session_id, node_id, harness)) = registry.entries.iter().find_map(|row| {
+        let id = row.harness_session_id.as_ref()?;
+        let node = row.node.as_deref().filter(|node| !node.is_empty())?;
+        session_ids
+            .contains(id)
+            .then_some((id.as_str(), node, row.harness.as_deref()))
+    }) else {
+        return;
+    };
+    if super::holds::node_is_done(cwd, node_id) {
+        return;
+    }
+    let project_events = crate::paths::events_path(cwd);
+    let global_events = crate::daemon::global_events_path(&home);
+    let journals = super::holds::question_journals(&project_events, &global_events, cwd);
+    let head_sha = super::gh_read::git_head_sha("git", cwd);
+    let is_loop_run_child = std::env::var("FNO_DRIVER_LIB").is_ok();
+    let can_wake = || {
+        super::watch_lease::harness_can_idle(harness, is_loop_run_child)
+            && super::watch_lease::daemon_can_reach(harness, "", session_id)
+    };
+    let fire = Fire {
+        cwd,
+        session_id,
+        node_id,
+        manifest: "",
+        head_sha: &head_sha,
+        journals: &journals,
+        can_wake: &can_wake,
+    };
+    let _ = person_gate(&intent, &fire, &|event_type, data| {
+        super::fire_history::emit_to_both(&project_events, &global_events, event_type, data)
+    });
+}
+
 /// The park decision for a stop that says it waits on a person. `None` when
 /// the stop says no such thing, when the daemon could not wake the session
 /// again, or when a decided question still lacks its decision record: the
@@ -279,7 +337,7 @@ pub(super) fn person_gate(
     let Intent::Watching { reason, pr, on, .. } = intent else {
         return None;
     };
-    if !matches!(reason.as_str(), "person" | "merge_hold")
+    if !waits_on_a_person(reason)
         || !(fire.can_wake)()
         || !super::holds::scan_unrecorded_decisions(fire.journals, fire.session_id).is_empty()
     {
