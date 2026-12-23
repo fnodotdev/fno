@@ -527,11 +527,9 @@ fn an_old_finding_stays_off_a_pr_that_is_not_private() {
             post_ok(),
             post_ok(),
         ]);
-        let answer = publish_round(
-            &json!({"pr_number": 931, "cwd": dir.to_string_lossy()}),
-            &fake,
-            &[journal],
-        );
+        let payload = json!({"pr_number": 931, "cwd": dir.to_string_lossy()});
+        let journals = [journal];
+        let answer = publish_round(&payload, &fake, &journals);
         assert_eq!(answer.status, "posted", "{tag}");
 
         let calls: Vec<String> = fake.calls().iter().map(|c| c.join(" ")).collect();
@@ -556,6 +554,19 @@ fn an_old_finding_stays_off_a_pr_that_is_not_private() {
             .iter()
             .any(|c| c.contains("2 older findings are held privately."));
         assert_eq!(counted, !shows_old, "{tag}");
+
+        // A repeat call posts nothing and still names what is held, so a
+        // filing that was cut off runs again.
+        let view = r#"{"number": 931, "headRefOid": "head1", "headRefName": "feat/x", "url": "https://github.com/o/r/pull/931"}"#;
+        let visibility = format!(r#"{{"private": {shows_old}}}"#);
+        let again = GhFake::new(vec![
+            ok(view),
+            ok(&round_marker("feat/x", "head1")),
+            ok(&visibility),
+        ]);
+        let repeat = publish_round(&payload, &again, &journals);
+        assert_eq!(repeat.status, "already-posted", "{tag}");
+        assert_eq!(repeat.held.len(), answer.held.len(), "{tag}");
 
         let filed = std::sync::Mutex::new(Vec::new());
         let known = ["review-finding:src/untagged.rs:8:security".to_string()].into();

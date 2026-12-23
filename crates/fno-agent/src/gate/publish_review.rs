@@ -766,17 +766,19 @@ pub fn publish_round(payload: &Value, gh: &dyn Gh, journals: &[PathBuf]) -> Roun
         // started 403ing too). The next stop retries, read first.
         return failed_round_answer(&out, "list reviews", &reviewed_head, &pr_head, findings);
     }
+    let (shown, held) = held_findings::split(gh, cwd, &slug, &findings);
     if out.stdout.contains(&round_marker(&branch, &reviewed_head)) {
-        return RoundAnswer::done(
+        let mut answer = RoundAnswer::done(
             "already-posted",
             format!("round for {reviewed_head} already posted on #{number}"),
             &reviewed_head,
             &pr_head,
         )
         .with_findings(findings);
+        answer.held = held;
+        return answer;
     }
 
-    let (shown, held) = held_findings::split(gh, cwd, &slug, &findings);
     let body = round_comment_body(
         &branch,
         &reviewed_head,
@@ -913,7 +915,8 @@ impl RoundAnswer {
 }
 
 /// Both doors post here: the round, then a backlog node for each finding the
-/// PR does not show. The filing runs once, on the call that posted.
+/// PR does not show. A repeat call on a posted round files again only what
+/// has no node yet, so a filing that was cut off heals.
 fn post_round(payload: &Value, cwd: &Path) -> RoundAnswer {
     let journals = [crate::paths::events_path(cwd)];
     let mut round = publish_round(payload, &GhReal, &journals);
