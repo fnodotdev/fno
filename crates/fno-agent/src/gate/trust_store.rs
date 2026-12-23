@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS rulings (
   decision_id TEXT PRIMARY KEY, subject TEXT NOT NULL,
   authority TEXT NOT NULL, recorded_at TEXT NOT NULL,
   envelope TEXT NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS copies (copied_at TEXT NOT NULL) STRICT;
 ";
 
 #[derive(Debug, thiserror::Error)]
@@ -110,6 +111,20 @@ impl TrustStore {
             "INSERT INTO pr_links VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
             params![node, pr_url, at],
         )?;
+        Ok(())
+    }
+
+    /// When the last copy ran, or None before the first one.
+    pub(crate) fn copied_at(&self) -> Result<Option<String>, TrustError> {
+        Ok(self
+            .connection
+            .query_row("SELECT max(copied_at) FROM copies", [], |row| row.get(0))?)
+    }
+
+    /// Mark that the rows from before this store were copied and listed.
+    pub(crate) fn mark_copied(&self, at: &str) -> Result<(), TrustError> {
+        self.connection
+            .execute("INSERT INTO copies VALUES (?1)", params![at])?;
         Ok(())
     }
 

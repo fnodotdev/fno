@@ -24,7 +24,7 @@ pub fn run(args: &[String]) -> i32 {
         args
     };
     let Some(name) = args.first() else {
-        eprintln!("usage: fno-agent state path <target-state|run-log|events|plans|inbox|leads|scratchpad|status-sinks|worktree-log|escalations|questions|plans-dirs|plan-dir|plan-path|migrate|dir|mint-id|settings-read>");
+        eprintln!("usage: fno-agent state path <target-state|run-log|events|plans|inbox|leads|scratchpad|status-sinks|worktree-log|escalations|questions|plans-dirs|plan-dir|plan-path|migrate|trust-copy|dir|mint-id|settings-read>");
         return 2;
     };
     // `plans-dirs` is not a single-path accessor: it answers with one dir per
@@ -35,6 +35,9 @@ pub fn run(args: &[String]) -> i32 {
     // it answers a receipt, not a path (state_layout.rs).
     if name == "plans-dirs" {
         return crate::plans_dirs::run(&args[1..]);
+    }
+    if name == "trust-copy" {
+        return crate::trust_copy::run(&args[1..]);
     }
     if name == "migrate" {
         return crate::state_layout::run_migrate_cli(&args[1..]);

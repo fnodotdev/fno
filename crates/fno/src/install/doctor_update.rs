@@ -2520,6 +2520,12 @@ fn restage_plugin(resolved: &Path, failed: &mut Vec<String>, phases: &mut Vec<Ph
         );
         failed.push("post-install plugin restage".into());
     }
+    // It copies once and answers "already ran" after that.
+    let code = run_inherit(&agents_bin, &["state".into(), "trust-copy".into()]);
+    if code != 0 {
+        eprintln!("fno doctor update: WARNING: the trust store copy exited {code}; continuing");
+        failed.push("trust store copy".into());
+    }
     // A restage keeps the version; codex re-copies its plugin cache only on a
     // forced converge, so the dev-channel marker gates the refresh.
     let codex_refresh_ran = codex_channel_is_dev();

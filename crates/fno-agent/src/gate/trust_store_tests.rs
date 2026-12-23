@@ -35,29 +35,23 @@ fn each_row_lands_once() {
     }
 }
 
-/// The sandbox refuses the folder. A store that exists but may not be written
-/// must answer the same, not open read-only.
+/// A store that exists but may not be written must refuse, not open
+/// read-only, and only a user ruling is refused for it.
 #[cfg(unix)]
 #[test]
-fn a_folder_this_process_may_not_write_reads_as_bounded() {
+fn a_worker_that_may_not_write_the_folder_records_no_user_ruling() {
     use std::os::unix::fs::PermissionsExt;
-    let root = tempfile::tempdir().unwrap();
-    drop(TrustStore::open_at(root.path()).unwrap());
-    let dir = root.path().join("trust");
-    let chmod = |path: &Path, mode| {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
-    };
-    chmod(&dir.join("write.lock"), 0o400);
-    let refused = matches!(
-        TrustStore::open_at(root.path()),
-        Err(TrustError::Bounded(_))
-    );
-    chmod(&dir.join("write.lock"), 0o600);
-    // Root writes past a mode bit, so there the arm proves nothing.
-    assert!(refused || nix_is_root());
-}
-
-#[cfg(unix)]
-fn nix_is_root() -> bool {
-    unsafe { libc::geteuid() == 0 }
+    // SAFETY: geteuid has no preconditions. Root ignores the mode bits.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let env = crate::law_match::scope_tests::DoorEnv::new();
+    assert_eq!(ruling_refusal(Some("chat_attested")), None);
+    let lock = env.0.path().join("trust/write.lock");
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
+    for user in ["operator", "chat_attested"] {
+        let refusal = ruling_refusal(Some(user)).expect("refuses");
+        assert!(refusal.contains("exact words"), "{refusal}");
+    }
+    assert_eq!(ruling_refusal(Some("agent")), None);
 }

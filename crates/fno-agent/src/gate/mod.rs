@@ -131,6 +131,7 @@ pub(crate) mod test_run_pins;
 pub mod test_smoke;
 pub mod test_smoke_discovery;
 pub mod test_smoke_registry;
+pub(crate) mod trust_copy;
 pub mod trust_store;
 pub mod verify_advise;
 pub mod verify_evidence;
