@@ -40,9 +40,8 @@ impl World {
                 "audience": "internal", "why": "w", "done_means": "d", "parent": parent,
                 "created_at": "2026-01-01T00:00:00+00:00",
             });
-            for (key, value) in extra.as_object().unwrap() {
-                row[key] = value.clone();
-            }
+            let extra = extra.as_object().unwrap().clone();
+            row.as_object_mut().unwrap().extend(extra);
             row
         };
         vec![
@@ -102,7 +101,23 @@ pub(crate) fn stored(graph: &Path) -> Vec<Value> {
 
 fn status_of(graph: &Path, id: &str) -> String {
     let row = graph_store::read_one(graph, id).unwrap().unwrap();
-    row["status"].as_str().unwrap().to_string()
+    let status = RowFacts::of(&row).unwrap().status().as_str();
+    status.unwrap().to_string()
+}
+
+fn title_of(graph: &Path, id: &str) -> String {
+    let row = graph_store::read_one(graph, id).unwrap().unwrap();
+    let title = RowFacts::of(&row).unwrap().title().as_str();
+    title.unwrap().to_string()
+}
+
+fn retitle(rows: &mut [Value], id: &str, title: &str) {
+    let row = rows
+        .iter_mut()
+        .find(|row| RowFacts::id_of(row) == Some(id))
+        .unwrap();
+    let object = row.as_object_mut().unwrap();
+    object.insert("title".into(), title.into());
 }
 
 /// Plan a title change over the scoped rows and hold it unpublished.
@@ -113,8 +128,7 @@ fn held_write(graph: &Path, node: &str) -> (MutateInput, MutateSnapshot) {
     };
     let (base_version, snapshot) = read_scoped(graph, &ask).unwrap().unwrap();
     let mut entries = snapshot.rows.clone();
-    let at = entries.iter().position(|row| row["id"] == node).unwrap();
-    entries[at]["title"] = json!("renamed");
+    retitle(&mut entries, node, "renamed");
     let derive = snapshot.scope.as_ref().map(|scope| &scope.derive);
     let input = MutateInput {
         plan_rungs: Some(graph_store::plan_rungs(&entries, derive, Some(node))),
@@ -135,17 +149,13 @@ fn a_scoped_write_refuses_when_any_row_it_read_moved_and_ignores_the_rest() {
         })
         .unwrap();
     };
-    let rename = |rows: &mut Vec<Value>, id: &str| {
-        let at = rows.iter().position(|row| row["id"] == id).unwrap();
-        rows[at]["title"] = json!("moved");
-    };
     let publish = |graph: &Path, (input, snapshot): (MutateInput, MutateSnapshot)| {
         graph_store::locked_mutate_snapshot(graph, input, snapshot, Duration::from_secs(5))
     };
 
     let graph = world.graph("sibling");
     let write = held_write(&graph, "x-000b");
-    edit(&graph, &|rows| rename(rows, "x-000a"));
+    edit(&graph, &|rows| retitle(rows, "x-000a", "moved"));
     assert!(matches!(publish(&graph, write), Err(StoreError::Conflict)));
 
     let graph = world.graph("new-child");
@@ -157,13 +167,10 @@ fn a_scoped_write_refuses_when_any_row_it_read_moved_and_ignores_the_rest() {
 
     let graph = world.graph("unrelated");
     let write = held_write(&graph, "x-000b");
-    edit(&graph, &|rows| rename(rows, "x-0012"));
+    edit(&graph, &|rows| retitle(rows, "x-0012", "moved"));
     publish(&graph, write).expect("a row this write never read does not refuse it");
-    let title = |id: &str| graph_store::read_one(&graph, id).unwrap().unwrap()["title"].clone();
-    assert_eq!(
-        (title("x-000b"), title("x-0012")),
-        (json!("renamed"), json!("moved"))
-    );
+    assert_eq!(title_of(&graph, "x-000b"), "renamed");
+    assert_eq!(title_of(&graph, "x-0012"), "moved");
 }
 
 #[test]

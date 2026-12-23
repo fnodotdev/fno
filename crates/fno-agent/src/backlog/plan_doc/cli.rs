@@ -594,17 +594,13 @@ fn run_reconcile_status(rest: &[String]) -> i32 {
         }
     };
     let arrow = if apply { "->" } else { "would ->" };
+    let mut plans = Vec::new();
     for change in result["changes"].as_array().into_iter().flatten() {
         let cell = |i: usize| change[i].as_str().unwrap_or_default().to_string();
         println!("  {}: {} {arrow} {}", file_name(&cell(0)), cell(1), cell(2));
+        plans.push(cell(0));
     }
     if apply {
-        let plans: Vec<String> = result["changes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|change| change[0].as_str().map(str::to_string))
-            .collect();
         refresh_nodes(&plans);
     }
     for warn in result["warnings"].as_array().into_iter().flatten() {
