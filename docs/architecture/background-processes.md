@@ -89,7 +89,7 @@ The gated table: one row per arm the readout can show. The scheduler cell is the
 | `slot_cutover` | `daemon` | `fno agent internal runtime daemon` | switches to a globally declared managed Claude account when the proven account is low or exhausted | 120 s |
 | `slot_login_health` | `daemon` | `fno agent internal runtime daemon` | health-checks every shared-slot managed Claude login and raises one operator notice when one dies | 120 s |
 | `merge_close` | `daemon` | `fno agent internal runtime daemon` | merge-close sweeps | 900 s |
-| `merged_not_live` | `daemon` | `fno agent internal runtime daemon` | installs the CI-published build and restarts the daemon when a merged crates/ change stays out of the deployed build for one publish cycle | 600 s |
+| `merged_not_live` | `daemon` | `fno agent internal runtime daemon` | installs the CI-published build and restarts the daemon when a merged crates/ change stays out of the deployed build for one publish cycle and the daemon has been up 2 hours | 600 s |
 | `board_render` | `daemon` | `fno agent internal runtime daemon` | renders graph.md plus every configured board target once per moved store version, the render-views command bounded at 300 s | 300 s |
 | `team_ledger` | `daemon` | `fno agent internal runtime daemon` | renders rundown.html | 300 s |
 | `lead_eval` | `daemon` | `fno agent internal runtime daemon` | writes missing eval parts for ended Claude leads | 600 s |
@@ -122,7 +122,7 @@ Each daemon pass enters `arm_pass::Gate` with its arm name and interval. The gat
 
 Choose the lane in `runtime/arm_pass.rs` before adding an arm. Wake arms never wait for a CPU share and keep exact graph reads. Background arms wait for their share and can accept graph rows held for 180 seconds. Exact background arms wait for their share but keep exact reads. An arm that deletes, stops, merges or reverts belongs in the exact lane. Unknown names default to exact background until their effects are reviewed.
 
-The background share targets 0.40 cores for the daemon, with a floor of 0.08 cores for background work. Cheap arms keep their interval. Expensive passes wait in proportion to their CPU cost. An arm that someone waits on has a longest wait, set by `ceiling` in `runtime/arm_pass.rs`. Wake arms and the arms that carry your questions wait 60 seconds at most. `ci_tier` and `merge_queue` wait twice their interval. No ceiling is shorter than the arm's own interval. Every other arm waits as long as its share needs. A skipped pass reports `skip_reason: cpu_budget` at its normal interval. That row means the arm is held by its share, rather than stale.
+The background share targets 0.40 cores for the daemon, with a floor of 0.08 cores for background work. Cheap arms keep their interval. Expensive passes wait in proportion to their CPU cost. An arm that someone waits on has a longest wait, set by `ceiling` in `runtime/arm_pass.rs`. Wake arms and the arms that carry your questions wait 60 seconds at most. `ci_tier` and `merge_queue` wait twice their interval. `pr_idle` and `retirement_sweep` wait 2 hours at most. No ceiling is shorter than the arm's own interval. Every other arm waits as long as its share needs. A skipped pass reports `skip_reason: cpu_budget` at its normal interval. That row means the arm is held by its share, rather than stale.
 
 Exact graph reads match the current content token and expire after 120 seconds. Only background passes accept a changed token for up to 180 seconds. Requests and wake arms retain the exact rule. An unreadable graph remains an error.
 
