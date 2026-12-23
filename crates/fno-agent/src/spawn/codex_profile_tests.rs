@@ -162,6 +162,7 @@ fn every_bounded_argv_lane_carries_the_profile_and_no_older_setting() {
         CodexProvider.resume_argv(&resume),
         pane.wrapped,
     ];
+    IN_FORCE.set(false);
     for fenced in lanes {
         let is_flag = |token: &&String| *token != "--";
         let flags: Vec<&String> = fenced.iter().take_while(is_flag).collect();

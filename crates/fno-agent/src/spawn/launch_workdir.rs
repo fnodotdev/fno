@@ -308,7 +308,7 @@ pub(crate) fn ensure_node_workdir(
 pub(crate) enum TargetWorkdirError {
     #[error("node {node}: {reason}")]
     Held { node: String, reason: String },
-    #[error("node {node}: target worktree disappeared before the worker started: {}", path.display())]
+    #[error("node {node}: target worktree disappeared before the worker started: {}", .path.display())]
     Gone { node: String, path: PathBuf },
 }
 
