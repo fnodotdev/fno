@@ -158,21 +158,15 @@ fn readiness_json(r: &crate::codex_daemon_readiness::CodexDaemonReadiness) -> se
     })
 }
 
+/// How long the server gets for one answer. The restart holds its lock across
+/// these reads, so a server that never answers must not hold it for good.
+const ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Walk `thread/loaded/list` page by page, then `thread/read` each id.
 /// A thread that answers with an unreadable cwd or status reads `None`s -
 /// the refusal classifier decides. Bounded paging, same cap as the loaded
 /// roster's own walker.
 pub(crate) async fn snapshot_threads(socket: &Path) -> Result<Vec<SnapshotThread>, String> {
-    tokio::time::timeout(SNAPSHOT_LIMIT, snapshot_threads_unbounded(socket))
-        .await
-        .unwrap_or_else(|_| Err("the server stopped answering the thread reads".to_string()))
-}
-
-/// The restart holds its lock across this read, so a server that accepts and
-/// never answers must not hold every later restart with it.
-const SNAPSHOT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
-
-async fn snapshot_threads_unbounded(socket: &Path) -> Result<Vec<SnapshotThread>, String> {
     let (mut sink, mut stream) = connect_app_server(socket)
         .await
         .map_err(|e| format!("connect: {e}"))?;
@@ -185,8 +179,10 @@ async fn snapshot_threads_unbounded(socket: &Path) -> Result<Vec<SnapshotThread>
         ))
         .await
         .map_err(|e| format!("send: {e}"))?;
-        let raw = read_until_id(&mut stream, &serde_json::json!(request_id))
+        let id_sent = serde_json::json!(request_id);
+        let raw = tokio::time::timeout(ANSWER_LIMIT, read_until_id(&mut stream, &id_sent))
             .await
+            .unwrap_or(Err("no answer in time"))
             .map_err(|e| format!("read: {e}"))?;
         let (page, next_cursor) =
             parse_loaded_list_response(&raw).map_err(|e| format!("loaded list: {e:?}"))?;
@@ -204,8 +200,10 @@ async fn snapshot_threads_unbounded(socket: &Path) -> Result<Vec<SnapshotThread>
         ))
         .await
         .map_err(|e| format!("send: {e}"))?;
-        let raw = read_until_id(&mut stream, &serde_json::json!(request_id))
+        let id_sent = serde_json::json!(request_id);
+        let raw = tokio::time::timeout(ANSWER_LIMIT, read_until_id(&mut stream, &id_sent))
             .await
+            .unwrap_or(Err("no answer in time"))
             .map_err(|e| format!("read: {e}"))?;
         threads.push(SnapshotThread {
             id,
