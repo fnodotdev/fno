@@ -424,7 +424,7 @@ fn r_board(
 
 /// The lead's own undispositioned operator turns (law d-2d9ee096): the queue
 /// payload for the session this beat runs in, resolved the same way
-/// `fno inbox operator status` resolves it. Unreadable is a named failure,
+/// `fno inbox user status` resolves it. Unreadable is a named failure,
 /// never a zero. The read rides the reading closure inline: a named `fn`
 /// signature would add one more String-error alias the R6 ratchet refuses.
 
@@ -2292,7 +2292,7 @@ fn render_lines_with(
                 lines.push(text);
                 if age.is_some_and(|s| s > 86_400) {
                     lines.push(
-                        "operator turns ATTENTION: oldest undispositioned turn is past 24h; disposition it before the tick ends (fno inbox operator list)".into(),
+                        "operator turns ATTENTION: oldest undispositioned turn is past 24h; disposition it before the tick ends (fno inbox user list)".into(),
                     );
                 }
                 if let Some(excerpt) = v

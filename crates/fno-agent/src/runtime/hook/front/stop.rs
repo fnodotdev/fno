@@ -1342,7 +1342,7 @@ fn operator_capture_nudge(args: &[String]) -> i32 {
     // A failed read is not silence.
     if rc != 0 {
         crate::hook::emit_line(&format!(
-            "## Operator capture\n\ncould not be read ({}). Run `fno inbox operator status` directly.",
+            "## Operator capture\n\ncould not be read ({}). Run `fno inbox user status` directly.",
             failure.borrow()
         ));
         return 0;
@@ -1380,7 +1380,7 @@ fn operator_capture_text(payload: &str) -> Option<String> {
     }
     let Some(p) = objs.iter().find(|o| o.contains_key("depth")) else {
         return (!objs.is_empty()).then(|| {
-            "## Operator capture\n\nread returned a JSON object with no depth key; run `fno inbox operator status` directly.".to_string()
+            "## Operator capture\n\nread returned a JSON object with no depth key; run `fno inbox user status` directly.".to_string()
         });
     };
     #[derive(Deserialize, Default)]
@@ -1428,7 +1428,7 @@ fn operator_capture_text(payload: &str) -> Option<String> {
             parts.join(", ")
         ));
     }
-    text.push_str("\nDisposition each before the tick ends: record with `fno backlog idea --audience internal --why ... --done-means ... --source-kind operator_request`, `fno backlog capture add`, or `fno inbox decide \"<subject>\" \"<decision>\" --audience internal --why \"<why>\"` (the law door `fno inbox decisions set` records only when the ruling retires a live law), then `fno inbox operator ack <turn-id> --outcome law:<id>|capture:<fu-id>|node:<id>|nothing`.");
+    text.push_str("\nDisposition each before the tick ends: record with `fno backlog idea --audience internal --why ... --done-means ... --source-kind operator_request`, `fno backlog capture add`, or `fno inbox decide \"<subject>\" \"<decision>\" --audience internal --why \"<why>\"` (the law door `fno inbox decisions set` records only when the ruling retires a live law), then `fno inbox user ack <turn-id> --outcome law:<id>|capture:<fu-id>|node:<id>|nothing`.");
     if !excerpt.is_empty() {
         text.push_str(&format!("\n\nOldest: {excerpt}"));
     }

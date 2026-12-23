@@ -3,7 +3,7 @@
 //!
 //! The transcript is the ingest source, not the system of record: every turn
 //! is held here as it is seen, keyed by turn id, and the ack ledger
-//! (`<capture-dir>/<session>.jsonl`, written by `fno inbox operator ack`)
+//! (`<capture-dir>/<session>.jsonl`, written by `fno inbox user ack`)
 //! disposes them. A per-session scan cursor
 //! (`<capture-dir>/<session>.scan.json`, a deletable cache) remembers how far
 //! the last read got, so no turn is lost to distance from EOF and later reads
@@ -565,7 +565,7 @@ impl ResolveError {
         }
     }
 
-    /// The `fno inbox operator` wording, byte-equal to the retired Python leg.
+    /// The `fno inbox user` wording, byte-equal to the retired Python leg.
     fn cli_message(&self) -> String {
         match self {
             Self::NoIdentity => "no resolvable session identity (FNO_OPERATOR_SESSION_ID or a harness session)".to_string(),
@@ -754,7 +754,7 @@ fn status_view_json(payload: &QueuePayload) -> String {
     })
 }
 
-/// `fno inbox operator status --json`, read in process. `pin` answers an
+/// `fno inbox user status --json`, read in process. `pin` answers an
 /// `FNO_OPERATOR_*` key before the environment does.
 pub(crate) fn status_json(
     pin: &impl Fn(&str) -> Option<String>,
@@ -803,7 +803,7 @@ fn render_status(payload: &QueuePayload, json_out: bool) {
     }
 }
 
-/// `fno inbox operator list`: the pending turns, oldest first, cut to `limit`.
+/// `fno inbox user list`: the pending turns, oldest first, cut to `limit`.
 fn render_list(payload: &QueuePayload, json_out: bool, limit: Option<usize>, now_epoch: f64) {
     if let Some(report) = skip_report(&payload.skipped) {
         eprintln!("{report}");
@@ -831,7 +831,7 @@ fn render_list(payload: &QueuePayload, json_out: bool, limit: Option<usize>, now
 /// [--transcript <path>] [--capture-dir <dir>] [--render status|list [--json]
 /// [--limit <n>]]`. A missing flag resolves like its `FNO_OPERATOR_*` pin,
 /// then from the ambient identity. Without `--render` stdout is the raw
-/// queue payload; `--render` prints the `fno inbox operator` answer the front
+/// queue payload; `--render` prints the `fno inbox user` answer the front
 /// door execs this for.
 pub fn run(args: &[String]) -> i32 {
     const USAGE: &str = "usage: compaction operator-turns [--session <id>] [--transcript <path>] [--capture-dir <dir>] [--render status|list [--json] [--limit <n>] [--all [--since <YYYY-MM-DD>]]] [--render requests [--json] [--since <YYYY-MM-DD>] [--top <n>]]";
@@ -1012,7 +1012,7 @@ pub(crate) fn all_asks_inputs<'a>(
     })
 }
 
-/// `fno inbox operator list --all`: the cross-session asks view. The capture
+/// `fno inbox user list --all`: the cross-session asks view. The capture
 /// dir enumerates every scanned session (both harnesses), the You walk
 /// pairs each typed turn with its reply, and the ack ledger decides the
 /// state; pending rows pin first, the rest sort newest first.
@@ -1074,7 +1074,7 @@ fn run_all_asks(
     0
 }
 
-/// `fno inbox operator requests`: each ask across sessions once, merged when
+/// `fno inbox user requests`: each ask across sessions once, merged when
 /// repeated, highest rank first. `--since` defaults to the last
 /// `WINDOW_DAYS` days. JSON prints the rows on stdout and the skip counts as
 /// one JSON line on stderr.
@@ -1142,7 +1142,7 @@ fn run_requests(json_out: bool, since: Option<String>, top: Option<String>) -> i
 }
 
 /// CLI entry: `fno-agent compaction ack <turn> --outcome <o> [--why <w>]`,
-/// the native answer behind `fno inbox operator ack`. `--session`, `--turn` and
+/// the native answer behind `fno inbox user ack`. `--session`, `--turn` and
 /// `--capture-dir` pin what the resolver would otherwise find. The row and
 /// the refusals print as the retired Python command printed them.
 pub fn run_ack(args: &[String]) -> i32 {
@@ -1310,7 +1310,7 @@ pub(crate) enum RefError {
     },
 }
 
-/// The write behind `fno inbox operator ack`. The kinds are law, capture, node
+/// The write behind `fno inbox user ack`. The kinds are law, capture, node
 /// and answer; `nothing` stands alone. An answer ack also records one
 /// `user_ask_answered` row in the machine question index, which is what the
 /// attention arm folds into the file sink as a closed line.
@@ -1350,7 +1350,7 @@ pub fn ack_turn(
     if !open.iter().any(|id| id == turn_id) && !acked.contains(turn_id) {
         if open.is_empty() {
             return Err(format!(
-                "turn id {turn_id:?} is not an open turn: this session has no open turns. Run `fno inbox operator list` to scan the queue, then ack an id it lists"
+                "turn id {turn_id:?} is not an open turn: this session has no open turns. Run `fno inbox user list` to scan the queue, then ack an id it lists"
             ));
         }
         let mut ranked: Vec<(usize, &String)> = open

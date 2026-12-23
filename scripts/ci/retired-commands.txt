@@ -30,7 +30,7 @@ fno agent audit restart|fno restart|user law D1103
 fno do loops|fno agent loop control|one spelling per command
 fno backlog decide|fno inbox decide|one spelling per command
 fno backlog decisions|fno inbox decisions|one spelling per command
-fno inbox user|fno inbox operator|one spelling per command
+fno inbox operator|fno inbox user|the user and operator vocabulary page
 fno test|fno doctor test|d-df6c29a6
 fno workspace|fno agent workspace|d-cf2d6fe1
 fno project|fno config project|d-344fe242

@@ -508,7 +508,7 @@ enum Role {
     /// `fno inbox decide ...`: the native decide record command, classified
     /// beside the law commands.
     InboxDecide(Vec<OsString>),
-    /// `fno inbox operator|operator status`: the native queue read; the carried
+    /// `fno inbox user|operator status`: the native queue read; the carried
     /// tail is the `fno-agent compaction` argv.
     InboxUser(Vec<OsString>),
     /// Every other `fno inbox ...` argv: the group and command help pages and

@@ -1288,7 +1288,7 @@ fn correction_gate(cwd: &Path, fire: &Fire) -> Option<String> {
     Some(format!(
         "operator turn {} reads as a {} and is undispositioned: \"{}\". {law} Record it with \
          `fno backlog idea --source-kind operator_request`, `fno backlog capture add`, or \
-         `fno inbox decisions set`, then run `fno inbox operator ack {} \
+         `fno inbox decisions set`, then run `fno inbox user ack {} \
          --outcome law:<id>|capture:<fu-id>|node:<id>|nothing` before this turn ends.",
         turn.turn_id, turn.kind, turn.excerpt, turn.turn_id
     ))

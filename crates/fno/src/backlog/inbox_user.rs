@@ -1,4 +1,4 @@
-//! Native `fno inbox operator` commands, the hidden `fno inbox operator` spelling
+//! Native `fno inbox user` commands, the hidden `fno inbox operator` spelling
 //! of the same group, and `fno inbox peers`.
 //!
 //! The queue reader lives in the runtime crate as `fno-agent compaction
@@ -18,7 +18,7 @@ const NATIVE_USER_COMMANDS: &[(&str, &[&str], &[&str])] = &[
     ("requests", &["--json", "-J"], &["--top"]),
 ];
 
-/// Classify `fno inbox operator|operator <command> ...`: `Some(argv)` is the argv
+/// Classify `fno inbox user|operator <command> ...`: `Some(argv)` is the argv
 /// tail for `fno-agent compaction`, `None` forwards to Python.
 pub fn classify_inbox_user(args: &[OsString]) -> Option<Vec<OsString>> {
     if args.len() < 3 || args[0].to_str()? != "inbox" {
@@ -337,7 +337,7 @@ pub fn classify_inbox_menu(args: &[OsString]) -> Option<InboxMenu> {
         });
     }
     Some(match first {
-        "user" => group_menu("fno inbox operator", USER_ABOUT, USER_COMMANDS, &words[1..]),
+        "user" => group_menu("fno inbox user", USER_ABOUT, USER_COMMANDS, &words[1..]),
         "operator" => group_menu("fno inbox operator", USER_ABOUT, USER_COMMANDS, &words[1..]),
         "approvals" => group_menu(
             "fno inbox approvals",

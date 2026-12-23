@@ -10,7 +10,7 @@ Not for: how the config wizard runs or how the inbox queue is acked. Those live 
 
 The words carry different meanings, and the difference is load-bearing. This page is the one place that says what each word means, so nobody fixes a wording gripe with a repo-wide substitution.
 
-**User** is who we are talking to: the human on the other side. `config.user.name` is what the machine calls them, and `display_name()` in `crates/fno-agent/src/backlog/birth.rs` is the one reader: configured name, else `git config user.name`, else "you". Set the name with `fno config set user.name <name>`. The first-run wizard asks for it. The human's own queue command is `fno inbox operator`. The pre-rename spelling `fno inbox operator` still works as a hidden alias.
+**User** is who we are talking to: the human on the other side. `config.user.name` is what the machine calls them, and `display_name()` in `crates/fno-agent/src/backlog/birth.rs` is the one reader: configured name, else `git config user.name`, else "you". Set the name with `fno config set user.name <name>`. The first-run wizard asks for it. The human's own queue command is `fno inbox user`. The pre-rename spelling `fno inbox operator` still works as a hidden alias.
 
 **Superuser** is the authority an agent can never synthesize for itself. Every live string, gate, doc and skill spells it superuser. `--authority operator` stays the wire value that opens the superuser lane.
 
@@ -18,7 +18,7 @@ The words carry different meanings, and the difference is load-bearing. This pag
 
 ## Why user and superuser must stay separate
 
-The AGENTS.md pitfall needs both words to say what it says. It reads: "`fno mail send` injects as user-shaped text, indistinguishable from superuser typing." A flat rename collapses the human being addressed into the authority being claimed. The sentence that warns about confusing them then stops warning about anything.
+The AGENTS.md pitfall needs both words to say what it says. It reads: "`fno agent mail send` injects as user-shaped text, indistinguishable from superuser typing." A flat rename collapses the human being addressed into the authority being claimed. The sentence that warns about confusing them then stops warning about anything.
 
 ## The senses of `operator`
 
@@ -40,7 +40,7 @@ Each phrasing below was weighed against the table during the authority rename an
 
 - **operator ruling** - a dated decision citation ("operator ruling 2026-08-13"). It records who ruled. It is history, not a live gate. New rulings say superuser in their prose.
 - **operator override** - config precedence the human set (`EVENTS_SCHEMA_PATH`, `FNO_AGENT_BIN`). It names a setting, not the authority a gate checks.
-- **queue lanes** - the lead board's `operator-request` lane, the `fno inbox operator` queue's internal `operator lane` file name, and the origin-keyed voter lane. They hang off the wire value and the stored rows.
+- **queue lanes** - the lead board's `operator-request` lane, the `fno inbox user` queue's internal `operator lane` file name, and the origin-keyed voter lane. They hang off the wire value and the stored rows.
 - **`operator` typing** for pane provenance - keystroke provenance in `mux_cli.rs`, not the mail-probe warning. The mail-probe pitfall family says superuser typing.
 
 ## A deliberate omission
@@ -65,7 +65,7 @@ The user said it on 2026-09-27: "i think of workspaces as an object that houses 
 
 The address sense in skill prose is `user`. `scripts/ci/check-operator-address.sh` prevents drift.
 
-Read the tables first. Every row except the authority sense, which is done, is out of scope by decision, not by oversight. A rename of the address sense goes through the native reader `display_name()` in `crates/fno-agent/src/backlog/birth.rs`, the three address strings that use it, and the `fno inbox operator` command. It does not touch the reserved senses, the wire values, the graph rows, the shipped config keys, or the shell homonym.
+Read the tables first. Every row except the authority sense, which is done, is out of scope by decision, not by oversight. A rename of the address sense goes through the native reader `display_name()` in `crates/fno-agent/src/backlog/birth.rs`, the three address strings that use it, and the `fno inbox user` command. It does not touch the reserved senses, the wire values, the graph rows, the shipped config keys, or the shell homonym.
 
 ## Role vocabulary
 

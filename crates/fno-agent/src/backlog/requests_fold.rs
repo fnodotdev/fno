@@ -1,4 +1,4 @@
-//! The requests read model behind `fno inbox operator requests`: each of the
+//! The requests read model behind `fno inbox user requests`: each of the
 //! operator's asks across sessions, merged when repeated, with a count, its
 //! node, the node's state and a rank.
 //!

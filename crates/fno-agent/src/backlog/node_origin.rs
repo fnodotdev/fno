@@ -134,7 +134,7 @@ pub(crate) fn resolve(
             Ok(turns) if turns.seen > 0 => (RequestOrigin::OperatorRequest, None),
             Ok(_) => (
                 RequestOrigin::Unknown,
-                Some("refused: --source-kind operator_request needs an operator turn on record in this session's transcript (an acked turn still counts; fno inbox operator status reads the queue). The stamp is the only evidence behind operator standing. File your own finding with --source-kind organic, or --source-kind from_observation with --origin-evidence. File an operator ask from the session the operator typed it into, and ack the turn after its last node.".to_string()),
+                Some("refused: --source-kind operator_request needs an operator turn on record in this session's transcript (an acked turn still counts; fno inbox user status reads the queue). The stamp is the only evidence behind operator standing. File your own finding with --source-kind organic, or --source-kind from_observation with --origin-evidence. File an operator ask from the session the operator typed it into, and ack the turn after its last node.".to_string()),
             ),
             Err(why) => (
                 RequestOrigin::Unknown,

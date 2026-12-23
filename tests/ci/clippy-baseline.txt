@@ -2278,10 +2278,9 @@ crates/fno-agent/src/client_commands.rs	clippy::indexing_slicing	assert_eq!(rows
 crates/fno-agent/src/client_commands.rs	clippy::indexing_slicing	assert_eq!(rows[0]["name"], "cx");
 crates/fno-agent/src/client_commands.rs	clippy::indexing_slicing	assert_eq!(rows[0]["provider"], "claude");
 crates/fno-agent/src/client_commands.rs	clippy::indexing_slicing	assert_eq!(rows[0]["provider"], "newharness");
-crates/fno-agent/src/client_commands.rs	clippy::indexing_slicing	eprintln!("fno agent recover: failed to exec {}: {err}", plan.argv[0]);
-crates/fno-agent/src/client_commands.rs	clippy::indexing_slicing	eprintln!("fno agent recover: {} CLI not on PATH", plan.argv[0]);
-crates/fno-agent/src/client_commands.rs	clippy::indexing_slicing	eprintln!("fno agent resume: failed to exec {}: {err}", argv[0]);
-crates/fno-agent/src/client_commands.rs	clippy::indexing_slicing	eprintln!("fno agent resume: {} CLI not on PATH", argv[0]);
+crates/fno-agent/src/client_commands.rs	clippy::indexing_slicing	plan.argv[0]
+crates/fno-agent/src/client_commands.rs	clippy::indexing_slicing	argv[0]
+crates/fno-agent/src/client_commands.rs	clippy::indexing_slicing	eprintln!("fno agent session resume: {} CLI not on PATH", argv[0]);
 crates/fno-agent/src/client_commands.rs	clippy::indexing_slicing	exec["host_mode"] = json!("exec");
 crates/fno-agent/src/client_commands.rs	clippy::indexing_slicing	exec_command.args(&argv[1..]);
 crates/fno-agent/src/client_commands.rs	clippy::indexing_slicing	exec_command.args(&plan.argv[1..]);
@@ -3897,7 +3896,7 @@ crates/fno-agent/src/gate/evidence.rs	clippy::indexing_slicing	assert_eq!(rows[0
 crates/fno-agent/src/gate/evidence.rs	clippy::indexing_slicing	assert_eq!(rows[0]["out_head"], "hi");
 crates/fno-agent/src/gate/evidence.rs	clippy::indexing_slicing	claims[0]
 crates/fno-agent/src/gate/evidence.rs	clippy::indexing_slicing	failures[0]
-crates/fno-agent/src/gate/evidence.rs	clippy::indexing_slicing	failures[0].contains("fno backlog decisions d-deadbeef"),
+crates/fno-agent/src/gate/evidence.rs	clippy::indexing_slicing	failures[0].contains("fno inbox decisions d-deadbeef"),
 crates/fno-agent/src/gate/evidence.rs	clippy::indexing_slicing	failures[0].contains(&dir.path().to_string_lossy().to_string()),
 crates/fno-agent/src/gate/evidence.rs	clippy::indexing_slicing	rows[0]["cmd"].as_str().unwrap_or_default()
 crates/fno-agent/src/gate/evidence.rs	clippy::let_underscore_must_use	let _ = child.kill();
@@ -4494,12 +4493,12 @@ crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert!(first_cal
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert!(next_calls[1].contains(&"send".to_string()));
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert!(resume[5].starts_with("Automatic retry from the fno daemon pr-nudge arm"));
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert!(text_runner_calls[0].contains(&"do".to_string()));
-crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(&calls[0][6..8], &["--from-name", NUDGE_SENDER]);
+crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(&calls[0][1..4], &["agent", "session", "resume"]);
+crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(calls[0][4], r.session_id);
+crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(calls[0][5], "--message");
+crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(&calls[0][7..9], &["--from-name", NUDGE_SENDER]);
+crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	let text = &calls[0][6];
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(&resume[resume.len() - 2..], &["--from-name", NUDGE_SENDER]);
-crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(calls[0][1], "agents");
-crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(calls[0][2], "resume");
-crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(calls[0][3], r.session_id);
-crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(calls[0][4], "--message");
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(ev["data"]["action"], serde_json::json!("resume"));
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(ev["data"]["delivered"], serde_json::json!(false));
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(ev["data"]["delivered"], serde_json::json!(true));
@@ -4530,7 +4529,6 @@ crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	if argv.len() > 4
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	let bin = argv[0].clone();
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	let mail = &text_runner_calls[1];
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	let rest: Vec<String> = argv[1..].to_vec();
-crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	let text = &calls[0][5];
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	open[0].text
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	open[0].text.contains("pr-nudge: dead worker on x-node"),
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	planned[0].1, "mail",
@@ -5465,7 +5463,7 @@ crates/fno-agent/src/runtime/arm_repair.rs	clippy::too_many_lines	fn entry(
 crates/fno-agent/src/runtime/arm_watch.rs	clippy::too_many_lines	pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
 crates/fno-agent/src/runtime/attach.rs	clippy::indexing_slicing	command.args(&argv[1..]);
 crates/fno-agent/src/runtime/attach.rs	clippy::indexing_slicing	command.args(&plan.argv[1..]);
-crates/fno-agent/src/runtime/attach.rs	clippy::indexing_slicing	eprintln!("fno agent attach: failed to exec {}: {err}", argv[0]);
+crates/fno-agent/src/runtime/attach.rs	clippy::indexing_slicing	argv[0]
 crates/fno-agent/src/runtime/attach.rs	clippy::indexing_slicing	eprintln!("{} not on PATH", argv[0]);
 crates/fno-agent/src/runtime/attach.rs	clippy::indexing_slicing	if !which_on_path(&argv[0]) {
 crates/fno-agent/src/runtime/attach.rs	clippy::indexing_slicing	let mut command = std::process::Command::new(&argv[0]);
@@ -5632,8 +5630,8 @@ crates/fno-agent/src/runtime/boot_revival.rs	clippy::too_many_lines	pub(crate) f
 crates/fno-agent/src/runtime/burn_watch_tests.rs	clippy::indexing_slicing	.map(|argv| argv[8].clone())
 crates/fno-agent/src/runtime/burn_watch_tests.rs	clippy::indexing_slicing	assert!(overdue[0].overdue_ms > 0);
 crates/fno-agent/src/runtime/burn_watch_tests.rs	clippy::indexing_slicing	assert_eq!(overdue[0].session_id, "s-legacy");
-crates/fno-agent/src/runtime/burn_watch_tests.rs	clippy::indexing_slicing	if argv.len() > 2 && argv[2] == "mail" {
-crates/fno-agent/src/runtime/burn_watch_tests.rs	clippy::indexing_slicing	if argv[2] == "mail" {
+crates/fno-agent/src/runtime/burn_watch_tests.rs	clippy::indexing_slicing	if argv.len() > 2 && argv[1] == "mail" {
+crates/fno-agent/src/runtime/burn_watch_tests.rs	clippy::indexing_slicing	if argv[1] == "mail" {
 crates/fno-agent/src/runtime/burn_watch.rs	clippy::indexing_slicing	let bin = argv[0].clone();
 crates/fno-agent/src/runtime/burn_watch.rs	clippy::indexing_slicing	let refs: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
 crates/fno-agent/src/runtime/burn_watch.rs	clippy::let_underscore_must_use	let _ = emitter.emit(
@@ -6421,7 +6419,7 @@ crates/fno-agent/src/runtime/event_rules.rs	clippy::indexing_slicing	&& (bytes[j
 crates/fno-agent/src/runtime/event_rules.rs	clippy::indexing_slicing	&& (lines[i + 1..]
 crates/fno-agent/src/runtime/event_rules.rs	clippy::indexing_slicing	&& lines[..i]
 crates/fno-agent/src/runtime/event_rules_tests.rs	clippy::indexing_slicing	.filter(|s| s["data"]["span_kind"] == "notify")
-crates/fno-agent/src/runtime/event_rules_tests.rs	clippy::indexing_slicing	assert!(nudges[0].reason.contains("fno backlog decide"));
+crates/fno-agent/src/runtime/event_rules_tests.rs	clippy::indexing_slicing	assert!(nudges[0].reason.contains("fno inbox decide"));
 crates/fno-agent/src/runtime/event_rules_tests.rs	clippy::indexing_slicing	assert!(nudges[0].reason.contains("why_user_escape"));
 crates/fno-agent/src/runtime/event_rules_tests.rs	clippy::indexing_slicing	assert_eq!(notifies[0]["data"]["matched_event"], "s-rig0099");
 crates/fno-agent/src/runtime/event_rules_tests.rs	clippy::indexing_slicing	assert_eq!(spans[0]["data"]["excerpt"], ask);
@@ -6825,7 +6823,7 @@ crates/fno-agent/src/runtime/gc_verify.rs	clippy::indexing_slicing	assert_eq!(js
 crates/fno-agent/src/runtime/gc_verify_tests.rs	clippy::indexing_slicing	assert_eq!(report.verified[0].session_id, "sess-a");
 crates/fno-agent/src/runtime/gc_verify_tests.rs	clippy::indexing_slicing	report.problems[0]
 crates/fno-agent/src/runtime/gc_verify.rs	clippy::indexing_slicing	report.problems[0].reason.contains("1 receipt(s) read")
-crates/fno-agent/src/runtime/gc_verify_tests.rs	clippy::indexing_slicing	report.problems[0].reason.contains("fno doctor update"),
+crates/fno-agent/src/runtime/gc_verify_tests.rs	clippy::indexing_slicing	report.problems[0].reason.contains("fno update"),
 crates/fno-agent/src/runtime/gc_verify.rs	clippy::indexing_slicing	report.problems[0].reason.contains("store absent"),
 crates/fno-agent/src/runtime/gc_verify_tests.rs	clippy::indexing_slicing	report.problems[0].reason.contains(&current_build()),
 crates/fno-agent/src/runtime/gc_verify.rs	clippy::indexing_slicing	v["reaped_at"] = serde_json::Value::String(
@@ -7128,7 +7126,8 @@ crates/fno-agent/src/runtime/keeper_revival.rs	clippy::let_underscore_must_use	l
 crates/fno-agent/src/runtime/keeper_revival.rs	clippy::too_many_lines	pub(crate) fn revive_with<P, L, K>(
 crates/fno-agent/src/runtime/keeper_revival.rs	clippy::undocumented_unsafe_blocks	|| (reaped < 0 && unsafe { libc::kill(pid as libc::pid_t, 0) } != 0);
 crates/fno-agent/src/runtime/lead_checkin.rs	clippy::indexing_slicing	assert!(capacity["gate_cpu"].is_null());
-crates/fno-agent/src/runtime/lead_checkin_tests.rs	clippy::indexing_slicing	assert!(out[0].contains("fno do loops status"), "line: {}", out[0]);
+crates/fno-agent/src/runtime/lead_checkin_tests.rs	clippy::indexing_slicing	out[0].contains("fno agent loop control status"),
+crates/fno-agent/src/runtime/lead_checkin_tests.rs	clippy::indexing_slicing	out[0]
 crates/fno-agent/src/runtime/lead_checkin_tests.rs	clippy::indexing_slicing	assert!(out[0].contains("generation 5"), "line: {}", out[0]);
 crates/fno-agent/src/runtime/lead_checkin_tests.rs	clippy::indexing_slicing	assert!(out[0].contains("tick_overdue"), "line: {}", out[0]);
 crates/fno-agent/src/runtime/lead_checkin_tests.rs	clippy::indexing_slicing	assert!(out[0].starts_with("lead_wake"), "line: {}", out[0]);
@@ -7191,8 +7190,7 @@ crates/fno-agent/src/runtime/lead_checkin.rs	clippy::indexing_slicing	lines[star
 crates/fno-agent/src/runtime/lead_checkin.rs	clippy::indexing_slicing	lines[start + 3],
 crates/fno-agent/src/runtime/lead_checkin.rs	clippy::indexing_slicing	lines[start + 4],
 crates/fno-agent/src/runtime/lead_checkin.rs	clippy::indexing_slicing	model_change = Some(args[i + 1].clone());
-crates/fno-agent/src/runtime/lead_checkin_tests.rs	clippy::indexing_slicing	out[0]
-crates/fno-agent/src/runtime/lead_checkin_tests.rs	clippy::indexing_slicing	out[0].contains("fno agent incident status"),
+crates/fno-agent/src/runtime/lead_checkin_tests.rs	clippy::indexing_slicing	out[0].contains("fno agent audit incident status"),
 crates/fno-agent/src/runtime/lead_checkin_tests.rs	clippy::indexing_slicing	out[0].contains("loop dispatch is held; merges proceed"),
 crates/fno-agent/src/runtime/lead_checkin_tests.rs	clippy::indexing_slicing	out[0].contains("merges and loops proceed"),
 crates/fno-agent/src/runtime/lead_checkin_tests.rs	clippy::indexing_slicing	out[0].contains("the breaker holds spawns, tests"),
@@ -7965,7 +7963,7 @@ crates/fno-agent/src/runtime/mail_remote.rs	clippy::indexing_slicing	Some("send"
 crates/fno-agent/src/runtime/mail_remote.rs	clippy::indexing_slicing	Some("status") => cmd_status(&args[1..]),
 crates/fno-agent/src/runtime/mail_remote_tests.rs	clippy::indexing_slicing	assert_eq!(argv[0], "ssh");
 crates/fno-agent/src/runtime/mail_remote_tests.rs	clippy::indexing_slicing	assert_eq!(argv[10], "sh");
-crates/fno-agent/src/runtime/mail_remote_tests.rs	clippy::indexing_slicing	assert_eq!(argv[11], "'agents'");
+crates/fno-agent/src/runtime/mail_remote_tests.rs	clippy::indexing_slicing	assert_eq!(argv[11], "'agent'");
 crates/fno-agent/src/runtime/mail_remote_tests.rs	clippy::indexing_slicing	assert_eq!(argv[14], "'nemo'");
 crates/fno-agent/src/runtime/mail_remote_tests.rs	clippy::indexing_slicing	assert_eq!(argv[1], "-o");
 crates/fno-agent/src/runtime/mail_remote_tests.rs	clippy::indexing_slicing	assert_eq!(argv[2], "BatchMode=yes");
@@ -8551,7 +8549,7 @@ crates/fno-agent/src/runtime/resume_gate.rs	clippy::let_underscore_must_use	let 
 crates/fno-agent/src/runtime/resume_gate.rs	clippy::let_underscore_must_use	let _ = claims::release(&session_key, &session_holder, None, None);
 crates/fno-agent/src/runtime/resume_receipt.rs	clippy::indexing_slicing	let receipt = chosen[0];
 crates/fno-agent/src/runtime/resume_receipt_tests.rs	clippy::indexing_slicing	let sid = receipt["harness_session_id"].as_str().unwrap().to_string();
-crates/fno-agent/src/runtime/resume_receipt_tests.rs	clippy::indexing_slicing	receipt["resume_argv"] = serde_json::json!(["fno", "agents", "resume", SID]);
+crates/fno-agent/src/runtime/resume_receipt_tests.rs	clippy::indexing_slicing	receipt["resume_argv"] = serde_json::json!(["fno", "agent", "session", "resume", SID]);
 crates/fno-agent/src/runtime/resume_receipt/door.rs	clippy::indexing_slicing	if bytes[i] == b'-' && bytes[i + 1] == b'g' && bytes[i + 2].is_ascii_digit() {
 crates/fno-agent/src/runtime/resume_receipt/door.rs	clippy::indexing_slicing	if end < bytes.len() && bytes[end] == b'-' {
 crates/fno-agent/src/runtime/resume_receipt/door.rs	clippy::indexing_slicing	let rest = &args[1..];
@@ -9726,7 +9724,7 @@ crates/fno-agent/src/spawn/launch_record.rs	clippy::let_underscore_must_use	let 
 crates/fno-agent/src/spawn/launch_record.rs	clippy::too_many_lines	fn segment_launches(seg: &[String], here: &mut String, out: &mut Vec<Launch>) {
 crates/fno-agent/src/spawn/launch_record_tests.rs	clippy::indexing_slicing	assert_eq!(launches[0].resume.as_deref(), Some("58b9fbe4-b512"));
 crates/fno-agent/src/spawn/launch_workdir.rs	clippy::indexing_slicing	Some("launch-workdir") => Some(run_launch_workdir(&args[1..])),
-crates/fno-agent/src/spawn/launch_workdir_tests.rs	clippy::indexing_slicing	assert_eq!(recorded[..4], ["agents", "workspace", "worktree", "ensure"]);
+crates/fno-agent/src/spawn/launch_workdir_tests.rs	clippy::indexing_slicing	assert_eq!(recorded[..4], ["agent", "workspace", "worktree", "ensure"]);
 crates/fno-agent/src/spawn/lifecycle_child_tests.rs	clippy::indexing_slicing	assert_eq!(row["launch_account"], "default");
 crates/fno-agent/src/spawn/lifecycle_child_tests.rs	clippy::indexing_slicing	assert_eq!(row["provider"], "zai");
 crates/fno-agent/src/spawn/lifecycle_child_tests.rs	clippy::indexing_slicing	assert_eq!(row["requested_model"], "glm-5.3-flash[1m]");
@@ -10419,7 +10417,7 @@ crates/fno-agent/src/spawn/spawn_gate_command.rs	clippy::too_many_lines	pub(crat
 crates/fno-agent/src/spawn/spawn_gate_command.rs	clippy::too_many_lines	pub(crate) fn reserve_spawn_gate(config_cwd: &std::path::Path, args: &[String]) -> i32 {
 crates/fno-agent/src/spawn/spawn_gate_command.rs	clippy::too_many_lines	pub(super) fn answer(cwd: Option<&std::path::Path>, payload: &Value) -> Value {
 crates/fno-agent/src/spawn/spawn_gate_lanes.rs	clippy::indexing_slicing	.is_some_and(|vacate| vacate.len() == 1 && vacate[0].as_str() == Some(row.name.as_str()));
-crates/fno-agent/src/spawn/spawn_gate_lanes_tests.rs	clippy::indexing_slicing	assert!(warnings[0].contains("fno doctor update"));
+crates/fno-agent/src/spawn/spawn_gate_lanes_tests.rs	clippy::indexing_slicing	assert!(warnings[0].contains("fno update"));
 crates/fno-agent/src/spawn/spawn_gate_lanes_tests.rs	clippy::indexing_slicing	assert!(warnings[0].contains("inconclusive"), "{warnings:?}");
 crates/fno-agent/src/spawn/spawn_gate_lanes_tests.rs	clippy::indexing_slicing	assert!(warnings[0].contains("no member measured"));
 crates/fno-agent/src/spawn/spawn_gate_lanes_tests.rs	clippy::indexing_slicing	assert!(warnings[0].contains("provider lane openai quota unmeasured"));
@@ -10436,7 +10434,7 @@ crates/fno-agent/src/spawn/spawn_gate_lanes_tests.rs	clippy::indexing_slicing	as
 crates/fno-agent/src/spawn/spawn_gate_lanes_tests.rs	clippy::indexing_slicing	assert_eq!(receipt["reader_rev"], env!("FNO_AGENT_GIT_REV"));
 crates/fno-agent/src/spawn/spawn_gate_lanes_tests.rs	clippy::indexing_slicing	assert_eq!(receipt["reason"], "account_not_logged_in");
 crates/fno-agent/src/spawn/spawn_gate_lanes_tests.rs	clippy::indexing_slicing	assert_eq!(receipt["reason"], "registry_schema");
-crates/fno-agent/src/spawn/spawn_gate_lanes_tests.rs	clippy::indexing_slicing	assert_eq!(receipt["remedy"], "fno doctor update");
+crates/fno-agent/src/spawn/spawn_gate_lanes_tests.rs	clippy::indexing_slicing	assert_eq!(receipt["remedy"], "fno update");
 crates/fno-agent/src/spawn/spawn_gate_lanes_tests.rs	clippy::indexing_slicing	assert_eq!(receipt["understood"], crate::state::REGISTRY_SCHEMA_VERSION);
 crates/fno-agent/src/spawn/spawn_gate_lanes_tests.rs	clippy::indexing_slicing	assert_eq!(receipt["writer_rev"], "writer-a");
 crates/fno-agent/src/spawn/spawn_gate_lanes_tests.rs	clippy::indexing_slicing	readings["vendor_caps"],
@@ -10556,7 +10554,7 @@ crates/fno-agent/src/spawn/spawn_watch_tests.rs	clippy::indexing_slicing	assert_
 crates/fno-agent/src/spawn/spawn_watch_tests.rs	clippy::indexing_slicing	notices.push(argv[9].clone());
 crates/fno-agent/src/spawn/spawn_watch_tests.rs	clippy::indexing_slicing	notices[0]
 crates/fno-agent/src/spawn/spawn_watch_tests.rs	clippy::indexing_slicing	notices[0].starts_with("spawn stuck: no first turn 4m"),
-crates/fno-agent/src/spawn/stale_lane.rs	clippy::indexing_slicing	let ask_cmd = format!("fno agent reap --release {}", text(&holds[0], "id"));
+crates/fno-agent/src/spawn/stale_lane.rs	clippy::indexing_slicing	text(&holds[0], "id")
 crates/fno-agent/src/spawn/stale_lane.rs	clippy::indexing_slicing	println!("{}", answer["summary"].as_str().unwrap_or(""));
 crates/fno-agent/src/spawn/subprocess_ask.rs	clippy::let_underscore_must_use	let _ = h.join();
 crates/fno-agent/src/spawn/subprocess_ask.rs	clippy::undocumented_unsafe_blocks	if pgid > 0 && pgid != unsafe { libc::getpgrp() } {
@@ -10648,7 +10646,8 @@ crates/fno-agent/tests/arm_watch.rs	clippy::indexing_slicing	assert!(sends[0].1.
 crates/fno-agent/tests/arm_watch.rs	clippy::indexing_slicing	assert!(sends[0].1.contains("3h29m"), "{}", sends[0].1);
 crates/fno-agent/tests/arm_watch.rs	clippy::indexing_slicing	assert!(sends[0].1.contains("66853"), "{}", sends[0].1);
 crates/fno-agent/tests/arm_watch.rs	clippy::indexing_slicing	assert!(sends[0].1.contains("backlog advance"), "{}", sends[0].1);
-crates/fno-agent/tests/arm_watch.rs	clippy::indexing_slicing	assert!(sends[0].1.contains("fno agent status"), "{}", sends[0].1);
+crates/fno-agent/tests/arm_watch.rs	clippy::indexing_slicing	sends[0].1.contains("fno agent session status"),
+crates/fno-agent/tests/arm_watch.rs	clippy::indexing_slicing	sends[0].1
 crates/fno-agent/tests/arm_watch.rs	clippy::indexing_slicing	assert!(sends[0].1.contains("lead_wake"), "{}", sends[0].1);
 crates/fno-agent/tests/arm_watch.rs	clippy::indexing_slicing	assert!(sends[0].1.contains("no lead on scope"), "{}", sends[0].1);
 crates/fno-agent/tests/arm_watch.rs	clippy::indexing_slicing	assert_eq!(first, rows[0].line.trim());
@@ -12914,7 +12913,7 @@ crates/fno/src/ui/client_tests/feed_view_tests.rs	clippy::indexing_slicing	asser
 crates/fno/src/ui/client_tests/feed_view_tests.rs	clippy::indexing_slicing	assert!(lines[5].contains("x-a"));
 crates/fno/src/ui/client_tests/feed_view_tests.rs	clippy::indexing_slicing	assert!(lines[5].trim().is_empty());
 crates/fno/src/ui/client_tests/feed_view_tests.rs	clippy::indexing_slicing	assert!(lines[6].trim().is_empty(), "below the last item: blank");
-crates/fno/src/ui/client_tests/feed_view_tests.rs	clippy::indexing_slicing	assert_eq!(values[i], "fno agent resume t-d145");
+crates/fno/src/ui/client_tests/feed_view_tests.rs	clippy::indexing_slicing	assert_eq!(values[i], "fno agent session resume t-d145");
 crates/fno/src/ui/client_tests/feed_view_tests.rs	clippy::indexing_slicing	assert_eq!(values[i], "resume: claude --resume x");
 crates/fno/src/ui/client_tests/feed_view_tests.rs	clippy::indexing_slicing	feed_view::Slot::Item(i) => format!("I:{}", items[*i].node.as_deref().unwrap_or("?")),
 crates/fno/src/ui/client_tests/feed_view_tests.rs	clippy::indexing_slicing	feed_view::Slot::Item(i) => items[*i].node.clone().unwrap(),
@@ -13209,7 +13208,7 @@ crates/fno/src/ui/digest_overlay.rs	clippy::undocumented_unsafe_blocks	unsafe { 
 crates/fno/src/ui/digest_overlay.rs	clippy::unwrap_used	.join(profile.file_name().unwrap())
 crates/fno/src/ui/dispatch_launch.rs	clippy::indexing_slicing	.args(&argv[1..])
 crates/fno/src/ui/dispatch_launch.rs	clippy::indexing_slicing	assert!(row["data"]["reason"]
-crates/fno/src/ui/dispatch_launch.rs	clippy::indexing_slicing	assert_eq!(row["data"]["argv"][0], "agents");
+crates/fno/src/ui/dispatch_launch.rs	clippy::indexing_slicing	assert_eq!(row["data"]["argv"][0], "agent");
 crates/fno/src/ui/dispatch_launch.rs	clippy::indexing_slicing	assert_eq!(row["data"]["exit_code"], 2);
 crates/fno/src/ui/dispatch_launch.rs	clippy::indexing_slicing	assert_eq!(row["source"], "daemon");
 crates/fno/src/ui/dispatch_launch.rs	clippy::indexing_slicing	assert_eq!(row["type"], "agent_spawn_refused");
@@ -14485,7 +14484,7 @@ crates/fno/src/mux/server/tests/portal_tests.rs	clippy::indexing_slicing	let tab
 crates/fno/src/mux/server/tests/portal_tests.rs	clippy::indexing_slicing	let text = core.panes[&p].vt.text();
 crates/fno/src/mux/server/tests/portal_tests.rs	clippy::indexing_slicing	let text = core.panes[&seat].vt.text();
 crates/fno/src/mux/server/tests/portal_tests.rs	clippy::indexing_slicing	refusals[0]
-crates/fno/src/mux/server/tests/portal_tests.rs	clippy::indexing_slicing	refusals[0].contains("fno agent register"),
+crates/fno/src/mux/server/tests/portal_tests.rs	clippy::indexing_slicing	refusals[0].contains("fno agent registry register"),
 crates/fno/src/mux/server/tests/portal_tests.rs	clippy::indexing_slicing	refusals[0].contains("portal 1") && refusals[0].contains("deadbee1"),
 crates/fno/src/mux/server/tests/portal_tests.rs	clippy::indexing_slicing	squad.tabs[thread_tab_idx].name = Some("watch".into());
 crates/fno/src/mux/server/tests/portal_tests.rs	clippy::indexing_slicing	trees[1]

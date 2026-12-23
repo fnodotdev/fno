@@ -138,7 +138,7 @@ pub(crate) fn stand_down_gate(
     Some(StandDownGate {
         reading: format!("operator stand-down turn {turn_id} unacked"),
         message: format!(
-            "operator stand-down turn {turn_id} is unacked: \"{excerpt}\". Answer it as a verdict on this lead, then run fno inbox operator ack {turn_id} --outcome <nothing|law:<id>|node:<id>> --why \"<your verdict>\""
+            "operator stand-down turn {turn_id} is unacked: \"{excerpt}\". Answer it as a verdict on this lead, then run fno inbox user ack {turn_id} --outcome <nothing|law:<id>|node:<id>> --why \"<your verdict>\""
         ),
     })
 }

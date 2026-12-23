@@ -1456,7 +1456,7 @@ impl MessagesBoard {
     }
 
     /// Every session's asks flattened from the `you` rows, pending first,
-    /// then newest first (the same order `fno inbox operator list --all`
+    /// then newest first (the same order `fno inbox user list --all`
     /// prints). One row per item with the session's name joined.
     pub(crate) fn asks_items(&self) -> Vec<Value> {
         let mut flat: Vec<Value> = self

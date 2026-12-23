@@ -380,10 +380,7 @@ fn an_unacked_stand_down_turn_blocks_a_clean_board() {
     assert_eq!(d["termination_reason"], serde_json::Value::Null);
     let reason = d["reason"].as_str().unwrap();
     assert!(reason.contains("turn-stand-down"), "reason: {reason}");
-    assert!(
-        reason.contains("fno inbox operator ack"),
-        "reason: {reason}"
-    );
+    assert!(reason.contains("fno inbox user ack"), "reason: {reason}");
 }
 
 #[test]
