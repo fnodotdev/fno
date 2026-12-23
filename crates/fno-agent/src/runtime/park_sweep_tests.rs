@@ -404,8 +404,9 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
         ("q-c3", "hold-x-9-00000000"),
     ];
     for (id, key) in cards {
-        let mut row = asked(id);
-        row["data"]["subject"] = json!(format!("blocker:{key}"));
+        let row = json!({"ts": at(90), "type": "operator_question", "source": "target", "data": {
+            "question_id": id, "session_id": "s-lead", "question": "Lift it?", "blocks": [],
+            "subject": format!("blocker:{key}")}});
         stage(&index, row);
     }
     let (mut asks, mut mails) = (Vec::new(), Vec::new());
