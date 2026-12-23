@@ -46,6 +46,10 @@ pub enum TextStyle {
     Added,
     /// A diff's removed line.
     Removed,
+    /// A mark in an agent's lane color: the fg the lane cascade resolved
+    /// (`sideline_color::resolve_lane_color`), so the org board wears the
+    /// same lane as the sideline.
+    Lane(Color),
 }
 
 impl TextStyle {
@@ -75,6 +79,7 @@ impl TextStyle {
             TextStyle::Status(Status::Ok) => (Color::Indexed(2), d, 0),
             TextStyle::Status(Status::Error) | TextStyle::Removed => (Color::Indexed(1), d, 0),
             TextStyle::Added => (Color::Indexed(2), d, 0),
+            TextStyle::Lane(fg) => (fg, d, 0),
         }
     }
 
