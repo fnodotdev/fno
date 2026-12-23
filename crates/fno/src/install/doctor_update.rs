@@ -1688,19 +1688,44 @@ fn chained_restart_if_drifted(binary: &Path, dry_run: bool) {
         println!("Would run: {} {}", binary.display(), args.join(" "));
         return;
     }
-    if let Ok((code, _out, err)) = run_bounded(binary, &args, Duration::from_secs(120), None) {
-        if code != 0 {
+    if let Some(failure) = restart_failure(binary, &args, fno_agent::restart_run::RESTART_LIMIT) {
+        let _ = RESTART_FAILURE.set(failure);
+    }
+}
+
+/// Why the chained restart did not succeed.
+pub(crate) struct RestartFailure {
+    line: String,
+    /// It never reported an end, so what it left behind is unknown.
+    unfinished: bool,
+}
+
+static RESTART_FAILURE: std::sync::OnceLock<RestartFailure> = std::sync::OnceLock::new();
+
+pub(crate) fn restart_failure(
+    binary: &Path,
+    args: &[String],
+    limit: Duration,
+) -> Option<RestartFailure> {
+    match run_bounded(binary, args, limit, None) {
+        Ok((0, _, _)) => None,
+        Ok((code, _, err)) => {
             let cause = err
                 .lines()
                 .rev()
                 .find(|l| !l.trim().is_empty())
                 .unwrap_or("");
-            let _ = RESTART_FAILURE.set(format!("the daemon swap exited {code}: {}", cause.trim()));
+            Some(RestartFailure {
+                line: format!("the restart exited {code}: {}", cause.trim()),
+                unfinished: false,
+            })
         }
+        Err(e) => Some(RestartFailure {
+            line: format!("the restart did not finish ({e})"),
+            unfinished: true,
+        }),
     }
 }
-
-static RESTART_FAILURE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// Bring the source checkout to its upstream before anything builds: fetch,
 /// then fast-forward, or refuse naming how far behind it is. On 2026-10-07 an
@@ -1790,10 +1815,14 @@ pub(crate) fn sync_source_checkout(source: &Path, dry_run: bool) -> Result<(), S
 
 /// The closing verdict: does the running daemon run the build on disk? Ok
 /// when it does or when none runs (the next command runs the build on disk).
-fn daemon_verdict() -> Result<String, String> {
-    let bin = fno_agent_bin();
+/// The restart swaps the daemon before its later legs, so a current daemon
+/// never proves that the restart finished.
+pub(crate) fn daemon_verdict(
+    bin: &Path,
+    failure: Option<&RestartFailure>,
+) -> Result<String, String> {
     let rev = run_bounded(
-        &bin,
+        bin,
         &["version".into(), "--json".into()],
         Duration::from_secs(30),
         None,
@@ -1806,12 +1835,13 @@ fn daemon_verdict() -> Result<String, String> {
             .map(|r| r.chars().take(12).collect::<String>())
     })
     .unwrap_or_else(|| "unknown".into());
-    let restart_failure = RESTART_FAILURE
-        .get()
-        .map(|f| format!("; {f}"))
-        .unwrap_or_default();
+    let restart_failure = failure.map(|f| format!("; {}", f.line)).unwrap_or_default();
+    let current = |line: String| match failure {
+        Some(f) if f.unfinished => Err(format!("{line}{restart_failure}; run `fno restart`")),
+        _ => Ok(format!("{line}{restart_failure}")),
+    };
     match run_bounded(
-        &bin,
+        bin,
         &["status".into(), "--json".into()],
         Duration::from_secs(30),
         None,
@@ -1823,7 +1853,9 @@ fn daemon_verdict() -> Result<String, String> {
                 .and_then(Value::as_u64)
                 .map_or("?".to_string(), |p| p.to_string());
             match status.get("drift").and_then(Value::as_str) {
-                Some("fresh") => Ok(format!("daemon pid {pid} runs the build on disk ({rev})")),
+                Some("fresh") => {
+                    current(format!("daemon pid {pid} runs the build on disk ({rev})"))
+                }
                 Some("drifted") => Err(format!(
                     "daemon pid {pid} still runs an older build, not {rev}{restart_failure}; run `fno restart`"
                 )),
@@ -1832,7 +1864,7 @@ fn daemon_verdict() -> Result<String, String> {
                 )),
             }
         }
-        Ok((13, _, _)) => Ok(format!(
+        Ok((13, _, _)) => current(format!(
             "no daemon running; the next fno-agent command runs the build on disk ({rev})"
         )),
         Ok((code, _, err)) => Err(format!(
@@ -3169,7 +3201,7 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
 
     release_update_claim();
 
-    let verdict = daemon_verdict();
+    let verdict = daemon_verdict(&fno_agent_bin(), RESTART_FAILURE.get());
 
     // The journal records the install; the daemon verdict only sets the exit.
     let code = if failed.is_empty() {

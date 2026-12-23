@@ -454,6 +454,9 @@ const VENDOR_SWAP_SECS: u64 = 420;
 /// back. Measured on codex 0.180.0: none listed at once, all within 9 s.
 const THREAD_RECOVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// The longest one swap takes, from the vendor command to the last thread.
+pub(crate) const SWAP_LIMIT_SECS: u64 = VENDOR_SWAP_SECS + THREAD_RECOVERY.as_secs();
+
 /// The one provider setting `bootstrap` overwrites instead of keeping.
 #[derive(Default, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
