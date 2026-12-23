@@ -52,8 +52,8 @@ fn a_write_between_two_batches_never_tears_the_read() {
         stop.store(true, Ordering::SeqCst);
         for (count, reply) in served {
             assert_eq!(count, Some(ROWS));
-            let title = |row: usize| reply["rows"][row]["title"].clone();
-            assert!(title(0).is_string());
+            let title = |row: usize| reply.pointer(&format!("/rows/{row}/title"));
+            assert!(title(0).is_some_and(Value::is_string));
             assert_eq!(title(0), title(ROWS - 1), "one read saw two store states");
         }
     });

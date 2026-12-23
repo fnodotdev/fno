@@ -121,9 +121,9 @@ fn the_board_read_answers_named_fields_as_the_whole_reads_do() {
         let mut row = json!({"id": id, "slug": format!("s-{id}"), "title": format!("T {id}"),
             "type": "feature", "status": "ready", "priority": "p2", "project": "fno",
             "created_at": "2026-09-01T00:00:00Z"});
-        for (key, value) in more.as_object().unwrap() {
-            row[key.as_str()] = value.clone();
-        }
+        row.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
         row
     };
     fno_agent::graph_store::seed_rows(
@@ -190,8 +190,9 @@ fn the_board_read_answers_named_fields_as_the_whole_reads_do() {
         let body = json!({"id": 21, "method": method, "params": params}).to_string();
         let (code, reply) = exec_request(&graph, &body);
         assert_eq!(code, 0, "{reply:?}");
-        reply.unwrap()["result"].clone()
+        reply.unwrap().pointer("/result").unwrap().clone()
     };
+    let rows_of = |reply: &Value| reply.pointer("/rows").unwrap().as_array().unwrap().clone();
     let whole = ask("api", json!({"op": "rows"}));
     let order = ask("ready", json!({"board": true, "claimed": ["x-child"]}));
     let board = ask(
@@ -199,9 +200,9 @@ fn the_board_read_answers_named_fields_as_the_whole_reads_do() {
         json!({"op": "rows", "board_claimed": ["x-child"], "fields": fields}),
     );
 
-    let served = board["rows"].as_array().unwrap();
+    let served = rows_of(&board);
     assert_eq!(served.len(), 8);
-    for (row, full) in served.iter().zip(whole["rows"].as_array().unwrap()) {
+    for (row, full) in served.iter().zip(&rows_of(&whole)) {
         let expected: serde_json::Map<String, Value> = full
             .as_object()
             .unwrap()
@@ -213,13 +214,23 @@ fn the_board_read_answers_named_fields_as_the_whole_reads_do() {
             .collect();
         assert_eq!(row, &Value::Object(expected), "a named field drifted");
     }
-    let waits = served.iter().find(|row| row["id"] == "x-waits").unwrap();
-    assert_eq!(waits["status"], "blocked", "the overlay reaches the text");
+    let status = served
+        .iter()
+        .find(|row| row.pointer("/id") == Some(&json!("x-waits")))
+        .and_then(|row| row.pointer("/status"));
     assert_eq!(
-        board["board"], order,
+        status,
+        Some(&json!("blocked")),
+        "the overlay reaches the text"
+    );
+    assert_eq!(
+        board.pointer("/board"),
+        Some(&order),
         "the order reads fields nobody asked for"
     );
-    assert_eq!(board["version"], whole["version"]);
+    let version = board.pointer("/version");
+    assert!(version.is_some());
+    assert_eq!(version, whole.pointer("/version"));
 }
 
 #[test]

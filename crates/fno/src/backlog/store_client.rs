@@ -1103,8 +1103,8 @@ mod tests {
         let sent = std::fs::read(dir.join("worker-flow.in")).unwrap();
         let sent: Value = serde_json::from_slice(&sent).unwrap();
         assert_eq!(
-            sent["params"],
-            json!({
+            sent.pointer("/params"),
+            Some(&json!({
                 "entries": [
                     {"id": "x-1", "status": "in_review", "created_at": stamp,
                      "completed_at": null, "pr_number": 7, "merge_status": null},
@@ -1113,7 +1113,7 @@ mod tests {
                 ],
                 "rows": [{"graph_node_id": "x-1", "termination_reason": "DonePRGreen",
                           "completed": stamp, "pr_number": 7}],
-            })
+            }))
         );
         std::env::remove_var("FNO_AGENT_WORKER");
         let _ = std::fs::remove_dir_all(&dir);
