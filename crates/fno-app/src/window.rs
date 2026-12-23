@@ -129,7 +129,7 @@ pub enum Action {
     ToggleKeySheet,
     /// Open or close one chat thinking row.
     ToggleChat(usize),
-    Mail(MailAct),
+    MailUi(MailAct),
     /// Open the sheet of one chat tool call.
     OpenSheet(usize),
     CloseSheet,
@@ -191,7 +191,7 @@ fn click_id(action: &Action) -> &'static str {
         Action::NewShell(_) => "new_shell",
         Action::ToggleKeySheet => "toggle_key_sheet",
         Action::ToggleChat(_) => "toggle_chat",
-        Action::Mail(m) => m.click_id(),
+        Action::MailUi(m) => m.click_id(),
         Action::OpenSheet(_) => "open_sheet",
         Action::CloseSheet => "close_sheet",
         Action::Copy(_) => "copy",
@@ -1380,7 +1380,7 @@ impl Root {
                 }
                 self.chat.list.splice(i..i + 1, 1);
             }
-            Action::Mail(m) => self.mail_act(m, cx),
+            Action::MailUi(m) => self.mail_act(m, cx),
             Action::OpenSheet(i) => self.chat.sheet = Some(i),
             Action::CloseSheet => self.chat.sheet = None,
             Action::Copy(text) => {

@@ -475,7 +475,7 @@ fn mail_band(root: &Root, ix: usize, turns: &[MailTurn], cx: &mut Context<Root>)
         d = d.child(
             clickable(
                 ElementId::NamedInteger("mailband".into(), ix as u64),
-                Action::Mail(MailAct::ToggleBand(ix)),
+                Action::MailUi(MailAct::ToggleBand(ix)),
                 p,
                 cx,
             )
@@ -508,13 +508,13 @@ fn mail_card(root: &Root, ix: usize, mi: usize, t: &MailTurn, cx: &mut Context<R
     };
     let row = clickable(
         ElementId::NamedInteger("mail".into(), mail_id),
-        Action::Mail(MailAct::ToggleBody(ix, mi)),
+        Action::MailUi(MailAct::ToggleBody(ix, mi)),
         p,
         cx,
     )
     .child(label);
     let when = t.at_ms.and_then(clock).unwrap_or_else(|| "·".to_string());
-    let reply = Action::Mail(MailAct::Reply {
+    let reply = Action::MailUi(MailAct::Reply {
         sender: t.sender.clone(),
         id: t.id.clone(),
     });
@@ -1132,7 +1132,7 @@ fn reply_banner(sender: &str, id: &str, p: Palette, cx: &mut Context<Root>) -> D
             button(
                 "mail-reply-cancel",
                 "Cancel",
-                Action::Mail(MailAct::ReplyCancel),
+                Action::MailUi(MailAct::ReplyCancel),
                 p,
                 cx,
             )

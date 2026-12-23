@@ -253,7 +253,7 @@ fn kind_words(c: &Component) -> &'static str {
 fn native_open(target: &str) -> Action {
     match target.rsplit('/').next() {
         Some("backlog-board") => Action::Show(MainView::Orchestration),
-        Some("mail") => Action::Mail(MailAct::Open),
+        Some("mail") => Action::MailUi(MailAct::Open),
         Some("questions") => Action::Show(MainView::Inbox),
         _ => Action::Notice("Open this view from the mux menu".into()),
     }
@@ -1346,7 +1346,10 @@ mod tests {
 
     #[test]
     fn mail_and_questions_open_where_the_app_has_the_view() {
-        assert_eq!(native_open("fno-panels/mail"), Action::Mail(MailAct::Open));
+        assert_eq!(
+            native_open("fno-panels/mail"),
+            Action::MailUi(MailAct::Open)
+        );
         assert_eq!(
             native_open("fno-panels/questions"),
             Action::Show(MainView::Inbox)
