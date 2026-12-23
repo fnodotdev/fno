@@ -1159,7 +1159,7 @@ fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div>
                     .items_center()
                     .justify_center()
                     .child(crate::left_pane::plus_mark(&p).top(
-                        px(4.0)
+                        px(9.0)
                             + window.text_style().line_height_in_pixels(window.rem_size()) / 2.0
                             - px(18.0),
                     )),
