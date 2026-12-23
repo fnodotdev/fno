@@ -521,6 +521,60 @@ fn migrate_durable_root_still_moves_checkout_journal() {
     std::fs::remove_dir_all(&state_root).ok();
 }
 
+/// Every worktree of a repo writes one journal under the state root, so a row
+/// outlives its worktree. A process with no state root keeps the checkout path.
+#[test]
+fn a_repo_has_one_project_journal_and_a_spaceless_process_keeps_the_checkout() {
+    if !git_available() {
+        return;
+    }
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _env = EnvGuard::capture();
+    let base = tmp("one-journal");
+    let repo = base.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["config", "user.name", "t"]);
+    git(&repo, &["config", "user.email", "t@example.invalid"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let worktree = base.join("wt");
+    git(
+        &repo,
+        &["worktree", "add", "-q", worktree.to_str().unwrap()],
+    );
+    let checkout = std::fs::canonicalize(&repo)
+        .unwrap()
+        .join(".fno/events.jsonl");
+
+    let spaces = base.join("spaces");
+    std::env::set_var("FNO_SPACES_DIR", &spaces);
+    let journal = project_journal(&worktree);
+    assert!(journal.starts_with(&spaces), "{}", journal.display());
+    assert_eq!(journal, project_journal(&repo));
+    assert_eq!(
+        crate::claims::claim_events_path(Some(&worktree), &base),
+        journal,
+        "a claim row named to a checkout lands in its repo's journal"
+    );
+    assert_eq!(checkout_journal(&worktree), checkout);
+
+    // No pin, no sandbox claim and an empty HOME: nothing declares a root.
+    for var in [
+        "FNO_SPACES_DIR",
+        "FNO_STATE_DIR",
+        HOME_ENV,
+        "FNO_TEST_HERMETIC",
+    ] {
+        std::env::remove_var(var);
+    }
+    let _config = crate::claims::EnvVarGuard::unset("FNO_CONFIG");
+    let _home = crate::claims::EnvVarGuard::set("HOME", base.to_str().unwrap());
+    assert_eq!(project_journal(&worktree), checkout);
+    std::fs::remove_dir_all(&base).ok();
+}
+
 /// A non-repo root reached through a symlink mints the same slug
 /// as its canonical target. Python's `project_log` resolves, so the raw
 /// fallback split the space across /var and /private/var on macOS and the

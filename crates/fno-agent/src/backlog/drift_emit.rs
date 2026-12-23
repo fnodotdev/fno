@@ -173,7 +173,7 @@ pub(crate) fn emit_session_satisfied_for_record(
 pub(crate) fn emit_human_touch_for_record(record: &MergeDriftRecord) -> Option<PathBuf> {
     let events_path = match &record.cwd {
         Some(cwd) if !cwd.is_empty() => {
-            let path = Path::new(cwd).join(".fno").join("events.jsonl");
+            let path = crate::paths::project_journal(Path::new(cwd));
             let emitter = crate::events::EventEmitter::new(path.clone(), "backlog");
             let result = emitter.emit(
                 "human_touch",
@@ -502,11 +502,11 @@ pub(crate) fn emit_gate_escape_for_record(
     )
 }
 
-/// The events log a record's emit writes to: the record cwd's own
-/// `.fno/events.jsonl` when it has one, else the space log. events-discipline:allow
+/// The events log a record's emit writes to: the project journal of the
+/// record's cwd, else of the process cwd.
 fn canonical_events_path(cwd: Option<&str>) -> Option<PathBuf> {
     if let Some(cwd) = cwd.filter(|c| !c.is_empty()) {
-        return Some(Path::new(cwd).join(".fno").join("events.jsonl")); // events-discipline:allow: a per-project log, not the state-root journal
+        return Some(crate::paths::project_journal(Path::new(cwd)));
     }
     let here = std::env::current_dir().ok()?;
     crate::paths::space_dir_opt(&here).map(|space| space.join("events.jsonl")) // events-discipline:allow: a per-project log, not the state-root journal

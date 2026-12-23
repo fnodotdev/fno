@@ -681,7 +681,7 @@ fn rules_report_in(cwd: &Path, since: Option<&str>) -> Value {
     let window = since.unwrap_or("7d");
     let cutoff = report_cutoff(window);
     let mut fired: BTreeMap<String, Value> = BTreeMap::new();
-    let journal = crate::law_match::project_events_journal_in(cwd);
+    let journal = crate::paths::project_journal(cwd);
     let mut unread: Vec<String> = Vec::new();
     let query = crate::event_store::EventQuery {
         since_ms: Some(cutoff * 1000),
@@ -830,7 +830,7 @@ fn log_fires(cwd: &Path, ev: &crate::rules::Event, decision: &crate::rules::Deci
     // The caller's directory names the store, never `FNO_REPO_ROOT`: the
     // hook pins that to the plugin root, and the spans then landed where
     // no reader looks.
-    let journal = crate::law_match::project_events_journal_in(cwd);
+    let journal = crate::paths::project_journal(cwd);
     let is_door = ev.kind.starts_with("door:") || ev.kind == "plan-start";
     let trace_id = crate::decision_trace::new_span_id();
     if !is_door {

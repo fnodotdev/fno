@@ -100,14 +100,18 @@ fn the_report_reads_window_spans_from_the_store_the_writer_fills() {
     assert!(named.contains("/spaces/"), "{empty}");
 
     // One fire landed before the journal moved to the space, two after.
-    let journal = crate::law_match::project_events_journal_in(&cwd);
-    let before = crate::law_match::checkout_events_journal_in(&cwd);
+    let journal = crate::paths::project_journal(&cwd);
+    let before = crate::paths::checkout_journal(&cwd);
     assert_ne!(journal, before);
     let ago = |days: i64| (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339();
+    let both = ago(3);
     for (journal, rule, verdict, ts) in [
         (&journal, "r-a", "block", ago(1)),
         (&before, "r-a", "warn", ago(2)),
         (&journal, "r-b", "warn", ago(30)),
+        // The same row in both stores is one fire.
+        (&before, "r-a", "inform", both.clone()),
+        (&journal, "r-a", "inform", both),
     ] {
         let envelope = serde_json::json!({
             "ts": ts, "type": "decision_span", "source": "target",
@@ -118,7 +122,7 @@ fn the_report_reads_window_spans_from_the_store_the_writer_fills() {
     }
 
     let out = rules_report_in(&cwd, Some("7d"));
-    assert_eq!(at(&out, "/rules/r-a/fires"), serde_json::json!(2), "{out}");
+    assert_eq!(at(&out, "/rules/r-a/fires"), serde_json::json!(3), "{out}");
     assert_eq!(at(&out, "/rules/r-a/blocks"), serde_json::json!(1));
     assert_eq!(at(&out, "/rules/r-a/warns"), serde_json::json!(1));
     assert!(

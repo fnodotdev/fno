@@ -1925,7 +1925,7 @@ pub(crate) fn project_events_journal() -> std::path::PathBuf {
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| std::path::PathBuf::from("."));
-    project_events_journal_in(&anchor)
+    crate::paths::project_journal(&anchor)
 }
 
 /// The journal the decide, law and retract doors write before any other
@@ -1938,42 +1938,41 @@ pub(crate) fn ruling_journal(index: &std::path::Path) -> std::path::PathBuf {
     index.with_file_name("events.jsonl")
 }
 
-/// The project journal of a caller-named directory: the space journal every
-/// other door reads and writes, under the state root a sandboxed worker
-/// holds. The env-free form exists because a process-wide pin would race the
-/// daemon's concurrent emitters.
-pub(crate) fn project_events_journal_in(cwd: &std::path::Path) -> std::path::PathBuf {
-    match crate::paths::space_dir_opt(cwd) {
-        Some(space) => space.join("events.jsonl"),
-        None => checkout_events_journal_in(cwd),
-    }
-}
-
-/// Where decision spans and rulings landed until 2026-12-23: the main
-/// checkout's own `.fno`. Read for history; no span or ruling goes there now.
-pub(crate) fn checkout_events_journal_in(cwd: &std::path::Path) -> std::path::PathBuf {
-    crate::paths::canonical_repo_root(cwd)
-        .unwrap_or_else(|| cwd.to_path_buf())
-        .join(".fno")
-        .join("events.jsonl")
-}
-
 /// The project journal's rows with the history the checkout still holds,
 /// oldest store first. For readers whose window can start before the move.
+/// A row both stores hold counts once; repeats inside one store all count.
 pub(crate) fn project_rows_in(
     cwd: &std::path::Path,
     query: &crate::event_store::EventQuery,
 ) -> Result<Vec<crate::event_store::EventRow>, crate::event_store::EventStoreError> {
-    let checkout = checkout_events_journal_in(cwd);
+    let checkout = crate::paths::checkout_journal(cwd);
     let mut rows = Vec::new();
     if crate::event_store::store_path(&checkout).is_file() {
         rows = crate::event_store::query_events(&checkout, query)?;
     }
-    let journal = project_events_journal_in(cwd);
+    let journal = crate::paths::project_journal(cwd);
     if rows.is_empty() || crate::event_store::store_path(&journal).is_file() {
-        rows.extend(crate::event_store::query_events(&journal, query)?);
+        let held: std::collections::HashSet<String> =
+            rows.iter().map(|row| row.line.clone()).collect();
+        rows.extend(
+            crate::event_store::query_events(&journal, query)?
+                .into_iter()
+                .filter(|row| !held.contains(&row.line)),
+        );
     }
     Ok(rows)
+}
+
+/// [`project_rows_in`] for the advisory folds: the parsed envelopes of
+/// `types`, empty when neither store can answer. The typed query also hands
+/// back rows the store could not type, so the type is checked here.
+pub(crate) fn project_events_of(cwd: &std::path::Path, types: &[&str]) -> Vec<Value> {
+    project_rows_in(cwd, &crate::event_store::EventQuery::of_types(types))
+        .unwrap_or_default()
+        .iter()
+        .filter(|row| types.contains(&row.r#type.as_str()))
+        .filter_map(|row| serde_json::from_str(&row.line).ok())
+        .collect()
 }
 
 /// Open questions the new law may answer: `read_open_questions`' fold over

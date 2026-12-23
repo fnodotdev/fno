@@ -861,7 +861,6 @@ fn whoami_render(opts: &Options, home: &AgentsHome) -> i32 {
 // The status render
 // -------------------------------------------------------------------------
 
-const EVENTS_TAIL_BYTES: u64 = 65536;
 const EVENTS_TAIL_LINES: usize = 10;
 
 fn status_render(opts: &Options, home: &AgentsHome) -> i32 {
@@ -879,11 +878,20 @@ fn status_render(opts: &Options, home: &AgentsHome) -> i32 {
             return 2;
         }
     };
-    let events_path = state.project_root.join(".fno").join("events.jsonl");
-    let tail = tail_events(&events_path, EVENTS_TAIL_BYTES, EVENTS_TAIL_LINES);
-    let events_warning: Option<String> = tail
-        .failed
-        .then(|| format!("events.jsonl unreadable: {}", tail.error));
+    let target_session = state
+        .session
+        .as_ref()
+        .and_then(|session| session.raw.get("session_id"))
+        .and_then(str_or_none);
+    let (mut tail, events_warning) =
+        match session_events(&state.project_root, target_session.as_deref(), &[]) {
+            Ok(events) => (events, None),
+            Err(error) => (
+                Vec::new(),
+                Some(format!("project journal unreadable: {error}")),
+            ),
+        };
+    tail.drain(..tail.len().saturating_sub(EVENTS_TAIL_LINES));
     let inconsistencies = state
         .session
         .as_ref()
@@ -891,7 +899,7 @@ fn status_render(opts: &Options, home: &AgentsHome) -> i32 {
         .unwrap_or_default();
     if opts.json_output {
         let mut payload = ctx_to_jsonable(&state);
-        payload.insert("events_tail".into(), Value::Array(tail.events.clone()));
+        payload.insert("events_tail".into(), Value::Array(tail.clone()));
         payload.insert(
             "inconsistencies".into(),
             Value::Array(
@@ -927,14 +935,7 @@ fn status_render(opts: &Options, home: &AgentsHome) -> i32 {
         let status_str = if session.raw.contains_key("status") {
             session.status.clone().unwrap_or_else(|| "?".into())
         } else {
-            derive_status_from_events(
-                &state.project_root,
-                session
-                    .raw
-                    .get("session_id")
-                    .and_then(str_or_none)
-                    .as_deref(),
-            )
+            derive_status_from_events(&state.project_root, target_session.as_deref())
         };
         println!(
             "session:  {} phase={phase_str} status={status_str}",
@@ -954,9 +955,9 @@ fn status_render(opts: &Options, home: &AgentsHome) -> i32 {
             }
         }
     }
-    if !tail.events.is_empty() {
-        println!("events (last {}):", tail.events.len());
-        for ev in &tail.events {
+    if !tail.is_empty() {
+        println!("events (last {}):", tail.len());
+        for ev in &tail {
             let kind = ev
                 .get("type")
                 .or_else(|| ev.get("kind"))
@@ -984,111 +985,51 @@ fn status_render(opts: &Options, home: &AgentsHome) -> i32 {
     0
 }
 
-struct Tail {
-    events: Vec<Value>,
-    failed: bool,
-    error: String,
-}
-
-fn tail_events(path: &Path, max_bytes: u64, max_lines: usize) -> Tail {
-    let meta = match std::fs::metadata(path) {
-        Ok(m) => m,
-        // The old leg stayed silent about an absent journal; only an
-        // unreadable present file warns.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Tail {
-                events: Vec::new(),
-                failed: false,
-                error: String::new(),
-            }
-        }
-        Err(e) => {
-            return Tail {
-                events: Vec::new(),
-                failed: true,
-                error: e.to_string(),
-            }
-        }
+/// One session's rows of `types` (all types when empty) in the project
+/// journal, oldest first, a row both stores hold once. The journal holds the
+/// whole fleet's rows, so a caller with no session id has none to show.
+fn session_events(
+    project_root: &Path,
+    session_id: Option<&str>,
+    types: &[&str],
+) -> Result<Vec<Value>, String> {
+    let Some(session_id) = session_id else {
+        return Ok(Vec::new());
     };
-    let size = meta.len();
-    if size == 0 {
-        return Tail {
-            events: Vec::new(),
-            failed: false,
-            error: String::new(),
-        };
-    }
-    let data = match read_tail_bytes(path, size, max_bytes) {
-        Ok(d) => d,
-        Err(e) => {
-            return Tail {
-                events: Vec::new(),
-                failed: true,
-                error: e.to_string(),
-            }
-        }
+    let query = crate::event_store::EventQuery {
+        session_id: Some(session_id.to_string()),
+        ..crate::event_store::EventQuery::of_types(types)
     };
-    let text = String::from_utf8_lossy(&data);
-    let mut lines: Vec<&str> = text.split('\n').collect();
-    // A start truncated mid-line drops the partial first line.
-    if size > max_bytes && !lines.is_empty() {
-        lines.remove(0);
-    }
-    let mut parsed: Vec<Value> = Vec::new();
-    for line in lines {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if let Ok(obj) = serde_json::from_str::<Value>(line) {
-            if obj.is_object() {
-                parsed.push(obj);
+    let mut seen = std::collections::HashSet::new();
+    let mut events = Vec::new();
+    for journal in [
+        crate::paths::checkout_journal(project_root),
+        crate::paths::project_journal(project_root),
+    ] {
+        let text = crate::event_store::journal_text_checked(&journal, &query)
+            .map_err(|e| e.to_string())?;
+        for line in text.lines() {
+            // A line the store has not ingested comes back whatever its type
+            // or session.
+            let Ok(event) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            let id = crate::event_store::extract_identity(line);
+            let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+            let ours = id.session_id.as_deref() == Some(session_id)
+                && (types.is_empty() || types.contains(&kind));
+            if ours && seen.insert(line.to_string()) {
+                events.push(event);
             }
         }
     }
-    let start = parsed.len().saturating_sub(max_lines);
-    Tail {
-        events: parsed.split_off(start),
-        failed: false,
-        error: String::new(),
-    }
-}
-
-fn read_tail_bytes(path: &Path, size: u64, max_bytes: u64) -> std::io::Result<Vec<u8>> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path)?;
-    f.seek(SeekFrom::Start(size.saturating_sub(max_bytes)))?;
-    let mut buf = Vec::new();
-    f.take(max_bytes).read_to_end(&mut buf)?;
-    Ok(buf)
+    Ok(events)
 }
 
 fn derive_status_from_events(project_root: &Path, session_id: Option<&str>) -> String {
-    let events_path = project_root.join(".fno").join("events.jsonl");
-    if !events_path.exists() {
-        return "active".to_string();
-    }
-    let tail = tail_events(&events_path, 131072, 50);
-    if tail.failed {
-        return "active".to_string();
-    }
-    for ev in tail.events.iter().rev() {
-        let ev_type = ev
-            .get("type")
-            .or_else(|| ev.get("kind"))
-            .or_else(|| ev.get("event"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if ev_type != "termination" {
-            continue;
-        }
+    let ended = session_events(project_root, session_id, &["termination"]).unwrap_or_default();
+    if let Some(ev) = ended.last() {
         let data = ev.get("data").cloned().unwrap_or(Value::Null);
-        if let Some(sid) = session_id {
-            let ev_sid = data.get("session_id").and_then(Value::as_str).unwrap_or("");
-            if ev_sid != sid {
-                continue;
-            }
-        }
         let reason = data
             .get("termination_reason")
             .or_else(|| data.get("reason"))

@@ -176,7 +176,7 @@ state; the events log is for observability and forensics.
 
 The mux workspace store (`squads.json`) uses the exact worker identity pair `(harness, harness_session_id)` for non-Claude members. `attach_id` is a display or legacy Claude roster identity, not a cross-harness binding key, and a short session-id prefix is never sufficient for restore.
 
-The agents lifecycle store at `~/.fno/agents/events.jsonl` owns `agent_spawned` receipts. The repository-local `.fno/events.jsonl` is a project event journal and is not a spawn-receipt source. Persistent thread receipts emit `substrate: thread`; `bg` remains an input alias during the compatibility window, while pane receipts continue to emit `substrate: pane`.
+The agents lifecycle store at `~/.fno/agents/events.jsonl` owns `agent_spawned` receipts. The project event journal in the repo's space is not a spawn-receipt source. Persistent thread receipts emit `substrate: thread`; `bg` remains an input alias during the compatibility window, while pane receipts continue to emit `substrate: pane`.
 
 ### The registry is keyed by identity. Harness facts are served, never stored
 

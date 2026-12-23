@@ -1718,7 +1718,7 @@ fn emit_outside_merge_label(record: &MergeDriftRecord) {
     let checkout = record
         .cwd
         .as_deref()
-        .map(|cwd| crate::law_match::checkout_events_journal_in(Path::new(cwd)));
+        .map(|cwd| crate::paths::checkout_journal(Path::new(cwd)));
     if [Some(&journal), checkout.as_ref()]
         .into_iter()
         .flatten()

@@ -128,8 +128,8 @@ pub struct IntakeRequest {
     #[serde(default)]
     pub index_path: Option<PathBuf>,
     /// The project journal (`paths.project_log("events.jsonl")`), same
-    /// authority rule as `index_path`. Falls back to the legacy
-    /// `<storage_root>/.fno/events.jsonl`.
+    /// authority rule as `index_path`. Falls back to the project journal of
+    /// `storage_root`.
     #[serde(default)]
     pub journal_path: Option<PathBuf>,
     /// The user's stated name, interpolated into the law-refusal line.
@@ -601,7 +601,7 @@ fn run_append(req: &IntakeRequest) -> IntakeAnswer {
     let journal_path = req
         .journal_path
         .clone()
-        .unwrap_or_else(|| req.storage_root.join(".fno").join("events.jsonl"));
+        .unwrap_or_else(|| crate::paths::project_journal(&req.storage_root));
     let index = req
         .index_path
         .clone()
@@ -1200,7 +1200,7 @@ outcome; do not ask {who}. Read the record: fno inbox outstanding list."
     let journal_path = req
         .journal_path
         .clone()
-        .unwrap_or_else(|| req.storage_root.join(".fno").join("events.jsonl"));
+        .unwrap_or_else(|| crate::paths::project_journal(&req.storage_root));
     let mut route_span_id: Option<String> = None;
     let mut pending_route: Option<(Trace, Map<String, Value>)> = None;
     if let Some(ask_ref) = parsed

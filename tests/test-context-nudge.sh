@@ -270,7 +270,9 @@ run_hook() {  # run_hook <payload> ; sets OUT, RC
 # shellcheck source=scripts/lib/store-bin.sh
 source "$REPO_ROOT/scripts/lib/store-bin.sh"
 
-events_has() { "$ROWS_BIN" doctor event rows --events "$SBX/.fno/events.jsonl" 2>/dev/null | jq -r '.[]' 2>/dev/null | grep -q "\"type\":\"$1\""; }
+# The project journal, from the resolver the hook uses.
+JOURNAL=$(cd "$SBX" && "$AGENTS_BIN" state path events)
+events_has() { "$ROWS_BIN" doctor event rows --events "$JOURNAL" 2>/dev/null | jq -r '.[]' 2>/dev/null | grep -q "\"type\":\"$1\""; }
 
 # Clear the journal AND the physical store. The state-root layout relocates
 # events.db to db/events.db (docs/state-root-layout.tsv), so a legacy-path rm
@@ -278,9 +280,9 @@ events_has() { "$ROWS_BIN" doctor event rows --events "$SBX/.fno/events.jsonl" 2
 # control below inherits them. --store-path-only answers the routed path as
 # pure path math, so it works with the journal already removed.
 clear_events() {
-  rm -f "$SBX/.fno/events.jsonl" "$SBX/.fno/events.db" 2>/dev/null
+  rm -f "$JOURNAL" "$SBX/.fno/events.db" 2>/dev/null
   local store
-  store=$("$ROWS_BIN" doctor event rows --events "$SBX/.fno/events.jsonl" --store-path-only 2>/dev/null | jq -r '.store // empty')
+  store=$("$ROWS_BIN" doctor event rows --events "$JOURNAL" --store-path-only 2>/dev/null | jq -r '.store // empty')
   if [ -n "$store" ]; then
     rm -f "$store" "$store-wal" "$store-shm" 2>/dev/null
   fi
