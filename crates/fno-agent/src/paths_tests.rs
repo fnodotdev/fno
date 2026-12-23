@@ -291,6 +291,8 @@ fn markers_resolve_main_and_linked_worktree_without_spawning_git() {
         matches!(probe_repo(&linked.join("sub")), RepoProbe::Found(top, _) if top == linked_real),
         "the walk stops at the linked worktree, not the main checkout"
     );
+    // A removed worktree answers "no repo" here, so nothing asks git.
+    assert_eq!(canonical_root_of_probe(&main.join("gone")), Some(None));
     std::fs::remove_dir_all(&base).ok();
 }
 

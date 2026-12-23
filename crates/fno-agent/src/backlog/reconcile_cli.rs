@@ -29,7 +29,7 @@ use super::drift_scan::{
     scan_merge_drift_prefetched, ListingCache, MergeDriftRecord, OpenBindingHeal,
 };
 use super::merge_state::{fetch_pr_closure_context, read_commit_messages};
-use super::promise::{resolve_promise_evidence, PromiseOutcome};
+use super::promise::{resolve_promise_in_sweep, PromiseOutcome};
 use super::supersession::{
     apply_edge_settlement, successors_owing_verification, summarize_edge_settlement,
     verify_pending_supersessions,
@@ -41,6 +41,7 @@ use crate::backlog::workflows::{
 };
 use crate::backlog_ready::node_is_open;
 use crate::graph_store::{self, read_rows, settle_blocked_by_edges};
+use crate::prove_it_verdicts::{prove_it_verdict_rows, SharedVerdicts};
 
 const USAGE: &str = "usage: fno-agent backlog reconcile [--dry-run|-N] [--node ID] [--repair-docs-twin] [--json|-J] [--trace-phases] [--pr-number N] [--repo owner/repo] [--audit-contained [--apply]]";
 
@@ -481,8 +482,14 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
 
     // The promise gate + reopen guard partition the closeable set.
     clock.enter("promise-gate");
-    let (gated, mut promise_held, promise_warnings, reopen_expired) =
-        promise_gate_leg(&sweep.closeable, &entries, args.json_out, &mut stderr_log);
+    let verdicts = SharedVerdicts::new(&prove_it_verdict_rows);
+    let (gated, mut promise_held, promise_warnings, reopen_expired) = promise_gate_leg(
+        &sweep.closeable,
+        &entries,
+        &verdicts,
+        args.json_out,
+        &mut stderr_log,
+    );
     // The epic-children hold partitions the gated set: a merge bound to an
     // epic never closes it while a membership child stays open past this
     // pass; the epic close sweep alone closes such an epic. Children whose
@@ -526,11 +533,10 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
         .cloned()
         .collect();
     let rollup_verdicts = super::promise::rollup_hold_set(&warm_candidates, &mut |node| {
-        resolve_promise_evidence(
+        resolve_promise_in_sweep(
             node,
             super::promise::gate_cwd_for(node).as_deref(),
-            &[],
-            None,
+            &verdicts,
         )
     });
     for (pid, verdict) in rollup_verdicts.iter().filter(|(_, v)| !v.satisfied()) {
@@ -1335,6 +1341,7 @@ type HeldRow = (String, String, String);
 fn promise_gate_leg(
     closeable: &[MergeDriftRecord],
     entries: &[Value],
+    verdicts: &SharedVerdicts,
     json_out: bool,
     stderr_log: &mut Vec<String>,
 ) -> (Vec<MergeDriftRecord>, Vec<HeldRow>, Vec<Value>, Vec<String>) {
@@ -1370,7 +1377,7 @@ fn promise_gate_leg(
             // Expired: the locked recheck covers only a NEWER reopen.
             reopen_expired.push(record.node_id.clone());
         }
-        let verdict = resolve_promise_evidence(&node, gate_cwd.as_deref(), &[], None);
+        let verdict = resolve_promise_in_sweep(&node, gate_cwd.as_deref(), verdicts);
         if let Some(warning) = &verdict.warning {
             if !json_out {
                 stderr_log.push(format!("warning: {warning}"));

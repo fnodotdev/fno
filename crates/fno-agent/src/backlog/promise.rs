@@ -19,6 +19,7 @@ use super::merge_evidence::{
     fill_ref_urls, node_pr_refs, query_pr_state, repo_slug_from_url, PrReadError,
 };
 use crate::acceptance_evidence::decide_probe_run;
+use crate::prove_it_verdicts::{prove_it_verdict_rows, SharedVerdicts};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PromiseOutcome {
@@ -161,7 +162,18 @@ pub(crate) fn resolve_promise_evidence(
     extra_refs: &[(i64, Option<String>)],
     repo: Option<&str>,
 ) -> PromiseVerdict {
-    resolve_promise_evidence_with(node, cwd, extra_refs, repo, &query_pr_state)
+    let verdicts = SharedVerdicts::new(&prove_it_verdict_rows);
+    resolve_promise_evidence_with(node, cwd, extra_refs, repo, &verdicts, &query_pr_state)
+}
+
+/// The same decision for one node of a sweep, over the sweep's one verdict
+/// read.
+pub(crate) fn resolve_promise_in_sweep(
+    node: &Value,
+    cwd: Option<&str>,
+    verdicts: &SharedVerdicts,
+) -> PromiseVerdict {
+    resolve_promise_evidence_with(node, cwd, &[], None, verdicts, &query_pr_state)
 }
 
 /// The seam variant: the same decision with the PR-state read injectable.
@@ -172,6 +184,7 @@ pub(crate) fn resolve_promise_evidence_with<Q>(
     cwd: Option<&str>,
     extra_refs: &[(i64, Option<String>)],
     repo: Option<&str>,
+    verdicts: &SharedVerdicts,
     query: &Q,
 ) -> PromiseVerdict
 where
@@ -326,7 +339,7 @@ where
     // is claimed work whose outcome did not hold; it needs no declaration.
     // A failed reader is a warning, never a block.
     if !node_id.is_empty() {
-        match crate::prove_it_verdicts::prove_it_verdict_rows() {
+        match verdicts.rows() {
             Err(e) => {
                 return ok_verdict(Some(format!(
                     "prove-it verdict read failed ({e}); gate skipped for this close"

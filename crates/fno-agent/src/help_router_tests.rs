@@ -832,6 +832,47 @@ fn a_deferred_nodes_help_arms_no_route() {
     assert!(!journal_text(&home).contains("turn-park"));
 }
 
+/// The ask door refuses a question on a done node, so an unread help there
+/// ends in one `closed` row and starts no child on any later sweep.
+#[test]
+fn a_done_nodes_help_closes_instead_of_asking_every_sweep() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let (_roots, home) = PinnedRoots::under(dir.path());
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", dir.path().to_str().unwrap());
+    let _run = StubbedRun::install(mail_refused_resume_failed);
+    crate::graph_store::seed_rows(
+        &crate::graph_get::graph_path_for(dir.path()),
+        &[json!({
+            "id":"x-shut", "slug":"x-shut", "title":"shipped", "type":"bug",
+            "status":"done", "priority":"p2", "completed_at":"2026-06-05T00:00:00Z"
+        })],
+    )
+    .unwrap();
+    journal_row(
+        &home,
+        &aged_row(
+            7200,
+            "run-shut",
+            "x-shut",
+            json!({"route":"climbed","class":"gate-deadlock","to":"lead-gone",
+                   "delivery":"queued","ladder":2,"turn":"turn-shut"}),
+        ),
+    );
+    for _ in 0..2 {
+        sweep(&home, dir.path());
+    }
+    let journal = journal_text(&home);
+    assert_eq!(
+        journal.matches("\"route\":\"closed\"").count(),
+        1,
+        "{journal}"
+    );
+    assert_eq!(calls_mentioning("x-shut"), 0);
+}
+
 #[test]
 fn sweep_reads_deferred_status_once_and_only_for_actionable_rows() {
     let _lock = crate::claims::test_env_lock()
