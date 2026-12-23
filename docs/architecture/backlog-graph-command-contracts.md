@@ -17,6 +17,8 @@ here. Internal tracker ids from the original comments are dropped.
 - **At the commit:** every row read must hold its version, and each parent must hold the same children. If one moved, the same small read runs again.
 - **The whole graph still answers** a call that the small set refuses. It also answers a token that is not an exact id or a display number.
 
+One `fno backlog advance --epic` or `--loose` run reads a small set too, once. It loads the open rows with their ancestors, children, dependents and blockers, and everything under the named epic. No other closed row can change the pick or its order. If the index cannot answer, the run reads the whole graph.
+
 A plan can change with no graph write. Three things cover that:
 
 - A picker opens the plan of a row it is about to offer. The pickers are `select`, `undispatched`, `pick`, `next` and the lead check-in.
