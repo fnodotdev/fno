@@ -69,7 +69,7 @@ on it, so P2 needs no new substrate.
   loc-ratchet glob) shells out fail-open to `fno agent nudge-peek`;
   `loopcheck.rs` only wraps its two block-message returns (+6 LOC, the budgeted
   exception).
-- `crates/fno-agent/src/runtime/nudge.rs` finds the oldest unread for the project
+- `cli/src/fno/agents/nudge.py` finds the oldest unread for the project <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
   and records it in a per-session nudged-id set (pruned to the current unread
   set) so it surfaces exactly once (AC3-FR). It never acks the bus cursor — the
   durable copy stays for the drain / human. A reply (`in_reply_to`) is
