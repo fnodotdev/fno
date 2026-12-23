@@ -37,7 +37,7 @@ pub fn run(args: &[String]) -> i32 {
         return crate::plans_dirs::run(&args[1..]);
     }
     if name == "trust-copy" {
-        return crate::trust_copy::run(&args[1..]);
+        return crate::trust_copy::run(args.get(1..).unwrap_or_default());
     }
     if name == "migrate" {
         return crate::state_layout::run_migrate_cli(&args[1..]);
