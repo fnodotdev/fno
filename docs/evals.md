@@ -7,11 +7,13 @@ A live-execution eval harness: give the pipeline a known task, run it, grade the
 **Capability vs regression tiers.** Every bank task declares `tier: capability | regression`.
 
 - `capability` - a hill to climb: a hard task the pipeline currently fails. Failures are informational, not alarms.
-- `regression` - must stay ~100%: a task that used to pass and must keep passing (e.g. the CLI starts, a known-flaky suite is green). Any regression-tier task below 100% fires the **regression alarm**.
+- `regression` - must stay ~100%: a task that used to pass and must keep passing (e.g. the CLI starts). Any regression-tier task below 100% fires the **regression alarm**.
+
+A task that only runs one of our own cargo tests does not belong in the bank. CI already runs that test on each crate change. On the daemon machine the test door can refuse it after a full compile. Five such tasks left the bank on 2026-12-23. Their old rows stay in the history, and the weekly regression score counts fewer tasks from that date.
 
 A capability task that passes its last N consecutive full runs (default 3) becomes graduation-eligible. `fno doctor evals graduate <id>` retags its YAML to `regression`. Graduation is a reviewed edit, never a silent runtime flip. After each weekly capability run, the daemon opens one PR on `evals/graduate-<date>` that retags every eligible task. A person merges it. The command alone only edits the file. When the task lives in a generated pack copy, graduation resolves the canonical plugin source. It retags source and copy together, so the bundle freshness gate stays green.
 
-**pass^k reliability.** `--repeat K` runs a task K times. The report shows `pass@1` (single-run success rate) and `pass^k` (every run passed) per task, plus a flake list (tasks that passed sometimes but not always). This turns "we re-run CI and it clears" folklore into a graded flake rate - the CI-flake regression tasks (e.g. the `loop_check` suite) are the first targets.
+**pass^k reliability.** `--repeat K` runs a task K times. The report shows `pass@1` (single-run success rate) and `pass^k` (every run passed) per task, plus a flake list (tasks that passed sometimes but not always). This turns "we re-run CI and it clears" folklore into a graded flake rate.
 
 ## Bank format
 
