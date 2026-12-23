@@ -495,7 +495,6 @@ impl PassCost {
 
 impl Drop for PassCost {
     fn drop(&mut self) {
-        served::finished(self.name);
         let cpu = *self.cpu.get_mut();
         let mut rows = ledger().lock().unwrap_or_else(|e| e.into_inner());
         let row = rows.entry(self.name).or_insert_with(|| Arm {
@@ -518,6 +517,8 @@ impl Drop for PassCost {
             row.ended = Instant::now();
         }
         row.interval = self.interval;
+        // Last, so a reader sees the pass as open or as finished, never as neither.
+        served::finished(self.name);
     }
 }
 
