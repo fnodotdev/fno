@@ -70,8 +70,8 @@ impl Stage {
                 "ANTHROPIC_BASE_URL": format!("https://{provider}.invalid/api"),
                 "ANTHROPIC_AUTH_TOKEN": format!("token-of-{provider}"),
             });
-            if let Some(name) = name {
-                env["FNO_WORKER_NAME"] = name.into();
+            if let (Some(name), Some(env)) = (name, env.as_object_mut()) {
+                env.insert("FNO_WORKER_NAME".into(), name.into());
             }
             std::fs::write(path(file), json!({ "env": env }).to_string()).unwrap();
             text(file)
@@ -181,13 +181,16 @@ fn a_reroute_moves_the_session_and_keeps_its_launch_flags() {
     let new = row.route_settings_path.unwrap();
     assert!(new.contains(&format!("session-{SID}-")), "{new}");
     let calls = stage.calls();
-    assert_eq!(calls[..2], [format!("stop {SHORT}"), format!("rm {SHORT}")]);
     assert_eq!(
-        calls[2..],
-        [format!(
-            "--bg --resume {SID} --name rr-test --settings {new} --plugin-dir /p \
-             --strict-mcp-config"
-        )]
+        calls,
+        [
+            format!("stop {SHORT}"),
+            format!("rm {SHORT}"),
+            format!(
+                "--bg --resume {SID} --name rr-test --settings {new} --plugin-dir /p \
+                 --strict-mcp-config"
+            ),
+        ]
     );
     // The new file is the route plus this worker's own name, and the file of
     // the old route is untouched.
