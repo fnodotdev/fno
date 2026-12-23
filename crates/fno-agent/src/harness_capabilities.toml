@@ -140,6 +140,15 @@ submit_keys = ["enter"]
 stop_strategy = "claude-short-id"
 remove_strategy = "claude-short-id"
 session_binding = { strategy = "preassigned-or-session-start", required = true, timeout_ms = 60000 }
+# The keys that empty residue a past delivery left in the composer, sent as
+# ONE write ahead of the typed turn. Measured 2026-12-23 on a live tmux pane,
+# Claude Code 2.1.357: Ctrl-U kills to the start of the visual row and, at
+# column 0, deletes the line break above, so N rows need at most 2N keys; 48
+# clear 24 rows. A single write of 64 or more Ctrl-U is dropped whole (read
+# as a paste), 63 apply. Surplus Ctrl-U on an empty composer is inert, and
+# mid-turn the clear leaves the turn running. Ctrl-C is out: it arms exit
+# even when it clears text. Ctrl-A Ctrl-K kills one line; Esc cancels a turn.
+composer_clear_keys = ["\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015"]
 
 # How each harness and substrate stands toward the fno state root. One of:
 #
