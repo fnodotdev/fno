@@ -490,8 +490,10 @@ fn a_request_cannot_replace_the_profile_with_its_own_config() {
 fn only_a_reply_that_names_the_profile_counts_as_fenced() {
     let named = |id: Value| json!({"id": 1, "result": {"activePermissionProfile": id}}).to_string();
     assert!(reply_is_fenced(&named(
-        json!({"id": "fno-bounded-1", "extends": null})
+        json!({"id": Profile::new(json!({})).unwrap().name, "extends": null})
     )));
+    assert!(reply_is_fenced(&named(json!({"id": "fno-bounded"}))));
+    assert!(!reply_is_fenced(&named(json!({"id": "fno-boundedly"}))));
     assert!(!reply_is_fenced(&named(json!({"id": ":workspace"}))));
     assert!(!reply_is_fenced(&named(Value::Null)));
     assert!(!reply_is_fenced(r#"{"id":1,"result":{}}"#));

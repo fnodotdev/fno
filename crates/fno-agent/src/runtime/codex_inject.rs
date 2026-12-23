@@ -2033,6 +2033,10 @@ impl LastTurn {
 /// How long a pane start waits for its thread to load.
 const LOAD_THREAD_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Why a fenced thread stays unloaded: codex or git did not say what its
+/// sandbox allows. A message for it is queued, and the next try asks again.
+const NO_SANDBOX_ANSWER: &str = "codex-gave-no-sandbox-answer";
+
 /// The config that lets the server load `thread_id` when it holds it no
 /// longer: the bounded profile's definition, with the roots its row records.
 /// `None` for a thread without the profile, whose resume codex refuses when it
@@ -2040,13 +2044,16 @@ const LOAD_THREAD_BOUND: std::time::Duration = std::time::Duration::from_secs(10
 pub(crate) async fn saved_thread_config(
     thread_id: &str,
     cwd: &Path,
-) -> Option<serde_json::Map<String, serde_json::Value>> {
+) -> Result<Option<serde_json::Map<String, serde_json::Value>>, &'static str> {
     let last = last_rollout_turn(thread_id).await;
     if !last.fenced {
-        return None;
+        return Ok(None);
     }
     let record = recorded_thread(thread_id).await;
-    profile_config(record, cwd.to_path_buf(), last.open()).await
+    profile_config(record, cwd.to_path_buf(), last.open())
+        .await
+        .map(Some)
+        .ok_or(NO_SANDBOX_ANSWER)
 }
 
 /// The profile a saved thread in `cwd` is loaded with, read off the async
@@ -2074,7 +2081,7 @@ pub(crate) async fn load_saved_thread(thread_id: String) -> Result<(), &'static 
     let Some(cwd) = last_rollout_turn(&thread_id).await.cwd else {
         return Ok(());
     };
-    let Some(saved) = saved_thread_config(&thread_id, &cwd).await else {
+    let Some(saved) = saved_thread_config(&thread_id, &cwd).await? else {
         return Ok(());
     };
     let socket = codex_app_server_socket_path();
@@ -2285,7 +2292,11 @@ async fn inject(
             // Only an explicit rejection permits replay; an unacked turn may
             // already be running. Resume metadata avoids the history frame cap.
             let saved = match unloaded {
-                Some((cwd, had)) => profile_config(record.clone(), cwd, had).await,
+                Some((cwd, had)) => Some(
+                    profile_config(record.clone(), cwd, had)
+                        .await
+                        .ok_or(ReviewStartError::Reason(NO_SANDBOX_ANSWER))?,
+                ),
                 None => None,
             };
             let raw = round_trip(

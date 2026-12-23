@@ -1089,7 +1089,9 @@ impl CodexThread {
         }
         let cwd = cwd.into();
         let mut driver = Self::launch(cwd.clone()).await?;
-        let definition = crate::codex_inject::saved_thread_config(thread_id, &cwd).await;
+        let definition = crate::codex_inject::saved_thread_config(thread_id, &cwd)
+            .await
+            .map_err(|reason| ThreadDriverError::Protocol(format!("{reason}. Try again")))?;
         let request = thread_resume_control_request_json(1, thread_id, &cwd, definition.as_ref());
         let response = driver.request(1, request).await?;
         let (confirmed_id, rollout_path) = parse_thread_start_response(&response)

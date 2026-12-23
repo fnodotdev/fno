@@ -20,7 +20,11 @@ use std::path::{Path, PathBuf};
 /// Each profile's name starts with this. The rest is random: codex merges the
 /// tables of its config layers, so a config that knew the name could add an
 /// entry to the profile.
-const PREFIX: &str = "fno-bounded-";
+const PREFIX: &str = "fno-bounded";
+
+/// How long one question to codex can take. Two of them fit in the bound of a
+/// mail delivery.
+const ASK_LIMIT: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// A profile as a launch carries it.
 #[derive(Clone, Debug)]
@@ -33,7 +37,7 @@ impl Profile {
     fn new(table: Value) -> Option<Self> {
         let mut random = [0u8; 8];
         getrandom::fill(&mut random).ok()?;
-        let name = format!("{PREFIX}{:016x}", u64::from_ne_bytes(random));
+        let name = format!("{PREFIX}-{:016x}", u64::from_ne_bytes(random));
         Some(Self { name, table })
     }
 }
@@ -301,8 +305,13 @@ impl Open {
     }
 
     /// codex's own answer for a worker in `cwd` with this typed config: only
-    /// codex knows its config layers, their order and which it trusts.
+    /// codex knows its config layers, their order and which it trusts. A codex
+    /// that gives none is asked once more.
     fn answer(cwd: &Path, config: &[String]) -> Option<Self> {
+        Self::ask(cwd, config).or_else(|| Self::ask(cwd, config))
+    }
+
+    fn ask(cwd: &Path, config: &[String]) -> Option<Self> {
         let own = tempfile::Builder::new().prefix("fno-ask-").tempdir().ok()?;
         let inner = own.path().join("in");
         std::fs::create_dir(&inner).ok()?;
@@ -315,7 +324,8 @@ impl Open {
         argv.extend(config.iter().cloned());
         argv.push("--".into());
         let script = ["/bin/bash", "-c", ASK];
-        let (_, report, _) = crate::sandbox_probe::run_wrapped(&argv, &script, true, cwd);
+        let (_, report, _) =
+            crate::sandbox_probe::run_bounded(&argv, &script, true, cwd, ASK_LIMIT);
         let has = |wanted: &str| report.lines().any(|line| line == wanted);
         has("asked").then(|| Self {
             slash_tmp: has("open slash_tmp"),
@@ -606,7 +616,9 @@ pub(crate) struct Named {
 
 impl Named {
     pub(crate) fn is_ours(&self) -> bool {
-        self.id.starts_with(PREFIX)
+        // A thread of the first builds has the bare name.
+        let rest = self.id.strip_prefix(PREFIX);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
     }
 }
 

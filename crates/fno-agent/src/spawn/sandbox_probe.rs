@@ -131,11 +131,21 @@ fn outside_probe_dir(cwd: &Path, state_dirs: &[String]) -> PathBuf {
 /// One wrapped call: inside runs under the worker's sandbox argv, outside
 /// runs bare (the negative-control seat). An OSError-shaped failure becomes a
 /// failed CompletedProcess equivalent, like the Python `_why` did.
-pub(crate) fn run_wrapped(
+fn run_wrapped(
     sandbox: &[String],
     argv: &[&str],
     inside: bool,
     cwd: &Path,
+) -> (i32, String, String) {
+    run_bounded(sandbox, argv, inside, cwd, PROBE_TIMEOUT)
+}
+
+pub(crate) fn run_bounded(
+    sandbox: &[String],
+    argv: &[&str],
+    inside: bool,
+    cwd: &Path,
+    limit: Duration,
 ) -> (i32, String, String) {
     let mut cmd = if inside {
         let mut c = Command::new(&sandbox[0]);
@@ -147,8 +157,7 @@ pub(crate) fn run_wrapped(
         c
     };
     cmd.current_dir(cwd);
-    // The Python probe bounded every call at 15s; keep that bound with a
-    // std-only poll-then-kill, so a wedged tool cannot wedge the spawn gate.
+    // A std-only poll-then-kill, so a wedged tool cannot wedge the spawn gate.
     let mut child = match cmd
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -157,7 +166,7 @@ pub(crate) fn run_wrapped(
         Ok(child) => child,
         Err(e) => return (-1, String::new(), format!("io error: {e}")),
     };
-    let deadline = std::time::Instant::now() + PROBE_TIMEOUT;
+    let deadline = std::time::Instant::now() + limit;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {

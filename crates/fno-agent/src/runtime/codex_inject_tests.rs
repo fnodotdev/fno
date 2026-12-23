@@ -882,7 +882,8 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
     let path = crate::path_with(bin.path());
     let _path = crate::claims::EnvVarGuard::set("PATH", path.to_str().unwrap());
     let saved = saved_thread_config("thread-fenced", repo.path()).await;
-    let saved = serde_json::Value::Object(saved.expect("the fenced thread has a definition"));
+    let saved = saved.unwrap().expect("the fenced thread has a definition");
+    let saved = serde_json::Value::Object(saved);
     let name = saved
         .get("default_permissions")
         .and_then(|name| name.as_str());
@@ -892,9 +893,16 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
     assert!(entry("/filesystem/:slash_tmp").is_none(), "{saved}");
     assert!(entry("/filesystem/:tmpdir").is_some(), "{saved}");
     assert_eq!(entry("/network/enabled"), Some(&json!(true)));
-    assert!(saved_thread_config("thread-plain", repo.path())
-        .await
-        .is_none());
+    let plain = saved_thread_config("thread-plain", repo.path()).await;
+    assert_eq!(plain, Ok(None));
+
+    // Without an answer the thread does not load, and the sender reads why.
+    crate::write_exec_stub(bin.path(), "codex", "#!/bin/sh\nexit 1\n");
+    let unanswered = saved_thread_config("thread-fenced", repo.path()).await;
+    assert_eq!(unanswered, Err(NO_SANDBOX_ANSWER));
+    let why = unanswered.err();
+    let receipt = crate::mail_receipt::demotion("m", why, 0.0, None, None, None, None, None);
+    assert!(receipt.contains("queued (durable) [codex-gave-no-sandbox-answer]"));
 }
 
 /// A newest `turn_context` whose policy is unreadable stops the rollout
