@@ -67,17 +67,20 @@ pub fn question_sweep(home: &AgentsHome, emitter: &crate::events::EventEmitter, 
     closed
 }
 
-/// The ladder doors the sweep uses, so a test never wakes a live lead.
+/// The doors the sweep uses, so a test never wakes a live lead or mails an
+/// asker. `mail` answers with the send's exit code.
 pub(crate) struct LadderDoors {
     pub on: fn(&Path) -> bool,
     pub place: fn(&Path, Option<&str>, Option<&str>) -> Option<serde_json::Value>,
     pub wake: fn(&serde_json::Value, &str, Option<&str>, &str),
+    pub mail: fn(&[String]) -> i32,
 }
 
 const LIVE_LADDER: LadderDoors = LadderDoors {
     on: crate::question_ladder::ladder_on,
     place: crate::question_ladder::place,
     wake: crate::question_ladder::wake_holder,
+    mail: |argv| crate::outstanding_cmds::mail_send_captured(argv).0 as i32,
 };
 
 /// A head-scoped subject names one commit: its last token, split at the
@@ -470,13 +473,14 @@ pub(crate) fn not_ready_asks(raw: &str) -> Vec<(String, String, String, Vec<Stri
 }
 
 /// Mail the asker of each not-ready ask once with the fields it lacks. The
-/// ask stays open; `question-sent-back.json` records each id that a send
-/// reached, so a later sweep never repeats the message and an unreachable
-/// asker is tried again.
+/// ask stays open; `question-sent-back.json` records each id a send reached or
+/// whose asker is gone, so a later sweep never repeats the message. A send
+/// that failed any other way, such as a timeout, is tried on the next sweep.
 fn send_back_not_ready_asks(
     home: &AgentsHome,
     emitter: &crate::events::EventEmitter,
     facts: &RungFacts,
+    ladder: &LadderDoors,
 ) {
     let path = home.root().join("question-sent-back.json");
     let mut seen: std::collections::BTreeSet<String> = std::fs::read_to_string(&path)
@@ -484,6 +488,7 @@ fn send_back_not_ready_asks(
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
     let mut sent = Vec::new();
+    let mut asker_gone = Vec::new();
     for (qid, token, title, missing) in not_ready_asks(&facts.raw) {
         if seen.contains(&qid) {
             continue;
@@ -505,12 +510,14 @@ It stays open. Re-ask with every field filled: fno inbox outstanding ask.",
             "--from-name".to_string(),
             "fno/questions".to_string(),
         ];
-        if crate::outstanding_cmds::mail_send_captured(&argv).0 == 0 {
-            seen.insert(qid.clone());
-            sent.push(qid);
+        match (ladder.mail)(&argv) {
+            0 => sent.push(qid.clone()),
+            crate::mail_arm::UNKNOWN_HANDLE_EXIT => asker_gone.push(qid.clone()),
+            _ => continue,
         }
+        seen.insert(qid);
     }
-    if sent.is_empty() {
+    if sent.is_empty() && asker_gone.is_empty() {
         return;
     }
     if let Ok(text) = serde_json::to_string(&seen) {
@@ -518,7 +525,10 @@ It stays open. Re-ask with every field filled: fno inbox outstanding ask.",
             eprintln!("question sweep: {} not written ({e})", path.display());
         }
     }
-    if let Err(e) = emitter.emit("question_sweep_sent_back", &json!({"ids": sent})) {
+    if let Err(e) = emitter.emit(
+        "question_sweep_sent_back",
+        &json!({"ids": sent, "asker_gone": asker_gone}),
+    ) {
         eprintln!("question sweep: sent-back event not recorded ({e})");
     }
 }
@@ -553,7 +563,7 @@ fn question_sweep_in_at(
     let (moved, move_errors) = move_held_questions(held, &index, now, ladder);
     errors.extend(move_errors);
     nudge_stale_user_asks(home, emitter, &facts, ladder);
-    send_back_not_ready_asks(home, emitter, &facts);
+    send_back_not_ready_asks(home, emitter, &facts, ladder);
     if settled.is_empty()
         && task_ids.is_empty()
         && legacy_ids.is_empty()
