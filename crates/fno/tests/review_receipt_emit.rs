@@ -305,6 +305,31 @@ fn a_stale_origin_head_never_sets_the_review_base() {
     assert!(stderr(&refused).contains("GitHub did not answer"));
 }
 
+/// A replace ref makes git print other content than the commit holds.
+#[test]
+fn a_replaced_object_never_reaches_the_review_diff() {
+    let rig = rig();
+    let head = rig.commit("b.txt", "what the commit holds\n");
+    let real = rig.git(&["rev-parse", "HEAD:b.txt"]);
+    std::fs::write(rig.repo.join("b.txt"), "what the author shows\n").unwrap();
+    let shown = rig.git(&["hash-object", "-w", "b.txt"]);
+    rig.git(&["checkout", "b.txt"]);
+    rig.git(&["replace", &real, &shown]);
+    assert!(rig.git(&["show", &head]).contains("+what the author shows"));
+    std::fs::write(
+        rig.root.join("pr-info"),
+        r#"{"pr":null,"error":"no pull request exists for the current branch"}"#,
+    )
+    .unwrap();
+    let read = rig.fno(&["do", "review", "read"]);
+    let diff = String::from_utf8_lossy(&read.stdout);
+    assert!(
+        diff.contains("+what the commit holds"),
+        "{diff}{}",
+        stderr(&read)
+    );
+}
+
 /// A clone can hold a base that is not the PR's. GitHub's own file list for
 /// the same head is the check, and only an answer that differs refuses.
 #[test]

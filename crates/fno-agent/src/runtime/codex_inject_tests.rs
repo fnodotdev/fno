@@ -829,6 +829,62 @@ async fn mail_turn_ignores_sender_grant() {
     );
 }
 
+/// A turn that carries a policy replaces the bounded profile, so mail to a
+/// thread that has the profile carries none. Its definition goes with a resume
+/// of that thread only: codex refuses to load any other thread with it.
+#[tokio::test]
+async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_definition() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::path_test_guard();
+    let repo = tempfile::tempdir().unwrap();
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .arg(repo.path())
+        .status()
+        .unwrap();
+    assert!(git.success());
+    let daemon = crate::codex_fake_daemon::FakeDaemon::start(
+        crate::codex_fake_daemon::Behavior::quick().with_thread_sandbox(json!({
+            "type": "workspaceWrite", "writableRoots": []
+        })),
+    );
+    let socket = codex_app_server_socket_path();
+    let sessions = socket
+        .ancestors()
+        .nth(2)
+        .unwrap()
+        .join("sessions/2026/12/23");
+    std::fs::create_dir_all(&sessions).unwrap();
+    for (thread, profile) in [
+        ("thread-fenced", json!({"id": "fno-bounded"})),
+        ("thread-plain", serde_json::Value::Null),
+    ] {
+        let context = json!({"type": "turn_context", "payload": {
+            "cwd": repo.path(),
+            "sandbox_policy": {"type": "workspace-write", "writable_roots": []},
+            "active_permission_profile": profile,
+        }});
+        let name = format!("rollout-2026-12-23T03-19-27-{thread}.jsonl");
+        std::fs::write(sessions.join(name), format!("{context}\n")).unwrap();
+    }
+
+    let sent = deliver_via_codex_daemon("thread-fenced", "hello").await;
+    assert!(sent.is_ok(), "{sent:?}");
+    let turn = daemon.first_params("turn/start").expect("turn ran");
+    assert!(turn.get("sandboxPolicy").is_none(), "{turn}");
+
+    let saved = saved_thread_config("thread-fenced", repo.path()).await;
+    let saved = serde_json::Value::Object(saved.expect("the fenced thread has a definition"));
+    assert!(saved
+        .pointer("/permissions/fno-bounded/filesystem")
+        .is_some());
+    assert!(saved_thread_config("thread-plain", repo.path())
+        .await
+        .is_none());
+}
+
 /// A newest `turn_context` whose policy is unreadable stops the rollout
 /// read: the lane falls back to the probe instead of echoing an older
 /// turn's policy, so the older policy's own roots never ride.

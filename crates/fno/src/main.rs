@@ -2039,6 +2039,12 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
 fn main() {
     fno::chokepoint_events::install();
     let args = apply_isolation_flags(env::args_os().skip(1).collect());
+    // git replace refs show other content than a commit holds. Every git a
+    // command starts reads the real objects. The mux is left alone: its panes
+    // are the user's own shells.
+    if args.first().is_some_and(|first| first != "mux") {
+        env::set_var("GIT_NO_REPLACE_OBJECTS", "1");
+    }
     // Debug breadcrumbs: with `debug = true` in the global config the
     // invocation names the log and records itself before any door can exit
     // early.

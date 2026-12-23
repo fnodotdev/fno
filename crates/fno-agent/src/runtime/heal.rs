@@ -1799,6 +1799,9 @@ fn spawn_detached(argv: &[String]) -> std::io::Result<u32> {
 
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
+    // Nobody is present, so its commits and pushes run no hook. CI runs the
+    // checks the pre-push hook would have run.
+    crate::git_paths::hooks_off(&mut cmd);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::null());
     cmd.stderr(Stdio::null());

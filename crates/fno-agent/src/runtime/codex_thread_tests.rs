@@ -62,6 +62,7 @@ fn control_resume_does_not_override_existing_thread_policy() {
         7,
         "thread-full-id",
         Path::new("/worktrees/feature"),
+        None,
     ))
     .unwrap();
     assert_eq!(value["method"], "thread/resume");
@@ -107,6 +108,7 @@ fn permission_mode_yolo_reaches_a_full_access_frame() {
         &yolo,
         None,
         None,
+        None,
     ))
     .unwrap();
     assert_eq!(frame["params"]["sandbox"], "danger-full-access");
@@ -120,6 +122,7 @@ fn permission_mode_yolo_reaches_a_full_access_frame() {
         std::path::Path::new("/tmp/w"),
         None,
         &paired,
+        None,
         None,
         None,
     ))
@@ -141,6 +144,7 @@ fn thread_resume_carries_the_recorded_sandbox_posture() {
         None,
         &full,
         None,
+        None,
     ))
     .unwrap();
     assert_eq!(full["params"]["sandbox"], "danger-full-access");
@@ -152,6 +156,7 @@ fn thread_resume_carries_the_recorded_sandbox_posture() {
         std::path::Path::new("/tmp/w"),
         None,
         &read_only,
+        None,
         None,
     ))
     .unwrap();
@@ -218,6 +223,7 @@ fn thread_start_frame_carries_hook_trust_bypass() {
         &CodexPosture::bounded(),
         None,
         config_with_hook_trust_bypass(None, true).as_ref(),
+        None,
     ))
     .unwrap();
     assert_eq!(frame["params"]["config"]["bypass_hook_trust"], true);
@@ -241,6 +247,7 @@ fn resume_and_control_frames_carry_hook_trust_bypass() {
         None,
         &CodexPosture::bounded(),
         config_with_hook_trust_bypass(None, true).as_ref(),
+        None,
     ))
     .unwrap();
     assert_eq!(frame["params"]["config"]["bypass_hook_trust"], true);
@@ -248,6 +255,7 @@ fn resume_and_control_frames_carry_hook_trust_bypass() {
         2,
         "thread-b",
         std::path::Path::new("/tmp/w"),
+        None,
         true,
     ))
     .unwrap();
@@ -272,6 +280,7 @@ fn unknown_codex_keeps_hook_trust_frames_byte_identical() {
         &CodexPosture::bounded(),
         None,
         config_with_hook_trust_bypass(None, false).as_ref(),
+        None,
     ))
     .unwrap();
     // The bypass key is the protocol-skew surface, not the config map
@@ -285,6 +294,7 @@ fn unknown_codex_keeps_hook_trust_frames_byte_identical() {
         None,
         &CodexPosture::bounded(),
         config_with_hook_trust_bypass(Some(&caller_config), false).as_ref(),
+        None,
     ))
     .unwrap();
     assert_eq!(
@@ -294,7 +304,8 @@ fn unknown_codex_keeps_hook_trust_frames_byte_identical() {
     assert!(resumed["params"]["config"]
         .get("bypass_hook_trust")
         .is_none());
-    let control = thread_resume_control_request_json(2, "thread-b", std::path::Path::new("/tmp/w"));
+    let control =
+        thread_resume_control_request_json(2, "thread-b", std::path::Path::new("/tmp/w"), None);
     let expected = json!({
         "id": 2,
         "method": "thread/resume",
@@ -384,6 +395,7 @@ fn thread_start_turns_memory_off_unless_the_caller_sets_it() {
         &CodexPosture::bounded(),
         None,
         None,
+        None,
     ))
     .unwrap();
     assert_eq!(
@@ -403,6 +415,7 @@ fn thread_resume_turns_memory_off_unless_the_caller_sets_it() {
         std::path::Path::new("/tmp/w"),
         None,
         &CodexPosture::bounded(),
+        None,
         None,
     ))
     .unwrap();

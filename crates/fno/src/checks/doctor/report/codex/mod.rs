@@ -58,6 +58,10 @@ pub(crate) fn codex_app_server_report() -> Value {
         "present": present,
         "socket_path": socket_path.to_string_lossy(),
     });
+    if let (Some(note), Some(map)) = (fno_agent::codex_profile::doctor_note(), row.as_object_mut())
+    {
+        map.insert("sandbox_note".into(), json!(note));
+    }
     if present {
         let login = fno_agent::codex_daemon_login::login();
         let lost = fno_agent::codex_daemon_login::report(&login);

@@ -25,6 +25,22 @@ Every thread now carries `granted_roots` on every `turn/start`. The roots are th
 
 The grant rides every turn rather than only the first, because a turn-level policy becomes the thread default and a resumed thread re-resolves its posture. Sending it per turn makes resume carry it for free.
 
+## The bounded profile
+
+A bounded codex worker can no longer change repository settings. fno gives it a codex permission profile, `fno-bounded`, in place of the older sandbox setting. The worker still adds, commits, rebases, fetches, pushes and tags. `spawn/codex_profile.rs` builds the profile, and every bounded lane uses it: thread start and resume, exec, exec resume, pane, and the spawn probe.
+
+- **Turns.** A turn on a thread with the profile sends no `sandboxPolicy`, because codex would use that policy in place of the profile. The registry row then records `turn_policy_source: profile`. The grant described above applies to threads without the profile.
+- **Resume.** codex saves the name of the profile with the thread, not its contents. fno sends the contents again on each resume. A resume without them fails with an error.
+- **Panes.** A pane that resumes a thread on the shared server cannot carry the profile. fno loads the thread there first, then starts the pane.
+- **The probe.** Before a spawn, the probe tries two writes that the profile must refuse. If one lands, no worker starts.
+- **Where it applies.** macOS, codex 0.179.0 or later, and a folder in a git repo. Anywhere else the older setting stays, and the spawn and `fno doctor` print a line that says so. A thread that already ran keeps its setting until the server loads it again.
+
+A bounded worker cannot run `git gc` or `git worktree add`. It cannot make or clone a repo inside its workspace, but it can in `$TMPDIR`. `git push -u` pushes and does not save the upstream. In a repo with submodules it cannot commit inside a submodule, and `git status` does not show it the changes it made there.
+
+## Commits and pushes with nobody present
+
+fno sometimes commits or pushes for a worker that stopped, or repairs a pull request in the background. Your git hooks do not run on those commits and pushes. A pre-push check of your own does not run on them either. CI still checks the pushed commit. Hooks run as before on each commit and push that you or a worker starts.
+
 ## Network access
 
 Bounded thread turns carry `networkAccess: true`. The keeper socket and `gh` egress share one seatbelt switch. With network left off, a directory grant cannot claim a node. Every graph-keeper call dies on `graph store unavailable (unreachable): [Errno 1] Operation not permitted` before the worker changes anything. Operator ruling 2026-09-10: grant network on the turn policy and keep `workspaceWrite`.

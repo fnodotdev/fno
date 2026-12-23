@@ -551,7 +551,24 @@ fn refuse_codex_unreachable_tools(args: &[String], cwd: &Path) -> Result<(), i32
         return Ok(());
     }
     let mode = flag_value(&args[1..], &["--permission-mode"]);
+    for note in [
+        crate::codex_profile::unsupported_note(),
+        crate::codex_profile::submodule_note(cwd),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        eprintln!("sandbox-probe: {note}");
+    }
     let probe = crate::sandbox_probe::probe_codex_sandbox(cwd, mode.as_deref(), &[]);
+    if probe.verdict == crate::sandbox_probe::VERDICT_OPEN {
+        eprintln!(
+            "sandbox-probe: the bounded codex sandbox is open ({}); no worker launched. Update \
+             codex, or dispatch unsandboxed with --yolo",
+            probe.note
+        );
+        return Err(EXIT_SANDBOX_UNREACHABLE);
+    }
     if probe.verdict == "unknown" {
         eprintln!(
             "sandbox-probe: could not judge the codex sandbox ({}); launching unprobed",

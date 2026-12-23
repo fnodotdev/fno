@@ -263,8 +263,13 @@ pub fn thread_unarchive_request_json(id: u64, thread_id: &str) -> String {
 /// sandbox, approval policy, or thread config. The hook-trust bypass still
 /// rides along: a resumed control thread must not lose the posture that lets
 /// its hooks run.
-pub(crate) fn thread_resume_control_request_json(id: u64, thread_id: &str, cwd: &Path) -> String {
-    thread_resume_control_request_json_with(id, thread_id, cwd, thread_hook_trust_bypass())
+pub(crate) fn thread_resume_control_request_json(
+    id: u64,
+    thread_id: &str,
+    cwd: &Path,
+    saved: Option<&serde_json::Map<String, Value>>,
+) -> String {
+    thread_resume_control_request_json_with(id, thread_id, cwd, saved, thread_hook_trust_bypass())
 }
 
 /// The explicit form: tests pass the posture directly, since the version
@@ -273,6 +278,7 @@ fn thread_resume_control_request_json_with(
     id: u64,
     thread_id: &str,
     cwd: &Path,
+    saved: Option<&serde_json::Map<String, Value>>,
     bypass: bool,
 ) -> String {
     let mut params = json!({
@@ -280,7 +286,7 @@ fn thread_resume_control_request_json_with(
         "excludeTurns": true,
         "cwd": cwd,
     });
-    if let Some(config) = config_with_hook_trust_bypass(None, bypass) {
+    if let Some(config) = config_with_hook_trust_bypass(saved, bypass) {
         params["config"] = Value::Object(config);
     }
     json!({
@@ -954,6 +960,8 @@ pub struct CodexThread {
     /// already `danger-full-access` and would be NARROWED by a workspaceWrite
     /// policy, and empty when the seam published nothing.
     state_dirs: Vec<String>,
+    /// The bounded profile is active, so turns carry no policy of their own.
+    fenced: bool,
     /// The sandbox posture the server resolved for this thread, echoed back on
     /// every per-turn override so the grant widens the roots and changes
     /// nothing else. `None` when the thread is not `workspaceWrite`.
@@ -1018,6 +1026,8 @@ impl CodexThread {
         // fail-open and bounded; a None below drops the key and the request
         // stays byte-identical to the unassigned form.
         let project_id = crate::codex_inject::ensure_project_for_cwd(&cwd).await;
+        let granted = granted_roots(&cwd, state_dirs);
+        let profile = bounded_profile(&cwd, posture, &granted);
         let request = thread_start_request_with_options(
             1,
             &cwd,
@@ -1025,6 +1035,7 @@ impl CodexThread {
             posture,
             project_id.as_deref(),
             config,
+            profile.as_ref(),
         );
         let response = driver.request(1, request).await?;
         let (thread_id, rollout_path) = parse_thread_start_response(&response)
@@ -1034,7 +1045,8 @@ impl CodexThread {
         driver.effort = effort
             .filter(|effort| !effort.is_empty())
             .map(str::to_string);
-        driver.state_dirs = granted_roots(&cwd, state_dirs);
+        driver.state_dirs = granted;
+        driver.fenced = confirm_profile(profile.is_some(), &response)?;
         driver.requested = posture.clone();
         driver.resolved_sandbox = parse_resolved_sandbox(&response);
         driver.resolved_sandbox_type = parse_resolved_sandbox_type(&response);
@@ -1089,7 +1101,8 @@ impl CodexThread {
         }
         let cwd = cwd.into();
         let mut driver = Self::launch(cwd.clone()).await?;
-        let request = thread_resume_control_request_json(1, thread_id, &cwd);
+        let definition = crate::codex_inject::saved_thread_config(thread_id, &cwd).await;
+        let request = thread_resume_control_request_json(1, thread_id, &cwd, definition.as_ref());
         let response = driver.request(1, request).await?;
         let (confirmed_id, rollout_path) = parse_thread_start_response(&response)
             .map_err(|error| ThreadDriverError::Protocol(error.to_string()))?;
@@ -1100,6 +1113,7 @@ impl CodexThread {
         }
         driver.thread_id = confirmed_id;
         driver.rollout_path = PathBuf::from(rollout_path);
+        driver.fenced = crate::codex_profile::reply_is_fenced(&response);
         driver.resolved_sandbox = parse_resolved_sandbox(&response);
         driver.resolved_sandbox_type = parse_resolved_sandbox_type(&response);
         Ok(driver)
@@ -1126,8 +1140,17 @@ impl CodexThread {
         // `launch` completes the app-server handshake as part of connecting,
         // so the driver is protocol-ready the moment it exists.
         let mut driver = Self::launch(cwd.clone()).await?;
-        let request =
-            thread_resume_request_with_options(1, thread_id, &cwd, model, posture, config);
+        let granted = granted_roots(&cwd, state_dirs);
+        let profile = bounded_profile(&cwd, posture, &granted);
+        let request = thread_resume_request_with_options(
+            1,
+            thread_id,
+            &cwd,
+            model,
+            posture,
+            config,
+            profile.as_ref(),
+        );
         let response = driver.request(1, request).await?;
         let (confirmed_id, rollout_path) = parse_thread_start_response(&response)
             .map_err(|error| ThreadDriverError::Protocol(error.to_string()))?;
@@ -1141,7 +1164,10 @@ impl CodexThread {
         driver.effort = effort
             .filter(|effort| !effort.is_empty())
             .map(str::to_string);
-        driver.state_dirs = granted_roots(&cwd, state_dirs);
+        driver.state_dirs = granted;
+        // A thread the server still holds keeps the setting it started with, and
+        // its turns then carry the older policy.
+        driver.fenced = crate::codex_profile::reply_is_fenced(&response);
         driver.requested = posture.clone();
         driver.resolved_sandbox = parse_resolved_sandbox(&response);
         driver.resolved_sandbox_type = parse_resolved_sandbox_type(&response);
@@ -1190,6 +1216,7 @@ impl CodexThread {
             cwd,
             effort: None,
             state_dirs: Vec::new(),
+            fenced: false,
             requested: CodexPosture::bounded(),
             resolved_sandbox: None,
             resolved_sandbox_type: None,
@@ -1301,17 +1328,28 @@ impl CodexThread {
         self.seed_images = images;
     }
 
+    /// What a turn's policy is built from. A fenced thread names nothing, so
+    /// its turns carry no policy: one would replace the profile.
+    fn turn_grant(&self) -> (&[String], Option<&Value>) {
+        if self.fenced {
+            (&[], None)
+        } else {
+            (&self.state_dirs, self.resolved_sandbox.as_ref())
+        }
+    }
+
     pub async fn drive_turn(&mut self, text: &str) -> Result<TurnResult, ThreadDriverError> {
         let request_id = self.next_id;
         self.next_id += 1;
         let images = std::mem::take(&mut self.seed_images);
+        let (turn_roots, resolved) = self.turn_grant();
         let request = turn_start_request_json_full(
             request_id,
             &self.thread_id,
             text,
             self.effort.as_deref(),
-            &self.state_dirs,
-            self.resolved_sandbox.as_ref(),
+            turn_roots,
+            resolved,
             &self.requested,
             &images,
         );
@@ -1337,13 +1375,14 @@ impl CodexThread {
         let request_id = self.next_id;
         self.next_id += 1;
         let images = std::mem::take(&mut self.seed_images);
+        let (turn_roots, resolved) = self.turn_grant();
         let request = turn_start_request_json_full(
             request_id,
             &self.thread_id,
             text,
             self.effort.as_deref(),
-            &self.state_dirs,
-            self.resolved_sandbox.as_ref(),
+            turn_roots,
+            resolved,
             &self.requested,
             &images,
         );
@@ -1842,11 +1881,13 @@ impl CodexThread {
 
     /// Where the CURRENT turn's sandboxPolicy comes from: `resolved` when the
     /// server reported a posture the turn echoes, `requested` when the server
-    /// named no sandbox and the row's own request is replayed instead. Two
-    /// different worlds behind one policy object, named so a record can tell
-    /// them apart.
+    /// named no sandbox and the row's own request is replayed instead, and
+    /// `profile` when the bounded profile rules and the turn sends none. Named
+    /// so a record can tell them apart.
     pub fn turn_policy_source(&self) -> &'static str {
-        if self.resolved_sandbox.is_some() {
+        if self.fenced {
+            "profile"
+        } else if self.resolved_sandbox.is_some() {
             "resolved"
         } else {
             "requested"
@@ -3057,6 +3098,28 @@ fn config_with_memories_off(
     Some(merged)
 }
 
+/// The profile a bounded thread starts and resumes with. `None` for any other
+/// posture, and where this machine or folder keeps the older setting.
+fn bounded_profile(cwd: &Path, posture: &CodexPosture, granted: &[String]) -> Option<Value> {
+    (posture.sandbox == crate::codex_posture::CodexSandbox::WorkspaceWrite
+        && crate::codex_profile::supported())
+    .then(|| crate::codex_profile::definition(cwd, granted))
+    .flatten()
+}
+
+/// Whether a new thread runs under the profile it asked for. A server that
+/// ignored the request would leave the worker on an unknown sandbox.
+fn confirm_profile(asked: bool, response: &str) -> Result<bool, ThreadDriverError> {
+    if asked && !crate::codex_profile::reply_is_fenced(response) {
+        return Err(ThreadDriverError::Protocol(
+            "the codex app-server did not apply the bounded profile; it is older than the codex \
+             on PATH. Restart it, then start this worker again"
+                .into(),
+        ));
+    }
+    Ok(asked)
+}
+
 fn thread_start_request_with_options(
     id: u64,
     cwd: &Path,
@@ -3064,6 +3127,7 @@ fn thread_start_request_with_options(
     posture: &CodexPosture,
     project_id: Option<&str>,
     config: Option<&serde_json::Map<String, Value>>,
+    profile: Option<&Value>,
 ) -> String {
     let config = config_with_hook_trust_bypass(config, thread_hook_trust_bypass());
     let config = config_with_memories_off(config);
@@ -3084,6 +3148,9 @@ fn thread_start_request_with_options(
     {
         params["config"] = Value::Object(config);
     }
+    if let Some(profile) = profile {
+        crate::codex_profile::fence_params(&mut params, profile);
+    }
     json!({"id": id, "method": "thread/start", "params": params}).to_string()
 }
 
@@ -3094,6 +3161,7 @@ fn thread_resume_request_with_options(
     model: Option<&str>,
     posture: &CodexPosture,
     config: Option<&serde_json::Map<String, Value>>,
+    profile: Option<&Value>,
 ) -> String {
     let config = config_with_hook_trust_bypass(config, thread_hook_trust_bypass());
     let config = config_with_memories_off(config);
@@ -3112,6 +3180,9 @@ fn thread_resume_request_with_options(
             .filter(|config| !config.is_empty())
     {
         params["config"] = Value::Object(config);
+    }
+    if let Some(profile) = profile {
+        crate::codex_profile::fence_params(&mut params, profile);
     }
     json!({"id": id, "method": "thread/resume", "params": params}).to_string()
 }

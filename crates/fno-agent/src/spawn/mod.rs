@@ -26,6 +26,7 @@ pub mod codex_hook_trust;
 /// Public because `codex_resume` (pub, exercised by the parity test) names
 /// [`CodexRoute`] in its signature.
 pub mod codex_posture;
+pub mod codex_profile;
 pub mod codex_route;
 pub mod codex_skills;
 pub mod component_update;

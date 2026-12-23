@@ -2098,7 +2098,9 @@ pub fn compose_pre_exec(
     if pre.is_empty() {
         return Ok(argv);
     }
-    let script = format!("{}; exec {}", sh_join(&pre), sh_join(&argv));
+    let load = crate::codex_profile::load_command(&argv)
+        .map_or(String::new(), |load| format!("{}; ", sh_join(&load)));
+    let script = format!("{}; {load}exec {}", sh_join(&pre), sh_join(&argv));
     Ok(vec!["sh".to_string(), "-c".to_string(), script])
 }
 

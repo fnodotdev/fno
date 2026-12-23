@@ -321,6 +321,7 @@ pub(crate) fn build_wrapped(ctx: &PaneContext) -> ArmPlan {
     // argv, so a passthrough-carried grant dies with fno's own.
     argv.extend(ctx.passthrough.iter().cloned());
     strip_remote_add_dirs(&mut argv);
+    let mut argv = crate::codex_profile::fence_pane_argv(argv, &ctx.cwd);
     // The identity leaf splices right after argv[0] (rule: right after the
     // codex token, before --remote; mux_spawn.py:3508).
     let leaf = identity_leaf(Some(ctx.worker_name.as_str()));

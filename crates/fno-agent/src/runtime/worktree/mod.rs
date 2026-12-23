@@ -145,6 +145,14 @@ pub(crate) fn git_bounded(dir: &Path, args: &[&str], secs: u64) -> Option<std::p
     run_bounded(cmd, secs)
 }
 
+/// [`git_bounded`] for a push fno makes with nobody present: no hook runs.
+pub(crate) fn git_unattended(dir: &Path, args: &[&str], secs: u64) -> Option<std::process::Output> {
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(args).current_dir(dir);
+    crate::git_paths::hooks_off(&mut cmd);
+    run_bounded(cmd, secs)
+}
+
 /// Bound one child like the Python legs' `timeout=`: the child stays owned
 /// here so a timeout can kill it, worker threads drain the pipes so a full
 /// pipe cannot deadlock the wait, and the wait itself polls `try_wait` on a

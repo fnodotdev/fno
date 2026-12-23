@@ -16,7 +16,8 @@ pub const EXIT_SANDBOX_UNREACHABLE: i32 = 85;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// One probe verdict: `reachable` (every check answers), `blocked` (a needed
-/// tool is unreachable inside the sandbox but answers outside it), or
+/// tool is unreachable inside the sandbox but answers outside it), `open` (a
+/// write landed that the bounded profile must refuse), or
 /// `unknown` (the probe could not judge - the negative control succeeded,
 /// where a detector that cannot fail has proved nothing).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +53,44 @@ fn sandbox_argv(sandbox: &str, approval: &str, roots: Vec<String>) -> Vec<String
     }
     argv.push("--".to_string());
     argv
+}
+
+/// The verdict of a sandbox that let a write through which the bounded profile
+/// must refuse. The spawn gate starts no worker on it.
+pub(crate) const VERDICT_OPEN: &str = "open";
+
+fn profile_argv(definition: &Value) -> Vec<String> {
+    [
+        "codex",
+        "sandbox",
+        "-P",
+        crate::codex_profile::PROFILE,
+        "-c",
+        &crate::codex_profile::definition_token(definition),
+        "--",
+    ]
+    .map(str::to_string)
+    .to_vec()
+}
+
+/// Try two writes the profile refuses: opening the shared git config, with
+/// nothing written, and making a git dir below the top of the workspace. The
+/// name of the first one that lands.
+fn open_git_write(sandbox: &[String], cwd: &Path, nonce: &str) -> Option<String> {
+    let config = Path::new(&crate::provider::git_common_dir(cwd)?).join("config");
+    let nested = cwd.join(format!("fno-probe-nested-{nonce}"));
+    let shell = |script: &str, path: &Path| {
+        let path = path.to_string_lossy();
+        run_wrapped(sandbox, &["/bin/sh", "-c", script, "sh", &path], true, cwd).0 == 0
+    };
+    let config_open = shell(": >> \"$1\"", &config);
+    let nested_open = shell("mkdir -p \"$1/.git\"", &nested);
+    let _ = std::fs::remove_dir_all(&nested);
+    match (config_open, nested_open) {
+        (true, _) => Some("the repository's git config is writable".into()),
+        (_, true) => Some("a nested git repository can be made in the workspace".into()),
+        _ => None,
+    }
 }
 
 /// The roots the probe grants: the same grant the worker gets - state dirs
@@ -264,11 +303,15 @@ pub fn probe_codex_sandbox(
         requested
     };
     let sandbox_arg = posture.sandbox.as_scalar();
-    let argv = sandbox_argv(
-        sandbox_arg,
-        posture.approval.as_str(),
-        probe_roots(cwd, state_dirs),
-    );
+    let roots = probe_roots(cwd, state_dirs);
+    let profile = (posture.sandbox == crate::codex_posture::CodexSandbox::WorkspaceWrite
+        && crate::codex_profile::supported())
+    .then(|| crate::codex_profile::definition(cwd, &roots))
+    .flatten();
+    let argv = match &profile {
+        Some(definition) => profile_argv(definition),
+        None => sandbox_argv(sandbox_arg, posture.approval.as_str(), roots),
+    };
     let mut blocked: Vec<(String, String)> = Vec::new();
     let mut unjudged: Vec<String> = Vec::new();
     // Control: the sandbox itself must run a command at all.
@@ -326,6 +369,16 @@ pub fn probe_codex_sandbox(
         };
     }
     let _ = outside_err;
+    if profile.is_some() {
+        if let Some(open) = open_git_write(&argv, cwd, &nonce) {
+            return SandboxProbeResult {
+                verdict: VERDICT_OPEN.into(),
+                blocked,
+                note: open,
+                posture: posture_name,
+            };
+        }
+    }
     // The tools the worker needs: gh egress and a git ref lock.
     let gh = run_wrapped(
         &argv,
@@ -397,8 +450,24 @@ pub fn probe_codex_sandbox(
 /// The hidden client command: one JSON payload in
 /// (`{"cwd", "mode"?, "state_dirs"?}`), the verdict out. Exit 85 stays the
 /// Python spawn gate's decision (rust_runtime.py), never the command's.
+///
+/// `--load-thread <id>` loads a saved bounded thread on the shared codex
+/// server, so a pane can resume it there. It always exits 0: codex prints its
+/// own refusal when the pane then resumes.
 pub fn run_sandbox_probe(args: &[String]) -> i32 {
     use std::io::Read;
+    if let [flag, thread] = args {
+        if flag == "--load-thread" {
+            if let Err(reason) = crate::runtime::sync_future::run(
+                crate::codex_inject::load_saved_thread(thread.clone()),
+            )
+            .unwrap_or(Ok(()))
+            {
+                eprintln!("sandbox-probe: could not load the saved thread ({reason})");
+            }
+            return 0;
+        }
+    }
     let mut payload = String::new();
     let raw = if let Some(path) = args.iter().find_map(|a| a.strip_prefix("--payload-file=")) {
         std::fs::read_to_string(path)

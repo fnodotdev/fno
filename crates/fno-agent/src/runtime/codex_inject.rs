@@ -548,13 +548,19 @@ pub fn turn_start_request_json_with_policy(
 /// for a LOADED thread (`result.sandbox`) without spawning anything. Measured
 /// 2026-09-14 on codex 0.154.0: the reply carries `sandbox` and the thread's
 /// rollout does not grow.
-pub fn thread_resume_probe_json(id: u64, thread_id: &str) -> String {
-    serde_json::json!({
-        "id": id,
-        "method": "thread/resume",
-        "params": {"threadId": thread_id, "excludeTurns": true}
-    })
-    .to_string()
+///
+/// `saved` defines the profile a saved thread names, so a server that dropped
+/// the thread can load it again.
+pub fn thread_resume_probe_json(
+    id: u64,
+    thread_id: &str,
+    saved: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> String {
+    let mut params = serde_json::json!({"threadId": thread_id, "excludeTurns": true});
+    if let Some(saved) = saved {
+        params["config"] = serde_json::Value::Object(saved.clone());
+    }
+    serde_json::json!({"id": id, "method": "thread/resume", "params": params}).to_string()
 }
 
 /// `review/start` target: what the codex reviewer diffs against. Mirrors the
@@ -2003,6 +2009,75 @@ fn rollout_policy_to_wire(policy: &serde_json::Value) -> Option<serde_json::Valu
     }
 }
 
+/// What the newest turn in a rollout ran under.
+#[derive(Default)]
+struct LastTurn {
+    policy: Option<serde_json::Value>,
+    /// The bounded profile was active, so the next turn carries no policy.
+    fenced: bool,
+    cwd: Option<PathBuf>,
+}
+
+/// How long a pane start waits for its thread to load.
+const LOAD_THREAD_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The config that lets the server load `thread_id` when it holds it no
+/// longer: the bounded profile's definition, with the roots its row records.
+/// `None` for a thread without the profile, whose resume codex refuses when it
+/// carries a definition.
+pub(crate) async fn saved_thread_config(
+    thread_id: &str,
+    cwd: &Path,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    if !last_rollout_turn(thread_id).await.fenced {
+        return None;
+    }
+    let record = recorded_thread(thread_id).await;
+    let definition = crate::codex_profile::definition(cwd, &delivery_roots(record.as_ref(), cwd))?;
+    Some(crate::codex_profile::resume_config(&definition))
+}
+
+/// Load `thread_id` on the shared server when its last turn ran under the
+/// bounded profile. Any other thread needs nothing and is left alone.
+pub(crate) async fn load_saved_thread(thread_id: String) -> Result<(), &'static str> {
+    let Some(cwd) = last_rollout_turn(&thread_id).await.cwd else {
+        return Ok(());
+    };
+    let Some(saved) = saved_thread_config(&thread_id, &cwd).await else {
+        return Ok(());
+    };
+    let socket = codex_app_server_socket_path();
+    let load = async {
+        let (mut sink, mut stream) = connect_app_server(&socket).await?;
+        let frame = thread_resume_probe_json(THREAD_RESUME_ID, &thread_id, Some(&saved));
+        let raw = round_trip(&mut sink, &mut stream, THREAD_RESUME_ID, frame).await?;
+        if crate::codex_profile::reply_is_fenced(&raw) {
+            Ok(())
+        } else {
+            Err("thread-not-loaded")
+        }
+    };
+    tokio::time::timeout(LOAD_THREAD_BOUND, load)
+        .await
+        .unwrap_or(Err("timeout"))
+}
+
+/// The row's recorded roots plus the roots the thread's own folder resolves,
+/// never the sender's `FNO_WORKER_ADD_DIRS`.
+fn delivery_roots(record: Option<&ThreadRecord>, cwd: &Path) -> Vec<String> {
+    let sealed = match record {
+        Some(r) => r.granted_roots.is_empty(),
+        None => std::env::var_os(crate::spawn_seam::EVALS_SEALED_ENV).is_some_and(|v| v == "1"),
+    };
+    let mut roots = record.map(|r| r.granted_roots.clone()).unwrap_or_default();
+    for root in crate::provider::codex_writable_roots_for(cwd, sealed) {
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    roots
+}
+
 /// The policy the thread's newest turn ran under, read from its rollout. A
 /// codex turn/start policy is per-turn on the deployed server, so a turn that
 /// carries none runs under the thread-START posture; echoing the last policy
@@ -2010,7 +2085,7 @@ fn rollout_policy_to_wire(policy: &serde_json::Value) -> Option<serde_json::Valu
 /// resolves, the newest `turn_context` lies past the scan bound, or its
 /// policy is unreadable: an unreadable newest record stops the scan and the
 /// caller falls back to the probe, never echoes an older turn's policy.
-async fn last_rollout_policy(thread_id: &str) -> Option<serde_json::Value> {
+async fn last_rollout_turn(thread_id: &str) -> LastTurn {
     let thread_id = thread_id.to_string();
     tokio::task::spawn_blocking(move || {
         let path = crate::codex_store::codex_rollout_path(None, &thread_id)?;
@@ -2028,17 +2103,28 @@ async fn last_rollout_policy(thread_id: &str) -> Option<serde_json::Value> {
                 // The newest turn_context stops the scan whatever its policy
                 // reads: a missing or unrecognized policy is Some(None), and
                 // an older turn's policy never echoes through it.
-                Some(
-                    rec.get("payload")
-                        .and_then(|payload| payload.get("sandbox_policy"))
+                Some(LastTurn {
+                    policy: rec
+                        .pointer("/payload/sandbox_policy")
                         .and_then(rollout_policy_to_wire),
-                )
+                    fenced: rec
+                        .pointer("/payload/active_permission_profile")
+                        .cloned()
+                        .and_then(|named| {
+                            serde_json::from_value::<crate::codex_profile::Named>(named).ok()
+                        })
+                        .is_some_and(|named| named.is_ours()),
+                    cwd: rec
+                        .pointer("/payload/cwd")
+                        .and_then(serde_json::Value::as_str)
+                        .map(PathBuf::from),
+                })
             },
         )
     })
     .await
     .unwrap_or(None)
-    .flatten()
+    .unwrap_or_default()
 }
 
 fn policy_type(policy: &serde_json::Value) -> Option<&str> {
@@ -2069,16 +2155,21 @@ async fn inject(
     let record = recorded_thread(thread_id).await;
     // A full-access row decides the posture alone: the rollout read buys
     // nothing and is skipped outright.
-    let last = if record.as_ref().is_some_and(|r| r.full_access) {
-        None
+    let LastTurn {
+        policy: last,
+        mut fenced,
+        ..
+    } = if record.as_ref().is_some_and(|r| r.full_access) {
+        LastTurn::default()
     } else {
-        last_rollout_policy(thread_id).await
+        last_rollout_turn(thread_id).await
     };
     let (mut sink, mut stream) = connect_app_server(sock)
         .await
         .map_err(ReviewStartError::Reason)?;
 
     let mut policy = None;
+    let mut saved = None;
     if record.as_ref().is_some_and(|r| r.full_access)
         || last.as_ref().and_then(policy_type) == Some("dangerFullAccess")
     {
@@ -2107,22 +2198,12 @@ async fn inject(
             },
         };
         if !cwd.is_empty() {
-            let sealed = match &record {
-                Some(r) => r.granted_roots.is_empty(),
-                None => {
-                    std::env::var_os(crate::spawn_seam::EVALS_SEALED_ENV).is_some_and(|v| v == "1")
-                }
-            };
-            let mut roots: Vec<String> = record
-                .as_ref()
-                .map(|r| r.granted_roots.clone())
-                .unwrap_or_default();
-            for root in crate::provider::codex_writable_roots_for(Path::new(&cwd), sealed) {
-                if !roots.contains(&root) {
-                    roots.push(root);
-                }
+            let roots = delivery_roots(record.as_ref(), Path::new(&cwd));
+            if fenced {
+                saved = crate::codex_profile::definition(Path::new(&cwd), &roots)
+                    .map(|definition| crate::codex_profile::resume_config(&definition));
             }
-            if !roots.is_empty() {
+            if !roots.is_empty() && !fenced {
                 // The rollout answers the posture; the probe is the fallback
                 // when no rollout resolves. It reports the thread-START
                 // posture, never the last turn's.
@@ -2132,17 +2213,21 @@ async fn inject(
                         &mut sink,
                         &mut stream,
                         THREAD_RESUME_ID,
-                        thread_resume_probe_json(THREAD_RESUME_ID, thread_id),
+                        thread_resume_probe_json(THREAD_RESUME_ID, thread_id, saved.as_ref()),
                     )
                     .await
                     .ok()
-                    .and_then(|raw| crate::codex_thread::parse_resolved_sandbox(&raw)),
+                    .and_then(|raw| {
+                        fenced = crate::codex_profile::reply_is_fenced(&raw);
+                        crate::codex_thread::parse_resolved_sandbox(&raw)
+                    }),
                 };
                 // This lane never narrows: only a workspaceWrite posture is
                 // widened. A dangerFullAccess or readOnly probe answer goes
                 // policy-less, which leaves the thread on whatever the server
                 // already had.
-                if let Some(sandbox) = sandbox.filter(|s| policy_type(s) == Some("workspaceWrite"))
+                if let Some(sandbox) =
+                    sandbox.filter(|s| !fenced && policy_type(s) == Some("workspaceWrite"))
                 {
                     policy = Some(crate::codex_thread::sandbox_policy_with_roots(
                         &sandbox, &roots,
@@ -2160,7 +2245,7 @@ async fn inject(
                 &mut sink,
                 &mut stream,
                 THREAD_RESUME_ID,
-                thread_resume_probe_json(THREAD_RESUME_ID, thread_id),
+                thread_resume_probe_json(THREAD_RESUME_ID, thread_id, saved.as_ref()),
             )
             .await
             .map_err(ReviewStartError::Reason)?;
