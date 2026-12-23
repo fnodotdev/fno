@@ -2074,53 +2074,54 @@ const NO_FOLDER: &str = "thread-folder-missing";
 /// finds it loaded and sends the older policy.
 const NOT_BOUNDED: &str = "thread-loaded-without-profile";
 
-/// Whether a delivery failed on a thread that codex has and that does not load
-/// now. Its mail waits. It is not an unknown session.
+/// The turn went out and no answer came back, so it may be running.
+const TURN_UNACKED: &str = "turn-start-unacked";
+
+/// Whether a delivery failed on a thread that codex has. Its mail waits. It is
+/// not an unknown session.
 pub(crate) fn thread_waits(reason: &str) -> bool {
-    reason
-        .split(';')
-        .any(|token| [NO_SANDBOX_ANSWER, NO_FOLDER, NOT_BOUNDED].contains(&token))
+    let known = [NO_SANDBOX_ANSWER, NO_FOLDER, NOT_BOUNDED, TURN_UNACKED];
+    reason.split(';').any(|token| known.contains(&token))
 }
 
 /// What a codex pane does with text that is typed into it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PaneClient {
     Takes,
+    /// The server holds the thread, and the pane's client can be older than the
+    /// server. The thread takes the message, and a live pane shows it.
+    Unsure,
     /// The server restarted. A client cannot load a bounded thread again, so
     /// its pane takes no more input.
     Stopped,
     /// The server did not say.
-    Unknown,
+    Silent,
 }
 
-/// Asked before anything is typed into the pane of `thread_id`. `started` is
-/// the start time of the pane's process. A client that is older than the server
-/// stays stopped after fno has loaded its thread again.
+/// A pane's shell can start the server itself, so a client that is older by
+/// less than this proves nothing. In the unit of [`crate::pid::Pid::start_time`]
+/// on macOS, the only system with the profile.
+const SERVER_BOOT: u64 = 60_000_000;
+
+/// Asked before a message is typed into the pane of `thread_id`. `started` is
+/// the start time of the pane's process. After a restart fno loads the thread
+/// again, but the older client stays stopped.
 pub(crate) fn pane_client(thread_id: &str, started: Option<u64>) -> PaneClient {
     let id = thread_id.to_string();
     let ask = move || {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .map_or(PaneClient::Unknown, |rt| {
+            .map_or(PaneClient::Silent, |rt| {
                 rt.block_on(ask_pane_client(&id, started))
             })
     };
-    std::thread::spawn(ask)
-        .join()
-        .unwrap_or(PaneClient::Unknown)
+    std::thread::spawn(ask).join().unwrap_or(PaneClient::Silent)
 }
 
 async fn ask_pane_client(thread_id: &str, started: Option<u64>) -> PaneClient {
     if !last_rollout_turn(thread_id).await.fenced {
         return PaneClient::Takes;
-    }
-    let server = CodexDaemonAdapter::from_environment().provider_pid_start();
-    if started
-        .zip(server)
-        .is_some_and(|(client, (_, server))| client < server)
-    {
-        return PaneClient::Stopped;
     }
     let socket = codex_app_server_socket_path();
     let read = async {
@@ -2130,9 +2131,15 @@ async fn ask_pane_client(thread_id: &str, started: Option<u64>) -> PaneClient {
         thread_status_held(&raw.ok()?)
     };
     match tokio::time::timeout(HANDSHAKE_TIMEOUT, read).await {
-        Ok(Some(true)) => PaneClient::Takes,
-        Ok(Some(false)) => PaneClient::Stopped,
-        _ => PaneClient::Unknown,
+        Ok(Some(true)) => {}
+        Ok(Some(false)) => return PaneClient::Stopped,
+        _ => return PaneClient::Silent,
+    }
+    let server = CodexDaemonAdapter::from_environment().provider_pid_start();
+    match started.zip(server) {
+        Some((client, (_, server))) if client >= server => PaneClient::Takes,
+        Some((client, (_, server))) if server - client > SERVER_BOOT => PaneClient::Stopped,
+        _ => PaneClient::Unsure,
     }
 }
 
@@ -2461,7 +2468,7 @@ async fn start_turn(
     // Once sent, a missing acknowledgment never authorizes another turn.
     let raw = read_until_id(stream, &json!(TURN_START_ID))
         .await
-        .map_err(|_| ReviewStartError::Reason("turn-start-unacked"))?;
+        .map_err(|_| ReviewStartError::Reason(TURN_UNACKED))?;
     classify_turn_start_response(&raw)
 }
 

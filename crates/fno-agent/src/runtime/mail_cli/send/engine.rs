@@ -976,6 +976,10 @@ fn live_target(row: &Value) -> Target {
 /// nothing was typed.
 const NO_SERVER_ANSWER: &str = "codex-server-gave-no-answer";
 
+/// The receipt's word when the message went to the thread of a pane that can
+/// be stopped.
+const SENT_TO_THREAD: &str = "sent-to-thread";
+
 struct PaneLane<'a>(LiveCtx<'a>);
 
 impl Lane for PaneLane<'_> {
@@ -993,23 +997,25 @@ impl Lane for PaneLane<'_> {
             .filter(|_| str_field(row, "harness").as_harness() == Harness::Codex);
         if let Some(sid) = &sid {
             let started = row.pointer("/pid_start_time").and_then(Value::as_u64);
-            match crate::codex_inject::pane_client(sid, started) {
-                PaneClient::Takes => {}
-                PaneClient::Stopped => {
-                    reason_out.push(PANE_STOPPED.to_string());
-                    let sent = mail_inject_codex(sid, turn.as_str(), Some(reason_out), None);
-                    // The raw door types into the pane, so no reason of the
-                    // thread stands here alone.
-                    return if sent.reached() {
-                        sent
-                    } else {
-                        DeliveryState::failed(PANE_STOPPED)
-                    };
-                }
-                PaneClient::Unknown => {
-                    reason_out.push(NO_SERVER_ANSWER.to_string());
-                    return DeliveryState::failed(NO_SERVER_ANSWER);
-                }
+            let client = crate::codex_inject::pane_client(sid, started);
+            if client == PaneClient::Silent {
+                reason_out.push(NO_SERVER_ANSWER.to_string());
+                return DeliveryState::failed(NO_SERVER_ANSWER);
+            }
+            let mark = match client {
+                PaneClient::Stopped => PANE_STOPPED,
+                _ => SENT_TO_THREAD,
+            };
+            if client != PaneClient::Takes {
+                reason_out.push(mark.to_string());
+                let sent = mail_inject_codex(sid, turn.as_str(), Some(reason_out), None);
+                // A bare reason can open the raw door, which types.
+                return match sent {
+                    DeliveryState::Failed { reason } => {
+                        DeliveryState::failed(format!("{mark}; {reason}"))
+                    }
+                    sent => sent,
+                };
             }
         }
         let typed = turn.render(self.newline_rule());

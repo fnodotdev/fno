@@ -942,24 +942,25 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
     let policy = turn.pointer("/sandboxPolicy/type");
     assert_eq!(policy, Some(&json!("workspaceWrite")), "{turn}");
 
-    // The server holds the thread now. A pane client from before the server's
-    // start is still stopped, and a server that is gone says nothing.
+    // The server holds the thread now. A pane client from long before the
+    // server's start is still stopped, and a server that is gone says nothing.
     let socket = codex_app_server_socket_path();
     let state = socket.ancestors().nth(2).unwrap().join("app-server-daemon");
     std::fs::create_dir_all(&state).unwrap();
-    let record = r#"{"pid": 1, "processStartToken": 20}"#;
+    let record = r#"{"pid": 1, "processStartToken": 100000000}"#;
     std::fs::write(state.join("daemon.pid"), record).unwrap();
     for (started, expected) in [
-        (None, PaneClient::Takes),
-        (Some(30), PaneClient::Takes),
+        (Some(200_000_000), PaneClient::Takes),
+        (Some(70_000_000), PaneClient::Unsure),
+        (None, PaneClient::Unsure),
         (Some(10), PaneClient::Stopped),
     ] {
         let pane = ask_pane_client("thread-fenced", started).await;
         assert_eq!(pane, expected, "{started:?}");
     }
     std::fs::remove_file(&socket).unwrap();
-    let pane = ask_pane_client("thread-fenced", Some(30)).await;
-    assert_eq!(pane, PaneClient::Unknown);
+    let pane = ask_pane_client("thread-fenced", Some(10)).await;
+    assert_eq!(pane, PaneClient::Silent);
 }
 
 /// A newest `turn_context` whose policy is unreadable stops the rollout

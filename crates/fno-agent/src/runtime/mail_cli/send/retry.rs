@@ -36,6 +36,10 @@ pub(crate) fn retry_message(id: &str) -> Result<DeliveryState, String> {
     // A stored body with no header would land headerless, so it is no turn.
     let turn = fno_mail::turn::TurnText::parse(&wrapped)
         .map_err(|e| format!("{id} has no delivered-mail header to retype: {e}"))?;
+    // The staged row carries no harness. The queued one does.
+    let to_codex = rows
+        .iter()
+        .any(|r| field(r, "id") == id && field(r, "to_harness").as_harness() == Harness::Codex);
     let mut reasons = Vec::new();
     let (entry, state) = match load_and_resolve_target(&to, &from) {
         Ok((_, entry)) => {
@@ -44,7 +48,7 @@ pub(crate) fn retry_message(id: &str) -> Result<DeliveryState, String> {
             (entry, state)
         }
         // A codex thread needs no registry row to take its mail.
-        Err(_) if field(row, "to_harness").as_harness() == Harness::Codex => {
+        Err(_) if to_codex => {
             let entry = serde_json::json!({"harness": "codex", "harness_session_id": to});
             let state = mail_inject_codex(&to, turn.as_str(), Some(&mut reasons), None);
             (entry, state)
@@ -53,7 +57,9 @@ pub(crate) fn retry_message(id: &str) -> Result<DeliveryState, String> {
     };
     // The ladder can stop with a bare reason while its rungs said more.
     let state = match state {
-        DeliveryState::Failed { reason } if !reasons.is_empty() && !reasons.contains(&reason) => {
+        DeliveryState::Failed { reason }
+            if !reasons.is_empty() && !reasons.iter().any(|said| reason.contains(said)) =>
+        {
             DeliveryState::failed(format!("{reason}; {}", reasons.join("; ")))
         }
         other => other,
