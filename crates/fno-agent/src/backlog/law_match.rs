@@ -1928,6 +1928,16 @@ pub(crate) fn project_events_journal() -> std::path::PathBuf {
     project_events_journal_in(&cwd)
 }
 
+/// The journal the decide, law and retract doors write before any other
+/// store: the machine journal beside the decision `index`. A sandboxed
+/// worker holds the state root and never the checkout's `.fno`, so a ruling
+/// written there first was lost whole, its own park order included. The
+/// grant cannot widen instead: that folder holds the config the worker's
+/// gates read.
+pub(crate) fn ruling_journal(index: &std::path::Path) -> std::path::PathBuf {
+    index.with_file_name("events.jsonl")
+}
+
 /// The same canonical-root walk, run from a caller-named directory instead
 /// of the process cwd. The env-free form exists because a process-wide
 /// `FNO_REPO_ROOT` pin would race the daemon's concurrent emitters. A cwd
@@ -2545,23 +2555,23 @@ pub(crate) fn record_door_write(door: RecordDoor, decision: String, caller: &Cal
     0
 }
 
-/// The three-store write of one `operator_decision` envelope: the project
+/// The three-store write of one `operator_decision` envelope: the ruling
 /// journal first (a failure records nothing, exit 3), then the recall index
 /// (a failure names the reindex, exit 1), then the graph table (a refusal
 /// degrades to the durable capture). `Err` carries the exit code.
 pub(crate) fn append_decision(envelope: &Value, decision_id: &str) -> Result<(), i32> {
-    let journal = project_events_journal();
+    let index_path = decision_index::default_state_path("decisions.jsonl");
+    let journal = ruling_journal(&index_path);
     if let Err(e) = crate::event_store::append_envelope(&journal, &envelope.to_string(), None) {
         return Err(door_refuse(&format!(
-            "the project journal write failed ({e})"
+            "the machine journal write failed ({e})"
         )));
     }
     // The event id names the recovery, because re-running would mint a
     // second id for one ruling.
-    let index_path = decision_index::default_state_path("decisions.jsonl");
     if let Err(e) = crate::event_store::append_envelope(&index_path, &envelope.to_string(), None) {
         eprintln!(
-            "fno inbox decisions: recorded {} to the project journal, but the \
+            "fno inbox decisions: recorded {} to the machine journal, but the \
              recall index write failed ({e}). Run `fno backlog decide-reindex`; \
              do not re-run the law command.",
             crate::numbers::display(decision_id)
@@ -2595,7 +2605,7 @@ pub(crate) fn text_cap(text: &str, cap: usize) -> String {
 // Addresses a decision by its subject, the handle operators and nodes
 // actually hold; a decision id works too. The write is the port of
 // `retract_decision` (cli/src/fno/decide/__init__.py, deleted): the
-// retraction envelope lands in the project journal, the recall index, and
+// retraction envelope lands in the machine journal, the recall index, and
 // the graph store, and the original decision stays in the append-only
 // history. One door, two labels, so the surfaces cannot disagree about what
 // is live or what a retraction writes.
@@ -3027,11 +3037,11 @@ pub(crate) fn write_retraction_event(w: &RetractWrite) -> RetractOutcome {
     }
     let envelope =
         json!({"ts": ts, "type": "decision_retracted", "source": "target", "data": data});
-    let journal = project_events_journal();
+    let index_path = decision_index::default_state_path("decisions.jsonl");
+    let journal = ruling_journal(&index_path);
     if let Err(e) = crate::event_store::append_envelope(&journal, &envelope.to_string(), None) {
         return RetractOutcome::JournalFailed(e.to_string());
     }
-    let index_path = decision_index::default_state_path("decisions.jsonl");
     if let Err(e) = crate::event_store::append_envelope(&index_path, &envelope.to_string(), None) {
         return RetractOutcome::IndexFailed(e.to_string());
     }
@@ -3045,7 +3055,7 @@ pub(crate) fn write_retraction_event(w: &RetractWrite) -> RetractOutcome {
     RetractOutcome::Done
 }
 
-/// The port of `retract_decision`'s write: durability first (project
+/// The port of `retract_decision`'s write: durability first (the machine
 /// journal), then the recall index, then the graph store. Prints the
 /// retracted id alone on stdout, the narrative on stderr.
 fn write_retraction(
@@ -3070,11 +3080,11 @@ fn write_retraction(
     let shown = crate::numbers::display(&decision_id);
     match outcome {
         RetractOutcome::JournalFailed(e) => {
-            door_refuse(&format!("the project journal write failed ({e})"))
+            door_refuse(&format!("the machine journal write failed ({e})"))
         }
         RetractOutcome::IndexFailed(e) => {
             eprintln!(
-                "{label}: retracted {shown} to the project journal, \
+                "{label}: retracted {shown} to the machine journal, \
                  but the recall index write failed ({e}). Run `fno backlog decide-reindex`; \
                  do not re-run the retract command."
             );
@@ -4022,7 +4032,7 @@ pub(crate) mod scope_tests {
         }
 
         fn journal_text(&self) -> String {
-            self.store_text(&self.1.path().join(".fno").join("events.jsonl"))
+            self.store_text(&ruling_journal(&self.0.path().join("decisions.jsonl")))
         }
     }
 
