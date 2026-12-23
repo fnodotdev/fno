@@ -528,7 +528,7 @@ pub(super) fn settle_repeats(intent: &Intent, fire: &Fire<'_>, run: crate::burn_
         _ => None,
     };
     let ours = format!("-{}-", digest8(fire.session_id));
-    for (qid, key) in crate::question_ladder::open_blockers(fire.node_id) {
+    for (qid, key) in crate::question_ladder::open_blockers(Some(fire.node_id)) {
         if key.contains(&ours) && carried.as_deref() != Some(key.as_str()) {
             crate::question_ladder::close_over_wait(&qid, fire.cwd, &mut *run);
         }
@@ -602,7 +602,7 @@ pub(super) fn raise_repeat(
     run: crate::burn_watch::Runner<'_>,
 ) -> Option<String> {
     let subject_key = repeat_subject(blocker, pr, fire);
-    if crate::question_ladder::blocker_answered(fire.node_id, &subject_key) {
+    if crate::question_ladder::blocker_answered(Some(fire.node_id), &subject_key) {
         return None;
     }
     raise_held(

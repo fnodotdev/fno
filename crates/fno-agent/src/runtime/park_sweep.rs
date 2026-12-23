@@ -692,7 +692,7 @@ fn run_pass_with(
             Step::NoRow => raise_no_row(park, &mut *runner),
             Step::Wake(text) => wake(park, &text, &mut *runner),
             Step::Tell => tell_lead(park, &mut *runner),
-            Step::Raise => raise_missed_beats(park, &mut *runner),
+            Step::Raise => raise_missed_beats(home, park, &mut *runner),
             Step::Unanswered => raise_no_turn(
                 &park.node,
                 &park.session_id,
@@ -807,23 +807,26 @@ fn tell_lead(park: &Park, runner: crate::burn_watch::Runner<'_>) -> Result<Recei
 }
 
 fn raise_missed_beats(
+    home: &AgentsHome,
     park: &Park,
     runner: crate::burn_watch::Runner<'_>,
 ) -> Result<Receipt, SweepError> {
     let freeze = park.on == "freeze";
-    let on = if freeze {
-        "a merge freeze"
+    let (on, key) = if freeze {
+        // One freeze stops many workers and outlives their parks, so its card
+        // is keyed on the freeze and its answer settles every park.
+        let lift = park
+            .pr
+            .and_then(|pr| crate::merge_freeze::lift_name(home, pr, park.repo.as_deref()))
+            .unwrap_or_default();
+        ("a merge freeze", format!("freeze-{lift}"))
     } else {
-        "an order from its lead"
+        (
+            "an order from its lead",
+            format!("park-{}", short(&park.event_id)),
+        )
     };
-    // One freeze outlives many parks of one worker, so its card is keyed on
-    // the PR and an answer to it settles the later parks.
-    let key = if freeze {
-        format!("freeze-{}", park.pr.unwrap_or(0))
-    } else {
-        format!("park-{}", short(&park.event_id))
-    };
-    if freeze && crate::question_ladder::blocker_answered(&park.node, &key) {
+    if freeze && crate::question_ladder::blocker_answered(None, &key) {
         return Ok(Receipt::Settled("answered"));
     }
     let hours = hours_parked(park);

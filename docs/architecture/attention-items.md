@@ -40,7 +40,7 @@ A worker blocker never starts at the user rung and never climbs there. It is a r
 | The user | A card with two choices, lift or keep, on the user's board. |
 | Nobody on record, or a lead that is gone | A worker blocker to the node's lead. |
 
-The setter is read from the live `pr-hold:<repo>#<n>` decision, then from the node's `dispatch_hold`. A worker parked on its live lead's order raises no row either. After two silent beats, that lead gets one mail. If the lead is gone, the park becomes a worker blocker. A merge freeze is the user's to lift, so a park on one raises the two-choice card.
+The setter is read from the live `pr-hold:<repo>#<n>` decision, then from the node's `dispatch_hold`. A worker parked on its live lead's order raises no row either. After two silent beats, that lead gets one mail. If the lead is gone, the park becomes a worker blocker. A merge freeze is the user's to lift, so the parks on one freeze raise one two-choice card.
 
 A lead can withdraw an ask in its scope that nobody needs. `--duplicate-of <id>` closes a copy whose twin is open or answered. A worker parked on the copy then waits on the twin. `--expired --evidence "<what was checked>"` closes a dead one, and refuses while its asker is live. A withdrawal writes no answer and no decision, so it is open to a user-only class too. For a copy from another machine, the withdrawal and the user's `chat_attested` answer travel to the machine that asked. A chat answer mints no merge grant and no law retraction there.
 

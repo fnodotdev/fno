@@ -845,7 +845,8 @@ pub(crate) struct Blocker<'a> {
     pub tried: &'a str,
     /// The goal behind it.
     pub why: &'a str,
-    /// The hold in words, when only the user ends it, so the row states both choices and goes to the user's board.
+    /// The hold in words, when only the user ends it. The row then states
+    /// both choices and goes to the user's board.
     pub user_hold: Option<&'a str>,
 }
 
@@ -874,7 +875,9 @@ pub(crate) fn raise_blocker(
 ) -> Result<String, RaiseError> {
     use std::io::Write;
     let subject = format!("{BLOCKER_SUBJECT}{}", blocker.key);
-    if let Some(open) = open_blocker(blocker.node, blocker.key) {
+    // One hold of the user's stops many workers, and one card asks about it.
+    let node = blocker.user_hold.is_none().then_some(blocker.node);
+    if let Some(open) = open_blocker(node, blocker.key) {
         return Ok(open);
     }
     let mut file = tempfile::NamedTempFile::new().map_err(RaiseError::File)?;
@@ -911,7 +914,7 @@ pub(crate) fn raise_blocker(
     let (code, stdout, stderr) = run(&argv, &dir.to_string_lossy());
     if code != 0 {
         // Two raises can race; the loser's dedup refusal names the same row.
-        return open_blocker(blocker.node, blocker.key).ok_or(RaiseError::Refused {
+        return open_blocker(node, blocker.key).ok_or(RaiseError::Refused {
             code,
             detail: stderr.trim().to_string(),
         });
@@ -988,9 +991,10 @@ pub(crate) fn is_machine_blocker(subject: Option<&str>, class: &str, has_options
 /// so the same wait can raise again.
 const WAIT_OVER: &str = "the session's later stop no longer carries this wait";
 
-/// Whether a lead settled a blocker on this node and key: answered it, or
-/// closed it for a reason other than the end of the wait.
-pub(crate) fn blocker_answered(node: &str, key: &str) -> bool {
+/// Whether somebody settled a blocker on this key, and on this node when one
+/// is given: answered it, or closed it for a reason other than the end of the
+/// wait.
+pub(crate) fn blocker_answered(node: Option<&str>, key: &str) -> bool {
     let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
     let (asked, closed) = crate::question_intake::question_rows(&index);
     let subject = format!("{BLOCKER_SUBJECT}{key}");
@@ -998,7 +1002,7 @@ pub(crate) fn blocker_answered(node: &str, key: &str) -> bool {
         .iter()
         .filter(|(qid, row)| {
             closed.contains(*qid)
-                && row.pointer("/data/node").and_then(Value::as_str) == Some(node)
+                && (node.is_none() || row.pointer("/data/node").and_then(Value::as_str) == node)
                 && row.pointer("/data/subject").and_then(Value::as_str) == Some(subject.as_str())
         })
         .map(|(qid, _)| qid.as_str())
@@ -1016,14 +1020,17 @@ pub(crate) fn blocker_answered(node: &str, key: &str) -> bool {
         })
 }
 
-/// The open blockers on `node`: question id and the key after `blocker:`.
-pub(crate) fn open_blockers(node: &str) -> Vec<(String, String)> {
+/// The open blockers, on `node` when one is given: question id and the key
+/// after `blocker:`.
+pub(crate) fn open_blockers(node: Option<&str>) -> Vec<(String, String)> {
     let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
     let (asked, closed) = crate::question_intake::question_rows(&index);
     asked
         .iter()
         .filter(|(qid, _)| !closed.contains(*qid))
-        .filter(|(_, row)| row.pointer("/data/node").and_then(Value::as_str) == Some(node))
+        .filter(|(_, row)| {
+            node.is_none() || row.pointer("/data/node").and_then(Value::as_str) == node
+        })
         .filter_map(|(qid, row)| {
             let subject = row.pointer("/data/subject").and_then(Value::as_str)?;
             Some((qid.clone(), subject.strip_prefix(BLOCKER_SUBJECT)?.into()))
@@ -1054,8 +1061,8 @@ pub(crate) fn close_over_wait(qid: &str, cwd: &Path, run: crate::burn_watch::Run
     }
 }
 
-/// The open row already raised on this node and key.
-fn open_blocker(node: &str, key: &str) -> Option<String> {
+/// The open row already raised on this key.
+fn open_blocker(node: Option<&str>, key: &str) -> Option<String> {
     open_blockers(node)
         .into_iter()
         .find(|(_, open)| open == key)
