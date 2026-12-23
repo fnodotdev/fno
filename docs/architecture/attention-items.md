@@ -32,6 +32,16 @@ The context fields: `asker`, `node`, `blocked_because`, `options_rationale`, `re
 
 A worker's question goes to its lead first. Only a lead files to the user's board, after it tries the answer itself (decision D2625). `fno inbox outstanding ask` places the row on a rung: the node's lead, its higher-up, or the least-loaded lead. The holder gets one wake. The holder answers with `fno inbox outstanding clear <qid> --authority role`, or climbs with `fno inbox outstanding climb <qid> --evidence "<what it checked>"`. Each climb adds one `via` hop. A row shows on the user's board at the user rung. A row its holder has not answered climbs on the holder's beat. The clock is the first beat after the row arrived, plus 10 minutes. It never runs past one `lead.checkin_interval` plus 10 minutes. It goes to the nearest live lead above, then to the top lead. Only a class in the `deny` list goes on from there to the user's board. The top lead keeps any other row and hears it again each beat. A row two intervals old with no climb shows on the board, so a stopped daemon never hides a question. If only the user rules its class, a lead's own ask starts at the user rung. Otherwise it starts at the lead above. An ask with no live lead starts at the user rung.
 
+A worker blocker never starts at the user rung and never climbs there. It is a row with a `blocker:` subject, class `gate-override` and no options, and the stop gate, the park sweep or the help router files it. It needs no `deadline` or `on_silence`. With no live lead it waits with no rung. The daemon then gives it to the next live lead, and `fno inbox outstanding` prints one count of such rows. The setter of a hold decides what a repeated wait on it raises:
+
+| Who set the hold | What the second identical wait raises |
+|---|---|
+| A live lead | Nothing. The lead knows its own hold. |
+| The user | A card with two choices, lift or keep, on the user's board. |
+| Nobody on record, or a lead that is gone | A worker blocker to the node's lead. |
+
+The setter is read from the live `pr-hold:<repo>#<n>` decision, then from the node's `dispatch_hold`. The user's card belongs to the hold and not to a worker or a commit. One card serves every worker the hold stops, and an answer settles it until a new hold. A worker parked on its live lead's order raises no row either. After two silent beats, that lead gets one mail. If the lead is gone, the park becomes a worker blocker. A merge freeze is the user's to lift, so the parks on one freeze raise one two-choice card.
+
 A lead can withdraw an ask in its scope that nobody needs. `--duplicate-of <id>` closes a copy whose twin is open or answered. A worker parked on the copy then waits on the twin. `--expired --evidence "<what was checked>"` closes a dead one, and refuses while its asker is live. A withdrawal writes no answer and no decision, so it is open to a user-only class too. For a copy from another machine, the withdrawal and the user's `chat_attested` answer travel to the machine that asked. A chat answer mints no merge grant and no law retraction there.
 
 A worker that waits on a row parks with `<watching reason="person" on="<id>">` and no timer. The daemon compares each park with the local stores every 60 s. Once the row closes, it wakes the session. The wake carries the answer, or the closer's reason when the row closed with no answer. A session whose node is done gets no wake.
@@ -54,7 +64,7 @@ An unknown value reads as `ladder`, and the escalate nudge names it. The read li
 | `ask` | `public-surface`, `gate-override` | The rung holder can rule. |
 | `deny` | `irreversible`, `money-security`, `outside-reach`, `taste`, `law-change` | Only the user. The holder's clear refuses and names the climb. |
 
-A class in two lists, or an unknown class word, refuses the config read. A ladder row reads ready only with `class`, `deadline`, `on_silence` and a `## Tried` section. An ask without them skips the ladder and goes to the board at once, and intake names the missing fields. A climb to the user's board refuses a row with no `## Tried`.
+A class in two lists, or an unknown class word, refuses the config read. A ladder row reads ready only with `class`, `deadline`, `on_silence` and a `## Tried` section. An ask without them skips the ladder and goes to the board at once, and intake names the missing fields. A worker blocker is exempt. A climb to the user's board refuses a row with no `## Tried`.
 
 ## Asking with context
 

@@ -345,6 +345,15 @@ pub(crate) fn lifted(home: &AgentsHome, pr: u64, repo: Option<&str>) -> bool {
     matches!(holds_verdict(home, pr, repo), Some(Verdict::Clear))
 }
 
+/// The subject that lifts the freeze over this PR: one name per freeze,
+/// whichever PR it stops.
+pub(crate) fn lift_name(home: &AgentsHome, pr: u64, repo: Option<&str>) -> Option<String> {
+    match holds_verdict(home, pr, repo) {
+        Some(Verdict::Frozen { lift, .. }) => Some(lift),
+        _ => None,
+    }
+}
+
 /// The PR-scoped hold line the stop gate renders: the same live-freeze read
 /// as `holds_pr`, carrying the subject and the lift doors so a blocked
 /// worker can name what holds the merge. None on Clear, on no record, and

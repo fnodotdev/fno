@@ -364,16 +364,29 @@ fn is_reversible_word(word: &str) -> bool {
 /// A node whose `dispatch_hold` the user set: only the user's ruling lifts
 /// it, so a gate-override question about it is the user's to answer.
 pub(crate) fn holds_set_by_user(node: &str, graph: &Path) -> bool {
+    node_hold(node, graph).is_some_and(|hold| hold.set_by.eq_ignore_ascii_case("user"))
+}
+
+/// A live `dispatch_hold`: the node that carries it, and its words.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(crate) struct NodeHold {
+    pub owner: String,
+    pub reason: String,
+    pub release_when: String,
+    pub review_on: String,
+    pub set_by: String,
+}
+
+/// The live hold over `node`, its own or an ancestor's, when it names a setter.
+pub(crate) fn node_hold(node: &str, graph: &Path) -> Option<NodeHold> {
     let raw = crate::gate::merge_hold::run(
         "hold-verdict",
         &json!({"node": node, "graph": graph.display().to_string()}),
     );
-    #[derive(Deserialize, Default)]
-    #[serde(default)]
-    struct Verdict {
-        set_by: String,
-    }
-    serde_json::from_str::<Verdict>(&raw).is_ok_and(|v| v.set_by.eq_ignore_ascii_case("user"))
+    serde_json::from_str::<NodeHold>(&raw)
+        .ok()
+        .filter(|hold| !hold.set_by.is_empty())
 }
 
 /// Explicit visual holds and PR questions asking the user to judge a look.
@@ -1300,7 +1313,13 @@ outcome; do not ask {who}. Read the record: fno inbox outstanding list."
         data.insert("node".into(), json!(n));
     }
     // A rung row that lacks the card fields would read not-ready once its
-    // lease ran out and never reach the board, so it skips the ladder.
+    // lease ran out and never reach the board, so it skips the ladder. A
+    // machine blocker never reaches the board, so it needs none of them.
+    let leads_only = crate::question_ladder::is_machine_blocker(
+        subject.as_deref(),
+        parsed.class.trim(),
+        has_options,
+    );
     if let Some(rung) = &req.rung {
         let missing: Vec<&str> = [
             ("class", &parsed.class),
@@ -1312,7 +1331,7 @@ outcome; do not ask {who}. Read the record: fno inbox outstanding list."
         .filter(|(_, v)| v.trim().is_empty())
         .map(|(k, _)| k)
         .collect();
-        if missing.is_empty() {
+        if missing.is_empty() || leads_only {
             data.insert("rung".into(), rung.clone());
             answer.rung = Some(rung.clone());
         } else {
@@ -1478,6 +1497,7 @@ outcome; do not ask {who}. Read the record: fno inbox outstanding list."
         .map(str::to_string);
     let (recipient_session, recipient_kind) = match &holder {
         Some(h) => (Some(h.clone()), Some("lead")),
+        None if leads_only => (None, Some("lead")),
         None => (None, Some("user")),
     };
     // On amend with no fresh answers_ask pointer, the original route parent
