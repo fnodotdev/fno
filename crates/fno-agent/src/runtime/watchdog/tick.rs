@@ -14,6 +14,7 @@ use super::tail::{facts_from_entries, tail_facts, TAIL_RECORDS};
 use super::{finished_with_the_tree, Verdict, LEAVE, QUIET_AFTER_S, RECOVERABLE, STRANDED};
 use crate::backlog::worked::FleetRow;
 use serde_json::{json, Value};
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -135,6 +136,11 @@ fn restart_lane(
     verdicts: &[Verdict],
 ) -> i64 {
     let last_turn = |session: &str| last_turn(entries, session);
+    // Read on the first question: most passes ask none. A fleet row carries no
+    // pid for a claude session, so the vendor's own listing answers.
+    let roster = LazyCell::new(crate::claude_roster::read_all_agents_union_fresh);
+    let alive = |session: &str| roster.is_known().then(|| roster.holds_session(session));
+    let pid_of = |session: &str| roster.job_for_session(session).and_then(|job| job.pid);
     let want = |kind: Kind, row: &FleetRow| Want {
         kind,
         session: row.row_id.clone(),
@@ -143,11 +149,14 @@ fn restart_lane(
         route: None,
         home: None,
         last_turn: last_turn(&row.row_id),
-        host: row.pid,
+        host: None,
     };
-    let mut wants = super::stranded::return_wants(rows, &last_turn, now);
+    let mut wants = super::stranded::return_wants(rows, &last_turn, &alive, now);
     let signed_out = signed_out_rows(rows, entries);
-    wants.extend(signed_out.iter().map(|(row, _)| want(Kind::SignedOut, row)));
+    wants.extend(signed_out.iter().map(|(row, _)| Want {
+        host: pid_of(&row.row_id),
+        ..want(Kind::SignedOut, row)
+    }));
     for (_, row) in verdicts
         .iter()
         .zip(rows)
@@ -163,7 +172,7 @@ fn restart_lane(
         eprintln!("pr-watch: watchdog restart budget spent, left for the next pass");
         None
     } else {
-        super::restart::run(&wants, rows, now)
+        super::restart::run(&wants, &pid_of, now)
     };
     tell_signed_out(&signed_out, started.as_deref());
     i64::from(started.is_some())

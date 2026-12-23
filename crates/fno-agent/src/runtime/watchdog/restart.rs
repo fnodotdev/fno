@@ -10,7 +10,6 @@ use super::stranded;
 use super::sweep::{emit_event, graph_index};
 use super::tail::{tail_facts, CONFIRM_RECORDS, TAIL_RECORDS};
 use crate::accounts::state::{lock, write_atomic, LOCK_TIMEOUT};
-use crate::backlog::worked::FleetRow;
 use crate::paths::AgentsHome;
 use crate::pid::Pid;
 use crate::state::RegistryEntry;
@@ -51,6 +50,7 @@ pub(crate) struct Want {
     /// The way home a reroute owes once it is proved.
     pub(crate) home: Option<stranded::Entry>,
     pub(crate) last_turn: Option<f64>,
+    /// The process behind a signed-out session, which its restart replaces.
     pub(crate) host: Option<u32>,
 }
 
@@ -171,8 +171,12 @@ pub(crate) fn pass(
     Ok(None)
 }
 
-/// The live pass over this sweep's roster.
-pub(crate) fn run(wants: &[Want], rows: &[FleetRow], now_s: f64) -> Option<String> {
+/// The live pass. `pid_of` names the process behind a session, when it has one.
+pub(crate) fn run(
+    wants: &[Want],
+    pid_of: &dyn Fn(&str) -> Option<u32>,
+    now_s: f64,
+) -> Option<String> {
     let path = journal_path();
     let home = AgentsHome::from_env();
     let started = pass(
@@ -180,7 +184,7 @@ pub(crate) fn run(wants: &[Want], rows: &[FleetRow], now_s: f64) -> Option<Strin
         wants,
         now_s,
         &Seams {
-            back: &|open| is_back(open, rows),
+            back: &|open| is_back(open, pid_of),
             running: &is_running,
             hold: &|want| hold(&home, want, now_s),
             start: &|want| start(&path, want),
@@ -195,12 +199,10 @@ pub(crate) fn run(wants: &[Want], rows: &[FleetRow], now_s: f64) -> Option<Strin
 
 /// A message is proved by its own record in the transcript. A signed-out
 /// restart sends none, so its proof is a new process behind the session.
-fn is_back(open: &Open, rows: &[FleetRow]) -> bool {
+fn is_back(open: &Open, pid_of: &dyn Fn(&str) -> Option<u32>) -> bool {
     let want = &open.want;
     if want.kind == Kind::SignedOut {
-        return rows
-            .iter()
-            .any(|row| row.row_id == want.session && row.pid.is_some() && row.pid != want.host);
+        return pid_of(&want.session).is_some_and(|pid| Some(pid) != want.host);
     }
     tail_facts(&want.session, &want.cwd, "claude", CONFIRM_RECORDS)
         .is_some_and(|facts| confirm_in_records(&facts.records, WAKE_MESSAGE, want.last_turn))

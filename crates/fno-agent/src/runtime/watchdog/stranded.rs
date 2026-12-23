@@ -184,27 +184,30 @@ pub(crate) fn forget(row_id: &str) {
 }
 
 /// The rows whose window has passed, as restarts back to the route they left.
-/// A row with no process is forgotten, never relaunched. A row mid-turn stays
-/// for a later pass until its entry ages out.
+/// A row with no process is forgotten, never relaunched; `alive` is None when
+/// the roster could not be read. A row mid-turn stays for a later pass until
+/// its entry ages out.
 pub(crate) fn return_wants(
     rows: &[FleetRow],
     last_turn: &dyn Fn(&str) -> Option<f64>,
+    alive: &dyn Fn(&str) -> Option<bool>,
     now_s: f64,
 ) -> Vec<Want> {
     let mut wants = Vec::new();
-    // No rows is an unread roster, not an empty fleet.
-    if rows.is_empty() {
-        return wants;
-    }
     for (session, entry) in load() {
         if !window_passed(entry.capped_epoch, now_s) {
             continue;
         }
-        let row = rows
-            .iter()
-            .find(|row| row.row_id == session && row.pid.is_some());
-        let Some(row) = row.filter(|_| now_s < entry.capped_epoch + KEEP_FOR_S) else {
+        let kept = now_s < entry.capped_epoch + KEEP_FOR_S;
+        // An unread roster is no answer, never a dead session.
+        let Some(alive) = alive(&session) else {
+            continue;
+        };
+        if !alive || !kept {
             forget(&session);
+            continue;
+        }
+        let Some(row) = rows.iter().find(|row| row.row_id == session) else {
             continue;
         };
         let last_turn = last_turn(&session);
@@ -219,7 +222,7 @@ pub(crate) fn return_wants(
             route: Some(entry.origin_route),
             home: None,
             last_turn,
-            host: row.pid,
+            host: None,
         });
     }
     wants
