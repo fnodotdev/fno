@@ -179,12 +179,12 @@ pub fn admit_spawn(args: Vec<String>) -> Result<SpawnAdmitted, i32> {
         return Err(2);
     }
 
+    refuse_codex_without_github_login(&argv)?;
     let argv = home_codex_target(argv, &here, print)?;
     let cwd = spawn_cwd(&argv, &here);
     export_worker_dirs(&cwd);
     note_codex_limits(&argv, &cwd);
     refuse_codex_unreachable_tools(&argv, &cwd)?;
-    refuse_codex_without_github_login(&argv)?;
     pin_worktree_policy(&argv, &here);
     // The harness inference reads the live environment, which loses the markers
     // below, so the inferred harness rides the argv first.
@@ -873,6 +873,14 @@ pub(crate) fn narrow_state_roots(roots: Vec<String>) -> Vec<String> {
 /// The agents journal files, for the harness lanes that take a file grant.
 pub(crate) fn worker_writable_files(cwd: &Path) -> Vec<String> {
     WorkerState::at(cwd).files()
+}
+
+/// The folders under the state roots that hold every worktree of every repo.
+pub(crate) fn worktree_homes(cwd: &Path) -> Vec<PathBuf> {
+    let homes = WorkerState::at(cwd).states.into_iter();
+    homes
+        .filter_map(|state| state.join("worktrees").canonicalize().ok())
+        .collect()
 }
 
 /// The write grants a worker spawned at `cwd` needs: the named state-root

@@ -387,9 +387,11 @@ fn push_stranded(
     branch: Option<&str>,
     node: &str,
 ) -> (String, Option<std::process::Output>) {
-    // The default branch takes no direct push; its work goes to a recovery branch.
+    // The default branch takes no direct push; its work goes to a recovery
+    // branch. A checkout can name the wrong default, so the usual two names
+    // count as one too.
     let default = crate::canonical_check::default_branch(path);
-    match branch.filter(|br| *br != default) {
+    match branch.filter(|br| *br != default && !matches!(*br, "main" | "master")) {
         Some(br) => (
             br.to_string(),
             git_unattended(path, &["push", "-u", "origin", br], PUSH_TIMEOUT_SECS),

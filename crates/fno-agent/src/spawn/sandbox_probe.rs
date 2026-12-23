@@ -74,23 +74,20 @@ fn profile_argv(definition: &Value) -> Vec<String> {
 }
 
 /// Try two writes the profile refuses: opening the shared git config, with
-/// nothing written, and making a git dir below the top of the workspace. The
-/// name of the first one that lands.
+/// nothing written, and a new file in a folder that holds the other worktrees.
+/// The name of the first one that lands.
 fn open_git_write(sandbox: &[String], cwd: &Path, nonce: &str) -> Option<String> {
     let config = Path::new(&crate::provider::git_common_dir(cwd)?).join("config");
-    let nested = cwd.join(format!("fno-probe-nested-{nonce}"));
-    let shell = |script: &str, path: &Path| {
-        let path = path.to_string_lossy();
-        run_wrapped(sandbox, &["/bin/sh", "-c", script, "sh", &path], true, cwd).0 == 0
-    };
-    let config_open = shell(": >> \"$1\"", &config);
-    let nested_open = shell("mkdir -p \"$1/.git\"", &nested);
-    std::fs::remove_dir_all(&nested).ok();
-    match (config_open, nested_open) {
-        (true, _) => Some("the repository's git config is writable".into()),
-        (_, true) => Some("a nested git repository can be made in the workspace".into()),
-        _ => None,
+    let path = config.to_string_lossy();
+    let open = ["/bin/sh", "-c", ": >> \"$1\"", "sh", path.as_ref()];
+    if run_wrapped(sandbox, &open, true, cwd).0 == 0 {
+        return Some("the repository's git config is writable".into());
     }
+    let beside = |home: PathBuf| home.join(format!("fno-probe-worktrees-{nonce}"));
+    crate::spawn_seam::worktree_homes(cwd)
+        .into_iter()
+        .any(|home| probe_write(sandbox, &beside(home), true, cwd).0 == 0)
+        .then(|| "the folder of the other worktrees is writable".into())
 }
 
 /// The roots the probe grants: the same grant the worker gets - state dirs

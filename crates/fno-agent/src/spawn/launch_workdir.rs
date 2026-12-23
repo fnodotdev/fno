@@ -303,6 +303,15 @@ pub(crate) fn ensure_node_workdir(
     }
 }
 
+/// Why a target worker has no folder to start in.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum TargetWorkdirError {
+    #[error("node {node}: {reason}")]
+    Held { node: String, reason: String },
+    #[error("node {node}: target worktree disappeared before the worker started: {}", path.display())]
+    Gone { node: String, path: PathBuf },
+}
+
 /// The one folder a target worker is born in. A node-backed target whose
 /// requested folder is the repository's canonical checkout moves to the node's
 /// worktree. Every other shape keeps the requested path: a seed that is no
@@ -313,7 +322,7 @@ pub(crate) fn target_workdir(
     node: Option<&str>,
     seed: &str,
     harness: &str,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, TargetWorkdirError> {
     let is_target = seed
         .split_whitespace()
         .next()
@@ -323,13 +332,15 @@ pub(crate) fn target_workdir(
         Some(node) if is_target && crate::canonical_check::is_canonical_checkout(cwd) => node,
         _ => return Ok(cwd.to_path_buf()),
     };
-    let ensured = ensure_node_workdir(cwd, node, harness)
-        .map_err(|reason| format!("node {node}: {reason}"))?;
+    let ensured = ensure_node_workdir(cwd, node, harness).map_err(|reason| {
+        let node = node.to_string();
+        TargetWorkdirError::Held { node, reason }
+    })?;
     if !ensured.path.is_dir() {
-        return Err(format!(
-            "node {node}: target worktree disappeared before the worker started: {}",
-            ensured.path.display()
-        ));
+        return Err(TargetWorkdirError::Gone {
+            node: node.to_string(),
+            path: ensured.path,
+        });
     }
     Ok(ensured.path)
 }

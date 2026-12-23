@@ -47,7 +47,11 @@ fn a_stranded_push_runs_no_hook_and_never_writes_the_default_branch() {
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "b"]);
     let head = git(&repo, &["rev-parse", "HEAD"]);
 
-    for (branch, landed) in [("main", "recovered/n-1"), ("feature/x", "feature/x")] {
+    for (branch, landed) in [
+        ("main", "recovered/n-1"),
+        ("master", "recovered/n-1"),
+        ("feature/x", "feature/x"),
+    ] {
         if branch != "main" {
             git(&repo, &["checkout", "-q", "-b", branch]);
         }

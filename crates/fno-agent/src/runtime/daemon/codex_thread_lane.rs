@@ -600,6 +600,7 @@ async fn resolve_target_cwd(cwd: &Path, node: Option<&str>, seed: &str) -> Resul
     );
     tokio::task::spawn_blocking(move || {
         crate::launch_workdir::target_workdir(&cwd, node.as_deref(), &seed, "codex")
+            .map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| format!("launch-workdir join failed: {error}"))?

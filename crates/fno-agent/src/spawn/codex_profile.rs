@@ -4,7 +4,11 @@
 //!
 //! The worker commits, fetches and pushes. The repository's settings stay
 //! read-only, and so does every part of a shared git dir that those three do
-//! not need. A git dir below the top of the workspace is refused.
+//! not need. The folder that holds every other worktree is read-only too.
+//!
+//! No rule here is a wildcard. codex takes one only to deny, and a denied name
+//! also blocks a rename of every folder that could hold it, so npm and cargo
+//! fail in the workspace.
 //!
 //! A turn that carries a `sandboxPolicy` replaces the profile, so a bounded
 //! turn on a fenced thread sends none.
@@ -52,9 +56,28 @@ const SHARED_READ_ONLY: &[&str] = &["refs/replace", "objects/info/alternates"];
 /// Whether this machine's codex takes the profile. macOS only: the Linux
 /// sandbox mounts each writable path, and a lock file that does not exist yet
 /// has nothing to mount.
+#[cfg(not(test))]
 pub(crate) fn supported() -> bool {
     cfg!(target_os = "macos")
         && version_supported(crate::codex_ask::installed_codex_version().as_deref())
+}
+
+#[cfg(test)]
+thread_local!(pub(crate) static IN_FORCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// A test turns the profile on for its own thread, on any system.
+#[cfg(test)]
+pub(crate) fn supported() -> bool {
+    IN_FORCE.get()
+}
+
+/// [`supported`] for the thread lane. A codex that did not tell its version in
+/// time is asked for the profile too, because the server's reply shows whether
+/// it took it.
+pub(crate) fn worth_asking() -> bool {
+    supported()
+        || (cfg!(all(target_os = "macos", not(test)))
+            && crate::codex_ask::installed_codex_version().is_none())
 }
 
 fn version_supported(installed: Option<&str>) -> bool {
@@ -98,16 +121,16 @@ pub(crate) fn older_setting_note(cwd: &Path) -> Option<String> {
 /// What a worker loses in a repo with submodules, one line for the spawn.
 pub(crate) fn submodule_note(cwd: &Path) -> Option<String> {
     cwd.join(".gitmodules").is_file().then(|| {
-        "this repo has submodules: a bounded codex worker cannot commit inside one, and git \
-         status does not show it the changes it made there"
-            .to_string()
+        "this repo has submodules: a bounded codex worker cannot commit inside one".to_string()
     })
 }
 
-/// The git dirs of a checkout, links followed.
+/// The git dirs of a checkout, links followed, and the folders that hold the
+/// other worktrees.
 struct GitDirs {
     shared: PathBuf,
     own: PathBuf,
+    worktree_homes: Vec<PathBuf>,
 }
 
 fn git_dirs(cwd: &Path) -> Option<GitDirs> {
@@ -115,7 +138,11 @@ fn git_dirs(cwd: &Path) -> Option<GitDirs> {
     let real = |dir: &String| std::fs::canonicalize(dir).unwrap_or_else(|_| PathBuf::from(dir));
     let shared = real(roots.first()?);
     let own = roots.get(1).map(real).unwrap_or_else(|| shared.clone());
-    Some(GitDirs { shared, own })
+    Some(GitDirs {
+        shared,
+        own,
+        worktree_homes: crate::spawn_seam::worktree_homes(cwd),
+    })
 }
 
 /// The profile for a worker in `cwd` that is granted `roots`. `None` outside a
@@ -149,6 +176,10 @@ fn definition_for(git: &GitDirs, roots: &[String]) -> Value {
         };
         files.insert(path.to_string_lossy().into_owned(), json!(access));
     };
+    // The worker's own worktree is a deeper entry, so it stays writable.
+    git.worktree_homes
+        .iter()
+        .for_each(|home| set(home, "", "read"));
     if git.own != git.shared {
         set(&git.shared, "", "read");
         SHARED_WRITABLE
@@ -164,7 +195,7 @@ fn definition_for(git: &GitDirs, roots: &[String]) -> Value {
         .for_each(|name| set(&git.own, name, "read"));
     files.insert(
         ":workspace_roots".into(),
-        json!({".": "write", ".git": "read", "*/.git": "deny", "*/**/.git": "deny"}),
+        json!({".": "write", ".git": "read"}),
     );
     json!({"filesystem": files, "network": {"enabled": true}})
 }
@@ -202,19 +233,9 @@ pub(crate) fn load_command(argv: &[String]) -> Option<Vec<String>> {
         return None;
     }
     let thread = remote_resume_thread(argv)?;
-    let fno = crate::scrape::fno_bin();
-    let mut load = vec![fno.to_string_lossy().into_owned()];
-    load.extend(
-        [
-            "agent",
-            "internal",
-            "target",
-            "sandbox-probe",
-            "--load-thread",
-            thread,
-        ]
-        .map(String::from),
-    );
+    let agent = crate::agent_binary::resolve();
+    let mut load = vec![agent.to_string_lossy().into_owned()];
+    load.extend(["sandbox-probe", "--load-thread", thread].map(String::from));
     Some(load)
 }
 
@@ -313,6 +334,24 @@ pub(crate) fn fence_pane_argv(argv: Vec<String>, cwd: &Path) -> Vec<String> {
     fence_argv_with(argv, |_| definition(cwd, &granted))
 }
 
+/// A token as its flag and the value attached to it: `--sandbox=x`, `-sx` and
+/// `-s=x` are one spelling each of the same setting.
+fn split_flag(token: &str) -> (&str, Option<String>) {
+    if token.starts_with("--") {
+        return match token.split_once('=') {
+            Some((flag, value)) => (flag, Some(value.to_string())),
+            None => (token, None),
+        };
+    }
+    for flag in ["-s", "-c"] {
+        if let Some(value) = token.strip_prefix(flag).filter(|value| !value.is_empty()) {
+            let value = value.strip_prefix('=').unwrap_or(value);
+            return (flag, Some(value.to_string()));
+        }
+    }
+    (token, None)
+}
+
 fn fence_argv_with(
     argv: Vec<String>,
     define: impl FnOnce(&[String]) -> Option<Value>,
@@ -324,13 +363,12 @@ fn fence_argv_with(
     let (flags, prompt) = argv.split_at(fence);
     let mut kept = Vec::with_capacity(flags.len());
     let mut roots = Vec::new();
-    let mut bounded = false;
+    // codex reads the flag before the config key, whatever their order.
+    let mut flag_mode: Option<String> = None;
+    let mut config_mode: Option<String> = None;
     let mut flags = flags.iter();
     while let Some(token) = flags.next() {
-        let (flag, inline) = match token.split_once('=') {
-            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_string())),
-            _ => (token.as_str(), None),
-        };
+        let (flag, inline) = split_flag(token);
         match flag {
             "--dangerously-bypass-approvals-and-sandbox" | "--yolo" | "--full-auto" => return argv,
             "--sandbox" | "-s" | "--add-dir" | "-c" | "--config" => {}
@@ -343,15 +381,15 @@ fn fence_argv_with(
             return argv;
         };
         match flag {
-            "--sandbox" | "-s" if value == "workspace-write" => bounded = true,
-            "--sandbox" | "-s" => return argv,
+            // codex refuses the flag twice, so that argv goes to it unchanged.
+            "--sandbox" | "-s" if flag_mode.is_some() => return argv,
+            "--sandbox" | "-s" => flag_mode = Some(value),
             "--add-dir" => roots.push(value),
             _ => {
                 let (key, setting) = value.split_once('=').unwrap_or((value.as_str(), ""));
-                let setting = setting.trim().trim_matches('"');
+                let setting = setting.trim().trim_matches(['"', '\'']);
                 match key.trim() {
-                    "sandbox_mode" if setting == "workspace-write" => bounded = true,
-                    "sandbox_mode" => return argv,
+                    "sandbox_mode" => config_mode = Some(setting.to_string()),
                     "sandbox_workspace_write.writable_roots" => {
                         let listed = value.split_once('=').map_or("", |(_, list)| list);
                         roots.extend(
@@ -364,6 +402,7 @@ fn fence_argv_with(
             }
         }
     }
+    let bounded = flag_mode.or(config_mode).as_deref() == Some("workspace-write");
     let Some(definition) = bounded.then(|| define(&roots)).flatten() else {
         return argv;
     };

@@ -1012,7 +1012,7 @@ impl CodexThread {
         // stays byte-identical to the unassigned form.
         let project_id = crate::codex_inject::ensure_project_for_cwd(&cwd).await;
         let granted = granted_roots(&cwd, state_dirs);
-        let profile = bounded_profile(&cwd, posture, &granted);
+        let profile = bounded_profile(&cwd, posture, &granted)?;
         let request = thread_start_request_with_options(
             1,
             &cwd,
@@ -1126,7 +1126,7 @@ impl CodexThread {
         // so the driver is protocol-ready the moment it exists.
         let mut driver = Self::launch(cwd.clone()).await?;
         let granted = granted_roots(&cwd, state_dirs);
-        let profile = bounded_profile(&cwd, posture, &granted);
+        let profile = bounded_profile(&cwd, posture, &granted)?;
         let request = thread_resume_request_with_options(
             1,
             thread_id,
@@ -1154,7 +1154,7 @@ impl CodexThread {
         // its turns then carry the older policy.
         driver.fenced = crate::codex_profile::reply_is_fenced(&response);
         driver.requested = posture.clone();
-        driver.resolved_sandbox = parse_resolved_sandbox(&response);
+        driver.resolved_sandbox = resumed_sandbox(profile.is_some(), &response);
         driver.resolved_sandbox_type = parse_resolved_sandbox_type(&response);
         Ok(driver)
     }
@@ -3084,12 +3084,37 @@ fn config_with_memories_off(
 }
 
 /// The profile a bounded thread starts and resumes with. `None` for any other
-/// posture, and where this machine or folder keeps the older setting.
-fn bounded_profile(cwd: &Path, posture: &CodexPosture, granted: &[String]) -> Option<Value> {
-    (posture.sandbox == crate::codex_posture::CodexSandbox::WorkspaceWrite
-        && crate::codex_profile::supported())
-    .then(|| crate::codex_profile::definition(cwd, granted))
-    .flatten()
+/// posture, and where this machine or folder keeps the older setting. A repo
+/// whose git does not answer is an error, not a reason to use the older one.
+fn bounded_profile(
+    cwd: &Path,
+    posture: &CodexPosture,
+    granted: &[String],
+) -> Result<Option<Value>, ThreadDriverError> {
+    if posture.sandbox != crate::codex_posture::CodexSandbox::WorkspaceWrite
+        || !crate::codex_profile::worth_asking()
+    {
+        return Ok(None);
+    }
+    let profile = crate::codex_profile::definition(cwd, granted);
+    if profile.is_none() && cwd.ancestors().any(|dir| dir.join(".git").exists()) {
+        return Err(ThreadDriverError::Protocol(format!(
+            "git gave no answer in {}, so the worker's sandbox cannot be built. Try again",
+            cwd.display()
+        )));
+    }
+    Ok(profile)
+}
+
+/// The sandbox a resumed thread's turns echo. A bounded thread that comes back
+/// with full access echoes nothing, so each turn is built from the recorded
+/// request.
+pub(crate) fn resumed_sandbox(asked: bool, response: &str) -> Option<Value> {
+    let full = parse_resolved_sandbox_type(response).as_deref() == Some("dangerFullAccess");
+    if asked && full {
+        return None;
+    }
+    parse_resolved_sandbox(response)
 }
 
 /// Whether a new thread runs under the profile it asked for. A server that

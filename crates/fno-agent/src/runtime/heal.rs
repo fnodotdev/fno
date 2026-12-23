@@ -1797,8 +1797,6 @@ fn heal_pid_file(a: &Args) -> std::path::PathBuf {
 
 // Test-only reader since the guard switched to live pids.
 
-/// Spawn `argv` as the leader of a new session with stdio on /dev/null (the
-/// `evals_arm.rs` shape), and answer the child pid.
 /// The push a refresh runs.
 fn push_args(a: &Args) -> &'static [&'static str] {
     if a.unattended {
@@ -1808,6 +1806,8 @@ fn push_args(a: &Args) -> &'static [&'static str] {
     }
 }
 
+/// Spawn `argv` as the leader of a new session with stdio on /dev/null (the
+/// `evals_arm.rs` shape), and answer the child pid.
 fn spawn_detached(argv: &[String]) -> std::io::Result<u32> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
