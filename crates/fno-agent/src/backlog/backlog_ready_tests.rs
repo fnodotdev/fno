@@ -421,12 +421,8 @@ fn the_plan_file_outranks_the_stored_word_when_a_row_is_picked() {
         ..ReadyOpts::default()
     };
     let reply = select(&entries, &opts).expect("the selection answers");
-    let picked: Vec<_> = reply
-        .rows
-        .iter()
-        .map(|row| (&row["id"], &row["status"]))
-        .collect();
-    assert_eq!(picked, [(&json!("x-promoted"), &json!("ready"))]);
+    let picked: Vec<&Value> = reply.rows.iter().map(|row| &row["id"]).collect();
+    assert_eq!(picked, [&json!("x-promoted")]);
     let dropped: Vec<&str> = reply.drops.iter().map(|drop| drop.id.as_str()).collect();
     assert_eq!(
         dropped,

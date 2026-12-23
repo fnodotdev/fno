@@ -286,7 +286,7 @@ fn a_scoped_update_stores_the_same_rows_as_the_whole_graph_recompute() {
         vec!["x-000b", "title=renamed"],
         vec!["x-000b", "priority=p1", "size=S"],
         vec!["x-000b", "tags+=area:fleet"],
-        vec!["x-000c", &bind],
+        vec!["x-000c", bind.as_str()],
         vec!["x-000a", "plan_path=null"],
         vec!["x-000a", "pr_number=7"],
         vec!["x-000a", "parent=x-0003"],

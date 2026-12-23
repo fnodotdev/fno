@@ -715,8 +715,9 @@ fn the_sweep_stores_a_status_its_plan_outran() {
     crate::graph_store::seed_rows(&graph, &[row]).unwrap();
     let read = || crate::graph_store::read_rows(&graph).unwrap();
     let drift = status_drift(&read());
-    assert_eq!(drift, [("x-0001".into(), "design".into(), "ready".into())]);
+    let named = ["x-0001", "design", "ready"].map(str::to_string);
+    assert_eq!(drift, vec![<(String, String, String)>::from(named)]);
     let repaired = write_status_drift(&graph, &drift, &mut Vec::new());
     assert!(repaired.contains("x-0001"));
-    assert_eq!(status_drift(&read()), []);
+    assert!(status_drift(&read()).is_empty());
 }

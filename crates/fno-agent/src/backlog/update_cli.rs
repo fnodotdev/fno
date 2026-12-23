@@ -1139,9 +1139,12 @@ fn write_update(
     pr: &DerivedPr,
 ) -> Result<(), Refusal> {
     const ATTEMPTS: usize = 5;
+    // A scoped retry costs a few rows, and a commit refuses when any row it
+    // read moved, so a busy epic gets more tries.
+    const SCOPED_ATTEMPTS: usize = 20;
     let tokens = referred_tokens(args);
     let ask = scope_ask(args, &tokens);
-    for attempt in 0..ATTEMPTS {
+    for attempt in 0..SCOPED_ATTEMPTS {
         // One read transaction returns the version stamp and the rows, so the
         // plan and its pre-image come from the same instant. A write by another
         // session to a row this update does not read never refuses it.
@@ -1177,6 +1180,10 @@ fn write_update(
                 // first attempt, and on each attempt for a parent or type
                 // change: its cycle and epic-depth checks read rows the write
                 // does not touch.
+                let conflicts = match snapshot.scope {
+                    Some(_) => SCOPED_ATTEMPTS,
+                    None => ATTEMPTS,
+                };
                 let reads_other_rows = snapshot.scope.is_none()
                     && (attempt == 0 || reparents_or_retypes(&snapshot.rows, &working, &node_id));
                 let input = MutateInput {
@@ -1266,14 +1273,15 @@ fn write_update(
                         repaint(graph, args, &node_id, repaint_old_parent.as_deref());
                         return Ok(());
                     }
-                    Err(StoreError::Conflict | StoreError::LockTimeout(..))
-                        if attempt + 1 < ATTEMPTS =>
-                    {
+                    Err(StoreError::Conflict) if attempt + 1 < conflicts => {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    Err(StoreError::LockTimeout(..)) if attempt + 1 < ATTEMPTS => {
                         std::thread::sleep(Duration::from_millis(50));
                     }
                     Err(StoreError::Conflict) => {
                         return Err(refused(
-                            format!("refused: {node_id} graph changed under the write after {ATTEMPTS} attempts"),
+                            format!("refused: {node_id} graph changed under the write after {conflicts} attempts"),
                             2,
                         ));
                     }

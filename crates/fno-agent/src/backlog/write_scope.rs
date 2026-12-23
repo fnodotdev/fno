@@ -436,7 +436,8 @@ pub(crate) fn refresh_plans(graph: &Path, plans: &[String]) {
         .iter()
         .filter_map(|plan| graph_store::normalize_plan_path(Some(plan)))
         .collect();
-    if wanted.is_empty() {
+    // A read opens the store, and an open creates a missing one.
+    if wanted.is_empty() || !super::database_path(graph).exists() {
         return;
     }
     let index = super::read_connection(graph).and_then(|connection| Index::read(&connection));

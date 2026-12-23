@@ -1254,7 +1254,7 @@ pub(crate) fn stamp_waves_declared(
     let mut backfill = WAVES_BACKFILL_PER_WRITE;
     for entry in entries.iter_mut() {
         let context =
-            within.is_some_and(|ids| !text(&*entry, key::ID).is_some_and(|id| ids.contains(&id)));
+            within.is_some_and(|ids| text(&*entry, key::ID).is_none_or(|id| !ids.contains(&id)));
         if context {
             continue;
         }
