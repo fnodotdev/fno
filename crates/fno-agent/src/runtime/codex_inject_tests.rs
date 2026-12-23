@@ -882,6 +882,14 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
     let receipt = crate::mail_receipt::demotion("m", Some(why), 0.0, None, None, None, None, None);
     assert!(receipt.contains("queued (durable) [codex-gave-no-sandbox-answer]"));
     assert!(daemon.first_params("thread/resume").is_none());
+    assert!(thread_waits(&format!("switchboard-miss;{why};waited-1s")));
+    assert!(!thread_waits("thread-not-loaded;waited-1s"));
+
+    // The pane of a thread that the server dropped takes no more input.
+    let pane = ask_pane_client("thread-fenced", None).await;
+    assert_eq!(pane, PaneClient::Stopped);
+    let pane = ask_pane_client("thread-plain", None).await;
+    assert_eq!(pane, PaneClient::Takes);
 
     let answer = "#!/bin/sh\necho open slash_tmp; echo open tmpdir; echo asked\n";
     crate::write_exec_stub(bin.path(), "codex", answer);
@@ -933,6 +941,25 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
     let turn = daemon.first_params("turn/start").expect("turn ran");
     let policy = turn.pointer("/sandboxPolicy/type");
     assert_eq!(policy, Some(&json!("workspaceWrite")), "{turn}");
+
+    // The server holds the thread now. A pane client from before the server's
+    // start is still stopped, and a server that is gone says nothing.
+    let socket = codex_app_server_socket_path();
+    let state = socket.ancestors().nth(2).unwrap().join("app-server-daemon");
+    std::fs::create_dir_all(&state).unwrap();
+    let record = r#"{"pid": 1, "processStartToken": 20}"#;
+    std::fs::write(state.join("daemon.pid"), record).unwrap();
+    for (started, expected) in [
+        (None, PaneClient::Takes),
+        (Some(30), PaneClient::Takes),
+        (Some(10), PaneClient::Stopped),
+    ] {
+        let pane = ask_pane_client("thread-fenced", started).await;
+        assert_eq!(pane, expected, "{started:?}");
+    }
+    std::fs::remove_file(&socket).unwrap();
+    let pane = ask_pane_client("thread-fenced", Some(30)).await;
+    assert_eq!(pane, PaneClient::Unknown);
 }
 
 /// A newest `turn_context` whose policy is unreadable stops the rollout

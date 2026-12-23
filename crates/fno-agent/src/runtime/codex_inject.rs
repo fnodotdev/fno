@@ -1300,10 +1300,11 @@ pub fn parse_thread_read_cwd(raw: &str) -> Option<String> {
 }
 
 /// Whether a `thread/read` answer says that the server holds the thread.
-fn thread_is_held(raw: &str) -> bool {
-    let read: serde_json::Value = serde_json::from_str(raw).unwrap_or_default();
-    let status = read.pointer("/result/thread/status/type");
-    status.is_some_and(|status| status != "notLoaded")
+/// `None` when the answer does not say it.
+fn thread_status_held(raw: &str) -> Option<bool> {
+    let read: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let status = read.pointer("/result/thread/status/type")?;
+    Some(status != "notLoaded")
 }
 
 /// Classify a `turn/start` response frame into delivered / not-delivered.
@@ -2073,6 +2074,68 @@ const NO_FOLDER: &str = "thread-folder-missing";
 /// finds it loaded and sends the older policy.
 const NOT_BOUNDED: &str = "thread-loaded-without-profile";
 
+/// Whether a delivery failed on a thread that codex has and that does not load
+/// now. Its mail waits. It is not an unknown session.
+pub(crate) fn thread_waits(reason: &str) -> bool {
+    reason
+        .split(';')
+        .any(|token| [NO_SANDBOX_ANSWER, NO_FOLDER, NOT_BOUNDED].contains(&token))
+}
+
+/// What a codex pane does with text that is typed into it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaneClient {
+    Takes,
+    /// The server restarted. A client cannot load a bounded thread again, so
+    /// its pane takes no more input.
+    Stopped,
+    /// The server did not say.
+    Unknown,
+}
+
+/// Asked before anything is typed into the pane of `thread_id`. `started` is
+/// the start time of the pane's process. A client that is older than the server
+/// stays stopped after fno has loaded its thread again.
+pub(crate) fn pane_client(thread_id: &str, started: Option<u64>) -> PaneClient {
+    let id = thread_id.to_string();
+    let ask = move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_or(PaneClient::Unknown, |rt| {
+                rt.block_on(ask_pane_client(&id, started))
+            })
+    };
+    std::thread::spawn(ask)
+        .join()
+        .unwrap_or(PaneClient::Unknown)
+}
+
+async fn ask_pane_client(thread_id: &str, started: Option<u64>) -> PaneClient {
+    if !last_rollout_turn(thread_id).await.fenced {
+        return PaneClient::Takes;
+    }
+    let server = CodexDaemonAdapter::from_environment().provider_pid_start();
+    if started
+        .zip(server)
+        .is_some_and(|(client, (_, server))| client < server)
+    {
+        return PaneClient::Stopped;
+    }
+    let socket = codex_app_server_socket_path();
+    let read = async {
+        let (mut sink, mut stream) = connect_app_server(&socket).await.ok()?;
+        let frame = thread_read_request_json(THREAD_READ_ID, thread_id);
+        let raw = round_trip(&mut sink, &mut stream, THREAD_READ_ID, frame).await;
+        thread_status_held(&raw.ok()?)
+    };
+    match tokio::time::timeout(HANDSHAKE_TIMEOUT, read).await {
+        Ok(Some(true)) => PaneClient::Takes,
+        Ok(Some(false)) => PaneClient::Stopped,
+        _ => PaneClient::Unknown,
+    }
+}
+
 /// The config that lets the server load `thread_id` when it holds it no
 /// longer: the bounded profile's definition, with the roots its row records.
 /// `None` for a thread without the profile, which would load under the profile
@@ -2281,7 +2344,7 @@ async fn inject(
             {
                 Ok(raw) => (
                     parse_thread_read_cwd(&raw).unwrap_or_default(),
-                    thread_is_held(&raw),
+                    thread_status_held(&raw).unwrap_or(false),
                 ),
                 Err(_) => (String::new(), false),
             },

@@ -2,7 +2,9 @@
 use super::lanes::*;
 use super::resolve::*;
 use super::*;
+use crate::codex_inject::PaneClient;
 use crate::harness::{AsHarness, Harness};
+use crate::mail_receipt::PANE_STOPPED;
 use crate::pid::Pid;
 use fno_mail::lane::{first_applicable, Lane, LaneKind, Target, LADDER};
 use fno_mail::turn::{NewlineRule, TurnText};
@@ -926,6 +928,11 @@ pub(super) fn deliver_live_lane(
         return (DeliveryState::failed("no-lane"), String::new());
     };
     let state = lane.deliver(turn, &target, reason_out);
+    if state.reached() && reason_out.iter().any(|reason| reason == PANE_STOPPED) {
+        let note = format!(" [{PANE_STOPPED}]");
+        let receipt = fno_mail::state::receipt(&state, &note);
+        return (state, receipt);
+    }
     let pane = row
         .pointer("/mux/pane_id")
         .and_then(Value::as_i64)
@@ -965,6 +972,10 @@ fn live_target(row: &Value) -> Target {
     }
 }
 
+/// The codex server did not say whether the pane still drives its thread, so
+/// nothing was typed.
+const NO_SERVER_ANSWER: &str = "codex-server-gave-no-answer";
+
 struct PaneLane<'a>(LiveCtx<'a>);
 
 impl Lane for PaneLane<'_> {
@@ -978,6 +989,29 @@ impl Lane for PaneLane<'_> {
 
     fn deliver(&self, turn: &TurnText, _t: &Target, reason_out: &mut Vec<String>) -> DeliveryState {
         let row = self.0.row;
+        let sid = opt_str_field(row, "harness_session_id")
+            .filter(|_| str_field(row, "harness").as_harness() == Harness::Codex);
+        if let Some(sid) = &sid {
+            let started = row.pointer("/pid_start_time").and_then(Value::as_u64);
+            match crate::codex_inject::pane_client(sid, started) {
+                PaneClient::Takes => {}
+                PaneClient::Stopped => {
+                    reason_out.push(PANE_STOPPED.to_string());
+                    let sent = mail_inject_codex(sid, turn.as_str(), Some(reason_out), None);
+                    // The raw door types into the pane, so no reason of the
+                    // thread stands here alone.
+                    return if sent.reached() {
+                        sent
+                    } else {
+                        DeliveryState::failed(PANE_STOPPED)
+                    };
+                }
+                PaneClient::Unknown => {
+                    reason_out.push(NO_SERVER_ANSWER.to_string());
+                    return DeliveryState::failed(NO_SERVER_ANSWER);
+                }
+            }
+        }
         let typed = turn.render(self.newline_rule());
         let state = mail_inject_pane(row, &typed, Some(reason_out));
         if state.reached() {
@@ -985,25 +1019,17 @@ impl Lane for PaneLane<'_> {
         }
         // Heal after the pane miss: a codex row whose pane is gone but whose
         // thread is loaded in the app-server rebinds to the thread lane.
-        let sid = opt_str_field(row, "harness_session_id");
-        if str_field(row, "harness").as_harness() == Harness::Codex {
-            if let Some(sid) = sid {
-                let (verdict, _reason, _pane) = lane_heal(&sid);
-                if verdict == "rebound-thread" {
-                    let registry = AgentsHome::shared_registry_json();
-                    if let Ok(rows) = crate::client_commands::load_registry_entries(&registry) {
-                        let rebound = rows.iter().find(|r| {
-                            opt_str_field(r, "harness_session_id").as_deref() == Some(sid.as_str())
-                        });
-                        if let Some(rebound) = rebound {
-                            let fresh = opt_str_field(rebound, "harness_session_id").unwrap_or(sid);
-                            return mail_inject_codex(
-                                &fresh,
-                                turn.as_str(),
-                                Some(reason_out),
-                                None,
-                            );
-                        }
+        if let Some(sid) = sid {
+            let (verdict, _reason, _pane) = lane_heal(&sid);
+            if verdict == "rebound-thread" {
+                let registry = AgentsHome::shared_registry_json();
+                if let Ok(rows) = crate::client_commands::load_registry_entries(&registry) {
+                    let rebound = rows.iter().find(|r| {
+                        opt_str_field(r, "harness_session_id").as_deref() == Some(sid.as_str())
+                    });
+                    if let Some(rebound) = rebound {
+                        let fresh = opt_str_field(rebound, "harness_session_id").unwrap_or(sid);
+                        return mail_inject_codex(&fresh, turn.as_str(), Some(reason_out), None);
                     }
                 }
             }
@@ -1349,7 +1375,8 @@ pub(super) struct DispatchSendResult {
     /// What the live lane reached; `queued` when no live lane ran.
     pub(super) state: DeliveryState,
     /// The receipt status when the raw pane door carried the send after the
-    /// mail lane missed (`typed pane-raw (pane N)`); `None` otherwise.
+    /// mail lane missed (`typed pane-raw (pane N)`), or when the thread took it
+    /// for a stopped pane; `None` otherwise.
     pub(super) fallback_receipt: Option<String>,
 }
 
