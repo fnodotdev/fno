@@ -151,7 +151,9 @@ pub(crate) fn rpc(home: &AgentsHome, req: &Request) -> Response {
     let cwd = Path::new(cwd);
     match leg {
         NeedsLeg::Items => match cache().items(home, cwd, || {
-            let (payload, status) = crate::needs::items_payload(home, cwd);
+            let (payload, status) = crate::gc_sweep::graph_snapshot::advisory(|| {
+                crate::needs::items_payload(home, cwd)
+            });
             if status == 0 {
                 (payload, None)
             } else {

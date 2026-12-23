@@ -139,6 +139,8 @@ fn decided_keys() -> std::collections::BTreeMap<String, (String, String)> {
     let Ok(index) = crate::decision_index::default_store_live() else {
         return out;
     };
+    // Resolved once: the prefix comes from the config files.
+    let seq_prefix = crate::backlog::node_ref::sequential_prefix();
     let s = |r: &serde_json::Value, k: &str| {
         r.get(k)
             .and_then(serde_json::Value::as_str)
@@ -160,7 +162,9 @@ fn decided_keys() -> std::collections::BTreeMap<String, (String, String)> {
             );
         }
         let subject = s(row, "subject");
-        if !subject.is_empty() && !crate::law_match::matches_node_id_shape(&subject) {
+        if !subject.is_empty()
+            && !crate::law_match::matches_node_id_shape_under(&subject, seq_prefix.as_deref())
+        {
             // The store reads in no promised order, so the newest row wins:
             // the fold closes an ask only on a decision newer than the ask.
             let slot = out
@@ -201,10 +205,10 @@ pub(crate) fn read_facts_with_prs(cwd: &Path, home: &AgentsHome) -> RungFacts {
     facts
 }
 
-pub(crate) fn statuses_of(store: &crate::backlog::api::Store) -> RungFacts {
-    let mut facts = RungFacts::default();
-    if let Ok(rows) = crate::graph_store::read_rows_where(
-        &store.graph,
+/// The fields `statuses_of` reads, straight from the store.
+fn status_rows(graph: &Path) -> Option<Vec<serde_json::Value>> {
+    crate::graph_store::read_rows_where(
+        graph,
         &crate::backlog::RowQuery {
             fields: Some(
                 [
@@ -223,9 +227,20 @@ pub(crate) fn statuses_of(store: &crate::backlog::api::Store) -> RungFacts {
             ..Default::default()
         },
     )
-    .map_err(|error| crate::backlog::api::ApiError(error.to_string()))
-    {
-        for row in rows {
+    .ok()
+}
+
+/// An advisory caller (the daemon's display read) borrows the shared rows.
+/// Every other caller, the closing doors among them, reads the store.
+pub(crate) fn statuses_of(store: &crate::backlog::api::Store) -> RungFacts {
+    let mut facts = RungFacts::default();
+    let rows = if crate::gc_sweep::graph_snapshot::background() {
+        crate::gc_sweep::graph_snapshot::working_rows(&store.graph).ok()
+    } else {
+        status_rows(&store.graph).map(std::sync::Arc::new)
+    };
+    if let Some(rows) = rows {
+        for row in rows.iter() {
             let (Some(id), Some(status)) = (
                 row.get("id").and_then(serde_json::Value::as_str),
                 row.get("status").and_then(serde_json::Value::as_str),

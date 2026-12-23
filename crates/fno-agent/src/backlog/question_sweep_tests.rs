@@ -186,3 +186,25 @@ fn a_done_node_with_a_live_pr_moves_its_question_to_the_lead_and_keeps_it_open()
         "{rows}"
     );
 }
+
+/// The display read borrows the shared rows across a store write; a closing
+/// door sees that write at once.
+#[test]
+fn an_advisory_status_read_shares_one_graph_load_and_a_door_reads_the_store() {
+    use crate::gc_sweep::graph_snapshot::{advisory, whole_reads};
+    let dir = tempfile::tempdir().unwrap();
+    crate::paths::pin_test_claims_root(dir.path());
+    let graph = dir.path().join("graph.json");
+    let node = |id: &str| json!({"id": id, "status": "done", "title": id, "completed_at": "2026-09-01T00:00:00Z"});
+    crate::graph_store::seed_rows(&graph, &[node("x-aaaa")]).unwrap();
+    let store = crate::backlog::api::Store::new(&graph);
+    let shared = || advisory(|| statuses_of(&store)).statuses;
+
+    let before = whole_reads();
+    assert_eq!(shared().get("x-aaaa").map(String::as_str), Some("done"));
+    crate::graph_store::seed_rows(&graph, &[node("x-aaaa"), node("x-bbbb")]).unwrap();
+    assert_eq!(shared().len(), 1);
+    assert_eq!(whole_reads() - before, 1, "one load serves both reads");
+    assert_eq!(statuses_of(&store).statuses.len(), 2);
+    assert_eq!(whole_reads() - before, 1, "the door reads its six fields");
+}
