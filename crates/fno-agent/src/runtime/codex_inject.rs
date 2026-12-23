@@ -2339,7 +2339,7 @@ async fn inject(
     match start_turn(&mut sink, &mut stream, thread_id, text, policy.as_ref()).await {
         Err(ReviewStartError::Reason("thread-not-loaded")) => {
             // Only an explicit rejection permits replay; an unacked turn may
-            // already be running. Resume metadata avoids the history frame cap.
+            // already be running.
             let saved = match unloaded {
                 Some((cwd, had)) => Some(
                     profile_config(record.clone(), cwd, had)
@@ -2348,32 +2348,39 @@ async fn inject(
                 ),
                 None => None,
             };
-            let raw = round_trip(
-                &mut sink,
-                &mut stream,
-                THREAD_RESUME_ID,
-                thread_resume_probe_json(THREAD_RESUME_ID, thread_id, saved.as_ref()),
-            )
-            .await
-            .map_err(ReviewStartError::Reason)?;
-            let (confirmed, _) = crate::codex_thread::parse_thread_start_response(&raw).map_err(
-                |error| match error {
-                    crate::codex_thread::ThreadStartError::Server(message) => {
-                        ReviewStartError::Server(message)
-                    }
-                    _ => ReviewStartError::Reason("unexpected-response"),
-                },
-            )?;
-            if confirmed != thread_id {
-                return Err(ReviewStartError::Reason("thread-resume-mismatch"));
-            }
-            if saved.is_some() && !crate::codex_profile::reply_is_fenced(&raw) {
-                return Err(ReviewStartError::Reason(NOT_BOUNDED));
-            }
+            load_dropped_thread(&mut sink, &mut stream, thread_id, saved.as_ref()).await?;
             start_turn(&mut sink, &mut stream, thread_id, text, policy.as_ref()).await
         }
         result => result,
     }
+}
+
+/// Have the server load a thread it dropped. `saved` defines the profile of a
+/// fenced thread. Resume metadata avoids the history frame cap.
+async fn load_dropped_thread(
+    sink: &mut AppServerSink,
+    stream: &mut AppServerStream,
+    thread_id: &str,
+    saved: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> Result<(), ReviewStartError> {
+    let frame = thread_resume_probe_json(THREAD_RESUME_ID, thread_id, saved);
+    let raw = round_trip(sink, stream, THREAD_RESUME_ID, frame)
+        .await
+        .map_err(ReviewStartError::Reason)?;
+    let (confirmed, _) =
+        crate::codex_thread::parse_thread_start_response(&raw).map_err(|error| match error {
+            crate::codex_thread::ThreadStartError::Server(message) => {
+                ReviewStartError::Server(message)
+            }
+            _ => ReviewStartError::Reason("unexpected-response"),
+        })?;
+    if confirmed != thread_id {
+        return Err(ReviewStartError::Reason("thread-resume-mismatch"));
+    }
+    if saved.is_some() && !crate::codex_profile::reply_is_fenced(&raw) {
+        return Err(ReviewStartError::Reason(NOT_BOUNDED));
+    }
+    Ok(())
 }
 
 async fn start_turn(

@@ -887,9 +887,9 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
     crate::write_exec_stub(bin.path(), "codex", answer);
     let sent = deliver_via_codex_daemon("thread-fenced", "hello").await;
     assert!(sent.is_ok(), "{sent:?}");
-    let turns = daemon.received();
-    let mut turns = turns.iter().filter(|f| f["method"] == "turn/start");
-    assert!(turns.all(|turn| turn.pointer("/params/sandboxPolicy").is_none()));
+    let frames = daemon.received();
+    let has_policy = |frame: &serde_json::Value| frame.pointer("/params/sandboxPolicy").is_some();
+    assert!(!frames.iter().any(has_policy), "{frames:?}");
     let resume = daemon.first_params("thread/resume").expect("a resume");
     let saved = resume.get("config").expect("a definition").clone();
     let name = saved
@@ -931,7 +931,8 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
     let sent = deliver_via_codex_daemon("thread-fenced", "hello").await;
     assert!(sent.is_ok(), "{sent:?}");
     let turn = daemon.first_params("turn/start").expect("turn ran");
-    assert_eq!(turn["sandboxPolicy"]["type"], "workspaceWrite", "{turn}");
+    let policy = turn.pointer("/sandboxPolicy/type");
+    assert_eq!(policy, Some(&json!("workspaceWrite")), "{turn}");
 }
 
 /// A newest `turn_context` whose policy is unreadable stops the rollout

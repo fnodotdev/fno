@@ -62,12 +62,15 @@ echo open slash_tmp; echo asked
     let turn = daemon.first_params("turn/start").expect("a turn/start");
     assert!(turn.get("sandboxPolicy").is_none(), "{turn}");
     assert!(turn.get("permissions").is_none(), "{turn}");
-    let turns = daemon.received().into_iter();
-    let turns = turns.filter(|f| f["method"] == "turn/start");
-    let kinds = turns.map(|turn| turn["params"]["sandboxPolicy"]["type"].clone());
-    let (bare, older) = (Value::Null, json!("workspaceWrite"));
-    let wanted = [bare.clone(), older.clone(), bare, older];
-    assert_eq!(kinds.collect::<Vec<_>>(), wanted);
+    let frames = daemon.received();
+    let turns = frames
+        .iter()
+        .filter(|f| f.pointer("/method") == Some(&json!("turn/start")));
+    let kinds: Vec<_> = turns
+        .map(|turn| turn.pointer("/params/sandboxPolicy/type"))
+        .collect();
+    let older = json!("workspaceWrite");
+    assert_eq!(kinds, [None, Some(&older), None, Some(&older)]);
     assert!(refused.is_err());
     assert!(unanswered.contains("git gave no answer"), "{unanswered}");
     assert!(no_repo.contains("is not in a git repo"), "{no_repo}");

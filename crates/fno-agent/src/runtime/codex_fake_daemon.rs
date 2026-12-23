@@ -562,8 +562,8 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                     let profile = msg
                         .pointer("/params/permissions")
                         .or(msg.pointer("/params/config/default_permissions"));
-                    if let Some(profile) = profile {
-                        result["activePermissionProfile"] = json!({"id": profile});
+                    if let (Some(profile), Some(reply)) = (profile, result.as_object_mut()) {
+                        reply.insert("activePermissionProfile".into(), json!({"id": profile}));
                     }
                     if let Some(sandbox) = &behavior.thread_sandbox {
                         result["sandbox"] = sandbox.clone();
