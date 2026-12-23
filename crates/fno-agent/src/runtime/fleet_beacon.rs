@@ -974,8 +974,10 @@ pub fn read(remote: &Remote) -> Result<Fleet, String> {
     ) {
         Ok(reply) => {
             for r in &reply.rows {
-                if let Some(i) = current(&fleet.machines, &text(&r[0]), r[2].integer()) {
-                    fleet.machines[i].sessions_read_at = r[1].integer();
+                let beat = r.get(2).and_then(SqlValue::integer);
+                let at = current(&fleet.machines, &r.first().and_then(text), beat);
+                if let Some(m) = at.and_then(|i| fleet.machines.get_mut(i)) {
+                    m.sessions_read_at = r.get(1).and_then(SqlValue::integer);
                 }
             }
         }
@@ -1112,7 +1114,10 @@ fn map_json_as(
             let mut row = serde_json::to_value(m).unwrap_or_else(|_| json!({}));
             row["fresh"] = json!(age <= fresh_s);
             row["age_s"] = json!(age);
-            row["sessions_age_s"] = json!(m.sessions_read_at.map(|at| (now - at).max(0)));
+            if let Some(obj) = row.as_object_mut() {
+                let age = m.sessions_read_at.map(|at| (now - at).max(0));
+                obj.insert("sessions_age_s".into(), json!(age));
+            }
             row["local"] = json!(m.machine_id == local_id);
             if m.machine_id == local_id {
                 if let (Some(demo), Some(obj)) = (&demo, row.as_object_mut()) {
@@ -1180,8 +1185,9 @@ pub fn machine_line(m: &Value) -> String {
         .as_f64()
         .map_or("-".into(), |w| format!("{w:.0}W"));
     // A small beat keeps the machine fresh over older session facts.
-    let read = m["sessions_age_s"]
-        .as_i64()
+    let read = m
+        .pointer("/sessions_age_s")
+        .and_then(Value::as_i64)
         .filter(|age| *age > DEFAULT_FRESH_S)
         .map_or(String::new(), |age| {
             format!(" · sessions read {}m ago", age / 60)

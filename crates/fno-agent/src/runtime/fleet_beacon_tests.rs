@@ -96,7 +96,7 @@ fn a_small_beat_keeps_the_machine_fresh_and_its_session_facts_attached() {
 
     let fleet = read(&primary.remote).unwrap();
     assert_eq!(fleet.seat_error, None);
-    let row = &fleet.machines[0];
+    let row = fleet.machines.first().unwrap();
     assert_eq!((row.beat_at, row.sessions_read_at), (1480, Some(1000)));
     assert_eq!(row.display_name.as_deref(), Some("desk"));
     assert_eq!(fleet.sessions, vec![w1]);
@@ -104,7 +104,8 @@ fn a_small_beat_keeps_the_machine_fresh_and_its_session_facts_attached() {
         .remote
         .execute("SELECT beat_at FROM fleet_turn WHERE name = 'gone'", &[])
         .unwrap();
-    assert_eq!(stale.rows[0][0].integer(), Some(900));
+    let stale = stale.rows.first().and_then(|r| r.first()).unwrap();
+    assert_eq!(stale.integer(), Some(900));
 
     let map = map_json(
         &fleet.machines,
@@ -113,9 +114,9 @@ fn a_small_beat_keeps_the_machine_fresh_and_its_session_facts_attached() {
         1500,
         DEFAULT_FRESH_S,
     );
-    let row = &map["machines"][0];
-    assert_eq!(row["fresh"], json!(true));
-    assert_eq!(row["sessions_age_s"], json!(500));
+    let row = map.pointer("/machines/0").unwrap();
+    assert_eq!(row.pointer("/fresh"), Some(&json!(true)));
+    assert_eq!(row.pointer("/sessions_age_s"), Some(&json!(500)));
     let line = machine_line(row);
     assert!(line.contains("online") && line.contains("sessions read 8m ago"));
 }
