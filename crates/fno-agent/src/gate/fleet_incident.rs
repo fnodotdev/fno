@@ -1190,16 +1190,13 @@ fn plan_wakes(rows: &[Parked], target: Option<&str>) -> (Vec<Parked>, Vec<Parked
 /// may be live-idle or long exited, and the door reaches both. The reason
 /// tokens are the door's own.
 fn deliver_resume(row: &Parked) -> Result<(), &'static str> {
-    let turn =
-        crate::burn_watch::HeadedTurn::new(&row.session, "fno/fleet-incident", PARKED_RESUME_TEXT)
-            .map_err(|_| "turn-refused")?;
     let (sent, reason) = crate::runtime::mail_cli::send::engine::wake_and_deliver(
         &row.session,
-        turn.text(),
+        PARKED_RESUME_TEXT,
         row.cwd.as_deref(),
+        Some("fno/fleet-incident"),
     );
     if sent {
-        turn.landed();
         Ok(())
     } else {
         Err(match reason.as_str() {
