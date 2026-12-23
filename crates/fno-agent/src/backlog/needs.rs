@@ -759,13 +759,8 @@ fn run_items(home: &AgentsHome, cwd: &Path) -> i32 {
     status
 }
 
-pub(crate) fn read_items(home: &AgentsHome, cwd: &Path) -> ItemsRead {
-    let fno_dir = home
-        .root()
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from(".fno"));
-    let mut sources: Vec<SourceRead> = Vec::new();
+/// Every question and delivery row the projection folds, as journal text.
+fn items_journals(fno_dir: &Path, cwd: &Path, sources: &mut Vec<SourceRead>) -> String {
     let mut journals_raw = String::new();
     // Deliveries older than the answered panel's TTL can never surface in
     // the fold, so the read bounds them by TTL plus slack instead of pulling
@@ -773,7 +768,7 @@ pub(crate) fn read_items(home: &AgentsHome, cwd: &Path) -> ItemsRead {
     // store measured 2026-09-28).
     let delivery_since_ms =
         crate::claims::now_ms() - (crate::attention::ANSWERED_TTL_S as i64 + 900) * 1000;
-    for path in question_journals(&fno_dir, cwd) {
+    for path in question_journals(fno_dir, cwd) {
         let store = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -817,7 +812,11 @@ pub(crate) fn read_items(home: &AgentsHome, cwd: &Path) -> ItemsRead {
             }),
         }
     }
-    // Escalation notes: the (slug, text) pairs the projection folds.
+    journals_raw
+}
+
+/// Escalation notes: the (slug, text) pairs the projection folds.
+fn items_notes(cwd: &Path, sources: &mut Vec<SourceRead>) -> Vec<(String, String)> {
     let notes_dir = crate::escalation::dir(cwd);
     let mut notes: Vec<(String, String)> = Vec::new();
     match std::fs::read_dir(&notes_dir) {
@@ -862,9 +861,13 @@ pub(crate) fn read_items(home: &AgentsHome, cwd: &Path) -> ItemsRead {
             error: Some(e.to_string()),
         }),
     }
-    // The user lane file.
+    notes
+}
+
+/// The user lane file.
+fn items_lane(cwd: &Path, sources: &mut Vec<SourceRead>) -> String {
     let lane_path = crate::org_board::scope::operator_lane_path(cwd);
-    let lane_text = match std::fs::read_to_string(&lane_path) {
+    match std::fs::read_to_string(&lane_path) {
         Ok(text) => {
             sources.push(SourceRead {
                 store: "lane".to_string(),
@@ -889,7 +892,19 @@ pub(crate) fn read_items(home: &AgentsHome, cwd: &Path) -> ItemsRead {
             });
             String::new()
         }
-    };
+    }
+}
+
+pub(crate) fn read_items(home: &AgentsHome, cwd: &Path) -> ItemsRead {
+    let fno_dir = home
+        .root()
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from(".fno"));
+    let mut sources: Vec<SourceRead> = Vec::new();
+    let journals_raw = items_journals(&fno_dir, cwd, &mut sources);
+    let notes = items_notes(cwd, &mut sources);
+    let lane_text = items_lane(cwd, &mut sources);
     let mut items = crate::attention::project(
         &journals_raw,
         &notes,
