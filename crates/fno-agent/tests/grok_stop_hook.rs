@@ -344,7 +344,10 @@ fn a_worker_with_no_manifest_parks_on_a_person_and_no_visitor_is_blocked() {
         let (code, stdout, stderr) = fire(&fx, &payload.to_string());
         assert_eq!(code, 0, "{stdout} {stderr}");
         assert!(stdout.trim().is_empty(), "a visitor never blocks: {stdout}");
-        journal_text(&state.join("events.jsonl"))
+        eprintln!("on={on}: {stderr}");
+        // The global journal's store follows the reader's own HOME, so this
+        // process cannot find it. The project journal carries the same row.
+        journal_text(&fx.events)
             .lines()
             .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
             .filter(|row| row.pointer("/data/gate") == Some(&"person_park".into()))
