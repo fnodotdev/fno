@@ -459,6 +459,16 @@ impl AgentsHome {
         self.root.join("daemon.hold")
     }
 
+    /// Held by a `restart` for as long as it runs.
+    pub fn restart_lock(&self) -> PathBuf {
+        self.root.join("restart.lock")
+    }
+
+    /// The line an unattended restart leaves until a restart succeeds.
+    pub fn restart_note(&self) -> PathBuf {
+        self.root.join("restart.note")
+    }
+
     pub fn supervisor_sock(&self) -> PathBuf {
         self.root.join("supervisor.sock")
     }

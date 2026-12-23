@@ -67,6 +67,8 @@ pub(crate) struct DoctorReport {
     pub(crate) daemon_drift: Option<Value>,
     #[serde(default)]
     pub(crate) index_lock: Option<String>,
+    #[serde(default)]
+    pub(crate) unfinished_restart: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) gh_proxy_shim: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]

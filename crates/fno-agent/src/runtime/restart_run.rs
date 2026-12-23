@@ -350,16 +350,76 @@ pub async fn run_restart(
     if (if_drifted || if_down) && crate::hold_marker::read_hold(&home).is_some() {
         return 0;
     }
+    // Taken before the drift read: a read made while another restart runs can
+    // say down about a daemon that restart is about to start.
+    let running = lock_restart(&home);
+    if if_down && matches!(running, Ok(None)) {
+        return 0;
+    }
     if gated_restart_declines(&home, if_drifted, if_down).await {
         return 0;
     }
+    // Hooks and the reboot backstop run `--if-down` with nobody reading its
+    // output. The note goes down first, so a killed run leaves it too.
+    let began = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
+    if if_down {
+        write_note(
+            &home,
+            &format!("the daemon restart that began at {began} has not finished"),
+        );
+    }
+    let (code, failure) = restart_legs(&home, force, json, mux).await;
+    match failure {
+        None => {
+            std::fs::remove_file(home.restart_note()).ok();
+        }
+        Some(cause) if if_down => write_note(
+            &home,
+            &format!("the daemon restart that began at {began} failed: {cause}"),
+        ),
+        Some(_) => {}
+    }
+    drop(running);
+    code
+}
+
+/// The one-restart-at-a-time lock. `Ok(None)` means another restart holds it.
+fn lock_restart(home: &AgentsHome) -> std::io::Result<Option<crate::chokepoint::Held>> {
+    crate::chokepoint::try_take(
+        &crate::chokepoint::HARNESS_DAEMON,
+        &home.restart_lock(),
+        "daemon-restart",
+    )
+}
+
+fn write_note(home: &AgentsHome, line: &str) {
+    if let Err(error) = std::fs::write(home.restart_note(), line) {
+        eprintln!("fno agent restart: cannot write its note: {error}");
+    }
+}
+
+/// What `fno agent status` and `fno doctor` print while the newest unattended
+/// restart has not succeeded.
+pub fn unfinished_restart(home: &AgentsHome) -> Option<String> {
+    let line = std::fs::read_to_string(home.restart_note()).ok()?;
+    let line = line.trim();
+    (!line.is_empty()).then(|| format!("{line}; run `fno agent restart`"))
+}
+
+/// Every leg of one restart: the exit code, and the cause when it failed.
+async fn restart_legs(
+    home: &AgentsHome,
+    force: bool,
+    json: bool,
+    mux: bool,
+) -> (i32, Option<String>) {
     let lane = daemon_lane();
     // The thread snapshot: taken BEFORE the swap, compared after by FULL
     // session id - a row that comes back under the same name with a
     // different id is lost, and the receipt says so.
-    let before = read_thread_rows(&home);
+    let before = read_thread_rows(home);
     let outcome = match &lane {
-        Some(lane) => restart_daemon(&home, lane, force).await,
+        Some(lane) => restart_daemon(home, lane, force).await,
         None => Err(RestartError::LaneMissing),
     };
     let old_pid = outcome.as_ref().ok().and_then(|o| o.old_pid);
@@ -387,13 +447,13 @@ pub async fn run_restart(
             .unwrap_or("no cause captured");
         eprintln!("{}", failed_summary_line(&build_rev(), cause.trim()));
         eprintln!("{}", skipped_legs_line(mux));
-        return code;
+        return (code, Some(cause.trim().to_string()));
     }
     // The preserved/lost read: after the fresh daemon answers, re-read the
     // registry and compare by full session id. Every before-row that is
     // still present with the same id prints as preserved; one that is gone
     // or changed prints as lost with what the row now carries.
-    let after = read_thread_rows(&home);
+    let after = read_thread_rows(home);
     for row in &before {
         let kept = after.iter().find(|candidate| {
             candidate.session_id.is_some() && candidate.session_id == row.session_id
@@ -585,7 +645,7 @@ pub async fn run_restart(
         || upgrade_failed;
     // The closing line names whether the daemon now runs the build on disk;
     // a restart that leaves it on an older build fails the command.
-    let daemon = match check_daemon_drift(&home).await {
+    let daemon = match check_daemon_drift(home).await {
         DriftState::Fresh => Ok(format!(
             "daemon pid {} runs the new build {}",
             new_pid.map_or("?".to_string(), |p| p.to_string()),
@@ -605,7 +665,12 @@ pub async fn run_restart(
             build_rev()
         ),
     }
-    i32::from(legs_failed || daemon.is_err())
+    let failure = match daemon {
+        Err(line) => Some(line),
+        Ok(_) if legs_failed => Some("the daemon runs, but another leg did not heal".to_string()),
+        Ok(_) => None,
+    };
+    (i32::from(failure.is_some()), failure)
 }
 
 /// The first 12 characters of the build this binary carries.

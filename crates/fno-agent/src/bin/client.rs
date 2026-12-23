@@ -2645,6 +2645,9 @@ fn unresolvable_ask_exit(params: &Value, name: &str) -> i32 {
 /// but the arms rows print either way.
 async fn run_status(json_out: bool) -> i32 {
     let home = AgentsHome::from_env();
+    if let Some(line) = fno_agent::restart_run::unfinished_restart(&home) {
+        eprintln!("fno agent: {line}");
+    }
     let req = Request::new(1, "agent.status", Value::Object(Map::new()));
     match call_if_running(&home, &req).await {
         Ok(resp) => match resp.payload {
