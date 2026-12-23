@@ -201,7 +201,7 @@ fn only_an_identical_wait_on_the_last_stop_counts_as_a_repeat() {
 
 #[allow(clippy::indexing_slicing)]
 fn a_repeated_review_wait_asks_the_lead_and_never_ends_the_fire() {
-    use super::super::person_park::{raise_repeat, settle_repeats, Fire};
+    use super::super::person_park::{raise_held, raise_repeat, settle_repeats, Fire, HeldBy};
     use super::super::Intent;
     let root = crate::paths::DeclaredRoot::declare("repeat-raise");
     let fire = Fire {
@@ -233,6 +233,26 @@ fn a_repeated_review_wait_asks_the_lead_and_never_ends_the_fire() {
         note.contains("failed") && note.contains("no door"),
         "{note}"
     );
+
+    // A live lead's own hold asks nobody. The user's hold asks the user, with
+    // both choices and what each does.
+    let mut cards: Vec<String> = Vec::new();
+    let mut card = |argv: &[String], _: &str| {
+        let at = argv
+            .iter()
+            .position(|arg| arg == "--question-file")
+            .unwrap();
+        cards.push(std::fs::read_to_string(&argv[at + 1]).unwrap());
+        (0, "q-aa12".to_string(), String::new())
+    };
+    let mut held = |by| raise_held(by, "outside_hold", Some(7), "22:00", &fire, &mut card);
+    assert_eq!(held(HeldBy::LiveLead), None);
+    let note = held(HeldBy::User).unwrap();
+    assert!(note.contains("asks the user"), "{note}");
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    let options = crate::escalation::parse(&cards[0]).options;
+    assert_eq!(options.len(), 2, "{}", cards[0]);
+    assert!(options.iter().all(|option| !option.next.trim().is_empty()));
 
     // The row it opened closes once a stop no longer carries that wait.
     let subject = asks[0]

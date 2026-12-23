@@ -104,6 +104,12 @@ fn a_gone_holder_hands_the_row_to_its_successor_then_the_next_live_lead() {
     let nobody = three_levels(&[]);
     assert_eq!(late(&nobody, 1_600), Step::Wait);
     assert_eq!(late(&nobody, 4_900), Step::Move(None));
+    // The same row as a worker blocker waits for the next lead instead.
+    let mut blocker = row.clone();
+    blocker["subject"] = json!("blocker:outside_hold-1");
+    let late = |w: &World| step(&blocker, 1_000, HolderBeat::Gone, w, false, 4_900);
+    assert_eq!(late(&nobody), Step::Wait);
+    assert_eq!(moved_to(late(&gap)).as_deref(), Some("s-0"));
     the_daemon_moves_a_gone_holders_row_once_and_wakes_the_next_lead();
     an_unread_registry_places_nothing();
 }
@@ -130,6 +136,16 @@ fn a_row_no_sweep_moved_for_two_intervals_shows_on_the_board() {
     let asked = "1970-01-01T00:00:00Z";
     assert!(!on_board(&data, asked, 3_300 + BEAT_GRACE_SECS));
     assert!(on_board(&data, asked, 2 * 3_300 + BEAT_GRACE_SECS));
+    // A worker blocker shows at no age, with a rung or without one. The same
+    // row with choices is a question, so it shows.
+    let mut blocker = data;
+    blocker["subject"] = json!("blocker:park-1");
+    assert!(!on_board(&blocker, asked, i64::MAX));
+    assert!(!needs_user(&blocker, &Rules::default()));
+    blocker["rung"] = Value::Null;
+    assert!(!on_board(&blocker, asked, i64::MAX));
+    blocker["options"] = json!([{"n": 1, "text": "Lift it"}]);
+    assert!(on_board(&blocker, asked, 0));
 }
 
 #[test]
@@ -167,7 +183,7 @@ fn the_notification_leg_matches_the_board_visibility_level() {
 /// The daemon's own loop over the stores: one pass moves the row and wakes
 /// its new holder, and the next pass inside that lead's beat moves nothing.
 fn the_daemon_moves_a_gone_holders_row_once_and_wakes_the_next_lead() {
-    let _root = crate::paths::DeclaredRoot::declare("question-climb");
+    let root = crate::paths::DeclaredRoot::declare("question-climb");
     let home = crate::paths::AgentsHome::from_env();
     home.ensure_root().unwrap();
     let mut lead = crate::state::RegistryEntry::default();
@@ -193,6 +209,55 @@ fn the_daemon_moves_a_gone_holders_row_once_and_wakes_the_next_lead() {
     let row = json!({"ts": asked.to_rfc3339(), "type": "operator_question",
         "source": "target", "data": data});
     crate::provider_cap::append_questions_row(&index, &row).unwrap();
+    // The text a machine files, through the real intake: it keeps the lead's
+    // rung with no deadline. A row filed while no lead was live has none.
+    let file = |id: &str, rung: Option<Value>| {
+        let blocker = Blocker {
+            node: "n-1",
+            key: id,
+            what: "The worker on n-1 waits.",
+            because: "The same wait has held since 22:04.",
+            unblock: "Tell it what to do next",
+            tried: "Both stops were compared.",
+            why: "w",
+            user_hold: None,
+        };
+        let root = root.path();
+        let request = crate::question_intake::IntakeRequest {
+            question: blocker_file(&blocker),
+            template: false,
+            ask: Some(blocker.unblock.into()),
+            options: Vec::new(),
+            blocks: Vec::new(),
+            node: Some("n-1".into()),
+            subject: Some(format!("{BLOCKER_SUBJECT}{id}")),
+            audience: None,
+            why: None,
+            job: Vec::new(),
+            session_id: Some("s-w".into()),
+            harness: None,
+            cwd: Some(root.to_string_lossy().into_owned()),
+            asker: Some("worker-1".into()),
+            laws: Vec::new(),
+            rung,
+            storage_root: root.to_path_buf(),
+            index_path: Some(index.clone()),
+            journal_path: None,
+            display_name: None,
+            render_cap: None,
+            op: None,
+            event: None,
+            images: Vec::new(),
+            screens_dir: None,
+        };
+        let answer = crate::question_intake::run_intake(&request, &home);
+        assert_eq!(answer.exit_code, 0, "{:?}", answer.lines);
+        answer
+    };
+    let led = json!({"level": "lead", "holder_session": "s-1", "beat_secs": 3300});
+    assert_eq!(file("led", Some(led.clone())).rung, Some(led));
+    let waiting = file("waiting", None).qid.unwrap();
+    assert_eq!(blockers_with_no_lead(&index), 1);
     let mut wakes: Vec<(String, String)> = Vec::new();
     for _ in 0..2 {
         climb_unanswered_with(
@@ -211,6 +276,12 @@ fn the_daemon_moves_a_gone_holders_row_once_and_wakes_the_next_lead() {
         .and_then(|row| row.pointer("/data"))
         .unwrap();
     assert_eq!(holder(moved), Some("s-1"), "{moved}");
+    let placed = asked
+        .get(&waiting)
+        .and_then(|row| row.pointer("/data"))
+        .unwrap();
+    assert_eq!(holder(placed), Some("s-1"), "{placed}");
+    assert_eq!(blockers_with_no_lead(&index), 0);
 }
 
 /// No read of the leads is no proof that there are none, so a machine's
