@@ -11,10 +11,8 @@ if [ \"$1\" = \"attest\" ]; then
   exit 0
 fi
 if [ \"$1\" = \"do\" ]; then
-  info=\"$(dirname \"$0\")/pr-info\"
-  cat \"$info\" || exit 1
-  grep -q '\"pr\":null' \"$info\" && exit 4
-  exit 0
+  cat \"$(dirname \"$0\")/pr-info\"
+  exit $?
 fi
 exit 1
 ";
