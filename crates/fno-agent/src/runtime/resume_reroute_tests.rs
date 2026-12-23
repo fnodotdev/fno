@@ -9,12 +9,14 @@ const SHORT: &str = "77770021";
 /// and logs each call. `fail` holds a word; a launch that carries it fails.
 /// With `late` a launch starts the session and still reports a failure; with
 /// `later` the session shows up only after the next listing. With `stuck` a
-/// failed launch leaves a job that cannot be removed.
+/// failed launch leaves a job that cannot be removed; with `blind` the listing
+/// cannot be read either.
 const CLAUDE: &str = r#"#!/bin/sh
 S='@S@'; J="$HOME/.claude/jobs/77770021"
 echo "$*" >> "$S/log"
 case "$1" in
 agents)
+  if [ -f "$S/blind" ] && [ -f "$S/kept" ]; then exit 1; fi
   if [ -f "$S/soon" ]; then rm "$S/soon"; echo working > "$S/state"; echo '[]'; exit 0; fi
   [ -f "$S/state" ] || { echo '[]'; exit 0; }
   pid=null; [ "$(cat "$S/state")" = working ] && pid=4242
@@ -25,7 +27,7 @@ rm)
   rm -f "$S/state"; rm -rf "$J" ;;
 --bg)
   if [ -f "$S/later" ]; then touch "$S/soon"; exit 1; fi
-  if [ -f "$S/stuck" ]; then echo stopped > "$S/state"; touch "$S/kept"; exit 1; fi
+  if [ -f "$S/stuck" ] || [ -f "$S/blind" ]; then echo stopped > "$S/state"; touch "$S/kept"; exit 1; fi
   if [ -s "$S/fail" ] && echo "$*" | grep -q -- "$(cat "$S/fail")"; then echo 'no route' >&2; exit 1; fi
   mkdir -p "$J"; echo '{"state":"working","updatedAt":"2026-12-23T00:00:00Z"}' > "$J/state.json"
   echo working > "$S/state"; [ ! -f "$S/late" ] || exit 1
@@ -255,16 +257,18 @@ fn a_launch_that_comes_up_late_is_never_called_the_old_route() {
 
 #[test]
 fn a_failed_launch_that_stays_listed_gets_no_second_launch_beside_it() {
-    let stage = Stage::new();
-    let before = stage.row();
-    std::fs::write(stage.dir.path().join("stub/stuck"), "").unwrap();
-    let code = stage.reroute("zai/glm-5.3-flash[1m]", "");
-    assert_eq!(code, LEFT_STOPPED_EXIT);
-    assert_eq!(stage.row(), before);
-    let calls = stage.calls();
-    let launches = calls.iter().filter(|call| call.starts_with("--bg")).count();
-    assert_eq!(launches, 1, "{calls:?}");
-    assert_eq!(calls.last().unwrap(), &format!("rm {SHORT}"));
+    for how in ["stuck", "blind"] {
+        let stage = Stage::new();
+        let before = stage.row();
+        std::fs::write(stage.dir.path().join("stub").join(how), "").unwrap();
+        let code = stage.reroute("zai/glm-5.3-flash[1m]", "");
+        assert_eq!(code, LEFT_STOPPED_EXIT, "{how}");
+        assert_eq!(stage.row(), before, "{how}");
+        let calls = stage.calls();
+        let launches = calls.iter().filter(|call| call.starts_with("--bg")).count();
+        assert_eq!(launches, 1, "{how}: {calls:?}");
+        assert_eq!(calls.last().unwrap(), &format!("rm {SHORT}"), "{how}");
+    }
 }
 
 #[test]

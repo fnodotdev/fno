@@ -532,7 +532,8 @@ fn bring_back(home: &AgentsHome, step: &Move, why: &StepError, old: OldJob) -> i
         "fno agent resume: {name} did not move to {}: {why}. Bringing it back on its old route",
         step.route
     );
-    let listed = matches!(step.job.listing(&step.session_id), JobListing::Listed(_));
+    // A listing that cannot be read is no proof that the job is off it.
+    let listed = step.job.listing(&step.session_id) != JobListing::Unlisted;
     let back = match old {
         OldJob::Kept if is_up(step) => true,
         OldJob::Kept if listed => {
