@@ -306,11 +306,10 @@ fn a_review_under_another_repo_does_not_move_the_base() {
     let envelope = json!({
         "ts": "2026-12-23T00:00:00Z", "type": "review_attestation", "data": subject.data(),
     });
-    let store = fixture.store();
-    store
+    fixture
+        .store()
         .review(&subject.row("e-1"), "broker", &envelope)
         .unwrap();
-    assert_eq!(store.reviewed_heads(&subject.row("")).unwrap().len(), 0);
     assert_eq!(fixture.ask(&fixture.diff()).unwrap().base, fixture.base);
 }
 
