@@ -58,6 +58,20 @@ fn a_red_on_known_flakes_waits_or_reruns_once_and_any_other_red_is_real() {
     assert!(held.contains("pr.cancel_red_run=false"));
     assert!(held.contains("left running"));
     assert!(crate::backlog::style_check::check(&held, "mail", None).is_empty());
+    // A slot pause names the tier, asks for no fix, and passes mail send.
+    let passes = [json!({"ts": "2026-12-22T22:09:08Z", "data": {"cancelled": [
+        {"pr": 42, "runs": [{"run": 31, "ok": true}, {"run": 32, "ok": true}]}]}})];
+    let head = crate::ci_tier::Head {
+        cancelled: vec![31, 32],
+        ..Default::default()
+    };
+    let now = ts_ms(&passes[0]).unwrap();
+    let note = crate::ci_tier::pause_note(42, SHA, &head, &passes, now).unwrap();
+    let paused = slot_pause_wake_text(42, SHA, 1800, &["ci-required"], &note);
+    assert!(paused.contains("Failing: ci-required. Slot pause: the CI tier cancelled 2 CI runs"));
+    assert!(!paused.contains("fix it"), "{paused}");
+    let findings = crate::backlog::style_check::check(&paused, "mail", None);
+    assert!(findings.is_empty(), "{paused}");
     let flakes: HashSet<String> = ["stress".to_string()].into();
     let flaky = vec![("stress".to_string(), Some(7))];
     assert_eq!(
