@@ -170,7 +170,7 @@ pub(crate) fn run_pass_with(
         Err(_) => None,
     };
     // One claim read per pass, the expiry arm's eligibility map: session ->
-    // its single live node claim (or the error that says unreadable).
+    // its live node claims (or the error that says unreadable).
     let claims = watch_expiry::current_node_claims(home)?;
     for watch in watches {
         let w = &watch.watch;
@@ -220,14 +220,11 @@ pub(crate) fn run_pass_with(
             .get(&w.session_id)
             .or_else(|| claims.get(watch.codex_thread_id.as_deref().unwrap_or("")))
             .cloned()
-            .unwrap_or(Ok(None));
-        let node = match claim {
-            Ok(Some(node)) => node,
-            _ => continue,
-        };
-        if !w.node.is_empty() && node != w.node {
+            .unwrap_or(Ok(Vec::new()))
+            .and_then(|owned| watch_expiry::claimed_node(&owned, &w.node));
+        let Ok(Some(_)) = claim else {
             continue;
-        }
+        };
         let Some(pr) = w.pr else {
             continue;
         };

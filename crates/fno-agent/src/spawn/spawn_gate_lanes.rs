@@ -646,23 +646,22 @@ pub(crate) fn provider_live_count_with_questions(
             if row.pid_start_time.is_none() {
                 // A pid without its incarnation token: a decided death skips,
                 // and the pane probe settles everything else. An undecidable
-                // pid does NOT fault here - the pane gets the chance first,
-                // exactly as the Python counter ordered it.
-                if pid_liveness(pid, None) == Ok(false) {
+                // pid does NOT fault here - the pane gets the chance first.
+                let alive = pid_liveness(pid, None);
+                if alive == Ok(false) {
                     continue;
                 }
-                match pane_state(row)? {
-                    Some(true) => {
-                        count += 1;
-                        counted_names.push(row.name.clone());
-                    }
-                    Some(false) => {}
-                    None => {
-                        return Err(format!(
-                            "process incarnation token missing for {}",
-                            row.name
-                        ))
-                    }
+                let live = match pane_state(row)? {
+                    Some(pane) => pane,
+                    // With no pane to ask, a live pid holds its seat: a
+                    // recycled pid over-counts until the sweep drops the row,
+                    // which errs toward the cap, never past it.
+                    None if alive == Ok(true) => true,
+                    None => return Err(format!("process incarnation unreadable for {}", row.name)),
+                };
+                if live {
+                    count += 1;
+                    counted_names.push(row.name.clone());
                 }
                 continue;
             }
