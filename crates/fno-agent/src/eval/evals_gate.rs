@@ -57,6 +57,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::evals::failure_types::{unproved_among, KeptProofs};
 use crate::evals_trend::{is_scored, read_rows, Row};
 use crate::gate_probes::RunProbe;
 use crate::pr_status_facts::GhProbe;
@@ -1283,6 +1284,7 @@ fn seat_lane(repo: &Path, seat: &Seat) -> Result<String, String> {
 fn compare(
     bank: &Path,
     history: &Path,
+    gate_dir: &Path,
     a: &str,
     b: &str,
     tasks: Option<&[String]>,
@@ -1306,8 +1308,29 @@ fn compare(
             }));
         }
     }
+    // A proof can move only a task that a list already names, so the rest of
+    // the bank is not proved here.
+    let view = crate::evals_compare::fold(&rows, a, b, REPEATS, &BTreeSet::new())?;
+    let listed: BTreeSet<String> = [
+        "fixed",
+        "regressions",
+        "now_flaky",
+        "still_failing",
+        "errors",
+    ]
+    .iter()
+    .flat_map(|key| compare_names(&view, key, &|_| true))
+    .collect();
+    if listed.is_empty() {
+        return Ok(view);
+    }
+    let mut kept = KeptProofs::open(gate_dir.join("proofs.json"));
     // An unreadable catalog proves nothing unproved, so a regression stays red.
-    let unproved = crate::evals::failure_types::unproved_tasks(bank).unwrap_or_default();
+    let unproved = unproved_among(bank, &listed, &mut kept).unwrap_or_default();
+    kept.grade_done();
+    if unproved.is_empty() {
+        return Ok(view);
+    }
     crate::evals_compare::fold(&rows, a, b, REPEATS, &unproved)
 }
 
@@ -1679,7 +1702,8 @@ fn finish_main(p: &Paths, d: &Deps, state: &mut State, seat: &Seat, cohort: &str
             "main {cohort}: the bank changed since {previous}; new baseline, no compare"
         );
     }
-    let Ok(view) = compare(&ref_bank(p, "main"), p.history, &previous, cohort, None) else {
+    let bank = ref_bank(p, "main");
+    let Ok(view) = compare(&bank, p.history, &p.state_dir, &previous, cohort, None) else {
         return format!("main {cohort} compare failed");
     };
     let _ = std::fs::create_dir_all(&p.state_dir);
@@ -1957,6 +1981,7 @@ fn settle_head_run(p: &Paths, d: &Deps, state: &mut State, slug: &str, prs: &[Pr
                         match compare(
                         &ref_bank(p, "head"),
                         p.history,
+                        &p.state_dir,
                         baseline,
                         &run.cohort,
                         Some(&run.tasks),

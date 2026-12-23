@@ -7,12 +7,12 @@
 //! passes each good case and fails each bad case, with at least
 //! `MIN_CASES` of each. Proving spends no model: the graders run on files.
 
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use super::bank::TaskSpec;
+use super::bank::{BankError, TaskSpec};
 
 pub const FILENAME: &str = "failure-types.yaml";
 /// The label on a golden that records a passing case. It names no failure.
@@ -277,6 +277,14 @@ pub fn golden_failures(golden: &TaskSpec, bank_dir: &Path) -> Vec<String> {
 /// The proof of every failure type the catalog names or a golden carries. A
 /// type with no golden has no grader, so it reads not proved.
 pub fn prove(catalog: &Catalog, tasks: &[TaskSpec], bank_dir: &Path) -> BTreeMap<String, Proof> {
+    prove_with(catalog, tasks, &mut |g| golden_failures(g, bank_dir))
+}
+
+fn prove_with(
+    catalog: &Catalog,
+    tasks: &[TaskSpec],
+    prove_golden: &mut dyn FnMut(&TaskSpec) -> Vec<String>,
+) -> BTreeMap<String, Proof> {
     let mut by_type: BTreeMap<String, Vec<&TaskSpec>> = catalog
         .types
         .iter()
@@ -296,10 +304,10 @@ pub fn prove(catalog: &Catalog, tasks: &[TaskSpec], bank_dir: &Path) -> BTreeMap
     by_type
         .into_iter()
         .map(|(id, goldens)| {
-            let mut failures: Vec<String> = goldens
-                .iter()
-                .flat_map(|g| golden_failures(g, bank_dir))
-                .collect();
+            let mut failures: Vec<String> = Vec::new();
+            for golden in goldens.iter().copied() {
+                failures.extend(prove_golden(golden));
+            }
             if goldens.is_empty() {
                 failures.push("no golden carries this type".into());
             }
@@ -317,20 +325,149 @@ pub fn prove(catalog: &Catalog, tasks: &[TaskSpec], bank_dir: &Path) -> BTreeMap
 
 /// The goldens whose type is not proved. They read `unproved` in a compare,
 /// and they cannot fail a gate.
-pub fn unproved_tasks(bank_dir: &Path) -> Result<std::collections::BTreeSet<String>, String> {
-    let tasks = super::bank::discover_bank(bank_dir).map_err(|e| e.0)?;
-    let catalog = Catalog::load(bank_dir)?;
-    let proofs = prove(&catalog, &tasks, bank_dir);
+pub fn unproved_tasks(bank_dir: &Path) -> Result<BTreeSet<String>, String> {
+    unproved_with(bank_dir, None, &mut |g| golden_failures(g, bank_dir)).map_err(|e| e.0)
+}
+
+/// `unproved_tasks` for the types that `listed` carries, each proof read from
+/// or written to `kept`.
+pub(crate) fn unproved_among(
+    bank_dir: &Path,
+    listed: &BTreeSet<String>,
+    kept: &mut KeptProofs,
+) -> Result<BTreeSet<String>, BankError> {
+    unproved_with(bank_dir, Some(listed), &mut |g| {
+        kept.failures(g, bank_dir, &golden_failures)
+    })
+}
+
+fn failure_type(task: &TaskSpec) -> Option<&str> {
+    task.golden
+        .as_ref()
+        .map(|g| g.failure_type.as_str())
+        .filter(|t| *t != NO_FAILURE)
+}
+
+fn unproved_with(
+    bank_dir: &Path,
+    listed: Option<&BTreeSet<String>>,
+    prove_golden: &mut dyn FnMut(&TaskSpec) -> Vec<String>,
+) -> Result<BTreeSet<String>, BankError> {
+    let mut tasks = super::bank::discover_bank(bank_dir)?;
+    if let Some(listed) = listed {
+        // A type is proved by all its goldens, so the unlisted ones stay in.
+        let types: BTreeSet<String> = tasks
+            .iter()
+            .filter(|t| listed.contains(&t.id))
+            .filter_map(failure_type)
+            .map(str::to_string)
+            .collect();
+        tasks.retain(|t| failure_type(t).is_some_and(|name| types.contains(name)));
+    }
+    let catalog = Catalog::load(bank_dir).map_err(BankError)?;
+    let proofs = prove_with(&catalog, &tasks, prove_golden);
     Ok(tasks
         .iter()
-        .filter(|t| {
-            t.golden.as_ref().is_some_and(|g| {
-                g.failure_type != NO_FAILURE
-                    && !proofs.get(&g.failure_type).is_some_and(|p| p.proved)
-            })
-        })
+        .filter(|t| failure_type(t).is_some_and(|name| !proofs.get(name).is_some_and(|p| p.proved)))
         .map(|t| t.id.clone())
         .collect())
+}
+
+#[derive(Serialize, Deserialize)]
+struct KeptProof {
+    inputs: String,
+    failures: Vec<String>,
+}
+
+/// Golden proofs kept in a file, written one by one, so a grade that is killed
+/// part way starts at the next golden and not at the first.
+pub(crate) struct KeptProofs {
+    path: PathBuf,
+    goldens: BTreeMap<String, KeptProof>,
+}
+
+impl KeptProofs {
+    pub(crate) fn open(path: PathBuf) -> KeptProofs {
+        let goldens = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        KeptProofs { path, goldens }
+    }
+
+    fn failures(
+        &mut self,
+        golden: &TaskSpec,
+        bank_dir: &Path,
+        prove_golden: &dyn Fn(&TaskSpec, &Path) -> Vec<String>,
+    ) -> Vec<String> {
+        let inputs = proof_inputs(golden, bank_dir);
+        if let (Some(kept), Some(inputs)) = (self.goldens.get(&golden.id), &inputs) {
+            if kept.inputs == *inputs {
+                return kept.failures.clone();
+            }
+        }
+        let failures = prove_golden(golden, bank_dir);
+        if let Some(inputs) = inputs {
+            let failures = failures.clone();
+            self.goldens
+                .insert(golden.id.clone(), KeptProof { inputs, failures });
+            self.save();
+        }
+        failures
+    }
+
+    /// Ends one grade. A failed proof goes: it can be a slow machine, and a
+    /// kept one would hide each later regression of its type.
+    pub(crate) fn grade_done(mut self) {
+        let before = self.goldens.len();
+        self.goldens.retain(|_, kept| kept.failures.is_empty());
+        if self.goldens.len() != before {
+            self.save();
+        }
+    }
+
+    fn save(&self) {
+        let Ok(text) = serde_json::to_string_pretty(&self.goldens) else {
+            return;
+        };
+        if let Some(dir) = self.path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = self
+            .path
+            .with_extension(format!("json.{}", std::process::id()));
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, &self.path);
+        }
+    }
+}
+
+/// One hash over this build and every file a golden's proof reads. `None` when
+/// one cannot be read: that proof is not kept.
+fn proof_inputs(golden: &TaskSpec, bank_dir: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let metrics = metrics_dir(bank_dir);
+    let fixture_text = std::fs::read(metrics.join(format!("{}.yaml", golden.id))).ok()?;
+    let fixture: Fixture = serde_yaml_ng::from_slice(&fixture_text).ok()?;
+    // Only a rubric golden has recorded verdicts.
+    let verdicts =
+        std::fs::read(metrics.join(format!("{}.verdicts.jsonl", golden.id))).unwrap_or_default();
+    let mut parts = vec![
+        env!("FNO_AGENT_GIT_REV").as_bytes().to_vec(),
+        std::fs::read(&golden.source_path).ok()?,
+        fixture_text,
+        verdicts,
+    ];
+    for rel in &fixture.copy {
+        parts.push(std::fs::read(bank_dir.join("../..").join(rel)).ok()?);
+    }
+    let mut hash = Sha256::new();
+    for part in &parts {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part);
+    }
+    Some(format!("{:x}", hash.finalize()))
 }
 
 #[cfg(test)]
