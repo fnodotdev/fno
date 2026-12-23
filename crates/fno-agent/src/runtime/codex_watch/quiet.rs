@@ -1041,8 +1041,9 @@ struct QuietPass<'a> {
     home: &'a AgentsHome,
     rows: &'a [Value],
     rulings: Vec<Value>,
-    /// Each ruling subject's node, resolved once per pass on first need.
-    numbers: std::cell::RefCell<std::collections::HashMap<String, Option<String>>>,
+    /// Each ruling number's node, resolved once per pass. A miss is asked
+    /// again: a store that failed to answer once must not unpark every seat.
+    numbers: std::cell::RefCell<std::collections::HashMap<String, String>>,
     help_parks: std::collections::HashMap<String, (i64, String)>,
     now: i64,
     claude_home: crate::claude_ask::ClaudeHome,
@@ -1156,11 +1157,14 @@ impl<'a> QuietPass<'a> {
             sid,
             rulings: &self.rulings,
             resolve: &|token| {
+                if let Some(node) = self.numbers.borrow().get(token) {
+                    return Some(node.clone());
+                }
+                let node = crate::numbers::resolve_node(token)?;
                 self.numbers
                     .borrow_mut()
-                    .entry(token.to_string())
-                    .or_insert_with(|| crate::numbers::resolve_node(token))
-                    .clone()
+                    .insert(token.to_string(), node.clone());
+                Some(node)
             },
             settle_watches: &self.settle_watches,
             watches: &self.watches,
