@@ -66,6 +66,7 @@ pub mod codex_inject;
 pub mod codex_store;
 pub mod codex_thread;
 pub(crate) mod codex_thread_entry;
+pub(crate) mod codex_trust_watch;
 pub mod codex_watch;
 pub mod compaction;
 pub mod consult;
