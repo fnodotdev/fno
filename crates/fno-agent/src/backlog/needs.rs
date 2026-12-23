@@ -1198,6 +1198,7 @@ fn run_archive(
             ground: None,
             caller,
             home: Some(home.clone()),
+            unproven: false,
             journal_path: crate::paths::space_dir(cwd).join("events.jsonl"),
             index_path: fno_dir.join("questions.jsonl"),
             decisions_path: fno_dir.join("decisions.jsonl"),

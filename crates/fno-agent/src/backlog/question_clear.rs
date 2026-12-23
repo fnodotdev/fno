@@ -117,6 +117,10 @@ pub struct ClearRequest {
     /// process's own home.
     #[serde(skip)]
     pub home: Option<crate::paths::AgentsHome>,
+    /// The caller replays an answer it read from a page or a `db/` row. A
+    /// worker can write both, so the ruling is not recorded as trusted.
+    #[serde(default)]
+    pub unproven: bool,
     pub journal_path: PathBuf,
     pub index_path: PathBuf,
     pub decisions_path: PathBuf,
@@ -1270,7 +1274,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                         ));
                         break;
                     }
-                    if !id.is_empty() {
+                    if !id.is_empty() && !req.unproven {
                         crate::trust_store::record_ruling(&event);
                     }
                     let line = match serde_json::to_string(&event) {

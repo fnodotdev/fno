@@ -1897,6 +1897,7 @@ impl SinkIo for RealIo {
     fn clear(&mut self, id: &str, answer_text: &str) -> Result<String, String> {
         let mut cmd = crate::loop_dispatch::fno_cmd("fno");
         cmd.args(["inbox", "outstanding", "clear", id, "--answer", answer_text]);
+        cmd.arg(crate::outstanding_cmds::UNPROVEN);
         // A kill past ATTENTION_CLEAR_TIMEOUT_S reads as a nonzero status,
         // so it lands in the caller's bounded retry (AC4-ERR) instead of
         // parking the tick on one wedged Python clear.
@@ -2204,6 +2205,7 @@ fn mint_answer_law_row(
         ground: None,
         caller: None,
         home: Some(home.clone()),
+        unproven: true,
         journal_path: crate::paths::events_path(&cwd),
         index_path: index,
         decisions_path: crate::decision_index::default_state_path("decisions.jsonl"),
