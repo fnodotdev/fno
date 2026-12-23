@@ -766,10 +766,15 @@ fn a_pane_never_moves_for_a_node_of_another_repo() {
     assert!(!is_same_repo(&other, &one));
     assert!(!is_same_repo(tmp.path(), tmp.path()), "no repo at all");
 
+    let args = |line: &str| line.split(' ').map(String::from).collect::<Vec<_>>();
+    let pane = |flag: &str| args(&format!("spawn --as pane {flag} -H codex --node x-1 go"));
+    assert!(is_pane_to_home(&pane("--no-merge")));
+    for stays in ["--here", "--in-place", "--machine=m", "--yolo"] {
+        assert!(!is_pane_to_home(&pane(stays)), "{stays}");
+    }
+    // A node with no row has no repo of its own to move to.
     crate::codex_profile::IN_FORCE.set(true);
-    let line = "spawn --as pane --here -H codex --node x-1 $fno:target x-1";
-    let args: Vec<String> = line.split(' ').map(String::from).collect();
-    let kept = home_codex_target(args.clone(), &one, false);
+    let kept = home_codex_target(pane("--no-merge"), &one, false);
     crate::codex_profile::IN_FORCE.set(false);
-    assert_eq!(kept, Ok(args));
+    assert_eq!(kept, Ok(pane("--no-merge")));
 }

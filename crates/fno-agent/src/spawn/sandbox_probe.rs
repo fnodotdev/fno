@@ -306,7 +306,7 @@ pub fn probe_codex_sandbox(
     .then(|| {
         // The worker's own grants, so the check below judges its sandbox.
         roots.extend(crate::provider::codex_writable_roots(cwd));
-        crate::codex_profile::definition(cwd, &roots)
+        crate::codex_profile::definition(cwd, crate::codex_profile::Asked::roots(roots.clone()))
     })
     .flatten();
     let argv = match &profile {

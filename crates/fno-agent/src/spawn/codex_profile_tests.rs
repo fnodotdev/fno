@@ -7,7 +7,7 @@ fn linked() -> GitDirs {
         own: "/r/.git/worktrees/w".into(),
         homes: vec!["/state/worktrees".into()],
         others: Vec::new(),
-        top: None,
+        workspace: None,
     }
 }
 
@@ -33,7 +33,7 @@ fn access<'a>(definition: &'a Value, path: &str) -> &'a str {
 #[test]
 fn a_linked_worker_writes_what_a_commit_needs_and_nothing_that_steers_git() {
     let granted = ["/state/db", "/state/worktrees"].map(String::from);
-    let definition = definition_for(&linked(), &granted);
+    let definition = definition_for(&linked(), &Asked::roots(granted.to_vec()));
     for path in [
         "/r/.git/objects/ab/cd",
         "/r/.git/refs/heads/f",
@@ -84,7 +84,7 @@ fn a_worker_in_the_main_checkout_keeps_its_index_and_still_cannot_steer_git() {
         own: "/r/.git".into(),
         ..linked()
     };
-    let definition = definition_for(&git, &[]);
+    let definition = definition_for(&git, &Asked::default());
     for path in [
         "/r/.git/index.stash.7.lock",
         "/r/.git/HEAD",
@@ -113,15 +113,14 @@ fn a_granted_folder_inside_a_git_dir_is_dropped() {
         "/r/.git/hooks",
         "/r/.git",
         "/r/.git/worktrees/w/modules",
-        "relative",
         "/r",
     ];
-    let definition = definition_for(&linked(), &named.map(String::from));
+    let asked = Asked::roots(named.map(String::from).to_vec());
+    let definition = definition_for(&linked(), &asked);
     assert_eq!(access(&definition, "/r/.git/hooks/x"), "read");
     assert_eq!(access(&definition, "/r/.git/config"), "read");
     assert_eq!(access(&definition, "/r/.git/worktrees/w/modules/x"), "read");
     assert_eq!(access(&definition, "/r/src"), "write");
-    assert!(!files(&definition).contains_key("relative"));
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -150,6 +149,7 @@ fn no_place_the_resolver_knows_is_writable_but_the_workers_own_worktree() {
     std::fs::create_dir_all(root.join("claims/.fno/spaces")).unwrap();
     let claims = root.join("claims");
     let _claims = crate::claims::EnvVarGuard::set("FNO_CLAIMS_ROOT", claims.to_str().unwrap());
+    let _codex = crate::claims::EnvVarGuard::set("CODEX_HOME", root.to_str().unwrap());
     git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["config", "user.email", "t@t"]);
     git(&repo, &["config", "user.name", "t"]);
@@ -177,7 +177,7 @@ fn no_place_the_resolver_knows_is_writable_but_the_workers_own_worktree() {
                     let dir = root.join("state").join(name);
                     dir.to_string_lossy().into_owned()
                 }));
-                let mut profile = definition(cwd, &granted).unwrap();
+                let mut profile = definition(cwd, Asked::roots(granted)).unwrap();
                 // codex makes the workspace writable, below any nearer entry.
                 let files = profile.pointer_mut("/filesystem").unwrap();
                 let files = files.as_object_mut().unwrap();
@@ -203,8 +203,112 @@ fn no_place_the_resolver_knows_is_writable_but_the_workers_own_worktree() {
                 assert_eq!(access(&profile, &format!("{made}/src/a.rs")), mine);
                 assert_eq!(access(&profile, &format!("{made}/.git")), "read");
             }
+            // From a subfolder the older setting reached the rest of the
+            // worktree only through a state grant.
+            let below = own.join("src");
+            std::fs::create_dir_all(&below).unwrap();
+            let profile = definition(&below, Asked::default()).unwrap();
+            let is_granted = own.starts_with(root.join("state"));
+            let rest = if is_granted { "write" } else { "read" };
+            assert_eq!(access(&profile, &format!("{made}/a.rs")), rest, "{made}");
+            if !is_granted {
+                assert_eq!(access(&profile, &format!("{made}/src/a.rs")), "write");
+            }
         }
     }
+}
+
+/// codex reads none of its older sandbox table under a profile, so what a
+/// person set there or typed on the spawn has to come through the definition.
+#[test]
+fn the_older_table_still_limits_and_grants_what_a_person_asked_for() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    for dir in ["repo/.codex", "shared", "mine"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    git(&repo, &["init", "-q"]);
+    let _codex = crate::claims::EnvVarGuard::set("CODEX_HOME", root.to_str().unwrap());
+    let table = "[sandbox_workspace_write]\nnetwork_access = false\n";
+    let home = format!("{table}exclude_slash_tmp = true\nwritable_roots = [\"mine\"]\n");
+    std::fs::write(root.join("config.toml"), home).unwrap();
+    let project =
+        "[sandbox_workspace_write]\nexclude_tmpdir_env_var = true\nwritable_roots = [\"/\"]\n";
+    let project_file = repo.join(".codex/config.toml");
+    std::fs::write(&project_file, project).unwrap();
+    let network = |profile: &Value| profile.pointer("/network/enabled").cloned();
+    let at = |name: &str| root.join(name).to_string_lossy().into_owned();
+
+    let asked = Asked::roots(vec!["../shared".into()]);
+    let profile = definition(&repo, asked).unwrap();
+    assert!(!files(&profile).contains_key(":slash_tmp"));
+    assert!(!files(&profile).contains_key(":tmpdir"));
+    assert_eq!(access(&profile, &at("mine/x")), "write");
+    assert_eq!(access(&profile, &at("shared/x")), "write");
+    assert_eq!(access(&profile, &at("elsewhere")), "read");
+    assert_eq!(network(&profile), Some(json!(true)), "fno turns it on");
+
+    std::fs::remove_file(root.join("config.toml")).unwrap();
+    std::fs::remove_file(project_file).unwrap();
+    let key = |name: &str| format!("sandbox_workspace_write.{name}");
+    let typed = [
+        "codex".to_string(),
+        "-sworkspace-write".into(),
+        format!("-c{}=true", key("network_access")),
+        format!("-c{}=false", key("network_access")),
+        format!("-c{}=true", key("exclude_slash_tmp")),
+        format!("-c{}=['{}']", key("writable_roots"), at("mine")),
+    ];
+    let mut asked = None;
+    fence_argv_with(typed.to_vec(), |found| {
+        asked = Some(found);
+        None
+    });
+    let profile = definition(&repo, asked.unwrap()).unwrap();
+    assert_eq!(network(&profile), Some(json!(false)));
+    assert!(!files(&profile).contains_key(":slash_tmp"));
+    assert!(files(&profile).contains_key(":tmpdir"));
+    assert_eq!(access(&profile, &at("mine/x")), "write");
+
+    let config = Map::from_iter([
+        (key("exclude_slash_tmp"), json!(true)),
+        (key("network_access"), json!(false)),
+    ]);
+    let profile = definition(&repo, Asked::in_map(Some(&config))).unwrap();
+    assert!(!files(&profile).contains_key(":slash_tmp"));
+    assert_eq!(network(&profile), Some(json!(true)), "a thread needs it");
+}
+
+/// A git that does not answer is not the same as no repo, and a worktree that
+/// is gone costs no entry.
+#[test]
+fn the_line_names_the_reason_and_a_deleted_worktree_gets_no_entry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    assert!(no_profile_note(&root).contains("is not in a git repo"));
+    git(&root, &["init", "-q"]);
+    assert!(no_profile_note(&root).contains("git gave no answer"));
+    for (name, exists) in [("here", true), ("gone", false)] {
+        let entry = root.join(".git/worktrees").join(name);
+        std::fs::create_dir_all(&entry).unwrap();
+        let worktree = root.join(name);
+        std::fs::write(
+            entry.join("gitdir"),
+            worktree.join(".git").to_str().unwrap(),
+        )
+        .unwrap();
+        if exists {
+            std::fs::create_dir_all(&worktree).unwrap();
+        }
+    }
+    assert_eq!(
+        listed_worktrees(&root.join(".git")),
+        vec![root.join("here")]
+    );
 }
 
 #[test]
@@ -310,17 +414,17 @@ fn a_config_key_cannot_drop_the_profile_of_a_bounded_flag() {
         "--",
         "-s",
     ];
-    let define = |_: &[String]| Some(definition_for(&linked(), &[]));
+    let define = |_: Asked| Some(definition_for(&linked(), &Asked::default()));
     let fenced = fence_argv_with(argv.map(String::from).to_vec(), define);
     let mut wanted = vec!["codex".to_string()];
-    wanted.extend(argv_tokens(&definition_for(&linked(), &[])));
+    wanted.extend(argv_tokens(&definition_for(&linked(), &Asked::default())));
     wanted.extend(["--".to_string(), "-s".to_string()]);
     assert_eq!(fenced, wanted);
 }
 
 #[test]
 fn a_request_cannot_replace_the_profile_with_its_own_config() {
-    let definition = definition_for(&linked(), &[]);
+    let definition = definition_for(&linked(), &Asked::default());
     let mut params = json!({
         "cwd": "/w",
         "sandbox": "workspace-write",
@@ -384,7 +488,8 @@ fn the_profile_starts_at_the_lowest_measured_codex() {
 
 #[test]
 fn a_definition_survives_the_trip_through_a_config_flag() {
-    let definition = definition_for(&linked(), &["/a \"b\" = {c}/d".into()]);
+    let asked = Asked::roots(vec!["/a \"b\" = {c}/d".into()]);
+    let definition = definition_for(&linked(), &asked);
     let parsed: toml::Table = toml::from_str(&definition_token(&definition)).unwrap();
     let parsed = serde_json::to_value(&parsed).unwrap();
     assert_eq!(parsed, json!({"permissions": {PROFILE: definition}}));

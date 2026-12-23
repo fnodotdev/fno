@@ -267,6 +267,8 @@
 #      attributes to the parent repo's project, and naming the `.claude`
 #      segment is how it tells that layout from the fno-managed and conductor
 #      ones. Comparison only; footnote stores nothing there.
+#      runtime/worktree/policy.rs names the harness-native base, so that the
+#      sandbox of a codex worker can keep it read-only.
 #      archive-worktree.sh's salvage step skips the same
 #      shape for the same reason: copying a setup-written link would copy a
 #      slice of the canonical checkout through it.
@@ -471,7 +473,7 @@ crates/fno-agent/src/runtime/session_start_bytes.rs
 crates/fno-agent/src/runtime/state.rs
 crates/fno-agent/src/runtime/stream_worker.rs
 crates/fno-agent/src/gate/test_run.rs
-crates/fno-agent/src/runtime/worktree/ensure.rs
+crates/fno-agent/src/runtime/worktree/policy.rs
 crates/fno-agent/src/runtime/worktree/status.rs
 crates/fno-agent/src/runtime/worktree_reapable.rs
 crates/fno-agent/src/bin/client.rs
@@ -521,6 +523,7 @@ crates/fno-agent/src/runtime/orphans_tests.rs
 crates/fno-agent/src/runtime/signed_out_tail_tests.rs
 crates/fno-agent/src/runtime/session_start_bytes_tests.rs
 crates/fno-agent/src/spawn/occupancy_classify_tests.rs
+crates/fno-agent/src/spawn/codex_profile_tests.rs
 crates/fno-agent/src/spawn/project_sandbox_tests.rs
 crates/fno-agent/src/spawn/spawn_promote_tests.rs
 EOF

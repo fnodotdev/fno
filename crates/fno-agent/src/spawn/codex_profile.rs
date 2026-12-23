@@ -112,14 +112,7 @@ pub fn doctor_note(cwd: &Path) -> Option<String> {
 /// in use there.
 pub(crate) fn older_setting_note(cwd: &Path) -> Option<String> {
     if supported() {
-        return git_dirs(cwd).is_none().then(|| {
-            format!(
-                "{} is not in a git repo: a bounded codex worker started there uses the older \
-                 sandbox setting, which lets it change the settings of repositories below that \
-                 folder",
-                cwd.display()
-            )
-        });
+        return git_dirs(cwd).is_none().then(|| no_profile_note(cwd));
     }
     Some(if cfg!(target_os = "macos") {
         format!(
@@ -131,6 +124,25 @@ pub(crate) fn older_setting_note(cwd: &Path) -> Option<String> {
          change repository settings"
             .to_string()
     })
+}
+
+/// The line for a folder that gets no profile on a machine that has it.
+fn no_profile_note(cwd: &Path) -> String {
+    if is_in_a_repo(cwd) {
+        return "git gave no answer, so a bounded codex worker uses the older sandbox setting, \
+                which lets it change repository settings"
+            .to_string();
+    }
+    format!(
+        "{} is not in a git repo: a bounded codex worker started there uses the older sandbox \
+         setting, which lets it change the settings of repositories below that folder",
+        cwd.display()
+    )
+}
+
+/// Whether a repo is there, without asking git.
+pub(crate) fn is_in_a_repo(cwd: &Path) -> bool {
+    cwd.ancestors().any(|dir| dir.join(".git").exists())
 }
 
 /// What a worker loses in this repo, one line each for the spawn.
@@ -155,8 +167,62 @@ struct GitDirs {
     /// The worktrees this repo has now, less the worker's own and those that
     /// `homes` covers.
     others: Vec<PathBuf>,
-    /// The worker's own worktree, when it is in one of `homes`.
-    top: Option<PathBuf>,
+    /// The folder the worker writes, when it is in one of `homes`.
+    workspace: Option<PathBuf>,
+}
+
+/// What a worker asks of its sandbox, in the fields of codex's older table. A
+/// person can still set that table in the codex config or type it on a spawn.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct Asked {
+    pub(crate) writable_roots: Vec<String>,
+    network_access: Option<bool>,
+    exclude_tmpdir_env_var: bool,
+    exclude_slash_tmp: bool,
+}
+
+impl Asked {
+    pub(crate) fn roots(writable_roots: Vec<String>) -> Self {
+        Self {
+            writable_roots,
+            ..Self::default()
+        }
+    }
+
+    /// The table in `text`, which is a codex config or one typed setting.
+    fn read(text: &str) -> Self {
+        #[derive(serde::Deserialize)]
+        struct Config {
+            #[serde(default)]
+            sandbox_workspace_write: Asked,
+        }
+        toml::from_str::<Config>(text)
+            .map(|config| config.sandbox_workspace_write)
+            .unwrap_or_default()
+    }
+
+    fn in_file(path: &Path) -> Self {
+        Self::read(&std::fs::read_to_string(path).unwrap_or_default())
+    }
+
+    /// What a thread's config map asks for. The thread lane needs its network,
+    /// so the map does not turn it off.
+    pub(crate) fn in_map(config: Option<&Map<String, Value>>) -> Self {
+        let mut asked = Self::default();
+        for (key, value) in config.into_iter().flatten() {
+            asked.add(Self::read(&format!("{key}={}", toml_inline(value))));
+        }
+        asked.network_access = None;
+        asked
+    }
+
+    fn add(&mut self, later: Self) {
+        self.writable_roots.extend(later.writable_roots);
+        self.network_access = later.network_access.or(self.network_access);
+        self.exclude_tmpdir_env_var |= later.exclude_tmpdir_env_var;
+        self.exclude_slash_tmp |= later.exclude_slash_tmp;
+    }
 }
 
 /// The folders where fno places worktrees: from the resolver, for this repo and
@@ -201,12 +267,22 @@ fn git_dirs(cwd: &Path) -> Option<GitDirs> {
     let homes = worktree_homes(cwd);
     let is_in_a_home = |dir: &Path| homes.iter().any(|home| dir.starts_with(home));
     let top = crate::paths::worktree_repo_root(cwd);
+    // A worker below the top of its worktree writes the whole worktree only
+    // where its state grants reach.
+    let is_granted = crate::spawn_seam::worker_state_roots(cwd)
+        .iter()
+        .any(|state| top.starts_with(crate::paths::resolve_loose(state)));
+    let workspace = if is_granted {
+        top.clone()
+    } else {
+        crate::paths::resolve_loose(cwd)
+    };
     let others = listed_worktrees(&shared)
         .into_iter()
         .filter(|dir| *dir != top && (dir.starts_with(&top) || !is_in_a_home(dir)))
         .collect();
     Some(GitDirs {
-        top: is_in_a_home(&top).then_some(top),
+        workspace: is_in_a_home(&top).then_some(workspace),
         shared,
         own,
         homes,
@@ -214,11 +290,32 @@ fn git_dirs(cwd: &Path) -> Option<GitDirs> {
     })
 }
 
-/// The profile for a worker in `cwd` that is granted `roots`. `None` outside a
-/// repo, where the older setting stays.
-pub(crate) fn definition(cwd: &Path, roots: &[String]) -> Option<Value> {
-    let roots = crate::spawn_seam::narrow_roots_at(cwd, roots);
-    Some(definition_for(&git_dirs(cwd)?, &roots))
+/// The profile for a worker in `cwd`. `None` outside a repo, where the older
+/// setting stays. What a person set in the codex config counts too: codex
+/// itself reads none of that table under a profile.
+pub(crate) fn definition(cwd: &Path, mut asked: Asked) -> Option<Value> {
+    let git = git_dirs(cwd)?;
+    let home = crate::codex_converge::codex_home();
+    let mut set = Asked::in_file(&home.join("config.toml"));
+    let named = |dir: &Path, roots: &[String]| -> Vec<String> {
+        let full = roots
+            .iter()
+            .map(|root| crate::paths::resolve_loose(&dir.join(root)));
+        full.map(|root| root.to_string_lossy().into_owned())
+            .collect()
+    };
+    asked.writable_roots = named(cwd, &asked.writable_roots);
+    set.writable_roots = named(&home, &set.writable_roots);
+    // The machine's network setting never held for a worker.
+    set.network_access = None;
+    // A file in the repo can only take away.
+    let mut project = Asked::in_file(&cwd.join(".codex/config.toml"));
+    project.writable_roots.clear();
+    project.network_access = None;
+    asked.add(set);
+    asked.add(project);
+    asked.writable_roots = crate::spawn_seam::narrow_roots_at(cwd, &asked.writable_roots);
+    Some(definition_for(&git, &asked))
 }
 
 /// The roots of a saved thread's profile: what a worker in `cwd` is granted
@@ -250,20 +347,21 @@ fn common_roots(today: &[String], recorded: &[String], typed: &[String]) -> Vec<
     out
 }
 
-fn definition_for(git: &GitDirs, roots: &[String]) -> Value {
-    let mut files = Map::new();
-    for (path, access) in [
-        (":root", "read"),
-        (":tmpdir", "write"),
-        (":slash_tmp", "write"),
+fn definition_for(git: &GitDirs, asked: &Asked) -> Value {
+    let mut files = Map::from_iter([(":root".to_string(), json!("read"))]);
+    for (path, is_excluded) in [
+        (":tmpdir", asked.exclude_tmpdir_env_var),
+        (":slash_tmp", asked.exclude_slash_tmp),
     ] {
-        files.insert(path.into(), json!(access));
+        if !is_excluded {
+            files.insert(path.into(), json!("write"));
+        }
     }
     for dir in git.homes.iter().chain(&git.others) {
         files.insert(dir.to_string_lossy().into_owned(), json!("read"));
     }
-    for root in roots.iter().filter(|root| Path::new(root).is_absolute()) {
-        let real = std::fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root));
+    for root in &asked.writable_roots {
+        let real = crate::paths::resolve_loose(Path::new(root));
         // A grant inside a git dir, or on a folder of worktrees, is this
         // function's to give, never a caller's.
         if real.starts_with(&git.shared) || real.starts_with(&git.own) || git.homes.contains(&real)
@@ -280,9 +378,9 @@ fn definition_for(git: &GitDirs, roots: &[String]) -> Value {
         };
         files.insert(path.to_string_lossy().into_owned(), json!(access));
     };
-    if let Some(top) = &git.top {
-        set(top, "", "write");
-        set(top, ".git", "read");
+    if let Some(workspace) = &git.workspace {
+        set(workspace, "", "write");
+        set(workspace, ".git", "read");
     }
     if git.own != git.shared {
         set(&git.shared, "", "read");
@@ -301,7 +399,8 @@ fn definition_for(git: &GitDirs, roots: &[String]) -> Value {
         ":workspace_roots".into(),
         json!({".": "write", ".git": "read"}),
     );
-    json!({"filesystem": files, "network": {"enabled": true}})
+    let network = asked.network_access.unwrap_or(true);
+    json!({"filesystem": files, "network": {"enabled": network}})
 }
 
 /// Put the profile on a `thread/start` or `thread/resume` frame. It goes on
@@ -449,17 +548,13 @@ fn toml_inline(value: &Value) -> String {
 /// argv, and so does a machine or folder the profile does not serve, which
 /// prints a line.
 pub(crate) fn fence_argv(argv: Vec<String>, cwd: &Path) -> Vec<String> {
-    fence_argv_with(argv, |roots| definition_or_note(cwd, roots))
+    fence_argv_with(argv, |asked| definition_or_note(cwd, asked))
 }
 
-fn definition_or_note(cwd: &Path, roots: &[String]) -> Option<Value> {
-    let definition = supported().then(|| definition(cwd, roots)).flatten();
+fn definition_or_note(cwd: &Path, asked: Asked) -> Option<Value> {
+    let definition = supported().then(|| definition(cwd, asked)).flatten();
     if definition.is_none() {
-        let note = older_setting_note(cwd).unwrap_or_else(|| {
-            "git gave no answer, so this codex worker uses the older sandbox setting, which lets \
-             it change repository settings"
-                .to_string()
-        });
+        let note = older_setting_note(cwd).unwrap_or_else(|| no_profile_note(cwd));
         eprintln!("sandbox-probe: {note}");
     }
     definition
@@ -472,8 +567,9 @@ pub(crate) fn fence_pane_argv(argv: Vec<String>, cwd: &Path) -> Vec<String> {
     if !supported() {
         return argv;
     }
-    fence_argv_with(argv, |_| {
-        definition_or_note(cwd, &crate::provider::codex_writable_roots(cwd))
+    fence_argv_with(argv, |mut asked| {
+        asked.writable_roots = crate::provider::codex_writable_roots(cwd);
+        definition_or_note(cwd, asked)
     })
 }
 
@@ -495,17 +591,14 @@ fn split_flag(token: &str) -> (&str, Option<String>) {
     (token, None)
 }
 
-fn fence_argv_with(
-    argv: Vec<String>,
-    define: impl FnOnce(&[String]) -> Option<Value>,
-) -> Vec<String> {
+fn fence_argv_with(argv: Vec<String>, define: impl FnOnce(Asked) -> Option<Value>) -> Vec<String> {
     let fence = argv
         .iter()
         .position(|token| token == "--")
         .unwrap_or(argv.len());
     let (flags, prompt) = argv.split_at(fence);
     let mut kept = Vec::with_capacity(flags.len());
-    let mut roots = Vec::new();
+    let mut asked = Asked::default();
     // codex reads the flag before the config key, whatever their order.
     let mut flag_mode: Option<String> = None;
     let mut config_mode: Option<String> = None;
@@ -527,26 +620,20 @@ fn fence_argv_with(
             // codex refuses the flag twice, so that argv goes to it unchanged.
             "--sandbox" | "-s" if flag_mode.is_some() => return argv,
             "--sandbox" | "-s" => flag_mode = Some(value),
-            "--add-dir" => roots.push(value),
+            "--add-dir" => asked.writable_roots.push(value),
             _ => {
                 let (key, setting) = value.split_once('=').unwrap_or((value.as_str(), ""));
                 let setting = setting.trim().trim_matches(['"', '\'']);
                 match key.trim() {
                     "sandbox_mode" => config_mode = Some(setting.to_string()),
-                    "sandbox_workspace_write.writable_roots" => {
-                        let listed = value.split_once('=').map_or("", |(_, list)| list);
-                        roots.extend(
-                            serde_json::from_str::<Vec<String>>(listed).unwrap_or_default(),
-                        );
-                    }
-                    key if is_sandbox_key(key) => {}
+                    key if is_sandbox_key(key) => asked.add(Asked::read(&value)),
                     _ => kept.extend(["-c".to_string(), value]),
                 }
             }
         }
     }
     let bounded = flag_mode.or(config_mode).as_deref() == Some("workspace-write");
-    let Some(definition) = bounded.then(|| define(&roots)).flatten() else {
+    let Some(definition) = bounded.then(|| define(asked)).flatten() else {
         return argv;
     };
     kept.extend(argv_tokens(&definition));

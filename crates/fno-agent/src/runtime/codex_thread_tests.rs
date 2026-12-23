@@ -22,6 +22,8 @@ async fn a_bounded_thread_runs_under_the_profile_or_does_not_start() {
     thread.drive_turn("go").await.expect("turn");
     std::fs::write(repo.path().join(".git/HEAD"), "broken").unwrap();
     let refused = CodexThread::start(repo.path(), None, &bounded, None).await;
+    let asked = crate::codex_profile::Asked::default();
+    let relative = profile_for(repo.path(), asked, vec!["../shared".into()]);
     crate::codex_profile::IN_FORCE.set(false);
 
     let start = daemon.first_params("thread/start").expect("a thread/start");
@@ -31,6 +33,8 @@ async fn a_bounded_thread_runs_under_the_profile_or_does_not_start() {
     let turn = daemon.first_params("turn/start").expect("a turn/start");
     assert!(turn.get("sandboxPolicy").is_none(), "{turn}");
     assert!(refused.is_err());
+    let relative = relative.expect_err("a thread takes a full path");
+    assert!(relative.to_string().contains("--add-dir ../shared"));
 }
 
 #[test]

@@ -1965,8 +1965,9 @@ async fn round_trip(
 struct ThreadRecord {
     full_access: bool,
     granted_roots: Vec<String>,
-    /// The folders a person added to the spawn.
+    /// The folders a person added to the spawn, and the config they typed.
     typed_roots: Vec<String>,
+    typed_config: serde_json::Map<String, serde_json::Value>,
 }
 
 /// The row for `thread_id`. A `None` home (tests, stray callers), an
@@ -1980,12 +1981,15 @@ async fn recorded_thread(thread_id: &str) -> Option<ThreadRecord> {
         let home = crate::paths::AgentsHome::from_env_opt()?;
         let registry = crate::state::load_registry(&home.registry_json()).ok()?;
         let entry = registry.find_name_or_full_session_id(&thread_id)?;
+        let (typed_roots, typed_config) =
+            crate::codex_thread::parse_harness_args(&entry.harness_args)
+                .map(|carry| (carry.add_dirs, carry.config))
+                .unwrap_or_default();
         Some(ThreadRecord {
             full_access: crate::codex_posture::entry_posture_is_full_access(entry),
             granted_roots: entry.granted_writable_roots.clone(),
-            typed_roots: crate::codex_thread::parse_harness_args(&entry.harness_args)
-                .map(|carry| carry.add_dirs)
-                .unwrap_or_default(),
+            typed_roots,
+            typed_config,
         })
     })
     .await
@@ -2049,8 +2053,12 @@ async fn profile_config(
     cwd: PathBuf,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
     tokio::task::spawn_blocking(move || {
-        let roots = profile_roots(record.as_ref(), &cwd);
-        let definition = crate::codex_profile::definition(&cwd, &roots)?;
+        let typed = record.as_ref().map(|record| &record.typed_config);
+        let mut asked = crate::codex_profile::Asked::in_map(typed);
+        asked
+            .writable_roots
+            .extend(profile_roots(record.as_ref(), &cwd));
+        let definition = crate::codex_profile::definition(&cwd, asked)?;
         Some(crate::codex_profile::resume_config(&definition))
     })
     .await

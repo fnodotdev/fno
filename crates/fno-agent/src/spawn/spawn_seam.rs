@@ -554,21 +554,15 @@ fn refuse_codex_without_git_grant(args: &[String], here: &Path) -> Result<(), i3
 /// Give a bounded codex pane its node's worktree before it starts, because its
 /// sandbox cannot add one. The thread lane does the same in the daemon.
 fn home_codex_target(args: Vec<String>, here: &Path, print: bool) -> Result<Vec<String>, i32> {
+    if print || !is_pane_to_home(&args) || !crate::codex_profile::supported() {
+        return Ok(args);
+    }
     let tail = args.get(1..).unwrap_or_default();
-    let is_pane = flag_value(tail, &["--as"]).as_deref() == Some("pane");
-    let is_local = flag_value(tail, &["--machine"]).is_none();
-    if print || !is_pane || !is_local || !is_bounded_codex_spawn(&args) {
-        return Ok(args);
-    }
-    if !crate::codex_profile::supported() {
-        return Ok(args);
-    }
     let node = flag_value(tail, &["--node"]);
     let seed = gate_seed(&args).unwrap_or_default();
     let cwd = spawn_cwd(&args, here);
     // A node of another repo gets its folder later, from its own row.
-    let stays = has_flag(tail, "", &["--here", "--in-place"]);
-    if stays || !node.as_deref().is_some_and(|node| is_node_of(node, &cwd)) {
+    if !node.as_deref().is_some_and(|node| is_node_of(node, &cwd)) {
         return Ok(args);
     }
     let home = crate::launch_workdir::target_workdir(&cwd, node.as_deref(), &seed, "codex")
@@ -581,6 +575,15 @@ fn home_codex_target(args: Vec<String>, here: &Path, print: bool) -> Result<Vec<
     } else {
         with_cwd(args, &home)
     })
+}
+
+/// A bounded codex pane on this machine whose caller did not ask to stay.
+fn is_pane_to_home(args: &[String]) -> bool {
+    let tail = args.get(1..).unwrap_or_default();
+    flag_value(tail, &["--as"]).as_deref() == Some("pane")
+        && flag_value(tail, &["--machine"]).is_none()
+        && !has_flag(tail, "", &["--here", "--in-place"])
+        && is_bounded_codex_spawn(args)
 }
 
 /// Whether the node's own checkout is the repo that `cwd` is in.
