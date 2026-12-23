@@ -112,9 +112,9 @@ The registry carries `last_message_at` and not `last_message`: a timestamp is av
 
 For a fleet-wide sweep, `fno agent fleet watchdog` reads transcript truth and prints one verdict per row (wake, reroute, ghost). Row retirement is the daemon's question (`fno agent registry reap`).
 
-It is a dry run by default. `--apply` executes the wake lane only, the one action that cannot destroy work.
+It is a dry run by default. `--apply` moves the rows that are stuck on a 429. It wakes a quiet session only with `--session-id`.
 
-`--apply-all` adds reroute, which stops and respawns a session.
+`--apply-all` adds the reap of sandbox-blocked rows.
 
 ## Delivery to a parked or live session
 
