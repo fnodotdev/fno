@@ -1254,6 +1254,8 @@ pub(crate) fn held_map(fno_dir: &Path, cwd: &Path) -> std::collections::BTreeMap
 /// One shared answer for the held-node read and the question sweep.
 struct QuestionSnapshot {
     raw: String,
+    /// The asks no close names, in the same line shape as `raw`.
+    open: String,
     held: Vec<HeldRow>,
 }
 
@@ -1335,15 +1337,16 @@ fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
                 recovery_raw.push('\n');
             }
         }
-        let raw = if recovery {
+        let (raw, open) = if recovery {
             let mut active = HeldFold::default();
             active.absorb(&crate::event_store::activity_text(&recovery_raw));
-            active.question_text()
+            (active.question_text(), active.open_text())
         } else {
-            fold.question_text()
+            (fold.question_text(), fold.open_text())
         };
         let answer = std::sync::Arc::new(QuestionSnapshot {
             raw,
+            open,
             held: fold.finish(),
         });
         if !readable {
@@ -1449,6 +1452,11 @@ pub(crate) fn question_journals_raw(journals: &[PathBuf]) -> String {
     question_snapshot(journals).raw.clone()
 }
 
+/// The open asks alone, for a reader that has no use for the closed history.
+pub(crate) fn open_questions_raw(journals: &[PathBuf]) -> String {
+    question_snapshot(journals).open.clone()
+}
+
 fn held_rows(journals: &[PathBuf]) -> Vec<HeldRow> {
     question_snapshot(journals).held.clone()
 }
@@ -1463,9 +1471,13 @@ struct HeldFold {
 }
 
 impl HeldFold {
-    fn question_text(&self) -> String {
+    fn open_text(&self) -> String {
+        self.asked_text(|id| !self.closed.contains(id))
+    }
+
+    fn asked_text(&self, keep: impl Fn(&str) -> bool) -> String {
         let mut text = String::new();
-        let mut asked: Vec<_> = self.asked.iter().collect();
+        let mut asked: Vec<_> = self.asked.iter().filter(|(id, _)| keep(id)).collect();
         asked.sort_by_key(|(id, _)| *id);
         for (_, (_, ts, data)) in asked {
             text.push_str(
@@ -1473,6 +1485,11 @@ impl HeldFold {
             );
             text.push('\n');
         }
+        text
+    }
+
+    fn question_text(&self) -> String {
+        let mut text = self.asked_text(|_| true);
         let mut closed: Vec<_> = self.closed.iter().collect();
         closed.sort();
         for id in closed {

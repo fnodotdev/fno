@@ -201,7 +201,7 @@ pub(crate) fn admit(name: &'static str) -> bool {
         return rows()
             .iter()
             .find(|row| row.name == name)
-            .is_none_or(|row| row.ended.elapsed() >= wake_gap(row.interval, row.cost_ns));
+            .is_none_or(|row| row.ended.elapsed() >= wake_gap(name, row.interval, row.cost_ns));
     }
     gaps()
         .into_iter()
@@ -229,7 +229,7 @@ pub(crate) fn gaps() -> Vec<(&'static str, Duration, Duration)> {
         .iter()
         .filter(|row| lane(row.name) == Lane::Wake && !deadline_protected(row.name))
         .filter_map(|row| {
-            let gap = wake_gap(row.interval, row.cost_ns);
+            let gap = wake_gap(row.name, row.interval, row.cost_ns);
             (gap > row.interval).then_some((row.name, row.interval, gap))
         })
         .collect();
@@ -251,17 +251,33 @@ pub(crate) fn gaps() -> Vec<(&'static str, Duration, Duration)> {
 
 // Wake jobs keep their normal cadence until a pass spends more than its
 // 0.1-core allowance. The cooldown charges child launches as well as CPU.
-fn wake_gap(interval: Duration, cost_ns: u64) -> Duration {
-    interval.max(Duration::from_secs_f64(cost_ns as f64 / 1e9 / 0.1))
+fn wake_gap(name: &str, interval: Duration, cost_ns: u64) -> Duration {
+    let gap = interval.max(Duration::from_secs_f64(cost_ns as f64 / 1e9 / 0.1));
+    ceiling(name, interval).map_or(gap, |longest| gap.min(longest))
+}
+
+/// The longest a slowed job waits where someone waits on it, whatever its
+/// last pass cost: one costly pass otherwise switches it off for hours. `None`
+/// leaves the gap to the job's share.
+fn ceiling(name: &str, interval: Duration) -> Option<Duration> {
+    const MINUTE: Duration = Duration::from_secs(60);
+    let longest = match name {
+        "ci_tier" | "merge_queue" => interval.saturating_mul(2),
+        // One pass spends most of a minute's worth of the daemon's whole
+        // target, so a one minute ceiling would cost more than it returns.
+        "ci_cadence" => Duration::from_secs(600),
+        // These carry questions and answers to and from the user.
+        "attention_arm" | "question_stamp" | "question_probe" | "question_judge"
+        | "question_sweep" => MINUTE,
+        _ if lane(name) == Lane::Wake => MINUTE,
+        _ => return None,
+    };
+    Some(longest.max(interval))
 }
 
 fn gap_for(name: &str, interval: Duration, cost_ns: u64, rate: f64) -> Duration {
     let gap = Duration::from_secs_f64(cost_ns as f64 / 1e9 / rate);
-    if matches!(name, "ci_tier" | "merge_queue") {
-        gap.min(interval.saturating_mul(2))
-    } else {
-        gap
-    }
+    ceiling(name, interval).map_or(gap, |longest| gap.min(longest))
 }
 
 pub(crate) struct Gate {
@@ -508,8 +524,11 @@ mod tests {
     #[test]
     fn wake_job_budget_preserves_small_jobs_and_bounds_heavy_jobs() {
         let interval = Duration::from_secs(10);
-        assert_eq!(wake_gap(interval, 1_000_000), interval);
-        assert_eq!(wake_gap(interval, 2_000_000_000), Duration::from_secs(20));
+        assert_eq!(wake_gap("trust_sweep", interval, 1_000_000), interval);
+        assert_eq!(
+            wake_gap("trust_sweep", interval, 2_000_000_000),
+            Duration::from_secs(20)
+        );
         drop(PassCost {
             name: "trust_sweep",
             interval,
@@ -545,7 +564,7 @@ mod tests {
     }
 
     #[test]
-    fn pr_flow_stretches_at_most_twice_its_interval() {
+    fn a_job_someone_waits_on_never_waits_past_its_ceiling() {
         for name in ["ci_tier", "merge_queue"] {
             assert_eq!(
                 gap_for(name, Duration::from_secs(180), 30_000_000_000, 0.001),
@@ -556,15 +575,30 @@ mod tests {
                 Duration::from_millis(100)
             );
         }
-        assert_eq!(
-            gap_for(
-                "retirement_sweep",
-                Duration::from_secs(180),
-                30_000_000_000,
-                0.001
-            ),
-            Duration::from_secs(30000)
-        );
+        for (name, interval, longest) in [
+            ("attention_arm", 30, 60),
+            ("question_stamp", 1, 60),
+            ("question_judge", 3_600, 3_600),
+            // Nobody waits on this one, so its share alone sets the gap.
+            ("retirement_sweep", 180, 500_000),
+        ] {
+            assert_eq!(
+                gap_for(name, Duration::from_secs(interval), 500_000_000_000, 0.001),
+                Duration::from_secs(longest),
+                "{name}"
+            );
+        }
+        for (name, interval, longest) in [
+            ("worker_wake", 60, 60),
+            ("notice_route", 5, 60),
+            ("ci_cadence", 60, 600),
+        ] {
+            assert_eq!(
+                wake_gap(name, Duration::from_secs(interval), 500_000_000_000),
+                Duration::from_secs(longest),
+                "{name}"
+            );
+        }
     }
 
     #[test]
