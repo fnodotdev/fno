@@ -1311,3 +1311,71 @@ fn a_forged_or_doubled_header_keeps_the_container_refusal() {
     assert!(!is_own_mail_turn(&tagged, backed));
     assert!(!is_own_mail_turn("wake up", backed));
 }
+
+#[test]
+fn no_daemon_send_reaches_a_session_without_a_sender_header() {
+    let _root = crate::paths::DeclaredRoot::declare("headed-resume");
+    let sender = Some("fno/pr-nudge");
+    let headed = |text: &str, sender| {
+        headed_message("s-1", Some(text.to_string()), false, sender)
+            .expect("the turn renders")
+            .expect("the message stays")
+    };
+    let turn = headed("body", sender);
+    assert!(
+        turn.starts_with("`@fno/pr-nudge \u{b7} fmail-") && turn.lines().nth(1) == Some("body"),
+        "{turn}"
+    );
+    assert!(is_own_mail_turn(&turn, crate::chats::message_sender));
+    assert_eq!(headed(&turn, sender), turn, "one header, never two");
+    settle_headed(0);
+    let rows = std::fs::read_to_string(crate::mail_paths::live_bus_log()).unwrap();
+    assert_eq!(rows.lines().count(), 1, "one delivery row: {rows}");
+    assert_eq!(headed("a person's own words", None), "a person's own words");
+
+    // `resume` heads a message only when the argv names its sender, so an arm
+    // that names none is the one way left to send bare text.
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let (mut dirs, mut named, mut bare) = (vec![src], 0, Vec::new());
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            // The send door resumes with a turn its envelope already headed.
+            if path.ends_with("mail_cli/send/engine.rs")
+                || path.extension().map_or(true, |ext| ext != "rs")
+                || path.to_string_lossy().ends_with("tests.rs")
+            {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let product = text
+                .split("\n#[cfg(test)]\nmod ")
+                .next()
+                .unwrap_or_default();
+            let lines: Vec<&str> = product.lines().collect();
+            for at in 0..lines.len() {
+                let near = lines.get(at.saturating_sub(8)..lines.len().min(at + 9));
+                let holds = |word: &str| near.unwrap_or_default().iter().any(|l| l.contains(word));
+                if !lines.get(at).is_some_and(|l| l.contains("\"--message\""))
+                    || !holds("\"resume\"")
+                {
+                    continue;
+                }
+                if holds("\"--from-name\"") {
+                    named += 1;
+                } else {
+                    bare.push(format!("{}:{}", path.display(), at + 1));
+                }
+            }
+        }
+    }
+    assert!(named >= 7, "the scan found only {named} resume sends");
+    assert!(
+        bare.is_empty(),
+        "resume sends that name no sender: {bare:?}"
+    );
+}

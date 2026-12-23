@@ -137,7 +137,7 @@ A worker that finishes its deliverable and never exits holds a live slot against
 
 `crates/fno-agent/src/runtime/terminal_stop.rs` stops the loop-worker slice of that population (its marker is written by `finalize`, which runs from the target loop's stop hook). The marker is skipped for a session whose node's PR is still open. A stopped session strands a PR, so the session keeps its slot and the nudge ladder drives the PR instead. A `/fno:blueprint` or `/fno:think` worker mails its plan and never reaches finalize. The sweep's reverse join covers it, because the plan's node is what the graph reads, not a signal the worker emits. A predicate needs no cooperation from the thing it measures.
 
-A bus-only row stays bus-only. Every row is eligible for `wake`, because a wake is an attach and a neutral resume, not a paste of a mail body. The wake message is always the bare resume word, never a mail payload.
+A bus-only row stays bus-only. Every row is eligible for `wake`, because a wake is an attach and a neutral resume, not a paste of a mail body. The wake message is always the bare resume word under the watchdog's sender header, never a mail payload.
 
 ## Cadence
 

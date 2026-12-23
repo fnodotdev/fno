@@ -95,6 +95,50 @@ pub(crate) fn acquire_named_session_claim(
 /// Default injected text when a live or parked resume has no `--message`.
 const RESUME_WAKE_MESSAGE: &str = "continue";
 
+thread_local! {
+    /// The row of the message this thread's resume headed, until its exit.
+    static HEADED: std::cell::RefCell<Option<crate::burn_watch::HeadedTurn>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The message a resume delivers. One that names its sender (`--from-name`)
+/// gets the mail header here, before any route types it, so no daemon arm
+/// lands bare text that reads as the user's words. A message already queued
+/// has its header on the queued copy.
+pub(crate) fn headed_message(
+    session_id: &str,
+    message: Option<String>,
+    already_queued: bool,
+    from_name: Option<&str>,
+) -> Result<Option<String>, i32> {
+    use crate::mail_header::{classify, Framing};
+    let Some(text) = message else {
+        return Ok(None);
+    };
+    let Some(sender) = from_name.filter(|_| !already_queued && classify(&text) != Framing::Header)
+    else {
+        return Ok(Some(text));
+    };
+    match crate::burn_watch::HeadedTurn::new(session_id, sender, &text) {
+        Ok(headed) => {
+            let turn = headed.text().to_string();
+            HEADED.set(Some(headed));
+            Ok(Some(turn))
+        }
+        Err(why) => {
+            eprintln!("fno agent resume: the message was NOT delivered: {why}");
+            Err(2)
+        }
+    }
+}
+
+/// Mark the headed message delivered when the resume exits 0.
+pub fn settle_headed(code: i32) {
+    if let Some(headed) = HEADED.take().filter(|_| code == 0) {
+        headed.landed();
+    }
+}
+
 /// Deliver a resume wake to a codex thread row over the app-server daemon
 ///. Exit 0 is a positive receipt: the daemon accepted the turn. An
 /// `Err` maps to exit 16 carrying the reason token (`no-daemon`, `io-error`),
@@ -1170,7 +1214,10 @@ fn deliver_working_mail(
     from_name: Option<&str>,
     mut run_mail: impl FnMut(&[String]) -> (i32, String, String),
 ) -> i32 {
-    let mut argv: Vec<String> = ["fno", "agents", "mail", "send", name, "--body", message]
+    // The send door heads the body and writes the row itself.
+    drop(HEADED.take());
+    let body = crate::mail_header::display_body(message);
+    let mut argv: Vec<String> = ["fno", "agents", "mail", "send", name, "--body", &body]
         .iter()
         .map(|part| part.to_string())
         .collect();

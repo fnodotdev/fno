@@ -1224,6 +1224,39 @@ fn record_wake_mail(id: &str, sender: &str, sid: &str, text: &str, landed: bool)
     }
 }
 
+/// One fno line on its way to a session outside the send door: headed, with
+/// its row in the mail store.
+pub(crate) struct HeadedTurn {
+    id: String,
+    sender: String,
+    sid: String,
+    body: String,
+    turn: String,
+}
+
+impl HeadedTurn {
+    pub(crate) fn new(sid: &str, sender: &str, body: &str) -> Result<Self, RenderRefused> {
+        let id = crate::announce::new_msg_id();
+        let turn = wake_turn(&id, sender, sid, body)?;
+        record_wake_mail(&id, sender, sid, body, false);
+        Ok(Self {
+            id,
+            sender: sender.to_string(),
+            sid: sid.to_string(),
+            body: body.to_string(),
+            turn,
+        })
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.turn
+    }
+
+    pub(crate) fn landed(self) {
+        record_wake_mail(&self.id, &self.sender, &self.sid, &self.body, true);
+    }
+}
+
 /// Wake a session with `text`: mail first, then the resume. Both legs deliver
 /// the same turn, headed with the sender and the mail id, so no wake reads as
 /// words the user typed. A `text` that already starts with a header keeps it
@@ -1301,7 +1334,7 @@ pub(crate) fn wake_with_text(
     if durable {
         resume_argv.insert(4, "--message-already-queued".to_string());
     }
-    let (code, _, _) = runner(&resume_argv, "");
+    let (code, resumed, _) = runner(&resume_argv, "");
     if durable && code != 0 {
         // The mail leg already queued the bytes durably, so a
         // not-delivered resume leaves the copy with the recipient's
@@ -1313,7 +1346,10 @@ pub(crate) fn wake_with_text(
     }
     if owns_row && code == 0 {
         unlanded().remove(&key);
-        record_wake_mail(&id, sender, sid, text, true);
+        // A working session takes the text by mail, under that mail's own row.
+        if printed_mail_id(&resumed).is_none() {
+            record_wake_mail(&id, sender, sid, text, true);
+        }
     } else if owns_row {
         unlanded().insert(key, id);
     }

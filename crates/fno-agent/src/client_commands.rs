@@ -2191,6 +2191,16 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
         crate::retired_lead::clear(home, session_id);
     }
 
+    let message = match crate::resume_wake::headed_message(
+        session_id,
+        message,
+        message_already_queued || print_command,
+        from_name.as_deref(),
+    ) {
+        Ok(message) => message,
+        Err(code) => return code,
+    };
+
     // Parked Claude rows use harness state for live and dead arms. That
     // route reserves before reviving; other rows continue to the gate below.
     if matches!(&route, ResumeRoute::ClientResume) {

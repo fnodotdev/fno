@@ -820,7 +820,7 @@ fn inject_codex(session: &str, pr: i64) -> (bool, String) {
             Err(_) => (false, "not-live".to_string()),
         }
     } else {
-        match crate::codex_inject::deliver_via_codex_daemon_sync(session, &cmd) {
+        match crate::codex_inject::deliver_via_codex_daemon_sync(session, "fno/post-merge", &cmd) {
             Ok(()) => (true, "delivered".to_string()),
             // A transportless row is a hosted thread: its delivery lane was
             // the switchboard exchange, which has no native arm yet. Name
