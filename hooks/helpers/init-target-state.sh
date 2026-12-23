@@ -108,12 +108,12 @@ if [[ "${FNO_TARGET_INIT_GATED:-}" != "1" ]]; then
     elif [[ "$_RG_RC" -ne 0 ]]; then
       echo "[init-target-state] note: review capability gate unavailable (rc=$_RG_RC); proceeding. If this persists, run \`fno doctor --fix\` - a stale fno predates \`target check-review-gate\`." >&2
     fi
-    # Plan-level hold gate. Unlike compatibility guards, an unreadable hold
-    # state refuses: dispatch cannot prove the plan is unheld. The wrapper runs
-    # this in-process; this call covers the documented direct script path.
+    # Plan-level hold notice. A hold binds the merge gate, so the command
+    # prints it and exits 0, as `fno do target start` does. It exits 9 only
+    # when it cannot read the graph, and then init refuses to claim blind.
     "${FNO_AGENT_BIN:-fno-agent}" target-gates check-dispatch-hold && _DH_RC=0 || _DH_RC=$?
     if [[ "$_DH_RC" -eq 9 ]]; then
-      echo "[init-target-state] REFUSED: dispatch hold (see above). Refusing to write state file or claim." >&2
+      echo "[init-target-state] REFUSED: dispatch hold state unreadable (see above). Refusing to write state file or claim." >&2
       exit 2
     elif [[ "$_DH_RC" -ne 0 ]]; then
       echo "[init-target-state] REFUSED: dispatch hold gate unavailable (rc=$_DH_RC); refusing to assume unheld. Run \`fno doctor --fix\` and retry." >&2
