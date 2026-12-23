@@ -559,7 +559,7 @@ fn an_old_finding_stays_off_a_pr_that_is_not_private() {
 
         let filed = std::sync::Mutex::new(Vec::new());
         let known = ["review-finding:src/untagged.rs:8:security".to_string()].into();
-        let receipt = held_findings::file_held(&answer.held, "head1", Ok(known), &|args| {
+        let receipt = held_findings::file_held(&answer.held, "head1", Some(known), &|args| {
             filed.lock().unwrap().push(args.join(" "));
             Ok(())
         });
@@ -568,8 +568,8 @@ fn an_old_finding_stays_off_a_pr_that_is_not_private() {
         assert!(filed.iter().all(|args| args.contains("OLD-FAULT")), "{tag}");
         if !shows_old {
             let refused =
-                held_findings::file_held(&answer.held, "head1", Ok(Default::default()), &|_| {
-                    Err("backlog busy".to_string())
+                held_findings::file_held(&answer.held, "head1", Some(Default::default()), &|_| {
+                    Err(std::io::Error::other("backlog busy"))
                 });
             assert!(refused.contains("2 NOT filed"), "{refused}");
         }

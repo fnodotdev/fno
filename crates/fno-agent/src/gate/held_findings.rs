@@ -89,17 +89,17 @@ pub(crate) fn held_line(count: usize) -> String {
 }
 
 /// File the held findings that no node carries yet, and answer the receipt
-/// words. A failed filing never releases the text to the PR.
+/// words. A failed filing never releases the text to the PR. `known` is None
+/// when the backlog did not read: filing blind would add a second node.
 pub(crate) fn file_held(
     held: &[RoundFinding],
     reviewed_head: &str,
-    known: Result<BTreeSet<String>, String>,
-    file: &dyn Fn(&[String]) -> Result<(), String>,
+    known: Option<BTreeSet<String>>,
+    file: &dyn Fn(&[String]) -> std::io::Result<()>,
 ) -> String {
     let count = held.len();
-    let known = match known {
-        Ok(known) => known,
-        Err(why) => return format!("{count} held, NOT filed: backlog unreadable: {why}"),
+    let Some(known) = known else {
+        return format!("{count} held, NOT filed: the backlog did not read");
     };
     let mut lost: Vec<String> = Vec::new();
     for finding in held {
@@ -137,7 +137,7 @@ pub(crate) fn file_held(
             "Track a fault a review found in code that was already on main",
         ));
         if let Err(why) = file(&args) {
-            lost.push(why);
+            lost.push(why.to_string());
         }
     }
     match lost.first() {
@@ -152,21 +152,24 @@ pub(crate) fn file_held(
 /// `file_held` against this machine's backlog.
 pub(crate) fn file_on_backlog(held: &[RoundFinding], reviewed_head: &str, cwd: &Path) -> String {
     let graph = crate::backlog::settings::graph_path_at(Some(cwd));
-    let known = crate::evals_arm::origin_key_rows(&graph, ORIGIN_PREFIX).map(|rows| {
-        rows.iter()
-            .filter_map(|row| row.get("origin_evidence")?.as_str())
-            .map(str::to_string)
-            .collect()
-    });
+    let known = crate::evals_arm::origin_key_rows(&graph, ORIGIN_PREFIX)
+        .ok()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row.get("origin_evidence")?.as_str())
+                .map(str::to_string)
+                .collect()
+        });
     file_held(held, reviewed_head, known, &|args: &[String]| {
         let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
         cmd.args(args)
             .current_dir(cwd)
             .stdin(std::process::Stdio::null());
-        match crate::bounded_cmd::output_with_timeout_result(cmd, FILE_SECS) {
-            Ok(out) if out.status.success() => Ok(()),
-            Ok(out) => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
-            Err(error) => Err(error.to_string()),
+        let out = crate::bounded_cmd::output_with_timeout_result(cmd, FILE_SECS)?;
+        if out.status.success() {
+            return Ok(());
         }
+        let refusal = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(std::io::Error::other(refusal))
     })
 }
