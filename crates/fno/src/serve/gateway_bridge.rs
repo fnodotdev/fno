@@ -3,9 +3,8 @@
 //! queue. Each message is one awaited write, so a slow phone slows the
 //! socket read, and the server's newest-frame-wins map does the dropping.
 //!
-//! The device only watches. Its attach goes in at 0x0, which the server
-//! treats as an observer that resizes nothing, and every message past the
-//! read set is refused here and never reaches the mux.
+//! An attach at 0x0 resizes nothing. A device with terminal permission can
+//! link to one pane. Other writes use the act channel.
 
 use std::time::Duration;
 
@@ -13,11 +12,12 @@ use fno_agent::paths::AgentsHome;
 use fno_agent::protocol::MAX_FRAME_BYTES;
 use fno_agent::remote::audit;
 use fno_agent::remote::channel::{Channel, ChannelError, Receiver, Sender};
-use fno_agent::remote::grant::{Capability, Scope};
+use fno_agent::remote::grant::{self, Capability, Scope};
+use fno_agent::remote::pairing;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::UnixStream;
-use tokio::sync::Mutex;
+use tokio::sync::{watch as grant_watch, Mutex};
 use tokio::time::timeout;
 
 use super::gateway::{unreadable, Lost, Pass};
@@ -97,8 +97,7 @@ enum Route {
     Forward,
     /// A second open. The mux drops a client that sends one.
     Reopen,
-    /// A write, and the capability it would need. No write is routed yet,
-    /// whatever the device holds.
+    /// A write outside the terminal link stream, and its capability.
     Write(Capability),
 }
 
@@ -113,6 +112,17 @@ fn route(msg: &ClientMsg) -> Route {
         ClientMsg::PaneAnswer { .. } => Route::Write(Capability::Approve),
         // Everything else drives a pane, the layout or the server.
         _ => Route::Write(Capability::Terminal),
+    }
+}
+
+fn terminal_message(msg: &ClientMsg, linked: Option<u64>) -> bool {
+    match msg {
+        ClientMsg::Link(_) => linked.is_none(),
+        ClientMsg::Input(_) => linked.is_some(),
+        ClientMsg::Mouse { pane, .. }
+        | ClientMsg::PaneScroll { pane, .. }
+        | ClientMsg::PaneScrollEdge { pane, .. } => Some(*pane) == linked,
+        _ => false,
     }
 }
 
@@ -150,12 +160,13 @@ where
     }
     let (from_device, to_device) = ch.into_split();
     let to_device = Mutex::new(to_device);
+    let (grant_tx, grant_rx) = grant_watch::channel(pass.device.clone());
     // Each arm runs for the whole session, so the select drops a half-read
     // message only when the session is over.
     let end = tokio::select! {
         end = device_to_mux(from_device, to_mux, &to_device, home, pass) => end,
-        end = mux_to_device(from_mux, &to_device, pass) => end,
-        end = watch(home, pass) => end,
+        end = mux_to_device(from_mux, &to_device, &grant_rx) => end,
+        end = watch(home, pass, grant_tx) => end,
     };
     if let End::Lost(lost) = &end {
         let bye = ServerMsg::Bye {
@@ -185,6 +196,51 @@ async fn send<S: AsyncWrite>(to: &Mutex<Sender<S>>, body: &[u8]) -> Result<(), E
     }
 }
 
+struct TerminalAudit<'a> {
+    home: &'a AgentsHome,
+    pass: &'a Pass,
+    bytes: usize,
+    started: bool,
+}
+impl TerminalAudit<'_> {
+    async fn link(
+        &mut self,
+        msg: ClientMsg,
+    ) -> Result<ClientMsg, super::gateway_terminal::LinkError> {
+        let ClientMsg::Link(asked) = msg else {
+            return Ok(msg);
+        };
+        let grant::Target::MuxSession(session) = &self.pass.target else {
+            return Err(super::gateway_terminal::LinkError::Missing);
+        };
+        let hello =
+            super::gateway_terminal::hello(session, asked.pane, &self.pass.device.id).await?;
+        self.started = true;
+        audit::record(
+            self.home,
+            &self
+                .pass
+                .entry("terminal start")
+                .needs(Capability::Terminal),
+        );
+        Ok(ClientMsg::Link(hello))
+    }
+}
+
+impl Drop for TerminalAudit<'_> {
+    fn drop(&mut self) {
+        if self.started {
+            audit::record(
+                self.home,
+                &self
+                    .pass
+                    .entry(&format!("terminal end bytes {}", self.bytes))
+                    .needs(Capability::Terminal),
+            );
+        }
+    }
+}
+
 async fn device_to_mux<S>(
     mut from: Receiver<S>,
     mut mux: OwnedWriteHalf,
@@ -195,6 +251,13 @@ async fn device_to_mux<S>(
 where
     S: AsyncRead + AsyncWrite,
 {
+    let mut linked = None;
+    let mut terminal_audit = TerminalAudit {
+        home,
+        pass,
+        bytes: 0,
+        started: false,
+    };
     loop {
         let body = match from.recv().await {
             Ok(body) => body,
@@ -203,9 +266,33 @@ where
         if let Err(lost) = pass.check(home) {
             return End::Lost(lost);
         }
+        let Some(device) = pairing::live_device(home, &pass.device.id, pairing::now_unix()) else {
+            return End::DeviceLeft;
+        };
         let entry = pass.entry("send");
         let (entry, reason) = match serde_json::from_slice::<ClientMsg>(&body) {
             Err(e) => (entry, unreadable("message", &e)),
+            Ok(msg) if terminal_message(&msg, linked) => {
+                if let Err(error) = grant::decide(&device, Capability::Terminal, &pass.target) {
+                    (entry.needs(Capability::Terminal), error.to_string())
+                } else {
+                    match terminal_audit.link(msg).await {
+                        Err(error) => (entry.needs(Capability::Terminal), error.to_string()),
+                        Ok(msg) => {
+                            if let ClientMsg::Link(hello) = &msg {
+                                linked = Some(hello.pane);
+                            }
+                            if let ClientMsg::Input(data) = &msg {
+                                terminal_audit.bytes += data.len();
+                            }
+                            if let Err(error) = proto::write_msg(&mut mux, &msg).await {
+                                return error.into();
+                            }
+                            continue;
+                        }
+                    }
+                }
+            }
             Ok(msg) => match route(&msg) {
                 Route::Forward => {
                     if let Err(e) = proto::write_msg(&mut mux, &msg).await {
@@ -214,7 +301,7 @@ where
                     continue;
                 }
                 Route::Reopen => (entry, "this session is already open".to_string()),
-                Route::Write(need) if pass.device.capabilities.contains(&need) => (
+                Route::Write(need) if device.capabilities.contains(&need) => (
                     entry.needs(need),
                     format!("the gateway carries no {need} messages yet"),
                 ),
@@ -238,14 +325,14 @@ where
 async fn mux_to_device<S: AsyncWrite>(
     mut from: OwnedReadHalf,
     to: &Mutex<Sender<S>>,
-    pass: &Pass,
+    grant: &grant_watch::Receiver<pairing::Device>,
 ) -> End {
-    let whole = pass.device.scopes.contains(&Scope::All);
     loop {
         let body = match proto::read_frame(&mut from).await {
             Ok(body) => body,
             Err(e) => return e.into(),
         };
+        let whole = grant.borrow().scopes.contains(&Scope::All);
         let body = if whole {
             body
         } else {
@@ -291,12 +378,29 @@ fn within_session(mut msg: ServerMsg) -> Option<ServerMsg> {
 }
 
 /// Re-read the device's right while the session only streams.
-async fn watch(home: &AgentsHome, pass: &Pass) -> End {
+async fn watch(
+    home: &AgentsHome,
+    pass: &Pass,
+    grant_tx: grant_watch::Sender<pairing::Device>,
+) -> End {
     let mut tick = tokio::time::interval(LIVE_CHECK);
     loop {
         tick.tick().await;
-        if let Err(lost) = pass.check(home) {
-            return End::Lost(lost);
+        let right = pairing::live_device(home, &pass.device.id, pairing::now_unix())
+            .ok_or(Lost::Revoked)
+            .and_then(|device| {
+                grant::decide(&device, Capability::Observe, &pass.target)
+                    .map(|()| device)
+                    .map_err(Lost::from)
+            });
+        match right {
+            Ok(device) => {
+                grant_tx.send_replace(device);
+            }
+            Err(lost) => {
+                audit::record(home, &pass.entry("session").refused(&lost.to_string()));
+                return End::Lost(lost);
+            }
         }
     }
 }
