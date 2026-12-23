@@ -136,13 +136,28 @@ fn cwd_head(cwd: &Path) -> Option<String> {
         .then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 
-/// The node's primary PR and its head oid, read in the repo its url names.
-fn node_pr_head(cwd: &Path, node_id: &str) -> PrHead {
+fn read_node(cwd: &Path, node_id: &str) -> Option<crate::backlog::api::Node> {
     let store = crate::backlog::api::Store::new(&crate::graph_get::graph_path_for(cwd));
-    let Some(node) = crate::backlog::api::node(&store, node_id).ok().flatten() else {
+    crate::backlog::api::node(&store, node_id).ok().flatten()
+}
+
+/// The checkout whose project names the vault mux dir: the node's own `cwd`
+/// when it still exists, else the process cwd. A worker that runs from job
+/// tmp sits inside `~/.claude`, itself a git repo, so the process cwd alone
+/// files the shots under `internal/.claude/mux`.
+fn vault_anchor(cwd: &Path, node_cwd: Option<&str>) -> PathBuf {
+    match node_cwd.map(PathBuf::from).filter(|p| p.is_dir()) {
+        Some(p) => p,
+        None => cwd.to_path_buf(),
+    }
+}
+
+/// The node's primary PR and its head oid, read in the repo its url names.
+fn node_pr_head(cwd: &Path, node_id: &str, node: Option<&crate::backlog::api::Node>) -> PrHead {
+    let Some(node) = node else {
         return PrHead::NoNode(node_id.to_string());
     };
-    let Some(pr) = node.primary_pr else {
+    let Some(pr) = node.primary_pr.as_ref() else {
         return PrHead::NoPr;
     };
     let Some(number) = pr.number.filter(|n| *n > 0).map(i64::unsigned_abs) else {
@@ -348,9 +363,10 @@ pub(crate) fn run_shot_save(args: &[String]) -> i32 {
         }
     };
     let cwd = std::env::current_dir().unwrap_or_default();
+    let record = read_node(&cwd, node);
     let pr = match flag {
         Some(_) => PrHead::NoPr,
-        None => node_pr_head(&cwd, node),
+        None => node_pr_head(&cwd, node, record.as_ref()),
     };
     let head = match pick_head(flag.as_deref(), cwd_head(&cwd).as_deref(), pr) {
         Ok(h) => h,
@@ -359,7 +375,8 @@ pub(crate) fn run_shot_save(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let root = crate::paths::canonical_repo_root(&cwd).unwrap_or(cwd.clone());
+    let anchor = vault_anchor(&cwd, record.as_ref().and_then(|n| n.cwd.as_deref()));
+    let root = crate::paths::canonical_repo_root(&anchor).unwrap_or(anchor);
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let dir = crate::escalation::vault_dir_with_home(&root, home.as_deref(), "mux");
     let staging = match std::fs::create_dir_all(staging_dir(&cwd)) {
