@@ -672,12 +672,15 @@ mod tests {
     fn the_pr_branch_is_the_upstream_only_for_a_reviewer_worktree() {
         let tmp = tempfile::tempdir().unwrap();
         let run = |dir: &std::path::Path, args: &[&str]| {
-            let out = Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
-                .arg(dir)
-                .args(args)
-                .output()
-                .unwrap();
+            let out = crate::config_doctor::bounded_output(
+                Command::new("git")
+                    .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
+                    .arg(dir)
+                    .args(args),
+                None,
+                Duration::from_secs(60),
+            )
+            .unwrap();
             assert!(out.status.success(), "git {args:?}: {out:?}");
         };
         let origin = tmp.path().join("origin");
@@ -689,12 +692,12 @@ mod tests {
         run(&origin, &["commit", "-q", "--allow-empty", "-m", "pr"]);
         run(tmp.path(), &["clone", "-q", "origin", "work"]);
         let git = |args: &[&str]| {
-            let out = Command::new("git")
-                .arg("-C")
-                .arg(&work)
-                .args(args)
-                .output()
-                .ok()?;
+            let out = crate::config_doctor::bounded_output(
+                Command::new("git").arg("-C").arg(&work).args(args),
+                None,
+                Duration::from_secs(60),
+            )
+            .ok()?;
             let text = String::from_utf8(out.stdout).ok()?.trim().to_string();
             (out.status.success() && !text.is_empty()).then_some(text)
         };
