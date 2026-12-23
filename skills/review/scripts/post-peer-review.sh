@@ -3,8 +3,11 @@
 # machine identity so it satisfies the login-based loop-check gate.
 #
 # The trust invariant this preserves: a peer verdict is (1) a different model
-# than the author, (2) an immutable posted PR review, (3) able to BLOCK. This
-# script posts the provider's output VERBATIM as the review body and each P1 as
+# than the author, (2) an immutable posted PR review, (3) able to BLOCK. On a
+# private repo this script posts the provider's output VERBATIM as the review
+# body. On any other repo, a failed visibility read included, it posts only the
+# lines about code this PR changed, and a count of the places in older code.
+# The rest stays in --body-file and prints on stderr. It posts each P1 as
 # an inline comment carrying the exact blocking-badge markup loop-check's
 # `blocking_severity` recognizes - so the loop can never silently flip a
 # request-changes into an approve.
@@ -45,6 +48,52 @@ selfcheck() {
 # already-posted review for this exact (provider, head_sha) and skip it.
 head_marker() { printf '<!-- fno-peer:%s:%s -->' "$1" "$2"; }
 
+# True only when GitHub names the repo private. A failed read is not private.
+repo_is_private() {
+  [[ "$(GH_TOKEN="$1" gh api "repos/{owner}/{repo}" --jq .private 2>/dev/null)" == "true" ]]
+}
+
+# split_by_age <body-file> <base> <work-dir> [p1...]: tag every `path:line` the
+# review cites through classify-provenance.sh, the same tag the review lane
+# uses. Writes shown.txt (body lines whose every cited place is new),
+# held.txt (body lines that cite older code or no place at all), p1s.txt (the
+# new P1s) and older (how many places in older code the review cites).
+split_by_age() {
+  local body="$1" base="$2" work="$3"; shift 3
+  local here p1 path rest
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  : > "$work/p1_in.txt"
+  for p1 in "$@"; do
+    [[ -n "$p1" ]] || continue
+    path="${p1%%:*}"; rest="${p1#*:}"
+    # An abbreviated path is in no diff, so it reads as older and a blocking
+    # P1 is lost. Refuse it.
+    [[ "${rest%%:*}" =~ ^[0-9]+$ ]] && git cat-file -e "HEAD:$path" 2>/dev/null \
+      || die "--p1 '$path' names no line of a file at the PR head; pass the full path (gate stays unmet)"
+    printf '%s\n' "${p1//$'\n'/ }" >> "$work/p1_in.txt"
+  done
+  # One {src, n, file, line} per cited place; src says which input it came from.
+  {
+    grep -noE '[[:alnum:]_./@+-]+:[0-9]+' "$body" | sed 's/^/body:/' || true
+    grep -noE '^[^:]+:[0-9]+' "$work/p1_in.txt" | sed 's/^/p1:/' || true
+  } | jq -Rn '[inputs | capture("^(?<src>body|p1):(?<n>[0-9]+):(?<file>.+):(?<line>[0-9]+)$")
+        | .n |= tonumber | .line |= tonumber | .file |= ltrimstr("./")]' > "$work/refs.json"
+  bash "$here/classify-provenance.sh" "$work/refs.json" "$work/tagged.json" "$base" >/dev/null \
+    || die "cannot tell new findings from older ones (gate stays unmet)"
+  local src
+  for src in body p1; do
+    jq -r --arg src "$src" '[.[] | select(.src == $src)] | group_by(.n)[]
+        | select(all(.[]; .pre_existing == false)) | .[0].n' "$work/tagged.json" > "$work/$src.keep"
+  done
+  awk 'NR == FNR { keep[$1] = 1; next } (FNR in keep)' "$work/body.keep" "$body" > "$work/shown.txt"
+  awk 'NR == FNR { keep[$1] = 1; next } !(FNR in keep)' "$work/body.keep" "$body" > "$work/held.txt"
+  awk 'NR == FNR { keep[$1] = 1; next } (FNR in keep)' "$work/p1.keep" "$work/p1_in.txt" > "$work/p1s.txt"
+  jq -r '.[] | select(.pre_existing != false) | "\(.file)\t\(.line)"' "$work/tagged.json" | sort -u \
+    | while IFS=$'\t' read -r path rest; do
+        git cat-file -e "HEAD:$path" 2>/dev/null && echo "$path:$rest"
+      done | grep -c . > "$work/older" || true
+}
+
 main() {
   local pr="" provider="" token_env="" body_file="" ; local -a p1s=()
   while [[ $# -gt 0 ]]; do
@@ -68,8 +117,8 @@ main() {
   [[ -n "$tok" ]] || die "\$$token_env is empty - no PAT for the peer identity; set it and re-run (gate stays unmet)"
 
   # Resolve the current head sha so the marker + inline commit_id pin to HEAD.
-  local head_sha
-  head_sha="$(GH_TOKEN="$tok" fno do pr info "$pr" | jq -er .head_sha)" \
+  local info head_sha
+  info="$(GH_TOKEN="$tok" fno do pr info "$pr")" && head_sha="$(jq -er .head_sha <<<"$info")" \
     || die "fno do pr info failed for PR #$pr (gate stays unmet)"
   local marker; marker="$(head_marker "$provider" "$head_sha")"
 
@@ -101,6 +150,39 @@ main() {
     return 0
   fi
 
+  # What the post says. A private repo gets the review verbatim.
+  # The trap runs after main returns, so its path is not a local.
+  WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+  local work="$WORK"
+  if repo_is_private "$tok"; then
+    cp "$body_file" "$work/body.txt"
+  else
+    local base older
+    base="origin/$(jq -r '.base_ref // empty' <<<"$info")"
+    [[ "$(git rev-parse HEAD 2>/dev/null)" == "$head_sha" ]] \
+      || die "this checkout is not at the PR head $head_sha, so the age of a finding has no proof (gate stays unmet)"
+    git rev-parse -q --verify "$base^{commit}" >/dev/null 2>&1 \
+      || die "base $base does not resolve, so the age of a finding has no proof (gate stays unmet)"
+    split_by_age "$body_file" "$base" "$work" ${p1s[@]+"${p1s[@]}"}
+    p1s=()
+    local kept
+    while IFS= read -r kept; do p1s+=("$kept"); done < "$work/p1s.txt"
+    older="$(cat "$work/older")"
+    {
+      echo "Peer review by $provider at ${head_sha:0:8}. Only the lines about code this PR changed are shown."
+      [[ ! -s "$work/shown.txt" ]] || { echo; cat "$work/shown.txt"; }
+      case "$older" in
+        0) ;;
+        1) printf '\n1 older finding is held privately.\n' ;;
+        *) printf '\n%s older findings are held privately.\n' "$older" ;;
+      esac
+    } > "$work/body.txt"
+    if [[ -s "$work/held.txt" ]]; then
+      echo "post-peer-review: these lines stay off the PR. File each older finding as a backlog node:" >&2
+      cat "$work/held.txt" >&2
+    fi
+  fi
+
   # Post each P1 as an inline blocking comment carrying the badge markup FIRST,
   # BEFORE the marker-bearing body, so a failed P1 post can never be masked by a
   # marker (which would clear the gate with no blocking finding). Guard the
@@ -123,11 +205,10 @@ main() {
    done
   fi
 
-  # Post the verbatim body as a COMMENTED review under the peer identity LAST,
+  # Post the body as a COMMENTED review under the peer identity LAST,
   # carrying the idempotency marker - only reached once all P1s above succeeded.
-  local body_tmp; body_tmp="$(mktemp)"; trap 'rm -f "$body_tmp"' EXIT
-  { cat "$body_file"; printf '\n\n%s\n' "$marker"; } > "$body_tmp"
-  GH_TOKEN="$tok" gh pr review "$pr" --comment --body-file "$body_tmp" \
+  printf '\n\n%s\n' "$marker" >> "$work/body.txt"
+  GH_TOKEN="$tok" gh pr review "$pr" --comment --body-file "$work/body.txt" \
     || die "gh pr review (body) failed for PR #$pr (gate stays unmet)"
 
   echo "post-peer-review: posted $provider review as gate identity ($my_login, ${#p1s[@]} P1 inline)"
