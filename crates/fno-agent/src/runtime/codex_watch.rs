@@ -176,7 +176,7 @@ pub(crate) fn run_pass_with(
         watch.watch.blocker == "ci" && watch.harness.as_harness() != Harness::Claude
     };
     // One claim read per pass, the expiry arm's eligibility map: session ->
-    // its single live node claim (or the error that says unreadable).
+    // its live node claims.
     let claims = watch_expiry::current_node_claims(
         home,
         &watches
@@ -235,15 +235,10 @@ pub(crate) fn run_pass_with(
         let claim = claims
             .get(&w.session_id)
             .or_else(|| claims.get(watch.codex_thread_id.as_deref().unwrap_or("")))
-            .cloned()
-            .unwrap_or(Ok(None));
-        let node = match claim {
-            Ok(Some(node)) => node,
-            _ => continue,
-        };
-        if !w.node.is_empty() && node != w.node {
+            .map_or(Ok(None), |owned| watch_expiry::claimed_node(owned, &w.node));
+        let Ok(Some(_)) = claim else {
             continue;
-        }
+        };
         let Some(pr) = w.pr else {
             continue;
         };

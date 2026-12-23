@@ -670,10 +670,10 @@ pub(crate) fn overdue(home: &AgentsHome) -> Result<Vec<OverdueWatch>, String> {
     )?;
     let mut overdue = Vec::new();
     for watch in due {
-        let Some(node) = claims.get(&watch.session_id).cloned().unwrap_or(Ok(None))? else {
+        let Some(owned) = claims.get(&watch.session_id) else {
             continue;
         };
-        if !watch.node.is_empty() && node != watch.node {
+        if owned.is_empty() || (!watch.node.is_empty() && !owned.contains(&watch.node)) {
             continue;
         }
         overdue.push(OverdueWatch {
@@ -684,13 +684,14 @@ pub(crate) fn overdue(home: &AgentsHome) -> Result<Vec<OverdueWatch>, String> {
     Ok(overdue)
 }
 
-/// The one live node claim of each live session in `wanted`, or why it has no
-/// single answer. Every call reads the registry and the claims again, because
-/// the answer decides a wake.
+/// Each live session in `wanted` with its live node claims, sorted. A lead
+/// holds several at once. Every
+/// call reads the registry and the claims again, because the answer decides a
+/// wake.
 pub(crate) fn current_node_claims(
     home: &AgentsHome,
     wanted: &HashSet<&str>,
-) -> Result<HashMap<String, Result<Option<String>, String>>, String> {
+) -> Result<HashMap<String, Vec<String>>, String> {
     if wanted.is_empty() {
         return Ok(HashMap::new());
     }
@@ -750,17 +751,43 @@ pub(crate) fn current_node_claims(
     for session_id in live_sessions {
         let mut nodes = owned.remove(&session_id).unwrap_or_default();
         nodes.sort();
-        let claim = match nodes.as_slice() {
-            [node] => Ok(Some(node.clone())),
-            [] => Ok(None),
-            _ => Err(format!(
-                "session {session_id} owns multiple live node claims: {}",
-                nodes.join(", ")
-            )),
-        };
-        claims.insert(session_id, claim);
+        claims.insert(session_id, nodes);
     }
     Ok(claims)
+}
+
+/// A watch that names no node, on a session holding several live claims.
+#[derive(Debug, PartialEq)]
+pub(crate) struct AmbiguousClaims(pub(crate) Vec<String>);
+
+impl std::fmt::Display for AmbiguousClaims {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "a watch naming no node cannot pick among live node claims: {}",
+            self.0.join(", ")
+        )
+    }
+}
+
+/// The node a wake for `watch_node` may name: that node while the session
+/// still owns it live, or the session's sole live claim for a watch that
+/// named none.
+pub(crate) fn claimed_node(
+    owned: &[String],
+    watch_node: &str,
+) -> Result<Option<String>, AmbiguousClaims> {
+    if !watch_node.is_empty() {
+        return Ok(owned
+            .iter()
+            .any(|n| n == watch_node)
+            .then(|| watch_node.to_string()));
+    }
+    match owned {
+        [node] => Ok(Some(node.clone())),
+        [] => Ok(None),
+        _ => Err(AmbiguousClaims(owned.to_vec())),
+    }
 }
 
 pub(crate) fn registry_session_id(entry: &crate::state::RegistryEntry) -> Option<&str> {
@@ -856,8 +883,8 @@ pub(crate) fn run_pass_with(
         let claim = claims
             .get(&watch.session_id)
             .or_else(|| claims.get(&watch.run_id))
-            .cloned()
-            .unwrap_or(Ok(None));
+            .map_or(Ok(None), |owned| claimed_node(owned, &watch.node))
+            .map_err(|e| e.to_string());
         let node = match claim {
             Ok(Some(node)) => node,
             Ok(None) => continue,
@@ -867,9 +894,6 @@ pub(crate) fn run_pass_with(
                 continue;
             }
         };
-        if !watch.node.is_empty() && node != watch.node {
-            continue;
-        }
         let mut claimed_watch = watch.clone();
         claimed_watch.node = node;
         let (delivered, via) = match act(&claimed_watch, why, &mut runner) {
