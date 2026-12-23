@@ -72,6 +72,7 @@ pub mod consult;
 pub mod context_run;
 pub mod context_window;
 pub mod convert;
+pub(crate) mod cpu_alarm;
 pub mod cutover;
 pub mod daemon;
 pub mod daemon_debug;

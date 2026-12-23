@@ -4,6 +4,11 @@
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
+#[derive(serde::Deserialize, Default)]
+struct CpuAlarm {
+    daemon_cpu_alarm: Option<String>,
+}
+
 /// The newest machine_sample row across the check-in's event journals.
 /// Absent or stale-beyond-an-hour reads `unmeasured`, never an old number
 /// dressed as current.
@@ -34,6 +39,7 @@ pub(crate) fn newest_reading(events_paths: &[PathBuf]) -> Result<Value, String> 
         return Ok(json!({"state": "unmeasured", "age_s": age}));
     }
     Ok(json!({
+        "daemon_cpu_alarm": serde_json::from_value::<CpuAlarm>(data.clone()).unwrap_or_default().daemon_cpu_alarm,
         "state": "measured",
         "processes": data.get("processes"),
         "swap_used_gb": data.get("swap_used_gb"),
@@ -64,8 +70,13 @@ pub(crate) fn beat_line(reading: &Value) -> String {
         .map(|v| v.to_string())
         .unwrap_or_else(|| "unmeasured".into());
     let age = reading.get("age_s").and_then(Value::as_i64).unwrap_or(0);
+    let alarm = serde_json::from_value::<CpuAlarm>(reading.clone())
+        .unwrap_or_default()
+        .daemon_cpu_alarm
+        .map(|text| format!("; {text}"))
+        .unwrap_or_default();
     format!(
-        "machine: {count} processes, swap {} of {} GB ({age}s old)",
+        "machine: {count} processes, swap {} of {} GB ({age}s old){alarm}",
         num("swap_used_gb"),
         num("swap_total_gb"),
     )

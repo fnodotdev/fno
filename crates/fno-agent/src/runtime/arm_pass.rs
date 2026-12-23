@@ -134,6 +134,7 @@ pub(crate) struct Arm {
     pub interval: Duration,
     pub cpu_ns: u64,
     pub launches: u64,
+    pub total_launches: u64,
     pub cost_ns: u64,
     pub ended: Instant,
 }
@@ -188,9 +189,19 @@ pub(crate) fn admit_on(name: &'static str, home: &crate::paths::AgentsHome) -> b
     false
 }
 
+fn deadline_protected(name: &str) -> bool {
+    matches!(name, "lead_wake" | "lead_settle" | "mail_arm" | "arm_watch")
+}
+
 pub(crate) fn admit(name: &'static str) -> bool {
-    if lane(name) == Lane::Wake {
+    if deadline_protected(name) {
         return true;
+    }
+    if lane(name) == Lane::Wake {
+        return rows()
+            .iter()
+            .find(|row| row.name == name)
+            .is_none_or(|row| row.ended.elapsed() >= wake_gap(row.interval, row.cost_ns));
     }
     gaps()
         .into_iter()
@@ -207,24 +218,41 @@ pub(crate) fn gaps() -> Vec<(&'static str, Duration, Duration)> {
     let rows = rows();
     let background: Vec<_> = rows
         .iter()
-        .filter(|row| lane(row.name) != Lane::Wake)
+        .filter(|row| lane(row.name) != Lane::Wake && !deadline_protected(row.name))
         .collect();
     let demands: Vec<_> = background
         .iter()
         .map(|row| row.cost_ns as f64 / 1e9 / row.interval.as_secs_f64().max(1.0))
         .collect();
     let allocation = shares(&demands, background_budget());
-    background
+    let mut slowed: Vec<_> = rows
         .iter()
-        .zip(allocation)
-        .filter_map(|(arm, rate)| {
-            if arm.cost_ns == 0 || rate <= 0.0 {
-                return None;
-            }
-            let gap = gap_for(arm.name, arm.interval, arm.cost_ns, rate);
-            (gap > arm.interval).then_some((arm.name, arm.interval, gap))
+        .filter(|row| lane(row.name) == Lane::Wake && !deadline_protected(row.name))
+        .filter_map(|row| {
+            let gap = wake_gap(row.interval, row.cost_ns);
+            (gap > row.interval).then_some((row.name, row.interval, gap))
         })
-        .collect()
+        .collect();
+    slowed.extend(
+        background
+            .iter()
+            .zip(allocation)
+            .filter_map(|(arm, rate)| {
+                if arm.cost_ns == 0 || rate <= 0.0 {
+                    return None;
+                }
+                let gap = gap_for(arm.name, arm.interval, arm.cost_ns, rate);
+                (gap > arm.interval).then_some((arm.name, arm.interval, gap))
+            })
+            .collect::<Vec<_>>(),
+    );
+    slowed
+}
+
+// Wake jobs keep their normal cadence until a pass spends more than its
+// 0.1-core allowance. The cooldown charges child launches as well as CPU.
+fn wake_gap(interval: Duration, cost_ns: u64) -> Duration {
+    interval.max(Duration::from_secs_f64(cost_ns as f64 / 1e9 / 0.1))
 }
 
 fn gap_for(name: &str, interval: Duration, cost_ns: u64, rate: f64) -> Duration {
@@ -284,7 +312,13 @@ impl Drop for Gate {
     }
 }
 
-pub(crate) type CpuReading = (Instant, u64, u64, BTreeMap<&'static str, u64>);
+pub(crate) type CpuReading = (
+    Instant,
+    u64,
+    u64,
+    BTreeMap<&'static str, u64>,
+    BTreeMap<&'static str, u64>,
+);
 
 pub(crate) fn cpu_window() -> Option<(CpuReading, CpuReading)> {
     static SAMPLES: OnceLock<Mutex<std::collections::VecDeque<CpuReading>>> = OnceLock::new();
@@ -298,11 +332,15 @@ pub(crate) fn cpu_window() -> Option<(CpuReading, CpuReading)> {
         .is_none_or(|sample| now.duration_since(sample.0) >= Duration::from_secs(30))
     {
         let (process, children) = crate::reader_cost::cpu_split_ns(std::process::id())?;
+        let jobs = rows();
         samples.push_back((
             now,
             process,
             children,
-            rows().iter().map(|row| (row.name, row.cpu_ns)).collect(),
+            jobs.iter().map(|row| (row.name, row.cpu_ns)).collect(),
+            jobs.iter()
+                .map(|row| (row.name, row.total_launches))
+                .collect(),
         ));
         prune_cpu_window(&mut samples, now);
     }
@@ -418,10 +456,12 @@ impl Drop for PassCost {
             interval: self.interval,
             cpu_ns: 0,
             launches: 0,
+            total_launches: 0,
             cost_ns: 0,
             ended: Instant::now(),
         });
         row.launches = *self.launches.get_mut();
+        row.total_launches = row.total_launches.saturating_add(row.launches);
         row.cpu_ns = row.cpu_ns.saturating_add(cpu);
         let cost = cpu.saturating_add(self.launches.get_mut().saturating_mul(300_000_000));
         if cost >= 10_000_000 {
@@ -449,12 +489,48 @@ mod tests {
             .find(|row| row.name == "launch_cost_contract")
             .unwrap();
         assert!(row.cost_ns >= 900_000_000);
+        assert_eq!(row.total_launches, 3);
+        let next = Pass::enter("launch_cost_contract", Duration::from_secs(1));
+        note_launch();
+        drop(next);
+        let next = rows()
+            .into_iter()
+            .find(|row| row.name == "launch_cost_contract")
+            .unwrap();
+        assert_eq!((next.launches, next.total_launches), (1, 4));
         assert!(gap_for(row.name, row.interval, row.cost_ns, 0.08) > row.interval);
         let wake = Pass::enter("worker_wake", Duration::from_secs(1));
         note_launch();
         assert_eq!(current_launches(), Some(1));
-        assert!(admit("worker_wake"));
         drop(wake);
+    }
+
+    #[test]
+    fn wake_job_budget_preserves_small_jobs_and_bounds_heavy_jobs() {
+        let interval = Duration::from_secs(10);
+        assert_eq!(wake_gap(interval, 1_000_000), interval);
+        assert_eq!(wake_gap(interval, 2_000_000_000), Duration::from_secs(20));
+        drop(PassCost {
+            name: "trust_sweep",
+            interval,
+            cpu: std::sync::atomic::AtomicU64::new(2_000_000_000),
+            launches: std::sync::atomic::AtomicU64::new(0),
+        });
+        assert!(!admit("trust_sweep"));
+    }
+
+    #[test]
+    fn lead_and_mail_deadlines_are_not_cpu_throttled() {
+        for name in ["lead_wake", "lead_settle", "mail_arm", "arm_watch"] {
+            drop(PassCost {
+                name,
+                interval: Duration::from_secs(60),
+                cpu: std::sync::atomic::AtomicU64::new(60_000_000_000),
+                launches: std::sync::atomic::AtomicU64::new(100),
+            });
+            assert!(admit(name), "{name} must retain its deadline");
+            assert!(!gaps().iter().any(|(slowed, _, _)| *slowed == name));
+        }
     }
 
     #[test]
@@ -520,9 +596,6 @@ mod tests {
         let row = rows().into_iter().find(|row| row.name == name).unwrap();
         assert_eq!((row.cpu_ns, row.cost_ns), (33_000_000, 32_000_000));
         assert_eq!(row.ended, ended);
-        assert!(admit("worker_wake"));
-        assert!(admit("lead_wake"));
-        assert!(admit("mail_arm"));
     }
 }
 
@@ -532,7 +605,7 @@ mod cpu_window_tests {
     #[test]
     fn cpu_window_discards_old_baselines_even_after_long_gaps() {
         let now = Instant::now();
-        let reading = |at| (at, 0, 0, BTreeMap::new());
+        let reading = |at| (at, 0, 0, BTreeMap::new(), BTreeMap::new());
         let mut samples = std::collections::VecDeque::from([
             reading(now),
             reading(now + Duration::from_secs(3600)),
