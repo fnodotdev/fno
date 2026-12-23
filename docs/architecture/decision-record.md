@@ -41,7 +41,7 @@ When every id succeeds, clear exits 0. An unknown id exits 4, a different-answer
 
 Every read derives an authority lane in the engine. One lane function in `decision_index.rs` does it. `operator` and `chat_attested` authority is the standing lane, `law` in the `lane` field. Agent and role authority are both `coord`. `beastmode` authority is `grant`. The human list leads with `LAW`, `coord`, or `grant`. `--lane law|coord|grant|unattributed` filters at that same engine seam. The `lane` value keeps its stored spelling, so every reader of the field keeps working.
 
-Every write door checks one enum: `operator`, `chat_attested`, `role`, `agent`, `beastmode`. `fno inbox decide --authority` takes the same values less `chat_attested`. Only the standing door and a chat-attested clear write that value. Any other value is refused, and nothing is recorded. Pass `role` for a lead ruling inside its own role scope. The door checks the claim. An agent session must hold a live team in the registry. If the subject names a node, that node must sit inside the caller's territory. A caller with no session identity and no terminal is refused. The visual-approval gate clears on a role row at the PR's bound node. A role row from any other session is a hole in that gate.
+Every write door checks one enum: `operator`, `chat_attested`, `role`, `agent`, `beastmode`. `fno inbox decide --authority` takes the same values less `chat_attested`. Only the standing door and a chat-attested clear write that value. Any other value is refused, and nothing is recorded. The clear door alone writes `unproven`, on an answer it replays from a page or a row. That value sits in the `unattributed` lane. Pass `role` for a lead ruling inside its own role scope. The door checks the claim. An agent session must hold a live team in the registry. If the subject names a node, that node must sit inside the caller's territory. A caller with no session identity and no terminal is refused. The visual-approval gate clears on a role row at the PR's bound node. A role row from any other session is a hole in that gate.
 
 Stored rows carry older spellings. A read maps `team` and the retired lead-tier names to `role`. The role migration table in `role_migration.rs` owns that list. So 607 role rows read `coord` and end with their subject. Any other value outside the enum reads as no authority, in the `unattributed` lane. The closed set is NOT in `schema.yaml`. A schema enum makes `fno backlog decide-reindex` reject the old spellings, and that drops recall for real rulings.
 
@@ -69,12 +69,13 @@ The standing door (`fno inbox decisions set`) records conflict resolutions only.
 
 ## Which field a reader can trust
 
-A row is quoted far more often than it is read in the list, and a quoted row carries no lane column. So provenance has to survive on the row itself. Six fields. `decided_by` is the one fact about who ran the command, and `user_sig` is the one fact about which user key stands behind the row.
+A row is quoted far more often than it is read in the list, and a quoted row carries no lane column. So provenance has to survive on the row itself. Seven fields. `decided_by` is the one fact about who ran the command, and `user_sig` is the one fact about which user key stands behind the row.
 
 | Field | Who writes it | What it means |
 |---|---|---|
 | `decided_by` | stamped from the ambient session, always, when one resolves | who recorded the ruling. This is the field to trust. It cannot be typed. |
 | `attested_by` | only a caller with no session identity AND a terminal on stdin | a name a person stood behind, rather than a handle a process stamped |
+| `proven` | the question board and `outstanding clear`, on an answer in the user's name | `true` when the answering process also wrote the trust store. An older answer has no field, and the listing prints `before proof`. See [which answers prove the user](authorized-merge.md#which-answers-prove-the-user). |
 | `relayed_by` | filled from `--decided-by` when the caller is not the decider | a name the caller supplied for someone else. A claim, not a stamp. |
 | `session_provenance` | every decide door, when the caller resolves as a session | the full session id, the harness, the transcript path, and the user turn the row answers. `fno inbox decisions <subject> --provenance` prints it. |
 | `user_cert` | the decision, retract and restore doors, on a machine with a user certificate | the certificate: a user name and user key bound to this machine's key, signed by that user key |

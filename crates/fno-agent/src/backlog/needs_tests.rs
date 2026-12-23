@@ -518,7 +518,12 @@ fn a_newer_head_supersedes_the_older_open_question_in_its_family() {
 /// so the fixture outlives setup: dropping it restores the env and
 /// deletes the root.
 fn door_setup(tag: &str) -> (tempfile::TempDir, crate::paths::DeclaredRoot, NeedsArgs) {
-    let root = crate::paths::DeclaredRoot::declare(tag);
+    door_setup_in(crate::paths::DeclaredRoot::declare(tag))
+}
+
+fn door_setup_in(
+    root: crate::paths::DeclaredRoot,
+) -> (tempfile::TempDir, crate::paths::DeclaredRoot, NeedsArgs) {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path().join("repo");
     let space = crate::paths::space_dir(&cwd).join("events.jsonl");
@@ -553,7 +558,7 @@ fn door_setup(tag: &str) -> (tempfile::TempDir, crate::paths::DeclaredRoot, Need
 }
 
 #[test]
-fn remote_answer_stamps_the_device_without_minting_law() {
+fn a_paired_device_answer_lands_trusted_and_stamps_the_device() {
     #[derive(serde::Deserialize)]
     struct Envelope<T> {
         data: T,
@@ -567,11 +572,9 @@ fn remote_answer_stamps_the_device_without_minting_law() {
         authority: String,
         superseded: bool,
     }
-    #[derive(serde::Deserialize)]
-    struct Decision {
-        question_id: Option<String>,
-    }
-    let (dir, _root, mut args) = door_setup("needs_remote_answer_");
+    let env = crate::law_match::scope_tests::DoorEnv::new();
+    let root = crate::paths::DeclaredRoot::declare_held("needs_remote_answer_");
+    let (dir, _root, mut args) = door_setup_in(root);
     let cwd = dir.path().join("repo");
     std::fs::create_dir_all(&cwd).unwrap();
     let home = crate::paths::AgentsHome::from_env();
@@ -602,14 +605,10 @@ fn remote_answer_stamps_the_device_without_minting_law() {
     assert_eq!(row.data.device, "paired-phone");
     assert_eq!(row.data.option, 2);
     assert_eq!(row.data.authority, "sink");
-    let decisions = crate::event_store::journal_text(
-        &crate::decision_index::default_state_path("decisions.jsonl"),
-        &["operator_decision"],
+    assert_eq!(
+        trusted_answers(env.0.path()),
+        [("q-door".to_string(), "b".to_string())]
     );
-    assert!(!decisions
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Envelope<Decision>>(line).ok())
-        .any(|row| row.data.question_id.as_deref() == Some("q-door")));
     args.option = Some(1);
     assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 0);
     let raw = crate::event_store::journal_text(
@@ -624,6 +623,69 @@ fn remote_answer_stamps_the_device_without_minting_law() {
     assert!(rows
         .iter()
         .any(|row| row.data.superseded && row.data.option == 1));
+}
+
+/// The question and the text of each answer in the trust store.
+fn trusted_answers(home: &std::path::Path) -> Vec<(String, String)> {
+    let Ok(store) = rusqlite::Connection::open(home.join("trust/trust.db")) else {
+        return Vec::new();
+    };
+    store
+        .prepare(
+            "SELECT json_extract(envelope, '$.data.question_id'),
+                    json_extract(envelope, '$.data.decision') FROM rulings",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// The board proves the user and the command page does not. A process that
+/// may not write `trust/` cannot answer as the board.
+#[cfg(unix)]
+#[test]
+fn the_board_lands_trusted_and_the_command_page_lands_unproven() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = crate::law_match::scope_tests::DoorEnv::new();
+    let root = crate::paths::DeclaredRoot::declare_held("needs_board_answer_");
+    let (dir, _root, mut args) = door_setup_in(root);
+    let cwd = dir.path().join("repo");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let home = crate::paths::AgentsHome::from_env();
+    let index = crate::provider_cap::questions_path(&home);
+    for id in ["q-board", "q-web", "q-worker"] {
+        let row = serde_json::json!({"ts":"2026-12-22T00:00:00Z","type":"operator_question","source":"test","data":{"question_id":id,"question":"pick one","ask":"pick one","cwd":cwd,"asker":"w1","options":[{"n":1,"text":"a"},{"n":2,"text":"b"}]}});
+        crate::event_store::append_envelope(&index, &row.to_string(), None).unwrap();
+    }
+    assert_eq!(run_answer(&home, &cwd, &args, "q-board"), 0);
+    args.sink = Some("command_page".into());
+    args.email = Some("ann@example.com".into());
+    assert_eq!(run_answer(&home, &cwd, &args, "q-web"), 0);
+
+    let trusted = [("q-board".to_string(), "b".to_string())];
+    assert_eq!(trusted_answers(env.0.path()), trusted);
+    let store = crate::backlog::api::Store::new(&crate::graph_get::default_graph_path());
+    let decisions = crate::backlog::api::decisions(&store, None, None).unwrap();
+    let unproven: Vec<_> = decisions
+        .iter()
+        .filter(|row| crate::decision_index::is_unproven(row))
+        .filter_map(|row| row.pointer("/question_id")?.as_str())
+        .collect();
+    assert_eq!(unproven, ["q-web"], "{decisions:?}");
+
+    // SAFETY: geteuid has no preconditions. Root ignores the mode bits.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let lock = env.0.path().join("trust/write.lock");
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
+    args.sink = Some("mux".into());
+    args.email = None;
+    assert_eq!(run_answer(&home, &cwd, &args, "q-worker"), 2);
+    let raw = crate::event_store::journal_text(&index, &["attention_answer"]);
+    assert!(!raw.contains("q-worker"), "{raw}");
 }
 
 #[test]

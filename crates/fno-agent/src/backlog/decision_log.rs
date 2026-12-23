@@ -24,6 +24,7 @@ struct LogRow {
     subject: Option<String>,
     ts: String,
     authority_source: Option<String>,
+    proof: Option<String>,
     scope: Option<String>,
     decision: String,
     superseded_by: Option<String>,
@@ -52,9 +53,12 @@ pub(crate) fn log_path() -> Option<PathBuf> {
 fn bullet(row: &LogRow) -> String {
     let id = row.number.as_deref().unwrap_or(&row.decision_id);
     let day = row.ts.get(..10).unwrap_or("");
+    let mut authority = row.authority_source.clone().unwrap_or_default();
+    if let Some(proof) = row.proof.as_deref().filter(|p| *p != authority) {
+        authority.push_str(&format!(" ({proof})"));
+    }
     let mut line = format!(
-        "- **{id}** {day}, {}, {}: {}",
-        row.authority_source.as_deref().unwrap_or(""),
+        "- **{id}** {day}, {authority}, {}: {}",
         row.scope.as_deref().unwrap_or("project"),
         crate::law_match::one_line(&row.decision, 600)
     );

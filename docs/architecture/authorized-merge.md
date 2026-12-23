@@ -93,12 +93,38 @@ Every worker can write `db/`, so a merge grant, a PR link or a user ruling found
 
 - A sandboxed worker's user ruling is refused, and nothing is recorded. The worker mails its lead the user's exact words.
 - The store keeper and the drain of queued rulings never write the trust store. Both read rows that a worker can write.
-- A worker can write a question page and an answer row. A program that replays one closes the question and records no trusted ruling. `fno inbox outstanding clear --unproven` marks the replay.
+- An answer counts as the user's only when the lane that recorded it proves the user. [Which answers prove the user](#which-answers-prove-the-user) lists the lanes.
 - `fno doctor update` copies the older rows once and prints each one. A grant with no launch record is left out. If the journal and the graph hold different words, the ruling is left out. `fno do state trust-copy --again` repeats the copy.
 
 No gate reads the store yet.
 
 The store protects a gate that runs outside the sandbox: the daemon, a lead or the user. It does not stop a worker that has no sandbox. It does not stop a sandboxed worker that runs the merge command itself, because that worker controls its own process.
+
+### Which answers prove the user
+
+| Lane | Process that records it | Decision |
+|---|---|---|
+| Question board in the mux or the app | the one the user answers in | trusted |
+| Paired device, `--sink remote` | the gateway, after it checks the device key | trusted |
+| `fno inbox outstanding clear --answer` with no `--unproven` | the one that runs the command | trusted |
+| Question page edit | the daemon, from a file a worker can write | unproven |
+| Answer row in `questions.jsonl` with no decision | the daemon, from a row a worker can write | unproven |
+| Command page | the web bridge, which serves any request from this machine | unproven |
+| Telegram, Discord, BlueBubbles, ntfy and webhook | the daemon or the answer endpoint | unproven |
+| Chat answer relayed from another machine | the daemon, from a shared row | unproven |
+
+Unproven is the default. A request that does not say it is proven records as unproven, whatever authority it names.
+
+An unproven answer closes its question and reaches the asker. The mail says that fno cannot prove the user gave the answer. It tells the asker to ask again for an answer on the board when a gate needs one. The decision stores `authority_source: unproven`, and no gate that reads decisions accepts that value. It never lands at a merge-grant subject, never retracts a ruling and never supersedes one.
+
+A trusted answer stores `proven: true` and has a row in the trust store. An answer given while the number store is away waits in a queue in `db/`, so it stores `proven: false`.
+
+An older answer has no `proven` field. Its stored text does not change. The listing prints `(operator, before proof)`, because many of these rows are the user's own and the row cannot tell. Until the gates read the trust store, they accept an older row as they did before.
+
+Two limits remain:
+
+- The proof is the refusal the operating system gives a sandboxed worker on `trust/`. A session with no sandbox can still run the answer command, and its answer reads as trusted.
+- The visual look check reads question page files, not decisions. A page edit still satisfies it.
 
 ## The head-scoped user merge grant
 

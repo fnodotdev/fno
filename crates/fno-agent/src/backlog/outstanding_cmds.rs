@@ -268,9 +268,9 @@ const STYLE_EXCEPTION: &str = "operator answer verbatim: quoted decision text, n
 /// produced whenever no session resolved.
 const DELIVERY_SENDER: &str = "fno/questions";
 
-/// The caller replays an answer from a page or a `db/` row, so the ruling is
-/// not recorded as trusted.
-pub(crate) const UNPROVEN: &str = "--unproven";
+/// The caller replays an answer from a page or a `db/` row, so the decision
+/// records as unproven. A clear without the flag answers in its own process.
+pub(crate) const UNPROVEN_FLAG: &str = "--unproven";
 
 const CLEAR_USAGE: &str = "usage: fno inbox outstanding clear <qid>... [--answer <text>] [--unproven] [--authority <source>] [--quote <words>] [--origin <origin>] [--expiry node|pr|date:<when>|never] [--supersedes d-x|D<n>] [--keep d-x|D<n>]...\n       fno inbox outstanding clear <qid>... --duplicate-of <qid>\n       fno inbox outstanding clear <qid>... --expired --evidence \"<what you checked>\"\nThe last two withdraw a question with no answer: its asker, the user, or a lead whose scope holds its node.";
 
@@ -310,7 +310,7 @@ pub(crate) fn run_clear_cmd(args: &[String]) -> i32 {
     let mut supersedes: Option<String> = None;
     let mut keep: Vec<String> = Vec::new();
     let (mut duplicate_of, mut expired, mut evidence) = (None, false, None);
-    let mut unproven = false;
+    let mut proven = true;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -349,7 +349,7 @@ pub(crate) fn run_clear_cmd(args: &[String]) -> i32 {
                 }
             },
             "--expired" => expired = true,
-            UNPROVEN => unproven = true,
+            UNPROVEN_FLAG => proven = false,
             flag @ ("--duplicate-of" | "--evidence") => match args.get(index + 1) {
                 Some(value) => {
                     let slot = if flag == "--evidence" {
@@ -533,7 +533,7 @@ pub(crate) fn run_clear_cmd(args: &[String]) -> i32 {
         ground,
         caller: None,
         home: Some(home.clone()),
-        unproven,
+        proven,
         journal_path: crate::paths::events_path(&cwd),
         index_path: crate::provider_cap::questions_path(&home),
         decisions_path: crate::decision_index::default_state_path("decisions.jsonl"),
@@ -565,6 +565,7 @@ pub(crate) fn deliver(delivery: &crate::question_clear::Delivery, answer: &str) 
             delivery.session_id.as_deref(),
             &delivery.decision_id,
             answer,
+            delivery.unproven,
         ),
     }
 }
@@ -664,6 +665,7 @@ fn deliver_answer(
     session_id: Option<&str>,
     decision_id: &str,
     answer: &str,
+    unproven: bool,
 ) -> String {
     // Every message names the question and its decision by their sequential
     // numbers; the hashes stay input forms.
@@ -718,8 +720,12 @@ fn deliver_answer(
     } else {
         "--steer"
     };
-    let body = format!("Answer to your question {shown} \"{question}\": {answer}.");
-    let argv = vec![
+    let mut body = format!("Answer to your question {shown} \"{question}\": {answer}.");
+    if unproven {
+        body.push(' ');
+        body.push_str(crate::question_clear::CONFIRM_ON_BOARD);
+    }
+    let mut argv = vec![
         crate::mail_cli::send_raw::agents_binary(),
         "mail".to_string(),
         "send".to_string(),
@@ -727,12 +733,14 @@ fn deliver_answer(
         body,
         "--style-exception".to_string(),
         STYLE_EXCEPTION.to_string(),
-        "--origin".to_string(),
-        "operator".to_string(),
         "--from-name".to_string(),
         DELIVERY_SENDER.to_string(),
         transport.to_string(),
     ];
+    // The operator origin tells the asker the user spoke.
+    if !unproven {
+        argv.extend(["--origin".to_string(), "operator".to_string()]);
+    }
     let (code, detail) = mail_send_captured(&argv);
     if code != 0 {
         return format!(

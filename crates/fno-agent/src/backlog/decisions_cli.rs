@@ -848,6 +848,10 @@ pub(crate) fn list_core_over(
         };
         let lane_derived = decision_lane(&row);
         row["lane"] = json!(lane_derived);
+        let proof = crate::decision_index::proof_note(&row);
+        if let (Some(proof), Some(fields)) = (proof, row.as_object_mut()) {
+            fields.insert("proof".into(), json!(proof));
+        }
         let (retire_evidence, unproved_reason) = graduation_probe(&row);
         let lifecycle: String = if let Some((_, reason)) = latest_retractions.get(&key) {
             row["lifecycle_reason"] = json!(reason);
@@ -1008,6 +1012,7 @@ fn review_row(row: &Value) -> Value {
         "decision",
         "rationale",
         "authority_source",
+        "proof",
         "lifecycle",
     ] {
         if let Some(v) = row.get(key) {
@@ -2183,16 +2188,21 @@ fn render_human(
         } else {
             rows_str(d, "lifecycle").to_uppercase()
         };
-        let attested = if crate::backlog_ready::truthy(d.get("attested_by")) {
+        let attested = if crate::backlog_ready::truthy(d.get("attested_by"))
+            && !crate::decision_index::is_unproven(d)
+        {
             "  [attested]"
         } else {
             ""
         };
         let authority_raw = rows_str(d, "authority_source");
+        let proof = rows_str(d, "proof");
         let authority = if authority_raw.is_empty() {
             String::new()
-        } else {
+        } else if proof.is_empty() || proof == authority_raw {
             format!(" ({authority_raw})")
+        } else {
+            format!(" ({authority_raw}, {proof})")
         };
         println!(
             "{}  {}  {}  {}  {}{}{}{}  {}{}",

@@ -1897,7 +1897,7 @@ impl SinkIo for RealIo {
     fn clear(&mut self, id: &str, answer_text: &str) -> Result<String, String> {
         let mut cmd = crate::loop_dispatch::fno_cmd("fno");
         cmd.args(["inbox", "outstanding", "clear", id, "--answer", answer_text]);
-        cmd.arg(crate::outstanding_cmds::UNPROVEN);
+        cmd.arg(crate::outstanding_cmds::UNPROVEN_FLAG);
         // A kill past ATTENTION_CLEAR_TIMEOUT_S reads as a nonzero status,
         // so it lands in the caller's bounded retry (AC4-ERR) instead of
         // parking the tick on one wedged Python clear.
@@ -1932,6 +1932,18 @@ pub(crate) fn last_line(text: &str) -> String {
         .to_string()
 }
 
+/// What a lane proves about the answer it records.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lane {
+    /// The user answered in this process, so the decision is trusted. The
+    /// operating system refuses `trust/` to a sandboxed worker here.
+    Proven,
+    /// This process read the answer from somewhere a worker can write.
+    Unproven,
+    /// Another machine took the answer and records its decision.
+    Elsewhere,
+}
+
 /// The shared durable half of every answer lane: the first-answer-wins check
 /// against the home's `questions.jsonl`, then the `attention_answer` append.
 /// Both the file arm and the `needs --answer` door call this, so the two
@@ -1939,7 +1951,8 @@ pub(crate) fn last_line(text: &str) -> String {
 /// store receives the row; the answer carrier passes the machine's own so an
 /// applied peer answer lands where the local fold reads it. Returns
 /// `(receipt, superseded)`. A failed append fails the caller, so no settle
-/// state ever marks a row that did not land.
+/// state ever marks a row that did not land. The decision records as
+/// unproven; a lane that proves the user calls [`append_answer_row_stamped`].
 pub(crate) fn append_answer_row(
     home: &crate::paths::AgentsHome,
     item_id: &str,
@@ -1959,7 +1972,7 @@ pub(crate) fn append_answer_row(
         mapped_by,
         attested_by,
         None,
-        true,
+        Lane::Unproven,
     )
 }
 
@@ -1978,7 +1991,7 @@ pub(crate) fn append_answer_row_stamped(
     mapped_by: &str,
     attested_by: &str,
     email: Option<&str>,
-    mint_law_row: bool,
+    lane: Lane,
 ) -> Result<(String, bool), String> {
     let (option, words, done) = match answer {
         // Notes ride only with FileAnswer::Option; every other arm ignores
@@ -2056,14 +2069,14 @@ pub(crate) fn append_answer_row_stamped(
     crate::events::EventEmitter::new(&path, "daemon")
         .emit_fields("attention_answer", fields)
         .map_err(|e| format!("answer row for {item_id}: {e}"))?;
-    // A user answer is a ruling: mint the operator law row the clear door
-    // writes for file-lane settles. The answer row is the durable half, so
+    // An answer is a decision: mint the row the clear door writes for
+    // file-lane settles. The answer row is the durable half, so
     // the mint is best effort: the door's live_decision read resumes rather
     // than minting a second row when the file lane clears later. The lane
     // that RECEIVES a peer answer never mints: the machine where the answer
     // was given owns the ruling, and the decisions share delivers its row,
     // so a second mint would double-record one answer as two decisions.
-    if mint_law_row
+    if lane != Lane::Elsewhere
         && !already_won
         && matches!(
             answer,
@@ -2071,7 +2084,15 @@ pub(crate) fn append_answer_row_stamped(
                 | crate::attention_file::FileAnswer::Words(_)
         )
     {
-        if let Err(e) = mint_answer_law_row(home, item_id, answer, notes, attested_by, email) {
+        if let Err(e) = mint_answer_law_row(
+            home,
+            item_id,
+            answer,
+            notes,
+            attested_by,
+            email,
+            lane == Lane::Proven,
+        ) {
             eprintln!("fno-agent attention: decision row for {item_id}: {e}");
         }
     }
@@ -2081,7 +2102,7 @@ pub(crate) fn append_answer_row_stamped(
 /// First-answer-wins is check-and-append: two lanes racing both read an
 /// empty journal and both append unsuperseded rows. The per-agent flock
 /// serializes the whole critical section across processes.
-fn lock_answers(
+pub(crate) fn lock_answers(
     home: &crate::paths::AgentsHome,
 ) -> Result<crate::agent_lock::AgentLock, &'static str> {
     crate::agent_lock::AgentLock::acquire(
@@ -2139,10 +2160,8 @@ pub(crate) fn append_relay_row(
     Ok(true)
 }
 
-/// Mint the operator law row a user answer deserves: the clear door stamps
-/// `operator` authority for every user-lane answer, but only the file arm's
-/// settle path ever reached that door, so a board answer left no row for
-/// `fno backlog decisions --lane user` to recover. Best effort: the answer
+/// Mint the decision row an answer deserves: `operator` law from a lane that
+/// proves the user, `unproven` from any other. Best effort: the answer
 /// row above is the durable half; the door's live_decision read never mints
 /// a second row for the same question, so the file lane's later clear is a
 /// no-op resume. `notes` rides beside an option pick and renders after the
@@ -2154,6 +2173,7 @@ fn mint_answer_law_row(
     notes: Option<&str>,
     attested_by: &str,
     email: Option<&str>,
+    proven: bool,
 ) -> Result<(), String> {
     let index = crate::provider_cap::questions_path(home);
     let (mut asked, closed) = crate::question_intake::question_rows(&index);
@@ -2205,7 +2225,7 @@ fn mint_answer_law_row(
         ground: None,
         caller: None,
         home: Some(home.clone()),
-        unproven: true,
+        proven,
         journal_path: crate::paths::events_path(&cwd),
         index_path: index,
         decisions_path: crate::decision_index::default_state_path("decisions.jsonl"),

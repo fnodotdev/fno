@@ -658,6 +658,11 @@ pub fn read_live(path: &Path) -> Result<Index, String> {
 /// The authorities a write door may record. Every door checks this one list.
 pub const AUTHORITY_SOURCES: &[&str] = &["operator", "chat_attested", "role", "agent", "beastmode"];
 
+/// The authority of an answer that a program replayed from a page or a row a
+/// worker can write. Only the clear door records it, so no caller may claim
+/// it, and it lands in no lane a gate reads.
+pub const UNPROVEN: &str = "unproven";
+
 /// A stored authority read as its enum value. The old spellings of `role`
 /// live in the role migration table; any other value outside the enum reads
 /// empty, so it lands in no lane.
@@ -681,6 +686,7 @@ struct RowFacts<'a> {
     question_id: Option<&'a str>,
     #[serde(borrow)]
     subject: Option<&'a str>,
+    proven: Option<bool>,
 }
 
 impl<'a> RowFacts<'a> {
@@ -692,6 +698,9 @@ impl<'a> RowFacts<'a> {
 fn authority_in(raw: &str) -> &'static str {
     if crate::role_migration::is_legacy_role_authority(raw) {
         return "role";
+    }
+    if raw == UNPROVEN {
+        return UNPROVEN;
     }
     AUTHORITY_SOURCES
         .iter()
@@ -716,6 +725,27 @@ pub fn decision_lane(row: &Value) -> &'static str {
 /// coordination; neither is law.
 pub fn is_law(row: &Value) -> bool {
     decision_lane(row) == "user"
+}
+
+/// What a listing prints beside the name on an answer that carries no proof.
+/// A row from before `proven` was recorded says so instead of reading as
+/// forged: many are the user's own, and the row cannot tell.
+pub fn proof_note(row: &Value) -> Option<&'static str> {
+    let facts = RowFacts::of(row);
+    if facts.question_id.is_none_or(|q| q.trim().is_empty()) {
+        return None;
+    }
+    match (facts.authority_source, facts.proven) {
+        (Some(UNPROVEN), _) => Some(UNPROVEN),
+        (Some("operator" | "chat_attested"), Some(false)) => Some(UNPROVEN),
+        (Some("operator" | "chat_attested"), None) => Some("before proof"),
+        _ => None,
+    }
+}
+
+/// Whether the row was recorded as an answer nobody proved.
+pub fn is_unproven(row: &Value) -> bool {
+    proof_note(row) == Some(UNPROVEN)
 }
 
 /// A law row that carries the user's own ruling: an operator row, or a
