@@ -26,3 +26,23 @@ fn start_without_exit_names_the_dead_predecessor_and_the_gap() {
     // 22:27:12 to 22:50:12; the later hook line does not shorten it.
     assert_eq!(got["quiet_secs"], 1380);
 }
+
+/// The daemon's rows sit in the agents store with no raw file beside it. The
+/// tail read finds the dead daemon's start there.
+#[test]
+fn the_tail_reads_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("events.jsonl");
+    for row in [
+        r#"{"ts":"2026-11-04T22:00:00Z","type":"daemon_started","source":"daemon","data":{"pid":54761,"version":"0.0.22","recovered_drives":0,"recovery_mode":"preserve","interrupted_write_temps":0}}"#,
+        r#"{"ts":"2026-11-04T22:27:12Z","type":"daemon_exited","source":"daemon","data":{"clean":true,"reason":"sigterm"}}"#,
+        r#"{"ts":"2026-11-04T22:30:00Z","type":"daemon_started","source":"daemon","data":{"pid":54800,"version":"0.0.22","recovered_drives":0,"recovery_mode":"preserve","interrupted_write_temps":0}}"#,
+    ] {
+        crate::event_store::append_envelope(&journal, row, None).unwrap();
+    }
+    assert!(!journal.exists(), "the store is the only file");
+    let tail = read_tail(&journal).expect("the store answers");
+    assert!(payload_for(&pred(54761, false), &tail, 1004, now()).is_none());
+    let got = payload_for(&pred(54800, false), &tail, 1004, now()).expect("death named");
+    assert_eq!(got["old_pid"], 54800);
+}

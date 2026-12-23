@@ -4,19 +4,18 @@
 //! stderr, and the arms the daemon carried (the evals gate among them) stop
 //! ticking until something starts a replacement. The replacement is the first
 //! witness: while it holds the supervisor lock, the lockfile still names the
-//! pid of the daemon that held it before, and `events.jsonl` still holds that
-//! daemon's last lines.
+//! pid of the daemon that held it before, and the agents event store still
+//! holds that daemon's last rows.
 //!
 //! The daemon is detached, so no parent survives to hand back an exit code.
 //! The event says so (`exit_code_recovered: false`) rather than guess one.
 
 use crate::paths::AgentsHome;
 use serde_json::{json, Value};
-use std::io::{Read, Seek, SeekFrom};
 use std::sync::OnceLock;
 
-/// How much of `events.jsonl` the clean-exit check reads from the end.
-const TAIL_BYTES: u64 = 512 * 1024;
+/// How many of the store's newest rows the clean-exit check looks through.
+const TAIL_ROWS: i64 = 2_000;
 
 /// The previous lock holder, read before the new daemon overwrote the lockfile.
 #[derive(Debug, Clone, PartialEq)]
@@ -119,14 +118,16 @@ fn payload_for(
     Some(payload)
 }
 
-fn read_tail(path: &std::path::Path) -> Option<String> {
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES)))
-        .ok()?;
-    let mut raw = Vec::new();
-    file.read_to_end(&mut raw).ok()?;
-    Some(String::from_utf8_lossy(&raw).into_owned())
+/// The daemon's own rows among the journal's newest, oldest first. The rows
+/// live in the store; no raw file is written beside it any more.
+fn read_tail(journal: &std::path::Path) -> Option<String> {
+    let last = crate::event_store::max_seq(journal).ok()?;
+    let query = crate::event_store::EventQuery {
+        source: Some("daemon".to_string()),
+        after_seq: Some((last - TAIL_ROWS).max(0)),
+        ..Default::default()
+    };
+    crate::event_store::journal_text_checked(journal, &query).ok()
 }
 
 #[cfg(test)]
