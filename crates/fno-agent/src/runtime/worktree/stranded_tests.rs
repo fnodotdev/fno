@@ -1,3 +1,5 @@
+// Test harness: these children are short local git commands; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use super::*;
 use std::os::unix::fs::PermissionsExt;
 

@@ -748,6 +748,10 @@ struct Args {
     /// One control_plane_tick arm row per invocation; the 30s tick slice only
     /// ever pays the spawn, so the drive loop's own timeouts never bound it.
     detach: bool,
+    /// Set by [`run_detached`] on its child: nobody is present, so the commits
+    /// and pushes of this run take no hook. It covers those git writes only.
+    /// Whatever else the run starts, a worker included, keeps its hooks.
+    unattended: bool,
     /// `--status`: print one `Heal:` line and exit. The journal, pid files
     /// and arm state are this command's reads; Python shells it rather than
     /// re-reading the journal itself.
@@ -797,6 +801,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         playbook: false,
         dry_run: false,
         detach: false,
+        unattended: false,
         status: false,
         armed: false,
         gh_bin: "gh".to_string(),
@@ -823,6 +828,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--playbook" => a.playbook = true,
             "--dry-run" => a.dry_run = true,
             "--detach" => a.detach = true,
+            "--unattended" => a.unattended = true,
             "--status" => a.status = true,
             "--armed" => a.armed = true,
             "--gh-bin" => {
@@ -1793,15 +1799,21 @@ fn heal_pid_file(a: &Args) -> std::path::PathBuf {
 
 /// Spawn `argv` as the leader of a new session with stdio on /dev/null (the
 /// `evals_arm.rs` shape), and answer the child pid.
+/// The push a refresh runs.
+fn push_args(a: &Args) -> &'static [&'static str] {
+    if a.unattended {
+        &["do", "pr", "push", "--unattended"]
+    } else {
+        &["do", "pr", "push"]
+    }
+}
+
 fn spawn_detached(argv: &[String]) -> std::io::Result<u32> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
-    // Nobody is present, so its commits and pushes run no hook. CI runs the
-    // checks the pre-push hook would have run.
-    crate::git_paths::hooks_off(&mut cmd);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::null());
     cmd.stderr(Stdio::null());
@@ -1858,6 +1870,7 @@ fn run_detached(
     let mut child: Vec<String> = Vec::with_capacity(argv.len() + 2);
     child.push(crate::evals_arm::self_exe());
     child.push("pr-heal".to_string());
+    child.push("--unattended".to_string());
     child.extend(argv.iter().filter(|s| s.as_str() != "--detach").cloned());
     match spawn(&child) {
         Ok(pid) => {
@@ -1937,6 +1950,7 @@ pub(crate) fn status_readout(armed: bool, events_file: &std::path::Path) -> Stri
         playbook: false,
         dry_run: false,
         detach: false,
+        unattended: false,
         status: false,
         armed,
         gh_bin: "gh".to_string(),
@@ -2918,7 +2932,7 @@ fn run_all_apply(a: &Args, dry_run: bool) -> i32 {
                 continue;
             }
             let bin = seam_bin(a, "fno");
-            let push = run(&bin, &["do", "pr", "push"], wt, remedy_timeout(a));
+            let push = run(&bin, push_args(a), wt, remedy_timeout(a));
             match push {
                 // A push that moved nothing restarted no CI: the current
                 // sha's checks stay live, so classification reads them
@@ -3324,8 +3338,17 @@ fn run_one(a: &Args, pr: &str) -> (i32, Vec<String>, Vec<String>) {
     if !healed.is_empty() && dirty(a) {
         let msg = format!("style: heal {}", healed.join(", "));
         let _ = run(&a.git_bin, &["add", "-u"], &a.cwd, READ_TIMEOUT);
-        let (ok, _, err) = run(&a.git_bin, &["commit", "-m", &msg], &a.cwd, READ_TIMEOUT)
-            .unwrap_or((false, String::new(), String::new()));
+        let commit = ["-c", crate::git_paths::NO_HOOKS, "commit", "-m", &msg];
+        let commit = if a.unattended {
+            &commit[..]
+        } else {
+            &commit[2..]
+        };
+        let (ok, _, err) = run(&a.git_bin, commit, &a.cwd, READ_TIMEOUT).unwrap_or((
+            false,
+            String::new(),
+            String::new(),
+        ));
         committed = ok;
         // A fix that could not be committed was not applied, whatever the
         // remedy's own exit code said. A pre-commit hook, a signing failure
@@ -3365,6 +3388,7 @@ fn run_one(a: &Args, pr: &str) -> (i32, Vec<String>, Vec<String>) {
         lease: None,
         remote_branch: None,
         source: None,
+        unattended: a.unattended,
     };
     match crate::pr_push::guarded_push(&ctx, &head) {
         crate::pr_push::PushOutcome::Pushed { remote_branch, .. } => {

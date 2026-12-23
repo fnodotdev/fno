@@ -85,7 +85,7 @@ fn open_git_write(sandbox: &[String], cwd: &Path, nonce: &str) -> Option<String>
     };
     let config_open = shell(": >> \"$1\"", &config);
     let nested_open = shell("mkdir -p \"$1/.git\"", &nested);
-    let _ = std::fs::remove_dir_all(&nested);
+    std::fs::remove_dir_all(&nested).ok();
     match (config_open, nested_open) {
         (true, _) => Some("the repository's git config is writable".into()),
         (_, true) => Some("a nested git repository can be made in the workspace".into()),

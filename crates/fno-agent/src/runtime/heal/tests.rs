@@ -677,6 +677,33 @@ fn rerun_holds_for_runnerless_incident() {
 
 // ── the detached drive loop ───────────────────────────────────────────
 
+/// Only the detached run counts as unattended, and it says so with a flag on
+/// itself. The flag reaches its push and nothing else it starts, so a worker
+/// that the run dispatches keeps its hooks.
+#[test]
+fn a_detached_run_marks_itself_and_its_push_unattended() {
+    let tmp = tempfile::tempdir().unwrap();
+    let argv = drive_args(tmp.path(), &["--detach"]);
+    let typed = parse_args(&argv).unwrap();
+    assert!(!typed.unattended);
+    assert_eq!(push_args(&typed), ["do", "pr", "push"]);
+
+    let started = std::cell::RefCell::new(Vec::new());
+    let clear = || crate::loops_pause::DispatchPause::Clear;
+    run_detached(&typed, &argv, &clear, &|child| {
+        started.borrow_mut().extend(child.to_vec());
+        Ok(1)
+    });
+    let started = started.into_inner();
+    let [_, command, rest @ ..] = &started[..] else {
+        panic!("a detached run starts one child: {started:?}");
+    };
+    assert_eq!(command, "pr-heal");
+    let child = parse_args(rest).unwrap();
+    assert!(child.unattended && !child.detach);
+    assert_eq!(push_args(&child), ["do", "pr", "push", "--unattended"]);
+}
+
 /// The drive-loop gh with PR 1 red on the closure gate. The branch rides
 /// `stub_git_drive`'s worktree branch (x-1111 is letter-free but never
 /// parsed here; the demand comes from the log), the log names x-0000 as the

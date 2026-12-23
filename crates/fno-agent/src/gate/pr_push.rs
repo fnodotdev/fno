@@ -706,6 +706,8 @@ pub(crate) struct PushCtx {
     /// Set only with `remote_branch`. The push then runs with hooks off and
     /// sets no upstream, because the host branch never moves.
     pub source: Option<String>,
+    /// fno pushes with nobody present, so the push takes no hook.
+    pub unattended: bool,
 }
 
 /// What a push decision ended as. `ci` names why the push went out:
@@ -860,7 +862,7 @@ fn push_once(ctx: &PushCtx, target: &str) -> Result<(), PushOutcome> {
     let mut push_args: Vec<&str> = if ctx.source.is_some() {
         vec![
             "-c",
-            "core.hooksPath=/dev/null",
+            crate::git_paths::NO_HOOKS,
             "push",
             "origin",
             refspec.as_str(),
@@ -868,6 +870,9 @@ fn push_once(ctx: &PushCtx, target: &str) -> Result<(), PushOutcome> {
     } else {
         vec!["push", "--set-upstream", "origin", refspec.as_str()]
     };
+    if ctx.unattended && ctx.source.is_none() {
+        push_args.splice(0..0, ["-c", crate::git_paths::NO_HOOKS]);
+    }
     let lease_flag;
     if let Some(sha) = &ctx.lease {
         lease_flag = format!("--force-with-lease=refs/heads/{target}:{sha}");
@@ -1202,6 +1207,9 @@ fn current_branch_quoted(ctx: &PushCtx) -> String {
 /// Parsed command arguments.
 struct CommandArgs {
     force: bool,
+    /// `--unattended`: a background run pushes, so its fold and its push take
+    /// no hook.
+    unattended: bool,
     pr: Option<String>,
     in_flight: Option<String>,
     preflight: bool,
@@ -1216,6 +1224,7 @@ struct CommandArgs {
 fn parse_command_args(argv: &[String]) -> Result<CommandArgs, String> {
     let mut a = CommandArgs {
         force: false,
+        unattended: false,
         pr: None,
         in_flight: None,
         preflight: false,
@@ -1241,6 +1250,7 @@ fn parse_command_args(argv: &[String]) -> Result<CommandArgs, String> {
         };
         match arg {
             "--force-ci-cancel" => a.force = true,
+            "--unattended" => a.unattended = true,
             "--pr" => {
                 a.pr = Some(take("--pr")?);
                 i += 1;
@@ -1701,14 +1711,16 @@ fn test_fn_names(src: &str) -> std::collections::BTreeSet<String> {
 }
 
 /// The integrate leg: bring the fetched base into the branch. The fold is a merge, never a rebase: a rebase rewrites the pushed commits, so the compare leg's patch-equivalence check could refuse the very commits this leg produced, and the forced push it needs cancels CI on the old head and invalidates a head-pinned attestation. A merge keeps the remote commits as true ancestors of HEAD, so the compare passes trivially and the push fast-forwards. A conflicted fold is LEFT in progress for the caller (the door never aborts the integration it started); the dirty guard refuses the next push until it is concluded. `Err` carries the exit code.
-fn integrate_origin_main(git: &str, cwd: &Path) -> Result<&'static str, i32> {
-    let (ok, _, err) = match run_labeled(
-        "pr-push",
-        git,
-        &["merge", "--no-edit", "origin/main"],
-        cwd,
-        READ_TIMEOUT,
-    ) {
+fn integrate_origin_main(git: &str, cwd: &Path, unattended: bool) -> Result<&'static str, i32> {
+    let fold = [
+        "-c",
+        crate::git_paths::NO_HOOKS,
+        "merge",
+        "--no-edit",
+        "origin/main",
+    ];
+    let fold = if unattended { &fold[..] } else { &fold[2..] };
+    let (ok, _, err) = match run_labeled("pr-push", git, fold, cwd, READ_TIMEOUT) {
         Ok(result) => result,
         Err(e) => {
             eprintln!("pr-push: the fold merge of origin/main could not run ({e}); nothing moved");
@@ -1901,6 +1913,7 @@ pub fn run_push(argv: &[String]) -> i32 {
             lease: None,
             remote_branch: None,
             source: None,
+            unattended: false,
         };
         return match in_flight(&ctx, probe_branch, &head) {
             Ok(Some(flight)) => print_in_flight(
@@ -1983,7 +1996,8 @@ pub fn run_push(argv: &[String]) -> i32 {
         "none"
     } else {
         match pr_merge_state(&a.gh_bin, &cwd, &target).as_deref() {
-            Some("dirty") | Some("behind") => match integrate_origin_main(&git, &cwd) {
+            Some("dirty") | Some("behind") => match integrate_origin_main(&git, &cwd, a.unattended)
+            {
                 Ok(which) => which,
                 Err(rc) => return rc,
             },
@@ -2327,6 +2341,7 @@ pub fn run_push(argv: &[String]) -> i32 {
         lease,
         remote_branch: Some(target.clone()),
         source: None,
+        unattended: a.unattended,
     };
 
     // (7) Read the in-flight state before preflight: a doomed push must not

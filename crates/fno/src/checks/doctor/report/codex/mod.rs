@@ -58,8 +58,12 @@ pub(crate) fn codex_app_server_report() -> Value {
         "present": present,
         "socket_path": socket_path.to_string_lossy(),
     });
-    if let (Some(note), Some(map)) = (fno_agent::codex_profile::doctor_note(), row.as_object_mut())
-    {
+    if let (Some(note), Some(map)) = (
+        std::env::current_dir()
+            .ok()
+            .and_then(|cwd| fno_agent::codex_profile::doctor_note(&cwd)),
+        row.as_object_mut(),
+    ) {
         map.insert("sandbox_note".into(), json!(note));
     }
     if present {

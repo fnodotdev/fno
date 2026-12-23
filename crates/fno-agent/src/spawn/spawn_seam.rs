@@ -181,6 +181,7 @@ pub fn admit_spawn(args: Vec<String>) -> Result<SpawnAdmitted, i32> {
 
     let cwd = spawn_cwd(&argv, &here);
     export_worker_dirs(&cwd);
+    note_codex_limits(&argv, &cwd);
     refuse_codex_unreachable_tools(&argv, &cwd)?;
     refuse_codex_without_github_login(&argv)?;
     pin_worktree_policy(&argv, &here);
@@ -493,12 +494,17 @@ fn refuse_codex_without_github_login(args: &[String]) -> Result<(), i32> {
     }
 }
 
-/// A codex code spawn that will run under a bounded sandbox. A bypass
-/// posture, a promoted spawn and the headless lane run with full access, so
-/// neither the git grant nor the probe applies to them.
+/// A codex code spawn that will run under a bounded sandbox.
 fn is_bounded_codex_code_spawn(args: &[String]) -> bool {
+    is_bounded_codex_spawn(args) && is_codex_code_payload(args)
+}
+
+/// A codex spawn that will run under a bounded sandbox. A bypass posture, a
+/// promoted spawn and the headless lane run with full access, so neither the
+/// git grant nor the probe applies to them.
+fn is_bounded_codex_spawn(args: &[String]) -> bool {
     let tail = &args[1..];
-    if spawn_harness(args).as_harness() != Harness::Codex || !is_codex_code_payload(args) {
+    if spawn_harness(args).as_harness() != Harness::Codex {
         return false;
     }
     if has_flag(
@@ -544,6 +550,22 @@ fn refuse_codex_without_git_grant(args: &[String], here: &Path) -> Result<(), i3
     Err(2)
 }
 
+/// Say what a bounded codex worker can or cannot do in this folder, when it
+/// differs from the normal case.
+fn note_codex_limits(args: &[String], cwd: &Path) {
+    if !is_bounded_codex_spawn(args) {
+        return;
+    }
+    let older = crate::codex_profile::older_setting_note(cwd);
+    let submodules = match older {
+        Some(_) => None,
+        None => crate::codex_profile::submodule_note(cwd),
+    };
+    for note in [older, submodules].into_iter().flatten() {
+        eprintln!("sandbox-probe: {note}");
+    }
+}
+
 /// A bounded codex code spawn whose sandbox blocks a tool it needs refuses
 /// before any row. An unjudged sandbox launches with a named caveat.
 fn refuse_codex_unreachable_tools(args: &[String], cwd: &Path) -> Result<(), i32> {
@@ -551,15 +573,6 @@ fn refuse_codex_unreachable_tools(args: &[String], cwd: &Path) -> Result<(), i32
         return Ok(());
     }
     let mode = flag_value(&args[1..], &["--permission-mode"]);
-    for note in [
-        crate::codex_profile::unsupported_note(),
-        crate::codex_profile::submodule_note(cwd),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        eprintln!("sandbox-probe: {note}");
-    }
     let probe = crate::sandbox_probe::probe_codex_sandbox(cwd, mode.as_deref(), &[]);
     if probe.verdict == crate::sandbox_probe::VERDICT_OPEN {
         eprintln!(

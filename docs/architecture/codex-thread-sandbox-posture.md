@@ -33,13 +33,15 @@ A bounded codex worker can no longer change repository settings. fno gives it a 
 - **Resume.** codex saves the name of the profile with the thread, not its contents. fno sends the contents again on each resume. A resume without them fails with an error.
 - **Panes.** A pane that resumes a thread on the shared server cannot carry the profile. fno loads the thread there first, then starts the pane.
 - **The probe.** Before a spawn, the probe tries two writes that the profile must refuse. If one lands, no worker starts.
-- **Where it applies.** macOS, codex 0.179.0 or later, and a folder in a git repo. Anywhere else the older setting stays, and the spawn and `fno doctor` print a line that says so. A thread that already ran keeps its setting until the server loads it again.
+- **Where it applies.** macOS, codex 0.179.0 or later, and a folder in a git repo. Anywhere else the older setting stays, and the spawn and `fno doctor` print a line that says so. Outside a git repo, that line names the folder. A thread that already ran keeps its setting until the server loads it again.
 
 A bounded worker cannot run `git gc` or `git worktree add`. It cannot make or clone a repo inside its workspace, but it can in `$TMPDIR`. `git push -u` pushes and does not save the upstream. In a repo with submodules it cannot commit inside a submodule, and `git status` does not show it the changes it made there.
 
 ## Commits and pushes with nobody present
 
-fno sometimes commits or pushes for a worker that stopped, or repairs a pull request in the background. Your git hooks do not run on those commits and pushes. A pre-push check of your own does not run on them either. CI still checks the pushed commit. Hooks run as before on each commit and push that you or a worker starts.
+fno sometimes commits or pushes for a worker that stopped, or repairs a pull request in the background. Your git hooks do not run on those commits and pushes. A pre-push check of your own does not run on them either. CI still checks the pushed commit. Hooks run as before on each commit and push that you or a worker starts, and that includes a worker that a background run dispatches.
+
+The background push never writes the default branch. Work that is stranded there goes to `recovered/<node>`.
 
 ## Network access
 

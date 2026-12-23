@@ -34,19 +34,10 @@ where
     })
 }
 
-/// Turn git hooks off for `cmd` and everything it starts. fno sets this on a
-/// commit or a push it makes with nobody present. One that a person or a
-/// worker starts keeps its hooks. git reads these variables above every config
-/// file; entries that are already set stay.
-pub(crate) fn hooks_off(cmd: &mut Command) -> &mut Command {
-    let set = std::env::var("GIT_CONFIG_COUNT")
-        .ok()
-        .and_then(|count| count.parse::<usize>().ok())
-        .unwrap_or(0);
-    cmd.env("GIT_CONFIG_COUNT", (set + 1).to_string())
-        .env(format!("GIT_CONFIG_KEY_{set}"), "core.hooksPath")
-        .env(format!("GIT_CONFIG_VALUE_{set}"), "/dev/null")
-}
+/// The `git -c` value of a commit or a push that fno makes with nobody
+/// present: that one git command runs no hook. A commit or a push that a
+/// person or a worker starts never carries it.
+pub(crate) const NO_HOOKS: &str = "core.hooksPath=/dev/null";
 
 /// The common dir of `cwd` from the `git` on PATH; `None` outside a repo or on
 /// any failure.

@@ -8,10 +8,17 @@ fn linked() -> GitDirs {
     }
 }
 
+fn files(definition: &Value) -> &Map<String, Value> {
+    let files = definition.pointer("/filesystem");
+    files
+        .and_then(Value::as_object)
+        .expect("a filesystem table")
+}
+
 /// What the profile says about `path`: the entry of the nearest folder that
 /// has one, which is how codex resolves nested entries.
 fn access<'a>(definition: &'a Value, path: &str) -> &'a str {
-    let files = definition["filesystem"].as_object().unwrap();
+    let files = files(definition);
     Path::new(path)
         .ancestors()
         .find_map(|dir| files.get(dir.to_str().unwrap()))
@@ -59,8 +66,8 @@ fn a_linked_worker_writes_what_a_commit_needs_and_nothing_that_steers_git() {
         assert_eq!(access(&definition, path), "read", "{path}");
     }
     assert_eq!(
-        definition["filesystem"][":workspace_roots"],
-        json!({".": "write", ".git": "read", "*/.git": "deny", "*/**/.git": "deny"})
+        files(&definition).get(":workspace_roots"),
+        Some(&json!({".": "write", ".git": "read", "*/.git": "deny", "*/**/.git": "deny"}))
     );
 }
 
@@ -82,6 +89,8 @@ fn a_worker_in_the_main_checkout_keeps_its_index_and_still_cannot_steer_git() {
         "/r/.git/config",
         "/r/.git/hooks/pre-push",
         "/r/.git/modules/lib/config",
+        "/r/.git/branches/x",
+        "/r/.git/remotes/x",
         "/r/.git/worktrees/other/HEAD",
         "/r/.git/refs/replace/ab",
     ] {
@@ -105,7 +114,7 @@ fn a_granted_folder_inside_a_git_dir_is_dropped() {
     assert_eq!(access(&definition, "/r/.git/config"), "read");
     assert_eq!(access(&definition, "/r/.git/worktrees/w/modules/x"), "read");
     assert_eq!(access(&definition, "/r/src"), "write");
-    assert!(definition["filesystem"].get("relative").is_none());
+    assert!(!files(&definition).contains_key("relative"));
 }
 
 /// Every argv lane, built by its own builder, then moved to the profile.
@@ -140,16 +149,19 @@ fn every_bounded_argv_lane_carries_the_profile_and_no_older_setting() {
         pane,
     ];
     for argv in lanes {
-        let prompt = argv.iter().position(|token| token == "--");
-        let tail = prompt.map(|at| argv[at..].to_vec()).unwrap_or_default();
+        let is_flag = |token: &&String| *token != "--";
+        let prompt: Vec<String> = argv.iter().skip_while(is_flag).cloned().collect();
         let fenced = fence_argv_with(argv, |roots| Some(definition_for(&linked(), roots)));
-        let flags = &fenced[..fenced.len() - tail.len()];
-        assert_eq!(&fenced[flags.len()..], &tail[..], "the prompt stays last");
+        assert!(fenced.ends_with(&prompt), "the prompt stays last");
+        let flags: Vec<&String> = fenced.iter().take_while(is_flag).collect();
         let selected = format!("default_permissions=\"{PROFILE}\"");
-        assert!(flags.contains(&selected), "{fenced:?}");
+        assert!(flags.contains(&&selected), "{fenced:?}");
         assert!(flags.iter().any(|token| token.starts_with("permissions.")));
         for old in ["--sandbox", "--add-dir"] {
-            assert!(!flags.iter().any(|token| token == old), "{old}: {fenced:?}");
+            assert!(
+                !flags.iter().any(|token| *token == old),
+                "{old}: {fenced:?}"
+            );
         }
         assert!(
             !flags.iter().any(|token| token.starts_with("sandbox_")),
@@ -234,10 +246,8 @@ fn the_profile_starts_at_the_lowest_measured_codex() {
 fn a_definition_survives_the_trip_through_a_config_flag() {
     let definition = definition_for(&linked(), &["/a \"b\" = {c}/d".into()]);
     let parsed: toml::Table = toml::from_str(&definition_token(&definition)).unwrap();
-    assert_eq!(
-        serde_json::to_value(&parsed["permissions"][PROFILE]).unwrap(),
-        definition
-    );
+    let parsed = serde_json::to_value(&parsed).unwrap();
+    assert_eq!(parsed, json!({"permissions": {PROFILE: definition}}));
 }
 
 #[test]

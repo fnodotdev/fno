@@ -556,11 +556,11 @@ pub fn thread_resume_probe_json(
     thread_id: &str,
     saved: Option<&serde_json::Map<String, serde_json::Value>>,
 ) -> String {
-    let mut params = serde_json::json!({"threadId": thread_id, "excludeTurns": true});
-    if let Some(saved) = saved {
-        params["config"] = serde_json::Value::Object(saved.clone());
-    }
-    serde_json::json!({"id": id, "method": "thread/resume", "params": params}).to_string()
+    let params = match saved {
+        Some(saved) => json!({"threadId": thread_id, "excludeTurns": true, "config": saved}),
+        None => json!({"threadId": thread_id, "excludeTurns": true}),
+    };
+    json!({"id": id, "method": "thread/resume", "params": params}).to_string()
 }
 
 /// `review/start` target: what the codex reviewer diffs against. Mirrors the

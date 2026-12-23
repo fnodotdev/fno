@@ -148,8 +148,8 @@ pub(crate) fn git_bounded(dir: &Path, args: &[&str], secs: u64) -> Option<std::p
 /// [`git_bounded`] for a push fno makes with nobody present: no hook runs.
 pub(crate) fn git_unattended(dir: &Path, args: &[&str], secs: u64) -> Option<std::process::Output> {
     let mut cmd = std::process::Command::new("git");
+    cmd.args(["-c", crate::git_paths::NO_HOOKS]);
     cmd.args(args).current_dir(dir);
-    crate::git_paths::hooks_off(&mut cmd);
     run_bounded(cmd, secs)
 }
 

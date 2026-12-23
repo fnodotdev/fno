@@ -26,6 +26,8 @@ const OWN_READ_ONLY: &[&str] = &[
     "info",
     "modules",
     "worktrees",
+    "branches",
+    "remotes",
     "commondir",
     "gitdir",
     "refs/replace",
@@ -61,17 +63,25 @@ fn version_supported(installed: Option<&str>) -> bool {
         .is_some_and(|order| order != Ordering::Less)
 }
 
-/// [`unsupported_note`] for the doctor, which says nothing where no codex is
+/// [`older_setting_note`] for the doctor, which says nothing where no codex is
 /// installed.
-pub fn doctor_note() -> Option<String> {
+pub fn doctor_note(cwd: &Path) -> Option<String> {
     crate::codex_ask::installed_codex_version()?;
-    unsupported_note()
+    older_setting_note(cwd)
 }
 
-/// The line a spawn and the doctor print when the older setting stays in use.
-pub(crate) fn unsupported_note() -> Option<String> {
+/// The line a spawn in `cwd` and the doctor print when the older setting stays
+/// in use there.
+pub(crate) fn older_setting_note(cwd: &Path) -> Option<String> {
     if supported() {
-        return None;
+        return git_dirs(cwd).is_none().then(|| {
+            format!(
+                "{} is not in a git repo: a bounded codex worker started there uses the older \
+                 sandbox setting, which lets it change the settings of repositories below that \
+                 folder",
+                cwd.display()
+            )
+        });
     }
     Some(if cfg!(target_os = "macos") {
         format!(

@@ -2645,8 +2645,9 @@ fn commit_wip_in_place(cwd: &Path, reason: &str, landed: &str) -> Option<WipResc
     // Nobody is present, so no hook runs. A signing key that is not available
     // must never cost the work, so the second try goes unsigned.
     let commit = |config: &[&str]| {
-        crate::git_paths::hooks_off(&mut Command::new("git"))
+        Command::new("git")
             .current_dir(cwd)
+            .args(["-c", crate::git_paths::NO_HOOKS])
             .args(config)
             .args(["commit", "-q", "-m", &message])
             .status()
