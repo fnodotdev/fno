@@ -123,7 +123,7 @@ impl Job {
 /// What is left of the old job when a step fails.
 #[derive(Clone, Copy, PartialEq)]
 enum OldJob {
-    /// Maybe still listed with its old launch: the stop or the removal failed.
+    /// Maybe still listed with its old launch: the removal failed.
     Kept,
     /// Removed. A job listed now is the failed new launch.
     Gone,
@@ -451,8 +451,19 @@ fn way_back(
 
 /// Stop, remove, write the row, launch, look. Each failure has its way back.
 fn carry_out(home: &AgentsHome, step: &Move) -> i32 {
-    if let Err(why) = clear_saved_job(step) {
-        return bring_back(home, step, &why, OldJob::Kept);
+    match clear_saved_job(step) {
+        Ok(()) => {}
+        // The process can still leave, so this is no way back and no move.
+        Err(why @ StepError::StillHeld(_)) => {
+            eprintln!(
+                "fno agent resume: {name} did not move to {}: {why}. Its row is unchanged. \
+                 If the process leaves later, bring it back with: fno agent session resume {name}",
+                step.route,
+                name = step.name
+            );
+            return LAUNCH_UNCONFIRMED_EXIT;
+        }
+        Err(why) => return bring_back(home, step, &why, OldJob::Kept),
     }
     if let Err(why) = write_row(home, step, &step.now) {
         return bring_back(home, step, &why, OldJob::Gone);
@@ -833,8 +844,8 @@ fn saved_job(
 }
 
 /// How long a stopped process gets to leave. `claude stop` answers after half
-/// a second and the process is gone about a second later.
-const STOP_WAIT: Duration = Duration::from_secs(10);
+/// a second and the process is gone about a second later, so this is a cap.
+const STOP_WAIT: Duration = Duration::from_secs(30);
 
 /// Stop the job, wait until its process is gone, then take it off the list.
 fn clear_saved_job(step: &Move) -> Result<(), StepError> {
