@@ -11,7 +11,7 @@ here. Internal tracker ids from the original comments are dropped.
 
 `fno backlog update` reads the rows its change can move, not the whole graph. The code is `crates/fno-agent/src/backlog/write_scope.rs`.
 
-- **Rows that can change:** the node, the rows the call names, and the rows the node blocks. The ancestors of each count too. So does each child of those rows that has its own plan, because a parent takes its status from its children.
+- **Rows that can change:** the node, the rows the call names, and the rows the node blocks. The ancestors of each count too. So does each open row with a plan under them, at any depth, and the rows between. A parent takes its status from its children.
 - **Rows read as context:** the other children and the blockers of those rows. They feed the rollup and the readiness overlay. A context row never changes.
 - **Plans opened:** only for a row that can change. If a completion, deferral, lock, open execute row or PR outranks the plan, it stays closed.
 - **At the commit:** every row read must hold its version, and each parent must hold the same children. If one moved, the same small read runs again.

@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 /// Two epics under one mission, a blocker with dependents under both, a
 /// superseded row that still holds a dependent, a related peer with a child of
-/// its own, and one row no case touches.
+/// its own, one row no case touches, and two parents with a planned child: one
+/// parent has no plan, the other has its own.
 pub(crate) struct World {
     dir: tempfile::TempDir,
 }
@@ -15,7 +16,7 @@ impl World {
             dir: tempfile::tempdir().unwrap(),
         };
         for status in ["idea", "design", "ready"] {
-            for owner in ["bound", "free", "far"] {
+            for owner in ["bound", "free", "far", "deep", "mid", "low"] {
                 world.write_plan(owner, status, status);
             }
         }
@@ -65,6 +66,22 @@ impl World {
                 None,
                 json!({"plan_path": self.plan("far", "design")}),
             ),
+            row("x-0013", Some("x-0003"), json!({})),
+            row(
+                "x-0014",
+                Some("x-0013"),
+                json!({"plan_path": self.plan("deep", "design")}),
+            ),
+            row(
+                "x-0015",
+                Some("x-0003"),
+                json!({"plan_path": self.plan("mid", "design")}),
+            ),
+            row(
+                "x-0016",
+                Some("x-0015"),
+                json!({"plan_path": self.plan("low", "design")}),
+            ),
         ]
     }
 
@@ -75,17 +92,24 @@ impl World {
         let graph = home.join("graph.json");
         graph_store::seed_rows(&graph, &self.rows()).unwrap();
         for _ in 0..2 {
-            let (base_version, snapshot) = graph_store::read_snapshot(&graph).unwrap();
-            let input = MutateInput {
-                plan_rungs: Some(graph_store::plan_rungs(&snapshot.rows, None, None)),
-                entries: snapshot.rows,
-                canonical_path: None,
-                base_version,
-            };
-            graph_store::locked_mutate(&graph, input, Duration::from_secs(5)).unwrap();
+            whole_write(&graph, |_| {});
         }
         graph
     }
+}
+
+/// Edit and publish over every row and every plan, as each write once did.
+fn whole_write(graph: &Path, edit: impl Fn(&mut [Value])) {
+    let (base_version, snapshot) = graph_store::read_snapshot(graph).unwrap();
+    let mut entries = snapshot.rows;
+    edit(&mut entries);
+    let input = MutateInput {
+        plan_rungs: Some(graph_store::plan_rungs(&entries, None, None)),
+        entries,
+        canonical_path: None,
+        base_version,
+    };
+    graph_store::locked_mutate(graph, input, Duration::from_secs(5)).unwrap();
 }
 
 /// Every stored row, without the two fields that hold the write's own clock.
@@ -189,4 +213,24 @@ fn a_scoped_write_leaves_an_unrelated_plan_to_the_refresh() {
 
     refresh_plans(&graph, &[world.plan("far", "design")]);
     assert_eq!(status_of(&graph, "x-0012"), "ready");
+}
+
+#[test]
+fn a_scoped_write_rolls_up_a_plan_that_moved_two_levels_down() {
+    for (owner, moved, between) in [("deep", "x-0014", "x-0013"), ("low", "x-0016", "x-0015")] {
+        let world = World::new();
+        let (scoped, whole) = (world.graph("scoped"), world.graph("whole"));
+        assert_ne!(status_of(&scoped, "x-0003"), "ready");
+        world.write_plan(owner, "design", "ready");
+
+        let (input, snapshot) = held_write(&scoped, "x-000c");
+        graph_store::locked_mutate_snapshot(&scoped, input, snapshot, Duration::from_secs(5))
+            .unwrap();
+        whole_write(&whole, |rows| retitle(rows, "x-000c", "renamed"));
+
+        for id in [moved, between, "x-0003"] {
+            assert_eq!(status_of(&scoped, id), "ready", "{owner}: {id}");
+        }
+        assert_eq!(stored(&scoped), stored(&whole), "{owner}");
+    }
 }

@@ -2,10 +2,10 @@
 //!
 //! A light index of every row (ids and edges, no bodies) names them: the
 //! node, the rows the call refers to, the ancestors of each, the rows the node
-//! blocks, and each child of those that has a plan of its own. The other
-//! children and the blockers load as context, because the rollup and the
-//! readiness overlay read them. A context row never derives a status and never
-//! publishes.
+//! blocks, and every row between one of those and an open planned row at any
+//! depth under it. The other children and the blockers load as context, because
+//! the rollup and the readiness overlay read them. A context row never derives
+//! a status and never publishes.
 //!
 //! The answer is exact or absent. A token the index cannot name, a row carried
 //! verbatim, or a planner that refuses sends the write to the whole graph.
@@ -49,6 +49,8 @@ struct Edges {
     superseded_by: Option<String>,
     contained_in: Option<String>,
     plan_path: Option<String>,
+    /// A plan is bound and no completion, supersession or deferral outranks it.
+    open_plan: bool,
     blocked_by: Vec<String>,
     related: Vec<String>,
 }
@@ -69,7 +71,10 @@ impl Index {
         let mut rows: HashMap<String, Edges> = HashMap::new();
         let mut children: HashMap<String, Vec<String>> = HashMap::new();
         let mut nodes = connection.prepare(
-            "SELECT id, ordinal, parent_id, superseded_by, contained_in, plan_path FROM nodes",
+            "SELECT id, ordinal, parent_id, superseded_by, contained_in, plan_path,
+                    COALESCE(plan_path, '') <> '' AND completed_at IS NULL
+                    AND superseded_by IS NULL AND deferred_at IS NULL
+             FROM nodes",
         )?;
         let found = nodes.query_map([], |row| {
             Ok((
@@ -80,6 +85,7 @@ impl Index {
                     superseded_by: row.get(3)?,
                     contained_in: row.get(4)?,
                     plan_path: row.get(5)?,
+                    open_plan: row.get(6)?,
                     ..Edges::default()
                 },
             ))
@@ -208,6 +214,24 @@ impl Index {
         }
     }
 
+    /// Add each open planned row under a row of `derive`, and the rows between
+    /// the two. A plan can move with no graph write, and each parent on the way
+    /// up rolls up the answer: one frozen row would pass on an old status.
+    fn add_open_plans(&self, derive: &mut HashSet<String>) {
+        for (id, _) in self.rows.iter().filter(|(_, edges)| edges.open_plan) {
+            let mut path: Vec<&String> = Vec::new();
+            let mut current = Some(id);
+            while let Some(id) = current.filter(|id| !path.contains(id)) {
+                if derive.contains(id) {
+                    derive.extend(path.into_iter().cloned());
+                    break;
+                }
+                path.push(id);
+                current = self.rows.get(id).and_then(|edges| edges.parent.as_ref());
+            }
+        }
+    }
+
     fn add_descendants(&self, of: &str, load: &mut HashSet<String>) {
         let mut seen: HashSet<&str> = HashSet::new();
         let mut stack = vec![of];
@@ -240,15 +264,7 @@ impl Index {
         for dependent in self.dependents(&node) {
             self.climb(dependent, &mut derive);
         }
-        // A parent rolls up its children, and a child's plan can move with no
-        // graph write. Frozen, such a child would give the parent an old word.
-        let planned: Vec<String> = derive
-            .iter()
-            .flat_map(|id| self.kids(id))
-            .filter(|kid| self.has_plan(kid))
-            .cloned()
-            .collect();
-        derive.extend(planned);
+        self.add_open_plans(&mut derive);
 
         let mut load = derive.clone();
         for id in &derive {
@@ -283,12 +299,6 @@ impl Index {
 
     fn has(&self, id: &str) -> bool {
         self.rows.contains_key(id)
-    }
-
-    fn has_plan(&self, id: &str) -> bool {
-        self.rows
-            .get(id)
-            .is_some_and(|edges| edges.plan_path.is_some())
     }
 
     fn bound_to<'a>(&'a self, plan: &'a str) -> impl Iterator<Item = &'a String> {
