@@ -216,9 +216,9 @@ The md config row is retired. There are two keys: `attention.enabled` (default t
 
 ## Answer lanes
 
-No file answer records as `operator`. A file tick records `authority: file_edit` in the `attention_answer` row, and the `clear` that follows runs with no `--authority` flag. The durable row lands first, then the arm runs `clear`. If that clear times out, the row is already durable. The arm retries the clear and never writes a second row. First answer wins.
+No file answer records as `operator`. A file tick records `authority: file_edit` in the `attention_answer` row, and its decision records as [unproven](authorized-merge.md#which-answers-prove-the-user). The durable row lands first, then the arm runs `clear`. If that clear times out, the row is already durable. The arm retries the clear and never writes a second row. First answer wins.
 
-What a file answer can do: close the question, reach the asker, unblock the nodes in `blocks`. What it cannot do: become a standing decision, waive review coverage, supersede or retract a decision row. A law-grade answer from a phone stays a coordination ruling until the user confirms it in chat through `/fno:decide` or at a terminal.
+What a file answer can do: close the question, reach the asker, unblock the nodes in `blocks`. What it cannot do: become a standing decision, waive review coverage, supersede or retract a decision row. An unproven answer opens no gate until the user confirms it on the board, in chat through `/fno:decide` or at a terminal.
 
 ## Failure modes
 
@@ -237,13 +237,13 @@ A write or a chat read requires a bearer token that matches the `token_env` valu
 
 The door also serves `GET /v1`, a version document that lists every `/v1` route, and `GET /v1/chat/{harness}/{session_id}`, a WebSocket of one worker's chat events. Both take the same sink token. [chat-event-stream](chat-event-stream.md#the-app-route) has the frame shape and the two auth forms.
 
-An accepted answer appends the same `attention_answer` row the arm writes. The authority stays `sink`. The idempotency key and any Tailscale Serve identity header ride the row as provenance. The endpoint then runs the same `fno inbox outstanding clear` the mux overlay runs. First answer wins. A retry under the same `idempotency_key` replays the receipt and lands no second row. A different key lands a superseded marker that changes nothing. When a clear fails, the row stays durable. The question then needs a terminal close, and the arm retries its own lane.
+An accepted answer appends the same `attention_answer` row the arm writes. The authority stays `sink`. The idempotency key and any Tailscale Serve identity header ride the row as provenance. The endpoint then runs `fno inbox outstanding clear --unproven`. The decision is [unproven](authorized-merge.md#which-answers-prove-the-user), because a token identifies a sink and never a person. First answer wins. A retry under the same `idempotency_key` replays the receipt and lands no second row. A different key lands a superseded marker that changes nothing. When a clear fails, the row stays durable. The question then needs a terminal close, and the arm retries its own lane.
 
 ## The HQ page answer
 
 The question drawer on `/hq` answers in place. `POST /hq/answer/{id}?t=<token>` takes one of `{"option": n}`, `{"words": "..."}` or `{"done": true}`. A page cannot delegate: that key is refused. The route never writes a row itself. It starts the same door the mux uses, `fno agent fleet needs --answer <id> --sink command_page --email <login>`, so the writer stays `append_answer_row` and first answer wins.
 
-The row carries `sink: command_page`, `authority: sink`, `email`, `person` and `machine_id`. An invite has no name beyond the login, so `person` is the login. The reply ladder reads every unsuperseded row whatever its sink, so the arm clears the question and delivers on its next beat.
+The row carries `sink: command_page`, `authority: sink`, `email`, `person` and `machine_id`. An invite has no name beyond the login, so `person` is the login. The reply ladder reads every unsuperseded row whatever its sink, so the arm clears the question and delivers on its next beat. The decision is [unproven](authorized-merge.md#which-answers-prove-the-user). The bridge serves any request from this machine, so the login names a person and does not prove one.
 
 The refusals come in this order, and none starts a process. A bridge not bound to loopback gets 403. A bad token gets 401. An Origin that differs from Host gets 403. A bad body gets 400, an unknown question 404, and a failed invite check 403. The door refuses the rest with exit 2, and the route returns that line with 409. A second click on an answered question gets that 409, because the question is no longer open. It lands no second row.
 
@@ -285,7 +285,7 @@ Each beat runs the chat stage after the ntfy and webhook sinks. It posts a close
 
 A reply maps to its question by the thread or reply reference first. Otherwise a leading question id maps it, as in `q-9 2`. A message that maps to nothing gets one hint that lists the open ids. A single letter or digit picks an option, and any other text is words. `done` answers only a pin. An option not on the question is refused in the thread. The lane drops every message it sent itself. Telegram buttons carry `<id>:<n>`, and a tap answers like a reply.
 
-An accepted reply lands one `attention_answer` row through the shared writer, with `authority: sink` and `mapped_by: attention_chat`. The reply ladder then clears the question and resumes the asker, the same as every other lane. The lane replies with the receipt in the thread. A chat answer has the authority of a phone tap. It can close a question and reach the asker. It can never become a standing decision. A chat row's secret never authorizes the answer endpoint. The endpoint skips chat rows as it loads its bearer tokens.
+An accepted reply lands one `attention_answer` row through the shared writer, with `authority: sink` and `mapped_by: attention_chat`. The reply ladder then clears the question and resumes the asker, the same as every other lane. The lane replies with the receipt in the thread. A chat answer has the authority of a phone tap. It can close a question and reach the asker. It records as [unproven](authorized-merge.md#which-answers-prove-the-user), so it can never become a standing decision. A chat row's secret never authorizes the answer endpoint. The endpoint skips chat rows as it loads its bearer tokens.
 
 Discord needs Message Content Intent turned on for the bot. Without it Discord returns empty message text, and no reply can map. A BlueBubbles server without the Private API cannot thread its own sends, so the lane's replies post plain and name the question id. An inline reply the user makes still maps by its thread. Until questions move between machines, a channel carries the questions asked on its own machine.
 
@@ -315,4 +315,4 @@ The per-turn hook keeps one `seen.json` for the user, beside `items.json`. A tur
 
 ## Paired-device answers
 
-The remote gateway calls the existing needs door with `--sink remote --device <id>`. Its answer row carries the device ID and `authority: sink`. It never mints an operator decision or grants merge authority. Permission asks are refused. The delivery worker closes the matching question and sends the answer to its asker without creating an operator decision. A different answer cannot overwrite the standing answer. The first answer wins, and a later remote answer records a superseded marker.
+The remote gateway calls the existing needs door with `--sink remote --device <id>`. Its answer row carries the device ID and `authority: sink`. The gateway checked the device key, so the door records a trusted operator decision. The `answer` grant is not a merge grant. A device answer never grants a merge, lifts a dispatch hold, retracts a ruling or supersedes one. If the question asks for a merge or a retraction, the asker is told to ask again and have the user answer on the board. Permission asks are refused. The delivery worker closes the matching question and sends the answer to its asker. A different answer cannot overwrite the standing answer. The first answer wins, and a later remote answer records a superseded marker.

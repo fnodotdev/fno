@@ -416,11 +416,34 @@ fn attester_session() -> Option<String> {
         .then_some(id.attester_session_id)
 }
 
+/// The read the attestation uses, so one review carries one repo name.
+fn repo_name() -> Option<String> {
+    git_text(&["config", "--get", "remote.origin.url"])
+        .and_then(|url| crate::repo_identity::repo_identity_from_remote_url(&url))
+}
+
+/// The diff from the daemon, which records the receipt as it serves it. None
+/// leaves the local diff and its local receipt.
+fn brokered_diff(session: &str, scope: &Scope) -> Option<Vec<u8>> {
+    let objects = git_text(&[
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "objects",
+    ])?;
+    let ask = fno_agent::trust_broker::Ask::Diff {
+        session: session.to_string(),
+        repo: repo_name().unwrap_or_default(),
+        branch: scope.branch.clone(),
+        head: scope.head.clone(),
+        objects: objects.into(),
+    };
+    ask.read_diff()
+}
+
 /// The same receipt where no worker can write it.
 fn trust_receipt(receipt: &Receipt) {
-    // The read the attestation uses, so one review carries one repo name.
-    let repo = git_text(&["config", "--get", "remote.origin.url"])
-        .and_then(|url| crate::repo_identity::repo_identity_from_remote_url(&url));
+    let repo = repo_name();
     let envelope = serde_json::json!({
         "ts": chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         "type": "review_receipt",
@@ -500,9 +523,12 @@ pub fn run(args: &[OsString]) -> i32 {
         eprintln!("error: git gave no answer for the scoped diff");
         return 3;
     };
+    // Asked first, so what this session reads is what the daemon vouches for.
+    let bounded = fno_agent::trust_store::is_bounded();
+    let brokered = bounded.then(|| brokered_diff(&session, &scope)).flatten();
     let mut out = std::io::stdout().lock();
     if out
-        .write_all(&served.diff)
+        .write_all(brokered.as_deref().unwrap_or(&served.diff))
         .and_then(|()| out.flush())
         .is_err()
     {
@@ -522,7 +548,9 @@ pub fn run(args: &[OsString]) -> i32 {
         eprintln!("error: the diff was served but the receipt could not be recorded");
         return 3;
     }
-    trust_receipt(&receipt);
+    if !bounded {
+        trust_receipt(&receipt);
+    }
     eprintln!(
         "receipt: head {} base {} files {} sha256 {} branch {}",
         receipt.head,

@@ -96,12 +96,47 @@ Every worker can write `db/`, so a merge grant, a PR link or a user ruling found
 - A sandboxed worker's user ruling is refused, and nothing is recorded. The worker mails its lead the user's exact words.
 - The store keeper and the drain of queued rulings never write the trust store. Both read rows that a worker can write.
 - A review attestation, its read receipt and a finding resolve land in the `reviews` table. Each row has columns for its repo, node, branch, head and session. A reader matches on the columns and takes the verdict from the envelope. So the store refuses an envelope that names another subject than its columns.
-- A worker can write a question page and an answer row. A program that replays one closes the question and records no trusted ruling. `fno inbox outstanding clear --unproven` marks the replay.
+- A sandboxed codex worker asks the daemon to record its own review, finding resolve and PR link (`crates/fno-agent/src/gate/trust_broker.rs`). Such a row reads `recorded_by = broker`. It rests on rows already in the store, on GitHub's answer and on what the daemon computes. The rest of the request is a claim, and a claim can only make the daemon refuse.
+- The daemon serves the review diff itself and records the receipt. It reads the worker's git objects through its own bare store and checks each one against its name. No config, hook or attribute of the checkout loads. It judges the findings again. A worker's `pass` over a blocking finding is recorded as a fail.
+- A broker row is self-review. The session id in it stays a claim, because codex threads share one process. It proves that the diff was served and does not prove that it was read.
+- The daemon refuses a session that no spawner bound to the node. It has no request for a grant, a ruling, a waiver, a coverage row or a retraction. When it refuses or is down, the command warns and exits 0. The warning names how the lead records the row.
+- The codex hooks repeat a worker's own words and can run outside its sandbox. Their review rows and PR links go through the daemon too.
+- The lane that records an answer decides whether it counts as the user's. [Which answers prove the user](#which-answers-prove-the-user) lists the lanes.
 - `fno doctor update` copies the older rows once and prints each one. A grant with no launch record is left out. If the journal and the graph hold different words, the ruling is left out. `fno do state trust-copy --again` repeats the copy.
 
 No gate reads the store yet.
 
 The store protects a gate that runs outside the sandbox: the daemon, a lead or the user. It does not stop a worker that has no sandbox. It does not stop a sandboxed worker that runs the merge command itself, because that worker controls its own process.
+
+### Which answers prove the user
+
+| Lane | Process that records it | Decision |
+|---|---|---|
+| Question board in the mux or the app | the one the user answers in | trusted |
+| Paired device, `--sink remote` | the gateway, after it checks the device key | trusted, but opens no merge gate |
+| `fno inbox outstanding clear --answer` with no `--unproven` | the one that runs the command | trusted |
+| Question page edit | the daemon, from a file a worker can write | unproven |
+| Answer row in `questions.jsonl` with no decision | the daemon, from a row a worker can write | unproven |
+| Command page | the web bridge, which serves any request from this machine | unproven |
+| Telegram, Discord, BlueBubbles, ntfy and webhook | the daemon or the answer endpoint | unproven |
+| Chat answer relayed from another machine | the daemon, from a shared row | unproven |
+
+Unproven is the default. A request that does not say it is proven records as unproven, whatever authority it names.
+
+An unproven answer closes its question and reaches the asker. The mail says that fno cannot prove the user gave the answer. If a gate needs the answer, the asker asks again and the user answers on the board. The decision stores `authority_source: unproven`, and no gate that reads decisions accepts that value. It never lands at a merge-grant subject, never retracts a ruling and never supersedes one.
+
+A paired device proves the user, but its `answer` grant is not a merge grant. Its answer never lands at a merge-grant subject, lifts no dispatch hold, approves no state recovery, and never retracts or supersedes a ruling. If the question asks for a merge or a retraction, the decision stores `needs_board: true`. The mail then tells the asker to ask again on the board.
+
+A gate finds a ruling by its subject, and an answer lands at the node its question names. The asker types that node. If that text is not a node id, a device, chat or unproven answer lands at `question:<id>` instead. So text such as `merge-freeze:` or `pr-draft:` opens no gate.
+
+A trusted answer stores `proven: true`, and the same process then writes its row in the trust store. If that write fails, fno prints a warning and the field still reads `true`. So a gate must read the trust store, never this field. An answer given while the number store is away waits in a queue in `db/`, so it stores `proven: false`.
+
+An older answer has no `proven` field. Its stored text does not change. The listing prints `(operator, before proof)`, because many of these rows are the user's own and the row cannot tell. Until the gates read the trust store, they accept an older row as they did before.
+
+Two limits remain:
+
+- The proof is the refusal the operating system gives a sandboxed worker on `trust/`. A session with no sandbox can still run the answer command, and its answer reads as trusted.
+- The visual look check reads question page files, not decisions. A page edit still satisfies it.
 
 ## The head-scoped user merge grant
 

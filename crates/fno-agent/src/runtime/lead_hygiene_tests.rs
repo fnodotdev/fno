@@ -1,3 +1,17 @@
+// What these checks do not catch, so nobody reads a green run as cover for it:
+//
+// - A capability probe designed so it can only return yes. That is judgment,
+//   not an ordering property. A mechanical proxy would pass vacuously and
+//   report the failure as covered.
+// - A claim about state from a proxy: a PR's CI called "restarting" from a push
+//   without a read of `mergeable` (a conflicting PR runs no CI), or a commit
+//   credited to a worker because it sits in that worker's worktree. Check 1 is
+//   the right shape for these. The distilled term holds no such event to port
+//   it against.
+// - The harder one: an agent that DID read the code, then asserted a cause from
+//   it with no experiment to falsify it. Every citation is accurate and the
+//   conclusion is still false. Check 1 fires only on a claim with no read.
+
 use super::*;
 
 const LEAD: &str = include_str!("../../tests/fixtures/lead/lead-2026-08-05.json");
