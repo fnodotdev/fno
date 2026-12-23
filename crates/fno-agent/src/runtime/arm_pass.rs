@@ -252,32 +252,32 @@ pub(crate) fn gaps() -> Vec<(&'static str, Duration, Duration)> {
 // Wake jobs keep their normal cadence until a pass spends more than its
 // 0.1-core allowance. The cooldown charges child launches as well as CPU.
 fn wake_gap(name: &str, interval: Duration, cost_ns: u64) -> Duration {
-    interval
-        .max(Duration::from_secs_f64(cost_ns as f64 / 1e9 / 0.1))
-        .min(ceiling(name, interval))
+    let gap = interval.max(Duration::from_secs_f64(cost_ns as f64 / 1e9 / 0.1));
+    ceiling(name, interval).map_or(gap, |longest| gap.min(longest))
 }
 
-/// The longest a slowed job waits, whatever its last pass cost. Without it
-/// one costly pass switches a job off for hours.
-fn ceiling(name: &str, interval: Duration) -> Duration {
+/// The longest a slowed job waits where someone waits on it, whatever its
+/// last pass cost: one costly pass otherwise switches it off for hours. `None`
+/// leaves the gap to the job's share.
+fn ceiling(name: &str, interval: Duration) -> Option<Duration> {
     const MINUTE: Duration = Duration::from_secs(60);
-    const TEN_MINUTES: Duration = Duration::from_secs(600);
     let longest = match name {
         "ci_tier" | "merge_queue" => interval.saturating_mul(2),
         // One pass spends most of a minute's worth of the daemon's whole
         // target, so a one minute ceiling would cost more than it returns.
-        "ci_cadence" => TEN_MINUTES,
+        "ci_cadence" => Duration::from_secs(600),
         // These carry questions and answers to and from the user.
         "attention_arm" | "question_stamp" | "question_probe" | "question_judge"
         | "question_sweep" => MINUTE,
         _ if lane(name) == Lane::Wake => MINUTE,
-        _ => interval.saturating_mul(4).max(TEN_MINUTES),
+        _ => return None,
     };
-    longest.max(interval)
+    Some(longest.max(interval))
 }
 
 fn gap_for(name: &str, interval: Duration, cost_ns: u64, rate: f64) -> Duration {
-    Duration::from_secs_f64(cost_ns as f64 / 1e9 / rate).min(ceiling(name, interval))
+    let gap = Duration::from_secs_f64(cost_ns as f64 / 1e9 / rate);
+    ceiling(name, interval).map_or(gap, |longest| gap.min(longest))
 }
 
 pub(crate) struct Gate {
@@ -564,7 +564,7 @@ mod tests {
     }
 
     #[test]
-    fn no_slowed_job_waits_past_its_ceiling() {
+    fn a_job_someone_waits_on_never_waits_past_its_ceiling() {
         for name in ["ci_tier", "merge_queue"] {
             assert_eq!(
                 gap_for(name, Duration::from_secs(180), 30_000_000_000, 0.001),
@@ -579,9 +579,8 @@ mod tests {
             ("attention_arm", 30, 60),
             ("question_stamp", 1, 60),
             ("question_judge", 3_600, 3_600),
-            ("fleet_beacon", 60, 600),
-            ("retirement_sweep", 180, 720),
-            ("pr_idle", 900, 3_600),
+            // Nobody waits on this one, so its share alone sets the gap.
+            ("retirement_sweep", 180, 500_000),
         ] {
             assert_eq!(
                 gap_for(name, Duration::from_secs(interval), 500_000_000_000, 0.001),

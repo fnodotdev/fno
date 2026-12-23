@@ -817,8 +817,14 @@ fn git_discovery_redirected() -> bool {
 /// saturated the per-user process table. Git stops at a filesystem boundary by
 /// default; so does this walk, handing the question back to git there.
 fn probe_repo(cwd: &Path) -> RepoProbe {
-    if !cwd.is_absolute() || !cwd.is_dir() {
+    if !cwd.is_absolute() {
         return RepoProbe::Unsure;
+    }
+    match std::fs::metadata(cwd) {
+        Ok(meta) if meta.is_dir() => {}
+        // git cannot enter a folder that is gone, so a fork answers nothing.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return RepoProbe::NoRepo,
+        _ => return RepoProbe::Unsure,
     }
     // Real path first: a symlinked cwd must climb its target's ancestors, not
     // the link's, or a repo above the target reads as no repo at all.
