@@ -1930,7 +1930,9 @@ fn run_pass(
                 }
             }
         }
-        let _ = std::fs::remove_file(&path);
+        if let Err(e) = std::fs::remove_file(&path) {
+            eprintln!("burn-watch: state remove refused: {e}");
+        }
     }
     crate::tick_ledger::emit_tick(
         &journal,
