@@ -630,16 +630,18 @@ fn trusted_answers(home: &std::path::Path) -> Vec<(String, String)> {
     let Ok(store) = rusqlite::Connection::open(home.join("trust/trust.db")) else {
         return Vec::new();
     };
-    store
+    let mut statement = store
         .prepare(
             "SELECT json_extract(envelope, '$.data.question_id'),
                     json_extract(envelope, '$.data.decision') FROM rulings",
         )
-        .unwrap()
+        .unwrap();
+    let answers = statement
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
         .unwrap()
         .collect::<Result<_, _>>()
-        .unwrap()
+        .unwrap();
+    answers
 }
 
 /// The board proves the user and the command page does not. A process that
