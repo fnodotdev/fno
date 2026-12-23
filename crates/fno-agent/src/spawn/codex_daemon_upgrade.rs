@@ -388,17 +388,24 @@ async fn verify_after_restart(
             missing_ids: Vec::new(),
         };
     }
-    let post = match snapshot_threads(&adapter.control_socket()).await {
-        Ok(post) => post,
-        Err(reason) => {
-            return UpgradeOutcome::Failed {
-                reason,
-                threads: snapshot,
-                missing_ids: Vec::new(),
+    let deadline = std::time::Instant::now() + THREAD_RECOVERY;
+    let missing = loop {
+        let post = match snapshot_threads(&adapter.control_socket()).await {
+            Ok(post) => post,
+            Err(reason) => {
+                return UpgradeOutcome::Failed {
+                    reason,
+                    threads: snapshot,
+                    missing_ids: Vec::new(),
+                }
             }
+        };
+        let missing = missing_ids(&snapshot, &post);
+        if missing.is_empty() || std::time::Instant::now() >= deadline {
+            break missing;
         }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     };
-    let missing = missing_ids(&snapshot, &post);
     if swap == Swap::Rebirth {
         let login = read_login(&adapter.control_socket()).await;
         report(&login);
@@ -442,6 +449,10 @@ mod tests;
 /// The vendor drains the old server for as long as its settings allow, 300 s
 /// at most, then starts the next. A kill in between leaves no server at all.
 const VENDOR_SWAP_SECS: u64 = 420;
+
+/// The new server answers `initialize` before it has loaded its saved threads
+/// back. Measured on codex 0.180.0: none listed at once, all within 9 s.
+const THREAD_RECOVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The one provider setting `bootstrap` overwrites instead of keeping.
 #[derive(Default, serde::Deserialize)]

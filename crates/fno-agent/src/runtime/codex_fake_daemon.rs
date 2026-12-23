@@ -505,6 +505,17 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                     }}),
                 }
             }
+            // A reborn server lists no thread on its first answer.
+            Some("thread/loaded/list")
+                if behavior.login.is_some()
+                    && behavior
+                        .upgrade_marker
+                        .as_ref()
+                        .is_some_and(|(marker, _)| home.join(marker).exists())
+                    && std::fs::create_dir(home.join("recovering")).is_ok() =>
+            {
+                json!({"id": id, "result": {"data": [], "nextCursor": null}})
+            }
             Some("thread/loaded/list") => json!({"id": id, "result": {
                 "data": loaded_ids_now(&behavior.loaded_ids, &behavior.thread_id, archived),
                 "nextCursor": null
