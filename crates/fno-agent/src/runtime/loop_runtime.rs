@@ -574,12 +574,13 @@ impl Journal {
         if self.global_path != self.project_path {
             paths.push(self.global_path.clone());
         }
+        // The project journal holds the whole fleet's terminations.
+        let query = crate::event_store::EventQuery {
+            session_id: Some(session_key.to_string()),
+            ..crate::event_store::EventQuery::of_types(&["termination"])
+        };
         for path in paths {
-            let text = crate::event_store::journal_text_checked(
-                &path,
-                &crate::event_store::EventQuery::of_types(&["termination"]),
-            )
-            .map_err(|err| {
+            let text = crate::event_store::journal_text_checked(&path, &query).map_err(|err| {
                 LoopError::Journal(format!("could not read journal {}: {err}", path.display()))
             })?;
             match last_termination(&text, &path, session_key, true) {
