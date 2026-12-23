@@ -370,6 +370,24 @@ wait_for_log_line "backlog reconcile --json" \
 pass "render: legacy result is left intact and the reconcile still fires"
 
 # ============================================================================
+# AC: a retro sentinel the background job has yet to reach is routine, so it
+# never spends a line in every session. One a day old means a stuck harvest.
+# ============================================================================
+log "retro: fresh sentinel silent, day-old sentinel surfaced"
+REPO_RP="$WORK/repo-retro"; mkdir -p "$REPO_RP/.fno" "$WORK/retro-pending"
+git -C "$REPO_RP" init -q
+touch "$REPO_RP/.fno/.reconcile-stamp"
+echo '{}' > "$WORK/retro-pending/x-new.json"
+OUT=$(CLAUDE_PROJECT_DIR="$REPO_RP" RETRO_PENDING_DIR="$WORK/retro-pending" bash "$HOOK" 2>/dev/null)
+grep -q "retro:" <<<"$OUT" && fail "retro: a fresh sentinel was surfaced (got: $OUT)"
+echo '{}' > "$WORK/retro-pending/x-old.json"
+touch -t 202001010000 "$WORK/retro-pending/x-old.json"
+OUT=$(CLAUDE_PROJECT_DIR="$REPO_RP" RETRO_PENDING_DIR="$WORK/retro-pending" bash "$HOOK" 2>/dev/null)
+grep -q "retro: 1 sentinel(s) not harvested" <<<"$OUT" \
+    || fail "retro: a day-old sentinel was not surfaced (got: $OUT)"
+pass "retro: only a sentinel past 24 hours is surfaced"
+
+# ============================================================================
 # AC: _reconcile_mtime must return DIGITS on either stat dialect.
 # GNU `stat -f` is --file-system, not a format flag, so `stat -f %m FILE`
 # SUCCEEDS on Linux and prints a block starting `  File: ...`. A BSD-first
