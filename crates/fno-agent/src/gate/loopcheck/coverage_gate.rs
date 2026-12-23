@@ -21,7 +21,7 @@ use super::*;
 use crate::authorized_merge::step_timer::timed;
 use crate::authorized_merge::Probes;
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
-use crate::pr_status::reviews::{lane_start, payload_is_code, read_review_coverage, LaneStart};
+use crate::pr_status::reviews::{lane_start, payload_read, read_review_coverage, LaneStart};
 use serde_json::{json, Value};
 use std::io::Read;
 
@@ -83,13 +83,63 @@ fixing it and letting the next review cover the fix delta";
 /// person is owed whatever the budget says. Value-neutral: ui and always
 /// read the same sentence, because the satisfier (a fresh non-author
 /// APPROVED review) is identical for both.
-const HUMAN_APPROVAL_SENTENCE: &str = "the person gate (config.review.human) \
+pub(crate) const HUMAN_APPROVAL_SENTENCE: &str = "the person gate (config.review.human) \
 requires a person's GitHub approval of this head and none is in; a person can \
 approve from the terminal with `fno mux app approve <pr>` or on the PR's \
 GitHub page (the review-round cap does not discharge this gate; the lever is \
 config.review.human)";
 
 const TRUNCATED_KEY: &str = "(truncated remainder)";
+
+/// The override valve's word for a label read that failed.
+const LABEL_UNREAD: &str = "the coverage-override label could not be read";
+
+/// What the overlay needs from a refused verdict: the head a waiver must
+/// name, whether a hard finding blocks the standing waiver, and the record
+/// the refusal rests on that could not be read.
+struct Refusal {
+    head: String,
+    hard: bool,
+    unread: Option<String>,
+}
+
+/// The review record a refusal rests on that did not answer, or None when
+/// every one did. A failed read is not a missing review: the row word
+/// `unknown`, a recompute that could not run, and a recomputed row with no
+/// posture all say the instrument failed.
+fn unread_record(
+    row: &Value,
+    recompute_note: &str,
+    reviews_note: &str,
+    payload_unread: bool,
+    label_unread: bool,
+) -> Option<String> {
+    let word = obj_field(row, "coverage")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if !matches!(word, "covered" | "uncovered") {
+        return Some("the review record could not be read".to_string());
+    }
+    if recompute_note.starts_with("recompute unavailable") {
+        return Some("the review record could not be recomputed at this head".to_string());
+    }
+    if word == "covered"
+        && recompute_note == "recomputed"
+        && !obj_field(row, "review_posture").is_some_and(Value::is_object)
+    {
+        return Some(
+            "the review posture could not be read (`fno doctor update` refreshes the binary)"
+                .to_string(),
+        );
+    }
+    if !reviews_note.is_empty() {
+        return Some(reviews_note.to_string());
+    }
+    if payload_unread {
+        return Some("the PR's file list could not be read".to_string());
+    }
+    label_unread.then(|| LABEL_UNREAD.to_string())
+}
 
 /// The disposition refusal sentence: the key list and the standing
 /// fix-delta remedy, with one exact-fix clause appended per diagnosed
@@ -166,20 +216,17 @@ fn pr_author_login<P: Probes>(probes: &P, cwd: &Path, pr: u64) -> Option<String>
         .filter(|s| !s.is_empty())
 }
 
-/// Whether the PR carries the `coverage-override` label. One read; a failed
-/// read answers false and the valve stays shut (an unreadable label state
+/// Whether the PR carries the `coverage-override` label. One read; None is a
+/// failed read, and the valve stays shut on it (an unreadable label state
 /// must not open it). The plain `--json labels` spelling, parsed here: the
 /// oracle read the label the same way, and the fixture keys its scripted
 /// answers by the oracle's call ordinals, so a server-side `--jq` filter
 /// would desync every later plain-view read (the refs read) by one.
-fn pr_has_override_label<P: Probes>(probes: &P, cwd: &Path, pr: u64) -> bool {
+fn pr_has_override_label<P: Probes>(probes: &P, cwd: &Path, pr: u64) -> Option<bool> {
     let args = crate::gate::gh_files_cache::pr_view_args(pr, "labels");
     match probes.run_gh(cwd, &args) {
         Ok((true, output)) => {
-            let parsed: Value = match serde_json::from_str(&output) {
-                Ok(v) => v,
-                Err(_) => return false,
-            };
+            let parsed: Value = serde_json::from_str(&output).ok()?;
             parsed
                 .pointer("/labels")
                 .and_then(Value::as_array)
@@ -188,9 +235,8 @@ fn pr_has_override_label<P: Probes>(probes: &P, cwd: &Path, pr: u64) -> bool {
                         .iter()
                         .any(|l| l.get("name").and_then(Value::as_str) == Some("coverage-override"))
                 })
-                .unwrap_or(false)
         }
-        _ => false,
+        _ => None,
     }
 }
 
@@ -228,8 +274,10 @@ fn override_label_actor<P: Probes>(probes: &P, cwd: &Path, pr: u64) -> Option<St
 /// fail-closed. Who applied the label is named in every arm: the receipt
 /// survives both verdicts.
 fn override_valve<P: Probes>(probes: &P, cwd: &Path, pr: u64) -> (bool, String, String) {
-    if !pr_has_override_label(probes, cwd, pr) {
-        return (false, String::new(), String::new());
+    match pr_has_override_label(probes, cwd, pr) {
+        Some(true) => {}
+        Some(false) => return (false, String::new(), String::new()),
+        None => return (false, String::new(), LABEL_UNREAD.to_string()),
     }
     let Some(actor) = override_label_actor(probes, cwd, pr) else {
         return (
@@ -579,7 +627,7 @@ skills/review/scripts/emit-attestation.sh <reviewer>`; {EMIT_SHAPE})"
 /// The sized self-review invocation for a refusal, or None when the render
 /// is unsized (no merge-base against the default branch) or unavailable.
 /// Advisory text; a broken render reads as the levelless line.
-fn sized_self_review_hint(cwd: &Path) -> Option<String> {
+pub(crate) fn sized_self_review_hint(cwd: &Path) -> Option<String> {
     let root = git_toplevel(cwd)?;
     let (result, _harness) = crate::review_capability::render_self_review_invocation(
         None,
@@ -622,14 +670,14 @@ fn git_origin_slug(cwd: &Path) -> Option<String> {
 }
 
 /// The evidence-only verdict: everything but the operator-law overlay. The
-/// second tuple element carries `(head, hard)` on every path the overlay may
+/// second tuple element carries the [`Refusal`] on every path the overlay may
 /// consult, None on the covered/unanswered early returns that never need it.
 fn ordinary_verdict<P: Probes>(
     probes: &P,
     cwd: &Path,
     pr: u64,
     recompute: bool,
-) -> (GateVerdict, Option<(String, bool)>) {
+) -> (GateVerdict, Option<Refusal>) {
     let none = |state, note: &str| {
         (
             GateVerdict {
@@ -666,14 +714,16 @@ fn ordinary_verdict<P: Probes>(
     let (facts, lane_required) = std::thread::scope(|scope| {
         let payload = (lane == LaneStart::PayloadDecides).then(|| {
             scope.spawn(crate::runtime::arm_pass::inherit_work(|| {
-                timed("coverage: review_lane", || payload_is_code(cwd, pr, None))
+                timed("coverage: review_lane", || payload_read(cwd, pr, None))
             }))
         });
         let facts = probes.pr_facts(cwd, Some(pr));
+        // An unread file list keeps the lane: a failed read never lifts it.
         let required = payload.is_none_or(|probe| {
             probe
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                .unwrap_or(true)
         });
         (facts, required)
     });
@@ -715,17 +765,26 @@ fn ordinary_verdict<P: Probes>(
     // floor on a lane-less install whose payload is code. The floor arm
     // rides the same predicate the lane read just answered, so a PR that
     // entered the gate at all paid at most one payload probe.
-    let code_review_required = inputs.code_review_configured
-        || (!inputs.lane_configured
-            && !inputs.code_review_configured
-            && inputs.self_review_floor_on
-            && crate::loopcheck::self_review_floor_applies(
-                inputs.author_harness.as_deref(),
-                inputs.author_harness_pinned_none,
-            )
-            && timed("coverage: payload_is_code", || {
-                crate::pr_status::reviews::payload_is_code(cwd, pr, Some(&head))
-            }));
+    let floor_asks = !inputs.lane_configured
+        && !inputs.code_review_configured
+        && inputs.self_review_floor_on
+        && crate::loopcheck::self_review_floor_applies(
+            inputs.author_harness.as_deref(),
+            inputs.author_harness_pinned_none,
+        );
+    let floor_payload = floor_asks.then(|| {
+        timed("coverage: payload_is_code", || {
+            payload_read(cwd, pr, Some(&head))
+        })
+    });
+    let code_review_required =
+        inputs.code_review_configured || floor_payload.is_some_and(|read| read.unwrap_or(true));
+    // Where the payload alone keeps the lane on, a docs answer here means the
+    // first read failed or a push landed between the two: neither settled it.
+    let payload_unread = floor_payload.is_some_and(|read| match read {
+        None => true,
+        Some(code) => !code && lane == LaneStart::PayloadDecides,
+    });
     // The coverage row and the journal text read independent sources (gh
     // and the event stores), so they overlap instead of summing.
     let (row_value, events_text) = std::thread::scope(|scope| {
@@ -856,6 +915,20 @@ fn ordinary_verdict<P: Probes>(
         parts.join("; ")
     };
     let spent = rounds >= max_rounds || row_spent;
+    let unread = unread_record(
+        &row_value,
+        &recompute_note,
+        &unread_note,
+        payload_unread,
+        override_refusal == LABEL_UNREAD,
+    );
+    let refused = move |head: String| {
+        Some(Refusal {
+            head,
+            hard: waiver_hard,
+            unread,
+        })
+    };
     if let Some(posture_text) = posture_holds(posture.as_deref(), covered, spent) {
         return (
             GateVerdict {
@@ -864,7 +937,7 @@ fn ordinary_verdict<P: Probes>(
                 covered_head: String::new(),
                 note: join_notes(None),
             },
-            Some((head, waiver_hard)),
+            refused(head),
         );
     }
     // Reaching the cap DISCHARGES the review obligation - it does not fail
@@ -919,7 +992,7 @@ PR merges on green CI; the operator lever is config.review.max_rounds"
                     covered_head: String::new(),
                     note,
                 },
-                Some((head, waiver_hard)),
+                refused(head),
             );
         }
         let covered_head = row_value
@@ -957,7 +1030,7 @@ PR merges on green CI; the operator lever is config.review.max_rounds"
                 covered_head: String::new(),
                 note,
             },
-            Some((head, waiver_hard)),
+            refused(head),
         );
     }
     let hint = sized_self_review_hint(cwd);
@@ -1015,7 +1088,7 @@ code-review attestation"
             covered_head: String::new(),
             note,
         },
-        Some((head, waiver_hard)),
+        refused(head),
     )
 }
 
@@ -1076,7 +1149,7 @@ fn read_reviews_payload<P: Probes>(probes: &P, cwd: &Path, pr: u64) -> Result<Ve
 /// that could not answer, and never permission either.
 pub(crate) fn verdict<P: Probes>(probes: &P, cwd: &Path, pr: u64, recompute: bool) -> GateVerdict {
     let (verdict, waiver_inputs) = ordinary_verdict(probes, cwd, pr, recompute);
-    let Some((head, hard)) = waiver_inputs else {
+    let Some(Refusal { head, hard, unread }) = waiver_inputs else {
         return verdict;
     };
     if verdict.state != GateState::Refused {
@@ -1107,6 +1180,14 @@ pub(crate) fn verdict<P: Probes>(probes: &P, cwd: &Path, pr: u64, recompute: boo
             refusal: String::new(),
             covered_head: String::new(),
             note: "operator waiver authority unknown (decision probe)".to_string(),
+        };
+    }
+    if let Some(what) = unread {
+        return GateVerdict {
+            state: GateState::Unanswered,
+            refusal: String::new(),
+            covered_head: String::new(),
+            note: refusal_line(&what, &verdict.note),
         };
     }
     verdict

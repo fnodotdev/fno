@@ -58,6 +58,10 @@ struct Fake {
     /// The coverage verdict's exit for the PR under decision, armed into
     /// `coverage_verdict`; None reads 0.
     coverage_exit: Option<i32>,
+    /// Coverage reads that answer unread before `coverage_exit` does, and the
+    /// reads made, so a test can prove the one retry.
+    coverage_unread: usize,
+    coverage_reads: Cell<usize>,
     /// The `fno backlog decisions` exit and stdout the head-grant read
     /// gets. `None` exit reads 0; `None` stdout reads empty (malformed).
     decisions_exit: Option<i32>,
@@ -486,7 +490,14 @@ impl Probes for Fake {
         _pr: u64,
     ) -> crate::loopcheck::coverage_gate::GateVerdict {
         use crate::loopcheck::coverage_gate::{GateState, GateVerdict};
-        let (state, refusal, note) = match self.coverage_exit {
+        let read = self.coverage_reads.get();
+        self.coverage_reads.set(read + 1);
+        let answer = if read < self.coverage_unread {
+            Some(4)
+        } else {
+            self.coverage_exit
+        };
+        let (state, refusal, note) = match answer {
             None | Some(0) => (GateState::Covered, "", ""),
             Some(3) => (
                 GateState::Refused,
@@ -1043,7 +1054,7 @@ fn an_unreadable_body_or_graph_refuses_to_assume_bound() {
 fn process_conditions_warn_on_merge_arm_and_preview_pending_holds() {
     for code in [
         "review_in_flight",
-        "review_coverage_uncovered",
+        "review_coverage_unknown",
         "posture_floor",
         "ci_pending",
         "ci_error",
@@ -1057,7 +1068,7 @@ fn process_conditions_warn_on_merge_arm_and_preview_pending_holds() {
             "review_in_flight" => {
                 fake.review_hold = Some(ProbeOutcome::Inconclusive("unreadable review".into()))
             }
-            "review_coverage_uncovered" => fake.coverage_exit = Some(3),
+            "review_coverage_unknown" => fake.coverage_exit = Some(4),
             "posture_floor" => fake.floor = Some("below review floor".into()),
             code if code.starts_with("architect_") => {
                 fake.architect = Some(Blocker::unknown(code, "reader evidence"))
@@ -1110,11 +1121,92 @@ fn process_conditions_warn_on_merge_arm_and_preview_pending_holds() {
     }
 }
 
+/// PR 1523 merged with one review and 108 changed lines after it. The merge,
+/// the arm and the status preview all hold that head, no `gh` call leaves the
+/// door, and the reason names one command. A review running at the head holds
+/// the same way.
 #[test]
-fn missing_coverage_keeps_the_head_pin_and_unreadable_pins_refuse() {
+fn an_unfinished_review_holds_every_merge_path() {
+    let head = open_facts().head_sha;
+    let running = |at: &str| {
+        Some(ProbeOutcome::Refused(format!(
+            "review_in_flight: a review is in flight on feature/x: held by review-session:s1 at {at}. \
+             Merging now ships the code the review is still fixing. Clear it with \
+             `fno do pr review-hold release --branch feature/x` once the review has landed its findings."
+        )))
+    };
+    let held = [
+        (
+            "review_coverage_uncovered",
+            "/fno:review",
+            Fake {
+                coverage_exit: Some(3),
+                ..clean()
+            },
+        ),
+        (
+            "review_in_flight",
+            "fno do pr review-hold release --branch feature/x",
+            Fake {
+                review_hold: running(&head),
+                ..clean()
+            },
+        ),
+    ];
+    for (code, command, fake) in &held {
+        for effect in [Effect::Merge, Effect::Arm] {
+            for authority in [None, Some("durable_grant".to_string())] {
+                let outcome = run(
+                    fake,
+                    &Request {
+                        authority,
+                        ..request(effect)
+                    },
+                );
+                assert_eq!(outcome.word(), "held", "{code}: {outcome:?}");
+                assert!(outcome.detail().starts_with(code), "{outcome:?}");
+                assert!(outcome.detail().contains(command), "{outcome:?}");
+            }
+        }
+        let calls = fake.gh_calls.borrow();
+        let pin = "--match-head-commit";
+        assert!(!calls.iter().flatten().any(|a| a == pin), "{code}");
+        drop(calls);
+        let blockers = preview_blockers(fake, &preview_request(7));
+        assert!(blockers.iter().any(|b| b.code == *code), "{blockers:?}");
+    }
+
+    // A review of an older head says nothing about this one: the coverage
+    // verdict decides, so the hold only warns.
+    let older = Fake {
+        review_hold: running("def456"),
+        ..clean()
+    };
+    let outcome = run(&older, &request(Effect::Merge));
+    assert_eq!(outcome.word(), "merged", "{outcome:?}");
+    assert!(outcome
+        .warnings()
+        .iter()
+        .any(|w| w.code == "review_in_flight"));
+
+    // One failed read is retried, and the retry's answer decides.
+    for (exit, word) in [(None, "merged"), (Some(3), "held")] {
+        let flaky = Fake {
+            coverage_unread: 1,
+            coverage_exit: exit,
+            ..clean()
+        };
+        let outcome = run(&flaky, &request(Effect::Merge));
+        assert_eq!(outcome.word(), word, "{outcome:?}");
+        assert!(outcome.warnings().is_empty(), "{outcome:?}");
+    }
+}
+
+#[test]
+fn unread_coverage_keeps_the_head_pin_and_unreadable_pins_refuse() {
     for (effect, expected) in [(Effect::Merge, "merged"), (Effect::Arm, "armed")] {
         let fake = Fake {
-            coverage_exit: Some(3),
+            coverage_exit: Some(4),
             ..clean()
         };
         let outcome = run(&fake, &request(effect));
@@ -1122,7 +1214,7 @@ fn missing_coverage_keeps_the_head_pin_and_unreadable_pins_refuse() {
         assert!(outcome
             .warnings()
             .iter()
-            .any(|w| w.code == "review_coverage_uncovered"));
+            .any(|w| w.code == "review_coverage_unknown"));
         assert!(fake.gh_calls.borrow().iter().any(|args| args
             .windows(2)
             .any(|pair| matches!(pair, [flag, pin] if flag == "--match-head-commit" && pin == "abc123"))));

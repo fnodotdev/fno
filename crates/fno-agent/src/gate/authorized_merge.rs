@@ -922,9 +922,9 @@ fn decide_with_warnings<P: Probes>(
     }
 
     let mut checks = probes.checks_read(cwd, facts.number);
-    let (evidence, visual_hold) = decision_warnings(probes, request, &facts, &checks);
+    let (evidence, holds) = decision_warnings(probes, request, &facts, &checks);
     *warnings = evidence;
-    if let Some(blocker) = visual_hold {
+    if let Some(blocker) = holds.into_iter().next() {
         return Err(Outcome::Held {
             reason: blocker.detail,
             warnings: Vec::new(),
@@ -946,9 +946,9 @@ fn decide_with_warnings<P: Probes>(
     };
     if request.effect != Effect::Preview && (reader_needed || checks.verdict == "unknown") {
         checks = probes.checks_read(cwd, facts.number);
-        let (evidence, hold) = decision_warnings(probes, request, &facts, &checks);
+        let (evidence, holds) = decision_warnings(probes, request, &facts, &checks);
         *warnings = evidence;
-        if let Some(blocker) = hold {
+        if let Some(blocker) = holds.into_iter().next() {
             return Err(Outcome::Held {
                 reason: blocker.detail,
                 warnings: Vec::new(),
@@ -1486,10 +1486,8 @@ pub(crate) fn preview_walk_with<P: Probes>(
         },
         None => probes.checks_read(cwd, facts.number),
     });
-    let (mut warnings, visual_hold) = process_warnings(probes, request, facts, checks);
-    if let Some(blocker) = visual_hold {
-        blockers.push(blocker);
-    }
+    let (mut warnings, holds) = process_warnings(probes, request, facts, checks);
+    blockers.extend(holds);
     // Preview parity with the merge door: the docs hold is not
     // a read receipt. The warning stays so the receipt still renders it;
     // the blocker is what `fno do pr status` ready reads, and it names
@@ -1508,7 +1506,11 @@ pub(crate) fn preview_walk_with<P: Probes>(
     let repo_root_path = repo_root(cwd);
     let (coverage_blocker, waiver) = crate::merge_gates::coverage_gate(probes, cwd, facts.number);
     if let Some(blocker) = coverage_blocker {
-        warnings.push(Warning::from(blocker));
+        if crate::merge_gates::review_holds_merge(&blocker.code) {
+            blockers.push(blocker);
+        } else {
+            warnings.push(Warning::from(blocker));
+        }
     }
     if let Some(blocker) = probes.architect_evidence(cwd, facts, false, &warnings) {
         if crate::merge_architect::holds(&blocker) {
@@ -1622,18 +1624,21 @@ pub(crate) fn preview_walk_with<P: Probes>(
     }
 }
 
+/// The evidence both walks collect: warnings, and the holds in the order the
+/// merge door raises them.
 fn process_warnings<P: Probes>(
     probes: &P,
     request: &Request,
     facts: &PrFacts,
     checks: &ChecksRead,
-) -> (Vec<Warning>, Option<Blocker>) {
+) -> (Vec<Warning>, Vec<Blocker>) {
     let cwd = request.cwd.as_path();
     let mut warnings = Vec::new();
+    let mut holds = Vec::new();
     if let Some(reason) = probes.posture_floor_block(cwd) {
         warnings.push(Warning::new("posture_floor", reason));
     }
-    let review = if request.effect == Effect::Preview {
+    let mut review = if request.effect == Effect::Preview {
         match &request.supplied_review_hold {
             Some(None) => ProbeOutcome::Clear,
             Some(Some(reason)) => ProbeOutcome::Refused(reason.clone()),
@@ -1642,8 +1647,24 @@ fn process_warnings<P: Probes>(
     } else {
         probes.review_hold(cwd, facts.number)
     };
+    // An unread hold record is read once more before it is reported unread.
+    let unread = match &review {
+        ProbeOutcome::Inconclusive(_) => true,
+        ProbeOutcome::Refused(reason) => crate::pr_status::reviews::review_hold_unread(reason),
+        ProbeOutcome::Clear => false,
+    };
+    if unread {
+        std::thread::sleep(crate::merge_gates::REVIEW_RETRY_PAUSE);
+        review = probes.review_hold(cwd, facts.number);
+    }
+    // A review still running at this head has not finished. The other words
+    // of the probe (an older head, a dirty worktree, an unread hold) warn.
     if let Some(reason) = review.fail_closed() {
-        warnings.push(Warning::new("review_in_flight", reason));
+        if crate::pr_status::reviews::review_runs_at(&reason, &facts.head_sha) {
+            holds.push(Blocker::held("review_in_flight", reason));
+        } else {
+            warnings.push(Warning::new("review_in_flight", reason));
+        }
     }
     let optional = request
         .supplied_optional_unresolved
@@ -1657,11 +1678,12 @@ fn process_warnings<P: Probes>(
     // holds until the user answers it. A missing look with no ask is a
     // process condition: it warns and never holds; after the merge the
     // warning routes to the lead as a look request.
-    let (visual_warning, visual_hold) = match visual {
+    let visual_warning = match visual {
         Some(blocker) if crate::merge_gates::visual_holds_merge(&blocker.code) => {
-            (None, Some(blocker))
+            holds.insert(0, blocker);
+            None
         }
-        other => (other, None),
+        other => other,
     };
     for evidence in [
         visual_warning,
@@ -1725,7 +1747,7 @@ fn process_warnings<P: Probes>(
             short(&facts.head_sha)
         )));
     }
-    (warnings, visual_hold)
+    (warnings, holds)
 }
 
 /// The refusal for a red head. The durable-grant lane holds (a working
@@ -1871,12 +1893,16 @@ fn decision_warnings<P: Probes>(
     request: &Request,
     facts: &PrFacts,
     checks: &ChecksRead,
-) -> (Vec<Warning>, Option<Blocker>) {
-    let (mut warnings, hold) = process_warnings(probes, request, facts, checks);
+) -> (Vec<Warning>, Vec<Blocker>) {
+    let (mut warnings, mut holds) = process_warnings(probes, request, facts, checks);
     if let Some(blocker) = crate::merge_gates::coverage_gate(probes, &request.cwd, facts.number).0 {
-        warnings.push(Warning::from(blocker));
+        if crate::merge_gates::review_holds_merge(&blocker.code) {
+            holds.push(blocker);
+        } else {
+            warnings.push(Warning::from(blocker));
+        }
     }
-    (warnings, hold)
+    (warnings, holds)
 }
 
 /// The authority fold, in the order init folds it. A per-run refusal outranks

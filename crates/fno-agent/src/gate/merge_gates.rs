@@ -150,17 +150,48 @@ impl GateReads for ScopedReads {
     }
 }
 
+/// The pause before the one retry of an unread review record. Zero under
+/// test: the retry is the contract, the wait is not.
+pub(crate) const REVIEW_RETRY_PAUSE: std::time::Duration = if cfg!(test) {
+    std::time::Duration::ZERO
+} else {
+    std::time::Duration::from_secs(2)
+};
+
+/// The review verdict that holds a merge: the record was read and it does not
+/// cover the head (law D2100). A record nobody could read is a process
+/// condition and only warns (law D3173).
+pub(crate) fn review_holds_merge(code: &str) -> bool {
+    code == "review_coverage_uncovered"
+}
+
+/// The one command that clears a refused review verdict. The person gate is
+/// cleared by a person; every other refusal is cleared by a review round at
+/// the head, which either covers it or spends the budget.
+fn review_clearing_command(cwd: &Path, pr: u64, refusal: &str) -> String {
+    if refusal.starts_with(crate::loopcheck::coverage_gate::HUMAN_APPROVAL_SENTENCE) {
+        return format!("fno mux app approve {pr}");
+    }
+    crate::loopcheck::coverage_gate::sized_self_review_hint(cwd)
+        .unwrap_or_else(|| "/fno:review --comment".to_string())
+}
+
 /// The coverage gate, polarity kept. The native verdict is the one
 /// computation: it applies the operator waiver overlay inside itself, so a
 /// waived PR reads Covered with the `override: ` note, and the waiver
 /// travels with the gate's answer instead of a caller re-deriving it.
+/// An unread record is read once more before it is reported as unread.
 /// Returns (blocker, waiver).
 pub(crate) fn coverage_gate<P: Probes>(
     probes: &P,
     cwd: &Path,
     pr: u64,
 ) -> (Option<Blocker>, Option<String>) {
-    let v = probes.coverage_verdict(cwd, pr);
+    let mut v = probes.coverage_verdict(cwd, pr);
+    if v.state == GateState::Unanswered {
+        std::thread::sleep(REVIEW_RETRY_PAUSE);
+        v = probes.coverage_verdict(cwd, pr);
+    }
     match v.state {
         GateState::Covered => {
             // The prefix literal matches Python's OVERRIDE_NOTE_PREFIX.
@@ -168,19 +199,16 @@ pub(crate) fn coverage_gate<P: Probes>(
         }
         GateState::Refused => {
             let line = refusal_line(&v.refusal, &v.note);
-            // Advisory evidence, never a refusal: both walks demote this
-            // blocker to a warning (law d-3173 - process conditions never
-            // stop a merge; the architect pass is the guard), so the detail
-            // must not claim a refusal that never happened.
+            let clear = review_clearing_command(cwd, pr, &v.refusal);
+            let mut detail = format!(
+                "review_coverage_uncovered: the review is not finished on the code that merges; \
+                 clear it with `{clear}` at the PR head"
+            );
+            if !line.is_empty() {
+                detail.push_str(&format!(" ({line})"));
+            }
             (
-                Some(Blocker::held(
-                    "review_coverage_uncovered",
-                    if line.is_empty() {
-                        "no review coverage at this head".to_string()
-                    } else {
-                        format!("no review coverage at this head: {line}")
-                    },
-                )),
+                Some(Blocker::held("review_coverage_uncovered", detail)),
                 None,
             )
         }
@@ -188,9 +216,9 @@ pub(crate) fn coverage_gate<P: Probes>(
             Some(Blocker::unknown(
                 "review_coverage_unknown",
                 if v.note.is_empty() {
-                    "coverage probe failed".to_string()
+                    "coverage probe failed twice".to_string()
                 } else {
-                    format!("coverage probe failed: {}", v.note)
+                    format!("coverage probe failed twice: {}", v.note)
                 },
             )),
             None,

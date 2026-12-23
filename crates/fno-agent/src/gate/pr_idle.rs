@@ -377,13 +377,11 @@ pub(crate) fn route_recipients(
 }
 
 /// The decision warnings that hold the alarm though `ready` reads true: the
-/// merge door holds the first, and review law holds the two coverage codes,
-/// which the merge door only warns on.
+/// merge door holds the first, and nobody could read the review record behind
+/// the second. A review that does not cover the head is a blocker, so it
+/// already reads not ready.
 fn warning_holds(code: &str) -> bool {
-    matches!(
-        code,
-        "docs_line_missing" | "review_coverage_uncovered" | "review_coverage_unknown"
-    )
+    matches!(code, "docs_line_missing" | "review_coverage_unknown")
 }
 
 /// The status door's verdict for one PR, or None when the door did not answer.
