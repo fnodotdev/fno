@@ -926,6 +926,9 @@ pub(crate) fn payload_read(cwd: &Path, pr: u64, head: Option<&str>) -> Option<bo
 const PAYLOAD_MEMO: &str = super::memo::PAYLOAD_CODE;
 
 pub(crate) fn git_origin_url(cwd: &Path) -> Option<String> {
+    if let Some(url) = crate::paths::configured_origin_url(cwd) {
+        return Some(url);
+    }
     let out = std::process::Command::new("git")
         .args(["remote", "get-url", "origin"])
         .current_dir(cwd)

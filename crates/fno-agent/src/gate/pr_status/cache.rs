@@ -828,13 +828,15 @@ pub(crate) fn ci_read(cwd: &Path, slug: &str, pr: u64, pulls: Option<&Value>) ->
 }
 
 pub(crate) fn git_slug(cwd: &Path) -> Option<String> {
-    let url = std::process::Command::new("git")
-        .args(["remote", "get-url", "origin"])
-        .current_dir(cwd)
-        .output_bounded(LOCAL_SECS)
-        .ok()
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .unwrap_or_default();
+    let asked = || {
+        std::process::Command::new("git")
+            .args(["remote", "get-url", "origin"])
+            .current_dir(cwd)
+            .output_bounded(LOCAL_SECS)
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let url = crate::paths::configured_origin_url(cwd).or_else(asked)?;
     crate::merge_gates::repo_slug_from_origin(&url)
 }
 

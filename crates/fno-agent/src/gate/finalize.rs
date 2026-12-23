@@ -1674,11 +1674,16 @@ pub(crate) fn repo_identity_from_remote_url(url: &str) -> Option<String> {
     crate::repo_identity::repo_identity_from_remote_url(url)
 }
 
+fn origin_url(cwd: &Path) -> Option<String> {
+    crate::paths::configured_origin_url(cwd)
+        .or_else(|| git_capture(cwd, &["config", "--get", "remote.origin.url"]))
+}
+
 /// `host/owner/repo` for `cwd` - stable across worktrees and clones, and unique
 /// across repos. Best-effort: any git failure or missing remote returns None,
 /// and the caller then omits the field so no reader can claim the event.
 pub(crate) fn repo_identity_from_git_remote(cwd: &Path) -> Option<String> {
-    let url = git_capture(cwd, &["config", "--get", "remote.origin.url"])?;
+    let url = origin_url(cwd)?;
     repo_identity_from_remote_url(&url)
 }
 
@@ -1686,7 +1691,7 @@ pub(crate) fn repo_identity_from_git_remote(cwd: &Path) -> Option<String> {
 /// Best-effort: any git failure or missing remote returns None so the caller
 /// falls through to the basename.
 pub(crate) fn slug_from_git_remote(cwd: &Path) -> Option<String> {
-    let url = git_capture(cwd, &["config", "--get", "remote.origin.url"])?;
+    let url = origin_url(cwd)?;
     slug_from_remote_url(&url)
 }
 
