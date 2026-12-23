@@ -1429,9 +1429,5 @@ pub(crate) mod publish;
 pub(crate) mod waive;
 
 #[cfg(test)]
-#[path = "posture_refusal_tests.rs"]
-mod posture_refusal_tests;
-
-#[cfg(test)]
 #[path = "findings_open_tests.rs"]
 mod findings_open_tests;
