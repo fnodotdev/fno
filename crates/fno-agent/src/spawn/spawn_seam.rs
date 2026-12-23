@@ -179,6 +179,7 @@ pub fn admit_spawn(args: Vec<String>) -> Result<SpawnAdmitted, i32> {
         return Err(2);
     }
 
+    let argv = home_codex_target(argv, &here, print)?;
     let cwd = spawn_cwd(&argv, &here);
     export_worker_dirs(&cwd);
     note_codex_limits(&argv, &cwd);
@@ -548,6 +549,53 @@ fn refuse_codex_without_git_grant(args: &[String], here: &Path) -> Result<(), i3
         cwd.to_string_lossy()
     );
     Err(2)
+}
+
+/// Give a bounded codex pane its node's worktree before it starts, because its
+/// sandbox cannot add one. The thread lane does the same in the daemon.
+fn home_codex_target(args: Vec<String>, here: &Path, print: bool) -> Result<Vec<String>, i32> {
+    let tail = args.get(1..).unwrap_or_default();
+    let is_pane = flag_value(tail, &["--as"]).as_deref() == Some("pane");
+    let is_local = flag_value(tail, &["--machine"]).is_none();
+    if print || !is_pane || !is_local || !is_bounded_codex_spawn(&args) {
+        return Ok(args);
+    }
+    if !crate::codex_profile::supported() {
+        return Ok(args);
+    }
+    let node = flag_value(tail, &["--node"]);
+    let seed = gate_seed(&args).unwrap_or_default();
+    let cwd = spawn_cwd(&args, here);
+    let home = crate::launch_workdir::target_workdir(&cwd, node.as_deref(), &seed, "codex")
+        .map_err(|reason| {
+            eprintln!("fno agent spawn: {reason}");
+            2
+        })?;
+    Ok(if home == cwd {
+        args
+    } else {
+        with_cwd(args, &home)
+    })
+}
+
+/// `args` with its `--cwd` set to `cwd`, whatever spelling it had.
+fn with_cwd(args: Vec<String>, cwd: &Path) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len() + 2);
+    let mut tokens = args.into_iter();
+    out.extend(tokens.next());
+    out.extend(["--cwd".to_string(), cwd.to_string_lossy().into_owned()]);
+    while let Some(token) = tokens.next() {
+        match token.as_str() {
+            "--cwd" | "-c" => drop(tokens.next()),
+            _ if token.starts_with("--cwd=") => {}
+            "--" => {
+                out.push(token);
+                out.extend(tokens.by_ref());
+            }
+            _ => out.push(token),
+        }
+    }
+    out
 }
 
 /// Say what a bounded codex worker can or cannot do in this folder, when it

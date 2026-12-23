@@ -432,8 +432,11 @@ mod tests {
         // composes exactly the way the native builder composes it. The
         // grant-bearing gesture argv is asserted on the staging tests.
         let argv = resume_argv_for("codex", "01a027ad").unwrap();
-        assert_eq!(argv[..2], ["sh", "-c"]);
-        assert!(argv[2].starts_with("'codex' 'app-server' 'daemon' 'start'; "));
-        assert!(argv[2].ends_with("; exec 'codex' 'resume' '01a027ad' '--remote' 'unix://'"));
+        let [shell, flag, script] = &argv[..] else {
+            panic!("one shell line: {argv:?}");
+        };
+        assert_eq!((shell.as_str(), flag.as_str()), ("sh", "-c"));
+        assert!(script.starts_with("'codex' 'app-server' 'daemon' 'start'; "));
+        assert!(script.ends_with("; exec 'codex' 'resume' '01a027ad' '--remote' 'unix://'"));
     }
 }

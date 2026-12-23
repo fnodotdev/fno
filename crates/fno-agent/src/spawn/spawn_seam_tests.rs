@@ -730,3 +730,18 @@ fn only_a_code_worker_on_this_machines_codex_server_needs_its_login() {
     assert!(!hosted(&["--node", "x-1", "--machine", "mac2"]));
     assert!(!hosted(&["--node", "x-1", "--print"]));
 }
+
+/// A worker moved to its node's worktree must have one folder in its argv,
+/// whatever spelling the caller used, and an untouched prompt.
+#[test]
+fn a_moved_worker_keeps_one_cwd_and_its_prompt() {
+    let args = |line: &str| line.split(' ').map(String::from).collect::<Vec<_>>();
+    for typed in ["--cwd /a", "-c /a", "--cwd=/a", ""] {
+        let line = format!("spawn --as pane {typed} --name w -- /x --cwd /b");
+        let moved = with_cwd(args(&line.replace("  ", " ")), Path::new("/wt"));
+        assert_eq!(
+            moved,
+            args("spawn --cwd /wt --as pane --name w -- /x --cwd /b")
+        );
+    }
+}

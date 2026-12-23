@@ -303,6 +303,37 @@ pub(crate) fn ensure_node_workdir(
     }
 }
 
+/// The one folder a target worker is born in. A node-backed target whose
+/// requested folder is the repository's canonical checkout moves to the node's
+/// worktree. Every other shape keeps the requested path: a seed that is no
+/// target, no node, a folder that is already a worktree, and a worktree policy
+/// of `never`, where the ensure answers the canonical path itself.
+pub(crate) fn target_workdir(
+    cwd: &Path,
+    node: Option<&str>,
+    seed: &str,
+    harness: &str,
+) -> Result<PathBuf, String> {
+    let is_target = seed
+        .split_whitespace()
+        .next()
+        .and_then(crate::provider::parse_command_token)
+        .is_some_and(|(command, _)| command == "target");
+    let node = match node.filter(|node| !node.is_empty()) {
+        Some(node) if is_target && crate::canonical_check::is_canonical_checkout(cwd) => node,
+        _ => return Ok(cwd.to_path_buf()),
+    };
+    let ensured = ensure_node_workdir(cwd, node, harness)
+        .map_err(|reason| format!("node {node}: {reason}"))?;
+    if !ensured.path.is_dir() {
+        return Err(format!(
+            "node {node}: target worktree disappeared before the worker started: {}",
+            ensured.path.display()
+        ));
+    }
+    Ok(ensured.path)
+}
+
 #[cfg(test)]
 #[path = "launch_workdir_tests.rs"]
 mod tests;

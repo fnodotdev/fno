@@ -346,6 +346,18 @@ pub fn probe_codex_sandbox(
             ),
         ));
     }
+    // Before the control below, which cannot judge a main checkout and ends the
+    // probe there: the profile must hold in every folder.
+    if profile.is_some() {
+        if let Some(open) = open_git_write(&argv, cwd, &nonce) {
+            return SandboxProbeResult {
+                verdict: VERDICT_OPEN.into(),
+                blocked,
+                note: open,
+                posture: posture_name,
+            };
+        }
+    }
     // AC7-EDGE negative control: a write OUTSIDE the granted roots must
     // fail. The target is the nearest ancestor of cwd that no granted root
     // contains - the immediate parent is often INSIDE the state root (fno
@@ -369,16 +381,6 @@ pub fn probe_codex_sandbox(
         };
     }
     let _ = outside_err;
-    if profile.is_some() {
-        if let Some(open) = open_git_write(&argv, cwd, &nonce) {
-            return SandboxProbeResult {
-                verdict: VERDICT_OPEN.into(),
-                blocked,
-                note: open,
-                posture: posture_name,
-            };
-        }
-    }
     // The tools the worker needs: gh egress and a git ref lock.
     let gh = run_wrapped(
         &argv,
