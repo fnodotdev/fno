@@ -31,6 +31,7 @@ pub(crate) mod boot_revival;
 pub mod burn_watch;
 pub mod bus_read;
 pub mod cargo_build_dirs;
+pub mod cargo_build_owners;
 pub(crate) mod cargo_builds;
 pub(crate) mod cargo_orphans;
 pub mod chats;

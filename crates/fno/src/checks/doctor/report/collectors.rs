@@ -107,6 +107,10 @@ impl Report {
             );
             map.insert("launch_agents".into(), launch_agent_failures());
             map.insert("disk_free".into(), disk_free_report());
+            map.insert(
+                "build_cap".into(),
+                json!(fno_agent::cargo_build_owners::cap_warning()),
+            );
             map.insert("git_version".into(), git_version_report());
             let plugin_cache = plugin_cache_report(&probes);
             let armed_manifests = auto_merge_armed_manifests();
