@@ -285,12 +285,8 @@ fn ceiling(name: &str, interval: Duration) -> Option<Duration> {
 /// budget and leaves it unspent, which pays for the ceilings. A longer
 /// interval would not: [`shares`] would hand the difference to other jobs.
 fn rest(name: &str) -> Duration {
-    const HOUR: Duration = Duration::from_secs(3_600);
     match name {
-        // One pass reads 64 MiB. In a busy week a rest of 90 minutes left it
-        // behind for 18 hours, and one hour for 2.
-        "correction_fold" => HOUR,
-        "lead_eval" => 2 * HOUR,
+        "lead_eval" => Duration::from_secs(2 * 3_600),
         _ => Duration::ZERO,
     }
 }
@@ -628,23 +624,14 @@ mod tests {
 
     #[test]
     fn a_job_nobody_waits_on_rests_even_when_its_pass_is_cheap() {
-        for (name, interval, longest) in
-            [("correction_fold", 300, 3_600), ("lead_eval", 600, 7_200)]
-        {
-            assert_eq!(
-                gap_for(name, Duration::from_secs(interval), 10_000_000, 0.1),
-                Duration::from_secs(longest),
-                "{name}"
-            );
-        }
+        let interval = Duration::from_secs(600);
+        assert_eq!(
+            gap_for("lead_eval", interval, 10_000_000, 0.1),
+            Duration::from_secs(7_200)
+        );
         // A share that asks for more than the rest still gets it.
         assert_eq!(
-            gap_for(
-                "lead_eval",
-                Duration::from_secs(600),
-                500_000_000_000,
-                0.001
-            ),
+            gap_for("lead_eval", interval, 500_000_000_000, 0.001),
             Duration::from_secs(500_000)
         );
     }

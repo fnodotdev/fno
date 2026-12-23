@@ -5,7 +5,7 @@
 //! offset, a head sample and the session state a tail read cannot rebuild, so
 //! a tick reads only appended bytes and a replaced file never double counts.
 //!
-//! Cadence: at least 1 h after a pass, a 64 MiB read budget, a 200-row append cap, newest
+//! Cadence: a 60 s floor, a 64 MiB read budget, a 200-row append cap, newest
 //! files first. A held cursor lock skips the tick; the remainder lands on a
 //! later tick. A turn older than first run lands marked backfilled, with its
 //! detect-time facts unmeasured.
