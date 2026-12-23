@@ -766,7 +766,7 @@ fn apply_one(me: &Host, local: &Fold, answerer: &str, record: &Value) -> Applied
         "question_bus",
         answerer,
         None,
-        false,
+        crate::attention_arm::Lane::Elsewhere,
     ) {
         Ok((_, false)) => Applied::Done,
         Ok((_, true)) => Applied::Refused(EARLIER.into()),
@@ -856,7 +856,8 @@ WHERE machine_id = ? AND question_id = ?"
 
 /// The origin's half for a relay: re-read the journal, since an earlier row
 /// of this beat may have closed the question, then close it through this
-/// machine's own door. A chat answer records under `chat_attested`; a
+/// machine's own door. A chat answer records as unproven with the user's
+/// quote, because the relay row travels through stores a worker can write; a
 /// withdrawal closes with no answer.
 fn apply_relay(me: &Host, answerer: &str, record: &Value) -> Applied {
     let data = &record["data"];
@@ -946,7 +947,7 @@ fn apply_relay(me: &Host, answerer: &str, record: &Value) -> Applied {
 
 /// The clear request the origin runs for a relayed act on its own question.
 /// The default caller carries no session, so this daemon never acts as an
-/// agent, and the authority comes from the relay, never `operator`.
+/// agent. The relay proves no user, so an answer records as unproven.
 fn peer_request(
     me: &Host,
     qid: &str,
@@ -969,7 +970,7 @@ fn peer_request(
         ground: None,
         caller: Some(crate::question_clear::ClearCaller::default()),
         home: Some(me.home.clone()),
-        unproven: true,
+        proven: false,
         journal_path: crate::paths::events_path(&cwd),
         index_path: me.index(),
         decisions_path: me.root.join("decisions.jsonl"),
@@ -1100,6 +1101,7 @@ fn tell_withdrawer(
         asker: session.clone(),
         session_id: Some(session),
         decision_id: String::new(),
+        caveat: None,
         body: Some(format!(
             "{host} did not take your withdrawal of {copy}: {why}. The question stays open."
         )),

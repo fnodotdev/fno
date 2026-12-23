@@ -16,6 +16,7 @@
 //! retired Rust flat `{"kind",...}`) are both read, same as digest. Read-only:
 //! the command writes nothing and is rerunnable at will.
 
+use crate::attention_arm::Lane;
 use crate::paths::AgentsHome;
 use serde::Serialize;
 use serde_json::json;
@@ -1077,6 +1078,20 @@ fn run_answer(home: &AgentsHome, cwd: &Path, args: &NeedsArgs, item_id: &str) ->
             return 2;
         }
     };
+    // The command page serves any request from this machine, so the login it
+    // stamps is a claim. The board and the paired device's gateway run this
+    // door themselves, and the operating system refuses `trust/` to a
+    // sandboxed worker that runs it.
+    let lane = match sink {
+        "mux" | "remote" => Lane::Proven,
+        _ => Lane::Unproven,
+    };
+    if lane == Lane::Proven {
+        if let Some(refusal) = crate::trust_store::ruling_refusal(Some("operator")) {
+            eprintln!("fno-agent: needs --sink {sink}: {refusal}");
+            return 2;
+        }
+    }
     let fno_dir = home
         .root()
         .parent()
@@ -1159,7 +1174,7 @@ fn run_answer(home: &AgentsHome, cwd: &Path, args: &NeedsArgs, item_id: &str) ->
         "needs_door",
         &attested_by,
         email,
-        sink != "remote",
+        lane,
     ) {
         Ok((_, superseded)) => {
             println!(
@@ -1251,7 +1266,7 @@ fn run_archive(
             ground: None,
             caller,
             home: Some(home.clone()),
-            unproven: false,
+            proven: false,
             journal_path: crate::paths::space_dir(cwd).join("events.jsonl"),
             index_path: fno_dir.join("questions.jsonl"),
             decisions_path: fno_dir.join("decisions.jsonl"),

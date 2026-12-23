@@ -5368,7 +5368,13 @@ event_types:
           description: "Optional. Mail-channel provenance carried into this ruling. It is evidence, not attended-terminal attestation."
         authority_source:
           type: string
-          description: "Optional. How the decider was entitled to decide: operator law, agent coordination from a resolvable session, or a beastmode grant."
+          description: "Optional. How the decider was entitled to decide: operator law, agent coordination from a resolvable session, or a beastmode grant. `unproven` marks an answer that a program replayed from a page or a row a worker can write; no gate reads it."
+        proven:
+          type: boolean
+          description: "Optional. On an answer that reads as the user's: true when the lane that recorded it proves the user, false when it waited for a number first. The trust store holds the ruling a gate can rely on. If that write failed, the door printed a warning and this field still reads true. An answer recorded before this field existed has none, and the listing prints `before proof`."
+        needs_board:
+          type: boolean
+          description: "Optional. True on a paired device's answer to a question that asks for a merge grant or a retraction. The device can give neither, so the asker asks again and the user answers on the board."
         graduation:
           type: object
           description: "Structured local declaration: enforced with an artifact, guidance, or should-be-enforced-but-i-did-not with a follow-up node. Omitted legacy rows remain readable."

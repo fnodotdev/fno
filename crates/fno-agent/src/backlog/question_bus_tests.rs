@@ -238,7 +238,8 @@ fn a_chat_answer_and_a_withdrawal_travel_to_the_asking_machine() {
     let store = crate::backlog::api::Store::new(&b.graph);
     let decisions = crate::backlog::api::decisions(&store, None, None).unwrap();
     assert_eq!(decisions.len(), 1, "{decisions:?}");
-    assert_eq!(decisions[0]["authority_source"], "chat_attested");
+    // The relay came through a store, so it proves no user.
+    assert!(decisions.iter().all(crate::decision_index::is_unproven));
     assert_eq!(decisions[0]["quote"], "yes, approved");
     assert_eq!(decisions[0]["relayed_by"], "s-lead");
     assert_eq!(decisions[0]["subject"], "question:q-chat", "no grant");

@@ -1324,6 +1324,7 @@ decision index. Run `fno backlog decide-reindex` before retrying."
     }
     if let Some(map) = data.as_object_mut() {
         crate::identity::stamp_person(map);
+        crate::decision_index::stamp_proof(map);
     }
     // Minted after the route span: the row is the child, and its ts must not
     // precede the parent the trace names.
