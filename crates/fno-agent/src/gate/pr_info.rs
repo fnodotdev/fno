@@ -129,7 +129,15 @@ pub(crate) fn add_github_files(
     };
     match read(pr) {
         Ok(files) => info["github_files"] = json!(files),
-        Err(error) => info["missing"]["github_files"] = json!(error.message),
+        Err(error) => {
+            let Some(info) = info.as_object_mut() else {
+                return;
+            };
+            let missing = info.entry("missing").or_insert_with(|| json!({}));
+            if let Some(missing) = missing.as_object_mut() {
+                missing.insert("github_files".to_string(), json!(error.message));
+            }
+        }
     }
 }
 

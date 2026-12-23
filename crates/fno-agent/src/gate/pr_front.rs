@@ -421,19 +421,23 @@ fn dispatch(sub: &str, tail: &[String]) -> i32 {
                     .1
                 }
             };
+            let repo = pr_repo(tail).or(node_repo);
             let mut ask = json!({
                 "op": "status-pr-info",
                 "cwd": cwd,
-                "repo": pr_repo(tail).or(node_repo),
+                "repo": repo,
             });
             if let Some(pr) = operand {
                 ask["pr"] = json!(pr);
             }
             let mut answer = crate::pr_info::run_op(&ask);
             if tail.iter().any(|a| a == "--files") {
-                let repo = ask["repo"].as_str();
                 crate::pr_info::add_github_files(&mut answer, |pr| {
-                    crate::backlog::merge_state::read_files(pr, repo, std::path::Path::new(&cwd))
+                    crate::backlog::merge_state::read_files(
+                        pr,
+                        repo.as_deref(),
+                        std::path::Path::new(&cwd),
+                    )
                 });
             }
             if let Ok(line) = serde_json::to_string(&answer) {
