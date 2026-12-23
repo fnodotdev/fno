@@ -2,8 +2,10 @@
 //! claim writes do not invalidate that source inside its freshness window.
 //! Exact source reads reuse only a full-token match and publish refreshes
 //! back into the same slot for the advisory readers.
-//! Derived projections retain weak source identity, so they cannot keep an
-//! obsolete full graph alive or restart its age.
+//! Derived projections retain weak source identity, so they cannot restart
+//! the source's age. The shared rows slot is the one exception to holding no
+//! source: with no archive rows it holds the source Arc itself, so an
+//! obsolete graph lives until that slot's next read replaces it.
 
 use std::cell::Cell;
 use std::collections::{hash_map::DefaultHasher, HashMap};
