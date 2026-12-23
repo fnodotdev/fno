@@ -107,6 +107,51 @@ fn git_text(args: &[&str]) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// The PR branch a review of this checkout belongs to. A reviewer worktree
+/// sits on a branch of its own at the tip of the PR branch it tracks, so it
+/// answers the upstream's name, the one GitHub reports. An author worktree
+/// has commits ahead of its upstream, and a fresh one tracks the base: both
+/// answer the local name. A detached HEAD answers none. The receipt and the
+/// emit both take the branch from here, so they cannot disagree. The base is
+/// read only for a checkout at the tip of an upstream with another name, so
+/// an author emit, pushed or not, needs no network read.
+fn pr_branch_with(
+    git: impl Fn(&[&str]) -> Option<String>,
+    base_branch: impl FnOnce() -> Result<String, ScopeError>,
+) -> Result<String, ScopeError> {
+    let local = git(&["rev-parse", "--abbrev-ref", "HEAD"])
+        .filter(|b| b != "HEAD")
+        .ok_or(ScopeError::Git("the branch (a detached HEAD has none)"))?;
+    let upstream = git(&[
+        "rev-parse",
+        "--abbrev-ref",
+        "--symbolic-full-name",
+        "@{upstream}",
+    ]);
+    let Some((_, name)) = upstream.as_deref().and_then(|u| u.split_once('/')) else {
+        return Ok(local);
+    };
+    if name == local {
+        return Ok(local);
+    }
+    if git(&["rev-list", "--count", "@{upstream}..HEAD"]).as_deref() != Some("0") {
+        return Ok(local);
+    }
+    let base = base_branch()?;
+    let base = base.strip_prefix("origin/").unwrap_or(&base);
+    Ok(if name == base {
+        local
+    } else {
+        name.to_string()
+    })
+}
+
+fn pr_branch(
+    base_branch: impl FnOnce() -> Result<String, ScopeError>,
+) -> Result<String, ScopeError> {
+    pr_branch_with(git_text, base_branch)
+}
+
 fn receipts_dir() -> Option<PathBuf> {
     let common = PathBuf::from(git_text(&["rev-parse", "--git-common-dir"])?);
     let root = if common.is_absolute() {
@@ -306,9 +351,7 @@ fn github_files(pr: u64, head: &str) -> Option<BTreeSet<String>> {
 
 fn scope_from_branch(base_branch: String) -> Result<Scope, ScopeError> {
     let head = git_text(&["rev-parse", "HEAD"]).ok_or(ScopeError::Git("HEAD"))?;
-    let branch = git_text(&["rev-parse", "--abbrev-ref", "HEAD"])
-        .filter(|b| b != "HEAD")
-        .ok_or(ScopeError::Git("the branch (a detached HEAD has none)"))?;
+    let branch = pr_branch(|| Ok(base_branch.clone()))?;
     let merge_base =
         git_text(&["merge-base", &head, &base_branch]).ok_or(ScopeError::Git("the merge base"))?;
     let base = prior_base(&branch, &head, &merge_base)?.unwrap_or(merge_base);
@@ -327,13 +370,18 @@ pub(crate) fn scope() -> Result<Scope, ScopeError> {
     Ok(scope)
 }
 
-/// `--base`: the branch the review record measures from. A receipt for this
-/// head answers offline, so the record and the read use one base.
-fn print_base() -> i32 {
+/// The branch the review record measures from. A receipt for this head
+/// answers offline, so the record and the read use one base.
+fn recorded_base() -> Result<String, ScopeError> {
     let recorded = git_text(&["rev-parse", "HEAD"]).and_then(|head| receipt_base_branch(&head));
-    match recorded.map_or_else(|| remote_base().map(|base| base.branch), Ok) {
-        Ok(branch) => {
-            println!("{branch}");
+    recorded.map_or_else(|| remote_base().map(|base| base.branch), Ok)
+}
+
+/// `--base` and `--print-branch`: one line of the scope, nothing recorded.
+fn print_line(line: Result<String, ScopeError>) -> i32 {
+    match line {
+        Ok(line) => {
+            println!("{line}");
             0
         }
         Err(error) => {
@@ -475,7 +523,7 @@ fn write_receipt(receipt: &Receipt) -> bool {
         .is_ok()
 }
 
-const HELP: &str = "Usage: fno do review read [--base]
+const HELP: &str = "Usage: fno do review read [--base | --print-branch]
 
   Print the whole diff this review round must read, then record a receipt for
   this session and head. The scope comes from git and the attestation
@@ -488,6 +536,10 @@ const HELP: &str = "Usage: fno do review read [--base]
   --base prints only the branch the scope is measured from, and records
   nothing. A receipt for this head answers it. With no receipt, it is the
   base branch of the PR, else the default branch of the remote.
+
+  --print-branch prints only the PR branch the receipt and the attestation
+  name, and records nothing. A reviewer worktree at the tip of the PR branch
+  it tracks prints that branch; any other checkout prints its own branch.
 
   A clean code-review attestation needs this receipt. The receipt proves the
   diff was served to this session. It does not prove it was read.
@@ -502,10 +554,15 @@ pub fn run(args: &[OsString]) -> i32 {
         return 0;
     }
     if args == ["--base"] {
-        return print_base();
+        return print_line(recorded_base());
+    }
+    if args == ["--print-branch"] {
+        return print_line(pr_branch(recorded_base));
     }
     if !args.is_empty() {
-        eprintln!("error: this command takes only --base; the scope comes from git");
+        eprintln!(
+            "error: this command takes only --base or --print-branch; the scope comes from git"
+        );
         return 2;
     }
     let Some(session) = attester_session() else {
@@ -632,6 +689,72 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A reviewer worktree names the PR branch it sits on the tip of; an
+    /// author ahead of its upstream and a fresh worktree on the base name
+    /// their own branch. A pushed author at its own upstream's tip names its
+    /// branch without reading the base, so an unanswered base read cannot
+    /// refuse it.
+    #[test]
+    fn the_pr_branch_is_the_upstream_only_for_a_reviewer_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let run = |dir: &std::path::Path, args: &[&str]| {
+            let out = crate::config_doctor::bounded_output(
+                Command::new("git")
+                    .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
+                    .arg(dir)
+                    .args(args),
+                None,
+                Duration::from_secs(60),
+            )
+            .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        let origin = tmp.path().join("origin");
+        let work = tmp.path().join("work");
+        std::fs::create_dir(&origin).unwrap();
+        run(&origin, &["init", "-q", "-b", "main"]);
+        run(&origin, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        run(&origin, &["checkout", "-q", "-b", "feature/x"]);
+        run(&origin, &["commit", "-q", "--allow-empty", "-m", "pr"]);
+        run(tmp.path(), &["clone", "-q", "origin", "work"]);
+        let git = |args: &[&str]| {
+            let out = crate::config_doctor::bounded_output(
+                Command::new("git").arg("-C").arg(&work).args(args),
+                None,
+                Duration::from_secs(60),
+            )
+            .ok()?;
+            let text = String::from_utf8(out.stdout).ok()?.trim().to_string();
+            (out.status.success() && !text.is_empty()).then_some(text)
+        };
+        let rows: [(&[&str], &str); 3] = [
+            (
+                &["checkout", "-q", "-b", "review/fresh", "origin/feature/x"],
+                "feature/x",
+            ),
+            (
+                &["checkout", "-q", "-b", "feature/y", "origin/feature/x"],
+                "feature/y",
+            ),
+            (
+                &["checkout", "-q", "-b", "feature/z", "origin/main"],
+                "feature/z",
+            ),
+        ];
+        for (setup, want) in rows {
+            run(&work, setup);
+            if want == "feature/y" {
+                run(&work, &["commit", "-q", "--allow-empty", "-m", "work"]);
+            }
+            let got = pr_branch_with(&git, || Ok("origin/main".to_string()));
+            assert_eq!(got.ok().as_deref(), Some(want));
+        }
+        run(&work, &["checkout", "-q", "-b", "feature/w", "origin/main"]);
+        run(&work, &["push", "-q", "-u", "origin", "feature/w"]);
+        let pushed = pr_branch_with(&git, || Err(ScopeError::Git("the base")));
+        assert_eq!(pushed.ok().as_deref(), Some("feature/w"));
     }
 
     #[test]
