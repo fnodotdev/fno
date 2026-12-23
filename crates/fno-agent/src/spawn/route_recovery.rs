@@ -117,6 +117,20 @@ pub fn row_matches_session(e: &crate::state::RegistryEntry, session_id: &str) ->
         || e.related_session_id.as_deref() == Some(session_id)
 }
 
+/// The row that owns the session. A fork's row names its origin as the related
+/// id, so a row that runs the session itself comes before one that only
+/// mentions it, whatever their order.
+pub fn row_of_session(entries: &[crate::state::RegistryEntry], session_id: &str) -> Option<usize> {
+    entries
+        .iter()
+        .position(|e| e.harness_session_id.as_deref() == Some(session_id))
+        .or_else(|| {
+            entries
+                .iter()
+                .position(|e| row_matches_session(e, session_id))
+        })
+}
+
 /// Write a recovered route onto the row the session id names, filling ONLY
 /// empty fields. The session id is the key, never the row name, and the
 /// running `model` is never stored - the birth model is the spawn's request,
@@ -130,11 +144,8 @@ pub fn persist(
 ) -> Result<bool, crate::state::StateError> {
     crate::state::update_registry(registry_path, |reg| {
         let is_blank = |s: &Option<String>| s.as_deref().is_none_or(str::is_empty);
-        let Some(entry) = reg
-            .entries
-            .iter_mut()
-            .find(|e| row_matches_session(e, session_id))
-        else {
+        let row = row_of_session(&reg.entries, session_id).and_then(|at| reg.entries.get_mut(at));
+        let Some(entry) = row else {
             return false;
         };
         let mut changed = false;
@@ -208,10 +219,7 @@ pub fn write_fields(
     fields: &RouteFields,
 ) -> Result<bool, crate::state::StateError> {
     crate::state::update_registry(registry_path, |reg| {
-        let row = reg
-            .entries
-            .iter_mut()
-            .find(|e| row_matches_session(e, session_id));
+        let row = row_of_session(&reg.entries, session_id).and_then(|at| reg.entries.get_mut(at));
         let found = row.is_some();
         if let Some(entry) = row {
             fields.apply(entry);

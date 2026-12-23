@@ -115,6 +115,14 @@ impl Stage {
 
         let home = AgentsHome::from_env();
         crate::state::update_registry(&home.registry_json(), |reg| {
+            // A fork of this session, listed first. It is never the row to move.
+            reg.entries.push(RegistryEntry {
+                name: "rr-fork".into(),
+                harness: Some("claude".into()),
+                harness_session_id: Some("88880021-2222-3333-4444-555555555555".into()),
+                related_session_id: Some(SID.into()),
+                ..Default::default()
+            });
             reg.entries.push(RegistryEntry {
                 name: "rr-test".into(),
                 harness: Some("claude".into()),

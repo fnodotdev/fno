@@ -258,13 +258,11 @@ fn refuse_other_lanes(entry: &Value, name: &str) -> Result<(), Refusal> {
 /// would leave a stopped session behind a write that finds nothing.
 fn registry_row(home: &AgentsHome, session_id: &str) -> Result<RegistryEntry, Refusal> {
     let path = home.registry_json();
-    let registry = crate::state::load_registry(&path)
+    let mut registry = crate::state::load_registry(&path)
         .map_err(|e| format!("resume --route: registry read failed: {e}"))?;
     let count = registry.entries.len();
-    registry
-        .entries
-        .into_iter()
-        .find(|e| crate::route_recovery::row_matches_session(e, session_id))
+    crate::route_recovery::row_of_session(&registry.entries, session_id)
+        .map(|at| registry.entries.swap_remove(at))
         .ok_or_else(|| {
             Refusal::Line(format!(
                 "resume --route: no registry row answers session {session_id}; registry {} \
