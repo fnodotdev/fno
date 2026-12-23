@@ -165,7 +165,7 @@ fn remote_row_focus_follows_chat_without_mux_focus(cx: &mut TestAppContext) {
             "remote-session"
         );
         assert!(root.link.is_some());
-        root.layout.agents[0].badge = Some(proto::AgentBadge::Blocked);
+        root.layout.agents.first_mut().unwrap().badge = Some(proto::AgentBadge::Blocked);
         root.layout.focus = 1;
         root.focus_next_waiting(cx);
         assert_eq!(root.layout.focus, 2);
