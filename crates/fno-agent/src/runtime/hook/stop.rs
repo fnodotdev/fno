@@ -264,6 +264,11 @@ pub fn run(args: &[String]) -> i32 {
                 );
                 return emit_block_for_harness(&session_id, &reason);
             }
+            crate::loopcheck::park_visitor(
+                &cwd,
+                &fire.resolve_ids,
+                fire.last_assistant_message.as_deref(),
+            );
             emit_stop_decision(&cwd, &fire, None, "visitor", "none", "allow", "visitor", "");
             return 0;
         }

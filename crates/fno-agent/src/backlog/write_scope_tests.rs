@@ -234,3 +234,161 @@ fn a_scoped_write_rolls_up_a_plan_that_moved_two_levels_down() {
         assert_eq!(stored(&scoped), stored(&whole), "{owner}");
     }
 }
+
+/// Every way a row that is not open can move a pick: a closed blocker, direct
+/// and behind a superseded row, a finished child that puts its epic under way
+/// or makes its parent a container, a deferred row that waits on an open one,
+/// a deferred ancestor two levels up, a hold on the closed delivery owner of a
+/// closed parent, and a deferred row under a closed epic.
+fn pick_world(graph: &Path) {
+    let row = |id: &str, status: &str, parent: Option<&str>, day: u8, extra: Value| {
+        let stamp = format!("2026-01-{day:02}T00:00:00+00:00");
+        let mut row = json!({
+            "id": id, "slug": format!("slug-{id}"), "title": id, "type": "feature",
+            "status": status, "priority": "p2", "domain": "code", "project": "fno",
+            "difficulty": "medium", "audience": "internal", "parent": parent,
+            "created_at": stamp,
+        });
+        let object = row.as_object_mut().unwrap();
+        match status {
+            "done" => object.insert("completed_at".into(), stamp.into()),
+            "deferred" => object.insert("deferred_at".into(), stamp.into()),
+            _ => None,
+        };
+        object.extend(extra.as_object().unwrap().clone());
+        row
+    };
+    let epic = || json!({"type": "epic"});
+    let hold = json!({"dispatch_hold": {
+        "reason": "r", "release_when": "w", "review_on": "2099-01-01", "set_by": "lead",
+    }});
+    let rows = [
+        row("x-5003", "deferred", None, 1, json!({})),
+        row("x-b001", "done", None, 1, json!({})),
+        row(
+            "x-5001",
+            "superseded",
+            None,
+            1,
+            json!({"superseded_by": "x-b001"}),
+        ),
+        row("x-e001", "in_progress", None, 9, epic()),
+        row("x-c001", "done", Some("x-e001"), 1, json!({})),
+        row(
+            "x-c002",
+            "idea",
+            Some("x-e001"),
+            5,
+            json!({"blocked_by": ["x-b001"]}),
+        ),
+        row("x-e002", "idea", None, 1, epic()),
+        row("x-c003", "idea", Some("x-e002"), 1, json!({})),
+        row("x-c004", "deferred", Some("x-e002"), 1, json!({})),
+        row("x-e003", "done", None, 1, epic()),
+        row("x-c005", "done", Some("x-e003"), 1, json!({})),
+        row("x-c006", "deferred", Some("x-c005"), 1, json!({})),
+        row("x-e004", "idea", None, 1, epic()),
+        row("x-c008", "done", Some("x-e004"), 1, json!({})),
+        row("x-1001", "idea", None, 2, json!({"blocked_by": ["x-5001"]})),
+        row("x-1002", "idea", None, 3, json!({})),
+        row(
+            "x-d001",
+            "deferred",
+            None,
+            1,
+            json!({"blocked_by": ["x-1002"]}),
+        ),
+        row("x-1003", "idea", None, 1, json!({})),
+        row("x-c007", "done", Some("x-1003"), 1, json!({})),
+        row("x-5002", "done", Some("x-5003"), 1, json!({})),
+        row("x-1004", "idea", Some("x-5002"), 1, json!({})),
+        row("x-5004", "done", None, 1, hold),
+        row("x-5005", "done", None, 1, json!({"contained_in": "x-5004"})),
+        row("x-1005", "idea", Some("x-5005"), 1, json!({})),
+        row("x-9001", "done", None, 1, json!({})),
+    ];
+    graph_store::seed_rows(graph, &rows).unwrap();
+}
+
+#[test]
+fn a_pick_over_few_rows_offers_the_same_work_as_the_whole_graph() {
+    use crate::backlog::workflows::children_all_closed;
+    use crate::backlog_ready::{descendants_of, select, ReadyOpts};
+
+    let dir = tempfile::tempdir().unwrap();
+    let graph = dir.path().join("graph.json");
+    pick_world(&graph);
+    let whole = graph_store::read_rows_strict(&graph).unwrap();
+    let find = |rows: &[Value], id: &str| {
+        let row = rows.iter().find(|row| RowFacts::id_of(row) == Some(id));
+        row.cloned()
+    };
+    let pick = |rows: &[Value], epic: Option<&str>, claimed: &str| {
+        let opts = ReadyOpts {
+            project: epic.is_none().then(|| "fno".to_string()),
+            all: epic.is_some(),
+            parent: epic.map(str::to_string),
+            claimed: BTreeSet::from([claimed.to_string()]),
+            now_ms: 1_800_000_000_000,
+            staleness_days: Some(10_000),
+            ..Default::default()
+        };
+        let reply = select(rows, &opts).unwrap();
+        let drops: Vec<_> = reply
+            .drops
+            .into_iter()
+            .map(|drop| (drop.id, drop.filter, drop.reason))
+            .collect();
+        (reply.rows, drops)
+    };
+    let ids = |rows: &[Value]| -> Vec<String> {
+        let ids = rows.iter().filter_map(RowFacts::id_of);
+        ids.map(str::to_string).collect()
+    };
+
+    let few = pick_rows(&graph, None).unwrap();
+    let offered = pick(&whole, None, "none").0;
+    assert_eq!(ids(&offered), ["x-c002", "x-c003", "x-1002", "x-1001"]);
+    // A live worker on a deferred child puts its epic under way as well.
+    let offered = pick(&whole, None, "x-c004").0;
+    assert_eq!(ids(&offered), ["x-c003", "x-c002", "x-1002", "x-1001"]);
+    for id in ["x-e003", "x-c005", "x-9001"] {
+        assert!(find(&few, id).is_none(), "{id} moves no pick");
+    }
+    for id in ["x-e001", "x-c002", "x-e002", "x-c003", "x-1001", "x-1003"] {
+        assert_eq!(find(&few, id), find(&whole, id), "{id}");
+    }
+
+    for epic in [
+        None,
+        Some("x-e001"),
+        Some("x-e002"),
+        Some("x-e003"),
+        Some("x-e004"),
+    ] {
+        let few = pick_rows(&graph, epic).unwrap();
+        for claimed in ["none", "x-c004"] {
+            assert_eq!(
+                pick(&few, epic, claimed),
+                pick(&whole, epic, claimed),
+                "{epic:?}"
+            );
+        }
+        let Some(epic) = epic else { continue };
+        let all_done = |rows: &[Value]| {
+            let under = descendants_of(rows, epic);
+            let is_under = |row: &&Value| RowFacts::id_of(row).is_some_and(|id| under.contains(id));
+            let kids: Vec<&Value> = rows.iter().filter(is_under).collect();
+            (
+                under.len(),
+                children_all_closed(&find(rows, epic).unwrap(), &kids),
+            )
+        };
+        assert_eq!(all_done(&few), all_done(&whole), "{epic}");
+        assert_eq!(all_done(&few).1, epic == "x-e004", "{epic}");
+    }
+    assert!(
+        pick_rows(&graph, Some("x-0bad")).is_none(),
+        "the whole graph answers"
+    );
+}

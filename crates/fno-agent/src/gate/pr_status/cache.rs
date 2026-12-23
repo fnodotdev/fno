@@ -827,14 +827,33 @@ pub(crate) fn ci_read(cwd: &Path, slug: &str, pr: u64, pulls: Option<&Value>) ->
     })
 }
 
+/// Whether a check still runs at `head`: one conditional read, which replays
+/// while no check changed. None when GitHub did not answer.
+pub(crate) fn checks_running(cwd: &Path, slug: &str, head: &str) -> Option<bool> {
+    #[derive(serde::Deserialize)]
+    struct Run {
+        status: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Page {
+        check_runs: Vec<Run>,
+    }
+    let path = format!("repos/{slug}/commits/{head}/check-runs?per_page=100&page=1");
+    let (ok, body, _) = fresh_probe().run_gh(cwd, &["api".to_string(), path]).ok()?;
+    let page: Page = serde_json::from_str(&body).ok().filter(|_| ok)?;
+    Some(page.check_runs.iter().any(|run| run.status != "completed"))
+}
+
 pub(crate) fn git_slug(cwd: &Path) -> Option<String> {
-    let url = std::process::Command::new("git")
-        .args(["remote", "get-url", "origin"])
-        .current_dir(cwd)
-        .output_bounded(LOCAL_SECS)
-        .ok()
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .unwrap_or_default();
+    let asked = || {
+        std::process::Command::new("git")
+            .args(["remote", "get-url", "origin"])
+            .current_dir(cwd)
+            .output_bounded(LOCAL_SECS)
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let url = crate::paths::configured_origin_url(cwd).or_else(asked)?;
     crate::merge_gates::repo_slug_from_origin(&url)
 }
 

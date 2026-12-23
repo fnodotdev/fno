@@ -39,7 +39,7 @@ Each gate loads only when its trigger fires. The bodies (with verbatim scripts) 
 | Gate | Read its section when |
 |------|-----------------------|
 | Plan Claims Ingestion | the argument is an existing node id (`` / `ab-<hex>`) - runs FIRST, before any classifier |
-| Plan-level dispatch hold | named evidence must exist before this plan dispatches or merges |
+| Plan-level dispatch hold | named evidence must exist before this plan is dispatched automatically or merges |
 | Answerer Enumeration Gate | the plan changes a read, write, or feed - step 2b-bis |
 | Ask and Consumers | every plan - step 2c, after 2b-bis |
 | Consolidation Gate | always, between discovery grounding (2b) and the write (3) - step 2d |

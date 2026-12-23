@@ -288,6 +288,27 @@ fn attester_session() -> Option<String> {
         .then_some(id.attester_session_id)
 }
 
+/// The same receipt where no worker can write it.
+fn trust_receipt(receipt: &Receipt) {
+    // The read the attestation uses, so one review carries one repo name.
+    let repo = git_text(&["config", "--get", "remote.origin.url"])
+        .and_then(|url| crate::repo_identity::repo_identity_from_remote_url(&url));
+    let envelope = serde_json::json!({
+        "ts": chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        "type": "review_receipt",
+        "data": {
+            "head_sha": receipt.head, "branch": receipt.branch,
+            "attester_session_id": receipt.session, "base": receipt.base,
+            "base_branch": receipt.base_branch, "diff_sha256": receipt.diff_sha256,
+        },
+    });
+    let event_id = format!(
+        "review_receipt:{}:{}:{}",
+        receipt.head, receipt.session, receipt.diff_sha256
+    );
+    fno_agent::trust_store::record_review(&event_id, repo.as_deref(), None, &envelope);
+}
+
 fn write_receipt(receipt: &Receipt) -> bool {
     let Some(dir) = receipts_dir() else {
         return false;
@@ -363,6 +384,7 @@ pub fn run(args: &[OsString]) -> i32 {
         eprintln!("error: the diff was served but the receipt could not be recorded");
         return 3;
     }
+    trust_receipt(&receipt);
     eprintln!(
         "receipt: head {} base {} files {} sha256 {} branch {}",
         receipt.head,
@@ -404,59 +426,46 @@ mod tests {
         branch: "feature/x",
     };
 
-    fn refusal(r: Option<Receipt>, session: &str, scope: &Scope, fresh: Option<&str>) -> String {
-        check(r.as_ref(), session, scope, fresh, &CLAIM).unwrap_or_default()
-    }
-
     #[test]
-    fn a_matching_receipt_passes() {
-        assert!(check(Some(&receipt()), "s1", &scope(), Some("sha"), &CLAIM).is_none());
-    }
-
-    #[test]
-    fn no_receipt_is_refused() {
-        assert!(refusal(None, "s1", &scope(), Some("sha")).contains("no receipt for this head"));
-    }
-
-    #[test]
-    fn another_sessions_receipt_is_refused() {
-        let why = refusal(Some(receipt()), "s2", &scope(), Some("sha"));
-        assert!(why.contains("another session"));
-    }
-
-    #[test]
-    fn an_older_heads_receipt_is_refused() {
-        let mut older = receipt();
-        older.head = "h1".into();
-        assert!(refusal(Some(older), "s1", &scope(), Some("sha")).contains("older head"));
-    }
-
-    #[test]
-    fn a_changed_diff_is_refused() {
-        let why = refusal(Some(receipt()), "s1", &scope(), Some("other"));
-        assert!(why.contains("diff changed"));
-    }
-
-    #[test]
-    fn no_git_answer_is_refused_even_with_a_receipt() {
-        let why = refusal(Some(receipt()), "s1", &scope(), None);
-        assert!(why.contains("no answer"));
-    }
-
-    #[test]
-    fn an_emit_naming_another_head_or_branch_is_refused() {
+    fn only_a_receipt_for_this_session_head_branch_and_diff_passes() {
+        let older = Receipt {
+            head: "h1".into(),
+            ..receipt()
+        };
         let other_head = Claim {
             head: "h9",
-            branch: "feature/x",
+            ..CLAIM
         };
-        let why = check(Some(&receipt()), "s1", &scope(), Some("sha"), &other_head);
-        assert!(why.unwrap_or_default().contains("head_sha"));
         let no_branch = Claim {
-            head: "h2",
             branch: "",
+            ..CLAIM
         };
-        let why = check(Some(&receipt()), "s1", &scope(), Some("sha"), &no_branch);
-        assert!(why.unwrap_or_default().contains("branch"));
+        let sha = Some("sha");
+        for (held, session, fresh, claim, why) in [
+            (Some(receipt()), "s1", sha, &CLAIM, None),
+            (None, "s1", sha, &CLAIM, Some("no receipt for this head")),
+            (Some(receipt()), "s2", sha, &CLAIM, Some("another session")),
+            (Some(older), "s1", sha, &CLAIM, Some("older head")),
+            (
+                Some(receipt()),
+                "s1",
+                Some("other"),
+                &CLAIM,
+                Some("diff changed"),
+            ),
+            (Some(receipt()), "s1", None, &CLAIM, Some("no answer")),
+            (Some(receipt()), "s1", sha, &other_head, Some("head_sha")),
+            (Some(receipt()), "s1", sha, &no_branch, Some("branch")),
+        ] {
+            let refusal = check(held.as_ref(), session, &scope(), fresh, claim);
+            match why {
+                None => assert_eq!(refusal, None),
+                Some(why) => {
+                    let text = refusal.unwrap_or_default();
+                    assert!(text.contains(why), "{why:?} in {text:?}");
+                }
+            }
+        }
     }
 
     #[test]
