@@ -1230,8 +1230,11 @@ case "${1:-status}" in
                 while IFS= read -r wt; do
                     if [[ -z "$APPLY" || -n "$DRY_RUN" ]]; then
                         printf '%-18s %-34s %s\n' "would-remove (probe leftover)" "-" "$wt"
-                    # The second --force is for the lock of an add that was killed.
-                    elif git worktree remove --force --force "$wt" >&2; then
+                    # The second --force is for the lock of an add that was
+                    # killed. Git refuses a tree with no .git file and takes one
+                    # with no folder, so the folder goes before the second try.
+                    elif git worktree remove --force --force "$wt" >&2 \
+                        || { _srm -rf "$wt"; git worktree remove --force --force "$wt" >&2; }; then
                         printf '%-18s %-34s %s\n' "removed (probe leftover)" "-" "$wt"
                     else
                         printf '%-18s %-34s %s\n' "failed (probe leftover)" "-" "$wt"
