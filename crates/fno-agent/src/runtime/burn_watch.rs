@@ -1419,13 +1419,16 @@ fn sample_held(
 ) -> Sample {
     let folders: std::collections::BTreeSet<&str> =
         checkouts.iter().map(|(_, cwd)| cwd.as_str()).collect();
+    // One folder keeps the bare sha, so a state file written before the fold
+    // reads no head move.
+    let keyed = folders.len() > 1;
     let mut heads = Some(Vec::new());
     let mut commits = Some(0u64);
     let mut last_commit_at = None;
     for cwd in folders {
         let (head, count, at) = git_progress(cwd, runner);
         heads = heads.zip(head).map(|(mut all, h)| {
-            all.push(format!("{cwd}:{h}"));
+            all.push(if keyed { format!("{cwd}:{h}") } else { h });
             all
         });
         commits = commits.zip(count).map(|(a, b)| a + b);
