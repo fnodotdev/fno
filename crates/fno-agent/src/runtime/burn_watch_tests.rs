@@ -7,6 +7,7 @@ fn sample(cost: Option<f64>, head: Option<&str>, touched: Option<i64>) -> Sample
         commits: head.map(|_| 1),
         touched_at: touched,
         last_thread_at: None,
+        own_note_at: None,
         last_commit_at: touched,
     }
 }
@@ -1309,4 +1310,93 @@ fn the_shared_rows_pick_the_workers_the_store_read_acts_on() {
     assert!(scope_sessions(&held).contains_key("s-1"));
     let fresh = store_rows(&graph, Some(vec!["x-a001".into()])).unwrap();
     assert!(!scope_sessions(&fresh).contains_key("s-1"));
+}
+
+#[test]
+fn a_session_is_judged_on_every_node_it_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::create_dir_all(&new).unwrap();
+    let path = |p: &std::path::Path| p.to_str().unwrap().to_string();
+    let gone = path(&dir.path().join("gone"));
+    let held = |node: &str, started: i64| ScopedSession {
+        node: node.into(),
+        observed_model: None,
+        started_at: Some(started),
+    };
+    // The parked node opened first; the session works the newer one, which
+    // shares its folder with a third; a fourth names a folder that is gone.
+    let held = vec![
+        held("x-park", 100),
+        held("x-work", 200),
+        held("x-twin", 150),
+        held("x-gone", 300),
+    ];
+    let manifest = |cwd: &std::path::Path| {
+        vec![ManifestCwd {
+            cwd: path(cwd),
+            sid: "s-1".into(),
+        }]
+    };
+    let cwds = HashMap::from([
+        ("x-park".to_string(), manifest(&old)),
+        ("x-work".to_string(), manifest(&new)),
+        ("x-twin".to_string(), manifest(&new)),
+    ]);
+    let checkouts = held_checkouts(&held, &cwds, &[], "s-1", &gone);
+    let nodes: Vec<&str> = checkouts.iter().map(|(s, _)| s.node.as_str()).collect();
+    assert_eq!(
+        nodes,
+        ["x-park", "x-work", "x-twin"],
+        "a gone folder leaves the set"
+    );
+    assert_eq!(
+        current_work(&checkouts).map(|(s, _)| s.node.as_str()),
+        Some("x-work")
+    );
+
+    let heads = std::cell::RefCell::new(HashMap::from([(path(&old), 7u64), (path(&new), 3u64)]));
+    let mut git = |argv: &[String], cwd: &str| {
+        let n = heads.borrow().get(cwd).copied().unwrap_or_default();
+        let out = if argv.get(1).map(String::as_str) == Some("log") {
+            format!("h{n} 1000")
+        } else {
+            n.to_string()
+        };
+        (0, out, String::new())
+    };
+    let note = |writer: &str, ts: i64| NodeFacts {
+        notes: vec![(writer.to_string(), ts)],
+        last_thread_at: Some(ts),
+        ..NodeFacts::default()
+    };
+    let mut facts = HashMap::from([("x-park".to_string(), note("lead", 500))]);
+    let mut pass = |cost: f64, facts: &HashMap<String, NodeFacts>, prev: Option<&BurnState>| {
+        let mut sample = sample_held("s-1", &checkouts, facts, &mut git);
+        sample.cost_usd = Some(cost);
+        decide(prev, &sample, 2000, 7200, 0.01)
+    };
+    let (d, state) = pass(1.0, &facts, None);
+    assert_eq!(d, Decision::FirstSight);
+    assert_eq!(
+        state.commits,
+        Some(10),
+        "two nodes in one folder count once"
+    );
+
+    // Spend grew and the parked node sat flat, but the worked node committed.
+    heads.borrow_mut().insert(path(&new), 4);
+    let (d, state) = pass(2.0, &facts, Some(&state));
+    assert_eq!(d, Decision::StandDown);
+    // A lead's note on the parked node does not speak for the worker's spend.
+    facts.insert("x-park".into(), note("lead", 600));
+    let (d, state) = pass(3.0, &facts, Some(&state));
+    assert!(matches!(d, Decision::Wake(_)), "{d:?}");
+    // The worker's own note quiets the spend arm for one interval only.
+    facts.insert("x-park".into(), note("s-1", 700));
+    let (d, state) = pass(4.0, &facts, Some(&state));
+    assert_eq!(d, Decision::StandDown);
+    let (d, _) = pass(5.0, &facts, Some(&state));
+    assert!(matches!(d, Decision::Wake(_)), "{d:?}");
 }

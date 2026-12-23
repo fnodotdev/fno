@@ -2,14 +2,14 @@
 //!
 //! A worker can burn hours and dollars while its node's `touched_at` and its
 //! branch sit flat; nothing else in the fleet reads cost against progress.
-//! This arm samples every live session carrying an open execute phase: metered
-//! spend, branch head, commit count and newest commit time (`git` in the
-//! worker's own checkout: the node's target manifest and the session's live
-//! node claim name its worktree, and a checkout the arm cannot resolve
-//! leaves the pass unmeasured, never main's), and the node's `touched_at`
-//! beside its newest thread row
-//! (graph; a note resets the untouched clock without standing the ladder
-//! down as progress). Progress on any axis
+//! This arm samples every live session carrying an open execute phase, across
+//! every node it is open on: metered spend, branch head, commit count and
+//! newest commit time (`git` in each node's own checkout: the node's target
+//! manifest and the session's live node claim name its worktree, and a node
+//! whose checkout the arm cannot find leaves the session's set, never read
+//! from main's), and each node's `touched_at` beside its newest thread row
+//! (graph; any note resets the untouched clock, and only a note the session
+//! wrote itself quiets the spend arm, for one interval). Progress on any axis
 //! resets the ladder; a flat sample where spend grew, or where BOTH the node
 //! and the branch aged past the idle ceiling, wakes the worker (a fresh
 //! commit is progress even when the node row is ancient - the row only moves
@@ -105,6 +105,10 @@ pub struct Sample {
     /// row carried a parsable stamp. A thread row does not move
     /// `touched_at`, so the age arm reads it beside the row stamp.
     pub last_thread_at: Option<i64>,
+    /// Newest note the sampled session wrote itself, as epoch seconds. Only
+    /// this note stands the spend arm down: a lead's or a peer's note does
+    /// not speak for the worker's spend.
+    pub own_note_at: Option<i64>,
     /// Newest commit time on the sampled HEAD as epoch seconds, read from
     /// the same probe as `head`.
     pub last_commit_at: Option<i64>,
@@ -123,6 +127,8 @@ pub struct BurnState {
     pub touched_at: Option<i64>,
     #[serde(default)]
     pub last_thread_at: Option<i64>,
+    #[serde(default)]
+    pub own_note_at: Option<i64>,
     #[serde(default)]
     pub last_commit_at: Option<i64>,
     #[serde(default)]
@@ -225,6 +231,7 @@ pub fn decide(
         commits: sample.commits,
         touched_at: sample.touched_at,
         last_thread_at: sample.last_thread_at,
+        own_note_at: sample.own_note_at,
         last_commit_at: sample.last_commit_at,
         ..BurnState::default()
     };
@@ -243,22 +250,7 @@ pub fn decide(
             (Some(_), None)
         );
     if probe_died {
-        next = BurnState {
-            cost_usd: prev.cost_usd,
-            head: prev.head.clone(),
-            commits: prev.commits,
-            touched_at: prev.touched_at,
-            last_thread_at: prev.last_thread_at,
-            last_commit_at: prev.last_commit_at,
-            attempts: prev.attempts,
-            escalated: prev.escalated,
-            last_wake_at: prev.last_wake_at,
-            task_key: prev.task_key.clone(),
-            task_cwd: prev.task_cwd.clone(),
-            escalation_noted: prev.escalation_noted,
-            first_edit_noted: prev.first_edit_noted,
-        };
-        return (Decision::Hold, next);
+        return (Decision::Hold, prev.clone());
     }
     // Progress is POSITIVE change: (Some, Some) that differ, or an axis
     // APPEARING (None -> Some) where real work became measurable.
@@ -281,13 +273,19 @@ pub fn decide(
         return (Decision::StandDown, next);
     }
     // Flat, probes read: the two burn arms. The untouched clock reads the
-    // node row stamp beside the newest thread row: a note (the notice's own
-    // taught remedy) resets the clock, while `touch_moved` and the spend arm
-    // stay keyed on the row stamp so talk never masks real progress.
-    let spend_grew = match (prev.cost_usd, sample.cost_usd) {
-        (Some(before), Some(now)) => now - before >= spend_min,
-        _ => false,
-    };
+    // node row stamp beside the newest thread row, so any note resets it. A
+    // note the worker wrote itself (the notice's own taught remedy) also
+    // quiets the spend arm, for one interval only: the next spend with no
+    // commit and no new note fires again.
+    let own_noted = moved(
+        &stringified(prev.own_note_at),
+        &stringified(sample.own_note_at),
+    );
+    let spend_grew = !own_noted
+        && match (prev.cost_usd, sample.cost_usd) {
+            (Some(before), Some(now)) => now - before >= spend_min,
+            _ => false,
+        };
     let node_aged = sample
         .touched_at
         .max(sample.last_thread_at)
@@ -344,9 +342,10 @@ struct ScopedSession {
 /// What the pass knows about one node.
 #[derive(Debug, Clone, Default)]
 struct NodeFacts {
-    status: String,
     touched_at: Option<i64>,
     last_thread_at: Option<i64>,
+    /// Each note's writing session and stamp, for the own-note read.
+    notes: Vec<(String, i64)>,
     pr_number: Option<u64>,
     first_execute_at: Option<i64>,
 }
@@ -365,11 +364,11 @@ fn session_model(row: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Open execute sessions on open nodes, joined to their node: the arm's
-/// scope. The store returns node rows; the workers sit under each node's
-/// `sessions` array, so the walk goes inside.
-fn scope_sessions(rows: &[Value]) -> BTreeMap<String, ScopedSession> {
-    let mut out = BTreeMap::new();
+/// Open execute sessions on open nodes, each with every node it is open on:
+/// the arm's scope. The store returns node rows; the workers sit under each
+/// node's `sessions` array, so the walk goes inside.
+fn scope_sessions(rows: &[Value]) -> BTreeMap<String, Vec<ScopedSession>> {
+    let mut out: BTreeMap<String, Vec<ScopedSession>> = BTreeMap::new();
     for row in rows {
         if row
             .get("status")
@@ -390,17 +389,18 @@ fn scope_sessions(rows: &[Value]) -> BTreeMap<String, ScopedSession> {
                 continue;
             }
             if let Some(sid) = session.get("session_id").and_then(Value::as_str) {
-                out.insert(
-                    sid.to_string(),
-                    ScopedSession {
-                        node: node.to_string(),
-                        observed_model: session_model(session),
-                        started_at: session
-                            .get("started_at")
-                            .and_then(Value::as_str)
-                            .and_then(parse_epoch),
-                    },
-                );
+                let held = out.entry(sid.to_string()).or_default();
+                if held.iter().any(|h| h.node == node) {
+                    continue;
+                }
+                held.push(ScopedSession {
+                    node: node.to_string(),
+                    observed_model: session_model(session),
+                    started_at: session
+                        .get("started_at")
+                        .and_then(Value::as_str)
+                        .and_then(parse_epoch),
+                });
             }
         }
     }
@@ -413,29 +413,34 @@ fn parse_epoch(raw: &str) -> Option<i64> {
         .map(|t| t.timestamp())
 }
 
-/// Open nodes by id; unparsable stamps read None and can never feed the age
-/// arm.
+/// Nodes by id; unparsable stamps read None and can never feed the age arm.
 fn node_facts(rows: &[Value]) -> HashMap<String, NodeFacts> {
     let mut out: HashMap<String, NodeFacts> = HashMap::new();
     for row in rows {
-        let (Some(id), Some(status)) = (
-            row.get("id").and_then(Value::as_str),
-            row.get("status").and_then(Value::as_str),
-        ) else {
+        let Some(id) = row.get("id").and_then(Value::as_str) else {
             continue;
         };
         let touched_at = row
             .get("touched_at")
             .and_then(Value::as_str)
             .and_then(parse_epoch);
-        let last_thread_at = row
+        let stamped: Vec<(Option<&str>, i64)> = row
             .get("progress_notes")
             .and_then(Value::as_array)
-            .and_then(|rows| {
+            .map(|rows| {
                 rows.iter()
-                    .filter_map(|r| r.get("ts").and_then(Value::as_str).and_then(parse_epoch))
-                    .max()
-            });
+                    .filter_map(|r| {
+                        let ts = r.get("ts").and_then(Value::as_str).and_then(parse_epoch)?;
+                        Some((r.get("source_session_id").and_then(Value::as_str), ts))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let last_thread_at = stamped.iter().map(|(_, ts)| *ts).max();
+        let notes = stamped
+            .into_iter()
+            .filter_map(|(sid, ts)| Some((sid?.to_string(), ts)))
+            .collect();
         let first_execute_at = row
             .get("sessions")
             .and_then(Value::as_array)
@@ -454,9 +459,9 @@ fn node_facts(rows: &[Value]) -> HashMap<String, NodeFacts> {
         out.insert(
             id.to_string(),
             NodeFacts {
-                status: status.to_string(),
                 touched_at,
                 last_thread_at,
+                notes,
                 pr_number: row.get("pr_number").and_then(Value::as_u64),
                 first_execute_at,
             },
@@ -1356,26 +1361,76 @@ pub(crate) fn wake_with_text(
     (code == 0, "resume")
 }
 
-fn sample_session(
+/// The nodes a session holds whose checkout exists on disk, each with that
+/// checkout. A node whose folder is gone leaves the set: an empty probe on
+/// it would hold the whole session for as long as its row stays open.
+fn held_checkouts<'a>(
+    held: &'a [ScopedSession],
+    cwds: &HashMap<String, Vec<ManifestCwd>>,
+    claims: &[ClaimCwd],
     sid: &str,
-    node: &str,
-    cwd: &str,
+    entry_cwd: &str,
+) -> Vec<(&'a ScopedSession, String)> {
+    held.iter()
+        .filter_map(|scoped| {
+            resolve_worker_cwd(cwds, claims, sid, &scoped.node, entry_cwd)
+                .filter(|cwd| Path::new(cwd).is_dir())
+                .map(|cwd| (scoped, cwd))
+        })
+        .collect()
+}
+
+/// The session's current work: the node it opened last. Notices, counters
+/// and owner notes name it, never a parked older node.
+fn current_work<'a>(
+    checkouts: &'a [(&'a ScopedSession, String)],
+) -> Option<(&'a ScopedSession, &'a str)> {
+    checkouts
+        .iter()
+        .max_by_key(|(s, _)| s.started_at)
+        .map(|(s, cwd)| (*s, cwd.as_str()))
+}
+
+/// One sample across every node the session holds, spend aside: progress on
+/// any of them is the session's progress. Each checkout is probed once, so
+/// two nodes in one folder count once. A probe that fails in a folder that
+/// exists blanks its axis, and `decide` holds.
+fn sample_held(
+    sid: &str,
+    checkouts: &[(&ScopedSession, String)],
     facts: &HashMap<String, NodeFacts>,
-    home: &AgentsHome,
     runner: Runner,
 ) -> Sample {
-    let (head, commits, last_commit_at) = git_progress(cwd, runner);
+    let folders: std::collections::BTreeSet<&str> =
+        checkouts.iter().map(|(_, cwd)| cwd.as_str()).collect();
+    // One folder keeps the bare sha, so a state file written before the fold
+    // reads no head move.
+    let keyed = folders.len() > 1;
+    let mut heads = Some(Vec::new());
+    let mut commits = Some(0u64);
+    let mut last_commit_at = None;
+    for cwd in folders {
+        let (head, count, at) = git_progress(cwd, runner);
+        heads = heads.zip(head).map(|(mut all, h)| {
+            all.push(if keyed { format!("{cwd}:{h}") } else { h });
+            all
+        });
+        commits = commits.zip(count).map(|(a, b)| a + b);
+        last_commit_at = last_commit_at.max(at);
+    }
+    let held_facts = || checkouts.iter().filter_map(|(s, _)| facts.get(&s.node));
     Sample {
-        cost_usd: session_cost_exact(
-            &home.otel_dir().join("otel.db"),
-            &crate::paths_cli::global_events_json(Path::new(cwd)),
-            sid,
-        ),
-        head,
+        cost_usd: None,
+        head: heads.map(|all| all.join(",")),
         commits,
         last_commit_at,
-        touched_at: facts.get(node).and_then(|f| f.touched_at),
-        last_thread_at: facts.get(node).and_then(|f| f.last_thread_at),
+        touched_at: held_facts().filter_map(|f| f.touched_at).max(),
+        last_thread_at: held_facts().filter_map(|f| f.last_thread_at).max(),
+        own_note_at: held_facts()
+            .flat_map(|f| f.notes.iter())
+            .filter(|(writer, _)| writer == sid)
+            .map(|(_, ts)| *ts)
+            .max(),
     }
 }
 
@@ -1610,17 +1665,13 @@ fn store_rows(graph: &Path, ids: Option<Vec<String>>) -> Option<Vec<Value>> {
     .ok()
 }
 
-/// Every node a live session is open on, not only the one the scope map
-/// keeps when a session sits on two: the store read decides which of them
-/// still holds it.
+/// Every node a live session is open on: the store read decides which of
+/// them still holds it.
 fn acting_nodes(rows: &[Value], live: impl Fn(&str) -> bool) -> Vec<String> {
-    rows.iter()
-        .filter_map(|row| {
-            scope_sessions(std::slice::from_ref(row))
-                .into_iter()
-                .find(|(sid, _)| live(sid.as_str()))
-                .map(|(_, scoped)| scoped.node)
-        })
+    scope_sessions(rows)
+        .into_iter()
+        .filter(|(sid, _)| live(sid.as_str()))
+        .flat_map(|(_, held)| held.into_iter().map(|scoped| scoped.node))
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect()
@@ -1704,24 +1755,21 @@ fn run_pass(
     let mut skip: Option<String> = None;
     let mut sampled: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut owners: Option<HashMap<String, String>> = None;
-    for (sid, scoped) in &scope {
-        let node = scoped.node.as_str();
+    for (sid, held) in &scope {
         let Some(entry) = live.get(sid) else { continue };
-        let resolved = resolve_worker_cwd(&cwds, &claims, sid, node, &entry.cwd);
-        let Some(cwd) = resolved.as_deref() else {
+        let checkouts = held_checkouts(held, &cwds, &claims, sid, &entry.cwd);
+        let Some((scoped, cwd)) = current_work(&checkouts) else {
             continue;
         };
-        // A node that left the open set is the reaper's question, not ours.
-        if !facts
-            .get(node)
-            .map(|f| is_open_status(&f.status))
-            .unwrap_or(false)
-        {
-            continue;
-        }
+        let node = scoped.node.as_str();
         sampled.insert(sid.clone());
         let prev = load_state(home, sid);
-        let sample = sample_session(sid, node, cwd, &facts, home, runner);
+        let mut sample = sample_held(sid, &checkouts, &facts, runner);
+        sample.cost_usd = session_cost_exact(
+            &home.otel_dir().join("otel.db"),
+            &crate::paths_cli::global_events_json(Path::new(cwd)),
+            sid,
+        );
         let (decision, mut next) = decide(prev.as_ref(), &sample, now_epoch, idle_s, spend_min);
         match decision {
             Decision::FirstSight => {}
@@ -1905,9 +1953,9 @@ fn run_pass(
         let now = store_rows(&graph, None).map(|rows| scope_sessions(&rows));
         leaving.retain(|(sid, _)| {
             now.as_ref().is_some_and(|now| {
-                !now.get(sid).is_some_and(|scoped| {
+                !now.get(sid).is_some_and(|held| {
                     live.get(sid).is_some_and(|entry| {
-                        resolve_worker_cwd(&cwds, &claims, sid, &scoped.node, &entry.cwd).is_some()
+                        !held_checkouts(held, &cwds, &claims, sid, &entry.cwd).is_empty()
                     })
                 })
             })
