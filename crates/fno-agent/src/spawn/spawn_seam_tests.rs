@@ -146,30 +146,6 @@ fn a_sealed_spawn_carries_no_grant_and_any_other_keeps_them() {
     assert_eq!(granted_dirs(cwd, false), worker_writable_dirs(cwd));
 }
 
-#[test]
-fn worker_grants_include_the_resolved_fno_cache_home() {
-    let _lock = crate::claims::test_env_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let base = std::env::temp_dir().join(format!("fno-seam-cache-{}", std::process::id()));
-    let cache = base.join("cache");
-    std::fs::create_dir_all(&cache).unwrap();
-    let config = base.join("config.toml");
-    std::fs::write(
-        &config,
-        format!("[paths]\ncache_dir = {:?}\n", cache.to_string_lossy()),
-    )
-    .unwrap();
-    let _cfg = EnvPin::set("FNO_CONFIG", &config);
-    let _cache = EnvPin::set("FNO_CACHE_HOME", &cache);
-    let dirs = worker_writable_dirs(&base);
-    assert!(
-        dirs.contains(&cache.canonicalize().unwrap().to_string_lossy().into_owned()),
-        "{dirs:?}"
-    );
-    let _ = std::fs::remove_dir_all(base);
-}
-
 /// One env pin that restores the previous value on drop. Scoped here so
 /// the seam test does not depend on another module's fixture.
 struct EnvPin(&'static str, Option<std::ffi::OsString>);
@@ -252,6 +228,8 @@ fn a_worker_is_granted_named_state_folders_and_nothing_its_gates_trust() {
         let path = root.state.join("agents").join(name);
         assert!(!covers(&grants, &path), "{name}: {grants:?}");
     }
+    let cache = root.base.path().join("cache").canonicalize();
+    assert!(covers(&grants, &cache.expect("created")), "{grants:?}");
     let codex = crate::provider::codex_writable_roots_for(root.base.path(), false);
     assert!(
         grants.iter().all(|grant| codex.contains(grant)),
