@@ -529,7 +529,8 @@ fn an_epic_with_unchanged_blocked_children_keeps_one_status_across_both_derivati
 }
 
 /// A daemon sweep's id view answers rows out of the shared Arc, never a
-/// copy, and indexes the way the maps it replaced did.
+/// copy. A repeated id answers its last row, and an empty id is not
+/// indexed, as the watchdog map did; the old pr_nudge map held empty ids.
 #[test]
 fn rows_by_id_answers_from_the_shared_rows() {
     let rows = std::sync::Arc::new(vec![
