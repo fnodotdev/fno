@@ -428,17 +428,18 @@ impl KeptProofs {
     }
 
     fn save(&self) {
-        let Ok(text) = serde_json::to_string_pretty(&self.goldens) else {
-            return;
+        let write = || -> std::io::Result<()> {
+            if let Some(dir) = self.path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let tmp = self
+                .path
+                .with_extension(format!("json.{}", std::process::id()));
+            std::fs::write(&tmp, serde_json::to_string_pretty(&self.goldens)?)?;
+            std::fs::rename(&tmp, &self.path)
         };
-        if let Some(dir) = self.path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let tmp = self
-            .path
-            .with_extension(format!("json.{}", std::process::id()));
-        if std::fs::write(&tmp, text).is_ok() {
-            let _ = std::fs::rename(&tmp, &self.path);
+        if let Err(e) = write() {
+            eprintln!("evals: proofs not kept at {}: {e}", self.path.display());
         }
     }
 }
