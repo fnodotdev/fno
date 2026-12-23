@@ -1773,14 +1773,10 @@ pub(crate) struct Caller {
 /// Resolve the caller from process truth: the ancestry prover first, the
 /// attended terminal second, the fail-closed refusal last.
 pub(crate) fn resolve_caller() -> Result<Caller, String> {
-    let caller = caller_from_process()?;
-    match crate::trust_store::ruling_refusal(Some(&caller.authority)) {
-        Some(refusal) => Err(refusal),
-        None => Ok(caller),
+    // Both answers below speak for the user.
+    if let Some(refusal) = crate::trust_store::ruling_refusal(Some("operator")) {
+        return Err(refusal);
     }
-}
-
-fn caller_from_process() -> Result<Caller, String> {
     if let Some(handle) = crate::identity::ambient_agent_handle() {
         return Ok(Caller {
             authority: "chat_attested".to_string(),

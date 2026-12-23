@@ -6,7 +6,7 @@
 //! since. `--again` repeats it for a lead who reads the list again.
 
 use crate::backlog::backlog_ready::node_is_open;
-use crate::trust_store::{is_user, Grant, TrustStore};
+use crate::trust_store::{is_user, Grant, TrustError, TrustStore};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -127,16 +127,17 @@ fn pick_rulings(journal: &str, stored: &[Value]) -> (Vec<Value>, Vec<String>) {
     (kept, left_out)
 }
 
-fn copy(again: bool) -> Result<(), String> {
-    let store = TrustStore::open().map_err(|error| error.to_string())?;
-    if let Some(at) = store.copied_at().map_err(|error| error.to_string())? {
+fn copy(again: bool) -> Result<(), TrustError> {
+    let store = TrustStore::open()?;
+    if let Some(at) = store.copied_at()? {
         if !again {
             println!("trust-copy: already ran at {at}; --again repeats it");
             return Ok(());
         }
     }
     let graph = crate::graph_get::default_graph_path();
-    let entries = crate::graph_store::read_rows_strict(&graph).map_err(|e| e.to_string())?;
+    let entries = crate::graph_store::read_rows_strict(&graph)
+        .map_err(|e| TrustError::Store(e.to_string()))?;
     let home = crate::paths::AgentsHome::from_env();
     let picked = pick(&entries, &|session| {
         crate::launch_record::claimed_edge(home.root(), session)?
@@ -145,31 +146,30 @@ fn copy(again: bool) -> Result<(), String> {
     });
     let stored =
         crate::backlog::api::decisions(&crate::backlog::api::Store::new(&graph), None, None)
-            .map_err(|e| e.0)?;
+            .map_err(|e| TrustError::Store(e.0))?;
     let journal = crate::event_store::journal_text_checked(
         &crate::decision_index::default_state_path("decisions.jsonl"),
         &crate::event_store::EventQuery::of_types(&["operator_decision"]),
-    )?;
+    )
+    .map_err(TrustError::Store)?;
     let (rulings, rulings_left_out) = pick_rulings(&journal, &stored);
     let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     for (node, session) in &picked.grants {
         let Some(grant) = &session.merge_grant else {
             continue;
         };
-        store
-            .grant(node, &session.harness, &session.session_id, grant)
-            .map_err(|e| e.to_string())?;
+        store.grant(node, &session.harness, &session.session_id, grant)?;
         println!(
             "grant {node} approved={} by {} at {}",
             grant.approved, grant.recorded_by, grant.recorded_at
         );
     }
     for (node, url) in &picked.links {
-        store.pr_link(node, url, &now).map_err(|e| e.to_string())?;
+        store.pr_link(node, url, &now)?;
         println!("link {node} {url}: no second record, check it by hand");
     }
     for envelope in &rulings {
-        store.ruling(envelope).map_err(|e| e.to_string())?;
+        store.ruling(envelope)?;
         if let Ok(row) = serde_json::from_value::<RulingRow>(envelope.clone()) {
             println!(
                 "ruling {} on {} by {} at {}: {}",
@@ -196,7 +196,7 @@ fn copy(again: bool) -> Result<(), String> {
         rulings.len(),
         left_out.len()
     );
-    store.mark_copied(&now).map_err(|e| e.to_string())
+    store.mark_copied(&now)
 }
 
 pub fn run(args: &[String]) -> i32 {
