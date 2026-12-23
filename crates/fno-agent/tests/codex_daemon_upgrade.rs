@@ -250,17 +250,20 @@ fn open_alerts(root: &std::path::Path) -> Vec<fno_agent::fleet_task::Task> {
 }
 
 /// The incident: the version is current, so nothing but the lost login asks
-/// for a new server. Two reads raise one alert, the desktop restart replaces
+/// for a new server. Two reads raise one alert. A restart over ssh would give
+/// the next server the same session, so it holds. The desktop restart replaces
 /// server and updater together, and the alert closes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_server_born_over_ssh_alerts_once_and_a_desktop_restart_repairs_it() {
     use fno_agent::codex_daemon_login::code_spawn_refusal;
-    use fno_agent::codex_daemon_upgrade::{codex_daemon_upgrade_transaction, UpgradeOutcome};
+    use fno_agent::codex_daemon_upgrade::{
+        codex_daemon_upgrade_transaction, HoldKind, UpgradeOutcome,
+    };
     let _guard = env_guard();
     let root = temp_root("login");
     let script = install_fake_codex(&root, "0.154.0", "0.154.0");
     unsafe { std::env::set_var("FNO_CODEX_BIN", &script) };
-    let _caller = Caller::in_session(&root, "Aqua");
+    let over_ssh = Caller::in_session(&root, "Background");
     let daemon = FakeDaemon::start(
         Behavior::quick()
             .with_thread_id("thr-ssh")
@@ -284,6 +287,20 @@ async fn a_server_born_over_ssh_alerts_once_and_a_desktop_restart_repairs_it() {
     assert_eq!(alerts.len(), 1, "one alert for every worker: {alerts:?}");
     assert_eq!(alerts[0].run, "fno agent restart");
 
+    match codex_daemon_upgrade_transaction().await {
+        UpgradeOutcome::Held { kind, reason, .. } => {
+            assert_eq!(kind, HoldKind::OutsideDesktop);
+            assert!(reason.contains("Background"), "{reason}");
+        }
+        other => panic!("expected held over ssh, got {other:?}"),
+    }
+    assert!(
+        !home.join("upgraded.marker").exists(),
+        "nothing was swapped"
+    );
+    drop(over_ssh);
+
+    let _desktop = Caller::in_session(&root, "Aqua");
     let outcome = codex_daemon_upgrade_transaction().await;
     let ran = std::fs::read_to_string(home.join("upgraded.marker")).unwrap_or_default();
     kill_state_pid(&home);
@@ -297,36 +314,4 @@ async fn a_server_born_over_ssh_alerts_once_and_a_desktop_restart_repairs_it() {
     assert_eq!(ran, "app-server daemon bootstrap --remote-control");
     assert_eq!(after, None);
     assert!(open_alerts(&root).is_empty(), "the repair closes the alert");
-}
-
-/// The restarted server lands in the caller's session, so an SSH caller must
-/// not swap a healthy one, however stale it is.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_ssh_caller_never_restarts_the_server() {
-    use fno_agent::codex_daemon_upgrade::{
-        codex_daemon_upgrade_transaction, HoldKind, UpgradeOutcome,
-    };
-    let _guard = env_guard();
-    let root = temp_root("ssh-caller");
-    let script = install_fake_codex(&root, "0.153.4", "0.154.0");
-    unsafe { std::env::set_var("FNO_CODEX_BIN", &script) };
-    let _caller = Caller::in_session(&root, "Background");
-    let daemon = FakeDaemon::start(
-        Behavior::quick()
-            .with_server_version("0.153.4")
-            .with_login("Aqua", 0),
-    );
-    let home = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").expect("fake home"));
-    let outcome = codex_daemon_upgrade_transaction().await;
-    let swapped = home.join("upgraded.marker").exists();
-    drop(daemon);
-    unsafe { std::env::remove_var("FNO_CODEX_BIN") };
-    assert!(!swapped, "nothing may be mutated");
-    match outcome {
-        UpgradeOutcome::Held { kind, reason, .. } => {
-            assert_eq!(kind, HoldKind::OutsideDesktop);
-            assert!(reason.contains("Background"), "{reason}");
-        }
-        other => panic!("expected held, got {other:?}"),
-    }
 }
