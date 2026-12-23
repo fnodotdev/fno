@@ -438,7 +438,7 @@ fn read_past_ci(
     ci: crate::pr_status::cache::CiRead,
     full: impl FnOnce() -> Option<(Read, bool)>,
 ) -> Option<(Read, bool)> {
-    if ci.green {
+    if ci.verdict == "green" {
         return full();
     }
     let read = Read {
@@ -469,7 +469,7 @@ fn memo_read(slug: &str, root: &Path, pr: u64, listed: Option<&(String, String)>
             }
         }
     }
-    let ci = crate::pr_status::cache::ci_read(root, slug, pr)?;
+    let ci = crate::pr_status::cache::ci_read(root, slug, pr, None)?;
     let (read, settled) = read_past_ci(pr, ci, || status_read(root, pr))?;
     if let Ok(mut map) = memo.lock() {
         match listed {

@@ -146,6 +146,30 @@ fn a_new_head_a_closed_pr_or_a_degraded_serve_never_cancels() {
     );
 }
 
+/// A read that failed ends no series, and a head that moved asks CI nothing.
+#[test]
+fn only_an_open_pr_at_the_pushed_head_reads_ci() {
+    let none = HashSet::new();
+    let unread = |_: &Value| -> Option<Value> { panic!("no CI read is due") };
+    assert_eq!(facts(SHA, None, unread), None);
+    for head in [
+        json!({"head_sha": "ffff", "state": "OPEN"}),
+        json!({"head_sha": SHA, "state": "MERGED"}),
+    ] {
+        let payload = facts(SHA, Some(head), unread).unwrap();
+        assert_eq!(
+            decide(SHA, &payload, &[], false, &none, false),
+            Verdict::Superseded
+        );
+    }
+    let current = json!({"head_sha": SHA, "state": "OPEN"});
+    assert_eq!(
+        facts(SHA, Some(current.clone()), |_| Some(red())),
+        Some(red())
+    );
+    assert_eq!(facts(SHA, Some(current), |_| None), None);
+}
+
 #[test]
 fn a_body_hold_only_red_wakes_with_the_closure_remedy_and_a_code_failure_stays_real() {
     // The body remedy must pass mail send: one line, house style.
