@@ -335,11 +335,14 @@ fn clock_regex() -> &'static Regex {
 }
 
 /// Where one clause of a normalized sentence ends and the next begins.
+/// Splitting too often is the safe side: it keeps an ask, never drops one.
 fn clause_regex() -> &'static Regex {
     static CLAUSE: OnceLock<Regex> = OnceLock::new();
     CLAUSE.get_or_init(|| {
-        Regex::new(r"[,;:]| (?:and|but|so|except|until|while|because|when|if) ")
-            .expect("clause regex is valid")
+        Regex::new(
+            r"[,;:()–—]| - | (?:and|but|so|except|until|unless|before|while|because|since|as|when|if) ",
+        )
+        .expect("clause regex is valid")
     })
 }
 

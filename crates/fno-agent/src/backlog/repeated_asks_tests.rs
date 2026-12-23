@@ -126,6 +126,8 @@ fn only_a_sentence_that_waits_on_the_user_is_a_waiting_ask() {
         "If you want it tonight, PR 1612 needs your approval.",
         "Once I have your go, I merge it.",
         "Nothing merges without your approval.",
+        "Nothing else is open — PR 1612 needs you.",
+        "Nothing moves since PR 1612 waits on you.",
         "Nothing has changed, and I'm still waiting on your choice.",
         "Both PRs are finished and parked on your decisions.",
         "All five of your decisions are still open.",
