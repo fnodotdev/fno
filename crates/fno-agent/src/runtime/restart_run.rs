@@ -399,11 +399,18 @@ fn write_note(home: &AgentsHome, line: &str) {
 }
 
 /// What `fno agent status` and `fno doctor` print while the newest unattended
-/// restart has not succeeded.
+/// restart has not succeeded. It names no repair while a restart runs: a plain
+/// one does not wait, so the advice would start a second beside it.
 pub fn unfinished_restart(home: &AgentsHome) -> Option<String> {
     let line = std::fs::read_to_string(home.restart_note()).ok()?;
     let line = line.trim();
-    (!line.is_empty()).then(|| format!("{line}; run `fno agent restart`"))
+    if line.is_empty() {
+        return None;
+    }
+    if matches!(lock_restart(home), Ok(None)) {
+        return Some(line.to_string());
+    }
+    Some(format!("{line}; run `fno agent restart`"))
 }
 
 /// Every leg of one restart: the exit code, and the cause when it failed.

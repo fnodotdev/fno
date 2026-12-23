@@ -163,6 +163,16 @@ fn readiness_json(r: &crate::codex_daemon_readiness::CodexDaemonReadiness) -> se
 /// the refusal classifier decides. Bounded paging, same cap as the loaded
 /// roster's own walker.
 pub(crate) async fn snapshot_threads(socket: &Path) -> Result<Vec<SnapshotThread>, String> {
+    tokio::time::timeout(SNAPSHOT_LIMIT, snapshot_threads_unbounded(socket))
+        .await
+        .unwrap_or_else(|_| Err("the server stopped answering the thread reads".to_string()))
+}
+
+/// The restart holds its lock across this read, so a server that accepts and
+/// never answers must not hold every later restart with it.
+const SNAPSHOT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+async fn snapshot_threads_unbounded(socket: &Path) -> Result<Vec<SnapshotThread>, String> {
     let (mut sink, mut stream) = connect_app_server(socket)
         .await
         .map_err(|e| format!("connect: {e}"))?;

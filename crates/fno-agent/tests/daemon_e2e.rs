@@ -484,6 +484,12 @@ fn an_unattended_restart_runs_alone_and_leaves_its_failure_in_status() {
     let err = String::from_utf8_lossy(&status.stderr);
     assert!(err.contains("the daemon restart that began at"), "{err}");
     assert!(err.contains("run `fno agent restart`"), "{err}");
+
+    let _running = hold(home.restart_lock());
+    let status = run(&["status"]);
+    let err = String::from_utf8_lossy(&status.stderr);
+    assert!(err.contains("the daemon restart that began at"), "{err}");
+    assert!(!err.contains("run `fno agent restart`"), "{err}");
     std::fs::remove_dir_all(home.root()).ok();
 }
 
