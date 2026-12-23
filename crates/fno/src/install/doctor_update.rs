@@ -3367,7 +3367,7 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
 
 /// The cleanup at the end of an update. Its output stays out of the update's,
 /// except the lines about work it left for a person.
-fn run_janitor() -> Vec<String> {
+pub(crate) fn run_janitor() -> Vec<String> {
     let args: Vec<String> = std::iter::once("reclaim")
         .chain(fno_agent::reclaim::AFTER_INSTALL)
         .map(String::from)
