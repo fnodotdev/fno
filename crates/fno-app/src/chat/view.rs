@@ -1142,6 +1142,9 @@ fn reply_banner(sender: &str, id: &str, p: Palette, cx: &mut Context<Root>) -> D
 
 fn attachment_chips(root: &Root, mut bar: Stateful<Div>, cx: &mut Context<Root>) -> Stateful<Div> {
     let p = root.palette;
+    if let Some((sender, id)) = root.chat.reply.as_ref() {
+        bar = bar.child(reply_banner(sender, id, p, cx));
+    }
     let mut chips = div()
         .id("attachment-chips")
         .flex()
@@ -1251,9 +1254,6 @@ fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div>
         .py_2()
         .rounded(px(8.0))
         .bg(rgb(p.raised));
-    if let Some((sender, id)) = root.chat.reply.as_ref() {
-        bar = bar.child(reply_banner(sender, id, p, cx));
-    }
     bar = attachment_chips(root, bar, cx);
     if let Some(pop) = root.chat.skill_view().and_then(|v| {
         crate::launch::skill_popover(
