@@ -523,7 +523,6 @@ crates/fno-agent/src/runtime/orphans_tests.rs
 crates/fno-agent/src/runtime/signed_out_tail_tests.rs
 crates/fno-agent/src/runtime/session_start_bytes_tests.rs
 crates/fno-agent/src/spawn/occupancy_classify_tests.rs
-crates/fno-agent/src/spawn/codex_profile_tests.rs
 crates/fno-agent/src/spawn/project_sandbox_tests.rs
 crates/fno-agent/src/spawn/spawn_promote_tests.rs
 EOF

@@ -38,7 +38,7 @@ impl Resolved {
 }
 
 /// Where a harness that makes its own worktrees puts them.
-fn native_base(top: &Path) -> PathBuf {
+pub(crate) fn native_base(top: &Path) -> PathBuf {
     top.join(".claude").join("worktrees")
 }
 

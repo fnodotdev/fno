@@ -169,8 +169,9 @@ fn no_place_the_resolver_knows_is_writable_but_the_workers_own_worktree() {
             let own = place.join(format!("w{n}-{}", harness.unwrap_or("none")));
             let made = own.to_str().unwrap();
             git(&repo, &["worktree", "add", "-q", "--detach", made]);
-            let nested = format!("{made}/.claude/worktrees/nested");
-            git(&repo, &["worktree", "add", "-q", "--detach", &nested]);
+            let nested = crate::worktree::policy::native_base(&own).join("nested");
+            let at = nested.to_str().unwrap();
+            git(&repo, &["worktree", "add", "-q", "--detach", at]);
             for cwd in [&repo, &own] {
                 let mut granted = crate::provider::codex_writable_roots(cwd);
                 granted.extend(["spaces", "worktrees", "db"].map(|name| {
@@ -197,8 +198,7 @@ fn no_place_the_resolver_knows_is_writable_but_the_workers_own_worktree() {
                         assert_eq!(access(&profile, other.to_str().unwrap()), "read");
                     }
                 }
-                let nested = own.join(".claude/worktrees/nested/.git");
-                assert_eq!(access(&profile, nested.to_str().unwrap()), "read");
+                assert_eq!(access(&profile, &format!("{at}/.git")), "read");
                 let mine = if cwd == &own { "write" } else { "read" };
                 assert_eq!(access(&profile, &format!("{made}/src/a.rs")), mine);
                 assert_eq!(access(&profile, &format!("{made}/.git")), "read");
@@ -214,6 +214,11 @@ fn no_place_the_resolver_knows_is_writable_but_the_workers_own_worktree() {
             if !is_granted {
                 assert_eq!(access(&profile, &format!("{made}/src/a.rs")), "write");
             }
+            // One that is gone costs no entry.
+            let is_listed = || listed_worktrees(&repo.join(".git")).contains(&nested);
+            assert!(is_listed());
+            std::fs::remove_dir_all(&nested).unwrap();
+            assert!(!is_listed());
         }
     }
 }
@@ -281,34 +286,6 @@ fn the_older_table_still_limits_and_grants_what_a_person_asked_for() {
     let profile = definition(&repo, Asked::in_map(Some(&config))).unwrap();
     assert!(!files(&profile).contains_key(":slash_tmp"));
     assert_eq!(network(&profile), Some(json!(true)), "a thread needs it");
-}
-
-/// A git that does not answer is not the same as no repo, and a worktree that
-/// is gone costs no entry.
-#[test]
-fn the_line_names_the_reason_and_a_deleted_worktree_gets_no_entry() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
-    assert!(no_profile_note(&root).contains("is not in a git repo"));
-    git(&root, &["init", "-q"]);
-    assert!(no_profile_note(&root).contains("git gave no answer"));
-    for (name, exists) in [("here", true), ("gone", false)] {
-        let entry = root.join(".git/worktrees").join(name);
-        std::fs::create_dir_all(&entry).unwrap();
-        let worktree = root.join(name);
-        std::fs::write(
-            entry.join("gitdir"),
-            worktree.join(".git").to_str().unwrap(),
-        )
-        .unwrap();
-        if exists {
-            std::fs::create_dir_all(&worktree).unwrap();
-        }
-    }
-    assert_eq!(
-        listed_worktrees(&root.join(".git")),
-        vec![root.join("here")]
-    );
 }
 
 #[test]
