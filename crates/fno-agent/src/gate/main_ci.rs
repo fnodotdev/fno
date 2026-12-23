@@ -523,8 +523,12 @@ pub(crate) fn main_ci_reading(cwd: &Path) -> Result<Value, String> {
     // pushed in-window failures onto page 2. One extra page, and no more -
     // a burst past two pages outruns the stale report, never the verdict.
     let window_start = chrono::Utc::now() - chrono::Duration::days(STALE_REPORT_WINDOW_DAYS);
-    let read_main = || -> Result<Vec<Value>, String> {
-        let mut on_main = read_runs("repos/{owner}/{repo}/actions/runs?branch=main&per_page=100")?;
+    let read_main = || {
+        let mut on_main =
+            match read_runs("repos/{owner}/{repo}/actions/runs?branch=main&per_page=100") {
+                Ok(runs) => runs,
+                Err(error) => return Err(error),
+            };
         let covers_window = on_main
             .iter()
             .filter_map(|run| {
@@ -535,12 +539,13 @@ pub(crate) fn main_ci_reading(cwd: &Path) -> Result<Value, String> {
             .min()
             .map(|oldest| oldest.with_timezone(&chrono::Utc) <= window_start)
             .unwrap_or(true);
-        if !covers_window {
-            on_main.extend(read_runs(
-                "repos/{owner}/{repo}/actions/runs?branch=main&per_page=100&page=2",
-            )?);
+        if covers_window {
+            return Ok(on_main);
         }
-        Ok(on_main)
+        read_runs("repos/{owner}/{repo}/actions/runs?branch=main&per_page=100&page=2").map(|more| {
+            on_main.extend(more);
+            on_main
+        })
     };
     // GitHub can take tens of seconds on one listing, so the head's rows and
     // the branch pages are read side by side.

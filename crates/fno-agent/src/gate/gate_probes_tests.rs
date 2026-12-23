@@ -51,7 +51,7 @@ fn facts_parse_from_the_status_projection() {
     );
     assert_eq!((raw.state.as_str(), raw.armed), ("OPEN", true));
     assert_eq!(rest(Value::Null).body.as_deref(), Some(""));
-    assert!(crate::authorized_merge::facts_from_rest(&old).is_err());
+    assert!(crate::authorized_merge::facts_from_rest(&old).is_none());
 }
 
 fn facts_with_base(f: &PrFacts, base: &str) -> PrFacts {

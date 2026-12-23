@@ -3772,9 +3772,9 @@ pub fn facts_from_pulls(pulls: &Value, fallback_pr: Option<u64>) -> Result<PrFac
 
 /// The same facts from GitHub's own `pulls/{n}` payload. A null body there is
 /// an empty body; a payload with no body key is no such payload.
-pub(crate) fn facts_from_rest(pulls: &Value) -> Result<PrFacts, String> {
+pub(crate) fn facts_from_rest(pulls: &Value) -> Option<PrFacts> {
     let at = |path: &str| pulls.pointer(path).cloned().unwrap_or(Value::Null);
-    let body = match pulls.get("body") {
+    let body = match pulls.pointer("/body") {
         Some(Value::Null) => Value::String(String::new()),
         Some(body) => body.clone(),
         None => Value::Null,
@@ -3792,6 +3792,7 @@ pub(crate) fn facts_from_rest(pulls: &Value) -> Result<PrFacts, String> {
         }),
         None,
     )
+    .ok()
 }
 
 /// Parse `fno do pr info`. An error field, a missing number, or a missing head

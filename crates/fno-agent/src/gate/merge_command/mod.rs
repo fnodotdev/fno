@@ -416,17 +416,15 @@ fn docs_hold(pr: i64, cwd: &Path) -> Option<String> {
 /// `disarm` is true only for the operator door: a status or cache-key read
 /// refuses a held PR but never writes to GitHub's queue.
 pub(crate) fn hold_check_flow(pr: i64, cwd: &Path, disarm: bool) -> FlowResult {
-    hold_check_flow_on(pr, cwd, disarm, || {
-        crate::merge_gates::ScopedReads::for_checkout(cwd).info(cwd, u64::try_from(pr).ok())
-    })
+    hold_check_flow_on(pr, cwd, disarm, None)
 }
 
-/// [`hold_check_flow`] over the caller's own read of the PR.
+/// [`hold_check_flow`] over the caller's own read of the PR, when it has one.
 pub(crate) fn hold_check_flow_on(
     pr: i64,
     cwd: &Path,
     disarm: bool,
-    facts: impl FnOnce() -> Result<crate::authorized_merge::PrFacts, String>,
+    held: Option<crate::authorized_merge::PrFacts>,
 ) -> FlowResult {
     let mut flow = FlowResult::new();
     if pr <= 0 {
@@ -438,6 +436,12 @@ pub(crate) fn hold_check_flow_on(
         hold_clear(&mut flow, pr);
         return flow;
     }
+    let facts = || match held {
+        Some(facts) => Ok(facts),
+        None => {
+            crate::merge_gates::ScopedReads::for_checkout(cwd).info(cwd, u64::try_from(pr).ok())
+        }
+    };
     let verdict = crate::gate_probes::dispatch_hold_with(cwd, facts, disarm);
     match verdict {
         crate::authorized_merge::ProbeOutcome::Clear => hold_clear(&mut flow, pr),

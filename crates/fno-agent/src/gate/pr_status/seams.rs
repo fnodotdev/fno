@@ -293,12 +293,8 @@ pub(crate) fn hold_verdict(cwd: &Path, pr: u64, pr_json: Option<&Value>) -> Hold
             };
         }
     }
-    let mut out = match pr_json.map(crate::authorized_merge::facts_from_rest) {
-        Some(Ok(facts)) => {
-            crate::merge_command::hold_check_flow_on(pr as i64, cwd, false, || Ok(facts))
-        }
-        _ => crate::merge_command::hold_check_flow(pr as i64, cwd, false),
-    };
+    let facts = pr_json.and_then(crate::authorized_merge::facts_from_rest);
+    let mut out = crate::merge_command::hold_check_flow_on(pr as i64, cwd, false, facts);
     let mut stderr = String::new();
     for (err, line) in std::mem::take(&mut out.lines) {
         if err {
