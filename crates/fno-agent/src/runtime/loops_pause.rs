@@ -1057,7 +1057,8 @@ fn table_daemon_facts(home: &crate::paths::AgentsHome) -> crate::tick_ledger::Da
 /// widened with the starved mark and the launchd label fold, printed as one
 /// row per scheduled loop. Exit 1 only when a row reads STALE or FAIL:
 /// `unarmed`, `starved`, `PAUSED` and `UNOBSERVED` exit 0, because none of
-/// them is a loop that stopped while it was supposed to be running.
+/// them is a loop that stopped while it was supposed to be running. An
+/// `UNKNOWN` row exits 1 only when the daemon that runs it is down.
 pub fn run_loops_table(json_out: bool, markdown: bool) -> i32 {
     let home = crate::paths::AgentsHome::from_env();
     let journals = crate::tick_ledger::journals(&home);
@@ -1074,7 +1075,8 @@ pub fn run_loops_table(json_out: bool, markdown: bool) -> i32 {
         !crate::tick_ledger::row_is_unarmed(r)
             && !r.starved
             && r.cause.as_deref() != Some("upstream_down")
-            && (r.stale || r.failing)
+            && r.cause.as_deref() != Some("pass_unread")
+            && (r.stale || r.failing || r.cause.as_deref() == Some("daemon_down"))
     });
     if json_out {
         let launchd_json = match &launchd {

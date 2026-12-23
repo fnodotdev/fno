@@ -7,6 +7,7 @@
 use serde_json::{json, Value};
 
 use crate::paths::AgentsHome;
+use crate::runtime::arm_pass::served::{self, JobPass};
 use crate::spawn_gate::machine_reading_notes;
 
 /// The control-plane arms rows from the arm journals plus the pr_watch tick
@@ -69,6 +70,23 @@ pub fn degraded_status_payload(home: &AgentsHome, arms: &[crate::tick_ledger::Ar
 /// otherwise. One assembly for the up-path; the degraded paths (daemon
 /// down/unreachable) fold locally through [`arms_readout`].
 pub fn arms_for_status(
+    home: &AgentsHome,
+    result: &Value,
+) -> (
+    Vec<crate::tick_ledger::ArmStatus>,
+    crate::tick_ledger::TickTrace,
+) {
+    let (mut arms, trace) = folded_arms(home, result);
+    if let Some(passes) = result
+        .pointer("/arm_passes")
+        .and_then(|v| serde_json::from_value::<Vec<JobPass>>(v.clone()).ok())
+    {
+        served::overlay(&mut arms, &passes);
+    }
+    (arms, trace)
+}
+
+fn folded_arms(
     home: &AgentsHome,
     result: &Value,
 ) -> (

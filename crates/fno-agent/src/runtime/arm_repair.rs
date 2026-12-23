@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::runtime::arm_pass::served::{PASS_HUNG, PASS_LATE};
 use crate::stuck_work::Finding;
 use crate::tick_ledger::{needs_attention, render_row, ArmStatus, ProducerEvidence};
 use crate::tick_ledger::{SCHED_DAEMON, SCHED_LAUNCHD};
@@ -15,6 +16,7 @@ const AUTO: &str = "auto";
 const OPERATOR: &str = "operator";
 const REFRESH: &str = "fno do pr watch refresh";
 const RESTART: &str = "fno restart";
+const STATUS: &str = "fno agent session status";
 const WATCH_STATUS: &str = "fno do pr watch status";
 const SCHEDULER_DOWN_HINT: &str =
     "every arm on this scheduler is silent; the job is not running, the arm is fine";
@@ -49,6 +51,26 @@ fn entry(
             Some(OPERATOR),
         ),
         "daemon_down" => ("daemon not running", Some(RESTART), Some(OPERATOR)),
+        "daemon_unread" => (
+            "the daemon did not answer, so the last pass is not known",
+            Some(STATUS),
+            Some(OPERATOR),
+        ),
+        "pass_unread" => (
+            "the newest row is a hold; only the daemon's status knows the last pass",
+            Some(STATUS),
+            None,
+        ),
+        PASS_LATE => (
+            "the daemon answers, but this job finished no pass inside its gap",
+            Some(RESTART),
+            Some(OPERATOR),
+        ),
+        PASS_HUNG => (
+            "the pass started and does not finish",
+            Some(RESTART),
+            Some(OPERATOR),
+        ),
         "tick_timeout" => (
             "the pr-watch tick cut this arm's phase; run fno do pr watch status",
             Some(WATCH_STATUS),
