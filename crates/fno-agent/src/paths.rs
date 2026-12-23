@@ -771,9 +771,10 @@ static CANONICAL_ROOT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(()
 /// What the filesystem alone says about the repo around a cwd.
 enum RepoProbe {
     /// Something git may read differently (env redirect, malformed marker,
-    /// relative or missing cwd): ask git.
+    /// relative or unreadable cwd): ask git.
     Unsure,
-    /// No ancestor carries a `.git`: git would find no work tree either.
+    /// No ancestor carries a `.git`, or the cwd is gone: git would find no
+    /// work tree either.
     NoRepo,
     /// The nearest ancestor with a valid `.git`, and that marker's shape.
     Found(PathBuf, DotGit),
@@ -822,7 +823,8 @@ fn probe_repo(cwd: &Path) -> RepoProbe {
     }
     match std::fs::metadata(cwd) {
         Ok(meta) if meta.is_dir() => {}
-        // git cannot enter a folder that is gone, so a fork answers nothing.
+        // `git -C` fails on a folder that is gone. A claim or a cargo job can
+        // name a removed worktree for days, and each read forked git twice.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return RepoProbe::NoRepo,
         _ => return RepoProbe::Unsure,
     }

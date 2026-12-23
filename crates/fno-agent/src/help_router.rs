@@ -197,9 +197,14 @@ fn sender_id<'a>(run: &'a str, harness_session: Option<&'a str>) -> &'a str {
 }
 
 pub(crate) fn node_is_deferred(cwd: &Path, node: Option<&str>) -> bool {
+    node_reads(cwd, node, crate::backlog::model::Status::Deferred)
+}
+
+/// True when the graph answers and the node's status is `want`.
+fn node_reads(cwd: &Path, node: Option<&str>, want: crate::backlog::model::Status) -> bool {
     let Some(id) = node else { return false };
     let store = crate::backlog::api::Store::new(&crate::graph_get::graph_path_for(cwd));
-    matches!(crate::backlog::api::node(&store, id), Ok(Some(n)) if n.status == crate::backlog::model::Status::Deferred)
+    matches!(crate::backlog::api::node(&store, id), Ok(Some(n)) if n.status == want)
 }
 
 /// A live decision row names this node: the lead already ruled on the
@@ -769,6 +774,13 @@ fn act_on_route_row(
             let beat = crate::question_ladder::holder_beat(&teams, to, &journals);
             let interval = crate::lead_verdict_inputs::checkin_interval_secs(config_cwd);
             if unanswered(row_ts(row), beat, interval, now) {
+                // The ask door refuses a question on a done node every time,
+                // so a climb there would repeat on each sweep for good.
+                let done = crate::backlog::model::Status::Done;
+                if node_reads(config_cwd, route_key(row).node, done) {
+                    follow_up(home, row, "closed", row_ladder(row), None);
+                    return;
+                }
                 // The ruling check runs at climb time: a ruling recorded
                 // while the row waited still holds the climb.
                 if node_ruled(row.pointer("/node").and_then(Value::as_str)) {
@@ -994,7 +1006,7 @@ fn follow_up_row(
 }
 
 /// Write the row that follows `row` in the journal the sweep reads, so it
-/// supersedes `row` there: `read`, `ruled`, `climbed` or `fired`. Everything
+/// supersedes `row` there: `read`, `ruled`, `closed`, `climbed` or `fired`. Everything
 /// but `route`, `ladder` and `delivery` copies from `row`, and a climb to a
 /// new holder names it through [`follow_up_to`]. False when
 /// nothing landed: the row it failed to retire stays eligible, and the next

@@ -1246,10 +1246,13 @@ fn emit_codex_foreign(view: &de::DoctorReport, err: bool) {
 
 fn emit_codex_app_server(view: &de::DoctorReport, err: bool) {
     let cas = view.codex_app_server.as_ref();
+    if let Some(line) = cas.and_then(|c| c.login_lost.as_deref()) {
+        emit(err, &format!("fno doctor: {line}"));
+    }
     if cas.and_then(|c| c.present) != Some(true) {
         emit(
             err,
-            "fno doctor: codex app-server daemon not running (no daemon listening on its control socket); live mail to codex sessions demotes to durable. Start it BEFORE the codex TUI: `codex app-server daemon start` (or `codex app-server daemon bootstrap` for durable SSH-driven use). A session launched before the daemon cannot receive live mail without a restart."
+            "fno doctor: codex app-server daemon not running (no daemon listening on its control socket); live mail to codex sessions demotes to durable. Start it BEFORE the codex TUI: `codex app-server daemon start`, in a terminal on the desktop: a server started over ssh cannot read the keychain, so its workers have no GitHub login. A session launched before the daemon cannot receive live mail without a restart."
         );
     }
 }

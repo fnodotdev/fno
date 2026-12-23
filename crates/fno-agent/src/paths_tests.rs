@@ -286,13 +286,13 @@ fn markers_resolve_main_and_linked_worktree_without_spawning_git() {
     let link = base.join("link");
     std::os::unix::fs::symlink(main.join("deep"), &link).unwrap();
     assert_eq!(canonical_root_of_probe(&link), Some(Some(want)));
-    // A folder that is gone settles too: git could only fail on it.
-    assert_eq!(canonical_root_of_probe(&base.join("gone")), Some(None));
     let linked_real = std::fs::canonicalize(&linked).unwrap();
     assert!(
         matches!(probe_repo(&linked.join("sub")), RepoProbe::Found(top, _) if top == linked_real),
         "the walk stops at the linked worktree, not the main checkout"
     );
+    // A removed worktree answers "no repo" here, so nothing asks git.
+    assert_eq!(canonical_root_of_probe(&main.join("gone")), Some(None));
     std::fs::remove_dir_all(&base).ok();
 }
 

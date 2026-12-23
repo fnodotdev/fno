@@ -1107,6 +1107,9 @@ pub(crate) fn name_anonymous_failure(stderr: &str) -> String {
     if !anonymous_signature(stderr) {
         return stderr.to_string();
     }
+    if let Some(note) = crate::codex_daemon_login::worker_note() {
+        return format!("gh auth: no GitHub token reached this call. {note} GitHub said: {stderr}");
+    }
     format!(
         "gh auth: no GitHub token reached this call (GH_TOKEN and GITHUB_TOKEN are unset and gh read none from its keychain; a launchd or daemon context started outside a GUI login cannot reach the keyring). Restart from a GUI login (`fno agent restart`) or export GH_TOKEN. GitHub said: {stderr}"
     )
