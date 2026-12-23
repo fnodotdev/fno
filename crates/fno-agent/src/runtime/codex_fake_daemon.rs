@@ -478,9 +478,10 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                     }
                     _ => behavior.server_version.clone(),
                 };
-                json!({"id": id, "result": {"serverInfo": {
-                    "name": "codex", "version": version
-                }}})
+                json!({"id": id, "result": {
+                    "serverInfo": {"name": "codex", "version": version},
+                    "userAgent": format!("fake/{version} (fake)"),
+                }})
             }
             Some("initialized") => continue,
             Some("command/exec") => {

@@ -233,7 +233,7 @@ pub(crate) fn armed() -> bool {
     ACTIVE.get().is_some()
 }
 
-/// A test arms its own thread, because [`ACTIVE`] stays set for the process.
+// A test arms its own thread, because `ACTIVE` stays set for the process.
 #[cfg(test)]
 thread_local!(pub(crate) static ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 

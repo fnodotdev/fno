@@ -337,6 +337,14 @@ chmod 755 "$outer"
         assert!(answer.slash_tmp);
     }
 
+    // codex is asked once more when it gives no answer.
+    let once = r#"#!/bin/sh
+[ -e "$0.asked" ] || { : > "$0.asked"; exit 1; }
+echo open slash_tmp; echo asked
+"#;
+    crate::write_exec_stub(tmp.path(), "codex", once);
+    assert!(Open::answer(&repo, &[]).is_some_and(|open| open.slash_tmp));
+
     // Without an answer a thread does not load, so it loses nothing for good.
     crate::write_exec_stub(tmp.path(), "codex", "#!/bin/sh\nexit 1\n");
     assert_eq!(Open::saved(&repo, OPEN), None);

@@ -703,9 +703,29 @@ pub(crate) fn fence_pane_argv(argv: Vec<String>, cwd: &Path) -> Vec<String> {
         return argv;
     }
     fence_argv_with(argv, |mut typed| {
+        if server_is_older() {
+            return None;
+        }
         typed.roots = crate::provider::codex_writable_roots(cwd);
         definition_or_note(cwd, &typed)
     })
+}
+
+/// Whether the shared server is too old for the profile, which prints a line.
+/// Such a server ignores the profile, and the pane does not show that.
+fn server_is_older() -> bool {
+    let Some(server) = crate::codex_inject::server_version() else {
+        return false;
+    };
+    let is_older = !version_supported(Some(&server));
+    if is_older {
+        eprintln!(
+            "sandbox-probe: the codex server runs {server}: this pane worker uses the older \
+             sandbox setting, which lets it change repository settings; restart the server with \
+             codex {MIN_VERSION} or later"
+        );
+    }
+    is_older
 }
 
 /// A token as its flag and the value attached to it: `--sandbox=x`, `-sx` and

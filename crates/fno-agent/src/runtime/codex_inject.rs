@@ -27,6 +27,7 @@
 use crate::harness::Harness;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::protocol::{Request, ResponsePayload};
@@ -449,6 +450,19 @@ async fn codex_initialize_handshake(socket_path: &Path) -> Result<(), &'static s
 /// the live-version reader the readiness verdict needs - the handshake
 /// used to discard exactly this response.
 pub fn initialize_server_info() -> Option<serde_json::Value> {
+    initialize_reply()?.get("serverInfo").cloned()
+}
+
+/// The version of the shared server, from the user agent in its initialize
+/// reply: `<client>/<version> (<system>)`. `None` when no server answers.
+pub(crate) fn server_version() -> Option<String> {
+    let reply = initialize_reply()?;
+    let (_, version) = reply.get("userAgent")?.as_str()?.split_once('/')?;
+    version.split_whitespace().next().map(String::from)
+}
+
+/// The `result` of one initialize handshake.
+fn initialize_reply() -> Option<serde_json::Value> {
     let socket_path = CodexDaemonAdapter::from_environment().control_socket();
     // Same guard as `probe_codex_app_server`: block_on from inside a running
     // runtime panics, and the census reads this from the async daemon loop.
@@ -492,7 +506,7 @@ fn initialize_server_info_inner(
             drop(sink);
             drop(stream);
             let frame: serde_json::Value = serde_json::from_str(&response).ok()?;
-            frame.pointer("/result/serverInfo").cloned()
+            frame.get("result").cloned()
         })
         .await
         .ok()
@@ -1483,8 +1497,14 @@ async fn deliver(
         None => {}
     }
     let sock = codex_app_server_socket_path();
-    match tokio::time::timeout(HANDSHAKE_TIMEOUT, inject(&sock, thread_id, text, cwd_hint)).await {
+    let sent = AtomicBool::new(false);
+    let work = inject(&sock, thread_id, text, cwd_hint, &sent);
+    match tokio::time::timeout(HANDSHAKE_TIMEOUT, work).await {
         Ok(r) => r,
+        // The turn can be running, so no caller may send it again.
+        Err(_) if sent.load(Ordering::Relaxed) => {
+            Err(ReviewStartError::Reason("turn-start-unacked"))
+        }
         Err(_) => Err(ReviewStartError::Reason("io-error")),
     }
 }
@@ -2037,6 +2057,10 @@ const LOAD_THREAD_BOUND: std::time::Duration = std::time::Duration::from_secs(10
 /// sandbox allows. A message for it is queued, and the next try asks again.
 const NO_SANDBOX_ANSWER: &str = "codex-gave-no-sandbox-answer";
 
+/// Why a fenced thread stays unloaded when its folder is gone, as after a
+/// prune: there is nothing to build its profile from.
+const NO_FOLDER: &str = "thread-folder-missing";
+
 /// The config that lets the server load `thread_id` when it holds it no
 /// longer: the bounded profile's definition, with the roots its row records.
 /// `None` for a thread without the profile, which would load under the profile
@@ -2053,7 +2077,6 @@ pub(crate) async fn saved_thread_config(
     profile_config(record, cwd.to_path_buf(), last.open())
         .await
         .map(Some)
-        .ok_or(NO_SANDBOX_ANSWER)
 }
 
 /// The profile a saved thread in `cwd` is loaded with, read off the async
@@ -2063,16 +2086,19 @@ async fn profile_config(
     record: Option<ThreadRecord>,
     cwd: PathBuf,
     had: crate::codex_profile::Open,
-) -> Option<serde_json::Map<String, serde_json::Value>> {
+) -> Result<serde_json::Map<String, serde_json::Value>, &'static str> {
     tokio::task::spawn_blocking(move || {
+        if !cwd.is_dir() {
+            return Err(NO_FOLDER);
+        }
         let roots = profile_roots(record.as_ref(), &cwd);
-        let open = crate::codex_profile::Open::saved(&cwd, had)?;
-        let definition = crate::codex_profile::definition(&cwd, &roots, open)?;
-        Some(crate::codex_profile::resume_config(&definition))
+        crate::codex_profile::Open::saved(&cwd, had)
+            .and_then(|open| crate::codex_profile::definition(&cwd, &roots, open))
+            .map(|definition| crate::codex_profile::resume_config(&definition))
+            .ok_or(NO_SANDBOX_ANSWER)
     })
     .await
-    .ok()
-    .flatten()
+    .unwrap_or(Err(NO_SANDBOX_ANSWER))
 }
 
 /// Load `thread_id` on the shared server when its last turn ran under the
@@ -2198,6 +2224,7 @@ async fn inject(
     thread_id: &str,
     text: &str,
     cwd_hint: Option<&Path>,
+    sent: &AtomicBool,
 ) -> Result<(), ReviewStartError> {
     let record = recorded_thread(thread_id).await;
     // A full-access row decides the posture alone: the rollout read buys
@@ -2287,7 +2314,8 @@ async fn inject(
         }
     }
 
-    match start_turn(&mut sink, &mut stream, thread_id, text, policy.as_ref()).await {
+    let policy = policy.as_ref();
+    match start_turn(&mut sink, &mut stream, thread_id, text, policy, sent).await {
         Err(ReviewStartError::Reason("thread-not-loaded")) => {
             // Only an explicit rejection permits replay; an unacked turn may
             // already be running. Resume metadata avoids the history frame cap.
@@ -2295,7 +2323,7 @@ async fn inject(
                 Some((cwd, had)) => Some(
                     profile_config(record.clone(), cwd, had)
                         .await
-                        .ok_or(ReviewStartError::Reason(NO_SANDBOX_ANSWER))?,
+                        .map_err(ReviewStartError::Reason)?,
                 ),
                 None => None,
             };
@@ -2318,19 +2346,22 @@ async fn inject(
             if confirmed != thread_id {
                 return Err(ReviewStartError::Reason("thread-resume-mismatch"));
             }
-            start_turn(&mut sink, &mut stream, thread_id, text, policy.as_ref()).await
+            start_turn(&mut sink, &mut stream, thread_id, text, policy, sent).await
         }
         result => result,
     }
 }
 
+/// `sent` is true while the turn is out and has no answer.
 async fn start_turn(
     sink: &mut AppServerSink,
     stream: &mut AppServerStream,
     thread_id: &str,
     text: &str,
     policy: Option<&serde_json::Value>,
+    sent: &AtomicBool,
 ) -> Result<(), ReviewStartError> {
+    sent.store(true, Ordering::Relaxed);
     sink.send(Message::Text(
         turn_start_request_json_with_policy(TURN_START_ID, thread_id, text, policy).into(),
     ))
@@ -2340,6 +2371,7 @@ async fn start_turn(
     let raw = read_until_id(stream, &json!(TURN_START_ID))
         .await
         .map_err(|_| ReviewStartError::Reason("turn-start-unacked"))?;
+    sent.store(false, Ordering::Relaxed);
     classify_turn_start_response(&raw)
 }
 

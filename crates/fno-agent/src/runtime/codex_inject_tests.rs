@@ -831,7 +831,8 @@ async fn mail_turn_ignores_sender_grant() {
 
 /// A turn that carries a policy replaces the bounded profile, so mail to a
 /// thread that has the profile carries none. Its definition goes with a resume
-/// of that thread only: codex refuses to load any other thread with it.
+/// of that thread only: any other thread would load under it too. Without a
+/// definition the thread stays unloaded, and the sender reads why.
 #[tokio::test]
 async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_definition() {
     let _env = crate::claims::test_env_lock()
@@ -845,11 +846,12 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
         .status()
         .unwrap();
     assert!(git.success());
-    let daemon = crate::codex_fake_daemon::FakeDaemon::start(
-        crate::codex_fake_daemon::Behavior::quick().with_thread_sandbox(json!({
-            "type": "workspaceWrite", "writableRoots": []
-        })),
-    );
+    let daemon = crate::codex_fake_daemon::FakeDaemon::start(crate::codex_fake_daemon::Behavior {
+        thread_id: "thread-fenced".to_string(),
+        thread_cwd: repo.path().display().to_string(),
+        cold_thread: true,
+        ..crate::codex_fake_daemon::Behavior::quick()
+    });
     let socket = codex_app_server_socket_path();
     let sessions = socket
         .ancestors()
@@ -871,19 +873,28 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
         std::fs::write(sessions.join(name), format!("{context}\n")).unwrap();
     }
 
-    let sent = deliver_via_codex_daemon("thread-fenced", "hello").await;
-    assert!(sent.is_ok(), "{sent:?}");
-    let turn = daemon.first_params("turn/start").expect("turn ran");
-    assert!(turn.get("sandboxPolicy").is_none(), "{turn}");
-
     let bin = tempfile::tempdir().unwrap();
-    let answer = "#!/bin/sh\necho open slash_tmp; echo open tmpdir; echo asked\n";
-    crate::write_exec_stub(bin.path(), "codex", answer);
+    crate::write_exec_stub(bin.path(), "codex", "#!/bin/sh\nexit 1\n");
     let path = crate::path_with(bin.path());
     let _path = crate::claims::EnvVarGuard::set("PATH", path.to_str().unwrap());
-    let saved = saved_thread_config("thread-fenced", repo.path()).await;
-    let saved = saved.unwrap().expect("the fenced thread has a definition");
-    let saved = serde_json::Value::Object(saved);
+    let unanswered = deliver_via_codex_daemon("thread-fenced", "hello").await;
+    let Err(ReviewStartError::Reason(why)) = unanswered else {
+        panic!("{unanswered:?}");
+    };
+    assert_eq!(why, NO_SANDBOX_ANSWER);
+    let receipt = crate::mail_receipt::demotion("m", Some(why), 0.0, None, None, None, None, None);
+    assert!(receipt.contains("queued (durable) [codex-gave-no-sandbox-answer]"));
+    assert!(daemon.first_params("thread/resume").is_none());
+
+    let answer = "#!/bin/sh\necho open slash_tmp; echo open tmpdir; echo asked\n";
+    crate::write_exec_stub(bin.path(), "codex", answer);
+    let sent = deliver_via_codex_daemon("thread-fenced", "hello").await;
+    assert!(sent.is_ok(), "{sent:?}");
+    let turns = daemon.received();
+    let mut turns = turns.iter().filter(|f| f["method"] == "turn/start");
+    assert!(turns.all(|turn| turn.pointer("/params/sandboxPolicy").is_none()));
+    let resume = daemon.first_params("thread/resume").expect("a resume");
+    let saved = resume.get("config").expect("a definition").clone();
     let name = saved
         .get("default_permissions")
         .and_then(|name| name.as_str());
@@ -895,14 +906,20 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
     assert_eq!(entry("/network/enabled"), Some(&json!(true)));
     let plain = saved_thread_config("thread-plain", repo.path()).await;
     assert_eq!(plain, Ok(None));
+    let gone = saved_thread_config("thread-fenced", &repo.path().join("gone")).await;
+    assert_eq!(gone, Err(NO_FOLDER));
 
-    // Without an answer the thread does not load, and the sender reads why.
-    crate::write_exec_stub(bin.path(), "codex", "#!/bin/sh\nexit 1\n");
-    let unanswered = saved_thread_config("thread-fenced", repo.path()).await;
-    assert_eq!(unanswered, Err(NO_SANDBOX_ANSWER));
-    let why = unanswered.err();
-    let receipt = crate::mail_receipt::demotion("m", why, 0.0, None, None, None, None, None);
-    assert!(receipt.contains("queued (durable) [codex-gave-no-sandbox-answer]"));
+    // This server is older than the profile and would ignore it on a pane.
+    let cwd = repo.path().to_path_buf();
+    let pane = ["codex", "--remote", "unix://", "-sworkspace-write"].map(String::from);
+    let asked = pane.to_vec();
+    let fenced = tokio::task::spawn_blocking(move || {
+        crate::codex_profile::IN_FORCE.set(true);
+        let argv = crate::codex_profile::fence_pane_argv(asked, &cwd);
+        crate::codex_profile::IN_FORCE.set(false);
+        argv
+    });
+    assert_eq!(fenced.await.unwrap(), pane);
 }
 
 /// A newest `turn_context` whose policy is unreadable stops the rollout
