@@ -10,6 +10,10 @@ if [ \"$1\" = \"attest\" ]; then
   printf '%s' '{\"harness\":\"claude\",\"attester_session_id\":\"s-test\",\"attester_witness\":\"process\",\"observed_model\":{\"kind\":\"unobserved\"}}'
   exit 0
 fi
+if [ \"$5\" = \"--files\" ]; then
+  cat \"$(dirname \"$0\")/pr-files\"
+  exit $?
+fi
 if [ \"$1\" = \"do\" ]; then
   cat \"$(dirname \"$0\")/pr-info\" || exit $?
   grep -q '\"error\"' \"$(dirname \"$0\")/pr-info\" && exit 4
@@ -265,9 +269,72 @@ fn a_stale_origin_head_never_sets_the_review_base() {
             rig.emit(&head, "feature/x").status.success(),
             "emit must be offline"
         );
+        let named = rig.fno(&["do", "review", "read", "--base"]);
+        assert_eq!(
+            String::from_utf8_lossy(&named.stdout).trim(),
+            branch,
+            "the receipt names the base offline: {}",
+            stderr(&named)
+        );
     }
     std::fs::write(&info, r#"{"pr":null,"error":"API unavailable"}"#).unwrap();
     let refused = rig.fno(&["do", "review", "read"]);
     assert!(!refused.status.success());
     assert!(stderr(&refused).contains("GitHub did not answer"));
+}
+
+/// A clone can hold a base that is not the PR's. GitHub's own file list for
+/// the same head is the check, and only an answer that differs refuses.
+#[test]
+fn a_range_that_is_not_the_pr_is_refused() {
+    let rig = rig();
+    rig.commit("old.txt", "moved\n");
+    rig.git(&["branch", "-f", "main", "HEAD"]);
+    rig.git(&["mv", "old.txt", "new.txt"]);
+    let head = rig.commit("b.txt", "feature\n");
+    let remote = rig.root.join("remote.git");
+    rig.git(&["init", "--bare", remote.to_str().unwrap()]);
+    rig.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+    rig.git(&["push", "origin", "main"]);
+    let info = |sha: &str| format!(r#"{{"pr":42,"base_ref":"main","head_sha":"{sha}"}}"#);
+    let files = |sha: &str, names: &str| {
+        format!(r#"{{"pr":42,"head_sha":"{sha}","github_files":[{names}]}}"#)
+    };
+    let other = "0".repeat(40);
+    let one = r#""b.txt""#;
+    let read = |pr_info: &str, pr_files: Option<&str>| {
+        std::fs::write(rig.root.join("pr-info"), pr_info).unwrap();
+        let list = rig.root.join("pr-files");
+        let _ = std::fs::remove_file(&list);
+        if let Some(text) = pr_files {
+            std::fs::write(list, text).unwrap();
+        }
+        rig.fno(&["do", "review", "read"])
+    };
+
+    let wrong = read(&info(&head), Some(&files(&head, one)));
+    refused(&wrong, "changes 3 files and PR #42 changes 1 on GitHub");
+    assert!(wrong.stdout.is_empty(), "a refused read serves no diff");
+    refused(&rig.emit(&head, "feature/x"), "no receipt for this head");
+
+    let renamed = files(&head, r#""b.txt","new.txt""#);
+    for (tag, pr_info, pr_files) in [
+        ("GitHub names a rename once", info(&head), Some(renamed)),
+        (
+            "the PR has another head",
+            info(&other),
+            Some(files(&other, one)),
+        ),
+        (
+            "the PR moved between reads",
+            info(&head),
+            Some(files(&other, one)),
+        ),
+        ("GitHub served no list", info(&head), None),
+    ] {
+        let served = read(&pr_info, pr_files.as_deref());
+        assert!(served.status.success(), "{tag}: {}", stderr(&served));
+        let diff = String::from_utf8_lossy(&served.stdout);
+        assert!(diff.contains("+feature"), "{tag}");
+    }
 }
