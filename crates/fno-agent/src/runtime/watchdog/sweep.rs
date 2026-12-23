@@ -133,7 +133,7 @@ pub(crate) fn read_entries(rows: &[FleetRow]) -> BTreeMap<String, Option<Vec<Val
     for row in rows {
         out.insert(
             row.row_id.clone(),
-            tail_entries(&row.row_id, &row.cwd, &row.agent, &listing),
+            tail_entries(&row.row_id, &row.cwd, &row.agent, Some(&listing)),
         );
     }
     out
