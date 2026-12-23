@@ -111,8 +111,8 @@ fn exec_request_with_home(
 
 /// The board read serves named fields as text beside the board facts. Each
 /// field, each derived status and the whole order must equal what the
-/// whole-row reads answer, over a graph where every ordering signal decides
-/// one place.
+/// whole-row reads answer. The graph holds an orphan mark, an epic, a rank, a
+/// vote and a superseded blocker.
 #[test]
 fn the_board_read_answers_named_fields_as_the_whole_reads_do() {
     let dir = tempfile::tempdir().unwrap();
