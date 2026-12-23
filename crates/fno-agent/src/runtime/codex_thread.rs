@@ -3108,11 +3108,11 @@ async fn bounded_profile(
     if !wants_profile(posture) {
         return Ok(None);
     }
-    let asked = crate::codex_profile::Asked::in_map(config);
+    let typed = crate::codex_profile::Typed::in_map(config);
     let cwd = cwd.to_path_buf();
     tokio::task::spawn_blocking(move || {
         let granted = granted(&cwd);
-        profile_for(&cwd, asked, granted)
+        profile_for(&cwd, typed, granted)
     })
     .await
     .map_err(|error| ThreadDriverError::Protocol(format!("profile read failed: {error}")))?
@@ -3120,7 +3120,7 @@ async fn bounded_profile(
 
 fn profile_for(
     cwd: &Path,
-    mut asked: crate::codex_profile::Asked,
+    mut typed: crate::codex_profile::Typed,
     granted: Vec<String>,
 ) -> Result<Option<Value>, ThreadDriverError> {
     if let Some(relative) = granted.iter().find(|root| !Path::new(root).is_absolute()) {
@@ -3128,8 +3128,13 @@ fn profile_for(
             "--add-dir {relative} is not an absolute path. Name the full path"
         )));
     }
-    asked.writable_roots.extend(granted);
-    let profile = crate::codex_profile::definition(cwd, asked);
+    typed.roots.extend(granted);
+    // The thread lane keeps its network, which its claim and `gh` need.
+    let open = crate::codex_profile::Open {
+        network: true,
+        ..crate::codex_profile::Open::asked(cwd, &typed.settings)
+    };
+    let profile = crate::codex_profile::definition(cwd, &typed.roots, open);
     if profile.is_none() && crate::codex_profile::is_in_a_repo(cwd) {
         return Err(ThreadDriverError::Protocol(format!(
             "git gave no answer in {}, so the worker's sandbox cannot be built. Try again",

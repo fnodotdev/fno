@@ -7,8 +7,20 @@ fn linked() -> GitDirs {
         own: "/r/.git/worktrees/w".into(),
         homes: vec!["/state/worktrees".into()],
         others: Vec::new(),
-        workspace: None,
+        top: None,
     }
+}
+
+const OPEN: Open = Open {
+    slash_tmp: true,
+    tmpdir: true,
+    network: true,
+};
+
+/// The profile of a worker in a folder no entry names.
+fn made(git: &GitDirs, roots: &[&str]) -> Value {
+    let roots: Vec<String> = roots.iter().map(|root| root.to_string()).collect();
+    definition_for(git, Path::new("/w"), &roots, OPEN)
 }
 
 fn files(definition: &Value) -> &Map<String, Value> {
@@ -32,8 +44,7 @@ fn access<'a>(definition: &'a Value, path: &str) -> &'a str {
 
 #[test]
 fn a_linked_worker_writes_what_a_commit_needs_and_nothing_that_steers_git() {
-    let granted = ["/state/db", "/state/worktrees"].map(String::from);
-    let definition = definition_for(&linked(), &Asked::roots(granted.to_vec()));
+    let definition = made(&linked(), &["/state/db", "/state/worktrees"]);
     for path in [
         "/r/.git/objects/ab/cd",
         "/r/.git/refs/heads/f",
@@ -84,7 +95,7 @@ fn a_worker_in_the_main_checkout_keeps_its_index_and_still_cannot_steer_git() {
         own: "/r/.git".into(),
         ..linked()
     };
-    let definition = definition_for(&git, &Asked::default());
+    let definition = made(&git, &[]);
     for path in [
         "/r/.git/index.stash.7.lock",
         "/r/.git/HEAD",
@@ -115,8 +126,7 @@ fn a_granted_folder_inside_a_git_dir_is_dropped() {
         "/r/.git/worktrees/w/modules",
         "/r",
     ];
-    let asked = Asked::roots(named.map(String::from).to_vec());
-    let definition = definition_for(&linked(), &asked);
+    let definition = made(&linked(), &named);
     assert_eq!(access(&definition, "/r/.git/hooks/x"), "read");
     assert_eq!(access(&definition, "/r/.git/config"), "read");
     assert_eq!(access(&definition, "/r/.git/worktrees/w/modules/x"), "read");
@@ -149,7 +159,6 @@ fn no_place_the_resolver_knows_is_writable_but_the_workers_own_worktree() {
     std::fs::create_dir_all(root.join("claims/.fno/spaces")).unwrap();
     let claims = root.join("claims");
     let _claims = crate::claims::EnvVarGuard::set("FNO_CLAIMS_ROOT", claims.to_str().unwrap());
-    let _codex = crate::claims::EnvVarGuard::set("CODEX_HOME", root.to_str().unwrap());
     git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["config", "user.email", "t@t"]);
     git(&repo, &["config", "user.name", "t"]);
@@ -172,13 +181,16 @@ fn no_place_the_resolver_knows_is_writable_but_the_workers_own_worktree() {
             let nested = crate::worktree::policy::native_base(&own).join("nested");
             let at = nested.to_str().unwrap();
             git(&repo, &["worktree", "add", "-q", "--detach", at]);
-            for cwd in [&repo, &own] {
+            let grants = |cwd: &Path| {
                 let mut granted = crate::provider::codex_writable_roots(cwd);
                 granted.extend(["spaces", "worktrees", "db"].map(|name| {
                     let dir = root.join("state").join(name);
                     dir.to_string_lossy().into_owned()
                 }));
-                let mut profile = definition(cwd, Asked::roots(granted)).unwrap();
+                granted
+            };
+            for cwd in [&repo, &own] {
+                let mut profile = definition(cwd, &grants(cwd), OPEN).unwrap();
                 // codex makes the workspace writable, below any nearer entry.
                 let files = profile.pointer_mut("/filesystem").unwrap();
                 let files = files.as_object_mut().unwrap();
@@ -204,14 +216,14 @@ fn no_place_the_resolver_knows_is_writable_but_the_workers_own_worktree() {
                 assert_eq!(access(&profile, &format!("{made}/.git")), "read");
             }
             // From a subfolder the older setting reached the rest of the
-            // worktree only through a state grant.
+            // worktree only through a grant.
             let below = own.join("src");
             std::fs::create_dir_all(&below).unwrap();
-            let profile = definition(&below, Asked::default()).unwrap();
             let is_granted = own.starts_with(root.join("state"));
-            let rest = if is_granted { "write" } else { "read" };
-            assert_eq!(access(&profile, &format!("{made}/a.rs")), rest, "{made}");
-            if !is_granted {
+            for (granted, is_granted) in [(grants(&below), is_granted), (Vec::new(), false)] {
+                let profile = definition(&below, &granted, OPEN).unwrap();
+                let rest = if is_granted { "write" } else { "read" };
+                assert_eq!(access(&profile, &format!("{made}/a.rs")), rest, "{made}");
                 assert_eq!(access(&profile, &format!("{made}/src/a.rs")), "write");
             }
             // One that is gone costs no entry.
@@ -223,69 +235,82 @@ fn no_place_the_resolver_knows_is_writable_but_the_workers_own_worktree() {
     }
 }
 
-/// codex reads none of its older sandbox table under a profile, so what a
-/// person set there or typed on the spawn has to come through the definition.
+/// codex reads none of its older table under a profile. fno asks it what that
+/// table allows, with the worker's own typed settings, and opens nothing else.
 #[test]
-fn the_older_table_still_limits_and_grants_what_a_person_asked_for() {
-    let _env = crate::claims::test_env_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+fn a_worker_gets_only_what_codex_says_its_older_table_leaves_open() {
+    let _guard = crate::path_test_guard();
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
-    let repo = root.join("repo");
-    for dir in ["repo/.codex", "shared", "mine"] {
-        std::fs::create_dir_all(root.join(dir)).unwrap();
-    }
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(tmp.path().join("shared")).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q"]);
-    let _codex = crate::claims::EnvVarGuard::set("CODEX_HOME", root.to_str().unwrap());
-    let table = "[sandbox_workspace_write]\nnetwork_access = false\n";
-    let home = format!("{table}exclude_slash_tmp = true\nwritable_roots = [\"mine\"]\n");
-    std::fs::write(root.join("config.toml"), home).unwrap();
-    let project =
-        "[sandbox_workspace_write]\nexclude_tmpdir_env_var = true\nwritable_roots = [\"/\"]\n";
-    let project_file = repo.join(".codex/config.toml");
-    std::fs::write(&project_file, project).unwrap();
-    let network = |profile: &Value| profile.pointer("/network/enabled").cloned();
-    let at = |name: &str| root.join(name).to_string_lossy().into_owned();
+    let limits = |profile: &Value| {
+        let has = |name: &str| files(profile).contains_key(name);
+        let network = profile.pointer("/network/enabled") == Some(&json!(true));
+        (has(":slash_tmp"), has(":tmpdir"), network)
+    };
+    // Stands in for codex: the last typed setting of a kind decides.
+    let stub = r#"#!/bin/sh
+case "$*" in *exclude_slash_tmp=true*) ;; *off*) exit 1 ;; *) echo open slash_tmp ;; esac
+case "$*" in *network_access=false*) ;; *) echo open network ;; esac
+echo open tmpdir; echo asked
+"#;
+    crate::write_exec_stub(tmp.path(), "codex", stub);
+    let path = crate::path_with(tmp.path());
+    let _path = crate::claims::EnvVarGuard::set("PATH", path.to_str().unwrap());
+    let fenced = |typed: &[&str]| {
+        let mut argv = vec!["codex".to_string(), "-sworkspace-write".into()];
+        argv.extend(["--add-dir".to_string(), "../shared".into()]);
+        argv.extend(typed.iter().map(|set| format!("-c{TABLE}.{set}")));
+        let mut profile = None;
+        fence_argv_with(argv, |typed| {
+            let open = Open::asked(&repo, &typed.settings);
+            profile = definition(&repo, &typed.roots, open);
+            None
+        });
+        profile.unwrap()
+    };
+    let on = "network_access=true";
+    assert_eq!(limits(&fenced(&[on])), (true, true, true));
+    let typed = [on, "network_access=false", "exclude_slash_tmp=true"];
+    let profile = fenced(&typed);
+    assert_eq!(limits(&profile), (false, true, false));
+    let shared = tmp.path().canonicalize().unwrap().join("shared/x");
+    assert_eq!(access(&profile, shared.to_str().unwrap()), "write");
 
-    let asked = Asked::roots(vec!["../shared".into()]);
-    let profile = definition(&repo, asked).unwrap();
-    assert!(!files(&profile).contains_key(":slash_tmp"));
-    assert!(!files(&profile).contains_key(":tmpdir"));
-    assert_eq!(access(&profile, &at("mine/x")), "write");
-    assert_eq!(access(&profile, &at("shared/x")), "write");
-    assert_eq!(access(&profile, &at("elsewhere")), "read");
-    assert_eq!(network(&profile), Some(json!(true)), "fno turns it on");
+    // A value codex refuses closes all, whatever stands beside it.
+    let refused = fenced(&[on, "network_access=off"]);
+    assert_eq!(limits(&refused), (false, false, false));
 
-    std::fs::remove_file(root.join("config.toml")).unwrap();
-    std::fs::remove_file(project_file).unwrap();
-    let key = |name: &str| format!("sandbox_workspace_write.{name}");
-    let typed = [
-        "codex".to_string(),
-        "-sworkspace-write".into(),
-        format!("-c{}=true", key("network_access")),
-        format!("-c{}=false", key("network_access")),
-        format!("-c{}=true", key("exclude_slash_tmp")),
-        format!("-c{}=['{}']", key("writable_roots"), at("mine")),
+    // A saved thread keeps what its last turn had, its network included.
+    let had =
+        json!({"excludeSlashTmp": true, "excludeTmpdirEnvVar": false, "networkAccess": false});
+    let had = Open::recorded(Some(&had));
+    let kept = Open {
+        slash_tmp: false,
+        network: false,
+        ..OPEN
+    };
+    assert_eq!(Open::saved(&repo, had), kept);
+    assert_eq!(Open::saved(&repo, OPEN), OPEN);
+    assert_eq!(Open::recorded(None), Open::default());
+
+    // A later folder list replaces the one before it.
+    let lists = [
+        (format!("{TABLE}.writable_roots"), json!(["/a"])),
+        (format!("{TABLE}.exclude_slash_tmp"), json!(true)),
     ];
-    let mut asked = None;
-    fence_argv_with(typed.to_vec(), |found| {
-        asked = Some(found);
-        None
-    });
-    let profile = definition(&repo, asked.unwrap()).unwrap();
-    assert_eq!(network(&profile), Some(json!(false)));
-    assert!(!files(&profile).contains_key(":slash_tmp"));
-    assert!(files(&profile).contains_key(":tmpdir"));
-    assert_eq!(access(&profile, &at("mine/x")), "write");
-
-    let config = Map::from_iter([
-        (key("exclude_slash_tmp"), json!(true)),
-        (key("network_access"), json!(false)),
-    ]);
-    let profile = definition(&repo, Asked::in_map(Some(&config))).unwrap();
-    assert!(!files(&profile).contains_key(":slash_tmp"));
-    assert_eq!(network(&profile), Some(json!(true)), "a thread needs it");
+    let typed = Typed::in_map(Some(&Map::from_iter(lists)));
+    assert_eq!(
+        (typed.roots, typed.settings.len()),
+        (vec!["/a".to_string()], 2)
+    );
+    let mut typed = Typed::default();
+    for value in [".writable_roots=['/a']", "={exclude_slash_tmp=true}"] {
+        typed.add(TABLE, format!("{TABLE}{value}"));
+    }
+    assert!(typed.finish().roots.is_empty());
 }
 
 #[test]
@@ -391,17 +416,17 @@ fn a_config_key_cannot_drop_the_profile_of_a_bounded_flag() {
         "--",
         "-s",
     ];
-    let define = |_: Asked| Some(definition_for(&linked(), &Asked::default()));
+    let define = |_: Typed| Some(made(&linked(), &[]));
     let fenced = fence_argv_with(argv.map(String::from).to_vec(), define);
     let mut wanted = vec!["codex".to_string()];
-    wanted.extend(argv_tokens(&definition_for(&linked(), &Asked::default())));
+    wanted.extend(argv_tokens(&made(&linked(), &[])));
     wanted.extend(["--".to_string(), "-s".to_string()]);
     assert_eq!(fenced, wanted);
 }
 
 #[test]
 fn a_request_cannot_replace_the_profile_with_its_own_config() {
-    let definition = definition_for(&linked(), &Asked::default());
+    let definition = made(&linked(), &[]);
     let mut params = json!({
         "cwd": "/w",
         "sandbox": "workspace-write",
@@ -465,8 +490,7 @@ fn the_profile_starts_at_the_lowest_measured_codex() {
 
 #[test]
 fn a_definition_survives_the_trip_through_a_config_flag() {
-    let asked = Asked::roots(vec!["/a \"b\" = {c}/d".into()]);
-    let definition = definition_for(&linked(), &asked);
+    let definition = made(&linked(), &["/a \"b\" = {c}/d"]);
     let parsed: toml::Table = toml::from_str(&definition_token(&definition)).unwrap();
     let parsed = serde_json::to_value(&parsed).unwrap();
     assert_eq!(parsed, json!({"permissions": {PROFILE: definition}}));

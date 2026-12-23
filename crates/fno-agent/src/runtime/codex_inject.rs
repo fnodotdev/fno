@@ -1965,9 +1965,8 @@ async fn round_trip(
 struct ThreadRecord {
     full_access: bool,
     granted_roots: Vec<String>,
-    /// The folders a person added to the spawn, and the config they typed.
+    /// The folders a person added to the spawn.
     typed_roots: Vec<String>,
-    typed_config: serde_json::Map<String, serde_json::Value>,
 }
 
 /// The row for `thread_id`. A `None` home (tests, stray callers), an
@@ -1981,15 +1980,12 @@ async fn recorded_thread(thread_id: &str) -> Option<ThreadRecord> {
         let home = crate::paths::AgentsHome::from_env_opt()?;
         let registry = crate::state::load_registry(&home.registry_json()).ok()?;
         let entry = registry.find_name_or_full_session_id(&thread_id)?;
-        let (typed_roots, typed_config) =
-            crate::codex_thread::parse_harness_args(&entry.harness_args)
-                .map(|carry| (carry.add_dirs, carry.config))
-                .unwrap_or_default();
         Some(ThreadRecord {
             full_access: crate::codex_posture::entry_posture_is_full_access(entry),
             granted_roots: entry.granted_writable_roots.clone(),
-            typed_roots,
-            typed_config,
+            typed_roots: crate::codex_thread::parse_harness_args(&entry.harness_args)
+                .map(|carry| carry.add_dirs)
+                .unwrap_or_default(),
         })
     })
     .await
@@ -2028,6 +2024,12 @@ struct LastTurn {
     cwd: Option<PathBuf>,
 }
 
+impl LastTurn {
+    fn open(&self) -> crate::codex_profile::Open {
+        crate::codex_profile::Open::recorded(self.policy.as_ref())
+    }
+}
+
 /// How long a pane start waits for its thread to load.
 const LOAD_THREAD_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -2039,26 +2041,26 @@ pub(crate) async fn saved_thread_config(
     thread_id: &str,
     cwd: &Path,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
-    if !last_rollout_turn(thread_id).await.fenced {
+    let last = last_rollout_turn(thread_id).await;
+    if !last.fenced {
         return None;
     }
     let record = recorded_thread(thread_id).await;
-    profile_config(record, cwd.to_path_buf()).await
+    profile_config(record, cwd.to_path_buf(), last.open()).await
 }
 
 /// The profile a saved thread in `cwd` is loaded with, read off the async
-/// loop: the grants come from git and the config.
+/// loop: the grants come from git and the config. `had` is what its last turn
+/// had, which a pane's or an exec worker's row does not record.
 async fn profile_config(
     record: Option<ThreadRecord>,
     cwd: PathBuf,
+    had: crate::codex_profile::Open,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
     tokio::task::spawn_blocking(move || {
-        let typed = record.as_ref().map(|record| &record.typed_config);
-        let mut asked = crate::codex_profile::Asked::in_map(typed);
-        asked
-            .writable_roots
-            .extend(profile_roots(record.as_ref(), &cwd));
-        let definition = crate::codex_profile::definition(&cwd, asked)?;
+        let roots = profile_roots(record.as_ref(), &cwd);
+        let open = crate::codex_profile::Open::saved(&cwd, had);
+        let definition = crate::codex_profile::definition(&cwd, &roots, open)?;
         Some(crate::codex_profile::resume_config(&definition))
     })
     .await
@@ -2237,7 +2239,8 @@ async fn inject(
         };
         if !cwd.is_empty() {
             let roots = if fenced {
-                saved = profile_config(record.clone(), PathBuf::from(&cwd)).await;
+                let had = crate::codex_profile::Open::recorded(last.as_ref());
+                saved = profile_config(record.clone(), PathBuf::from(&cwd), had).await;
                 Vec::new()
             } else {
                 delivery_roots(record.as_ref(), Path::new(&cwd))

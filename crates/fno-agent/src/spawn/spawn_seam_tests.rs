@@ -767,7 +767,11 @@ fn a_pane_never_moves_for_a_node_of_another_repo() {
     assert!(!is_same_repo(tmp.path(), tmp.path()), "no repo at all");
 
     let args = |line: &str| line.split(' ').map(String::from).collect::<Vec<_>>();
-    let pane = |flag: &str| args(&format!("spawn --as pane {flag} -H codex --node x-1 go"));
+    let pane = |flag: &str| {
+        args(&format!(
+            "spawn --as pane {flag} -H codex --node x-1 $fno:target x-1"
+        ))
+    };
     assert!(is_pane_to_home(&pane("--no-merge")));
     for stays in ["--here", "--in-place", "--machine=m", "--yolo"] {
         assert!(!is_pane_to_home(&pane(stays)), "{stays}");

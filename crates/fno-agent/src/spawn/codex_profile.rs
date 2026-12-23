@@ -167,61 +167,137 @@ struct GitDirs {
     /// The worktrees this repo has now, less the worker's own and those that
     /// `homes` covers.
     others: Vec<PathBuf>,
-    /// The folder the worker writes, when it is in one of `homes`.
-    workspace: Option<PathBuf>,
+    /// The worker's own worktree, when it is in one of `homes`.
+    top: Option<PathBuf>,
 }
 
-/// What a worker asks of its sandbox, in the fields of codex's older table. A
-/// person can still set that table in the codex config or type it on a spawn.
-#[derive(Default, serde::Deserialize)]
-#[serde(default)]
-pub(crate) struct Asked {
-    pub(crate) writable_roots: Vec<String>,
-    network_access: Option<bool>,
-    exclude_tmpdir_env_var: bool,
-    exclude_slash_tmp: bool,
+/// What a caller typed for the sandbox: the folders, and each setting of
+/// codex's older table as a `-c` value.
+#[derive(Default)]
+pub(crate) struct Typed {
+    pub(crate) roots: Vec<String>,
+    pub(crate) settings: Vec<String>,
 }
 
-impl Asked {
-    pub(crate) fn roots(writable_roots: Vec<String>) -> Self {
-        Self {
-            writable_roots,
-            ..Self::default()
-        }
-    }
-
-    /// The table in `text`, which is a codex config or one typed setting.
-    fn read(text: &str) -> Self {
-        #[derive(serde::Deserialize)]
-        struct Config {
-            #[serde(default)]
-            sandbox_workspace_write: Asked,
-        }
-        toml::from_str::<Config>(text)
-            .map(|config| config.sandbox_workspace_write)
-            .unwrap_or_default()
-    }
-
-    fn in_file(path: &Path) -> Self {
-        Self::read(&std::fs::read_to_string(path).unwrap_or_default())
-    }
-
-    /// What a thread's config map asks for. The thread lane needs its network,
-    /// so the map does not turn it off.
+impl Typed {
+    /// The sandbox settings in a thread's config map.
     pub(crate) fn in_map(config: Option<&Map<String, Value>>) -> Self {
-        let mut asked = Self::default();
+        let mut typed = Self::default();
         for (key, value) in config.into_iter().flatten() {
-            asked.add(Self::read(&format!("{key}={}", toml_inline(value))));
+            typed.add(key, format!("{key}={}", toml_inline(value)));
         }
-        asked.network_access = None;
-        asked
+        typed.finish()
     }
 
-    fn add(&mut self, later: Self) {
-        self.writable_roots.extend(later.writable_roots);
-        self.network_access = later.network_access.or(self.network_access);
-        self.exclude_tmpdir_env_var |= later.exclude_tmpdir_env_var;
-        self.exclude_slash_tmp |= later.exclude_slash_tmp;
+    fn add(&mut self, key: &str, setting: String) {
+        if key.split('.').next().map(str::trim) == Some(TABLE) {
+            self.settings.push(setting);
+        }
+    }
+
+    /// Take the folder list from the settings. As in codex, a later list or
+    /// table replaces the one before it.
+    fn finish(mut self) -> Self {
+        #[derive(Default, serde::Deserialize)]
+        struct Config {
+            sandbox_workspace_write: Table,
+        }
+        #[derive(Default, serde::Deserialize)]
+        struct Table {
+            #[serde(default)]
+            writable_roots: Vec<String>,
+        }
+        let lists = |setting: &&String| {
+            let key = setting.split('=').next().unwrap_or_default().trim();
+            key == TABLE || key.ends_with(".writable_roots")
+        };
+        if let Some(last) = self.settings.iter().rev().find(lists) {
+            let config: Config = toml::from_str(last).unwrap_or_default();
+            self.roots
+                .extend(config.sandbox_workspace_write.writable_roots);
+        }
+        self
+    }
+}
+
+/// codex's older sandbox table.
+const TABLE: &str = "sandbox_workspace_write";
+
+/// The check that [`Open::asked`] runs inside the older sandbox.
+const ASK: &str = r#"try() { f=$(mktemp "$2/fno-ask.XXXXXX") && rm "$f" && echo "open $1"; }
+try slash_tmp /tmp
+# Below /tmp an open TMPDIR says nothing about its own setting.
+case "$TMPDIR" in /tmp*|/private/tmp*) ;; *) try tmpdir "$TMPDIR" ;; esac
+(exec 3<>/dev/udp/127.0.0.1/9) && echo "open network"
+echo asked"#;
+
+/// What the older setting leaves open. codex reads none of its table under a
+/// profile, so a limit that a person set there has to go into the definition.
+/// The default is closed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Open {
+    pub(crate) slash_tmp: bool,
+    pub(crate) tmpdir: bool,
+    pub(crate) network: bool,
+}
+
+impl Open {
+    /// [`Open::answer`], and all of it closed when there is none.
+    pub(crate) fn asked(cwd: &Path, settings: &[String]) -> Self {
+        Self::answer(cwd, settings).unwrap_or_default()
+    }
+
+    /// codex's own answer for a worker in `cwd` with these typed settings: only
+    /// codex knows its config layers, their order and which it trusts.
+    fn answer(cwd: &Path, settings: &[String]) -> Option<Self> {
+        let mut argv = vec!["codex".to_string(), "sandbox".into()];
+        let mode = r#"sandbox_mode="workspace-write""#.to_string();
+        for setting in std::iter::once(&mode).chain(settings) {
+            argv.extend(["-c".to_string(), setting.clone()]);
+        }
+        argv.push("--".into());
+        let script = ["/bin/bash", "-c", ASK];
+        let (_, report, error) = crate::sandbox_probe::run_wrapped(&argv, &script, true, cwd);
+        let has = |wanted: &str| report.lines().any(|line| line == wanted);
+        if !has("asked") {
+            let reason = error.lines().next().unwrap_or("no answer");
+            eprintln!(
+                "sandbox-probe: codex did not say what your sandbox settings allow ({reason}); a \
+                 new worker gets no temp folder"
+            );
+            return None;
+        }
+        Some(Self {
+            slash_tmp: has("open slash_tmp"),
+            tmpdir: has("open tmpdir"),
+            network: has("open network"),
+        })
+    }
+
+    /// What a saved thread in `cwd` keeps of what its last turn `had`. The
+    /// config can close a temp folder since then. The network was typed on the
+    /// first launch, and codex does not know it here.
+    pub(crate) fn saved(cwd: &Path, had: Self) -> Self {
+        let now = Self::answer(cwd, &[]).unwrap_or(had);
+        Self {
+            slash_tmp: had.slash_tmp && now.slash_tmp,
+            tmpdir: had.tmpdir && now.tmpdir,
+            network: had.network,
+        }
+    }
+
+    /// What the last turn of a saved thread had, from its `workspaceWrite`
+    /// policy.
+    pub(crate) fn recorded(policy: Option<&Value>) -> Self {
+        let is = |key: &str, wanted: bool| {
+            let flag = policy.and_then(|policy| policy.get(key));
+            flag.and_then(Value::as_bool) == Some(wanted)
+        };
+        Self {
+            slash_tmp: is("excludeSlashTmp", false),
+            tmpdir: is("excludeTmpdirEnvVar", false),
+            network: is("networkAccess", true),
+        }
     }
 }
 
@@ -267,22 +343,12 @@ fn git_dirs(cwd: &Path) -> Option<GitDirs> {
     let homes = worktree_homes(cwd);
     let is_in_a_home = |dir: &Path| homes.iter().any(|home| dir.starts_with(home));
     let top = crate::paths::worktree_repo_root(cwd);
-    // A worker below the top of its worktree writes the whole worktree only
-    // where its state grants reach.
-    let is_granted = crate::spawn_seam::worker_state_roots(cwd)
-        .iter()
-        .any(|state| top.starts_with(crate::paths::resolve_loose(state)));
-    let workspace = if is_granted {
-        top.clone()
-    } else {
-        crate::paths::resolve_loose(cwd)
-    };
     let others = listed_worktrees(&shared)
         .into_iter()
         .filter(|dir| *dir != top && (dir.starts_with(&top) || !is_in_a_home(dir)))
         .collect();
     Some(GitDirs {
-        workspace: is_in_a_home(&top).then_some(workspace),
+        top: is_in_a_home(&top).then_some(top),
         shared,
         own,
         homes,
@@ -290,32 +356,18 @@ fn git_dirs(cwd: &Path) -> Option<GitDirs> {
     })
 }
 
-/// The profile for a worker in `cwd`. `None` outside a repo, where the older
-/// setting stays. What a person set in the codex config counts too: codex
-/// itself reads none of that table under a profile.
-pub(crate) fn definition(cwd: &Path, mut asked: Asked) -> Option<Value> {
+/// The profile for a worker in `cwd` that is granted `roots`. `None` outside a
+/// repo, where the older setting stays.
+pub(crate) fn definition(cwd: &Path, roots: &[String], open: Open) -> Option<Value> {
     let git = git_dirs(cwd)?;
-    let home = crate::codex_converge::codex_home();
-    let mut set = Asked::in_file(&home.join("config.toml"));
-    let named = |dir: &Path, roots: &[String]| -> Vec<String> {
-        let full = roots
-            .iter()
-            .map(|root| crate::paths::resolve_loose(&dir.join(root)));
-        full.map(|root| root.to_string_lossy().into_owned())
-            .collect()
-    };
-    asked.writable_roots = named(cwd, &asked.writable_roots);
-    set.writable_roots = named(&home, &set.writable_roots);
-    // The machine's network setting never held for a worker.
-    set.network_access = None;
-    // A file in the repo can only take away.
-    let mut project = Asked::in_file(&cwd.join(".codex/config.toml"));
-    project.writable_roots.clear();
-    project.network_access = None;
-    asked.add(set);
-    asked.add(project);
-    asked.writable_roots = crate::spawn_seam::narrow_roots_at(cwd, &asked.writable_roots);
-    Some(definition_for(&git, &asked))
+    let full = |root: &String| crate::paths::resolve_loose(&cwd.join(root));
+    let roots: Vec<String> = roots
+        .iter()
+        .map(|root| full(root).to_string_lossy().into_owned())
+        .collect();
+    let roots = crate::spawn_seam::narrow_roots_at(cwd, &roots);
+    let cwd = crate::paths::resolve_loose(cwd);
+    Some(definition_for(&git, &cwd, &roots, open))
 }
 
 /// The roots of a saved thread's profile: what a worker in `cwd` is granted
@@ -347,20 +399,17 @@ fn common_roots(today: &[String], recorded: &[String], typed: &[String]) -> Vec<
     out
 }
 
-fn definition_for(git: &GitDirs, asked: &Asked) -> Value {
+fn definition_for(git: &GitDirs, cwd: &Path, roots: &[String], open: Open) -> Value {
     let mut files = Map::from_iter([(":root".to_string(), json!("read"))]);
-    for (path, is_excluded) in [
-        (":tmpdir", asked.exclude_tmpdir_env_var),
-        (":slash_tmp", asked.exclude_slash_tmp),
-    ] {
-        if !is_excluded {
+    for (path, is_open) in [(":tmpdir", open.tmpdir), (":slash_tmp", open.slash_tmp)] {
+        if is_open {
             files.insert(path.into(), json!("write"));
         }
     }
     for dir in git.homes.iter().chain(&git.others) {
         files.insert(dir.to_string_lossy().into_owned(), json!("read"));
     }
-    for root in &asked.writable_roots {
+    for root in roots {
         let real = crate::paths::resolve_loose(Path::new(root));
         // A grant inside a git dir, or on a folder of worktrees, is this
         // function's to give, never a caller's.
@@ -378,7 +427,11 @@ fn definition_for(git: &GitDirs, asked: &Asked) -> Value {
         };
         files.insert(path.to_string_lossy().into_owned(), json!(access));
     };
-    if let Some(workspace) = &git.workspace {
+    if let Some(top) = &git.top {
+        // A worker below the top writes the whole worktree only when a grant
+        // reaches it.
+        let is_granted = roots.iter().any(|root| top.starts_with(root));
+        let workspace: &Path = if is_granted { top } else { cwd };
         set(workspace, "", "write");
         set(workspace, ".git", "read");
     }
@@ -399,8 +452,7 @@ fn definition_for(git: &GitDirs, asked: &Asked) -> Value {
         ":workspace_roots".into(),
         json!({".": "write", ".git": "read"}),
     );
-    let network = asked.network_access.unwrap_or(true);
-    json!({"filesystem": files, "network": {"enabled": network}})
+    json!({"filesystem": files, "network": {"enabled": open.network}})
 }
 
 /// Put the profile on a `thread/start` or `thread/resume` frame. It goes on
@@ -508,7 +560,7 @@ fn is_sandbox_key(key: &str) -> bool {
     let head = key.split('.').next().unwrap_or(key);
     matches!(
         head,
-        "permissions" | "default_permissions" | "sandbox_mode" | "sandbox_workspace_write"
+        "permissions" | "default_permissions" | "sandbox_mode" | TABLE
     )
 }
 
@@ -548,11 +600,13 @@ fn toml_inline(value: &Value) -> String {
 /// argv, and so does a machine or folder the profile does not serve, which
 /// prints a line.
 pub(crate) fn fence_argv(argv: Vec<String>, cwd: &Path) -> Vec<String> {
-    fence_argv_with(argv, |asked| definition_or_note(cwd, asked))
+    fence_argv_with(argv, |typed| definition_or_note(cwd, &typed))
 }
 
-fn definition_or_note(cwd: &Path, asked: Asked) -> Option<Value> {
-    let definition = supported().then(|| definition(cwd, asked)).flatten();
+fn definition_or_note(cwd: &Path, typed: &Typed) -> Option<Value> {
+    let definition = supported()
+        .then(|| definition(cwd, &typed.roots, Open::asked(cwd, &typed.settings)))
+        .flatten();
     if definition.is_none() {
         let note = older_setting_note(cwd).unwrap_or_else(|| no_profile_note(cwd));
         eprintln!("sandbox-probe: {note}");
@@ -567,9 +621,9 @@ pub(crate) fn fence_pane_argv(argv: Vec<String>, cwd: &Path) -> Vec<String> {
     if !supported() {
         return argv;
     }
-    fence_argv_with(argv, |mut asked| {
-        asked.writable_roots = crate::provider::codex_writable_roots(cwd);
-        definition_or_note(cwd, asked)
+    fence_argv_with(argv, |mut typed| {
+        typed.roots = crate::provider::codex_writable_roots(cwd);
+        definition_or_note(cwd, &typed)
     })
 }
 
@@ -591,14 +645,14 @@ fn split_flag(token: &str) -> (&str, Option<String>) {
     (token, None)
 }
 
-fn fence_argv_with(argv: Vec<String>, define: impl FnOnce(Asked) -> Option<Value>) -> Vec<String> {
+fn fence_argv_with(argv: Vec<String>, define: impl FnOnce(Typed) -> Option<Value>) -> Vec<String> {
     let fence = argv
         .iter()
         .position(|token| token == "--")
         .unwrap_or(argv.len());
     let (flags, prompt) = argv.split_at(fence);
     let mut kept = Vec::with_capacity(flags.len());
-    let mut asked = Asked::default();
+    let mut typed = Typed::default();
     // codex reads the flag before the config key, whatever their order.
     let mut flag_mode: Option<String> = None;
     let mut config_mode: Option<String> = None;
@@ -620,20 +674,20 @@ fn fence_argv_with(argv: Vec<String>, define: impl FnOnce(Asked) -> Option<Value
             // codex refuses the flag twice, so that argv goes to it unchanged.
             "--sandbox" | "-s" if flag_mode.is_some() => return argv,
             "--sandbox" | "-s" => flag_mode = Some(value),
-            "--add-dir" => asked.writable_roots.push(value),
+            "--add-dir" => typed.roots.push(value),
             _ => {
                 let (key, setting) = value.split_once('=').unwrap_or((value.as_str(), ""));
                 let setting = setting.trim().trim_matches(['"', '\'']);
                 match key.trim() {
                     "sandbox_mode" => config_mode = Some(setting.to_string()),
-                    key if is_sandbox_key(key) => asked.add(Asked::read(&value)),
+                    key if is_sandbox_key(key) => typed.add(key, value.clone()),
                     _ => kept.extend(["-c".to_string(), value]),
                 }
             }
         }
     }
     let bounded = flag_mode.or(config_mode).as_deref() == Some("workspace-write");
-    let Some(definition) = bounded.then(|| define(asked)).flatten() else {
+    let Some(definition) = bounded.then(|| define(typed.finish())).flatten() else {
         return argv;
     };
     kept.extend(argv_tokens(&definition));

@@ -24,8 +24,8 @@ async fn a_bounded_thread_runs_under_the_profile_or_does_not_start() {
     let refused = CodexThread::start(repo.path(), None, &bounded, None).await;
     let line = |cwd: &Path| crate::codex_profile::older_setting_note(cwd).unwrap_or_default();
     let (unanswered, no_repo) = (line(repo.path()), line(&std::env::temp_dir()));
-    let asked = crate::codex_profile::Asked::default();
-    let relative = profile_for(repo.path(), asked, vec!["../shared".into()]);
+    let typed = crate::codex_profile::Typed::default();
+    let relative = profile_for(repo.path(), typed, vec!["../shared".into()]);
     crate::codex_profile::IN_FORCE.set(false);
 
     let start = daemon.first_params("thread/start").expect("a thread/start");

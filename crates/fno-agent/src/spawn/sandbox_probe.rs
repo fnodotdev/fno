@@ -131,7 +131,7 @@ fn outside_probe_dir(cwd: &Path, state_dirs: &[String]) -> PathBuf {
 /// One wrapped call: inside runs under the worker's sandbox argv, outside
 /// runs bare (the negative-control seat). An OSError-shaped failure becomes a
 /// failed CompletedProcess equivalent, like the Python `_why` did.
-fn run_wrapped(
+pub(crate) fn run_wrapped(
     sandbox: &[String],
     argv: &[&str],
     inside: bool,
@@ -306,7 +306,15 @@ pub fn probe_codex_sandbox(
     .then(|| {
         // The worker's own grants, so the check below judges its sandbox.
         roots.extend(crate::provider::codex_writable_roots(cwd));
-        crate::codex_profile::definition(cwd, crate::codex_profile::Asked::roots(roots.clone()))
+        let open = crate::codex_profile::Open::asked(cwd, &[]);
+        crate::codex_profile::definition(
+            cwd,
+            &roots,
+            crate::codex_profile::Open {
+                network: true,
+                ..open
+            },
+        )
     })
     .flatten();
     let argv = match &profile {
