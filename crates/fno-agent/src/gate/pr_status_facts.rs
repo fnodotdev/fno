@@ -61,6 +61,13 @@ impl RealGhProbe {
         cmd_cwd: &Path,
         admit: bool,
     ) -> Result<(bool, Vec<u8>, String), String> {
+        // curl admits against the budget itself, so a caller that already
+        // judged its own read keeps gh rather than pay twice.
+        if admit {
+            if let Some((ok, out, err)) = crate::gate::gh_curl::get(cmd_cwd, refs, GH_CALL_BOUND) {
+                return Ok((ok, out.into_bytes(), err));
+            }
+        }
         let read = if admit {
             crate::loopcheck::bounded_read
         } else {
