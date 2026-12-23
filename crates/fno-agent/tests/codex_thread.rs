@@ -481,6 +481,7 @@ async fn ungranted_thread_resumes_large_history_without_a_turn_policy() {
         &CodexPosture::bounded(),
         None,
         &[],
+        &[],
         None,
     )
     .await

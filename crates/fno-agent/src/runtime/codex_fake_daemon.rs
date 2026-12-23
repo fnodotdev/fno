@@ -551,6 +551,9 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                     if let Some(sandbox) = &behavior.thread_sandbox {
                         result["sandbox"] = sandbox.clone();
                     }
+                    if let Some(profile) = msg.pointer("/params/permissions") {
+                        result["activePermissionProfile"] = json!({"id": profile});
+                    }
                     json!({"id": id, "result": result})
                 }
             }

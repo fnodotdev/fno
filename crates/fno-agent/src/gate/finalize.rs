@@ -2618,6 +2618,15 @@ fn ref_safe(name: &str) -> String {
         .collect()
 }
 
+/// The salvage ref of the worktree folder `name`.
+pub(crate) fn salvage_ref(cwd: &Path, name: &str) -> String {
+    let salvage = format!("refs/fno/salvage/{name}");
+    match git_capture(cwd, &["check-ref-format", &salvage]) {
+        Some(_) => salvage,
+        None => format!("refs/fno/salvage/{}", ref_safe(name)),
+    }
+}
+
 /// The ref the post-commit hook would have written: it keeps the commit from
 /// git's cleanup and names it for a later recovery.
 fn keep_salvage_ref(cwd: &Path, sha: &str) {
@@ -2627,11 +2636,15 @@ fn keep_salvage_ref(cwd: &Path, sha: &str) {
     let Some(name) = Path::new(&top).file_name().and_then(|name| name.to_str()) else {
         return;
     };
-    let mut salvage = format!("refs/fno/salvage/{name}");
-    if git_capture(cwd, &["check-ref-format", &salvage]).is_none() {
-        salvage = format!("refs/fno/salvage/{}", ref_safe(name));
-    }
-    if git_capture(cwd, &["update-ref", &salvage, sha]).is_none() {
+    let salvage = salvage_ref(cwd, name);
+    let update = [
+        "-c",
+        crate::git_paths::NO_HOOKS,
+        "update-ref",
+        &salvage,
+        sha,
+    ];
+    if git_capture(cwd, &update).is_none() {
         eprintln!("finalize: could not write {salvage}; the WIP commit is on the branch only");
     }
 }
@@ -2648,7 +2661,7 @@ fn commit_wip_in_place(cwd: &Path, reason: &str, landed: &str) -> Option<WipResc
     );
     let add_ok = Command::new("git")
         .current_dir(cwd)
-        .args(["add", "-A"])
+        .args(["-c", crate::git_paths::NO_HOOKS, "add", "-A"])
         .status()
         .map(|s| s.success())
         .unwrap_or(false);

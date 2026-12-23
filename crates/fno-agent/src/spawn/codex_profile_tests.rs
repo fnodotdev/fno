@@ -5,7 +5,9 @@ fn linked() -> GitDirs {
     GitDirs {
         shared: "/r/.git".into(),
         own: "/r/.git/worktrees/w".into(),
-        worktree_homes: vec!["/state/worktrees".into()],
+        homes: vec!["/state/worktrees".into()],
+        others: Vec::new(),
+        top: None,
     }
 }
 
@@ -80,7 +82,7 @@ fn a_worker_in_the_main_checkout_keeps_its_index_and_still_cannot_steer_git() {
     let git = GitDirs {
         shared: "/r/.git".into(),
         own: "/r/.git".into(),
-        worktree_homes: vec!["/state/worktrees".into()],
+        ..linked()
     };
     let definition = definition_for(&git, &[]);
     for path in [
@@ -122,16 +124,92 @@ fn a_granted_folder_inside_a_git_dir_is_dropped() {
     assert!(!files(&definition).contains_key("relative"));
 }
 
+fn git(dir: &Path, args: &[&str]) {
+    let ran = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .status();
+    assert!(ran.is_ok_and(|status| status.success()), "git {args:?}");
+}
+
+/// The final profile, with the worker's real grants, against the resolver that
+/// places worktrees: for each policy and harness, another worktree there is
+/// read-only and the worker's own is not.
+#[test]
+fn no_place_the_resolver_knows_is_writable_but_the_workers_own_worktree() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir_all(repo.join(".fno")).unwrap();
+    std::fs::create_dir_all(root.join("state/spaces")).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.email", "t@t"]);
+    git(&repo, &["config", "user.name", "t"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "a"]);
+    let state = format!("state_dir = \"{}\"\n", root.join("state").display());
+    let base = root.join("state/db/custom");
+    let configs = [
+        String::new(),
+        "[worktree]\npolicy = \"external\"\n".into(),
+        format!("[paths]\nworktrees_base = \"{}\"\n", base.display()),
+    ];
+    for (n, config) in configs.iter().enumerate() {
+        std::fs::write(repo.join(".fno/config.toml"), format!("{state}{config}")).unwrap();
+        for harness in [None, Some("codex"), Some("claude")] {
+            let placed = crate::worktree::policy::resolve(&repo, harness).unwrap();
+            let place = placed.place(&repo, harness);
+            let own = place.join(format!("w{n}-{}", harness.unwrap_or("none")));
+            let made = own.to_str().unwrap();
+            git(&repo, &["worktree", "add", "-q", "--detach", made]);
+            for cwd in [&repo, &own] {
+                let mut granted = crate::provider::codex_writable_roots(cwd);
+                granted.extend(["spaces", "worktrees", "db"].map(|name| {
+                    let dir = root.join("state").join(name);
+                    dir.to_string_lossy().into_owned()
+                }));
+                let mut profile = definition(cwd, &granted).unwrap();
+                // codex makes the workspace writable, below any nearer entry.
+                let files = profile.pointer_mut("/filesystem").unwrap();
+                let files = files.as_object_mut().unwrap();
+                files.insert(cwd.to_string_lossy().into_owned(), json!("write"));
+                let path = |tail: &str| place.join(tail).to_string_lossy().into_owned();
+                for other in ["other/.git", "other/src/a.rs", "new"] {
+                    let other = path(other);
+                    assert_eq!(
+                        access(&profile, &other),
+                        "read",
+                        "{config}{harness:?} {other}"
+                    );
+                }
+                let mine = if cwd == &own { "write" } else { "read" };
+                assert_eq!(access(&profile, &format!("{made}/src/a.rs")), mine);
+                assert_eq!(access(&profile, &format!("{made}/.git")), "read");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_recorded_grant_never_widens_a_saved_threads_profile() {
+    let list = |roots: &[&str]| roots.iter().map(|r| r.to_string()).collect::<Vec<_>>();
+    let today = list(&["/n/state/db", "/n/plans"]);
+    let recorded = list(&["/n/state", "/n/typed/x", "/n/dropped"]);
+    assert_eq!(
+        common_roots(&today, &recorded, &list(&["/n/typed"])),
+        list(&["/n/state/db", "/n/typed/x"])
+    );
+}
+
 /// Every argv lane, as its own builder returns it with the profile in force.
 #[test]
 fn every_bounded_argv_lane_carries_the_profile_and_no_older_setting() {
     let repo = tempfile::tempdir().unwrap();
     let cwd = repo.path();
-    let made = std::process::Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(cwd)
-        .status();
-    assert!(made.is_ok_and(|status| status.success()));
+    git(cwd, &["init", "-q"]);
     IN_FORCE.set(true);
     let create = CreateContext {
         name: "w".into(),
@@ -169,6 +247,9 @@ fn every_bounded_argv_lane_carries_the_profile_and_no_older_setting() {
         let selected = format!("default_permissions=\"{PROFILE}\"");
         assert!(flags.contains(&&selected), "{fenced:?}");
         assert!(flags.iter().any(|token| token.starts_with("permissions.")));
+        assert!(flags
+            .iter()
+            .any(|token| *token == "shell_environment_policy.set.GIT_CONFIG_COUNT=\"2\""));
         for old in ["--sandbox", "--add-dir"] {
             assert!(
                 !flags.iter().any(|token| *token == old),
@@ -235,9 +316,12 @@ fn a_request_cannot_replace_the_profile_with_its_own_config() {
             "permissions": {PROFILE: {"filesystem": {":root": "write"}}},
             "permissions.fno-bounded.filesystem": {":root": "write"},
             "sandbox_workspace_write.writable_roots": ["/"],
+            "shell_environment_policy": {"set": {"MINE": "1"}},
         }
     });
     fence_params(&mut params, &definition);
+    let mut env = Map::from_iter([("MINE".to_string(), json!("1"))]);
+    env.extend(GIT_SETTINGS.map(|(name, value)| (name.to_string(), json!(value))));
     assert_eq!(
         params,
         json!({
@@ -246,6 +330,7 @@ fn a_request_cannot_replace_the_profile_with_its_own_config() {
             "config": {
                 "model_reasoning_effort": "high",
                 "permissions": {PROFILE: definition},
+                "shell_environment_policy": {"set": env},
             }
         })
     );

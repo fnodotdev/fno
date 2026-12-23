@@ -48,7 +48,22 @@ const SHARED_WRITABLE: &[&str] = &[
     "packed-refs.lock",
     "packed-refs.new",
     "fno-review-reads",
+    "lfs",
 ];
+
+/// Git settings for the worker's shell. A new branch that tracks a remote one
+/// and a recorded conflict each write where the profile refuses, and git then
+/// stops half way through the checkout or the merge.
+const GIT_SETTINGS: [(&str, &str); 5] = [
+    ("GIT_CONFIG_COUNT", "2"),
+    ("GIT_CONFIG_KEY_0", "branch.autoSetupMerge"),
+    ("GIT_CONFIG_VALUE_0", "false"),
+    ("GIT_CONFIG_KEY_1", "rerere.enabled"),
+    ("GIT_CONFIG_VALUE_1", "false"),
+];
+
+/// The codex config table that sets a worker's environment.
+const SHELL_ENV: &str = "shell_environment_policy";
 
 /// The exceptions inside [`SHARED_WRITABLE`].
 const SHARED_READ_ONLY: &[&str] = &["refs/replace", "objects/info/alternates"];
@@ -118,19 +133,56 @@ pub(crate) fn older_setting_note(cwd: &Path) -> Option<String> {
     })
 }
 
-/// What a worker loses in a repo with submodules, one line for the spawn.
-pub(crate) fn submodule_note(cwd: &Path) -> Option<String> {
-    cwd.join(".gitmodules").is_file().then(|| {
-        "this repo has submodules: a bounded codex worker cannot commit inside one".to_string()
-    })
+/// What a worker loses in this repo, one line each for the spawn.
+pub(crate) fn repo_notes(cwd: &Path) -> Vec<String> {
+    let shared = crate::provider::git_common_dir(cwd).map(PathBuf::from);
+    let mut lost = Vec::new();
+    if cwd.join(".gitmodules").is_file() {
+        lost.push("this repo has submodules: a bounded codex worker cannot commit inside one");
+    }
+    if shared.is_some_and(|dir| dir.join("reftable").is_dir()) {
+        lost.push("this repo stores refs as reftable: a bounded codex worker cannot commit in it");
+    }
+    lost.into_iter().map(String::from).collect()
 }
 
-/// The git dirs of a checkout, links followed, and the folders that hold the
-/// other worktrees.
+/// The git dirs of a checkout, links followed, and where worktrees are.
 struct GitDirs {
     shared: PathBuf,
     own: PathBuf,
-    worktree_homes: Vec<PathBuf>,
+    /// Every folder that can hold a worktree.
+    homes: Vec<PathBuf>,
+    /// The worktrees this repo has now, less the worker's own.
+    others: Vec<PathBuf>,
+    /// The worker's own worktree, when it is in one of `homes`.
+    top: Option<PathBuf>,
+}
+
+/// Every folder fno can put a worktree in, from the resolver that places them.
+pub(crate) fn worktree_homes(cwd: &Path) -> Vec<PathBuf> {
+    let top = crate::paths::canonical_repo_root(cwd)
+        .unwrap_or_else(|| crate::paths::worktree_repo_root(cwd));
+    crate::worktree::policy::every_base(&top)
+        .iter()
+        .map(|base| crate::paths::resolve_loose(base))
+        .collect()
+}
+
+/// The worktrees git lists in the shared git dir.
+fn listed_worktrees(shared: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(shared.join("worktrees"));
+    entries
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            // The pointer names the worktree's `.git` file, and git can write
+            // it relative to this folder.
+            let pointer = std::fs::read_to_string(entry.path().join("gitdir")).ok()?;
+            let file = entry.path().join(pointer.trim());
+            file.parent().map(crate::paths::resolve_loose)
+        })
+        .collect()
 }
 
 fn git_dirs(cwd: &Path) -> Option<GitDirs> {
@@ -138,17 +190,56 @@ fn git_dirs(cwd: &Path) -> Option<GitDirs> {
     let real = |dir: &String| std::fs::canonicalize(dir).unwrap_or_else(|_| PathBuf::from(dir));
     let shared = real(roots.first()?);
     let own = roots.get(1).map(real).unwrap_or_else(|| shared.clone());
+    let homes = worktree_homes(cwd);
+    let is_in_a_home = |dir: &Path| homes.iter().any(|home| dir.starts_with(home));
+    let top = crate::paths::worktree_repo_root(cwd);
+    let others = listed_worktrees(&shared)
+        .into_iter()
+        .filter(|dir| *dir != top && !is_in_a_home(dir))
+        .collect();
     Some(GitDirs {
+        top: is_in_a_home(&top).then_some(top),
         shared,
         own,
-        worktree_homes: crate::spawn_seam::worktree_homes(cwd),
+        homes,
+        others,
     })
 }
 
 /// The profile for a worker in `cwd` that is granted `roots`. `None` outside a
 /// repo, where the older setting stays.
 pub(crate) fn definition(cwd: &Path, roots: &[String]) -> Option<Value> {
-    Some(definition_for(&git_dirs(cwd)?, roots))
+    let roots = crate::spawn_seam::narrow_roots_at(cwd, roots);
+    Some(definition_for(&git_dirs(cwd)?, &roots))
+}
+
+/// The roots of a saved thread's profile: what a worker in `cwd` is granted
+/// today, as far as the thread's row already had it. `typed` are the folders a
+/// person added to the spawn.
+pub(crate) fn saved_roots(cwd: &Path, recorded: &[String], typed: &[String]) -> Vec<String> {
+    let today = crate::provider::codex_writable_roots_for(cwd, recorded.is_empty());
+    common_roots(&today, recorded, typed)
+}
+
+/// The folders that both sides grant. A folder one side names inside a folder
+/// of the other is common, and nothing wider is.
+fn common_roots(today: &[String], recorded: &[String], typed: &[String]) -> Vec<String> {
+    let real = |root: &String| crate::paths::resolve_loose(Path::new(root));
+    let is_within = |root: &String, side: &[String]| {
+        let root = real(root);
+        side.iter().any(|outer| root.starts_with(real(outer)))
+    };
+    let kept = today.iter().filter(|&root| is_within(root, recorded));
+    let own = recorded
+        .iter()
+        .filter(|&root| is_within(root, today) || is_within(root, typed));
+    let mut out: Vec<String> = Vec::new();
+    for root in kept.chain(own) {
+        if !out.contains(root) {
+            out.push(root.clone());
+        }
+    }
+    out
 }
 
 fn definition_for(git: &GitDirs, roots: &[String]) -> Value {
@@ -160,10 +251,18 @@ fn definition_for(git: &GitDirs, roots: &[String]) -> Value {
     ] {
         files.insert(path.into(), json!(access));
     }
+    for dir in git.homes.iter().chain(&git.others) {
+        files.insert(dir.to_string_lossy().into_owned(), json!("read"));
+    }
     for root in roots {
         let real = std::fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root));
-        // A grant inside a git dir is this function's to give, never a caller's.
-        if !real.is_absolute() || real.starts_with(&git.shared) || real.starts_with(&git.own) {
+        // A grant inside a git dir, or on a folder of worktrees, is this
+        // function's to give, never a caller's.
+        if !real.is_absolute()
+            || real.starts_with(&git.shared)
+            || real.starts_with(&git.own)
+            || git.homes.contains(&real)
+        {
             continue;
         }
         files.insert(real.to_string_lossy().into_owned(), json!("write"));
@@ -176,10 +275,10 @@ fn definition_for(git: &GitDirs, roots: &[String]) -> Value {
         };
         files.insert(path.to_string_lossy().into_owned(), json!(access));
     };
-    // The worker's own worktree is a deeper entry, so it stays writable.
-    git.worktree_homes
-        .iter()
-        .for_each(|home| set(home, "", "read"));
+    if let Some(top) = &git.top {
+        set(top, "", "write");
+        set(top, ".git", "read");
+    }
     if git.own != git.shared {
         set(&git.shared, "", "read");
         SHARED_WRITABLE
@@ -211,16 +310,39 @@ pub(crate) fn fence_params(params: &mut Value, definition: &Value) {
     let config = params.entry("config").or_insert_with(|| json!({}));
     if let Some(config) = config.as_object_mut() {
         config.retain(|key, _| !is_sandbox_key(key));
-        config.extend(resume_config(definition));
+        add_profile(config, definition);
     }
 }
 
 /// The config a resume of a saved thread needs. codex restores the thread's
 /// own profile by name and refuses the resume when the name has no
 /// definition. Only for a thread that has the profile: codex refuses to load
-/// any other thread with it.
+/// any other thread with it. codex saves no environment, so that goes along.
 pub(crate) fn resume_config(definition: &Value) -> Map<String, Value> {
-    Map::from_iter([("permissions".to_string(), json!({PROFILE: definition}))])
+    let mut config = Map::new();
+    add_profile(&mut config, definition);
+    config
+}
+
+fn add_profile(config: &mut Map<String, Value>, definition: &Value) {
+    config.insert("permissions".to_string(), json!({PROFILE: definition}));
+    let set = format!("{SHELL_ENV}.set");
+    for (name, value) in GIT_SETTINGS {
+        // codex applies a table and a dotted key for the same table in no
+        // fixed order, so a table that is there takes the names itself.
+        let table = if config.get(&set).is_some_and(Value::is_object) {
+            config.get_mut(&set)
+        } else {
+            config
+                .get_mut(SHELL_ENV)
+                .and_then(Value::as_object_mut)
+                .map(|policy| policy.entry("set").or_insert_with(|| json!({})))
+        };
+        match table.and_then(Value::as_object_mut) {
+            Some(table) => table.insert(name.to_string(), json!(value)),
+            None => config.insert(format!("{set}.{name}"), json!(value)),
+        };
+    }
 }
 
 /// The command that loads a saved thread on the shared server before a pane
@@ -288,12 +410,15 @@ fn is_sandbox_key(key: &str) -> bool {
 
 /// The `-c` tokens that carry the profile on an argv lane.
 pub(crate) fn argv_tokens(definition: &Value) -> Vec<String> {
-    vec![
-        "-c".into(),
+    let env = GIT_SETTINGS.map(|(name, value)| format!("{SHELL_ENV}.set.{name}={}", json!(value)));
+    [
         format!("default_permissions={}", json!(PROFILE)),
-        "-c".into(),
         definition_token(definition),
     ]
+    .into_iter()
+    .chain(env)
+    .flat_map(|setting| ["-c".to_string(), setting])
+    .collect()
 }
 
 pub(crate) fn definition_token(definition: &Value) -> String {
@@ -315,13 +440,19 @@ fn toml_inline(value: &Value) -> String {
 }
 
 /// Move a finished codex argv from the older sandbox setting to the profile.
-/// The `--add-dir` grants become profile entries. Any other posture, and any
-/// machine or folder the profile does not serve, keeps its argv.
+/// The `--add-dir` grants become profile entries. Any other posture keeps its
+/// argv, and so does a machine or folder the profile does not serve, which
+/// prints a line.
 pub(crate) fn fence_argv(argv: Vec<String>, cwd: &Path) -> Vec<String> {
-    if !supported() {
-        return argv;
-    }
-    fence_argv_with(argv, |roots| definition(cwd, roots))
+    fence_argv_with(argv, |roots| {
+        let definition = supported().then(|| definition(cwd, roots)).flatten();
+        if definition.is_none() {
+            if let Some(note) = older_setting_note(cwd) {
+                eprintln!("sandbox-probe: {note}");
+            }
+        }
+        definition
+    })
 }
 
 /// [`fence_argv`] for a pane. A pane attaches to the shared server, whose

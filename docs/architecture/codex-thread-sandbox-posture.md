@@ -30,13 +30,14 @@ The grant rides every turn rather than only the first, because a turn-level poli
 A bounded codex worker can no longer change repository settings. fno gives it a codex permission profile, `fno-bounded`, in place of the older sandbox setting. The worker still adds, commits, rebases, fetches, pushes and tags. `spawn/codex_profile.rs` builds the profile, and every bounded lane uses it: thread start and resume, exec, exec resume, pane, and the spawn probe.
 
 - **Turns.** A turn on a thread with the profile sends no `sandboxPolicy`. codex uses such a policy in place of the profile. The registry row then records `turn_policy_source: profile`. The grant described above applies to threads without the profile.
-- **Resume.** codex saves the name of the profile with the thread, not its contents. fno sends the contents again on each resume. A resume without them fails with an error. When a bounded thread comes back with full access, its turns carry the bounded setting that the row recorded.
+- **Resume.** codex saves the name of the profile with the thread, not its contents. fno sends the contents again on each resume. A resume without them fails with an error. The resumed profile holds what the folder is granted today, as far as the thread's row already had it. An older and wider grant is cut to that. Folders that a person added to the spawn stay. When a bounded thread comes back with full access, its turns carry the bounded setting that the row recorded.
 - **Panes.** A pane that resumes a thread on the shared server cannot carry the profile. fno loads the thread there first, then starts the pane.
-- **Other worktrees.** The folder that holds every worktree is read-only, except the worker's own worktree. A pane worker gets its node's worktree before it starts, as a thread worker does.
-- **The probe.** Before a spawn, the probe tries two writes that the profile must refuse. If one lands, no worker starts.
+- **Other worktrees.** Each folder that can hold a worktree is read-only, except the worker's own worktree. The list comes from `worktree::policy::every_base`, beside the resolver that places worktrees. A pane worker gets its node's worktree before it starts, as a thread worker does.
+- **Git settings.** The worker's shell gets `branch.autoSetupMerge=false` and `rerere.enabled=false`. Without them git writes where the profile refuses. It then stops half way through a checkout or a merge.
+- **The probe.** Before a code spawn on a thread or pane, the probe tries two writes. The profile must refuse both. If one lands, no worker starts.
 - **Where it applies.** macOS, codex 0.179.0 or later, and a folder in a git repo. Anywhere else the older setting stays, and the spawn and `fno doctor` print a line that says so. Outside a git repo, that line names the folder. A thread that already ran keeps its setting until the server loads it again.
 
-A bounded worker cannot run `git gc` or `git worktree add`. `git push -u` pushes and does not save the upstream. In a repo with submodules it cannot commit inside a submodule.
+A bounded worker cannot run `git gc`, `git worktree add` or `git fetch --unshallow`. `git push -u` pushes and does not save the upstream. `git branch -m` renames the branch and prints an error about the config. In a repo with submodules it cannot commit inside a submodule. In a repo that stores refs as reftable it cannot commit at all. The spawn prints a line for these two.
 
 The profile protects the settings of the worker's own repository and the files of other worktrees, and nothing else. What a worker leaves in its own workspace is code that nobody reviewed yet. The profile uses no wildcard rule. codex takes a wildcard only to deny, and such a rule blocks folder renames. npm and cargo then fail.
 

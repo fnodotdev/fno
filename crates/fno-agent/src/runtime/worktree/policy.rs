@@ -25,6 +25,44 @@ pub struct Resolved {
     pub note: String,
 }
 
+impl Resolved {
+    /// The folder a worktree of the checkout at `top` is made in.
+    pub(crate) fn place(&self, top: &Path, harness: Option<&str>) -> PathBuf {
+        let native = harness.is_some_and(|h| NATIVE_WORKTREE_HARNESSES.contains(&h));
+        if self.policy == "harness-native" && native {
+            native_base(top)
+        } else {
+            self.base.join(top.file_name().unwrap_or_default())
+        }
+    }
+}
+
+/// Where a harness that makes its own worktrees puts them.
+fn native_base(top: &Path) -> PathBuf {
+    top.join(".claude").join("worktrees")
+}
+
+/// Every base a worktree of the checkout at `top` can be under: each one that
+/// [`resolve`] and [`Resolved::place`] pick from, for any policy and harness,
+/// and the default base of older releases.
+pub(crate) fn every_base(top: &Path) -> Vec<PathBuf> {
+    let merged = merged_config(&resolve_lenient(top)).unwrap_or_default();
+    let mut bases = vec![
+        state_dir_worktrees(&merged),
+        resolve_lenient(&crate::paths_cli::legacy_worktrees_base(&config_state_dir(
+            &merged,
+        ))),
+        conductor_base(),
+        resolve_lenient(&native_base(top)),
+        resolve_lenient(&crate::paths_cli::worktrees_base(top)),
+    ];
+    bases.extend(explicit_worktrees_base(&merged));
+    bases.extend(
+        crate::paths_cli::legacy_worktrees_base_for(top).map(|base| resolve_lenient(&base)),
+    );
+    bases
+}
+
 // --- config reading (config_io's _load_raw / _unwrap_config_dict / merge) ---
 
 fn parse_doc(path: &Path) -> Result<Map<String, Value>, ()> {
@@ -262,15 +300,19 @@ fn expandvars(raw: &str) -> String {
     out
 }
 
-fn state_dir_worktrees(merged: &Map<String, Value>) -> PathBuf {
+fn config_state_dir(merged: &Map<String, Value>) -> PathBuf {
     let state = merged
         .get("state_dir")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .unwrap_or("~/.fno/");
-    resolve_lenient(&crate::paths_cli::default_worktrees_base(&expanduser(
-        &expandvars(state),
-    )))
+    expanduser(&expandvars(state))
+}
+
+fn state_dir_worktrees(merged: &Map<String, Value>) -> PathBuf {
+    resolve_lenient(&crate::paths_cli::default_worktrees_base(
+        &config_state_dir(merged),
+    ))
 }
 
 fn conductor_base() -> PathBuf {

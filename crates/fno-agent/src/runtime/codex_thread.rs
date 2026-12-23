@@ -1012,7 +1012,7 @@ impl CodexThread {
         // stays byte-identical to the unassigned form.
         let project_id = crate::codex_inject::ensure_project_for_cwd(&cwd).await;
         let granted = granted_roots(&cwd, state_dirs);
-        let profile = bounded_profile(&cwd, posture, &granted)?;
+        let profile = bounded_profile(&cwd, posture, || granted.clone())?;
         let request = thread_start_request_with_options(
             1,
             &cwd,
@@ -1070,7 +1070,7 @@ impl CodexThread {
         effort: Option<&str>,
         config: Option<&serde_json::Map<String, Value>>,
     ) -> Result<Self, ThreadDriverError> {
-        Self::resume_with_state_dirs(cwd, thread_id, model, posture, effort, &[], config).await
+        Self::resume_with_state_dirs(cwd, thread_id, model, posture, effort, &[], &[], config).await
     }
 
     /// Resume one exact thread for provider actions without overriding its
@@ -1106,7 +1106,9 @@ impl CodexThread {
 
     /// [`CodexThread::resume`] plus the state-root grant. A resumed thread
     /// re-resolves its posture server-side, so a resume that forgot the roots
-    /// would be the same silent defect with a slower fuse.
+    /// would be the same silent defect with a slower fuse. `typed_dirs` are the
+    /// folders a person added to the spawn, which the profile keeps.
+    #[allow(clippy::too_many_arguments)]
     pub async fn resume_with_state_dirs(
         cwd: impl Into<PathBuf>,
         thread_id: &str,
@@ -1114,6 +1116,7 @@ impl CodexThread {
         posture: &CodexPosture,
         effort: Option<&str>,
         state_dirs: &[String],
+        typed_dirs: &[String],
         config: Option<&serde_json::Map<String, Value>>,
     ) -> Result<Self, ThreadDriverError> {
         if thread_id.trim().is_empty() {
@@ -1126,7 +1129,9 @@ impl CodexThread {
         // so the driver is protocol-ready the moment it exists.
         let mut driver = Self::launch(cwd.clone()).await?;
         let granted = granted_roots(&cwd, state_dirs);
-        let profile = bounded_profile(&cwd, posture, &granted)?;
+        let profile = bounded_profile(&cwd, posture, || {
+            crate::codex_profile::saved_roots(&cwd, state_dirs, typed_dirs)
+        })?;
         let request = thread_resume_request_with_options(
             1,
             thread_id,
@@ -3089,14 +3094,14 @@ fn config_with_memories_off(
 fn bounded_profile(
     cwd: &Path,
     posture: &CodexPosture,
-    granted: &[String],
+    granted: impl FnOnce() -> Vec<String>,
 ) -> Result<Option<Value>, ThreadDriverError> {
     if posture.sandbox != crate::codex_posture::CodexSandbox::WorkspaceWrite
         || !crate::codex_profile::worth_asking()
     {
         return Ok(None);
     }
-    let profile = crate::codex_profile::definition(cwd, granted);
+    let profile = crate::codex_profile::definition(cwd, &granted());
     if profile.is_none() && cwd.ancestors().any(|dir| dir.join(".git").exists()) {
         return Err(ThreadDriverError::Protocol(format!(
             "git gave no answer in {}, so the worker's sandbox cannot be built. Try again",

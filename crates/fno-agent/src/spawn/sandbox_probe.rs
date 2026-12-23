@@ -74,7 +74,7 @@ fn profile_argv(definition: &Value) -> Vec<String> {
 }
 
 /// Try two writes the profile refuses: opening the shared git config, with
-/// nothing written, and a new file in a folder that holds the other worktrees.
+/// nothing written, and a new file in each folder that holds other worktrees.
 /// The name of the first one that lands.
 fn open_git_write(sandbox: &[String], cwd: &Path, nonce: &str) -> Option<String> {
     let config = Path::new(&crate::provider::git_common_dir(cwd)?).join("config");
@@ -84,7 +84,7 @@ fn open_git_write(sandbox: &[String], cwd: &Path, nonce: &str) -> Option<String>
         return Some("the repository's git config is writable".into());
     }
     let beside = |home: PathBuf| home.join(format!("fno-probe-worktrees-{nonce}"));
-    crate::spawn_seam::worktree_homes(cwd)
+    crate::codex_profile::worktree_homes(cwd)
         .into_iter()
         .any(|home| probe_write(sandbox, &beside(home), true, cwd).0 == 0)
         .then(|| "the folder of the other worktrees is writable".into())
@@ -300,10 +300,14 @@ pub fn probe_codex_sandbox(
         requested
     };
     let sandbox_arg = posture.sandbox.as_scalar();
-    let roots = probe_roots(cwd, state_dirs);
+    let mut roots = probe_roots(cwd, state_dirs);
     let profile = (posture.sandbox == crate::codex_posture::CodexSandbox::WorkspaceWrite
         && crate::codex_profile::supported())
-    .then(|| crate::codex_profile::definition(cwd, &roots))
+    .then(|| {
+        // The worker's own grants, so the check below judges its sandbox.
+        roots.extend(crate::provider::codex_writable_roots(cwd));
+        crate::codex_profile::definition(cwd, &roots)
+    })
     .flatten();
     let argv = match &profile {
         Some(definition) => profile_argv(definition),

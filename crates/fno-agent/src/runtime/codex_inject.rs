@@ -1964,6 +1964,8 @@ async fn round_trip(
 struct ThreadRecord {
     full_access: bool,
     granted_roots: Vec<String>,
+    /// The folders a person added to the spawn.
+    typed_roots: Vec<String>,
 }
 
 /// The row for `thread_id`. A `None` home (tests, stray callers), an
@@ -1980,6 +1982,9 @@ async fn recorded_thread(thread_id: &str) -> Option<ThreadRecord> {
         Some(ThreadRecord {
             full_access: crate::codex_posture::entry_posture_is_full_access(entry),
             granted_roots: entry.granted_writable_roots.clone(),
+            typed_roots: crate::codex_thread::parse_harness_args(&entry.harness_args)
+                .map(|carry| carry.add_dirs)
+                .unwrap_or_default(),
         })
     })
     .await
@@ -2033,7 +2038,7 @@ pub(crate) async fn saved_thread_config(
         return None;
     }
     let record = recorded_thread(thread_id).await;
-    let definition = crate::codex_profile::definition(cwd, &delivery_roots(record.as_ref(), cwd))?;
+    let definition = crate::codex_profile::definition(cwd, &profile_roots(record.as_ref(), cwd))?;
     Some(crate::codex_profile::resume_config(&definition))
 }
 
@@ -2076,6 +2081,15 @@ fn delivery_roots(record: Option<&ThreadRecord>, cwd: &Path) -> Vec<String> {
         }
     }
     roots
+}
+
+/// The roots a saved thread's profile gets. A thread with no row gets what its
+/// folder is granted today.
+fn profile_roots(record: Option<&ThreadRecord>, cwd: &Path) -> Vec<String> {
+    match record {
+        Some(r) => crate::codex_profile::saved_roots(cwd, &r.granted_roots, &r.typed_roots),
+        None => delivery_roots(None, cwd),
+    }
 }
 
 /// The policy the thread's newest turn ran under, read from its rollout. A
@@ -2200,7 +2214,9 @@ async fn inject(
         if !cwd.is_empty() {
             let roots = delivery_roots(record.as_ref(), Path::new(&cwd));
             if fenced {
-                saved = crate::codex_profile::definition(Path::new(&cwd), &roots)
+                let cwd = Path::new(&cwd);
+                let roots = profile_roots(record.as_ref(), cwd);
+                saved = crate::codex_profile::definition(cwd, &roots)
                     .map(|definition| crate::codex_profile::resume_config(&definition));
             }
             if !roots.is_empty() && !fenced {

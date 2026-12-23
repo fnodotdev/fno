@@ -501,8 +501,8 @@ fn is_bounded_codex_code_spawn(args: &[String]) -> bool {
 }
 
 /// A codex spawn that will run under a bounded sandbox. A bypass posture, a
-/// promoted spawn and the headless lane run with full access, so neither the
-/// git grant nor the probe applies to them.
+/// promoted spawn runs with full access. The headless lane reads its posture
+/// later, from config, and its argv builder prints the line itself.
 fn is_bounded_codex_spawn(args: &[String]) -> bool {
     let tail = &args[1..];
     if spawn_harness(args).as_harness() != Harness::Codex {
@@ -605,11 +605,11 @@ fn note_codex_limits(args: &[String], cwd: &Path) {
         return;
     }
     let older = crate::codex_profile::older_setting_note(cwd);
-    let submodules = match older {
-        Some(_) => None,
-        None => crate::codex_profile::submodule_note(cwd),
+    let limits = match older {
+        Some(_) => Vec::new(),
+        None => crate::codex_profile::repo_notes(cwd),
     };
-    for note in [older, submodules].into_iter().flatten() {
+    for note in older.into_iter().chain(limits) {
         eprintln!("sandbox-probe: {note}");
     }
 }
@@ -870,17 +870,14 @@ pub(crate) fn narrow_state_roots(roots: Vec<String>) -> Vec<String> {
     }
 }
 
+/// [`narrow_state_roots`] for the state roots of a worker in `cwd`.
+pub(crate) fn narrow_roots_at(cwd: &Path, roots: &[String]) -> Vec<String> {
+    WorkerState::at(cwd).narrow(roots.to_vec())
+}
+
 /// The agents journal files, for the harness lanes that take a file grant.
 pub(crate) fn worker_writable_files(cwd: &Path) -> Vec<String> {
     WorkerState::at(cwd).files()
-}
-
-/// The folders under the state roots that hold every worktree of every repo.
-pub(crate) fn worktree_homes(cwd: &Path) -> Vec<PathBuf> {
-    let homes = WorkerState::at(cwd).states.into_iter();
-    homes
-        .filter_map(|state| state.join("worktrees").canonicalize().ok())
-        .collect()
 }
 
 /// The write grants a worker spawned at `cwd` needs: the named state-root

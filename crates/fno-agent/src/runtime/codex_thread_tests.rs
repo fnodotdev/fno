@@ -1,5 +1,38 @@
 use super::*;
 
+/// The whole start path with the profile in force: the start asks for it, the
+/// turn sends no policy that would replace it, and a repo whose git does not
+/// answer starts nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn a_bounded_thread_runs_under_the_profile_or_does_not_start() {
+    let _guard = crate::path_test_guard();
+    let daemon =
+        crate::codex_fake_daemon::FakeDaemon::start(crate::codex_fake_daemon::Behavior::quick());
+    let repo = tempfile::tempdir().unwrap();
+    let made = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(repo.path())
+        .status();
+    assert!(made.is_ok_and(|status| status.success()));
+    crate::codex_profile::IN_FORCE.set(true);
+    let bounded = CodexPosture::bounded();
+    let mut thread = CodexThread::start(repo.path(), None, &bounded, None)
+        .await
+        .expect("thread starts");
+    thread.drive_turn("go").await.expect("turn");
+    std::fs::write(repo.path().join(".git/HEAD"), "broken").unwrap();
+    let refused = CodexThread::start(repo.path(), None, &bounded, None).await;
+    crate::codex_profile::IN_FORCE.set(false);
+
+    let start = daemon.first_params("thread/start").expect("a thread/start");
+    let asked = start.get("permissions").and_then(Value::as_str);
+    assert_eq!(asked, Some(crate::codex_profile::PROFILE));
+    assert!(start.get("sandbox").is_none(), "{start}");
+    let turn = daemon.first_params("turn/start").expect("a turn/start");
+    assert!(turn.get("sandboxPolicy").is_none(), "{turn}");
+    assert!(refused.is_err());
+}
+
 #[test]
 fn compaction_lifecycle_parser_reads_thread_and_item_identity() {
     let started = serde_json::json!({
