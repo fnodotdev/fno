@@ -89,10 +89,13 @@ pub(crate) fn held_line(count: usize) -> String {
 
 /// File the held findings that no node carries yet, and answer the receipt
 /// words. A failed filing never releases the text to the PR. `known` is None
-/// when the backlog did not read: filing blind would add a second node.
+/// when the backlog did not read: filing blind would add a second node. `cwd`
+/// is the reviewed checkout. It can be a paired repo, so each node names it:
+/// the process directory would file under the caller's project.
 pub(crate) fn file_held(
     held: &[RoundFinding],
     reviewed_head: &str,
+    cwd: &Path,
     known: Option<BTreeSet<String>>,
     file: &dyn Fn(&[String]) -> std::io::Result<()>,
 ) -> String {
@@ -100,6 +103,8 @@ pub(crate) fn file_held(
     let Some(known) = known else {
         return format!("{count} held, NOT filed: the backlog did not read");
     };
+    let checkout = crate::paths::canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    let checkout = checkout.to_string_lossy();
     let mut lost: Vec<String> = Vec::new();
     for finding in held {
         let key = finding.finding_key.as_deref().unwrap_or_default();
@@ -122,6 +127,8 @@ pub(crate) fn file_held(
             "from_observation",
             "--origin-evidence",
             &origin,
+            "--cwd",
+            &checkout,
             "--details",
             &format!(
                 "{key}: {summary}\nFound by the review round at {reviewed_head}. It predates that PR, so the PR shows only a count. Keep this text off public pages."
@@ -148,7 +155,8 @@ pub(crate) fn file_held(
 
 /// `file_held` against this machine's backlog.
 pub(crate) fn file_on_backlog(held: &[RoundFinding], reviewed_head: &str, cwd: &Path) -> String {
-    let graph = crate::backlog::settings::graph_path_at(Some(cwd));
+    // The store that `create_node` writes, so the read sees every filing.
+    let graph = crate::backlog::settings::graph_path();
     let known = crate::evals_arm::origin_key_rows(&graph, ORIGIN_PREFIX)
         .ok()
         .map(|rows| {
@@ -157,7 +165,7 @@ pub(crate) fn file_on_backlog(held: &[RoundFinding], reviewed_head: &str, cwd: &
                 .map(str::to_string)
                 .collect()
         });
-    file_held(held, reviewed_head, known, &file_node)
+    file_held(held, reviewed_head, cwd, known, &file_node)
 }
 
 /// The filing door, in process: the parse and birth path of `fno backlog
