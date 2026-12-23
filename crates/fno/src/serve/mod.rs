@@ -26,6 +26,8 @@ pub mod gateway_dial;
 pub mod gateway_link;
 #[cfg(feature = "web")]
 mod gateway_reads;
+#[cfg(feature = "web")]
+mod gateway_terminal;
 #[cfg(feature = "app")]
 pub mod mail_door;
 #[cfg(feature = "web")]

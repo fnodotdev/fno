@@ -10,6 +10,11 @@ if [ \"$1\" = \"attest\" ]; then
   printf '%s' '{\"harness\":\"claude\",\"attester_session_id\":\"s-test\",\"attester_witness\":\"process\",\"observed_model\":{\"kind\":\"unobserved\"}}'
   exit 0
 fi
+if [ \"$1\" = \"do\" ]; then
+  cat \"$(dirname \"$0\")/pr-info\" || exit $?
+  grep -q '\"error\"' \"$(dirname \"$0\")/pr-info\" && exit 4
+  exit 0
+fi
 exit 1
 ";
 
@@ -206,4 +211,63 @@ fn a_prior_review_before_the_merge_base_does_not_expand_the_scope() {
     let delta = rig.fno(&["do", "review", "read"]);
     assert!(delta.status.success(), "{}", stderr(&delta));
     assert!(stderr(&delta).contains(&format!("base {head} files 1")));
+}
+
+#[test]
+fn a_stale_origin_head_never_sets_the_review_base() {
+    let rig = rig();
+    let old = rig.git(&["rev-parse", "HEAD"]);
+    rig.git(&["checkout", "main"]);
+    rig.commit("a.txt", "base advanced\n");
+    let base = rig.git(&["rev-parse", "HEAD"]);
+    rig.git(&["checkout", "feature/x"]);
+    rig.git(&["merge", "--ff-only", "main"]);
+    let head = rig.commit("b.txt", "feature only\n");
+    let remote = rig.root.join("remote.git");
+    rig.git(&["init", "--bare", remote.to_str().unwrap()]);
+    rig.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+    rig.git(&["push", "origin", "main", "main:release"]);
+    rig.git(&[
+        "--git-dir",
+        remote.to_str().unwrap(),
+        "symbolic-ref",
+        "HEAD",
+        "refs/heads/main",
+    ]);
+    rig.git(&["update-ref", "refs/remotes/origin/stale", &old]);
+    rig.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/stale",
+    ]);
+    let info = rig.root.join("pr-info");
+    for (payload, branch) in [
+        (
+            r#"{"pr":null,"error":"no pull request exists for the current branch"}"#,
+            "origin/main",
+        ),
+        (r#"{"pr":42,"base_ref":"release"}"#, "origin/release"),
+    ] {
+        std::fs::write(&info, payload).unwrap();
+        let read = rig.fno(&["do", "review", "read"]);
+        assert!(read.status.success(), "{}", stderr(&read));
+        let diff = String::from_utf8_lossy(&read.stdout);
+        assert!(diff.contains("+feature only"), "{diff}");
+        assert!(!diff.contains("base advanced"), "{diff}");
+        assert!(
+            stderr(&read).contains(&format!("base {base} files 1"))
+                && stderr(&read).contains(&format!("branch {branch}")),
+            "{}",
+            stderr(&read)
+        );
+        std::fs::remove_file(&info).unwrap();
+        assert!(
+            rig.emit(&head, "feature/x").status.success(),
+            "emit must be offline"
+        );
+    }
+    std::fs::write(&info, r#"{"pr":null,"error":"API unavailable"}"#).unwrap();
+    let refused = rig.fno(&["do", "review", "read"]);
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("GitHub did not answer"));
 }

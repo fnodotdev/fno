@@ -183,7 +183,7 @@ pub(super) fn remote_action_allowed(action: &Action) -> bool {
 }
 
 impl Root {
-    pub(super) fn refuse_remote_action(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn refuse_remote_action(&mut self, cx: &mut Context<Self>) -> bool {
         if self.watching_host().is_some() {
             self.say("This app only watches the remote host.".into(), cx);
             true

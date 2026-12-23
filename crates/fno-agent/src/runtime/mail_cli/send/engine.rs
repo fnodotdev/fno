@@ -435,12 +435,14 @@ pub(super) fn lane_heal(session_id: &str) -> (String, Option<String>, Option<Val
 
 /// Python `wake_and_deliver`: revive via the native resume door with the
 /// wrapped body as the waking message. The reason tokens are the door's own.
+/// A bare text names its sender in `from_name`, and the resume heads it.
 /// The fleet-incident clear rides this same door to wake the loops its
 /// `loops` hold parked (gate/fleet_incident.rs `deliver_resume`).
 pub(crate) fn wake_and_deliver(
     session_uuid: &str,
     wrapped: &str,
     cwd: Option<&str>,
+    from_name: Option<&str>,
 ) -> (bool, String) {
     if session_uuid.is_empty() {
         return (false, "no-session-uuid".to_string());
@@ -453,6 +455,10 @@ pub(crate) fn wake_and_deliver(
         "--message".to_string(),
         wrapped.to_string(),
     ];
+    if let Some(sender) = from_name {
+        argv.push("--from-name".to_string());
+        argv.push(sender.to_string());
+    }
     if let Some(cwd) = cwd.filter(|c| !c.is_empty()) {
         argv.push("--cwd".to_string());
         argv.push(cwd.to_string());
@@ -484,8 +490,12 @@ pub(super) fn wake_rung(
             Some(format!("wake=unsupported-harness({})", reachable.agent)),
         );
     }
-    let (delivered, detail) =
-        wake_and_deliver(&reachable.session_id, wrapped, reachable.cwd.as_deref());
+    let (delivered, detail) = wake_and_deliver(
+        &reachable.session_id,
+        wrapped,
+        reachable.cwd.as_deref(),
+        None,
+    );
     if delivered {
         return (true, Some(detail), None);
     }

@@ -1113,7 +1113,8 @@ fn wake_word(prompt: &str) -> bool {
 /// protocol; `wake_context` owns the decision.
 fn wake_resume(_args: &[String]) -> i32 {
     let (raw, payload) = super::payload();
-    if raw.is_empty() || !wake_word(payload.prompt.as_deref().unwrap_or("")) {
+    let prompt = payload.prompt.as_deref().unwrap_or("");
+    if raw.is_empty() || !wake_word(&crate::gate::wake_context::under_arm_header(prompt)) {
         return 0;
     }
     if !super::plain_session(payload.session()) {

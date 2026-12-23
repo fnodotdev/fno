@@ -608,3 +608,5 @@ Verify live before you rely on it. Run `fno do pr publish-review --pr-number <n>
 ### Sequencing: after, never with
 
 Branch protection with required approving reviews goes on AFTER this feature lands and is verified live on a real PR. Never turn both on in the same change. If the identity is misconfigured, turning both on at once wedges the repository. No merge path is left to fix it. Required status checks are independent of this and must not wait for it.
+
+`fno do review read` resolves the open PR’s base branch, fetches it, and computes the merge base from that branch. If the branch has no PR, it reads the remote default branch with `git ls-remote --symref origin HEAD`. A failed PR lookup refuses the read. The local `origin/HEAD` symbolic ref cannot select the review range. The receipt records the resolved base branch. Emit verifies that receipt against the local fetched ref without a network read. Older receipts without a base branch require a new read. Repositories without an origin keep the local `origin/main` fallback.

@@ -2191,6 +2191,21 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
         crate::retired_lead::clear(home, session_id);
     }
 
+    // Codex gets a word to start its turn even when the resume carries none.
+    let codex_word = || {
+        (from_name.is_some() && harness.as_harness() == Harness::Codex)
+            .then(|| crate::resume_wake::RESUME_WAKE_MESSAGE.to_string())
+    };
+    let message = match crate::resume_wake::headed_message(
+        session_id,
+        message.or_else(codex_word),
+        message_already_queued || print_command,
+        from_name.as_deref(),
+    ) {
+        Ok(message) => message,
+        Err(code) => return code,
+    };
+
     // Parked Claude rows use harness state for live and dead arms. That
     // route reserves before reviving; other rows continue to the gate below.
     if matches!(&route, ResumeRoute::ClientResume) {

@@ -5906,7 +5906,6 @@ crates/fno-agent/src/runtime/codex_converge.rs	clippy::indexing_slicing	&& match
 crates/fno-agent/src/runtime/codex_converge.rs	clippy::indexing_slicing	cmd.args(&argv[1..]).env("CODEX_HOME", home);
 crates/fno-agent/src/runtime/codex_converge.rs	clippy::indexing_slicing	fresh["issue"] = Value::Null;
 crates/fno-agent/src/runtime/codex_converge.rs	clippy::indexing_slicing	if verdict["channel"] == "dev" {
-crates/fno-agent/src/runtime/codex_converge.rs	clippy::indexing_slicing	if verdict["status"] == "fresh" {
 crates/fno-agent/src/runtime/codex_converge.rs	clippy::indexing_slicing	let mut cmd = std::process::Command::new(&argv[0]);
 crates/fno-agent/src/runtime/codex_converge.rs	clippy::indexing_slicing	let version = selected[0].version.clone();
 crates/fno-agent/src/runtime/codex_converge.rs	clippy::let_underscore_must_use	let _ = fs::remove_dir_all(&q.quarantine);
@@ -13319,7 +13318,6 @@ crates/fno/src/checks/doctor/report/surface.rs	clippy::indexing_slicing	let pres
 crates/fno/src/checks/doctor/report/surface.rs	clippy::indexing_slicing	report["codex_app_server"] = super::codex_app_server_report();
 crates/fno/src/checks/doctor/report/surface.rs	clippy::indexing_slicing	report["codex_context_window"] = super::codex_context_window_report(Some(present));
 crates/fno/src/checks/doctor/report/surface.rs	clippy::indexing_slicing	report["codex_hooks_dual"] = Value::Bool(true);
-crates/fno/src/checks/doctor/report/surface.rs	clippy::indexing_slicing	report["codex_hooks_foreign_json"] = dual.1;
 crates/fno/src/checks/doctor/report/surface.rs	clippy::indexing_slicing	report["codex_plugin"] = super::codex::codex_plugin_report();
 crates/fno/src/checks/doctor/report/surface.rs	clippy::indexing_slicing	report["opencode_doctor_lines"] = lines;
 crates/fno/src/checks/doctor_cost.rs	clippy::indexing_slicing	.then(|| args[2..].to_vec())

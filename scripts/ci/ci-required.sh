@@ -7,6 +7,9 @@
 # lines at the end carry no error text. The row's real log lives in that row's
 # workflow run, so fetch it there (`gh run view <run-id> --log-failed`, or
 # `gh api --allow-escape-sequences repos/<owner/repo>/actions/jobs/<job-id>/logs`).
+# The CI tier (crates/fno-agent/src/gate/ci_tier.rs, aggregate_causes) reads the
+# `FAILED at` line and the `  <name>: <conclusion>` rows under it from this log,
+# to rerun this job once after the named check is rerun and passes.
 #
 # A GitHub ruleset that requires one context treats a PR as mergeable the
 # moment that context passes, so a merge lands while the rest of CI still

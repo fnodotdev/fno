@@ -2500,52 +2500,50 @@ fn post_install_steps(
 /// install), and the update passes --no-reclaim and runs the janitor after
 /// its budget fold instead.
 fn restage_plugin(resolved: &Path, failed: &mut Vec<String>, phases: &mut Vec<PhaseTime>) -> bool {
-    let mut codex_refresh_ran = false;
-    if let Some(agents_bin) = cargo_installed_bin() {
+    let agents_bin = fno_agent_bin();
+    let started = Instant::now();
+    let args: Vec<String> = [
+        "plugin-install".into(),
+        "--restage".into(),
+        "--source".into(),
+        resolved.to_string_lossy().into_owned(),
+    ]
+    .to_vec();
+    let code = run_inherit(&agents_bin, &args);
+    phases.push(PhaseTime {
+        name: "plugin restage",
+        took: started.elapsed(),
+    });
+    if code != 0 {
+        eprintln!(
+            "fno doctor update: WARNING: post-install plugin restage exited {code}; continuing"
+        );
+        failed.push("post-install plugin restage".into());
+    }
+    // A restage keeps the version; codex re-copies its plugin cache only on a
+    // forced converge, so the dev-channel marker gates the refresh.
+    let codex_refresh_ran = codex_channel_is_dev();
+    if codex_refresh_ran {
         let started = Instant::now();
         let args: Vec<String> = [
             "plugin-install".into(),
-            "--restage".into(),
+            "codex".into(),
+            "--force".into(),
+            "--no-reclaim".into(),
             "--source".into(),
             resolved.to_string_lossy().into_owned(),
         ]
         .to_vec();
         let code = run_inherit(&agents_bin, &args);
         phases.push(PhaseTime {
-            name: "plugin restage",
+            name: "codex refresh",
             took: started.elapsed(),
         });
         if code != 0 {
             eprintln!(
-                "fno doctor update: WARNING: post-install plugin restage exited {code}; continuing"
+                "fno doctor update: WARNING: post-install codex refresh exited {code}; continuing"
             );
-            failed.push("post-install plugin restage".into());
-        }
-        // A restage keeps the version; codex re-copies its plugin cache only on a
-        // forced converge, so the dev-channel marker gates the refresh.
-        if codex_channel_is_dev() {
-            codex_refresh_ran = true;
-            let started = Instant::now();
-            let args: Vec<String> = [
-                "plugin-install".into(),
-                "codex".into(),
-                "--force".into(),
-                "--no-reclaim".into(),
-                "--source".into(),
-                resolved.to_string_lossy().into_owned(),
-            ]
-            .to_vec();
-            let code = run_inherit(&agents_bin, &args);
-            phases.push(PhaseTime {
-                name: "codex refresh",
-                took: started.elapsed(),
-            });
-            if code != 0 {
-                eprintln!(
-                    "fno doctor update: WARNING: post-install codex refresh exited {code}; continuing"
-                );
-                failed.push("post-install codex refresh".into());
-            }
+            failed.push("post-install codex refresh".into());
         }
     }
     codex_refresh_ran

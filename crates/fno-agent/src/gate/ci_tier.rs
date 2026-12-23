@@ -43,9 +43,18 @@ pub(crate) struct Head {
     pub cancellable_in_flight: Vec<u64>,
     pub cancelled: Vec<u64>,
     pub recancelled: Vec<u64>,
+    /// The ci-required run, when it finished red.
+    pub aggregate_red: Option<u64>,
     pub failed: bool,
     pub passed: usize,
     pub total: usize,
+}
+
+impl Head {
+    /// The red ci-required run, when every other latest run passed.
+    fn stale_aggregate(&self) -> Option<u64> {
+        self.aggregate_red.filter(|_| self.passed + 1 == self.total)
+    }
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -106,11 +115,14 @@ pub(crate) fn head_of(runs: &[Value], gate: &str) -> Head {
                     head.recancelled.push(id(run));
                 }
             }
-            // The ci-required aggregate's own red is a pr-hold label or the
-            // aggregate's timeout: a real failure also fails the code run
-            // itself. Read as failed, a held head's cancelled code runs
-            // would never rerun, and its code CI would never finish.
-            ("completed", _) if word(run, "/name") == crate::pr_status::AGGREGATE_JOB => {}
+            // The ci-required aggregate's own red is a pr-hold label, the
+            // aggregate's timeout or a job since rerun: a real failure also
+            // fails the code run itself. Read as failed, a held head's
+            // cancelled code runs would never rerun, and its code CI would
+            // never finish.
+            ("completed", _) if word(run, "/name") == crate::pr_status::AGGREGATE_JOB => {
+                head.aggregate_red = Some(id(run));
+            }
             ("completed", _) => head.failed = true,
             _ => {
                 let run_id = id(run);
@@ -238,9 +250,11 @@ type Repo = (Vec<(Rank, Head)>, Vec<Value>, usize, Vec<(u64, String)>);
 /// The open PRs, ranked, each with its head's runs; the same order as
 /// `{pr, branch}` rows; and the gate runs in flight.
 fn read_repo(root: &Path) -> Result<Repo, String> {
-    let entries = crate::gc_sweep::graph_snapshot::working_rows(
-        &crate::org_board::scope::graph_json_path(root),
-    )
+    let entries = crate::gc_sweep::graph_snapshot::advisory(|| {
+        crate::gc_sweep::graph_snapshot::working_rows(&crate::org_board::scope::graph_json_path(
+            root,
+        ))
+    })
     .map_err(|e| e.0)?;
     let mut prs = Vec::new();
     for page in pages(root, "repos/{owner}/{repo}/pulls?state=open&per_page=100")? {
@@ -390,11 +404,12 @@ pub(crate) fn session_push_wait(
     }
 }
 
-/// The runs this tier cancelled, from its own rows. No longer the rerun
-/// gate: it attributes each rerun the pass row carries.
-fn ours(passes: &[Value]) -> HashSet<u64> {
-    let cancels = passes.iter().flat_map(|r| r.pointer("/data/cancelled"));
-    let runs = cancels.flat_map(|c| c.as_array().cloned().unwrap_or_default());
+/// The runs GitHub accepted an act on, from one list of this tier's own pass
+/// rows. `/data/cancelled` is no longer the rerun gate: it attributes each
+/// rerun the pass row carries.
+fn landed(passes: &[Value], list: &str) -> HashSet<u64> {
+    let acts = passes.iter().flat_map(|r| r.pointer(list));
+    let runs = acts.flat_map(|c| c.as_array().cloned().unwrap_or_default());
     let posts = runs.flat_map(|pr| pr["runs"].as_array().cloned().unwrap_or_default());
     let landed = posts.filter(|p| p["ok"] == json!(true));
     landed.filter_map(|p| p["run"].as_u64()).collect()
@@ -474,6 +489,114 @@ fn wait_cause_is_clear(cause: &[String], checks: &[Value]) -> bool {
                     && matches!(word(row, "/bucket"), "pass" | "skipping")
             })
         })
+}
+
+/// The checks the ci-required log names as its failure, from the block
+/// `scripts/ci/ci-required.sh` prints. Empty when a line names no failed
+/// check: a rerun of a job clears neither a pr-hold label nor a refused read.
+fn aggregate_causes(log: &str) -> Vec<String> {
+    let Some((_, block)) = log.rsplit_once("ci-required: FAILED at ") else {
+        return Vec::new();
+    };
+    block
+        .lines()
+        .skip(1)
+        // The runner stamps each line with its time and one space.
+        .filter_map(|line| line.split_once(' '))
+        .map_while(|(_, text)| text.strip_prefix("  "))
+        .map(|row| {
+            let (name, conclusion) = row.rsplit_once(": ")?;
+            matches!(
+                conclusion,
+                "failure" | "timed_out" | "action_required" | "startup_failure"
+            )
+            .then(|| name.to_string())
+        })
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
+}
+
+/// The causes in `log`, when the aggregate is the only check at the head
+/// that is not green and each cause now passes. A failed check turns green
+/// only through a rerun, so that pass is the proof of one.
+fn cleared_causes(log: &str, checks: &[Value]) -> Option<Vec<String>> {
+    let causes = aggregate_causes(log);
+    (only_aggregate_red(checks) && wait_cause_is_clear(&causes, checks)).then_some(causes)
+}
+
+fn only_aggregate_red(checks: &[Value]) -> bool {
+    checks
+        .iter()
+        .filter(|row| word(row, "/name") != crate::pr_status::AGGREGATE_JOB)
+        .all(|row| matches!(word(row, "/bucket"), "pass" | "skipping"))
+}
+
+/// The live read behind `cleared_causes`. The log is read last: only a head
+/// that is green beside its aggregate pays for it, and `job_log` caches it.
+fn aggregate_cleared(root: &Path, slug: &str, sha: &str) -> Option<Vec<String>> {
+    let read = |e: String| eprintln!("ci-tier: {slug}: ci-required at {sha} unread: {e}");
+    let runs = runs_of(root, &format!("head_sha={sha}"))
+        .map_err(read)
+        .ok()?;
+    let rows = crate::pr_push::read_checks_rows("gh", root, sha)
+        .map_err(read)
+        .ok()?;
+    let latest = crate::check_supersession::latest_per_name(&Value::Array(
+        crate::pr_status::generic_ci_rollup(&rows),
+    ));
+    let mut checks = latest.as_array().cloned().unwrap_or_default();
+    if !only_aggregate_red(&checks) {
+        return None;
+    }
+    let link = checks
+        .iter()
+        .find(|row| word(row, "/name") == crate::pr_status::AGGREGATE_JOB)
+        .map(|row| word(row, "/link").to_string())?;
+    let job = crate::pr_push::job_id(&link)?;
+    let (owner, repo) = slug.split_once('/')?;
+    let probe = crate::pr_status_facts::RealGhProbe;
+    let key = slug.replace('/', "--");
+    let log = crate::pr_status::job_log(&probe, root, &key, owner, repo, &job)
+        .map_err(read)
+        .ok()?;
+    // The aggregate names a failed run by its workflow name, beside its jobs.
+    checks.extend(
+        runs.iter()
+            .filter(|run| word(run, "/conclusion") == "success")
+            .map(|run| json!({"name": word(run, "/name"), "bucket": "pass"})),
+    );
+    cleared_causes(&log, &checks)
+}
+
+/// Rerun each ci-required run a cleared flake left red. The pass rows are
+/// the once-guard: a run with an accepted rerun on record never gets a
+/// second one, and GitHub refuses any rerun past their 30-day window.
+fn rerun_stale_aggregates(
+    root: &Path,
+    slug: &str,
+    path: &Path,
+    stale: Vec<(u64, u64, &str)>,
+    now: i64,
+) -> Vec<Value> {
+    let mut posts = Vec::new();
+    for (pr, run, sha) in stale {
+        let Some(causes) = aggregate_cleared(root, slug, sha) else {
+            continue;
+        };
+        // An unreadable journal cannot prove this is the first rerun.
+        let since = now - crate::look_hold::WINDOW_MS;
+        let first = rows_of(path, PASS_EVENT, slug, since)
+            .is_ok_and(|rows| !landed(&rows, "/data/aggregate").contains(&run));
+        if !first {
+            continue;
+        }
+        let mut acts = act(root, &[(pr, vec![run])], "rerun", "ci_tier");
+        for post in acts.iter_mut().filter_map(Value::as_object_mut) {
+            post.insert("cause".into(), json!(causes));
+        }
+        posts.append(&mut acts);
+    }
+    posts
 }
 
 /// The PR a push of `branch` must wait for, and the refusal sentence. A
@@ -634,6 +757,55 @@ pub(crate) fn stranded_fact_pure(
         "cancelled_runs": runs,
         "note": format!("no CI-tier keeper ran on this machine in the last 20 minutes ({why}), so a tier hold never resolves here. Rerun each cancelled run: gh run rerun <run-id>. A rerun cancelled again within 20 minutes proves a keeper elsewhere is live: hold"),
     })
+}
+
+/// The line that names a slot pause at `sha`: runs this tier cancelled to
+/// free slots, which a live keeper reruns at the PR's turn. None without a
+/// fresh pass row, and none on a failed head, because neither one reruns.
+pub(crate) fn pause_note(
+    pr: u64,
+    sha: &str,
+    head: &Head,
+    passes: &[Value],
+    now_ms: i64,
+) -> Option<String> {
+    let last = passes.last().and_then(crate::ci_cadence::ts_ms)?;
+    let ours = landed(passes, "/data/cancelled");
+    let paused = head.cancelled.iter().filter(|r| ours.contains(*r)).count();
+    if now_ms - last >= FRESH_MS || head.failed || paused == 0 {
+        return None;
+    }
+    let short: String = sha.chars().take(8).collect();
+    let plural = if paused == 1 { "" } else { "s" };
+    Some(format!(
+        "Slot pause: the CI tier cancelled {paused} CI run{plural} at {short} to free runner \
+         slots. A cancelled run is not a failure. The tier reruns what it cancelled at the next \
+         free slot for PR {pr}. Do not rerun it by hand. To move the PR up, run \
+         `fno do ci tier promote {pr}`."
+    ))
+}
+
+/// `pause_note` over the head's `runs` and this machine's journal. An
+/// unreadable journal proves no pause, so the caller's red stands.
+pub(crate) fn slot_pause_in(root: &Path, pr: u64, sha: &str, runs: &[Value]) -> Option<String> {
+    if !tier_on(root) {
+        return None;
+    }
+    let slug = crate::pr_status::cache::git_slug(root)?;
+    let path = crate::daemon::global_events_path(&AgentsHome::from_env_opt()?);
+    let now = crate::ci_cadence::millis_now();
+    let passes = rows_of(&path, PASS_EVENT, &slug, now - DAY_MS).ok()?;
+    let head = head_of(runs, &crate::merge_queue::gate_workflow(root));
+    pause_note(pr, sha, &head, &passes, now)
+}
+
+/// `slot_pause_in` with its own read of the head's runs.
+pub(crate) fn slot_pause(root: &Path, pr: u64, sha: &str) -> Option<String> {
+    if sha.is_empty() || !tier_on(root) {
+        return None;
+    }
+    let runs = runs_of(root, &format!("head_sha={sha}")).ok()?;
+    slot_pause_in(root, pr, sha, &runs)
 }
 
 /// The run ids a look-hold cancel row names at this slug and sha, inside the
@@ -831,9 +1003,15 @@ fn pass_repo(root: &Path, slug: &str, path: &Path) -> Result<(), String> {
     let (mut ranked, order, gates, shas) = read_repo(root)?;
     let now = crate::ci_cadence::millis_now();
     let passes = rows_of(path, PASS_EVENT, slug, now - DAY_MS)?;
-    let ours = ours(&passes);
+    let ours = landed(&passes, "/data/cancelled");
     let (named, wait_named) = named_cancels(path, slug, now - DAY_MS)?;
     let wait_rows = rows_of(path, "ci_wait_cancel", slug, now - DAY_MS)?;
+    let stale = ranked
+        .iter()
+        .zip(&shas)
+        .filter_map(|((_, head), (pr, sha))| Some((*pr, head.stale_aggregate()?, sha.as_str())))
+        .collect();
+    let aggregate = rerun_stale_aggregates(root, slug, path, stale, now);
     for ((_, head), (pr, sha)) in ranked.iter_mut().zip(&shas) {
         let has_wait_run = head.cancelled.iter().any(|run| wait_named.contains(run));
         if !head.failed && has_wait_run {
@@ -893,7 +1071,7 @@ fn pass_repo(root: &Path, slug: &str, path: &Path) -> Result<(), String> {
     // A full rerun: a cancelled run has no failed job for rerun-failed-jobs.
     let rerun = attribute_reruns(act(root, &plan.rerun, "rerun", "ci_tier"), &ours);
     let data = json!({"slug": slug, "slots": slots, "gates": gates, "active": plan.active,
-        "ranked": order, "cancelled": cancelled, "rerun": rerun});
+        "ranked": order, "cancelled": cancelled, "rerun": rerun, "aggregate": aggregate});
     let pass_row = json!({"ts": chrono::Utc::now().to_rfc3339(), "data": data});
     // pr push reads the newest row, so a changed tier and a 10-minute
     // heartbeat both write one.
@@ -906,7 +1084,10 @@ fn pass_repo(root: &Path, slug: &str, path: &Path) -> Result<(), String> {
     let stale = last
         .and_then(crate::ci_cadence::ts_ms)
         .is_none_or(|ts| now - ts >= HEARTBEAT_MS);
-    if changed || stale || !cancelled.is_empty() || !rerun.is_empty() {
+    let acted = [&cancelled, &rerun, &aggregate]
+        .iter()
+        .any(|posts| !posts.is_empty());
+    if changed || stale || acted {
         crate::events::EventEmitter::new(path.to_path_buf(), "daemon")
             .emit(PASS_EVENT, &data)
             .map_err(|e| format!("{PASS_EVENT} row did not land: {e}"))?;

@@ -985,7 +985,7 @@ fn grouping_button(mode: GroupBy, p: &Palette, cx: &mut Context<Root>) -> Div {
 
 /// The long thin plus mark: two 10px arms, one hairline thick, drawn
 /// so the paint box is exact where a glyph's ink is not.
-fn plus_mark(p: &Palette) -> Div {
+pub(crate) fn plus_mark(p: &Palette) -> Div {
     div()
         .relative()
         .flex_none()

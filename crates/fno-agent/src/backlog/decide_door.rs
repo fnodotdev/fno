@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 use crate::decision_trace::{actor_kind_from_authority, emit_span_to, new_span_id, Trace};
 use crate::law_match::{
     all_decision_rows, attended_terminal, evidence_repo_root, is_retraction_row, now_iso,
-    project_events_journal, text_cap, UNATTRIBUTED_CALLER, WAIVER_SUBJECT_PREFIX,
+    project_events_journal, ruling_journal, text_cap, UNATTRIBUTED_CALLER, WAIVER_SUBJECT_PREFIX,
 };
 
 // ---------------------------------------------------------------------------
@@ -430,18 +430,6 @@ fn decisions_jsonl_path() -> std::path::PathBuf {
     crate::decision_index::default_state_path("decisions.jsonl")
 }
 
-/// This repo's project journal, the record door's durability write.
-fn decisions_project_journal() -> std::path::PathBuf {
-    project_events_journal()
-}
-
-/// The machine journal (`paths.global_events_json`), when it resolves.
-fn global_events_journal_path() -> Option<std::path::PathBuf> {
-    crate::decision_index::default_state_path("events.jsonl")
-        .exists()
-        .then(|| crate::decision_index::default_state_path("events.jsonl"))
-}
-
 /// The row identity `row_key` applies (`decide/__init__.py:814`).
 fn decision_index_key(row: &Value) -> (String, String) {
     let etype = row
@@ -578,7 +566,8 @@ fn decide_graduation_or_guidance(
 /// The machine-wide project-roots walk the Python engine paid is not
 /// re-derived: the store's migration absorbed the historical journals
 /// machine-wide into graph.db, and a repo running its own decide-reindex
-/// recovers its own journal-only row. Counts mirror the Python keys.
+/// recovers the journal-only rows it wrote before rulings moved to the
+/// machine journal. Counts mirror the Python keys.
 pub fn run_decide_reindex(_argv: &[String]) -> i32 {
     // A backfill cannot degrade: an unreadable store must not read as done.
     let graph_path = crate::graph_get::default_graph_path();
@@ -599,11 +588,10 @@ pub fn run_decide_reindex(_argv: &[String]) -> i32 {
     let mut already = 0usize;
     let mut invalid = 0usize;
     let mut unusable = 0usize;
-    let mut journals = vec![decisions_project_journal()];
-    if let Some(g) = global_events_journal_path() {
-        journals.push(g);
-    }
-    for journal in journals {
+    for journal in [
+        project_events_journal(),
+        ruling_journal(&decisions_jsonl_path()),
+    ] {
         let text = match crate::event_store::journal_text_checked(
             &journal,
             &crate::event_store::EventQuery::of_types(&["operator_decision", "decision_retracted"]),
@@ -1355,9 +1343,14 @@ decision index. Run `fno backlog decide-reindex` before retrying."
         }
         return code;
     };
-    // Durability first: the project journal. A failed write here records
+    // Durability first: the machine journal. A failed write here records
     // nothing anywhere (the Python generic handler's exit 1).
-    if let Err(e) = crate::event_store::append_envelope(&journal, &envelope.to_string(), None) {
+    let index_path = decisions_jsonl_path();
+    if let Err(e) = crate::event_store::append_envelope(
+        &ruling_journal(&index_path),
+        &envelope.to_string(),
+        None,
+    ) {
         eprintln!("decide: failed to record: {e}");
         return 1;
     }
@@ -1370,10 +1363,9 @@ decision index. Run `fno backlog decide-reindex` before retrying."
     }
     // Recall second: the machine-wide decision index. The event id names the
     // recovery, because re-running would mint a second id for one ruling.
-    let index_path = decisions_jsonl_path();
     if let Err(e) = crate::event_store::append_envelope(&index_path, &envelope.to_string(), None) {
         eprintln!(
-            "decide: recorded {} to the project journal, but the \
+            "decide: recorded {} to the machine journal, but the \
 recall store write failed: {e}. Run `fno backlog decide-reindex` to recover it. \
 Do NOT re-run decide; that records it twice.",
             crate::numbers::display(&decision_id)

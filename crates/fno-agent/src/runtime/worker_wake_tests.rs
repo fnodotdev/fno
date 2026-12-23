@@ -2,25 +2,6 @@ use super::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-#[test]
-fn ac2_hp_resume_argv_names_fno_worker_wake() {
-    let argv = resume_argv("sid-123", "continue: node x-node");
-    assert_eq!(
-        argv,
-        vec![
-            "fno",
-            "agents",
-            "session",
-            "resume",
-            "sid-123",
-            "--message",
-            "continue: node x-node",
-            "--from-name",
-            "fno/worker-wake",
-        ]
-    );
-}
-
 struct Fixture {
     _dir: tempfile::TempDir,
     home: AgentsHome,

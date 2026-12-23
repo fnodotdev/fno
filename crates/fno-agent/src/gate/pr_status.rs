@@ -1312,11 +1312,20 @@ pub(crate) fn status_payload<P: GhProbe>(
         Value::Null
     };
 
+    let foreign_checkout = cache::git_slug(cwd).is_some_and(|local| {
+        !crate::backlog::pr_link::same_repo_slug(
+            &local,
+            slug,
+            &crate::backlog::pr_link::repo_alias_map(Some(cwd)),
+        )
+    });
     // A terminal PR has no would-merge left: the review probes are live
     // reads a closed PR can still burn. Skip all of them; the report prints
     // the no-pending answers rather than `unknown`, because nothing was
     // failed, it was deliberately not asked.
-    let (reviews_input, coverage, lane, hold, activity, hold_state) = if is_terminal {
+    let (reviews_input, coverage, lane, hold, activity, hold_state) = if is_terminal
+        || foreign_checkout
+    {
         (
             json!({
                 "optional_reviews": [],
@@ -1388,7 +1397,11 @@ pub(crate) fn status_payload<P: GhProbe>(
 
     // GitHub's mergeStateStatus as named ready blockers; unasked on a
     // terminal PR and null mergeStateStatus.
-    let github_merge = github_merge_fact(cwd, pr, &verdict, &rollup, &pj, is_terminal);
+    let github_merge = if foreign_checkout {
+        Value::Null
+    } else {
+        github_merge_fact(cwd, pr, &verdict, &rollup, &pj, is_terminal)
+    };
 
     // The unmeasured read: a head whose Actions runs listing names
     // no completed run is unmeasured, never green. PR 82 merged ready with
@@ -1411,6 +1424,7 @@ pub(crate) fn status_payload<P: GhProbe>(
     let mut branch_history = Value::Null;
     if verdict == "red"
         && !is_terminal
+        && !foreign_checkout
         && latest_rows
             .iter()
             .any(|c| matches!(alt_conclusion(c).as_str(), "CANCELLED" | "TIMED_OUT"))
@@ -1555,7 +1569,11 @@ pub(crate) fn status_payload<P: GhProbe>(
             json!(format!("{blocker}: {detail}"))
         };
     }
-    let mut receipt = crate::authorized_merge::preview_receipt_payload(&receipt_ask);
+    let mut receipt = if foreign_checkout {
+        json!({"outcome": "blocked", "blockers": [{"code": "foreign_checkout", "class": "unknown", "detail": format!("local gates not asked: checkout {:?}, PR repo {slug}", cache::git_slug(cwd))}]})
+    } else {
+        crate::authorized_merge::preview_receipt_payload(&receipt_ask)
+    };
     let rv = parse::<de::ReceiptTail>(&receipt);
     if !rv.blockers.as_ref().map(Value::is_array).unwrap_or(false) {
         receipt["blockers"] = json!([{
@@ -1622,8 +1640,12 @@ pub(crate) fn status_payload<P: GhProbe>(
         review_activity: activity,
         receipt,
         github_merge_blockers: github_merge,
-        merge_authority: seams::merge_authority(cwd),
-        merge_execution: if is_terminal {
+        merge_authority: if foreign_checkout {
+            Value::Null
+        } else {
+            seams::merge_authority(cwd)
+        },
+        merge_execution: if is_terminal || foreign_checkout {
             Value::Null
         } else {
             seams::merge_execution(cwd, pr)
@@ -1635,13 +1657,23 @@ pub(crate) fn status_payload<P: GhProbe>(
         ci_unmeasured: json!(ci_unmeasured),
         runs_fingerprint,
     };
-    let (code, payload, stderr) = compose::compose_payload(&inputs);
+    let (code, mut payload, stderr) = compose::compose_payload(&inputs);
+    if let Some(payload) = payload.as_object_mut().filter(|_| foreign_checkout) {
+        payload.insert("ready".into(), json!(false));
+        payload.insert("ready_blockers".into(), json!(["foreign_checkout"]));
+        payload.insert("review_coverage".into(), json!({"coverage": "not_asked", "note": format!("checkout {:?}, PR repo {slug}", cache::git_slug(cwd))}));
+        payload.insert(
+            "review_activity".into(),
+            json!({"worktree": {"probed": false, "note": "not asked: foreign_checkout"}}),
+        );
+    }
+
     // A green verdict at a head is a GitHub fact that never changes once
     // read: memo it so a later main-merge-only head move can carry it
     // (green_carry). A red or pending read writes nothing, and so does a
     // head whose code identity does not resolve - the carry only rides rows
     // with a recorded base and patch hash.
-    if green && !is_terminal && !head_sha.is_empty() {
+    if green && !is_terminal && !foreign_checkout && !head_sha.is_empty() {
         let base = base_ref_name.as_str();
         if let Some(identity) = crate::review_freshness::pr_code_diff_identity(
             "git",

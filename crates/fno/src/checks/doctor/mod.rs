@@ -738,6 +738,7 @@ fn run_home(args: &[String]) -> i32 {
         if cost_check || codex_bind {
             return usage_error("--codex-hooks may only be combined with --json (and --fix)");
         }
+        let mut fix_code = 0;
         if fix {
             // fno-agent owns the daemon protocol: it writes the trust rows
             // through `config/batchWrite`, so the daemon stays the one
@@ -748,10 +749,10 @@ fn run_home(args: &[String]) -> i32 {
                     "codex".to_string(),
                     "--trust-hooks".to_string(),
                 ];
-                let code = crate::doctor_update::run_inherit(&bin, &args);
-                if code != 0 {
-                    eprintln!("fno doctor: codex-hooks --fix exited {code}");
-                }
+                fix_code = crate::doctor_update::run_inherit(&bin, &args);
+            } else {
+                eprintln!("fno doctor: --codex-hooks --fix needs the installed fno-agent binary; run `fno doctor update`");
+                fix_code = 1;
             }
         }
         let result = report::codex_hooks_report();
@@ -761,7 +762,7 @@ fn run_home(args: &[String]) -> i32 {
         } else {
             human::emit_codex_hooks_report(&result, false);
         }
-        return 0;
+        return fix_code;
     }
     if codex_bind {
         if fix || cost_check {

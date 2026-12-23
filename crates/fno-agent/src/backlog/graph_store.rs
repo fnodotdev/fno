@@ -3374,6 +3374,48 @@ pub(crate) fn read_contract_rows(path: &Path) -> Result<Vec<Value>, StoreError> 
     Ok(ids.into_iter().filter_map(|id| by_id.remove(&id)).collect())
 }
 
+/// Deferred membership without loading node bodies or projecting claims.
+pub(crate) fn read_deferred_node_ids(
+    path: &Path,
+) -> Result<std::collections::HashSet<String>, StoreError> {
+    let connection = crate::backlog::read_connection(path).map_err(StoreError::Db)?;
+    let mut statement = connection
+        .prepare(
+            "SELECT id FROM nodes WHERE status = 'deferred'
+             UNION
+             SELECT id FROM nodes_raw
+             WHERE CASE WHEN json_valid(body)
+                        THEN json_extract(body, '$.status') END = 'deferred'",
+        )
+        .map_err(|error| StoreError::Db(error.into()))?;
+    let ids = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .and_then(Iterator::collect)
+        .map_err(|error| StoreError::Db(error.into()))?;
+    Ok(ids)
+}
+
+/// The ids of the nodes that may carry a session row for `sid`, in any
+/// letter case. A raw-carried row matches on its body text, so the caller
+/// still checks the session rows it loads.
+pub(crate) fn read_session_node_ids(path: &Path, sid: &str) -> Result<Vec<String>, StoreError> {
+    let connection = crate::backlog::read_connection(path).map_err(StoreError::Db)?;
+    let mut statement = connection
+        .prepare(
+            "SELECT node_id FROM sessions WHERE lower(trim(session_id)) = ?1
+             UNION
+             SELECT id FROM nodes_raw WHERE instr(lower(body), ?1) > 0",
+        )
+        .map_err(|error| StoreError::Db(error.into()))?;
+    let ids = statement
+        .query_map([sid.trim().to_ascii_lowercase()], |row| {
+            row.get::<_, String>(0)
+        })
+        .and_then(Iterator::collect)
+        .map_err(|error| StoreError::Db(error.into()))?;
+    Ok(ids)
+}
+
 /// Every distinct folder a node names as its `cwd` or `source_cwd`, read from
 /// those columns alone.
 pub(crate) fn read_node_dirs(path: &Path) -> Result<Vec<String>, StoreError> {

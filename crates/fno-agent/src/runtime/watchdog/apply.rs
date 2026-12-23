@@ -115,7 +115,7 @@ fn apply_stranded(v: &Verdict, cwd: &str, agent: &str) -> (String, String) {
     let (current, lead) = super::stranded::current_view(&v.row_id, cwd);
     let origin = current.filter(|r| r != STRANDED_ROUTE);
     let capped_epoch =
-        tail_facts(&v.row_id, cwd, agent, TAIL_RECORDS, &[]).and_then(|f| f.last_event_epoch);
+        tail_facts(&v.row_id, cwd, agent, TAIL_RECORDS).and_then(|f| f.last_event_epoch);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64());
@@ -182,7 +182,7 @@ fn apply_sandbox_blocked(v: &Verdict, cwd: &str, node: Option<&str>) -> (String,
         }
         Some(_) => {}
     }
-    let facts = tail_facts(&v.row_id, cwd, "codex", TAIL_RECORDS, &[]);
+    let facts = tail_facts(&v.row_id, cwd, "codex", TAIL_RECORDS);
     if sandbox_denial_text(facts.as_ref()).is_none() {
         return (
             "refused".to_string(),
@@ -221,7 +221,7 @@ fn apply_sandbox_blocked(v: &Verdict, cwd: &str, node: Option<&str>) -> (String,
 }
 
 fn apply_wake(v: &Verdict, cwd: &str, agent: &str, route: Option<&str>) -> (String, String) {
-    let before = tail_facts(&v.row_id, cwd, agent, TAIL_RECORDS, &[]);
+    let before = tail_facts(&v.row_id, cwd, agent, TAIL_RECORDS);
     let before_epoch = before.and_then(|f| f.last_event_epoch);
     let mut args = vec![
         "agents",
@@ -303,7 +303,7 @@ fn confirm_wake_landed(
         if attempt > 0 {
             std::thread::sleep(CONFIRM_INTERVAL);
         }
-        let Some(facts) = tail_facts(row_id, cwd, agent, CONFIRM_RECORDS, &[]) else {
+        let Some(facts) = tail_facts(row_id, cwd, agent, CONFIRM_RECORDS) else {
             continue;
         };
         if confirm_in_records(&facts.records, message, before_epoch) {
@@ -321,7 +321,7 @@ pub(crate) fn confirm_in_records(
     before_epoch: Option<f64>,
 ) -> bool {
     records.iter().any(|(epoch, text)| {
-        text == message
+        crate::mail_header::display_body(text) == message
             && match before_epoch {
                 None => true,
                 Some(before) => epoch.is_some_and(|e| e > before),

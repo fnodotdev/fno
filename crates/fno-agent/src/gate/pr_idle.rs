@@ -395,7 +395,9 @@ fn status_read(root: &Path, pr: u64) -> Option<(Read, bool)> {
         settled: bool,
     }
     let payload = json!({"cwd": root.display().to_string(), "pr": pr});
-    let (code, stdout, _) = crate::pr_status::cache::run_door("status-read", &payload);
+    let (code, stdout, _) = crate::gc_sweep::graph_snapshot::advisory(|| {
+        crate::pr_status::cache::run_door("status-read", &payload)
+    });
     if code > 3 {
         return None;
     }

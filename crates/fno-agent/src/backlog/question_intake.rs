@@ -376,18 +376,75 @@ pub(crate) fn holds_set_by_user(node: &str, graph: &Path) -> bool {
     serde_json::from_str::<Verdict>(&raw).is_ok_and(|v| v.set_by.eq_ignore_ascii_case("user"))
 }
 
-/// A question that would clear a visual-approval hold: the gate's own
-/// subject (`visual approval PR <n> at <head>`), or a title that names a PR
-/// and the visual hold, the shape a lead writes by hand.
+/// Explicit visual holds and PR questions asking the user to judge a look.
 fn asks_visual_approval(subject: Option<&str>, title: &str) -> bool {
     if subject.is_some_and(|s| s.trim().to_ascii_lowercase().starts_with("visual approval")) {
         return true;
     }
     let t = title.to_ascii_lowercase();
-    let visual = ["visual hold", "visual approval", "visual-approval"]
+    if asks_about_words(&t) {
+        return false;
+    }
+    let visual = [
+        "visual hold",
+        "visual approval",
+        "visual-approval",
+        "look right",
+        "looks right",
+        "look good",
+        "looks good",
+        "appearance",
+        "layout",
+        "screenshot",
+    ]
+    .iter()
+    .any(|w| t.contains(w));
+    (visual || (t.starts_with("how ") && t.contains("look"))) && names_a_pr(&t)
+}
+
+fn asks_about_words(title: &str) -> bool {
+    let words: Vec<_> = title.split(|c: char| !c.is_alphanumeric()).collect();
+    ["wording", "name", "names", "call"]
         .iter()
-        .any(|w| t.contains(w));
-    visual && names_a_pr(&t)
+        .any(|word| words.contains(word))
+        && !["layout", "color", "font", "appearance", "screenshot"]
+            .iter()
+            .any(|word| words.contains(word))
+}
+
+fn node_pr_touches_paint(req: &IntakeRequest) -> bool {
+    #[derive(Deserialize)]
+    struct Node {
+        pr_number: Option<u64>,
+        cwd: Option<PathBuf>,
+    }
+    let Some(node) = req.node.as_deref() else {
+        return false;
+    };
+    let cwd = req.cwd.as_deref().map(Path::new).unwrap_or(Path::new("."));
+    let row = crate::graph_store::read_one(&crate::graph_get::graph_path_for(cwd), node)
+        .ok()
+        .flatten();
+    let Some(node) = row.and_then(|row| serde_json::from_value::<Node>(row).ok()) else {
+        return false;
+    };
+    let Some(pr) = node.pr_number else {
+        return false;
+    };
+    let cwd = node.cwd.as_deref().unwrap_or(cwd);
+    let probes = crate::merge_gates::ScopedReads::for_checkout(cwd);
+    let Ok(facts) = probes.info(cwd, Some(pr)) else {
+        return false;
+    };
+    if !facts.state.eq_ignore_ascii_case("open") {
+        return false;
+    }
+    let paths = crate::agents_config::visual_paint_paths(cwd);
+    crate::merge_gates::pr_file_paths(&probes, cwd, pr).is_some_and(|files| {
+        files
+            .iter()
+            .any(|file| crate::merge_gates::path_matches_paint(file, &paths))
+    })
 }
 
 /// A word-start `pr`, an optional `#`/space run, then a digit.
@@ -974,10 +1031,11 @@ with why_user: <class> in the question file.",
         answer.exit_code = 2;
         return answer;
     }
-    let visual = asks_visual_approval(
-        req.subject.as_deref(),
-        &title_of(&req.question, &parsed.title),
-    );
+    let title = title_of(&req.question, &parsed.title).to_ascii_lowercase();
+    let visual = asks_visual_approval(req.subject.as_deref(), &title)
+        || (parsed.class.trim() == "taste"
+            && !asks_about_words(&title)
+            && node_pr_touches_paint(req));
     if visual
         && !req.images.is_empty()
         && req
@@ -996,11 +1054,9 @@ capture from a real terminal (Ghostty, kitty or WezTerm) with --image."
         return answer;
     }
     if req.images.is_empty() && visual {
-        answer.lines.push(
-            "outstanding: refused: a visual-approval question carries the screens the user \
-judges. Pass each screenshot with --image <path>; the page embeds them under ## Screens."
-                .to_string(),
-        );
+        answer
+            .lines
+            .push("outstanding: refused: attach screenshots with --image <path>.".to_string());
         answer.refusal = Some("screens".to_string());
         answer.exit_code = 2;
         return answer;

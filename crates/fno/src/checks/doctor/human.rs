@@ -117,6 +117,9 @@ pub(crate) fn emit_human(rep: &Value, src: Option<&Path>, err: bool, cargo_prese
     emit_binary_rev(&view, err);
     emit_components(&view, err);
     emit_daemon_drift(&view, err);
+    if let Some(path) = &view.index_lock {
+        emit(err, &format!("Git index lock: {path}; writes may be blocked. The daemon removes empty locks after 10 minutes only when lsof confirms no holder; otherwise inspect the owning process."));
+    }
     emit_mux_front_door(&view, err);
     emit_gh_proxy(&view, err);
     emit_stale_servers(&view, err);
@@ -142,6 +145,7 @@ pub(crate) fn emit_human(rep: &Value, src: Option<&Path>, err: bool, cargo_prese
     emit_optout_residue(&view, err);
     emit_plugin_cache(&view, err);
     emit_codex_dual(&view, err);
+    emit_codex_refused_hooks(&view, err);
     emit_pre_push(&view, err);
     emit_plugin_hooks(&view, err);
     emit_codex_foreign(&view, err);
@@ -1204,6 +1208,28 @@ fn emit_plugin_hooks(view: &de::DoctorReport, err: bool) {
     }
 }
 
+/// Codex workers run with no fno guard and no stop hook in this state, so the
+/// plain report says it, not only `--codex-hooks`.
+fn emit_codex_refused_hooks(view: &de::DoctorReport, err: bool) {
+    let trust = view
+        .harness_surface
+        .as_ref()
+        .and_then(|s| s.codex_plugin_hooks.as_ref());
+    if let Some(line) = trust.and_then(refused_hooks_line) {
+        emit(err, &line);
+    }
+}
+
+fn refused_hooks_line(trust: &de::PluginHooksTrust) -> Option<String> {
+    (trust.status.as_deref() == Some("untrusted")).then(|| {
+        format!(
+            "fno doctor: codex hooks: plugin-hook trust: {} of {} fno hooks codex would refuse; fix: `fno doctor --codex-hooks --fix`.",
+            trust.not_trusted.unwrap_or(0),
+            trust.checked.unwrap_or(0)
+        )
+    })
+}
+
 fn emit_codex_foreign(view: &de::DoctorReport, err: bool) {
     let foreign = view
         .harness_surface
@@ -1279,14 +1305,11 @@ pub(crate) fn emit_codex_hooks_report(result: &Value, err: bool) {
                     plugin_hooks.trusted.unwrap_or(0)
                 ),
             ),
-            Some("untrusted") => emit(
-                err,
-                &format!(
-                    "fno doctor: codex hooks: plugin-hook trust: {} of {} fno hooks codex would refuse; fix: `fno doctor --codex-hooks --fix`.",
-                    plugin_hooks.not_trusted.unwrap_or(0),
-                    plugin_hooks.checked.unwrap_or(0)
-                ),
-            ),
+            Some("untrusted") => {
+                if let Some(line) = refused_hooks_line(plugin_hooks) {
+                    emit(err, &line);
+                }
+            }
             _ => emit(
                 err,
                 &format!(

@@ -65,6 +65,8 @@ pub(crate) struct DoctorReport {
     pub(crate) components: Option<Vec<ComponentRow>>,
     #[serde(default)]
     pub(crate) daemon_drift: Option<Value>,
+    #[serde(default)]
+    pub(crate) index_lock: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) gh_proxy_shim: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
@@ -270,6 +272,8 @@ pub(crate) struct Surface {
     pub(crate) codex_hooks_dual: Option<Value>,
     #[serde(default, deserialize_with = "opt_vec_lenient")]
     pub(crate) codex_hooks_foreign_json: Option<Vec<Value>>,
+    #[serde(default, deserialize_with = "opt_struct")]
+    pub(crate) codex_plugin_hooks: Option<PluginHooksTrust>,
 }
 
 #[derive(Deserialize, Default)]
