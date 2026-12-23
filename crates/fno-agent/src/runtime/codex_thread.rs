@@ -783,6 +783,8 @@ pub fn parse_resolved_sandbox(raw: &str) -> Option<Value> {
         .cloned()
 }
 
+use crate::codex_profile::Profile;
+
 pub use crate::codex_posture::{resolve_thread_posture, CodexPosture};
 
 /// The posture name the server reported, read WITHOUT the workspaceWrite
@@ -3104,7 +3106,7 @@ async fn bounded_profile(
     posture: &CodexPosture,
     config: Option<&serde_json::Map<String, Value>>,
     granted: impl FnOnce(&Path) -> Vec<String> + Send + 'static,
-) -> Result<Option<Value>, ThreadDriverError> {
+) -> Result<Option<Profile>, ThreadDriverError> {
     if !wants_profile(posture) {
         return Ok(None);
     }
@@ -3122,17 +3124,19 @@ fn profile_for(
     cwd: &Path,
     mut typed: crate::codex_profile::Typed,
     granted: Vec<String>,
-) -> Result<Option<Value>, ThreadDriverError> {
+) -> Result<Option<Profile>, ThreadDriverError> {
     if let Some(relative) = granted.iter().find(|root| !Path::new(root).is_absolute()) {
         return Err(ThreadDriverError::Protocol(format!(
             "--add-dir {relative} is not an absolute path. Name the full path"
         )));
     }
     typed.roots.extend(granted);
-    // The thread lane keeps its network, which its claim and `gh` need.
-    let open = crate::codex_profile::Open {
-        network: true,
-        ..crate::codex_profile::Open::asked(cwd, &typed.settings)
+    let Some(open) = crate::codex_profile::Open::thread(cwd, &typed) else {
+        return Err(ThreadDriverError::Protocol(
+            "codex did not say what your sandbox settings allow, so the worker's sandbox cannot \
+             be built. Try again"
+                .into(),
+        ));
     };
     let profile = crate::codex_profile::definition(cwd, &typed.roots, open);
     if profile.is_none() && crate::codex_profile::is_in_a_repo(cwd) {
@@ -3175,7 +3179,7 @@ fn thread_start_request_with_options(
     posture: &CodexPosture,
     project_id: Option<&str>,
     config: Option<&serde_json::Map<String, Value>>,
-    profile: Option<&Value>,
+    profile: Option<&Profile>,
 ) -> String {
     let config = config_with_hook_trust_bypass(config, thread_hook_trust_bypass());
     let config = config_with_memories_off(config);
@@ -3209,7 +3213,7 @@ fn thread_resume_request_with_options(
     model: Option<&str>,
     posture: &CodexPosture,
     config: Option<&serde_json::Map<String, Value>>,
-    profile: Option<&Value>,
+    profile: Option<&Profile>,
 ) -> String {
     let config = config_with_hook_trust_bypass(config, thread_hook_trust_bypass());
     let config = config_with_memories_off(config);

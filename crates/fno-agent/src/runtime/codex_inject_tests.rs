@@ -858,12 +858,13 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
         .join("sessions/2026/12/23");
     std::fs::create_dir_all(&sessions).unwrap();
     for (thread, profile) in [
-        ("thread-fenced", json!({"id": "fno-bounded"})),
+        ("thread-fenced", json!({"id": "fno-bounded-1"})),
         ("thread-plain", serde_json::Value::Null),
     ] {
         let context = json!({"type": "turn_context", "payload": {
             "cwd": repo.path(),
-            "sandbox_policy": {"type": "workspace-write", "writable_roots": []},
+            "sandbox_policy": {"type": "workspace-write", "writable_roots": [],
+                "network_access": true, "exclude_slash_tmp": true},
             "active_permission_profile": profile,
         }});
         let name = format!("rollout-2026-12-23T03-19-27-{thread}.jsonl");
@@ -875,11 +876,22 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
     let turn = daemon.first_params("turn/start").expect("turn ran");
     assert!(turn.get("sandboxPolicy").is_none(), "{turn}");
 
+    let bin = tempfile::tempdir().unwrap();
+    let answer = "#!/bin/sh\necho open slash_tmp; echo open tmpdir; echo asked\n";
+    crate::write_exec_stub(bin.path(), "codex", answer);
+    let path = crate::path_with(bin.path());
+    let _path = crate::claims::EnvVarGuard::set("PATH", path.to_str().unwrap());
     let saved = saved_thread_config("thread-fenced", repo.path()).await;
     let saved = serde_json::Value::Object(saved.expect("the fenced thread has a definition"));
-    assert!(saved
-        .pointer("/permissions/fno-bounded/filesystem")
-        .is_some());
+    let name = saved
+        .get("default_permissions")
+        .and_then(|name| name.as_str());
+    let profile = saved.pointer(&format!("/permissions/{}", name.unwrap()));
+    let entry = |key: &str| profile.and_then(|profile| profile.pointer(key));
+    // The last turn had no `/tmp`, and it had its network.
+    assert!(entry("/filesystem/:slash_tmp").is_none(), "{saved}");
+    assert!(entry("/filesystem/:tmpdir").is_some(), "{saved}");
+    assert_eq!(entry("/network/enabled"), Some(&json!(true)));
     assert!(saved_thread_config("thread-plain", repo.path())
         .await
         .is_none());

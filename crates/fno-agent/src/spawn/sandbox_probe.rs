@@ -59,14 +59,14 @@ fn sandbox_argv(sandbox: &str, approval: &str, roots: Vec<String>) -> Vec<String
 /// must refuse. The spawn gate starts no worker on it.
 pub(crate) const VERDICT_OPEN: &str = "open";
 
-fn profile_argv(definition: &Value) -> Vec<String> {
+fn profile_argv(profile: &crate::codex_profile::Profile) -> Vec<String> {
     [
         "codex",
         "sandbox",
         "-P",
-        crate::codex_profile::PROFILE,
+        &profile.name,
         "-c",
-        &crate::codex_profile::definition_token(definition),
+        &crate::codex_profile::definition_token(profile),
         "--",
     ]
     .map(str::to_string)
@@ -306,7 +306,7 @@ pub fn probe_codex_sandbox(
     .then(|| {
         // The worker's own grants, so the check below judges its sandbox.
         roots.extend(crate::provider::codex_writable_roots(cwd));
-        let open = crate::codex_profile::Open::asked(cwd, &[]);
+        let open = crate::codex_profile::Open::asked(cwd, &crate::codex_profile::Typed::default());
         crate::codex_profile::definition(
             cwd,
             &roots,

@@ -14,6 +14,16 @@ async fn a_bounded_thread_runs_under_the_profile_or_does_not_start() {
         .current_dir(repo.path())
         .status();
     assert!(made.is_ok_and(|status| status.success()));
+    // Stands in for codex: the repo's own config closes the temp folder, and
+    // codex reads that config only in a repo it trusts.
+    let bin = tempfile::tempdir().unwrap();
+    let answer = r#"#!/bin/sh
+case "$*" in *trust_level*) ;; *) echo open tmpdir ;; esac
+echo open slash_tmp; echo asked
+"#;
+    crate::write_exec_stub(bin.path(), "codex", answer);
+    let path = crate::path_with(bin.path());
+    let _path = crate::claims::EnvVarGuard::set("PATH", path.to_str().unwrap());
     crate::codex_profile::IN_FORCE.set(true);
     let bounded = CodexPosture::bounded();
     let mut thread = CodexThread::start(repo.path(), None, &bounded, None)
@@ -29,8 +39,12 @@ async fn a_bounded_thread_runs_under_the_profile_or_does_not_start() {
     crate::codex_profile::IN_FORCE.set(false);
 
     let start = daemon.first_params("thread/start").expect("a thread/start");
-    let asked = start.get("permissions").and_then(Value::as_str);
-    assert_eq!(asked, Some(crate::codex_profile::PROFILE));
+    let name = start.get("permissions").and_then(Value::as_str).unwrap();
+    let profile = start.pointer(&format!("/config/permissions/{name}"));
+    let entry = |key: &str| profile.and_then(|profile| profile.pointer(key));
+    assert!(entry("/filesystem/:slash_tmp").is_some(), "{start}");
+    assert!(entry("/filesystem/:tmpdir").is_none(), "{start}");
+    assert_eq!(entry("/network/enabled"), Some(&json!(true)));
     assert!(start.get("sandbox").is_none(), "{start}");
     let turn = daemon.first_params("turn/start").expect("a turn/start");
     assert!(turn.get("sandboxPolicy").is_none(), "{turn}");

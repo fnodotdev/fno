@@ -17,7 +17,26 @@ use serde_json::{json, Map, Value};
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
-pub(crate) const PROFILE: &str = "fno-bounded";
+/// Each profile's name starts with this. The rest is random: codex merges the
+/// tables of its config layers, so a config that knew the name could add an
+/// entry to the profile.
+const PREFIX: &str = "fno-bounded-";
+
+/// A profile as a launch carries it.
+#[derive(Clone, Debug)]
+pub(crate) struct Profile {
+    pub(crate) name: String,
+    pub(crate) table: Value,
+}
+
+impl Profile {
+    fn new(table: Value) -> Option<Self> {
+        let mut random = [0u8; 8];
+        getrandom::fill(&mut random).ok()?;
+        let name = format!("{PREFIX}{:016x}", u64::from_ne_bytes(random));
+        Some(Self { name, table })
+    }
+}
 
 /// The lowest codex-cli measured to hold the profile on every lane.
 pub(crate) const MIN_VERSION: &str = "0.179.0";
@@ -171,16 +190,16 @@ struct GitDirs {
     top: Option<PathBuf>,
 }
 
-/// What a caller typed for the sandbox: the folders, and each setting of
-/// codex's older table as a `-c` value.
+/// What a caller typed that shapes the sandbox: the folders, and the config
+/// tokens that the question to codex repeats.
 #[derive(Default)]
 pub(crate) struct Typed {
     pub(crate) roots: Vec<String>,
-    pub(crate) settings: Vec<String>,
+    pub(crate) config: Vec<String>,
 }
 
 impl Typed {
-    /// The sandbox settings in a thread's config map.
+    /// The settings in a thread's config map.
     pub(crate) fn in_map(config: Option<&Map<String, Value>>) -> Self {
         let mut typed = Self::default();
         for (key, value) in config.into_iter().flatten() {
@@ -189,9 +208,10 @@ impl Typed {
         typed.finish()
     }
 
+    /// Keep a `-c` value. The question sets the sandbox itself.
     fn add(&mut self, key: &str, setting: String) {
-        if key.split('.').next().map(str::trim) == Some(TABLE) {
-            self.settings.push(setting);
+        if key.starts_with(TABLE) || !is_sandbox_key(key) {
+            self.config.extend(["-c".to_string(), setting]);
         }
     }
 
@@ -209,9 +229,9 @@ impl Typed {
         }
         let lists = |setting: &&String| {
             let key = setting.split('=').next().unwrap_or_default().trim();
-            key == TABLE || key.ends_with(".writable_roots")
+            key == TABLE || key == format!("{TABLE}.writable_roots")
         };
-        if let Some(last) = self.settings.iter().rev().find(lists) {
+        if let Some(last) = self.config.iter().rev().find(lists) {
             let config: Config = toml::from_str(last).unwrap_or_default();
             self.roots
                 .extend(config.sandbox_workspace_write.writable_roots);
@@ -225,11 +245,13 @@ const TABLE: &str = "sandbox_workspace_write";
 
 /// The check that [`Open::answer`] runs inside the older sandbox. Its `TMPDIR`
 /// is a new folder in a new folder. When the outer one is open too, something
-/// else opened both, and that says nothing about the temp folder setting.
-const ASK: &str = r#"try() { f=$(mktemp "$1/fno-ask.XXXXXX") && rm "$f"; }
-try /tmp && echo "open slash_tmp"
-try "$TMPDIR" && ! try "${TMPDIR%/*}" && echo "open tmpdir"
-(exec 3<>/dev/udp/127.0.0.1/9) && echo "open network"
+/// else opened both, and that says nothing about the temp folder setting. With
+/// codex's network proxy only the proxy is reachable, and codex marks a sandbox
+/// without network.
+const ASK: &str = r#"test -w /tmp && echo "open slash_tmp"
+test -w "$TMPDIR" && ! test -w "${TMPDIR%/*}" && echo "open tmpdir"
+proxied() { case "$HTTPS_PROXY" in http://127.0.0.1:*) test -z "$CODEX_SANDBOX_NETWORK_DISABLED" ;; *) false ;; esac; }
+{ (exec 3<>/dev/udp/127.0.0.1/9) || proxied; } && echo "open network"
 echo asked"#;
 
 /// What the older setting leaves open. codex reads none of its table under a
@@ -243,37 +265,59 @@ pub(crate) struct Open {
 }
 
 impl Open {
-    /// [`Open::answer`], and all of it closed when there is none.
-    pub(crate) fn asked(cwd: &Path, settings: &[String]) -> Self {
-        Self::answer(cwd, settings).unwrap_or_default()
+    /// What a headless or pane worker in `cwd` gets. All of it is closed when
+    /// codex gives no answer.
+    pub(crate) fn asked(cwd: &Path, typed: &Typed) -> Self {
+        Self::answer(cwd, &typed.config).unwrap_or_else(|| {
+            eprintln!(
+                "sandbox-probe: codex did not say what your sandbox settings allow: this worker \
+                 gets no temp folder and no network"
+            );
+            Self::default()
+        })
     }
 
-    /// codex's own answer for a worker in `cwd` with these typed settings: only
+    /// What a new or resumed thread gets. codex trusts the repo when a thread
+    /// starts there, and from then on reads the repo's own config, so the
+    /// question goes out both ways. A thread always has its network, which its
+    /// claim and `gh` need. `None` when codex gives no answer.
+    pub(crate) fn thread(cwd: &Path, typed: &Typed) -> Option<Self> {
+        let top = crate::paths::worktree_repo_root(cwd);
+        let trust = json!({top.to_string_lossy(): {"trust_level": "trusted"}});
+        let mut trusted = typed.config.clone();
+        trusted.extend([
+            "-c".to_string(),
+            format!("projects={}", toml_inline(&trust)),
+        ]);
+        let (before, after) = (
+            Self::answer(cwd, &typed.config)?,
+            Self::answer(cwd, &trusted)?,
+        );
+        Some(Self {
+            slash_tmp: before.slash_tmp && after.slash_tmp,
+            tmpdir: before.tmpdir && after.tmpdir,
+            network: true,
+        })
+    }
+
+    /// codex's own answer for a worker in `cwd` with this typed config: only
     /// codex knows its config layers, their order and which it trusts.
-    fn answer(cwd: &Path, settings: &[String]) -> Option<Self> {
+    fn answer(cwd: &Path, config: &[String]) -> Option<Self> {
         let own = tempfile::Builder::new().prefix("fno-ask-").tempdir().ok()?;
         let inner = own.path().join("in");
         std::fs::create_dir(&inner).ok()?;
-        let tmpdir = format!("TMPDIR={}", inner.display());
-        let mut argv = vec!["/usr/bin/env".to_string(), tmpdir];
-        argv.extend(["codex", "sandbox"].map(String::from));
-        let mode = r#"sandbox_mode="workspace-write""#.to_string();
-        for setting in std::iter::once(&mode).chain(settings) {
-            argv.extend(["-c".to_string(), setting.clone()]);
-        }
+        let mut argv = vec![
+            "/usr/bin/env".to_string(),
+            format!("TMPDIR={}", inner.display()),
+        ];
+        let mode = r#"sandbox_mode="workspace-write""#;
+        argv.extend(["codex", "sandbox", "-c", mode].map(String::from));
+        argv.extend(config.iter().cloned());
         argv.push("--".into());
         let script = ["/bin/bash", "-c", ASK];
-        let (_, report, error) = crate::sandbox_probe::run_wrapped(&argv, &script, true, cwd);
+        let (_, report, _) = crate::sandbox_probe::run_wrapped(&argv, &script, true, cwd);
         let has = |wanted: &str| report.lines().any(|line| line == wanted);
-        if !has("asked") {
-            let reason = error.lines().next().unwrap_or("no answer");
-            eprintln!(
-                "sandbox-probe: codex did not say what your sandbox settings allow ({reason}); the \
-                 temp folders stay closed for this worker"
-            );
-            return None;
-        }
-        Some(Self {
+        has("asked").then(|| Self {
             slash_tmp: has("open slash_tmp"),
             tmpdir: has("open tmpdir"),
             network: has("open network"),
@@ -282,14 +326,16 @@ impl Open {
 
     /// What a saved thread in `cwd` keeps of what its last turn `had`. The
     /// config can close a temp folder since then. The network was typed on the
-    /// first launch, and codex does not know it here.
-    pub(crate) fn saved(cwd: &Path, had: Self) -> Self {
-        let now = Self::asked(cwd, &[]);
-        Self {
+    /// first launch, and codex does not know it here. `None` when codex gives
+    /// no answer: the thread then does not load, and keeps what it had for the
+    /// next try.
+    pub(crate) fn saved(cwd: &Path, had: Self) -> Option<Self> {
+        let now = Self::answer(cwd, &[])?;
+        Some(Self {
             slash_tmp: had.slash_tmp && now.slash_tmp,
             tmpdir: had.tmpdir && now.tmpdir,
             network: had.network,
-        }
+        })
     }
 
     /// What the last turn of a saved thread had, from its `workspaceWrite`
@@ -364,7 +410,7 @@ fn git_dirs(cwd: &Path) -> Option<GitDirs> {
 
 /// The profile for a worker in `cwd` that is granted `roots`. `None` outside a
 /// repo, where the older setting stays.
-pub(crate) fn definition(cwd: &Path, roots: &[String], open: Open) -> Option<Value> {
+pub(crate) fn definition(cwd: &Path, roots: &[String], open: Open) -> Option<Profile> {
     let git = git_dirs(cwd)?;
     let full = |root: &String| crate::paths::resolve_loose(&cwd.join(root));
     let roots: Vec<String> = roots
@@ -373,7 +419,7 @@ pub(crate) fn definition(cwd: &Path, roots: &[String], open: Open) -> Option<Val
         .collect();
     let roots = crate::spawn_seam::narrow_roots_at(cwd, &roots);
     let cwd = crate::paths::resolve_loose(cwd);
-    Some(definition_for(&git, &cwd, &roots, open))
+    Profile::new(definition_for(&git, &cwd, &roots, open))
 }
 
 /// The roots of a saved thread's profile: what a worker in `cwd` is granted
@@ -463,31 +509,33 @@ fn definition_for(git: &GitDirs, cwd: &Path, roots: &[String], open: Open) -> Va
 
 /// Put the profile on a `thread/start` or `thread/resume` frame. It goes on
 /// last, so a request that carries its own config cannot replace it.
-pub(crate) fn fence_params(params: &mut Value, definition: &Value) {
+pub(crate) fn fence_params(params: &mut Value, profile: &Profile) {
     let Some(params) = params.as_object_mut() else {
         return;
     };
     params.remove("sandbox");
-    params.insert("permissions".into(), json!(PROFILE));
+    params.insert("permissions".into(), json!(profile.name));
     let config = params.entry("config").or_insert_with(|| json!({}));
     if let Some(config) = config.as_object_mut() {
         config.retain(|key, _| !is_sandbox_key(key));
-        add_profile(config, definition);
+        add_profile(config, profile);
     }
 }
 
-/// The config a resume of a saved thread needs. codex restores the thread's
-/// own profile by name and refuses the resume when the name has no
-/// definition. Only for a thread that has the profile: codex refuses to load
-/// any other thread with it. codex saves no environment, so that goes along.
-pub(crate) fn resume_config(definition: &Value) -> Map<String, Value> {
+/// The config a resume of a saved thread needs. codex refuses to load a thread
+/// whose profile has no definition, and takes one under a new name. Only for a
+/// thread that has the profile: codex refuses to load any other thread with it.
+/// codex saves no environment, so that goes along.
+pub(crate) fn resume_config(profile: &Profile) -> Map<String, Value> {
     let mut config = Map::new();
-    add_profile(&mut config, definition);
+    config.insert("default_permissions".to_string(), json!(profile.name));
+    add_profile(&mut config, profile);
     config
 }
 
-fn add_profile(config: &mut Map<String, Value>, definition: &Value) {
-    config.insert("permissions".to_string(), json!({PROFILE: definition}));
+fn add_profile(config: &mut Map<String, Value>, profile: &Profile) {
+    let table = json!({profile.name.as_str(): profile.table});
+    config.insert("permissions".to_string(), table);
     let set = format!("{SHELL_ENV}.set");
     for (name, value) in GIT_SETTINGS {
         // codex applies a table and a dotted key for the same table in no
@@ -558,7 +606,7 @@ pub(crate) struct Named {
 
 impl Named {
     pub(crate) fn is_ours(&self) -> bool {
-        self.id == PROFILE
+        self.id.starts_with(PREFIX)
     }
 }
 
@@ -571,11 +619,11 @@ fn is_sandbox_key(key: &str) -> bool {
 }
 
 /// The `-c` tokens that carry the profile on an argv lane.
-pub(crate) fn argv_tokens(definition: &Value) -> Vec<String> {
+pub(crate) fn argv_tokens(profile: &Profile) -> Vec<String> {
     let env = GIT_SETTINGS.map(|(name, value)| format!("{SHELL_ENV}.set.{name}={}", json!(value)));
     [
-        format!("default_permissions={}", json!(PROFILE)),
-        definition_token(definition),
+        format!("default_permissions={}", json!(profile.name)),
+        definition_token(profile),
     ]
     .into_iter()
     .chain(env)
@@ -583,8 +631,12 @@ pub(crate) fn argv_tokens(definition: &Value) -> Vec<String> {
     .collect()
 }
 
-pub(crate) fn definition_token(definition: &Value) -> String {
-    format!("permissions.{PROFILE}={}", toml_inline(definition))
+pub(crate) fn definition_token(profile: &Profile) -> String {
+    format!(
+        "permissions.{}={}",
+        profile.name,
+        toml_inline(&profile.table)
+    )
 }
 
 /// `value` as one inline TOML value. JSON strings are valid basic strings.
@@ -596,6 +648,10 @@ fn toml_inline(value: &Value) -> String {
                 .map(|(key, value)| format!("{}={}", json!(key), toml_inline(value)))
                 .collect();
             format!("{{{}}}", pairs.join(","))
+        }
+        Value::Array(items) => {
+            let items: Vec<String> = items.iter().map(toml_inline).collect();
+            format!("[{}]", items.join(","))
         }
         other => other.to_string(),
     }
@@ -609,9 +665,9 @@ pub(crate) fn fence_argv(argv: Vec<String>, cwd: &Path) -> Vec<String> {
     fence_argv_with(argv, |typed| definition_or_note(cwd, &typed))
 }
 
-fn definition_or_note(cwd: &Path, typed: &Typed) -> Option<Value> {
+fn definition_or_note(cwd: &Path, typed: &Typed) -> Option<Profile> {
     let definition = supported()
-        .then(|| definition(cwd, &typed.roots, Open::asked(cwd, &typed.settings)))
+        .then(|| definition(cwd, &typed.roots, Open::asked(cwd, typed)))
         .flatten();
     if definition.is_none() {
         let note = older_setting_note(cwd).unwrap_or_else(|| no_profile_note(cwd));
@@ -642,7 +698,7 @@ fn split_flag(token: &str) -> (&str, Option<String>) {
             None => (token, None),
         };
     }
-    for flag in ["-s", "-c"] {
+    for flag in ["-s", "-c", "-p"] {
         if let Some(value) = token.strip_prefix(flag).filter(|value| !value.is_empty()) {
             let value = value.strip_prefix('=').unwrap_or(value);
             return (flag, Some(value.to_string()));
@@ -651,7 +707,10 @@ fn split_flag(token: &str) -> (&str, Option<String>) {
     (token, None)
 }
 
-fn fence_argv_with(argv: Vec<String>, define: impl FnOnce(Typed) -> Option<Value>) -> Vec<String> {
+fn fence_argv_with(
+    argv: Vec<String>,
+    define: impl FnOnce(Typed) -> Option<Profile>,
+) -> Vec<String> {
     let fence = argv
         .iter()
         .position(|token| token == "--")
@@ -668,6 +727,8 @@ fn fence_argv_with(argv: Vec<String>, define: impl FnOnce(Typed) -> Option<Value
         match flag {
             "--dangerously-bypass-approvals-and-sandbox" | "--yolo" | "--full-auto" => return argv,
             "--sandbox" | "-s" | "--add-dir" | "-c" | "--config" => {}
+            // These bring settings of their own.
+            "--profile" | "-p" | "--enable" | "--disable" => {}
             _ => {
                 kept.push(token.clone());
                 continue;
@@ -681,13 +742,22 @@ fn fence_argv_with(argv: Vec<String>, define: impl FnOnce(Typed) -> Option<Value
             "--sandbox" | "-s" if flag_mode.is_some() => return argv,
             "--sandbox" | "-s" => flag_mode = Some(value),
             "--add-dir" => typed.roots.push(value),
+            "--profile" | "-p" | "--enable" | "--disable" => {
+                let pair = [flag.to_string(), value];
+                typed.config.extend(pair.clone());
+                kept.extend(pair);
+            }
             _ => {
                 let (key, setting) = value.split_once('=').unwrap_or((value.as_str(), ""));
                 let setting = setting.trim().trim_matches(['"', '\'']);
                 match key.trim() {
                     "sandbox_mode" => config_mode = Some(setting.to_string()),
-                    key if is_sandbox_key(key) => typed.add(key, value.clone()),
-                    _ => kept.extend(["-c".to_string(), value]),
+                    key => {
+                        typed.add(key, value.clone());
+                        if !is_sandbox_key(key) {
+                            kept.extend(["-c".to_string(), value]);
+                        }
+                    }
                 }
             }
         }

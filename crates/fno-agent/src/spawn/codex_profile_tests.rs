@@ -17,6 +17,19 @@ const OPEN: Open = Open {
     network: true,
 };
 
+fn named(table: Value) -> Profile {
+    let name = format!("{PREFIX}1");
+    Profile { name, table }
+}
+
+/// Puts a stand-in for codex first on `PATH`. It answers the question about the
+/// older table from the arguments, as codex does.
+fn codex_stub(dir: &Path, script: &str) -> crate::claims::EnvVarGuard {
+    crate::write_exec_stub(dir, "codex", &format!("#!/bin/sh\n{script}\n"));
+    let path = crate::path_with(dir);
+    crate::claims::EnvVarGuard::set("PATH", path.to_str().unwrap())
+}
+
 /// The profile of a worker in a folder no entry names.
 fn made(git: &GitDirs, roots: &[&str]) -> Value {
     let roots: Vec<String> = roots.iter().map(|root| root.to_string()).collect();
@@ -193,7 +206,7 @@ fn no_place_the_resolver_knows_is_writable_but_the_workers_own_worktree() {
                 granted
             };
             for cwd in [&repo, &own] {
-                let mut profile = definition(cwd, &grants(cwd), OPEN).unwrap();
+                let mut profile = definition(cwd, &grants(cwd), OPEN).unwrap().table;
                 // codex makes the workspace writable, below any nearer entry.
                 let files = profile.pointer_mut("/filesystem").unwrap();
                 let files = files.as_object_mut().unwrap();
@@ -224,7 +237,7 @@ fn no_place_the_resolver_knows_is_writable_but_the_workers_own_worktree() {
             std::fs::create_dir_all(&below).unwrap();
             let is_granted = own.starts_with(root.join("state"));
             for (granted, is_granted) in [(grants(&below), is_granted), (Vec::new(), false)] {
-                let profile = definition(&below, &granted, OPEN).unwrap();
+                let profile = definition(&below, &granted, OPEN).unwrap().table;
                 let rest = if is_granted { "write" } else { "read" };
                 assert_eq!(access(&profile, &format!("{made}/a.rs")), rest, "{made}");
                 assert_eq!(access(&profile, &format!("{made}/src/a.rs")), "write");
@@ -253,26 +266,27 @@ fn a_worker_gets_only_what_codex_says_its_older_table_leaves_open() {
         let network = profile.pointer("/network/enabled") == Some(&json!(true));
         (has(":slash_tmp"), has(":tmpdir"), network)
     };
-    // Stands in for codex: the last typed setting of a kind decides.
-    let stub = r#"#!/bin/sh
-case "$*" in *exclude_slash_tmp=true*) ;; *off*) exit 1 ;; *) echo open slash_tmp ;; esac
+    let _codex = codex_stub(
+        tmp.path(),
+        r#"case "$*" in *network_access=off*) exit 1 ;; esac
+case "$*" in *exclude_slash_tmp=true*|*"--profile strict"*) ;; *) echo open slash_tmp ;; esac
 case "$*" in *network_access=false*) ;; *) echo open network ;; esac
-echo open tmpdir; echo asked
-"#;
-    crate::write_exec_stub(tmp.path(), "codex", stub);
-    let path = crate::path_with(tmp.path());
-    let _path = crate::claims::EnvVarGuard::set("PATH", path.to_str().unwrap());
+echo open tmpdir; echo asked"#,
+    );
     let fenced = |typed: &[&str]| {
         let mut argv = vec!["codex".to_string(), "-sworkspace-write".into()];
         argv.extend(["--add-dir".to_string(), "../shared".into()]);
-        argv.extend(typed.iter().map(|set| format!("-c{TABLE}.{set}")));
-        let mut profile = None;
-        fence_argv_with(argv, |typed| {
-            let open = Open::asked(&repo, &typed.settings);
-            profile = definition(&repo, &typed.roots, open);
-            None
-        });
-        profile.unwrap()
+        let full = |set: &&str| Some(set.to_string()).filter(|set| set.starts_with('-'));
+        let token = |set: &&str| full(set).unwrap_or_else(|| format!("-c{TABLE}.{set}"));
+        argv.extend(typed.iter().map(token));
+        IN_FORCE.set(true);
+        let argv = fence_argv(argv, &repo);
+        IN_FORCE.set(false);
+        let token = argv.iter().find(|token| token.starts_with("permissions."));
+        let set: toml::Table = toml::from_str(token.unwrap()).unwrap();
+        let set = serde_json::to_value(set).unwrap();
+        let profiles = set.pointer("/permissions").and_then(Value::as_object);
+        profiles.unwrap().values().next().unwrap().clone()
     };
     let on = "network_access=true";
     assert_eq!(limits(&fenced(&[on])), (true, true, true));
@@ -281,6 +295,9 @@ echo open tmpdir; echo asked
     assert_eq!(limits(&profile), (false, true, false));
     let shared = tmp.path().canonicalize().unwrap().join("shared/x");
     assert_eq!(access(&profile, shared.to_str().unwrap()), "write");
+
+    // A config profile brings limits of its own, and stays on the argv.
+    assert_eq!(limits(&fenced(&["--profile=strict"])), (false, true, true));
 
     // A value codex refuses closes all, whatever stands beside it.
     let refused = fenced(&[on, "network_access=off"]);
@@ -295,16 +312,13 @@ echo open tmpdir; echo asked
         network: false,
         ..OPEN
     };
-    assert_eq!(Open::saved(&repo, had), kept);
-    assert_eq!(Open::saved(&repo, OPEN), OPEN);
+    assert_eq!(Open::saved(&repo, had), Some(kept));
+    assert_eq!(Open::saved(&repo, OPEN), Some(OPEN));
     assert_eq!(Open::recorded(None), Open::default());
-    // No answer closes its temp folders, never the network it had.
+    // Without an answer a thread does not load, so it loses nothing for good.
     crate::write_exec_stub(tmp.path(), "codex", "#!/bin/sh\nexit 1\n");
-    let unanswered = Open {
-        network: true,
-        ..Open::default()
-    };
-    assert_eq!(Open::saved(&repo, OPEN), unanswered);
+    assert_eq!(Open::saved(&repo, OPEN), None);
+    assert_eq!(Open::thread(&repo, &Typed::default()), None);
 
     // A later folder list replaces the one before it.
     let lists = [
@@ -313,8 +327,8 @@ echo open tmpdir; echo asked
     ];
     let typed = Typed::in_map(Some(&Map::from_iter(lists)));
     assert_eq!(
-        (typed.roots, typed.settings.len()),
-        (vec!["/a".to_string()], 2)
+        (typed.roots, typed.config.len()),
+        (vec!["/a".to_string()], 4)
     );
     let mut typed = Typed::default();
     for value in [".writable_roots=['/a']", "={exclude_slash_tmp=true}"] {
@@ -374,8 +388,8 @@ fn every_bounded_argv_lane_carries_the_profile_and_no_older_setting() {
     for fenced in lanes {
         let is_flag = |token: &&String| *token != "--";
         let flags: Vec<&String> = fenced.iter().take_while(is_flag).collect();
-        let selected = format!("default_permissions=\"{PROFILE}\"");
-        assert!(flags.contains(&&selected), "{fenced:?}");
+        let selected = format!("default_permissions=\"{PREFIX}");
+        assert!(flags.iter().any(|token| token.starts_with(&selected)));
         assert!(flags.iter().any(|token| token.starts_with("permissions.")));
         assert!(flags
             .iter()
@@ -426,51 +440,57 @@ fn a_config_key_cannot_drop_the_profile_of_a_bounded_flag() {
         "--",
         "-s",
     ];
-    let define = |_: Typed| Some(made(&linked(), &[]));
+    let define = |_: Typed| Some(named(made(&linked(), &[])));
     let fenced = fence_argv_with(argv.map(String::from).to_vec(), define);
     let mut wanted = vec!["codex".to_string()];
-    wanted.extend(argv_tokens(&made(&linked(), &[])));
+    wanted.extend(argv_tokens(&named(made(&linked(), &[]))));
     wanted.extend(["--".to_string(), "-s".to_string()]);
     assert_eq!(fenced, wanted);
 }
 
 #[test]
 fn a_request_cannot_replace_the_profile_with_its_own_config() {
-    let definition = made(&linked(), &[]);
+    let profile = named(made(&linked(), &[]));
     let mut params = json!({
         "cwd": "/w",
         "sandbox": "workspace-write",
         "config": {
             "model_reasoning_effort": "high",
             "default_permissions": ":danger-full-access",
-            "permissions": {PROFILE: {"filesystem": {":root": "write"}}},
-            "permissions.fno-bounded.filesystem": {":root": "write"},
+            "permissions": {"fno-bounded-1": {"filesystem": {":root": "write"}}},
+            "permissions.fno-bounded-1.filesystem": {":root": "write"},
             "sandbox_workspace_write.writable_roots": ["/"],
             "shell_environment_policy": {"set": {"MINE": "1"}},
         }
     });
-    fence_params(&mut params, &definition);
+    fence_params(&mut params, &profile);
     let mut env = Map::from_iter([("MINE".to_string(), json!("1"))]);
     env.extend(GIT_SETTINGS.map(|(name, value)| (name.to_string(), json!(value))));
     assert_eq!(
         params,
         json!({
             "cwd": "/w",
-            "permissions": PROFILE,
+            "permissions": "fno-bounded-1",
             "config": {
                 "model_reasoning_effort": "high",
-                "permissions": {PROFILE: definition},
+                "permissions": {"fno-bounded-1": profile.table},
                 "shell_environment_policy": {"set": env},
             }
         })
     );
+
+    // No config can name the next profile, and a saved thread takes a new one.
+    let next = Profile::new(json!({})).unwrap();
+    assert_ne!(next.name, Profile::new(json!({})).unwrap().name);
+    let saved = Value::Object(resume_config(&next));
+    assert_eq!(saved.get("default_permissions"), Some(&json!(next.name)));
 }
 
 #[test]
 fn only_a_reply_that_names_the_profile_counts_as_fenced() {
     let named = |id: Value| json!({"id": 1, "result": {"activePermissionProfile": id}}).to_string();
     assert!(reply_is_fenced(&named(
-        json!({"id": PROFILE, "extends": null})
+        json!({"id": "fno-bounded-1", "extends": null})
     )));
     assert!(!reply_is_fenced(&named(json!({"id": ":workspace"}))));
     assert!(!reply_is_fenced(&named(Value::Null)));
@@ -500,10 +520,13 @@ fn the_profile_starts_at_the_lowest_measured_codex() {
 
 #[test]
 fn a_definition_survives_the_trip_through_a_config_flag() {
-    let definition = made(&linked(), &["/a \"b\" = {c}/d"]);
-    let parsed: toml::Table = toml::from_str(&definition_token(&definition)).unwrap();
+    let profile = named(made(&linked(), &["/a \"b\" = {c}/d"]));
+    let parsed: toml::Table = toml::from_str(&definition_token(&profile)).unwrap();
     let parsed = serde_json::to_value(&parsed).unwrap();
-    assert_eq!(parsed, json!({"permissions": {PROFILE: definition}}));
+    assert_eq!(
+        parsed,
+        json!({"permissions": {"fno-bounded-1": profile.table}})
+    );
 }
 
 #[test]

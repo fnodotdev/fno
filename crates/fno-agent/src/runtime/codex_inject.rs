@@ -2059,7 +2059,7 @@ async fn profile_config(
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
     tokio::task::spawn_blocking(move || {
         let roots = profile_roots(record.as_ref(), &cwd);
-        let open = crate::codex_profile::Open::saved(&cwd, had);
+        let open = crate::codex_profile::Open::saved(&cwd, had)?;
         let definition = crate::codex_profile::definition(&cwd, &roots, open)?;
         Some(crate::codex_profile::resume_config(&definition))
     })
@@ -2209,7 +2209,8 @@ async fn inject(
         .map_err(ReviewStartError::Reason)?;
 
     let mut policy = None;
-    let mut saved = None;
+    // What a fenced thread needs when the server holds it no longer.
+    let mut unloaded = None;
     if record.as_ref().is_some_and(|r| r.full_access)
         || last.as_ref().and_then(policy_type) == Some("dangerFullAccess")
     {
@@ -2240,7 +2241,7 @@ async fn inject(
         if !cwd.is_empty() {
             let roots = if fenced {
                 let had = crate::codex_profile::Open::recorded(last.as_ref());
-                saved = profile_config(record.clone(), PathBuf::from(&cwd), had).await;
+                unloaded = Some((PathBuf::from(&cwd), had));
                 Vec::new()
             } else {
                 delivery_roots(record.as_ref(), Path::new(&cwd))
@@ -2255,7 +2256,7 @@ async fn inject(
                         &mut sink,
                         &mut stream,
                         THREAD_RESUME_ID,
-                        thread_resume_probe_json(THREAD_RESUME_ID, thread_id, saved.as_ref()),
+                        thread_resume_probe_json(THREAD_RESUME_ID, thread_id, None),
                     )
                     .await
                     .ok()
@@ -2283,6 +2284,10 @@ async fn inject(
         Err(ReviewStartError::Reason("thread-not-loaded")) => {
             // Only an explicit rejection permits replay; an unacked turn may
             // already be running. Resume metadata avoids the history frame cap.
+            let saved = match unloaded {
+                Some((cwd, had)) => profile_config(record.clone(), cwd, had).await,
+                None => None,
+            };
             let raw = round_trip(
                 &mut sink,
                 &mut stream,
