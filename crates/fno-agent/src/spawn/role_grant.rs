@@ -374,7 +374,7 @@ pub fn promote(home: &AgentsHome, handle: &str, scopes: &[String]) -> Result<Val
         let Some(target) = locked(&mut reg.entries, &resolved_target).map(|r| r.clone()) else {
             return Err(format!(
                 "no agent matching {}; the target disappeared before the grant committed. `fno \
-                 agents list` shows the handles you can role.",
+                 agent session list` shows the handles you can role.",
                 py_repr_str(handle)
             ));
         };

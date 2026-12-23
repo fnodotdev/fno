@@ -773,7 +773,7 @@ pub fn run_done(args: &[String]) -> i32 {
                         &format!(
                             "lead: refusing to expire {}: it is one member of {}'s role over {}. \
                              Expire the whole role with --scope {held}, or narrow it with fno \
-                             agents hq promote {} --scope <the remaining epics>.",
+                             agent hq promote {} --scope <the remaining epics>.",
                             py_repr(&scope),
                             row.name,
                             py_repr(held),

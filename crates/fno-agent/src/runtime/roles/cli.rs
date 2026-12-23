@@ -63,7 +63,7 @@ const CONTEXT_HELP: &str = "Usage: fno agent hq roles context [OPTIONS]
   per entry: a real sha256 and byte size for a readable file, or
   ``readable=false`` with a naming reason for an unreadable one. Composes with
   ``resolve``: ``fno agent hq roles resolve --snapshot <rev> --context <(fno
-  agents roles context --json --snapshot <rev>) ...``.
+  agent hq roles context --json --snapshot <rev>) ...``.
 
 Options:
   --snapshot TEXT  Alignment revision stamped on every reference (pass to

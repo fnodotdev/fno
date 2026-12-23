@@ -726,7 +726,7 @@ fi
 
 # --yolo is the full-auto / no-gates bypass. codex/gemini have a literal --yolo
 # (codex --dangerously-bypass-approvals-and-sandbox / gemini --yolo inside `fno
-# agents spawn`), so YOLO stays 1 for them. claude has NO --yolo flag; its
+# agent spawn`), so YOLO stays 1 for them. claude has NO --yolo flag; its
 # "full auto, no gates" equivalent is --permission-mode bypassPermissions (:
 # default|acceptEdits|plan|bypassPermissions). Map it there rather than dropping
 # it, so a yolo'd claude thread worker actually runs gate-free instead of stalling on

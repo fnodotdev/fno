@@ -459,7 +459,7 @@ fn plan_with_projects(
              --hand-off hands down only an identical team, never part of a wider or \
              overlapping one. Re-scope the holder (fno agent hq promote {first} --scope \
              <other territory>), run fno agent registry reconcile if it looks dead, or fno \
-             agents stop {first}, then retry."
+             agent session stop {first}, then retry."
         );
         return Ok(plan_answer(
             "declined",

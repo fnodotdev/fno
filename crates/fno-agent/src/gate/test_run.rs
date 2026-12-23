@@ -294,7 +294,7 @@ fn refuses_frozen_build(worktree: &Path) -> bool {
 /// check, clippy or test refuses before rustc starts. CI builds the pushed head;
 /// the fleet incidents this closes measured 67 rust processes at once across
 /// seven worktrees. A human-typed call is never refused (D1746), and `fno
-/// doctor update`'s install build is the user's fno loading (law
+/// update`'s install build is the user's fno loading (law
 /// d-829648bb). A live `test:priority` grant lifts the refusal for `cargo
 /// test` only: it grants tests, not builds. The declared why covers the shot build
 /// only: a declared check or clippy refuses like an undeclared one, and the

@@ -95,7 +95,7 @@ pub struct GcSummary {
     /// account for the total.
     pub kept_other: Vec<(String, String)>,
     /// `(id, detail)`: the user set a keep mark on this session (`fno
-    /// agents reap --keep`); one command lifts it.
+    /// agent registry reap --keep`); one command lifts it.
     pub kept_marked: Vec<(String, String)>,
     /// `(id, detail)`: the fresh truth probe answered nothing within its
     /// bound and the in-process quiet witness could not lift the row either.

@@ -13,7 +13,7 @@
 //! queue's ready selection (the same `backlog_ready::select` the command
 //! serves). The claims merge is a directory scan. `needs` folds in-process
 //! over the same sources `fno
-//! agents needs` reads. Two source reads stay subprocesses: `gh pr list` (a
+//! agent fleet needs` reads. Two source reads stay subprocesses: `gh pr list` (a
 //! real network boundary) and `fno inbox outstanding` (measured 2026-09-04:
 //! 1.12s wall at load 52, far under its 10s bar - the plan's change 2 keeps it
 //! and records the measurement). Undispatched reuses the native observer over
