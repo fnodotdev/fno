@@ -89,11 +89,16 @@ impl Tree {
     /// Put the tree at `target` with nothing left of the last probe list.
     /// `--detach` moves no branch a probe checked out. The ceiling keeps git
     /// out of a repo around the temp dir if a probe removed the tree's `.git`.
+    /// An inherited `GIT_DIR` would win over `-C` and move that repo's HEAD.
     fn reset_to(&self, target: &str) -> bool {
         let git = |args: &[&str]| {
             let mut cmd = Command::new("git");
             cmd.arg("-C").arg(&self.dir).args(args);
-            cmd.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
+            cmd.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .env_remove("GIT_COMMON_DIR");
             output_with_timeout(cmd, GIT_SECS).is_some_and(|o| o.status.success())
         };
         git(&["checkout", "--quiet", "--force", "--detach", target]) && git(&["clean", "-ffdxq"])
