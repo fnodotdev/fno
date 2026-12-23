@@ -447,6 +447,12 @@ fn run_owned(
         );
     }
 
+    let _lead_deadline =
+        (driver == "lead").then(crate::loopcheck::lead_deadline::LeadDeadline::start);
+    if let Some(deadline) = &_lead_deadline {
+        deadline.mark("lead_turn");
+    }
+
     // ── Lead-turn gate: an unread waiting-on-you ask, an unsent filing ───────
     // A lead's waiting-on-you ask is said once and re-raised only on a state
     // change, so it must rest on a read this turn. A node it filed from an
