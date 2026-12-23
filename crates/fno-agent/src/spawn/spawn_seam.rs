@@ -575,32 +575,232 @@ fn refuse_codex_unreachable_tools(args: &[String], cwd: &Path) -> Result<(), i32
     Err(EXIT_SANDBOX_UNREACHABLE)
 }
 
-/// The write grants a worker spawned at `cwd` needs: the state root, the
-/// claim store's root, the two registry directories, this spawn's plan
-/// directory, and the vault slice beside that plans directory (the parent
-/// that carries `decision-log.md` and the backlog docs). Absolute,
-/// deduplicated, existing only, in that order.
+/// The state-root folders a bounded worker's own commands write, named one by
+/// one. A folder not listed stays refused, so a new one starts closed. The
+/// root is never granted: it holds the config, the installed hooks and the
+/// device keys the worker's gates trust.
+const WORKER_STATE_DIRS: &[&str] = &[
+    "db",
+    "spaces",
+    "worktrees",
+    "state/announce-cursors",
+    "state/claim-aux",
+    "state/flight",
+    "state/locks",
+    "state/push-stamps",
+    "state/retro-pending",
+    "state/review-invocations",
+];
+
+/// The same list for the agents home, which holds `remote/`.
+const WORKER_AGENTS_DIRS: &[&str] = &["conditions", "friction", "locks"];
+
+/// The agents journal store and the files SQLite makes beside it. The store
+/// sits in the agents home itself, so it is granted by file.
+const WORKER_AGENTS_FILES: &[&str] = &[
+    "events.db",
+    "events.db-wal",
+    "events.db-shm",
+    "events.db.lost.jsonl",
+];
+
+/// What no grant may reach, whatever a symlink or a configured path says.
+const PROTECTED_STATE: &[&str] = &[
+    "config.toml",
+    "settings.yaml",
+    ".env",
+    "install",
+    "state/git-protection.json",
+    "trust",
+];
+
+/// The same for the agents home. A worker that replaces the socket answers
+/// for the daemon.
+const PROTECTED_AGENTS: &[&str] = &["fleet-stop.json", "remote", "supervisor.sock"];
+
+/// The state roots and agents homes one worker's grants are cut from.
+struct WorkerState {
+    states: Vec<PathBuf>,
+    agents: Vec<PathBuf>,
+}
+
+impl WorkerState {
+    /// Every root a worker at `cwd` writes: the state root, the claims
+    /// store's root (the same layout, beside its claims folder), and the
+    /// agents home when it is configured elsewhere.
+    fn at(cwd: &Path) -> Self {
+        let mut states: Vec<PathBuf> = crate::agents_config::state_dir(cwd).into_iter().collect();
+        states.extend(
+            crate::claims_root::global_claims_dir().and_then(|d| d.parent().map(Path::to_path_buf)),
+        );
+        let mut found = Self::of(states);
+        found.agents.extend(
+            crate::paths::AgentsHome::from_env()
+                .registry_json()
+                .parent()
+                .map(Path::to_path_buf),
+        );
+        found
+    }
+
+    fn of(states: Vec<PathBuf>) -> Self {
+        let agents = states.iter().map(|state| state.join("agents")).collect();
+        Self { states, agents }
+    }
+
+    /// The named folders, created when their root exists. A folder an
+    /// unmigrated root still keeps at its old name is granted there: an
+    /// empty new folder would hide it from every reader.
+    fn dirs(&self) -> Vec<PathBuf> {
+        let mut dirs = Vec::new();
+        for state in self.states.iter().filter(|state| state.is_dir()) {
+            dirs.extend(
+                WORKER_STATE_DIRS
+                    .iter()
+                    .map(|name| match name.strip_prefix("state/") {
+                        Some(old) => crate::state_layout::place(state, old),
+                        None => state.join(name),
+                    }),
+            );
+        }
+        for agents in self.agents.iter().filter(|agents| agents.is_dir()) {
+            dirs.extend(WORKER_AGENTS_DIRS.iter().map(|name| agents.join(name)));
+        }
+        for dir in &dirs {
+            if let Err(error) = std::fs::create_dir_all(dir) {
+                eprintln!("worker grant: cannot make {}: {error}", dir.display());
+            }
+        }
+        dirs
+    }
+
+    /// The agents journal files. Off macOS a sandbox binds real paths, so
+    /// only a file that exists is named there. A symlink is never named.
+    fn files(&self) -> Vec<String> {
+        let mut files: Vec<String> = Vec::new();
+        for agents in self.agents.iter().filter_map(|a| a.canonicalize().ok()) {
+            for name in WORKER_AGENTS_FILES {
+                let file = agents.join(name);
+                let named = match std::fs::symlink_metadata(&file) {
+                    Ok(meta) => meta.is_file(),
+                    Err(_) => cfg!(target_os = "macos"),
+                };
+                let token = file.to_string_lossy().into_owned();
+                if named && !files.contains(&token) {
+                    files.push(token);
+                }
+            }
+        }
+        files
+    }
+
+    /// Each protected path, as spelled under its real root and as resolved.
+    fn protected(&self) -> Vec<PathBuf> {
+        let under = |root: &PathBuf, names: &[&str]| -> Vec<PathBuf> {
+            let real = root.canonicalize().unwrap_or_else(|_| root.clone());
+            names
+                .iter()
+                .flat_map(|name| [Some(real.join(name)), real.join(name).canonicalize().ok()])
+                .flatten()
+                .collect()
+        };
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for state in &self.states {
+            paths.extend(under(state, PROTECTED_STATE));
+        }
+        for agents in &self.agents {
+            paths.extend(under(agents, PROTECTED_AGENTS));
+        }
+        paths
+    }
+
+    /// The candidates a worker may write: resolved, real folders, each once,
+    /// and none that holds or sits inside a protected path.
+    fn admit(&self, candidates: Vec<PathBuf>) -> Vec<String> {
+        let protected = self.protected();
+        let mut out: Vec<String> = Vec::new();
+        for resolved in candidates.iter().filter_map(|c| c.canonicalize().ok()) {
+            if !resolved.is_dir() {
+                continue;
+            }
+            if let Some(hit) = protected
+                .iter()
+                .find(|p| p.starts_with(&resolved) || resolved.starts_with(p))
+            {
+                eprintln!(
+                    "worker grant withheld: {} reaches {}",
+                    resolved.display(),
+                    hit.display()
+                );
+                continue;
+            }
+            let token = resolved.to_string_lossy().into_owned();
+            if !out.contains(&token) {
+                out.push(token);
+            }
+        }
+        out
+    }
+
+    /// `roots` with each one that reaches a protected path from inside a
+    /// state root replaced by the named grants.
+    fn narrow(&self, roots: Vec<String>) -> Vec<String> {
+        let protected = self.protected();
+        let states: Vec<PathBuf> = self
+            .states
+            .iter()
+            .filter_map(|state| state.canonicalize().ok())
+            .collect();
+        let mut out: Vec<String> = Vec::new();
+        for root in roots {
+            let real = Path::new(&root)
+                .canonicalize()
+                .unwrap_or_else(|_| PathBuf::from(&root));
+            let wide = states.iter().any(|state| real.starts_with(state))
+                && protected.iter().any(|path| path.starts_with(&real));
+            let named = if wide {
+                let mut named = self.admit(self.dirs());
+                named.extend(self.files());
+                named
+            } else {
+                vec![root]
+            };
+            for grant in named {
+                if !out.contains(&grant) {
+                    out.push(grant);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The grants a live thread already carries, cut to the named list. A row
+/// recorded before the list, and the policy echoed from its last turn, both
+/// still name the whole state root.
+pub(crate) fn narrow_state_roots(roots: Vec<String>) -> Vec<String> {
+    match crate::agents_config::state_dir(Path::new("/")) {
+        Some(state) => WorkerState::of(vec![state]).narrow(roots),
+        None => roots,
+    }
+}
+
+/// The agents journal files, for the harness lanes that take a file grant.
+pub(crate) fn worker_writable_files(cwd: &Path) -> Vec<String> {
+    WorkerState::at(cwd).files()
+}
+
+/// The write grants a worker spawned at `cwd` needs: the named state-root
+/// and agents-home folders, the cache, this spawn's plan directory, and the
+/// vault slice beside that plans directory (the parent that carries
+/// `decision-log.md` and the backlog docs). Absolute, deduplicated, existing
+/// only, in that order.
 pub fn worker_writable_dirs(cwd: &Path) -> Vec<String> {
-    let mut roots: Vec<PathBuf> = Vec::new();
-    roots.extend(crate::agents_config::state_dir(cwd));
+    let state = WorkerState::at(cwd);
+    let mut roots = state.dirs();
     let cache = crate::paths_cli::cache_home(cwd);
     if std::fs::create_dir_all(&cache).is_ok() {
         roots.push(cache);
-    }
-    roots.extend(
-        crate::claims_root::global_claims_dir().and_then(|d| d.parent().map(Path::to_path_buf)),
-    );
-    let home = crate::paths::AgentsHome::from_env();
-    for dir in [
-        home.registry_json().parent().map(Path::to_path_buf),
-        crate::agents_config::state_dir(cwd).map(|s| s.join("agents")),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if !roots.iter().any(|root| dir.starts_with(root)) {
-            roots.push(dir);
-        }
     }
     if let Some(plans) = crate::plans_path::plans_content_dir(cwd) {
         roots.push(plans.clone());
@@ -627,20 +827,7 @@ pub fn worker_writable_dirs(cwd: &Path) -> Vec<String> {
             }
         }
     }
-    let mut out: Vec<String> = Vec::new();
-    for cand in roots {
-        let Ok(resolved) = cand.canonicalize() else {
-            continue;
-        };
-        if !resolved.is_dir() {
-            continue;
-        }
-        let token = resolved.to_string_lossy().into_owned();
-        if !out.contains(&token) {
-            out.push(token);
-        }
-    }
-    out
+    state.admit(roots)
 }
 
 /// Publish the grants for the worker argv builders. An empty set CLEARS the
