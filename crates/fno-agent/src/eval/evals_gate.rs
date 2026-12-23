@@ -548,12 +548,67 @@ fn route_hash(repo: &Path) -> String {
     format!("{:08x}", hash >> 32)
 }
 
+/// One history row without its `reason`. That text is two thirds of a history
+/// past 100 MB, and no reader of these rows looks at it.
+struct HistoryLine(Value);
+
+impl<'de> Deserialize<'de> for HistoryLine {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Fields;
+        impl<'de> serde::de::Visitor<'de> for Fields {
+            type Value = HistoryLine;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a history row")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<HistoryLine, A::Error> {
+                let mut row = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "reason" {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    } else {
+                        row.insert(key, map.next_value()?);
+                    }
+                }
+                Ok(HistoryLine(Value::Object(row)))
+            }
+        }
+        deserializer.deserialize_map(Fields)
+    }
+}
+
 pub(crate) fn history_rows(history: &Path) -> Vec<Value> {
     std::fs::read_to_string(history)
         .unwrap_or_default()
         .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
+        .filter_map(|l| serde_json::from_str::<HistoryLine>(l).ok())
+        .map(|row| row.0)
         .collect()
+}
+
+/// The last row in the file that `wanted` accepts among the cohorts starting
+/// with `cohort`. It reads back from the end, so a pass that asks what ran
+/// last never parses the whole history.
+pub(crate) fn newest_row(
+    history: &Path,
+    cohort: &str,
+    wanted: impl Fn(&Value) -> bool,
+) -> Option<Value> {
+    let mut found = None;
+    crate::node_route::walk_lines_backward(history, u64::MAX, |line| {
+        if line.contains(cohort) {
+            found = serde_json::from_str::<HistoryLine>(line)
+                .ok()
+                .map(|row| row.0)
+                .filter(|row| row_cohort(row).starts_with(cohort) && wanted(row));
+        }
+        found.is_some()
+    });
+    found
 }
 
 fn row_cohort(row: &Value) -> &str {
@@ -1780,7 +1835,6 @@ fn head_leg(
     state: &mut State,
     slug: &str,
     prs: &[Pr],
-    rows: &OnceCell<Vec<Value>>,
     can_launch: bool,
     daily_usd: f64,
 ) -> String {
@@ -1844,6 +1898,8 @@ fn head_leg(
     // stamp this build could write, so it sorts oldest.
     due_heads.sort_by_key(|pr| state.queued_at.get(&pr.sha).copied().unwrap_or(i64::MIN));
     let mut note = "no head queued".to_string();
+    // One parse serves every due head, and a pass with none skips it.
+    let rows = OnceCell::new();
     for pr in due_heads {
         note = launch_head(
             p,
@@ -2238,22 +2294,22 @@ const NO_RESULT_PAGE: usize = 3;
 const STALL_S: i64 = 30 * 60;
 
 /// Epoch seconds of the newest graded gate row.
-fn last_gate_grade(rows: &[Value]) -> Option<i64> {
-    rows.iter()
-        .filter(|r| row_cohort(r).starts_with("gate-"))
-        .filter(|r| r.get("status").and_then(Value::as_str) == Some("graded"))
-        .filter_map(|r| r.get("ts").and_then(Value::as_str))
-        .filter_map(|ts| DateTime::parse_from_rfc3339(ts).ok())
-        .map(|t| t.timestamp())
-        .max()
+fn last_gate_grade(history: &Path) -> Option<i64> {
+    let graded_at = |row: &Value| {
+        let ts = row.get("ts").and_then(Value::as_str)?;
+        let graded = row.get("status").and_then(Value::as_str) == Some("graded");
+        graded.then(|| DateTime::parse_from_rfc3339(ts).ok())?
+    };
+    let row = newest_row(history, "gate-", |row| graded_at(row).is_some())?;
+    Some(graded_at(&row)?.timestamp())
 }
 
 /// Advances the drought clock. Returns the epoch the drought began once it
 /// passes `DROUGHT_S`, and whether a grade just cleared one.
-fn drought(state: &mut State, rows: &[Value], now: i64) -> (Option<i64>, bool) {
+fn drought(state: &mut State, history: &Path, now: i64) -> (Option<i64>, bool) {
     let mut cleared = false;
-    if let (Some(since), Some(graded)) = (state.ungraded_since, last_gate_grade(rows)) {
-        if graded >= since {
+    if let Some(since) = state.ungraded_since {
+        if last_gate_grade(history).is_some_and(|graded| graded >= since) {
             state.ungraded_since = None;
             cleared = true;
         }
@@ -2407,13 +2463,10 @@ fn tick_with(p: &Paths, d: &Deps, can_launch: bool) -> String {
     };
     let mut state = load_state(&p.state_dir);
     let main_note = main_leg(p, d, &mut state, can_launch, daily_usd);
-    // One parse serves the whole pass: the history runs past 100 MB. The first
-    // reader fills it, after the settle has dropped its own read.
-    let rows = OnceCell::new();
     let (head_note, disarm_notes) = match crate::stacked_base_stamp::origin_slug(p.repo, d.run) {
         Some(slug) => match open_prs(p, d, &slug) {
             Some(prs) => {
-                let note = head_leg(p, d, &mut state, &slug, &prs, &rows, can_launch, daily_usd);
+                let note = head_leg(p, d, &mut state, &slug, &prs, can_launch, daily_usd);
                 let disarms = disarm_sweep(p, d, &slug, &prs);
                 (note, disarms)
             }
@@ -2426,11 +2479,7 @@ fn tick_with(p: &Paths, d: &Deps, can_launch: bool) -> String {
         note.push_str("; ");
         note.push_str(&disarm_notes.join("; "));
     }
-    let (overdue, cleared) = drought(
-        &mut state,
-        rows.get_or_init(|| history_rows(p.history)),
-        d.now.timestamp(),
-    );
+    let (overdue, cleared) = drought(&mut state, p.history, d.now.timestamp());
     if let Some(since) = overdue {
         page_drought(p.repo, since, d.now.timestamp());
     } else if cleared {

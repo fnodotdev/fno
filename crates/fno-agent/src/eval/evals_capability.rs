@@ -136,6 +136,14 @@ pub(crate) fn tick(
         }
         _ => {}
     }
+    // Most passes end here, on the last leg row alone.
+    let last = crate::evals_gate::newest_row(leg.history, COHORT_PREFIX, |r| row_ts(r).is_some());
+    if last
+        .and_then(|row| row_ts(&row))
+        .is_some_and(|ts| (now - ts).num_days() < leg.window_days)
+    {
+        return "fresh";
+    }
     let rows = crate::evals_gate::history_rows(leg.history);
     let daily = crate::evals_gate::config_daily_usd(leg.repo);
     let lane = crate::evals_gate::config_lane(leg.repo);
