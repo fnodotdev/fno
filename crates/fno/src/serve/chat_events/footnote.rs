@@ -53,8 +53,6 @@ enum Record {
         tool_call_uid: String,
         child_session_id: String,
     },
-    #[serde(other)]
-    Other,
 }
 
 #[derive(Deserialize)]
@@ -71,7 +69,8 @@ enum Block {
 }
 
 #[derive(Deserialize)]
-struct UnknownRow {
+struct Head {
+    v: Option<u64>,
     #[serde(rename = "type")]
     kind: String,
 }
@@ -83,14 +82,48 @@ pub(super) struct FootnoteMapper {
 
 impl RowMapper for FootnoteMapper {
     fn map(&mut self, line: &str, _more: bool) -> Option<Vec<Mapped>> {
-        let Ok(row) = serde_json::from_str::<Row>(line) else {
-            return Some(vec![Mapped::new(None, unknown(line))]);
+        let raw =
+            serde_json::from_str::<Value>(line).unwrap_or_else(|_| Value::String(line.into()));
+        let Ok(head) = Head::deserialize(&raw) else {
+            return Some(vec![Mapped::new(None, unknown(raw))]);
+        };
+        let mapped = matches!(
+            head.kind.as_str(),
+            "user_input"
+                | "model_response"
+                | "tool_call"
+                | "tool_result"
+                | "compaction"
+                | "turn_context"
+                | "terminal"
+                | "child_session"
+        );
+        if head.v == Some(crate::footnote_transcript::SCHEMA_V)
+            && !mapped
+            && (crate::footnote_transcript::KNOWN_TYPES.contains(&head.kind.as_str())
+                || crate::footnote_transcript::LOG_TYPES.contains(&head.kind.as_str()))
+        {
+            return Some(Vec::new());
+        }
+        let Ok(row) = Row::deserialize(&raw) else {
+            return Some(vec![Mapped::new(None, unknown(raw))]);
         };
         let at = iso_ms(row.ts.as_deref());
         if row.v != crate::footnote_transcript::SCHEMA_V {
-            return Some(vec![Mapped::new(at, unknown(line))]);
+            return Some(vec![Mapped::new(at, unknown(raw))]);
         }
-        let bodies = match row.record {
+        Some(
+            self.bodies(row)
+                .into_iter()
+                .map(|body| Mapped::new(at, body))
+                .collect(),
+        )
+    }
+}
+
+impl FootnoteMapper {
+    fn bodies(&mut self, row: Row) -> Vec<ChatBody> {
+        match row.record {
             Record::User { text, origin } => vec![ChatBody::UserMessage {
                 id: row.id,
                 origin: if origin == "operator" {
@@ -170,34 +203,16 @@ impl RowMapper for FootnoteMapper {
                 },
                 task: None,
             }],
-            Record::Other => {
-                let kind = serde_json::from_str::<UnknownRow>(line)
-                    .map(|r| r.kind)
-                    .unwrap_or_default();
-                if crate::footnote_transcript::KNOWN_TYPES.contains(&kind.as_str())
-                    || crate::footnote_transcript::LOG_TYPES.contains(&kind.as_str())
-                {
-                    Vec::new()
-                } else {
-                    vec![unknown(line)]
-                }
-            }
-        };
-        Some(
-            bodies
-                .into_iter()
-                .map(|body| Mapped::new(at, body))
-                .collect(),
-        )
+        }
     }
 }
 
-fn unknown(line: &str) -> ChatBody {
+fn unknown(raw: Value) -> ChatBody {
     ChatBody::Unknown {
-        name: serde_json::from_str::<UnknownRow>(line)
+        name: Head::deserialize(&raw)
             .map(|r| r.kind)
             .unwrap_or_else(|_| "footnote_record".into()),
-        raw: serde_json::from_str(line).unwrap_or_else(|_| Value::String(line.into())),
+        raw,
     }
 }
 

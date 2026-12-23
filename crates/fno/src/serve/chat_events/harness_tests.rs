@@ -80,6 +80,14 @@ fn footnote_record_stream_maps_content_once_and_reconnects() {
     let rows = [
         ("header", serde_json::json!({"session_id": ID})),
         (
+            "usage",
+            serde_json::json!({"input_tokens": 12, "output_tokens": 4}),
+        ),
+        (
+            "heartbeat",
+            serde_json::json!({"state": "working", "pid": 123}),
+        ),
+        (
             "user_input",
             serde_json::json!({"text": "hello", "origin": "operator"}),
         ),
@@ -129,6 +137,10 @@ fn footnote_record_stream_maps_content_once_and_reconnects() {
     let roots = roots(dir.path());
     let mut reader = SessionReader::open(&key("footnote"), &roots, 0).unwrap();
     let events = reader.poll().unwrap();
+    assert!(events
+        .iter()
+        .take(events.len() - 1)
+        .all(|event| !matches!(event.body, ChatBody::Unknown { .. })));
     assert!(matches!(
         &events[0].body,
         ChatBody::UserMessage {
@@ -196,4 +208,13 @@ fn footnote_record_stream_maps_content_once_and_reconnects() {
         SessionReader::open(&child, &roots, 0),
         Err(ChatReadError::NotFound { .. })
     ));
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(project.join(format!("{ID}.jsonl")))
+        .unwrap();
+    writeln!(file, "{}", serde_json::json!({"v": 1, "id": "bad", "type": "user_input", "data": {"origin": "operator"}})).unwrap();
+    let malformed = reader.poll().unwrap();
+    assert!(
+        matches!(&malformed[..], [ChatEvent { body: ChatBody::Unknown { name, .. }, .. }] if name == "user_input")
+    );
 }
