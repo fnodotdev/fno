@@ -1041,6 +1041,8 @@ struct QuietPass<'a> {
     home: &'a AgentsHome,
     rows: &'a [Value],
     rulings: Vec<Value>,
+    /// Each ruling subject's node, resolved once per pass on first need.
+    numbers: std::cell::RefCell<std::collections::HashMap<String, Option<String>>>,
     help_parks: std::collections::HashMap<String, (i64, String)>,
     now: i64,
     claude_home: crate::claude_ask::ClaudeHome,
@@ -1102,6 +1104,7 @@ impl<'a> QuietPass<'a> {
             home,
             rows,
             rulings,
+            numbers: Default::default(),
             help_parks,
             now,
             claude_home,
@@ -1152,6 +1155,13 @@ impl<'a> QuietPass<'a> {
             node,
             sid,
             rulings: &self.rulings,
+            resolve: &|token| {
+                self.numbers
+                    .borrow_mut()
+                    .entry(token.to_string())
+                    .or_insert_with(|| crate::numbers::resolve_node(token))
+                    .clone()
+            },
             settle_watches: &self.settle_watches,
             watches: &self.watches,
             person_parks: &self.person_parks,
@@ -1451,6 +1461,7 @@ struct QuietGuards<'a> {
     node: &'a str,
     sid: &'a str,
     rulings: &'a [Value],
+    resolve: &'a dyn Fn(&str) -> Option<String>,
     settle_watches: &'a [super::SettleWatch],
     watches: &'a [crate::watch_expiry::Evidence],
     person_parks: &'a std::collections::HashSet<String>,
@@ -1464,6 +1475,7 @@ impl QuietGuards<'_> {
             node,
             sid,
             rulings,
+            resolve,
             settle_watches,
             watches,
             person_parks,
@@ -1480,11 +1492,12 @@ impl QuietGuards<'_> {
         // decides when the work resumes. A closed node keeps its
         // stop-and-free-seat ritual.
         if closed.is_none()
-            && crate::gc::paused_reason(
+            && crate::gc::paused_reason_with(
                 node,
                 field("status").unwrap_or(""),
                 field("project"),
                 rulings,
+                resolve,
             )
             .is_some()
         {

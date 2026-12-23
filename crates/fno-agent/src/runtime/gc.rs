@@ -127,11 +127,27 @@ pub fn paused_reason(
     project: Option<&str>,
     rulings: &[serde_json::Value],
 ) -> Option<String> {
+    paused_reason_with(node, status, project, rulings, &|token| {
+        crate::numbers::resolve_node(token)
+    })
+}
+
+/// [`paused_reason`] over the caller's number resolver, for a pass that asks
+/// about many nodes over one ruling set.
+pub(crate) fn paused_reason_with(
+    node: &str,
+    status: &str,
+    project: Option<&str>,
+    rulings: &[serde_json::Value],
+    resolve: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
     // An `idea` node stays live: a planner works one before it moves on.
     if matches!(status, "deferred" | "superseded") {
         return Some(format!("node {node} {status}"));
     }
-    if let Some((id, _)) = crate::codex_watch::quiet::parked_by_newest_ruling_text(rulings, node) {
+    if let Some((id, _)) =
+        crate::codex_watch::quiet::parked_by_newest_ruling_text_with(rulings, node, resolve)
+    {
         return Some(format!("node {node} parked by {id}"));
     }
     let project = project.filter(|p| !p.is_empty())?;
