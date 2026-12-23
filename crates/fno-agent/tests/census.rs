@@ -162,9 +162,10 @@ fn footprint_names_a_tokenless_terminal_row_and_still_reads() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
     let payload: Value = serde_json::from_slice(&out.stdout).expect("JSON payload");
-    assert!(payload["fleet_cpu_cores"].is_number(), "{payload}");
-    assert_eq!(payload["unjudged_rows"][0]["name"], "leftover-row");
-    assert_eq!(payload["unjudged_rows"][0]["pid"], pid);
-    let gap = payload["attribution_gap"].as_str().unwrap_or("");
+    let at = |path: &str| payload.pointer(path).cloned().unwrap_or_default();
+    assert!(at("/fleet_cpu_cores").is_number(), "{payload}");
+    assert_eq!(at("/unjudged_rows/0/name"), "leftover-row", "{payload}");
+    assert_eq!(at("/unjudged_rows/0/pid"), pid, "{payload}");
+    let gap = at("/attribution_gap").to_string();
     assert!(gap.contains("leftover-row"), "{payload}");
 }
