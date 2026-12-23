@@ -273,10 +273,15 @@ source "$REPO_ROOT/scripts/lib/store-bin.sh"
 # The sandbox's own project journal, where the nudge writer lands. The smoke
 # runner pins FNO_EVENTS_PATH to a journal outside this sandbox, and the
 # resolver honors that pin while the writer does not.
-JOURNAL=$(cd "$SBX" && env -u FNO_EVENTS_PATH "$AGENTS_BIN" state path events)
-# clear_events deletes this journal's store, so it must be the sandbox's own.
-[[ "$JOURNAL" == "$SBX"/* ]] || { echo "FAIL: project journal escaped its sandbox: $JOURNAL" >&2; exit 1; }
-events_has() { "$ROWS_BIN" doctor event rows --events "$JOURNAL" 2>/dev/null | jq -r '.[]' 2>/dev/null | grep -q "\"type\":\"$1\""; }
+project_journal() {
+  local journal
+  journal=$(cd "$1" && env -u FNO_EVENTS_PATH "$AGENTS_BIN" state path events)
+  # clear_events deletes a journal's store, so it must be the sandbox's own.
+  [[ "$journal" == "$SBX"/* ]] || { echo "FAIL: project journal escaped its sandbox: $journal" >&2; return 1; }
+  printf '%s\n' "$journal"
+}
+JOURNAL=$(project_journal "$SBX") || exit 1
+events_has() { "$ROWS_BIN" doctor event rows --events "${2:-$JOURNAL}" 2>/dev/null | jq -r '.[]' 2>/dev/null | grep -q "\"type\":\"$1\""; }
 
 # Clear the journal AND the physical store. The state-root layout relocates
 # events.db to db/events.db (docs/state-root-layout.tsv), so a legacy-path rm
@@ -583,7 +588,10 @@ assert_contains "AC26: refusal NAMES the foreign pid" "$OUT" "$FPID"
 assert_contains "AC26: refusal names the owning row" "$OUT" 't-foreign-probe'
 assert_contains "AC26: refusal is a refusal" "$OUT" 'REFUSED'
 assert_absent "AC26: refusal never advises a commit" "$OUT" 'commit it now'
-events_has context_flush_refused && ok "AC26: context_flush_refused event emitted" || bad "AC26: no context_flush_refused event"
+# The hook ran inside FLUSH_REPO, a repo of its own, so its row is in that
+# repo's journal and not in the sandbox's.
+FLUSH_JOURNAL=$(project_journal "$FLUSH_REPO") || exit 1
+events_has context_flush_refused "$FLUSH_JOURNAL" && ok "AC26: context_flush_refused event emitted" || bad "AC26: no context_flush_refused event"
 
 # Latch separation: the refusal touched the FOREIGN latch and left the flush
 # latch unconsumed, so the real nudge can still fire once the writer leaves.
