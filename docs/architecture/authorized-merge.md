@@ -93,6 +93,7 @@ Every worker can write `db/`, so a merge grant, a PR link or a user ruling found
 
 - A sandboxed worker's user ruling is refused, and nothing is recorded. The worker mails its lead the user's exact words.
 - The store keeper and the drain of queued rulings never write the trust store. Both read rows that a worker can write.
+- A review attestation, its read receipt and a finding resolve land in the `reviews` table. Each row has columns for its repo, node, branch, head and session. A reader matches on the columns and takes the verdict from the envelope. So the store refuses an envelope that names another subject than its columns.
 - A worker can write a question page and an answer row. A program that replays one closes the question and records no trusted ruling. `fno inbox outstanding clear --unproven` marks the replay.
 - `fno doctor update` copies the older rows once and prints each one. A grant with no launch record is left out. If the journal and the graph hold different words, the ruling is left out. `fno do state trust-copy --again` repeats the copy.
 

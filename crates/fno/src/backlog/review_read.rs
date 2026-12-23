@@ -303,6 +303,27 @@ fn write_receipt(receipt: &Receipt) -> bool {
         .is_ok()
 }
 
+/// The same receipt where no worker can write it.
+fn trust_receipt(receipt: &Receipt) {
+    // The read the attestation uses, so one review carries one repo name.
+    let repo = git_text(&["config", "--get", "remote.origin.url"])
+        .and_then(|url| crate::repo_identity::repo_identity_from_remote_url(&url));
+    let envelope = serde_json::json!({
+        "ts": chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        "type": "review_receipt",
+        "data": {
+            "head_sha": receipt.head, "branch": receipt.branch,
+            "attester_session_id": receipt.session, "base": receipt.base,
+            "base_branch": receipt.base_branch, "diff_sha256": receipt.diff_sha256,
+        },
+    });
+    let event_id = format!(
+        "review_receipt:{}:{}:{}",
+        receipt.head, receipt.session, receipt.diff_sha256
+    );
+    fno_agent::trust_store::record_review(&event_id, repo.as_deref(), None, &envelope);
+}
+
 const HELP: &str = "Usage: fno do review read
 
   Print the whole diff this review round must read, then record a receipt for
@@ -363,6 +384,7 @@ pub fn run(args: &[OsString]) -> i32 {
         eprintln!("error: the diff was served but the receipt could not be recorded");
         return 3;
     }
+    trust_receipt(&receipt);
     eprintln!(
         "receipt: head {} base {} files {} sha256 {} branch {}",
         receipt.head,
