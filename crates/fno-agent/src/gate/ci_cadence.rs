@@ -146,6 +146,17 @@ pub(crate) fn decide(
     if payload.get("verdict").and_then(Value::as_str) != Some("red") || failing.is_empty() {
         return Verdict::Pending;
     }
+    // The ci-required aggregate only sums up the rows beside it, so a red
+    // with other failing rows is judged on those.
+    let named: Vec<&(String, Option<u64>)> = failing
+        .iter()
+        .filter(|(name, _)| name != crate::pr_status::AGGREGATE_JOB)
+        .collect();
+    let failing: Vec<&(String, Option<u64>)> = if named.is_empty() {
+        failing.iter().collect()
+    } else {
+        named
+    };
     // An outside hold: every failing check names a row whose fix lands
     // outside this PR. Cancelling the head's own runs would stop the tests
     // that are not the problem, and waking the pusher to "fix it" is advice
