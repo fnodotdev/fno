@@ -13,7 +13,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::binding::{bind_pr_rows, repair_docs_twin_primary, DocsTwinRepair};
+use super::binding::{bind_pr_rows, links_are_stored, repair_docs_twin_primary, DocsTwinRepair};
 use super::closures::{
     cascade_close_contained, strandable_contained_ids, strandable_epic_ids, strandable_orphan_ids,
     sweep_close_done_epics, sweep_close_stranded_contained, sweep_reparent_stranded_orphans,
@@ -483,6 +483,7 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
     // The promise gate + reopen guard partition the closeable set.
     clock.enter("promise-gate");
     let verdicts = SharedVerdicts::new(&prove_it_verdict_rows);
+    let probe_tree = crate::gate::probe_root::keep_tree();
     let (gated, mut promise_held, promise_warnings, reopen_expired) = promise_gate_leg(
         &sweep.closeable,
         &entries,
@@ -539,6 +540,7 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
             &verdicts,
         )
     });
+    drop(probe_tree);
     for (pid, verdict) in rollup_verdicts.iter().filter(|(_, v)| !v.satisfied()) {
         let outcome = match verdict.outcome {
             PromiseOutcome::Unmet => "promise_unmet",
@@ -911,6 +913,11 @@ fn bind_claims(
     repo: Option<&str>,
     dry_run: bool,
 ) -> (Option<String>, Vec<String>) {
+    // Each sweep meets every merged PR whose node is held open. Its link was
+    // stored long ago, and the write below reads and compares the whole graph.
+    if links_are_stored(entries, claims, pr_number, pr_url, repo) {
+        return (None, Vec::new());
+    }
     // A claimed node carrying old-name refs binds through the rename alias,
     // not a cross-repo refusal: the plain comparison reads a pre-rename url
     // as a foreign repo.
@@ -1205,6 +1212,7 @@ fn partition_and_probe(
     // dry run gathers nothing (a preview mutates nothing and owes nothing).
     let mut owed_evidence: Vec<(String, Value)> = Vec::new();
     let mut owed_failures: Vec<Value> = Vec::new();
+    let mut answering: HashMap<String, bool> = HashMap::new();
     if !dry_run {
         for (successor_id, successor) in successors_owing_verification(entries) {
             let Some(pr) = successor.get("pr_number").and_then(Value::as_i64) else {
@@ -1216,7 +1224,7 @@ fn partition_and_probe(
             } else {
                 None
             };
-            match super::merge_state::query_pr_merge_state(pr, repo.as_deref(), cwd, true) {
+            match super::merge_state::query_owed_pr(pr, repo.as_deref(), cwd, &mut answering) {
                 Err(e) => {
                     // The incident's hint: remedy_for's not_found arm tells
                     // the reader to repair pr_url by hand, which is how a

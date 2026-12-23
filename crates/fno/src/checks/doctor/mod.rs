@@ -425,10 +425,7 @@ fn usage_error(message: &str) -> i32 {
 fn stall_event_journals() -> Vec<std::path::PathBuf> {
     let mut live: Vec<std::path::PathBuf> = vec![
         report::global_events_path(),
-        match std::env::var_os("FNO_AGENT_HOME") {
-            Some(home) => std::path::PathBuf::from(home).join("events.jsonl"),
-            None => report::home_dir().join(".fno/agents/events.jsonl"),
-        },
+        report::agents_events_path(),
         report::project_events_path(),
     ];
     let mut out: Vec<std::path::PathBuf> = Vec::new();

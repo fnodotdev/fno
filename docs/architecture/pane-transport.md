@@ -83,12 +83,12 @@ The outcome vocabulary is the command's own exit codes: `submitted`, `delivered`
 The query the row exists to answer, given a worker's registry name or session id:
 
 ```bash
-RIPGREP_CONFIG_PATH= rg '"lane":"pane-send"' ~/.fno/agents/events.jsonl | RIPGREP_CONFIG_PATH= rg '<worker-name-or-id>'
+fno doctor event rows --events ~/.fno/agents/events.jsonl --type agent_raw_inject | jq -r '.[]' | RIPGREP_CONFIG_PATH= rg '"lane":"pane-send"' | RIPGREP_CONFIG_PATH= rg '<worker-name-or-id>'
 ```
 
 Each hit names `source` (who dispatched), `payload` (what was sent, first 512 chars) and `ts`. The `RIPGREP_CONFIG_PATH=` prefix matters: rg honors a user config file, and a load-bearing scripted read must not inherit one. To search the recipient's own transcript instead, add `-uu` the same way. A plain `rg` over `~/.claude/projects` can return zero for a string that is present. That convention lives in `AGENTS.md`. This doc points at it rather than restating it.
 
-The full field contract is `agent_raw_inject` in `cli/src/fno/events/schema.yaml`.
+The full field contract is `agent_raw_inject` in `crates/fno-agent/src/runtime/event_store/schema.yaml`.
 
 ## `fno agent mail send --force`, and why it stays opt-in
 
@@ -140,7 +140,7 @@ That last one refused the spawn for a while, and it was wrong twice over. The ma
 
 So this helper never refuses a spawn. It owes the caller an honest sidecar or none, and it has no stake in the work being launched.
 
-Note what this does and does not cover. Because the seed usually rides in on argv, `_send_source` (`cli/src/fno/agents/mux_spawn.py`) returns `preloaded` for an empty payload, and the `pane send --text payload --submit` arm is the RECOVERY path. So enveloping `pane send` covers every pane drive and the seed's recovery arm. The sidecar is what covers the common seed path.
+Note what this does and does not cover. Because the seed usually rides in on argv, `submit_after_trust` (`crates/fno-agent/src/spawn/pane_spawn/readiness.rs`) records `preloaded` for an empty payload, and the `pane send --text payload --submit` arm is the RECOVERY path. So enveloping `pane send` covers every pane drive and the seed's recovery arm. The sidecar is what covers the common seed path.
 
 ## Re-pointing a live worker's route
 

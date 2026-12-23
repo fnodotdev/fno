@@ -104,3 +104,47 @@ fn a_canonical_checkout_on_a_feature_branch_is_probed_in_place() {
     let root = resolve(&canonical);
     assert_eq!(root.path(), canonical.as_path());
 }
+
+#[test]
+fn probe_lists_in_one_scope_share_a_clean_tree_until_a_reset_fails() {
+    let (_tmp, seed, canonical) = repo_with_origin();
+    commit_file(&seed, ".gitignore", "built");
+    git(&seed, &["push", "-q", "origin", "main"]);
+    let scope = keep_tree();
+    let first = resolve(&canonical);
+    let dir = first.path().to_path_buf();
+    // What one list can leave: an edit, a commit, a branch, an ignored file.
+    std::fs::write(dir.join("base.md"), "edited").unwrap();
+    std::fs::write(dir.join("built"), "output").unwrap();
+    git(&dir, &["checkout", "-q", "-b", "left"]);
+    git(&dir, &["config", "user.email", "t@t"]);
+    git(&dir, &["config", "user.name", "t"]);
+    commit_file(&dir, "stray.md", "stray");
+    drop(first);
+
+    commit_file(&seed, "merged.md", "landed since");
+    git(&seed, &["push", "-q", "origin", "main"]);
+    let second = resolve(&canonical);
+    assert_eq!(second.path(), dir.as_path(), "one tree for both lists");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("base.md")).unwrap(),
+        "base"
+    );
+    assert!(!dir.join("built").exists() && !dir.join("stray.md").exists());
+    assert!(
+        dir.join("merged.md").exists(),
+        "each list reads origin as it is"
+    );
+    git(&canonical, &["cat-file", "-e", "left:stray.md"]);
+
+    std::fs::remove_file(dir.join(".git")).unwrap();
+    drop(second);
+    let third = resolve(&canonical);
+    assert_ne!(third.path(), dir.as_path(), "a failed reset drops the tree");
+    assert!(!dir.exists());
+    let last = third.path().to_path_buf();
+    drop(third);
+    assert!(last.exists());
+    drop(scope);
+    assert!(!last.exists(), "the scope removes its tree");
+}

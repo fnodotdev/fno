@@ -92,7 +92,7 @@ The gated table: one row per arm the readout can show. The scheduler cell is the
 | `merged_not_live` | `daemon` | `fno agent internal runtime daemon` | installs the CI-published build and restarts the daemon when a merged crates/ change stays out of the deployed build for one publish cycle and the daemon has been up 2 hours | 600 s |
 | `board_render` | `daemon` | `fno agent internal runtime daemon` | renders graph.md plus every configured board target once per moved store version, the render-views command bounded at 300 s | 300 s |
 | `team_ledger` | `daemon` | `fno agent internal runtime daemon` | renders rundown.html | 300 s |
-| `lead_eval` | `daemon` | `fno agent internal runtime daemon` | writes missing eval parts for ended Claude leads | 600 s |
+| `lead_eval` | `daemon` | `fno agent internal runtime daemon` | writes missing eval parts for ended Claude leads | 600 s, and at least 2 h after a pass |
 | `question_judge` | `daemon` | `fno agent internal runtime daemon` | reads a batch of open questions against the record with a one-shot reader and writes shadow verdicts when `questions.judge.enabled` is on | 3600 s |
 | `attention` | `daemon` | `fno agent internal runtime daemon` | selects attention rows into the status payload | 30 s |
 | `notice_route` | `daemon` | `fno agent internal runtime daemon` | routes reconcile warnings to the owning lead and folds repeated failures into one node | 300 s |

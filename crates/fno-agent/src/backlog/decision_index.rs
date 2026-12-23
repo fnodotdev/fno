@@ -573,10 +573,28 @@ pub fn default_store_live_for_subject(subject: &str) -> Option<Index> {
     live_where(|s| s == subject)
 }
 
-/// `default_store_live_for_subject` matching the subject case-insensitively,
-/// the comparison the merge-freeze lift reads with.
-pub fn default_store_live_for_subject_ci(subject: &str) -> Option<Index> {
-    live_where(|s| s.eq_ignore_ascii_case(subject))
+/// What the store says at a few subjects, compared case-insensitively. A
+/// retraction outlives the ruling it retired, so it has its own list.
+pub(crate) struct SubjectRows {
+    pub(crate) live: Index,
+    pub(crate) retractions: Vec<Value>,
+}
+
+/// Cut the store's rows to `subjects`.
+pub(crate) fn rows_at(rows: Vec<Value>, damaged: usize, subjects: &[&str]) -> SubjectRows {
+    let named = |row: &Value| {
+        row.get(de::SUBJECT)
+            .and_then(Value::as_str)
+            .is_some_and(|s| subjects.iter().any(|want| s.eq_ignore_ascii_case(want)))
+    };
+    let retractions = rows
+        .iter()
+        .filter(|row| crate::law_match::is_retraction_row(row) && named(row))
+        .cloned()
+        .collect();
+    let mut live = derive_rows(rows, damaged);
+    live.rows.retain(named);
+    SubjectRows { live, retractions }
 }
 
 fn live_where(keep: impl Fn(&str) -> bool) -> Option<Index> {
@@ -1414,7 +1432,8 @@ mod tests {
         fs::write(
             &archive,
             format!(
-                "{{\"type\":\"operator_decision\",\"ts\":\"2026-09-11T00:00:00Z\",\"data\":{{\"decision_id\":\"d-gone0002\",\"subject\":\"topic-gone\",\"decision\":\"Ruling.\",\"authority_source\":\"operator\"}}}}\n"
+                "{{\"type\":\"operator_decision\",\"ts\":\"2026-09-11T00:00:00Z\",\"data\":{{\"decision_id\":\"d-gone0002\",\"subject\":\"topic-gone\",\"decision\":\"Ruling.\",\"authority_source\":\"operator\"}}}}\n\
+                 {{\"type\":\"decision_retracted\",\"ts\":\"2026-09-12T00:00:00Z\",\"data\":{{\"retraction_id\":\"r-gone0002\",\"target_decision_id\":\"d-gone0002\",\"subject\":\"topic-gone\",\"authority_source\":\"operator\"}}}}\n"
             ),
         )
         .expect("writes");
@@ -1435,6 +1454,10 @@ mod tests {
             vec!["d-gone0002", "d-keep0001"],
             "the archive joins back"
         );
+        let gone = crate::backlog::decisions_cache::at_subjects_in(&graph, &jsonl, &["Topic-Gone"])
+            .expect("reads");
+        assert!(gone.live.rows.is_empty());
+        assert_eq!(gone.retractions.len(), 1, "an archived retraction counts");
     }
 
     #[test]
