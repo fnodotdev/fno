@@ -1260,6 +1260,7 @@ fn the_shared_rows_pick_the_workers_the_store_read_acts_on() {
             session("s-4", "execute", json!("2026-12-23T11:00:00Z")),
             session("s-5", "execute", Value::Null),
             open("s-6"),
+            open("s-1"),
         ]}),
         json!({"id": "x-a005", "status": "ready", "sessions": [
             {"phase": "review", "harness": "codex", "session_id": "s-7",
@@ -1273,13 +1274,7 @@ fn the_shared_rows_pick_the_workers_the_store_read_acts_on() {
     // Today's pass read, and the shared rows the pass now picks from.
     let today = store_rows(&graph, None).unwrap();
     let shared = graph_snapshot::advisory(|| graph_snapshot::working_rows(&graph)).unwrap();
-    let candidates = scope_sessions(&shared);
-    let nodes: Vec<String> = candidates
-        .values()
-        .map(|scoped| scoped.node.clone())
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let nodes = acting_nodes(&shared, |_| true);
     let acted_on = scope_sessions(&store_rows(&graph, Some(nodes)).unwrap());
     assert_eq!(acted_on, scope_sessions(&today));
     for sid in ["s-1", "s-2", "s-6"] {

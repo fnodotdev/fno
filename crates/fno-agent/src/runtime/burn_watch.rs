@@ -1610,6 +1610,22 @@ fn store_rows(graph: &Path, ids: Option<Vec<String>>) -> Option<Vec<Value>> {
     .ok()
 }
 
+/// Every node a live session is open on, not only the one the scope map
+/// keeps when a session sits on two: the store read decides which of them
+/// still holds it.
+fn acting_nodes(rows: &[Value], live: impl Fn(&str) -> bool) -> Vec<String> {
+    rows.iter()
+        .filter_map(|row| {
+            scope_sessions(std::slice::from_ref(row))
+                .into_iter()
+                .find(|(sid, _)| live(sid.as_str()))
+                .map(|(_, scoped)| scoped.node)
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 /// The pass body, behind `maybe_tick`'s cadence gate. `runner` and
 /// `busy_for` are injected so tests stage the world; `claims_root` injects
 /// the claims store the pass folds, `None` for the machine default.
@@ -1672,13 +1688,7 @@ fn run_pass(
             live.entry(sid).or_insert(entry);
         }
     }
-    let acting: Vec<String> = candidates
-        .iter()
-        .filter(|(sid, _)| live.contains_key(*sid))
-        .map(|(_, scoped)| scoped.node.clone())
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let acting = acting_nodes(&shared, |sid| live.contains_key(sid));
     let rows = if acting.is_empty() {
         Vec::new()
     } else {
