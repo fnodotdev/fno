@@ -539,7 +539,7 @@ fn rows_by_id_answers_from_the_shared_rows() {
         json!("not a row"),
     ]);
     let view = RowsById::new(rows.clone());
-    assert!(std::ptr::eq(view.get("x-a").unwrap(), &rows[2]));
+    assert!(std::ptr::eq(view.get("x-a").unwrap(), rows.get(2).unwrap()));
     assert!(view.get("").is_none());
     assert!(view.get("x-missing").is_none());
     assert_eq!(std::sync::Arc::strong_count(&rows), 2);
