@@ -8481,7 +8481,7 @@
     },
     {
      "value": "wake",
-     "doc": "report, plus resume positively stalled sessions"
+     "doc": "report, plus restart a session that is stuck on a 429 or signed out"
     },
     {
      "value": "handoff",
