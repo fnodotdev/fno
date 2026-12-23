@@ -131,14 +131,6 @@ impl Job {
             String::from_utf8_lossy(&out.stderr).trim()
         )))
     }
-
-    /// The same removal, for a person to type.
-    fn rm_line(&self) -> String {
-        let root = self.root.as_ref().map_or_else(String::new, |root| {
-            format!("CLAUDE_CONFIG_DIR={} ", root.display())
-        });
-        format!("{root}claude rm {}", self.short)
-    }
 }
 
 /// What is left of the old job when a step fails.
@@ -554,9 +546,9 @@ fn bring_back(home: &AgentsHome, step: &Move, why: &StepError, old: OldJob) -> i
                 if let Err(e) = step.job.remove() {
                     eprintln!(
                         "fno agent resume: {name} is STOPPED: it was not moved, and the job of \
-                         the failed launch could not be removed ({e}). First run: {}. {}",
-                        step.job.rm_line(),
-                        row_says(home, step)
+                         the failed launch could not be removed ({e}). A plain resume cannot \
+                         start beside it. This removes it and starts the old route: {}",
+                        old_route_line(step)
                     );
                     return LEFT_STOPPED_EXIT;
                 }
@@ -580,17 +572,33 @@ fn bring_back(home: &AgentsHome, step: &Move, why: &StepError, old: OldJob) -> i
     LEFT_STOPPED_EXIT
 }
 
+/// The command that clears a leftover job and starts the old route.
+fn old_route_line(step: &Move) -> String {
+    let was = &step.was;
+    let route = match (
+        &was.route_settings_path,
+        &was.provider,
+        &was.requested_model,
+    ) {
+        (Some(_), Some(provider), Some(model)) => format!("'{provider}/{model}'"),
+        _ => "<provider/model>".to_string(),
+    };
+    format!("fno agent session resume {} --route {route}", step.name)
+}
+
 /// What the row names now, read back, and what a plain resume does with it.
 fn row_says(home: &AgentsHome, step: &Move) -> String {
-    let resume = format!("fno agent session resume {}", step.name);
     match registry_row(home, &step.session_id).map(|row| RouteFields::of(&row)) {
-        Ok(row) if row == step.was => {
-            format!("Its row names the old route, and a plain resume starts it there: {resume}")
-        }
+        Ok(row) if row == step.was => format!(
+            "Its row names the old route, and a plain resume starts it there: fno agent session \
+             resume {}",
+            step.name
+        ),
         Ok(_) => format!(
-            "Its row could not be written back and names {}, so do not use a plain resume. Name \
-             the old route: {resume} --route <provider/model>",
-            step.route
+            "Its row could not be written back and names {}, so do not use a plain resume. This \
+             starts the old route: {}",
+            step.route,
+            old_route_line(step)
         ),
         Err(_) => "It has no readable row".to_string(),
     }
