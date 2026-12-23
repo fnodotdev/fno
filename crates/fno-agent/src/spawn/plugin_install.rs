@@ -515,7 +515,8 @@ pub fn staged_rev() -> Option<String> {
 /// stage's commit.
 fn mixed_pair(source_dir: &Path, stage_head: Option<&str>, binary_crates: &str) -> Option<String> {
     let staged = stage_head?;
-    let args = ["git", "log", "-1", "--format=%H", staged, "--", "crates/"];
+    // `:/` reads from the top of the repo: the pinned source is its cli/ dir.
+    let args = ["git", "log", "-1", "--format=%H", staged, "--", ":/crates/"];
     let stage_crates = run_checked(&args.map(String::from), Some(source_dir)).ok()?;
     if stage_crates.is_empty() || binary_crates == "unknown" || stage_crates == binary_crates {
         return None;
@@ -4674,13 +4675,15 @@ mod tests {
             live: true,
         }];
 
-        let (report, _) = check_roots_report(&live, Vec::new(), &source, &revs[0]);
+        // The pinned source is a folder inside the repo, never its root.
+        let pinned = source.join("hooks");
+        let (report, _) = check_roots_report(&live, Vec::new(), &pinned, &revs[0]);
         assert_eq!(report.roots[0].check.status, "fresh");
         let blocker = report.roots[0].blocker.as_deref().expect("a mixed pair");
         assert!(blocker.contains(&revs[0][..12]), "{blocker}");
         assert!(blocker.contains(&revs[1][..12]), "{blocker}");
 
-        let (report, _) = check_roots_report(&live, Vec::new(), &source, &revs[1]);
+        let (report, _) = check_roots_report(&live, Vec::new(), &pinned, &revs[1]);
         assert_eq!(report.roots[0].blocker, None);
         let _ = fs::remove_dir_all(&base);
     }
