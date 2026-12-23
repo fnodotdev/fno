@@ -2041,10 +2041,12 @@ pub async fn run_supervisor(
             missions: receipt_missions,
             skip_reason: receipt_reason,
             failure: resolve_failure,
-        } = resolve_targets_report(
-            &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-            &crate::paths::AgentsHome::from_env().registry_json(),
-        );
+        } = crate::gc_sweep::graph_snapshot::advisory(|| {
+            resolve_targets_report(
+                &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+                &crate::paths::AgentsHome::from_env().registry_json(),
+            )
+        });
         // Re-sync the cap every recheck so `fno config set` lands without a
         // daemon restart. With no targets there is nothing to gate.
         if let Some(cap) = targets.iter().map(|t| t.max_concurrent).max() {
@@ -2220,10 +2222,12 @@ async fn mission_drain_loop(
         // supervisor will not respawn it). The position in this list (already
         // scope-ordered) names the rotation in the tick's detail row; a lone
         // territory prints no `(1 of 1)` - that reads as a fault, not a count.
-        let all = resolve_targets(
-            &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-            &crate::paths::AgentsHome::from_env().registry_json(),
-        );
+        let all = crate::gc_sweep::graph_snapshot::advisory(|| {
+            resolve_targets(
+                &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+                &crate::paths::AgentsHome::from_env().registry_json(),
+            )
+        });
         let Some(pos) = all.iter().position(|t| territory_key(t) == key) else {
             break;
         };

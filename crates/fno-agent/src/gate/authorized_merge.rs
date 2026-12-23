@@ -772,6 +772,7 @@ fn decide_with_warnings<P: Probes>(
     warnings: &mut Vec<Warning>,
     judgment_policy: JudgmentPolicy,
 ) -> Result<Authorized, Outcome> {
+    let _exact = crate::gc_sweep::graph_snapshot::exact();
     let cwd = request.cwd.as_path();
     let facts = probes
         .pr_facts(cwd, request.pr)
@@ -3502,32 +3503,30 @@ fn node_binding_entries(graph_path: &Path, facts: &PrFacts) -> Option<Vec<Value>
     Some(entries)
 }
 
-/// The light projection is the same for every PR in a pass, so the daemon
-/// reads it once per graph change (the shared snapshot) instead of once per
-/// open PR and probe.
+/// The projection borrows the shared source. Exact callers require a full
+/// token match; advisory callers reuse its bounded-age rows.
 pub(crate) fn node_projection(
     graph_path: &Path,
 ) -> Result<std::sync::Arc<Vec<Value>>, crate::graph_store::StoreError> {
-    static PROJECTION: crate::gc_sweep::graph_snapshot::Snapshot<std::sync::Arc<Vec<Value>>> =
-        crate::gc_sweep::graph_snapshot::Snapshot::new();
-    PROJECTION.get_or_read(
-        crate::gc_sweep::graph_snapshot::token(graph_path, &[]),
-        || {
-            crate::graph_store::read_rows_where(
-                graph_path,
-                &crate::backlog::RowQuery {
-                    fields: Some(
-                        ["id", "cwd", "project", "tags", "status"]
-                            .iter()
-                            .map(|s| s.to_string())
-                            .collect(),
-                    ),
-                    ..Default::default()
-                },
-            )
-            .map(std::sync::Arc::new)
-        },
-    )
+    let fields = ["id", "cwd", "project", "tags", "status"];
+    let rows = crate::gc_sweep::graph_snapshot::working_rows(graph_path).map_err(|error| {
+        crate::graph_store::StoreError::Unreadable(graph_path.display().to_string(), error.0)
+    })?;
+    Ok(std::sync::Arc::new(
+        rows.iter()
+            .map(|row| {
+                Value::Object(
+                    fields
+                        .iter()
+                        .filter_map(|field| {
+                            row.get(*field)
+                                .map(|value| ((*field).to_string(), value.clone()))
+                        })
+                        .collect(),
+                )
+            })
+            .collect(),
+    ))
 }
 
 /// Full rows of every node the PR binds to: the nodes whose pull_requests

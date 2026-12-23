@@ -254,7 +254,7 @@ fn the_store_key_moves_on_a_decision_or_a_certificate_and_on_no_other_graph_writ
 }
 
 #[test]
-fn cached_closure_keeps_a_newly_closed_hold_and_unreadable_graph_keeps_holds() {
+fn advisory_closure_reuses_rows_but_exact_reads_observe_closure() {
     let dir = tempfile::tempdir().unwrap();
     let graph = dir.path().join("graph.json");
     let hold = || crate::decision_index::Index {
@@ -264,12 +264,14 @@ fn cached_closure_keeps_a_newly_closed_hold_and_unreadable_graph_keeps_holds() {
         damaged: 0,
     };
     let mut unreadable = hold();
-    crate::decision_index::drop_expired_cached(&mut unreadable, &graph);
+    crate::decision_index::drop_expired(&mut unreadable, &graph);
     assert_eq!(unreadable.rows.len(), 1);
     let node = json!({"id": "x-0001", "slug": "x-0001", "title": "n", "type": "feature", "status": "idea", "priority": "p2"});
     crate::graph_store::seed_rows(&graph, &[node.clone()]).unwrap();
     let mut first = hold();
-    crate::decision_index::drop_expired_cached(&mut first, &graph);
+    crate::gc_sweep::graph_snapshot::advisory(|| {
+        crate::decision_index::drop_expired(&mut first, &graph)
+    });
     assert_eq!(first.rows.len(), 1);
     let mut closed = node;
     closed
@@ -281,7 +283,9 @@ fn cached_closure_keeps_a_newly_closed_hold_and_unreadable_graph_keeps_holds() {
         ]);
     crate::graph_store::seed_rows(&graph, &[closed]).unwrap();
     let mut cached = hold();
-    crate::decision_index::drop_expired_cached(&mut cached, &graph);
+    crate::gc_sweep::graph_snapshot::advisory(|| {
+        crate::decision_index::drop_expired(&mut cached, &graph)
+    });
     assert_eq!(
         cached.rows.len(),
         1,
@@ -308,7 +312,7 @@ fn cached_closed_verdict_does_not_expire_a_hold_after_reopening() {
         damaged: 0,
     };
     let mut closed = hold();
-    crate::decision_index::drop_expired_cached(&mut closed, &graph);
+    crate::decision_index::drop_expired(&mut closed, &graph);
     assert!(closed.rows.is_empty());
     node.as_object_mut()
         .expect("node fixture is an object")
@@ -318,6 +322,45 @@ fn cached_closed_verdict_does_not_expire_a_hold_after_reopening() {
         ]);
     crate::graph_store::seed_rows(&graph, &[node]).unwrap();
     let mut reopened = hold();
-    crate::decision_index::drop_expired_cached(&mut reopened, &graph);
+    crate::decision_index::drop_expired(&mut reopened, &graph);
     assert_eq!(reopened.rows.len(), 1);
+}
+
+#[test]
+fn advisory_render_cannot_hide_a_reopened_hold_from_authorization() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", dir.path().to_str().unwrap());
+    let graph = crate::graph_get::default_graph_path();
+    let node = |closed| json!({"id":"x-0001", "slug":"n", "title":"n", "type":"feature", "priority":"p2", "status": if closed {"done"} else {"ready"}, "completed_at": if closed {Some("2026-12-19T00:00:00Z")} else {None}});
+    crate::graph_store::seed_rows(&graph, &[node(true)]).unwrap();
+    crate::backlog::api::decision_record(&crate::backlog::api::Store::new(&graph), json!({
+        "type":"operator_decision", "ts":"2026-12-20T00:00:00Z", "source":"backlog",
+        "data":{"decision_id":"d-00000077", "subject":"pr-hold:o/r#77", "decision":"hold", "lane":"law", "scope":"internal", "authority_source":"operator", "expiry_ref":{"kind":"node", "node_id":"x-0001"}}
+    })).unwrap();
+    let args = argv(&[
+        "backlog",
+        "decisions",
+        "pr-hold:o/r#77",
+        "--state",
+        "live",
+        "--json",
+    ]);
+    let count = || {
+        let Some(Answer::Bytes(bytes)) = payload(&args) else {
+            panic!("readable decisions")
+        };
+        #[derive(serde::Deserialize)]
+        struct Decisions {
+            decisions: Vec<Value>,
+        }
+        let value: Decisions = serde_json::from_slice(&bytes).unwrap();
+        value.decisions.len()
+    };
+    assert_eq!(crate::gc_sweep::graph_snapshot::advisory(count), 0);
+    crate::graph_store::seed_rows(&graph, &[node(false)]).unwrap();
+    assert_eq!(crate::gc_sweep::graph_snapshot::advisory(count), 0);
+    assert_eq!(count(), 1, "exact authorization sees the reopened hold");
 }

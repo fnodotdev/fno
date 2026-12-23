@@ -223,8 +223,26 @@ pub(crate) fn node_ruled(node: Option<&str>) -> bool {
 /// The pure half of `node_ruled`: the live-decisions listing read for one
 /// subject, non-empty when a row names the node.
 fn ruled_in_store(rows: Vec<Value>, node: &str) -> bool {
-    let mut entries: Option<Vec<Value>> = None;
-    !crate::backlog::decisions_cli::live_rows_over(rows, &mut entries, node).is_empty()
+    use crate::backlog::decisions_cli::{any_row_reads_graph, list_core_over, GraphEntries};
+    let graph = any_row_reads_graph(&rows, Some(node), None).then(|| {
+        crate::gc_sweep::graph_snapshot::advisory(|| {
+            crate::gc_sweep::graph_snapshot::working_rows(&crate::graph_get::default_graph_path())
+        })
+    });
+    let unread = graph
+        .as_ref()
+        .and_then(|read| read.as_ref().err())
+        .map(|error| error.0.as_str());
+    let entries = GraphEntries {
+        graph: graph
+            .as_ref()
+            .and_then(|read| read.as_ref().ok())
+            .map(|rows| rows.as_slice()),
+        unread,
+    };
+    !list_core_over(&rows, 0, entries, Some(node), None, Some("live"), false)
+        .rows
+        .is_empty()
 }
 
 /// A live ruling on the node holds the lead legs: the escalation was
