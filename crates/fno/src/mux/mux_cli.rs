@@ -38,7 +38,7 @@ mod harness_command;
 mod layout_spec;
 
 pub(crate) mod selector;
-use selector::{registry_rows_or, resolve_row_or_location, resolve_row_or_print};
+use selector::{resolve_row_or_location, resolve_row_or_print};
 
 mod pane_prepare;
 mod pane_shot;
@@ -1806,8 +1806,10 @@ pub enum SendSource {
 pub enum FocusTarget {
     Pane(u64),
     Selector(String),
-    /// `--fzf` with no positional: open the filter list over pane-hosted rows.
-    Pick,
+    /// `--fzf [<node-token>]`: the filter list over pane-hosted rows, seeded by the node tier.
+    Pick {
+        seed: Option<String>,
+    },
 }
 
 /// A pane reference: `<pane-id>` or `<session>:<pane-id>`.
@@ -2034,14 +2036,12 @@ pub fn pane(op: crate::cli_args::PaneOp, env_session: Option<&str>) -> i32 {
         match target {
             FocusTarget::Pane(_) => {} // the legacy integer path, below
             FocusTarget::Selector(sel) => {
-                return focus_by_selector(
-                    "fno mux pane",
-                    sel,
-                    parsed.session.as_deref(),
-                    parsed.json,
-                );
+                let session = parsed.session.as_deref();
+                return focus_by_selector("fno mux pane", sel, session, parsed.json);
             }
-            FocusTarget::Pick => return view_picker("fno mux pane", parsed.json, false),
+            FocusTarget::Pick { seed } => {
+                return view_picker("fno mux pane", seed.as_deref(), parsed.json, false)
+            }
         }
     }
     let session = resolve_session(parsed.session.as_deref(), env_session);
@@ -2858,16 +2858,16 @@ fn run_focus_picker(rows: Vec<PaneRow>) -> Option<(String, u64)> {
     result
 }
 
-/// The `--fzf` door shared by `view` and `pane focus`: refuse a
-/// non-TTY stdin (a picker on a pipe would hang), refuse an empty roster,
-/// then run the picker. Esc is a clean exit 0 that focused nothing.
-fn view_picker(command: &str, json: bool, url: bool) -> i32 {
+/// The `--fzf` door shared by `view` and `pane focus`: refuse a non-TTY
+/// stdin (a picker on a pipe would hang), refuse an empty roster (all rows, or
+/// the node-token seed), then run the picker. Esc is a clean exit 0.
+fn view_picker(command: &str, seed: Option<&str>, json: bool, url: bool) -> i32 {
     use crossterm::tty::IsTty;
     if !std::io::stdin().is_tty() {
         eprintln!("{command}: --fzf needs an interactive terminal (stdin is not a TTY)");
         return EXIT_USAGE;
     }
-    let (rows, now) = match registry_rows_or(command) {
+    let (rows, now) = match selector::picker_roster(command, seed) {
         Ok(r) => r,
         Err(code) => return code,
     };
@@ -3064,7 +3064,7 @@ pub fn view(args: &[OsString], env_session: Option<&str>) -> i32 {
             eprintln!("{command}: --fzf takes no selector");
             return EXIT_USAGE;
         }
-        return view_picker(command, json, url);
+        return view_picker(command, None, json, url);
     }
     let Some(selector) = selector else {
         eprintln!(
@@ -3279,7 +3279,7 @@ pub(crate) fn dispatch(session: &str, sock: &Path, json: bool, cmd: PaneCmd) -> 
             FocusTarget::Selector(s) => {
                 unreachable!("selector {s:?} must be resolved in pane() first")
             }
-            FocusTarget::Pick => unreachable!("--fzf must be run in pane() first"),
+            FocusTarget::Pick { .. } => unreachable!("--fzf must be run in pane() first"),
         },
         PaneCmd::Read { pane, lines, block } => (
             ControlCommand::PaneRead { pane, lines, block },
