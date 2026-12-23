@@ -209,6 +209,23 @@ fn the_emit_door_needs_a_receipt_for_this_head_and_branch() {
         [row("review_attestation"), row("review_receipt")],
         "both rows land in the trust store, and no refused emit does"
     );
+
+    // A sandboxed worker may not write that store, and no daemon runs here.
+    use std::os::unix::fs::PermissionsExt;
+    let lock = rig.root.join("state/trust/write.lock");
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
+    if std::fs::OpenOptions::new().append(true).open(&lock).is_ok() {
+        return; // root ignores the mode
+    }
+    let read = rig.fno(&["do", "review", "read"]);
+    assert!(read.status.success(), "read failed: {}", stderr(&read));
+    assert!(String::from_utf8_lossy(&read.stdout).contains("+three"));
+    let hint = "Your lead can record it";
+    assert!(stderr(&read).contains(hint), "{}", stderr(&read));
+    let emit = rig.emit(&second, "feature/x");
+    assert!(emit.status.success(), "emit failed: {}", stderr(&emit));
+    assert_eq!(rig.rows(), 2);
+    assert_eq!(rig.trusted().len(), 2, "nothing reached the store");
 }
 
 #[test]

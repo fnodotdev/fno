@@ -10,7 +10,8 @@
 //! keeper's socket, or the drain of queued rulings. Both take their input
 //! from `db/`, so a row recorded there would launder a forged one.
 
-use rusqlite::{params, Connection, TransactionBehavior};
+use crate::trust_broker::Ask;
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -178,6 +179,81 @@ impl TrustStore {
         Ok(())
     }
 
+    /// The harness of the spawn that bound this session to this node, or None
+    /// when no spawner recorded one.
+    pub(crate) fn spawned(&self, node: &str, session: &str) -> Result<Option<String>, TrustError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT harness FROM grants WHERE node_id = ?1 AND session_id = ?2 LIMIT 1",
+                params![node, session],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// How many review rows the broker wrote for this node since `at`.
+    pub(crate) fn brokered_since(&self, node: &str, at: &str) -> Result<i64, TrustError> {
+        Ok(self.connection.query_row(
+            "SELECT count(*) FROM reviews
+             WHERE node_id = ?1 AND recorded_by = 'broker' AND recorded_at >= ?2",
+            params![node, at],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The base of the diff served for exactly this subject. A session that may
+    /// write the store records its own receipt, which names no node.
+    pub(crate) fn served_base(&self, row: &Review<'_>) -> Result<Option<String>, TrustError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT json_extract(envelope, '$.data.base') FROM reviews
+                 WHERE type = 'review_receipt' AND repo = ?1 AND branch = ?3
+                   AND (node_id = ?2 OR node_id IS NULL) AND head_sha = ?4 AND session_id = ?5
+                 ORDER BY recorded_at DESC LIMIT 1",
+                params![
+                    row.repo,
+                    row.node_id,
+                    row.branch,
+                    row.head_sha,
+                    row.session_id
+                ],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The heads this branch was reviewed at, newest first, without a head
+    /// whose review was retracted.
+    pub(crate) fn reviewed_heads(
+        &self,
+        node: &str,
+        branch: &str,
+        head: &str,
+    ) -> Result<Vec<String>, TrustError> {
+        let mut statement = self.connection.prepare(
+            "SELECT head_sha FROM reviews AS r
+             WHERE type = 'review_attestation' AND node_id = ?1 AND branch = ?2
+               AND head_sha <> ?3 AND NOT EXISTS (
+                 SELECT 1 FROM reviews AS x WHERE x.head_sha = r.head_sha
+                   AND json_extract(x.envelope, '$.data.retracts_attester') IS NOT NULL)
+             GROUP BY head_sha ORDER BY max(recorded_at) DESC LIMIT 5",
+        )?;
+        let heads = statement.query_map(params![node, branch, head], |row| row.get(0))?;
+        Ok(heads.collect::<Result<_, _>>()?)
+    }
+
+    /// Whether another node already holds this PR.
+    pub(crate) fn linked_elsewhere(&self, node: &str, pr_url: &str) -> Result<bool, TrustError> {
+        Ok(self.connection.query_row(
+            "SELECT count(*) > 0 FROM pr_links
+             WHERE pr_url = ?1 COLLATE NOCASE AND node_id <> ?2",
+            params![pr_url, node],
+            |row| row.get(0),
+        )?)
+    }
+
     /// When the last copy ran, or None before the first one.
     pub(crate) fn copied_at(&self) -> Result<Option<String>, TrustError> {
         Ok(self
@@ -289,12 +365,60 @@ struct ReviewSubject {
     head_sha: Option<String>,
     #[serde(default)]
     attester_session_id: Option<String>,
+    #[serde(default)]
+    reviewer: Option<String>,
+    #[serde(default)]
+    verdict: Option<String>,
+    #[serde(default)]
+    findings: Value,
+    #[serde(default)]
+    finding_id: Option<String>,
+    #[serde(default)]
+    retracts_attester: Option<String>,
+    #[serde(default)]
+    stamp_provenance: Option<String>,
+    #[serde(default)]
+    harness: Option<String>,
+}
+
+impl ReviewSubject {
+    /// The codex review hook repeats the worker's own last message, so its
+    /// row gets the broker's checks even where this process may write.
+    fn is_from_codex_hook(&self) -> bool {
+        self.harness.as_deref() == Some("codex")
+            && self.stamp_provenance.as_deref() == Some("derived")
+    }
 }
 
 impl ReviewEnvelope {
     fn read(envelope: &Value) -> Result<Self, TrustError> {
         serde_json::from_value(envelope.clone())
             .map_err(|error| TrustError::Store(format!("review: {error}")))
+    }
+
+    /// What this row asks of the broker, or None for one it never records: a
+    /// receipt, which it writes itself, and a retraction.
+    fn ask(&self, row: &Review<'_>) -> Option<Ask> {
+        let session = row.session_id?.to_string();
+        match self.kind {
+            ReviewKind::ReviewAttestation if self.data.retracts_attester.is_none() => {
+                Some(Ask::Review {
+                    session,
+                    repo: row.repo?.to_string(),
+                    branch: row.branch?.to_string(),
+                    head: row.head_sha?.to_string(),
+                    reviewer: self.data.reviewer.clone()?,
+                    passed: self.data.verdict.as_deref() == Some("pass"),
+                    findings: self.data.findings.clone(),
+                })
+            }
+            ReviewKind::FindingResolve => Some(Ask::Resolve {
+                session,
+                node: row.node_id?.to_string(),
+                finding: self.data.finding_id.clone()?,
+            }),
+            _ => None,
+        }
     }
 }
 
@@ -372,6 +496,11 @@ pub fn record_grant(node: &str, harness: &str, session: &str, grant: &Value) {
     }
 }
 
+/// Whether the operating system refuses this process the store.
+pub fn is_bounded() -> bool {
+    matches!(TrustStore::open(), Err(TrustError::Bounded(_)))
+}
+
 /// Record a PR link beside the node row its door just wrote.
 pub fn record_pr_link(node: &str, pr_url: &str) {
     let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
@@ -379,13 +508,23 @@ pub fn record_pr_link(node: &str, pr_url: &str) {
         crate::spawn_context::resolve_attester_identity(&|name: &str| std::env::var(name).ok()).0;
     let recorded = TrustStore::open()
         .and_then(|store| store.pr_link(node, pr_url, &at, Some("self"), session.as_deref()));
-    if let Err(error) = recorded {
-        eprintln!("trust: the PR link on {node} is not recorded as trusted: {error}");
+    match (recorded, session) {
+        (Ok(()), _) => {}
+        (Err(TrustError::Bounded(_)), Some(session)) => Ask::Link {
+            session,
+            node: node.to_string(),
+            url: pr_url.to_string(),
+        }
+        .record(),
+        (Err(error), _) => {
+            eprintln!("trust: the PR link on {node} is not recorded as trusted: {error}");
+        }
     }
 }
 
 /// Record a review row beside the one its command just wrote. `repo` and `node`
-/// are what the command knows and the envelope may leave out.
+/// are what the command knows and the envelope may leave out. A process that
+/// may not write the store asks the daemon.
 pub fn record_review(event_id: &str, repo: Option<&str>, node: Option<&str>, envelope: &Value) {
     let recorded = ReviewEnvelope::read(envelope).and_then(|named| {
         let row = Review {
@@ -396,7 +535,24 @@ pub fn record_review(event_id: &str, repo: Option<&str>, node: Option<&str>, env
             head_sha: present(&named.data.head_sha),
             session_id: present(&named.data.attester_session_id),
         };
-        TrustStore::open()?.review(&row, "self", envelope)
+        let written = if named.data.is_from_codex_hook() {
+            None
+        } else {
+            match TrustStore::open() {
+                Err(TrustError::Bounded(_)) => None,
+                store => Some(store?.review(&row, "self", envelope)),
+            }
+        };
+        match (written, named.ask(&row)) {
+            (Some(written), _) => written,
+            (None, Some(ask)) => {
+                ask.record();
+                Ok(())
+            }
+            (None, None) => Err(TrustError::Store(
+                "only a process outside the sandbox may record it".to_string(),
+            )),
+        }
     });
     if let Err(error) = recorded {
         eprintln!("trust: the review row is not recorded as trusted: {error}");
