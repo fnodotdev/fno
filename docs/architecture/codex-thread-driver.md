@@ -254,7 +254,7 @@ The viewer pane of a codex thread is never scraped for a prompt and never gets a
 
 ## The sandbox carrier, measured rather than read
 
-A thread worker needs the fno state root writable or it cannot claim a node, deliver mail, or spawn a peer. Every other codex lane grants that as argv. This lane builds no argv, so the grant has to be a protocol field, and which field is not a thing the docs settle.
+A thread worker needs [named folders of the state root](coordination.md#what-a-worker-can-write) writable or it cannot claim a node or deliver mail. Every other codex lane grants that as argv. This lane builds no argv, so the grant has to be a protocol field, and which field is not a thing the docs settle.
 
 Measured against the live app-server on 2026-08-28, codex-cli 0.149.1. The docs and the code disagreed going in, so the daemon's own answers are recorded here verbatim.
 
