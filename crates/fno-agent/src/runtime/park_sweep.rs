@@ -8,6 +8,7 @@
 //! and no GitHub read while nothing changed.
 
 use serde::Deserialize;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{LazyLock, Mutex};
@@ -344,6 +345,8 @@ struct Records {
     raises: HashMap<String, String>,
     hosts: BTreeMap<String, HostFacts>,
     teams: Result<Vec<crate::territory::Team>, crate::territory::TerritoryUnknown>,
+    /// Each lead's beat, read once however many parks wait under it.
+    beats: RefCell<HashMap<String, HolderBeat>>,
 }
 
 impl Records {
@@ -359,6 +362,7 @@ impl Records {
             raises: HashMap::new(),
             hosts: host_facts(home, now_ms).map_err(|e| SweepError::Read(e.to_string()))?,
             teams: crate::territory::live_teams(&home.registry_json()),
+            beats: RefCell::default(),
         };
         let index = crate::provider_cap::questions_path(home);
         let questions = rows(
@@ -524,11 +528,17 @@ impl Records {
 
     fn facts(&self, home: &AgentsHome, park: &Park) -> Facts {
         let holder = match (&self.teams, park.lead_session.as_deref()) {
-            (Ok(teams), Some(lead)) => crate::question_ladder::holder_beat(
-                teams,
-                lead,
-                &crate::tick_ledger::journals(home),
-            ),
+            (Ok(teams), Some(lead)) => *self
+                .beats
+                .borrow_mut()
+                .entry(lead.to_string())
+                .or_insert_with(|| {
+                    crate::question_ladder::holder_beat(
+                        teams,
+                        lead,
+                        &crate::tick_ledger::journals(home),
+                    )
+                }),
             // An unreadable registry proves no missed beat, so only the
             // interval cap counts.
             (Err(_), _) => HolderBeat::Live(None),
@@ -579,8 +589,15 @@ fn seat(registry: &crate::state::Registry, park: &Park, now_ms: i64) -> Seat {
     if park.node.is_empty() {
         return kept;
     }
-    let (_, Some(claim)) = crate::claims::status(&format!("node:{}", park.node), None) else {
-        return kept;
+    // The row alone decides, so no liveness verdict is paid for.
+    let key = format!("node:{}", park.node);
+    let claim = match crate::claim_store::read(&key, None) {
+        Ok(Some(claim)) => claim,
+        Ok(None) => return kept,
+        Err(error) => {
+            eprintln!("park sweep: claim {key} not read: {error}");
+            return kept;
+        }
     };
     if claim.session_id.as_deref() != Some(park.session_id.as_str()) {
         return Seat::Gone;

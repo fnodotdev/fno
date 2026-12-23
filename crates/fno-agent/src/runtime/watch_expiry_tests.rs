@@ -268,6 +268,7 @@ fn due_wakes_on_a_lost_host_or_a_spent_bound_and_stops_after_three() {
     }
     // A stop row that carries only the run id still ends the watch.
     let mut evidence = vec![watch_row("ci")];
+    assert_eq!(current_watches(&evidence).len(), 1);
     evidence.push(Evidence {
         event_id: "t".into(),
         seq: 1,
@@ -279,6 +280,7 @@ fn due_wakes_on_a_lost_host_or_a_spent_bound_and_stops_after_three() {
     let watch = watch_of(&evidence[0]).unwrap();
     assert_eq!(watch.session_id, "harness");
     assert!(!is_current_watch(&watch, &evidence));
+    assert!(current_watches(&evidence).is_empty());
 }
 
 #[test]
