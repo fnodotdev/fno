@@ -137,35 +137,6 @@ fn ci_required_does_not_block_cancelled_code_reruns_or_enter_cancellations() {
 }
 
 #[test]
-fn wait_cancelled_run_returns_only_after_its_cause_is_clear() {
-    let cause = vec!["check-pr-node-closure".to_string()];
-    assert!(wait_cause_is_clear(
-        &cause,
-        &[json!({"name": "check-pr-node-closure", "bucket": "pass"})]
-    ));
-    assert!(!wait_cause_is_clear(
-        &cause,
-        &[json!({"name": "check-pr-node-closure", "bucket": "fail"})]
-    ));
-    assert!(!wait_cause_is_clear(&cause, &[]));
-    assert!(!wait_cause_is_clear(&[], &[]));
-    assert!(!wait_cause_is_clear(
-        &cause,
-        &[json!({"name": "check-pr-node-closure", "bucket": "pending"})]
-    ));
-    assert!(wait_cause_is_clear(
-        &[
-            "check-pr-node-closure".into(),
-            crate::pr_status::AGGREGATE_JOB.into()
-        ],
-        &[
-            json!({"name": "check-pr-node-closure", "bucket": "pass"}),
-            json!({"name": crate::pr_status::AGGREGATE_JOB, "bucket": "pending"})
-        ]
-    ));
-}
-
-#[test]
 fn the_tier_fills_by_rank_cancels_the_rest_spares_near_green_and_reruns_on_entry() {
     let ranked = vec![
         (pr(1, 0), head(&[], &[], false, 4, 4)),
@@ -334,6 +305,19 @@ fn a_stale_aggregate_reruns_once_after_its_named_cause_clears() {
     for no_job in [hold, "t ci-required: GitHub refused a read\n", ""] {
         assert_eq!(cleared(no_job, &[red.clone(), row(podman, "pass")]), None);
     }
+
+    // The same rule frees a run a wait cancelled. Its recorded cause can name
+    // the aggregate, which reruns last and so never counts.
+    let recorded = [podman.to_string(), "ci-required".to_string()];
+    let rerunning = row("ci-required", "pending");
+    assert!(wait_cause_is_clear(
+        &recorded,
+        &[rerunning.clone(), row(podman, "pass")]
+    ));
+    for bucket in ["fail", "pending"] {
+        assert!(!wait_cause_is_clear(&recorded, &[row(podman, bucket)]));
+    }
+    assert!(!wait_cause_is_clear(&recorded[1..], &[rerunning]));
 
     // One accepted rerun is the only one: the pass row is the record.
     let pass =
