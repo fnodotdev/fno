@@ -294,6 +294,24 @@ pub(crate) fn raw_rows_where(
     raw_rows_filter(connection, ids, false)
 }
 
+/// The nodes whose origin evidence starts with `prefix`, rows carried verbatim
+/// included.
+pub(crate) fn ids_by_origin(
+    connection: &Connection,
+    prefix: &str,
+) -> rusqlite::Result<Vec<String>> {
+    connection
+        .prepare(
+            "SELECT node_id FROM node_provenance
+             WHERE substr(origin_evidence, 1, length(?1)) = ?1
+             UNION
+             SELECT id FROM nodes_raw
+             WHERE substr(json_extract(body, '$.origin_evidence'), 1, length(?1)) = ?1",
+        )?
+        .query_map(params![prefix], |row| row.get(0))?
+        .collect()
+}
+
 pub(crate) fn raw_children(
     connection: &Connection,
     parents: &[String],

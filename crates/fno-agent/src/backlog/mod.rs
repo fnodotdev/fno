@@ -1878,6 +1878,40 @@ pub fn export_rows(connection: &Connection) -> Result<Vec<Value>, StoreDbError> 
     query_rows(connection, &RowQuery::default(), None, true)
 }
 
+/// Every session stamp in store order: the sessions a node export carries,
+/// without the export.
+pub(crate) fn session_stamps(graph: &Path) -> Result<Vec<sessions::Stamp>, StoreDbError> {
+    let connection = read_connection(graph)?;
+    let mut stamps = sessions::stamped(&connection)?;
+    for (id, ordinal, body) in nodes::raw_rows_where(&connection, None)? {
+        let text =
+            |row: &Value, key: &str| row.get(key).and_then(Value::as_str).map(str::to_string);
+        for entry in body
+            .get("sessions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(session_id) = text(entry, "session_id") else {
+                continue;
+            };
+            let stamp = sessions::Stamp {
+                session_id,
+                harness: text(entry, "harness").unwrap_or_default(),
+                cwd: text(&body, "cwd"),
+            };
+            stamps.push((ordinal, id.clone(), stamp));
+        }
+    }
+    stamps.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    Ok(stamps.into_iter().map(|(_, _, stamp)| stamp).collect())
+}
+
+/// The ids of the nodes whose origin evidence starts with `prefix`.
+pub(crate) fn ids_by_origin(graph: &Path, prefix: &str) -> Result<Vec<String>, StoreDbError> {
+    Ok(nodes::ids_by_origin(&read_connection(graph)?, prefix)?)
+}
+
 /// The canonical export as stored: no readiness overlay. The whole-graph
 /// write seam reads this, so its baseline, its store diff, and its guards
 /// never meet the overlay's answer for an open blocker.
@@ -2548,6 +2582,45 @@ mod tests {
 
     fn raw_rows(graph: &Path) -> Vec<Value> {
         read_entries(graph).unwrap()
+    }
+
+    /// A session and an origin key answer what a scan of every row answers, a
+    /// row the store carries verbatim included.
+    #[test]
+    fn a_session_and_an_origin_key_are_found_without_loading_every_row() {
+        let dir = TempDir::new().unwrap();
+        let graph = two_node_graph(&dir);
+        let before = raw_rows(&graph);
+        let node = |name: &str, status: &str| {
+            serde_json::json!({
+                "id": format!("ab-{name}"), "slug": name, "title": name, "type": "bug",
+                "status": status, "priority": "p2", "domain": "code",
+                "cwd": format!("/{name}"), "origin_evidence": format!("key:{name}"),
+                "sessions": [{"phase": "execute", "harness": "codex",
+                              "session_id": format!("s-{name}")}]})
+        };
+        let mut after = before.clone();
+        after.extend([node("carried", "not-a-status"), node("stored", "idea")]);
+        authoritative_sync(&graph, &before, &after).unwrap();
+
+        let stamp = |session: &str, harness: &str, cwd: Option<&str>| sessions::Stamp {
+            session_id: session.into(),
+            harness: harness.into(),
+            cwd: cwd.map(str::to_string),
+        };
+        assert_eq!(
+            session_stamps(&graph).unwrap(),
+            [
+                stamp("s-1", "claude", None),
+                stamp("s-carried", "codex", Some("/carried")),
+                stamp("s-stored", "codex", Some("/stored")),
+            ]
+        );
+        assert_eq!(
+            ids_by_origin(&graph, "key:").unwrap(),
+            ["ab-carried", "ab-stored"]
+        );
+        assert_eq!(ids_by_origin(&graph, "key:st").unwrap(), ["ab-stored"]);
     }
 
     #[test]

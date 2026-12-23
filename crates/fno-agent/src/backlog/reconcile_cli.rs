@@ -41,7 +41,7 @@ use crate::backlog::workflows::{
 };
 use crate::backlog_ready::node_is_open;
 use crate::graph_store::{self, read_rows, settle_blocked_by_edges};
-use crate::prove_it_verdicts::{prove_it_verdict_rows, SharedVerdicts};
+use crate::prove_it_verdicts::{verdict_rows_of, SharedVerdicts};
 
 const USAGE: &str = "usage: fno-agent backlog reconcile [--dry-run|-N] [--node ID] [--repair-docs-twin] [--json|-J] [--trace-phases] [--pr-number N] [--repo owner/repo] [--audit-contained [--apply]]";
 
@@ -482,7 +482,8 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
 
     // The promise gate + reopen guard partition the closeable set.
     clock.enter("promise-gate");
-    let verdicts = SharedVerdicts::new(&prove_it_verdict_rows);
+    let read = || Ok::<_, String>(verdict_rows_of(graph_path, &entries));
+    let verdicts = SharedVerdicts::new(&read);
     let probe_tree = crate::gate::probe_root::keep_tree();
     let (gated, mut promise_held, promise_warnings, reopen_expired) = promise_gate_leg(
         &sweep.closeable,

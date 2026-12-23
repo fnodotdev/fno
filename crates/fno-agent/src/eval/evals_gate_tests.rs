@@ -1185,3 +1185,37 @@ fn stall_pages_at_30_minutes_and_a_move_clears_it() {
         );
     });
 }
+
+/// Both reads of the history agree on a row: every field but `reason`
+/// survives, and a torn line loses only itself. The backward read passes a
+/// later row of another cohort.
+#[test]
+fn the_history_reads_give_each_row_whole_but_for_its_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = dir.path().join("history.jsonl");
+    let row = |cohort: &str, task: &str| {
+        json!({"task_id": task, "experiment_id": cohort, "duration_s": 1.5,
+            "lane": {"name": "zai"}, "obs": {"worker_started": false, "reason": "kept"}})
+    };
+    let (old, new) = (row("gate-capability-1", "a"), row("gate-capability-2", "b"));
+    let main = row("gate-main-1", "names gate-capability-3");
+    let mut long = new.clone();
+    long.as_object_mut()
+        .unwrap()
+        .insert("reason".into(), json!("a \"quoted\" line\nand {braces}"));
+    std::fs::write(
+        &history,
+        format!("{old}\n{long}\n{{\"task_id\": \"to\n{main}\n"),
+    )
+    .unwrap();
+
+    let last = |cohort: &str| newest_row(&history, cohort, |_| true);
+    assert_eq!(last("gate-capability-"), Some(new.clone()));
+    assert_eq!(last("gate-lead-"), None);
+    assert_eq!(history_rows(&history, &["gate-"]), [old, new.clone(), main]);
+    // A grade parses the rows of its own cohorts and no other row.
+    assert_eq!(history_rows(&history, &["gate-capability-2"]), [new]);
+    let grades = cohort_rows(&history, &["gate-capability-1", "gate-capability-2"]);
+    let tasks: Vec<&str> = grades.iter().map(|r| r.task_id.as_str()).collect();
+    assert_eq!(tasks, ["a", "b"]);
+}

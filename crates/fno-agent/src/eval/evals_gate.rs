@@ -58,7 +58,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::evals::failure_types::{unproved_among, KeptProofs};
-use crate::evals_trend::{is_scored, read_rows, Row};
+use crate::evals_trend::{cohort_rows, is_scored, Row};
 use crate::gate_probes::RunProbe;
 use crate::pr_status_facts::GhProbe;
 
@@ -548,12 +548,67 @@ fn route_hash(repo: &Path) -> String {
     format!("{:08x}", hash >> 32)
 }
 
-pub(crate) fn history_rows(history: &Path) -> Vec<Value> {
-    std::fs::read_to_string(history)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect()
+/// One history row without its `reason`. That text is two thirds of a history
+/// past 100 MB, and no reader of these rows looks at it.
+struct HistoryLine(Value);
+
+impl<'de> Deserialize<'de> for HistoryLine {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Fields;
+        impl<'de> serde::de::Visitor<'de> for Fields {
+            type Value = HistoryLine;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a history row")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<HistoryLine, A::Error> {
+                let mut row = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "reason" {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    } else {
+                        row.insert(key, map.next_value()?);
+                    }
+                }
+                Ok(HistoryLine(Value::Object(row)))
+            }
+        }
+        deserializer.deserialize_map(Fields)
+    }
+}
+
+/// The rows whose line holds one of `names`: a cohort, a task or a day.
+pub(crate) fn history_rows(history: &Path, names: &[&str]) -> Vec<Value> {
+    let mut rows = Vec::new();
+    crate::evals_trend::lines_naming(history, names, |line| {
+        rows.extend(serde_json::from_str::<HistoryLine>(line).map(|row| row.0));
+    });
+    rows
+}
+
+/// The last row in the file that `wanted` accepts among the cohorts starting
+/// with `cohort`. It reads back from the end, so a pass that asks what ran
+/// last never parses the whole history.
+pub(crate) fn newest_row(
+    history: &Path,
+    cohort: &str,
+    wanted: impl Fn(&Value) -> bool,
+) -> Option<Value> {
+    let mut found = None;
+    crate::node_route::walk_lines_backward(history, u64::MAX, |line| {
+        if line.contains(cohort) {
+            found = serde_json::from_str::<HistoryLine>(line)
+                .ok()
+                .map(|row| row.0)
+                .filter(|row| row_cohort(row).starts_with(cohort) && wanted(row));
+        }
+        found.is_some()
+    });
+    found
 }
 
 fn row_cohort(row: &Value) -> &str {
@@ -1212,7 +1267,7 @@ fn run_argv(
 /// Tasks whose worker the machine refused at least once and that hold fewer
 /// than [`REPEATS`] grades: their sample is incomplete, not failed.
 fn short_tasks(p: &Paths, cohort: &str, tasks: &[String]) -> Vec<String> {
-    let rows = read_rows(&p.history.to_string_lossy(), None, None);
+    let rows = cohort_rows(p.history, &[cohort]);
     tasks
         .iter()
         .filter(|task| {
@@ -1302,7 +1357,7 @@ fn compare(
     b: &str,
     tasks: Option<&[String]>,
 ) -> Result<Value, String> {
-    let mut rows = read_rows(&history.to_string_lossy(), None, None);
+    let mut rows = cohort_rows(history, &[a, b]);
     if let Some(tasks) = tasks {
         rows.retain(|r| tasks.contains(&r.task_id));
         // A stale baseline holds no rows for the kept tasks (its own main run
@@ -1468,7 +1523,8 @@ fn main_seat(
             Err(cause) => return (main_failed(d, state, seat, &cohort, cause), false),
         }
     };
-    let rows = history_rows(p.history);
+    let today = d.now.format("%Y-%m-%d").to_string();
+    let rows = history_rows(p.history, &[&today]);
     let price = |l: &str| lane_attempt_usd(p.repo, l);
     let spent = spent_today(&rows, d.now, &price);
     if spent > daily_usd {
@@ -1633,7 +1689,7 @@ fn bank_moved(p: &Paths, d: &Deps, rows: &[Value], older: &str, newer: &str) -> 
 /// bank changed between the two, the new cohort starts a fresh baseline and no
 /// compare runs: every golden the harder bank fails would file a regression.
 fn finish_main(p: &Paths, d: &Deps, state: &mut State, seat: &Seat, cohort: &str) -> String {
-    let rows = read_rows(&p.history.to_string_lossy(), None, None);
+    let rows = cohort_rows(p.history, &[cohort]);
     let graded: Vec<&crate::evals_trend::Row> = rows
         .iter()
         .filter(|r| r.experiment_id.as_deref() == Some(cohort) && crate::evals_trend::is_scored(r))
@@ -1710,7 +1766,13 @@ fn finish_main(p: &Paths, d: &Deps, state: &mut State, seat: &Seat, cohort: &str
     let Some(previous) = previous else {
         return format!("main {cohort} is the first baseline");
     };
-    if bank_moved(p, d, &history_rows(p.history), &previous, cohort) {
+    if bank_moved(
+        p,
+        d,
+        &history_rows(p.history, &[&previous, cohort]),
+        &previous,
+        cohort,
+    ) {
         return format!(
             "main {cohort}: the bank changed since {previous}; new baseline, no compare"
         );
@@ -1724,7 +1786,7 @@ fn finish_main(p: &Paths, d: &Deps, state: &mut State, seat: &Seat, cohort: &str
         p.state_dir.join(format!("compare-{cohort}.json")),
         serde_json::to_string_pretty(&view).unwrap_or_default(),
     );
-    let rows = read_rows(&p.history.to_string_lossy(), None, None);
+    let rows = cohort_rows(p.history, &[&previous]);
     let (regressed, unstable): (Vec<String>, Vec<String>) =
         compare_names(&view, "regressions", &|_| true)
             .into_iter()
@@ -1780,7 +1842,6 @@ fn head_leg(
     state: &mut State,
     slug: &str,
     prs: &[Pr],
-    rows: &OnceCell<Vec<Value>>,
     can_launch: bool,
     daily_usd: f64,
 ) -> String {
@@ -1844,6 +1905,8 @@ fn head_leg(
     // stamp this build could write, so it sorts oldest.
     due_heads.sort_by_key(|pr| state.queued_at.get(&pr.sha).copied().unwrap_or(i64::MIN));
     let mut note = "no head queued".to_string();
+    // One parse serves every due head, and a pass with none skips it.
+    let rows = OnceCell::new();
     for pr in due_heads {
         note = launch_head(
             p,
@@ -1851,7 +1914,10 @@ fn head_leg(
             state,
             slug,
             pr,
-            rows.get_or_init(|| history_rows(p.history)),
+            rows.get_or_init(|| {
+                let baseline = baseline.as_deref().unwrap_or(&today);
+                history_rows(p.history, &[&today, baseline])
+            }),
             baseline.as_deref(),
             daily_usd,
             &today,
@@ -1866,7 +1932,8 @@ fn head_leg(
 /// True when the baseline cohort has grade rows for every selected task. The
 /// compare folds rows to the run's tasks first, so a baseline that predates a
 /// golden the head graded errs the compare against the head.
-fn baseline_covers(rows: &[Value], baseline: &str, tasks: &[String]) -> bool {
+fn baseline_covers(history: &Path, baseline: &str, tasks: &[String]) -> bool {
+    let rows = history_rows(history, &[baseline]);
     tasks.iter().all(|task| {
         rows.iter().any(|r| {
             row_cohort(r) == baseline
@@ -1880,7 +1947,7 @@ fn baseline_covers(rows: &[Value], baseline: &str, tasks: &[String]) -> bool {
 /// grades for refused workers. A task every scored run fails is red, a task
 /// with no scored row is no result, and everything else passes.
 fn own_grade(p: &Paths, cohort: &str, tasks: &[String], sha: &str) -> (&'static str, String) {
-    let rows = read_rows(&p.history.to_string_lossy(), None, None);
+    let rows = cohort_rows(p.history, &[cohort]);
     let mine: Vec<&crate::evals_trend::Row> = rows
         .iter()
         .filter(|r| r.experiment_id.as_deref() == Some(cohort))
@@ -1988,9 +2055,8 @@ fn settle_head_run(p: &Paths, d: &Deps, state: &mut State, slug: &str, prs: &[Pr
             if let Some(cause) = short_cause(&short_tasks(p, &run.cohort, &run.tasks)) {
                 ("pending", format!("the run {cause}; the gate re-runs it"))
             } else {
-                let rows = history_rows(p.history);
                 match &state.worker.baseline {
-                    Some(baseline) if baseline_covers(&rows, baseline, &run.tasks) => {
+                    Some(baseline) if baseline_covers(p.history, baseline, &run.tasks) => {
                         match compare(
                         &ref_bank(p, "head"),
                         p.history,
@@ -2020,13 +2086,13 @@ fn settle_head_run(p: &Paths, d: &Deps, state: &mut State, slug: &str, prs: &[Pr
                                         .to_string(),
                                 )
                             } else {
-                                let rows = read_rows(&p.history.to_string_lossy(), None, None);
+                                let rows = cohort_rows(p.history, &[baseline]);
                                 verdict(&view, &rows, baseline, &run.sha)
                             }
                         }
                         // The covers read and the compare read the history at
                         // different instants; a drift between them requeues.
-                        Err(_) if !baseline_covers(&history_rows(p.history), baseline, &run.tasks) => (
+                        Err(_) if !baseline_covers(p.history, baseline, &run.tasks) => (
                             "pending",
                             "waiting for a gate-main baseline that covers the tasks at this head"
                                 .to_string(),
@@ -2238,22 +2304,22 @@ const NO_RESULT_PAGE: usize = 3;
 const STALL_S: i64 = 30 * 60;
 
 /// Epoch seconds of the newest graded gate row.
-fn last_gate_grade(rows: &[Value]) -> Option<i64> {
-    rows.iter()
-        .filter(|r| row_cohort(r).starts_with("gate-"))
-        .filter(|r| r.get("status").and_then(Value::as_str) == Some("graded"))
-        .filter_map(|r| r.get("ts").and_then(Value::as_str))
-        .filter_map(|ts| DateTime::parse_from_rfc3339(ts).ok())
-        .map(|t| t.timestamp())
-        .max()
+fn last_gate_grade(history: &Path) -> Option<i64> {
+    let graded_at = |row: &Value| {
+        let ts = row.get("ts").and_then(Value::as_str)?;
+        let graded = row.get("status").and_then(Value::as_str) == Some("graded");
+        graded.then(|| DateTime::parse_from_rfc3339(ts).ok())?
+    };
+    let row = newest_row(history, "gate-", |row| graded_at(row).is_some())?;
+    Some(graded_at(&row)?.timestamp())
 }
 
 /// Advances the drought clock. Returns the epoch the drought began once it
 /// passes `DROUGHT_S`, and whether a grade just cleared one.
-fn drought(state: &mut State, rows: &[Value], now: i64) -> (Option<i64>, bool) {
+fn drought(state: &mut State, history: &Path, now: i64) -> (Option<i64>, bool) {
     let mut cleared = false;
-    if let (Some(since), Some(graded)) = (state.ungraded_since, last_gate_grade(rows)) {
-        if graded >= since {
+    if let Some(since) = state.ungraded_since {
+        if last_gate_grade(history).is_some_and(|graded| graded >= since) {
             state.ungraded_since = None;
             cleared = true;
         }
@@ -2407,13 +2473,10 @@ fn tick_with(p: &Paths, d: &Deps, can_launch: bool) -> String {
     };
     let mut state = load_state(&p.state_dir);
     let main_note = main_leg(p, d, &mut state, can_launch, daily_usd);
-    // One parse serves the whole pass: the history runs past 100 MB. The first
-    // reader fills it, after the settle has dropped its own read.
-    let rows = OnceCell::new();
     let (head_note, disarm_notes) = match crate::stacked_base_stamp::origin_slug(p.repo, d.run) {
         Some(slug) => match open_prs(p, d, &slug) {
             Some(prs) => {
-                let note = head_leg(p, d, &mut state, &slug, &prs, &rows, can_launch, daily_usd);
+                let note = head_leg(p, d, &mut state, &slug, &prs, can_launch, daily_usd);
                 let disarms = disarm_sweep(p, d, &slug, &prs);
                 (note, disarms)
             }
@@ -2426,11 +2489,7 @@ fn tick_with(p: &Paths, d: &Deps, can_launch: bool) -> String {
         note.push_str("; ");
         note.push_str(&disarm_notes.join("; "));
     }
-    let (overdue, cleared) = drought(
-        &mut state,
-        rows.get_or_init(|| history_rows(p.history)),
-        d.now.timestamp(),
-    );
+    let (overdue, cleared) = drought(&mut state, p.history, d.now.timestamp());
     if let Some(since) = overdue {
         page_drought(p.repo, since, d.now.timestamp());
     } else if cleared {
@@ -2686,7 +2745,7 @@ fn run_head_with(
             &mut state,
             &slug,
             pr,
-            &history_rows(p.history),
+            &history_rows(p.history, &[&today, baseline.as_deref().unwrap_or(&today)]),
             baseline.as_deref(),
             daily_usd,
             &today,

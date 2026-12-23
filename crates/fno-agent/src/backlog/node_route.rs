@@ -120,7 +120,11 @@ fn head_lines(path: &Path, limit: u64) -> Vec<String> {
 /// file start, or once `limit` bytes have passed without an answer - the
 /// cap is the valve for a transcript that names nothing, not a window
 /// over the evidence.
-fn walk_lines_backward(path: &Path, limit: u64, mut hit: impl FnMut(&str) -> bool) -> bool {
+pub(crate) fn walk_lines_backward(
+    path: &Path,
+    limit: u64,
+    mut hit: impl FnMut(&str) -> bool,
+) -> bool {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut file) = std::fs::File::open(path) else {
         return false;
