@@ -532,6 +532,37 @@ fn background_band_lines(band: Option<&de::BandSection>) -> Vec<String> {
     lines
 }
 
+/// The cause and its hint, from the end of a row that this reader could not
+/// judge. A daemon that is down gives every one of its rows the same cause.
+fn shared_cause(arm: &de::ArmRow) -> Option<&str> {
+    let unread = ["daemon_down", "daemon_unread", "pass_unread"];
+    let cause = arm
+        .cause
+        .as_deref()
+        .filter(|cause| unread.contains(cause))?;
+    let (_, tail) = arm
+        .line
+        .as_deref()?
+        .rsplit_once(&format!(" cause={cause}"))?;
+    Some(tail.trim())
+}
+
+/// One line for each shared cause, with the number of rows it covers.
+fn unread_arm_lines(arms: &[&de::ArmRow]) -> Vec<String> {
+    let mut causes: std::collections::BTreeMap<(&str, &str), usize> = Default::default();
+    for arm in arms {
+        if let (Some(cause), Some(tail)) = (arm.cause.as_deref(), shared_cause(arm)) {
+            *causes.entry((cause, tail)).or_default() += 1;
+        }
+    }
+    causes
+        .into_iter()
+        .map(|((cause, tail), count)| {
+            format!("fno doctor: {count} control-plane arm(s) read UNKNOWN cause={cause} {tail}")
+        })
+        .collect()
+}
+
 fn emit_control_plane_arms(view: &de::DoctorReport, err: bool) {
     let cpa = view.control_plane_arms.as_ref();
     if let Some(reason) = cpa.and_then(|c| c.unknown_reason.as_deref()) {
@@ -542,7 +573,12 @@ fn emit_control_plane_arms(view: &de::DoctorReport, err: bool) {
             ),
         );
     }
-    for arm in cpa.and_then(|c| c.red.as_deref()).into_iter().flatten() {
+    let red = cpa.and_then(|c| c.red.as_deref()).unwrap_or_default();
+    let (unread, red): (Vec<_>, Vec<_>) = red.iter().partition(|arm| shared_cause(arm).is_some());
+    for line in unread_arm_lines(&unread) {
+        emit(err, &line);
+    }
+    for arm in red {
         if let Some(line) = arm.line.as_deref() {
             emit(err, &format!("fno doctor: control-plane arm {line}"));
         } else if arm.producer_evidence.as_deref() == Some("unobserved") {
@@ -1415,6 +1451,21 @@ pub(crate) fn emit_codex_bind_report(result: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arms_that_share_an_unread_cause_print_one_line() {
+        let row = |arm: &str, cause: &str| {
+            let line = format!("{arm} UNKNOWN 5s ago cause={cause} (daemon not running)");
+            de::parse::<de::ArmRow>(&serde_json::json!({"cause": cause, "line": line}))
+        };
+        let down = [row("reap", "daemon_down"), row("evals", "daemon_down")];
+        let lines = unread_arm_lines(&down.iter().collect::<Vec<_>>());
+        assert_eq!(
+            lines,
+            ["fno doctor: 2 control-plane arm(s) read UNKNOWN cause=daemon_down (daemon not running)"]
+        );
+        assert!(shared_cause(&row("scrape", "pass_late")).is_none());
+    }
 
     #[test]
     fn background_band_lines_name_each_process_and_the_unread_count() {
