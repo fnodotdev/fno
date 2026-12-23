@@ -555,7 +555,7 @@ fn a_failed_head_slot_is_tried_once_an_hour_and_heads_still_grade() {
     };
 
     assert_eq!(pass(0), (1, 1), "the head grades without its checkout");
-    let launched = w.spawns.borrow()[0].join(" ");
+    let launched = w.spawns.borrow().last().unwrap().join(" ");
     assert!(!launched.contains("--bank"), "{launched}");
     assert_eq!(open_keys(&store), [SLOT_KEY]);
     let notice = crate::fleet_task::open_tasks(&store).unwrap().remove(0);
@@ -570,7 +570,7 @@ fn a_failed_head_slot_is_tried_once_an_hour_and_heads_still_grade() {
 
     *w.head_override.borrow_mut() = None;
     assert_eq!(pass(2 * SLOT_RETRY_S + 120), (3, 4));
-    let launched = w.spawns.borrow()[3].join(" ");
+    let launched = w.spawns.borrow().last().unwrap().join(" ");
     assert!(launched.contains("--bank"), "{launched}");
     assert!(open_keys(&store).is_empty(), "the notice closes");
 }
