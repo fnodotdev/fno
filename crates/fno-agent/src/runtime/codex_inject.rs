@@ -1961,6 +1961,7 @@ async fn round_trip(
 /// roots its spawn was granted. An empty grant on a registered row is the
 /// sealed record (`spawn_seam::export_worker_dirs` publishes nothing under
 /// `FNO_EVALS_SEALED=1`), so the row, not the sender's env, decides `sealed`.
+#[derive(Clone)]
 struct ThreadRecord {
     full_access: bool,
     granted_roots: Vec<String>,
@@ -2038,8 +2039,23 @@ pub(crate) async fn saved_thread_config(
         return None;
     }
     let record = recorded_thread(thread_id).await;
-    let definition = crate::codex_profile::definition(cwd, &profile_roots(record.as_ref(), cwd))?;
-    Some(crate::codex_profile::resume_config(&definition))
+    profile_config(record, cwd.to_path_buf()).await
+}
+
+/// The profile a saved thread in `cwd` is loaded with, read off the async
+/// loop: the grants come from git and the config.
+async fn profile_config(
+    record: Option<ThreadRecord>,
+    cwd: PathBuf,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    tokio::task::spawn_blocking(move || {
+        let roots = profile_roots(record.as_ref(), &cwd);
+        let definition = crate::codex_profile::definition(&cwd, &roots)?;
+        Some(crate::codex_profile::resume_config(&definition))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// Load `thread_id` on the shared server when its last turn ran under the
@@ -2212,14 +2228,13 @@ async fn inject(
             },
         };
         if !cwd.is_empty() {
-            let roots = delivery_roots(record.as_ref(), Path::new(&cwd));
-            if fenced {
-                let cwd = Path::new(&cwd);
-                let roots = profile_roots(record.as_ref(), cwd);
-                saved = crate::codex_profile::definition(cwd, &roots)
-                    .map(|definition| crate::codex_profile::resume_config(&definition));
-            }
-            if !roots.is_empty() && !fenced {
+            let roots = if fenced {
+                saved = profile_config(record.clone(), PathBuf::from(&cwd)).await;
+                Vec::new()
+            } else {
+                delivery_roots(record.as_ref(), Path::new(&cwd))
+            };
+            if !roots.is_empty() {
                 // The rollout answers the posture; the probe is the fallback
                 // when no rollout resolves. It reports the thread-START
                 // posture, never the last turn's.

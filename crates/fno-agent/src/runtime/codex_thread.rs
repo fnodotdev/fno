@@ -1012,7 +1012,7 @@ impl CodexThread {
         // stays byte-identical to the unassigned form.
         let project_id = crate::codex_inject::ensure_project_for_cwd(&cwd).await;
         let granted = granted_roots(&cwd, state_dirs);
-        let profile = bounded_profile(&cwd, posture, || granted.clone())?;
+        let profile = bounded_profile(&cwd, posture, &granted)?;
         let request = thread_start_request_with_options(
             1,
             &cwd,
@@ -1129,9 +1129,20 @@ impl CodexThread {
         // so the driver is protocol-ready the moment it exists.
         let mut driver = Self::launch(cwd.clone()).await?;
         let granted = granted_roots(&cwd, state_dirs);
-        let profile = bounded_profile(&cwd, posture, || {
-            crate::codex_profile::saved_roots(&cwd, state_dirs, typed_dirs)
-        })?;
+        let saved = match wants_profile(posture) {
+            true => {
+                let (at, recorded, typed) = (cwd.clone(), state_dirs.to_vec(), typed_dirs.to_vec());
+                tokio::task::spawn_blocking(move || {
+                    crate::codex_profile::saved_roots(&at, &recorded, &typed)
+                })
+                .await
+                .map_err(|error| {
+                    ThreadDriverError::Protocol(format!("grant read failed: {error}"))
+                })?
+            }
+            false => Vec::new(),
+        };
+        let profile = bounded_profile(&cwd, posture, &saved)?;
         let request = thread_resume_request_with_options(
             1,
             thread_id,
@@ -3088,20 +3099,28 @@ fn config_with_memories_off(
     Some(merged)
 }
 
+fn wants_profile(posture: &CodexPosture) -> bool {
+    posture.sandbox == crate::codex_posture::CodexSandbox::WorkspaceWrite
+        && crate::codex_profile::worth_asking()
+}
+
 /// The profile a bounded thread starts and resumes with. `None` for any other
 /// posture, and where this machine or folder keeps the older setting. A repo
 /// whose git does not answer is an error, not a reason to use the older one.
 fn bounded_profile(
     cwd: &Path,
     posture: &CodexPosture,
-    granted: impl FnOnce() -> Vec<String>,
+    granted: &[String],
 ) -> Result<Option<Value>, ThreadDriverError> {
-    if posture.sandbox != crate::codex_posture::CodexSandbox::WorkspaceWrite
-        || !crate::codex_profile::worth_asking()
-    {
+    if !wants_profile(posture) {
         return Ok(None);
     }
-    let profile = crate::codex_profile::definition(cwd, &granted());
+    if let Some(relative) = granted.iter().find(|root| !Path::new(root).is_absolute()) {
+        return Err(ThreadDriverError::Protocol(format!(
+            "--add-dir {relative} is not an absolute path. Name the full path"
+        )));
+    }
+    let profile = crate::codex_profile::definition(cwd, granted);
     if profile.is_none() && cwd.ancestors().any(|dir| dir.join(".git").exists()) {
         return Err(ThreadDriverError::Protocol(format!(
             "git gave no answer in {}, so the worker's sandbox cannot be built. Try again",

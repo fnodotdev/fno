@@ -42,9 +42,9 @@ fn native_base(top: &Path) -> PathBuf {
     top.join(".claude").join("worktrees")
 }
 
-/// Every base a worktree of the checkout at `top` can be under: each one that
-/// [`resolve`] and [`Resolved::place`] pick from, for any policy and harness,
-/// and the default base of older releases.
+/// Every base that [`resolve`] and [`Resolved::place`] pick from for the
+/// checkout at `top`, whatever the policy and harness, and the default base of
+/// older releases.
 pub(crate) fn every_base(top: &Path) -> Vec<PathBuf> {
     let merged = merged_config(&resolve_lenient(top)).unwrap_or_default();
     let mut bases = vec![

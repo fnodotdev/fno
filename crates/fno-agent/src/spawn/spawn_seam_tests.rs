@@ -745,3 +745,31 @@ fn a_moved_worker_keeps_one_cwd_and_its_prompt() {
         );
     }
 }
+
+/// A pane moves to its node's worktree only inside the node's own repo, and
+/// never when the caller asked to stay.
+#[test]
+fn a_pane_never_moves_for_a_node_of_another_repo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = |name: &str| {
+        let dir = tmp.path().join(name);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let made = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&dir)
+            .status();
+        assert!(made.is_ok_and(|status| status.success()));
+        dir
+    };
+    let (one, other) = (repo("one"), repo("other"));
+    assert!(is_same_repo(&one, &one.join("src")));
+    assert!(!is_same_repo(&other, &one));
+    assert!(!is_same_repo(tmp.path(), tmp.path()), "no repo at all");
+
+    crate::codex_profile::IN_FORCE.set(true);
+    let line = "spawn --as pane --here -H codex --node x-1 $fno:target x-1";
+    let args: Vec<String> = line.split(' ').map(String::from).collect();
+    let kept = home_codex_target(args.clone(), &one, false);
+    crate::codex_profile::IN_FORCE.set(false);
+    assert_eq!(kept, Ok(args));
+}

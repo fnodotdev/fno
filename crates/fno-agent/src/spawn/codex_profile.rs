@@ -150,25 +150,33 @@ pub(crate) fn repo_notes(cwd: &Path) -> Vec<String> {
 struct GitDirs {
     shared: PathBuf,
     own: PathBuf,
-    /// Every folder that can hold a worktree.
+    /// The folders where fno places worktrees.
     homes: Vec<PathBuf>,
-    /// The worktrees this repo has now, less the worker's own.
+    /// The worktrees this repo has now, less the worker's own and those that
+    /// `homes` covers.
     others: Vec<PathBuf>,
     /// The worker's own worktree, when it is in one of `homes`.
     top: Option<PathBuf>,
 }
 
-/// Every folder fno can put a worktree in, from the resolver that places them.
+/// The folders where fno places worktrees: from the resolver, for this repo and
+/// for each state root the worker has grants in.
 pub(crate) fn worktree_homes(cwd: &Path) -> Vec<PathBuf> {
     let top = crate::paths::canonical_repo_root(cwd)
         .unwrap_or_else(|| crate::paths::worktree_repo_root(cwd));
-    crate::worktree::policy::every_base(&top)
+    let mut bases = crate::worktree::policy::every_base(&top);
+    for state in crate::spawn_seam::worker_state_roots(cwd) {
+        bases.push(crate::paths_cli::default_worktrees_base(&state));
+        bases.push(crate::paths_cli::legacy_worktrees_base(&state));
+    }
+    bases
         .iter()
         .map(|base| crate::paths::resolve_loose(base))
         .collect()
 }
 
-/// The worktrees git lists in the shared git dir.
+/// The worktrees git lists in the shared git dir, less those that are gone:
+/// each entry of the profile costs every command time.
 fn listed_worktrees(shared: &Path) -> Vec<PathBuf> {
     let entries = std::fs::read_dir(shared.join("worktrees"));
     entries
@@ -180,7 +188,7 @@ fn listed_worktrees(shared: &Path) -> Vec<PathBuf> {
             // it relative to this folder.
             let pointer = std::fs::read_to_string(entry.path().join("gitdir")).ok()?;
             let file = entry.path().join(pointer.trim());
-            file.parent().map(crate::paths::resolve_loose)
+            file.parent()?.canonicalize().ok()
         })
         .collect()
 }
@@ -195,7 +203,7 @@ fn git_dirs(cwd: &Path) -> Option<GitDirs> {
     let top = crate::paths::worktree_repo_root(cwd);
     let others = listed_worktrees(&shared)
         .into_iter()
-        .filter(|dir| *dir != top && !is_in_a_home(dir))
+        .filter(|dir| *dir != top && (dir.starts_with(&top) || !is_in_a_home(dir)))
         .collect();
     Some(GitDirs {
         top: is_in_a_home(&top).then_some(top),
@@ -254,14 +262,11 @@ fn definition_for(git: &GitDirs, roots: &[String]) -> Value {
     for dir in git.homes.iter().chain(&git.others) {
         files.insert(dir.to_string_lossy().into_owned(), json!("read"));
     }
-    for root in roots {
+    for root in roots.iter().filter(|root| Path::new(root).is_absolute()) {
         let real = std::fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root));
         // A grant inside a git dir, or on a folder of worktrees, is this
         // function's to give, never a caller's.
-        if !real.is_absolute()
-            || real.starts_with(&git.shared)
-            || real.starts_with(&git.own)
-            || git.homes.contains(&real)
+        if real.starts_with(&git.shared) || real.starts_with(&git.own) || git.homes.contains(&real)
         {
             continue;
         }
@@ -444,25 +449,32 @@ fn toml_inline(value: &Value) -> String {
 /// argv, and so does a machine or folder the profile does not serve, which
 /// prints a line.
 pub(crate) fn fence_argv(argv: Vec<String>, cwd: &Path) -> Vec<String> {
-    fence_argv_with(argv, |roots| {
-        let definition = supported().then(|| definition(cwd, roots)).flatten();
-        if definition.is_none() {
-            if let Some(note) = older_setting_note(cwd) {
-                eprintln!("sandbox-probe: {note}");
-            }
-        }
-        definition
-    })
+    fence_argv_with(argv, |roots| definition_or_note(cwd, roots))
+}
+
+fn definition_or_note(cwd: &Path, roots: &[String]) -> Option<Value> {
+    let definition = supported().then(|| definition(cwd, roots)).flatten();
+    if definition.is_none() {
+        let note = older_setting_note(cwd).unwrap_or_else(|| {
+            "git gave no answer, so this codex worker uses the older sandbox setting, which lets \
+             it change repository settings"
+                .to_string()
+        });
+        eprintln!("sandbox-probe: {note}");
+    }
+    definition
 }
 
 /// [`fence_argv`] for a pane. A pane attaches to the shared server, whose
 /// argv takes no `--add-dir`, so the grants come from the folder itself.
 pub(crate) fn fence_pane_argv(argv: Vec<String>, cwd: &Path) -> Vec<String> {
+    // The spawn client printed the line for an older codex already.
     if !supported() {
         return argv;
     }
-    let granted = crate::provider::codex_writable_roots(cwd);
-    fence_argv_with(argv, |_| definition(cwd, &granted))
+    fence_argv_with(argv, |_| {
+        definition_or_note(cwd, &crate::provider::codex_writable_roots(cwd))
+    })
 }
 
 /// A token as its flag and the value attached to it: `--sandbox=x`, `-sx` and

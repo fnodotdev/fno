@@ -566,6 +566,11 @@ fn home_codex_target(args: Vec<String>, here: &Path, print: bool) -> Result<Vec<
     let node = flag_value(tail, &["--node"]);
     let seed = gate_seed(&args).unwrap_or_default();
     let cwd = spawn_cwd(&args, here);
+    // A node of another repo gets its folder later, from its own row.
+    let stays = has_flag(tail, "", &["--here", "--in-place"]);
+    if stays || !node.as_deref().is_some_and(|node| is_node_of(node, &cwd)) {
+        return Ok(args);
+    }
     let home = crate::launch_workdir::target_workdir(&cwd, node.as_deref(), &seed, "codex")
         .map_err(|reason| {
             eprintln!("fno agent spawn: {reason}");
@@ -576,6 +581,18 @@ fn home_codex_target(args: Vec<String>, here: &Path, print: bool) -> Result<Vec<
     } else {
         with_cwd(args, &home)
     })
+}
+
+/// Whether the node's own checkout is the repo that `cwd` is in.
+fn is_node_of(node: &str, cwd: &Path) -> bool {
+    crate::spawn_compose::graph_row_for(node)
+        .and_then(|row| crate::backlog::settings::node_row_checkout(&row))
+        .is_some_and(|checkout| is_same_repo(Path::new(&checkout), cwd))
+}
+
+fn is_same_repo(one: &Path, other: &Path) -> bool {
+    let repo = crate::paths::canonical_repo_root(one);
+    repo.is_some() && repo == crate::paths::canonical_repo_root(other)
 }
 
 /// `args` with its `--cwd` set to `cwd`, whatever spelling it had.
@@ -868,6 +885,11 @@ pub(crate) fn narrow_state_roots(roots: Vec<String>) -> Vec<String> {
         Some(state) => WorkerState::of(vec![state]).narrow(roots),
         None => roots,
     }
+}
+
+/// The state roots a worker in `cwd` has grants in.
+pub(crate) fn worker_state_roots(cwd: &Path) -> Vec<PathBuf> {
+    WorkerState::at(cwd).states
 }
 
 /// [`narrow_state_roots`] for the state roots of a worker in `cwd`.

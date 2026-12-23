@@ -146,6 +146,10 @@ fn no_place_the_resolver_knows_is_writable_but_the_workers_own_worktree() {
     let repo = root.join("repo");
     std::fs::create_dir_all(repo.join(".fno")).unwrap();
     std::fs::create_dir_all(root.join("state/spaces")).unwrap();
+    // The claims store sits in a second state root, which is granted too.
+    std::fs::create_dir_all(root.join("claims/.fno/spaces")).unwrap();
+    let claims = root.join("claims");
+    let _claims = crate::claims::EnvVarGuard::set("FNO_CLAIMS_ROOT", claims.to_str().unwrap());
     git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["config", "user.email", "t@t"]);
     git(&repo, &["config", "user.name", "t"]);
@@ -165,6 +169,8 @@ fn no_place_the_resolver_knows_is_writable_but_the_workers_own_worktree() {
             let own = place.join(format!("w{n}-{}", harness.unwrap_or("none")));
             let made = own.to_str().unwrap();
             git(&repo, &["worktree", "add", "-q", "--detach", made]);
+            let nested = format!("{made}/.claude/worktrees/nested");
+            git(&repo, &["worktree", "add", "-q", "--detach", &nested]);
             for cwd in [&repo, &own] {
                 let mut granted = crate::provider::codex_writable_roots(cwd);
                 granted.extend(["spaces", "worktrees", "db"].map(|name| {
@@ -185,6 +191,14 @@ fn no_place_the_resolver_knows_is_writable_but_the_workers_own_worktree() {
                         "{config}{harness:?} {other}"
                     );
                 }
+                for state in ["state", "claims/.fno"] {
+                    for base in ["spaces/worktrees", "worktrees"] {
+                        let other = root.join(state).join(base).join("b/w/.git");
+                        assert_eq!(access(&profile, other.to_str().unwrap()), "read");
+                    }
+                }
+                let nested = own.join(".claude/worktrees/nested/.git");
+                assert_eq!(access(&profile, nested.to_str().unwrap()), "read");
                 let mine = if cwd == &own { "write" } else { "read" };
                 assert_eq!(access(&profile, &format!("{made}/src/a.rs")), mine);
                 assert_eq!(access(&profile, &format!("{made}/.git")), "read");
