@@ -169,6 +169,9 @@ pub(super) fn remote_action_allowed(action: &Action) -> bool {
         | Action::KeepWorkspace
         | Action::NewWorker(_)
         | Action::NewShell(_)
+        | Action::AttachChat
+        | Action::RemoveChatFile(_)
+        | Action::RemoveChatImage
         | Action::SendChat
         | Action::PickChoice(_)
         | Action::AnswerChoice
