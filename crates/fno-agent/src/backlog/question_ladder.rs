@@ -845,8 +845,7 @@ pub(crate) struct Blocker<'a> {
     pub tried: &'a str,
     /// The goal behind it.
     pub why: &'a str,
-    /// The hold in words, when the user set it. Only the user ends such a
-    /// hold, so the row states both choices and goes to the user's board.
+    /// The hold in words, when only the user ends it, so the row states both choices and goes to the user's board.
     pub user_hold: Option<&'a str>,
 }
 
@@ -940,19 +939,19 @@ fn user_hold_file(b: &Blocker, hold: &str) -> String {
     let lift = format!("Lift {hold}");
     let keep = format!("Keep {hold}");
     crate::outstanding_cmds::question_file_text(crate::outstanding_cmds::QuestionFile {
-        question: &format!("{} You set {hold}. Does it end now?", b.what),
+        question: &format!("{} Only you can lift {hold}. Does it end now?", b.what),
         options: &[
             (
-                &lift,
+                lift.as_str(),
                 "the worker records your lift and goes on, under the usual merge gates.",
             ),
             (
-                &keep,
+                keep.as_str(),
                 "the worker stays stopped, and nothing merges until you lift it.",
             ),
         ],
         blocked_because: b.because,
-        rationale: "You set the hold, so no worker and no lead can end it.",
+        rationale: "Only you can end this hold, so no worker and no lead does it for you.",
         downside: "A lift lets the change merge. A kept hold leaves it unmerged.",
         recommend: 2,
         recommend_why: "because no record here shows that the reason for the hold ended",
