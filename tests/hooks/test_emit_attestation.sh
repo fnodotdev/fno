@@ -21,7 +21,7 @@ FAIL=0
 pass() { echo "  PASS: $*"; PASS=$((PASS + 1)); }
 fail() { echo "  FAIL: $*"; FAIL=$((FAIL + 1)); }
 
-TMP="$(mktemp -d -t emit-attestation-XXXXXX)"
+TMP="$(cd "$(mktemp -d -t emit-attestation-XXXXXX)" && pwd -P)"
 trap 'rm -rf "$TMP"' EXIT
 
 # Stub the event sink and CAPTURE ITS ARGV: the assertion must read what was
@@ -30,7 +30,7 @@ trap 'rm -rf "$TMP"' EXIT
 # the emitter shells `fno` for more than the event sink now (it clears the
 # review hold once a verdict exists for the head), and a stub that captured
 # EVERY call overwrote the payload under assertion with the last unrelated one.
-printf '#!/usr/bin/env bash\nif [[ "$1" == "doctor" && "$2" == "event" && "$3" == "emit" ]]; then printf "%%s\\n" "$@" > "%s/last-emit.txt"; fi\nexit 0\n' \
+printf '#!/usr/bin/env bash\nif [[ "$1" == "doctor" && "$2" == "event" && "$3" == "emit" ]]; then printf "%%s\\n" "$@" > "%s/last-emit.txt"; fi\nif [[ "$*" == "do review read --base" ]]; then printf "%%s\\n" "${CASE_BASE:-}"; fi\nexit 0\n' \
   "$TMP" > "$TMP/fno-stub"
 chmod +x "$TMP/fno-stub"
 
@@ -220,13 +220,13 @@ got="$(stored '.branch')"
   && pass "a main-tracking branch keeps its local PR-branch name" \
   || fail "main-tracking branch: want feature/x-e601 (local), got '$got'"
 
-# 6. A develop-based repo (round 3, PR 917): origin/HEAD names develop, and
+# 6. A develop-based repo (round 3, PR 917): the reader names develop, and
 #    the author branch tracks the BASE origin/develop pre-push. A literal
 #    `main` comparison recorded branch=develop here - scoping the author's
 #    feature-branch attestation to a base branch no PR ever carries. The base
-#    must resolve through refs/remotes/origin/HEAD, and the local name wins.
+#    must come from the reader, and the local name wins.
 git -C "$REPO" update-ref refs/remotes/origin/develop "$BASE_SHA"
-git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/develop
+export CASE_BASE=origin/develop
 git -C "$REPO" branch --set-upstream-to=origin/develop feature/x-e601 >/dev/null 2>&1
 rm -f "$TMP/last-emit.txt"
 emit
@@ -247,8 +247,31 @@ got="$(stored '.branch')"
   && pass "develop-based repo still records a reviewer upstream PR branch" \
   || fail "develop-based reviewer worktree: want feature/x-e601 (upstream), got '$got'"
 
+# 7b. A clone made from another checkout points origin/HEAD at the topic branch
+#     that checkout sat on. The record must measure from the base the reader
+#     names. An older fno does not know --base, and then the remote's own
+#     default answers. origin/HEAD never does: here it would read zero files.
+git init -q --bare "$TMP/remote.git"
+git -C "$TMP/remote.git" fetch -q "$REPO" refs/remotes/origin/develop:refs/heads/develop
+git -C "$TMP/remote.git" symbolic-ref HEAD refs/heads/develop
+git -C "$REPO" remote set-url origin "$TMP/remote.git"
+git -C "$REPO" update-ref refs/remotes/origin/main "$HEAD_SHA"
+git -C "$REPO" update-ref refs/remotes/origin/topic "$HEAD_SHA"
+git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/topic
+for CASE_BASE in origin/develop ""; do
+  rm -f "$TMP/last-emit.txt"
+  emit
+  got="$(stored '.reviewed_base_sha') $(stored '.reviewed_file_count')"
+  [[ "$got" == "$BASE_SHA 2" ]] \
+    && pass "origin/HEAD at a topic branch: base and files are the PR's (reader: '${CASE_BASE:-no answer}')" \
+    || fail "origin/HEAD at a topic branch (reader: '${CASE_BASE:-no answer}'): want '$BASE_SHA 2', got '$got'"
+done
+git -C "$REPO" remote set-url origin "$TMP/origin.git"
+git -C "$REPO" update-ref refs/remotes/origin/main "$BASE_SHA"
+export CASE_BASE=origin/main
+
 # 8. The shape cases 6 and 7 do NOT cover: an author worktree tracking a
-#    branch that is NOT origin/HEAD. origin/HEAD names main, the worktree was
+#    branch that is NOT the base. The base is main, the worktree was
 #    created off origin/develop, and the author has committed. The base-name
 #    test alone passes here (develop != main) and recorded branch=develop -
 #    the round-3 bug relocated, losing the branch arm for the real PR and
@@ -256,7 +279,6 @@ got="$(stored '.branch')"
 #    commits-ahead count is what separates an author worktree from a reviewer
 #    one, so the LOCAL name must win.
 git -C "$REPO" checkout -q feature/x-e601
-git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
 git -C "$REPO" branch --set-upstream-to=origin/develop feature/x-e601 >/dev/null 2>&1
 git -C "$REPO" commit -q --allow-empty -m "author work"
 rm -f "$TMP/last-emit.txt"
@@ -819,7 +841,6 @@ got="$(stored '.output_contract')"
   || fail "no-file output_contract: want json_block, got '$got'"
 
 echo "== default-branch shapes + delegated-path branch parity (x-a8a1) =="
-git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
 git -C "$REPO" update-ref refs/remotes/origin/main "$BASE_SHA"
 git -C "$REPO" update-ref refs/remotes/origin/feature/x-e601 "$HEAD_SHA"
 

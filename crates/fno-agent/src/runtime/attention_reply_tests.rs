@@ -120,7 +120,7 @@ fn ac3_hp_delivery_text_renders_option_text_plus_notes() {
         "question_bus",
         "m-B",
         None,
-        false,
+        crate::attention_arm::Lane::Elsewhere,
     )
     .unwrap();
     let (rows, delivered) =

@@ -82,6 +82,8 @@ pub fn actor_kind_from_authority(authority_source: Option<&str>) -> &'static str
     match authority_source {
         Some("operator") => "user",
         Some("role") => "lead",
+        // The program that replayed the answer acted, not the user.
+        Some(crate::decision_index::UNPROVEN) => "sweep",
         _ => "worker",
     }
 }

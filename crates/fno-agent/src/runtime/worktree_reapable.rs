@@ -383,7 +383,7 @@ pub(crate) fn classify(porcelain: &str, discount: Option<&dyn Fn(&str) -> bool>)
 pub(crate) struct DoneNodeReaders<'a> {
     /// Working graph plus archive rows, or None when the store cannot be
     /// read (every node then reads unknown -> fail closed).
-    pub(crate) read_rows: &'a dyn Fn() -> Option<Vec<serde_json::Value>>,
+    pub(crate) read_rows: &'a dyn Fn() -> Option<std::sync::Arc<Vec<serde_json::Value>>>,
     /// Does a live or suspect `node:<id>` claim exist?
     pub(crate) claim_live: &'a dyn Fn(&str) -> bool,
     /// Is the tree's own session live per its registry row
@@ -399,7 +399,7 @@ pub(crate) fn production_readers() -> DoneNodeReaders<'static> {
     DoneNodeReaders {
         read_rows: &|| {
             let home = crate::paths::AgentsHome::from_env_opt()?;
-            crate::gc_sweep::read_graph_rows(&home).map(|rows| rows.to_vec())
+            crate::gc_sweep::read_graph_rows(&home)
         },
         claim_live: &|id: &str| {
             matches!(
@@ -510,7 +510,7 @@ fn done_node_arm(
         // Working-graph rows come before archive rows; first writer wins so
         // the live store outranks its own archive.
         let mut status: HashMap<String, String> = HashMap::new();
-        for row in &rows {
+        for row in rows.iter() {
             if let Some(id) = RowFacts::id_of(row) {
                 status.entry(id.to_string()).or_insert_with(|| {
                     row.get("status")

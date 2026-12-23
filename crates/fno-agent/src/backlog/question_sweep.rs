@@ -132,6 +132,15 @@ pub(crate) struct RungFacts {
     pub raw: String,
 }
 
+impl RungFacts {
+    /// Whether two reads found the same status, title and merged PRs.
+    pub(crate) fn same_rungs(&self, other: &Self) -> bool {
+        self.statuses == other.statuses
+            && self.titles == other.titles
+            && self.merged_prs == other.merged_prs
+    }
+}
+
 /// The live decisions keyed by what they answer: their question id, and
 /// their subject when it names no node. An unreadable store answers none.
 fn decided_keys() -> std::collections::BTreeMap<String, (String, String)> {
@@ -182,10 +191,14 @@ fn decided_keys() -> std::collections::BTreeMap<String, (String, String)> {
 /// `pub(crate)`: the bell's clear-settled door reads the same facts through
 /// the same reader, so the sweep keeps the one graph+journal read.
 pub(crate) fn read_closed_rung_facts(cwd: &Path, home: &AgentsHome) -> RungFacts {
-    let graph = crate::org_board::graph_json_path(cwd);
-    let store = crate::backlog::api::Store::new(&graph);
-    let mut facts = statuses_of(&store);
-    facts.raw = journals_raw(&fno_dir_of(home), cwd);
+    let store = crate::backlog::api::Store::new(&crate::org_board::graph_json_path(cwd));
+    let raw = journals_raw(&fno_dir_of(home), cwd);
+    with_answers(statuses_of(&store), raw, home)
+}
+
+/// Join the raw journals, the probe readings and the live decisions.
+pub(crate) fn with_answers(mut facts: RungFacts, raw: String, home: &AgentsHome) -> RungFacts {
+    facts.raw = raw;
     facts.probes = crate::question_probe::cache_path_for(home)
         .map(|path| crate::question_probe::load_cache(&path))
         .unwrap_or_default();
@@ -206,10 +219,14 @@ pub(crate) fn read_facts_with_prs(cwd: &Path, home: &AgentsHome) -> RungFacts {
 }
 
 /// The fields `statuses_of` reads, straight from the store.
-fn status_rows(graph: &Path) -> Option<Vec<serde_json::Value>> {
+fn status_rows(graph: &Path, ids: Option<Vec<String>>) -> Option<Vec<serde_json::Value>> {
     crate::graph_store::read_rows_where(
         graph,
         &crate::backlog::RowQuery {
+            filter: crate::backlog::api::NodeFilter {
+                id_in: ids,
+                ..Default::default()
+            },
             fields: Some(
                 [
                     "id",
@@ -230,15 +247,24 @@ fn status_rows(graph: &Path) -> Option<Vec<serde_json::Value>> {
     .ok()
 }
 
-/// An advisory caller (the daemon's display read) borrows the shared rows.
+/// A background caller borrows the shared rows.
 /// Every other caller, the closing doors among them, reads the store.
 pub(crate) fn statuses_of(store: &crate::backlog::api::Store) -> RungFacts {
-    let mut facts = RungFacts::default();
-    let rows = if crate::gc_sweep::graph_snapshot::background() {
+    rung_facts(if crate::gc_sweep::graph_snapshot::background() {
         crate::gc_sweep::graph_snapshot::working_rows(&store.graph).ok()
     } else {
-        status_rows(&store.graph).map(std::sync::Arc::new)
-    };
+        status_rows(&store.graph, None).map(std::sync::Arc::new)
+    })
+}
+
+/// The rungs of `nodes` alone, read from the store at this moment.
+pub(crate) fn statuses_among(cwd: &Path, nodes: &[String]) -> RungFacts {
+    let graph = crate::org_board::graph_json_path(cwd);
+    rung_facts(status_rows(&graph, Some(nodes.to_vec())).map(std::sync::Arc::new))
+}
+
+fn rung_facts(rows: Option<std::sync::Arc<Vec<serde_json::Value>>>) -> RungFacts {
+    let mut facts = RungFacts::default();
     if let Some(rows) = rows {
         for row in rows.iter() {
             let (Some(id), Some(status)) = (
