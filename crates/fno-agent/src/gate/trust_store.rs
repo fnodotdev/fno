@@ -1,0 +1,215 @@
+//! The rows gates trust, in a folder no worker is granted.
+//!
+//! `db/` is open to every worker, so a merge grant, a PR link or a user
+//! ruling found only there can be forged. Each door that holds the authority
+//! for such a row also records it here, from its own process, after its own
+//! write. The operating system refuses that second write to a sandboxed
+//! worker, so nothing has to be signed.
+//!
+//! Never call this from a path that writes for somebody else: the store
+//! keeper's socket, or the drain of queued rulings. Both take their input
+//! from `db/`, so a row recorded there would launder a forged one.
+
+use rusqlite::{params, Connection};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS grants (
+  node_id TEXT NOT NULL, harness TEXT NOT NULL, session_id TEXT NOT NULL,
+  approved INTEGER NOT NULL, source TEXT NOT NULL,
+  recorded_by TEXT NOT NULL, recorded_at TEXT NOT NULL,
+  PRIMARY KEY (node_id, session_id, recorded_at)) STRICT;
+CREATE TABLE IF NOT EXISTS pr_links (
+  node_id TEXT NOT NULL, pr_url TEXT NOT NULL, linked_at TEXT NOT NULL,
+  PRIMARY KEY (node_id, pr_url)) STRICT;
+CREATE TABLE IF NOT EXISTS rulings (
+  decision_id TEXT PRIMARY KEY, subject TEXT NOT NULL,
+  authority TEXT NOT NULL, recorded_at TEXT NOT NULL,
+  envelope TEXT NOT NULL) STRICT;
+";
+
+#[derive(Debug, thiserror::Error)]
+pub enum TrustError {
+    /// This process runs inside a sandbox that does not grant the folder.
+    #[error("this process may not write {}", .0.display())]
+    Bounded(PathBuf),
+    #[error("{0}")]
+    Store(String),
+}
+
+impl From<rusqlite::Error> for TrustError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Store(error.to_string())
+    }
+}
+
+/// The trust store under one state root.
+pub struct TrustStore {
+    connection: Connection,
+}
+
+impl TrustStore {
+    /// The store the caller's own state root holds, opened for writing.
+    pub fn open() -> Result<Self, TrustError> {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let root = crate::agents_config::state_dir(&cwd).ok_or_else(|| {
+            TrustError::Store("no state root (set FNO_STATE_DIR or HOME)".to_string())
+        })?;
+        Self::open_at(&root)
+    }
+
+    /// SQLite opens a file it may not write as read-only and says nothing, so
+    /// a plain file answers first whether this process may write the folder.
+    pub fn open_at(root: &Path) -> Result<Self, TrustError> {
+        let dir = root.join("trust");
+        let probe = std::fs::create_dir_all(&dir).and_then(|()| {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(dir.join("write.lock"))
+        });
+        if let Err(error) = probe {
+            return Err(match error.kind() {
+                std::io::ErrorKind::PermissionDenied => TrustError::Bounded(dir),
+                _ => TrustError::Store(format!("{}: {error}", dir.display())),
+            });
+        }
+        let connection =
+            crate::store_conn::open_write(&dir.join("trust.db")).map_err(TrustError::Store)?;
+        connection.execute_batch(SCHEMA)?;
+        Ok(Self { connection })
+    }
+
+    /// The posture a spawner resolved for one worker. A refusal is kept too.
+    pub fn grant(
+        &self,
+        node: &str,
+        harness: &str,
+        session: &str,
+        grant: &Grant,
+    ) -> Result<(), TrustError> {
+        self.connection.execute(
+            "INSERT INTO grants VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT DO NOTHING",
+            params![
+                node,
+                harness,
+                session,
+                grant.approved,
+                grant.source,
+                grant.recorded_by,
+                grant.recorded_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn pr_link(&self, node: &str, pr_url: &str, at: &str) -> Result<(), TrustError> {
+        self.connection.execute(
+            "INSERT INTO pr_links VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
+            params![node, pr_url, at],
+        )?;
+        Ok(())
+    }
+
+    /// One user ruling, whole, so a later reader needs nothing from `db/`.
+    pub fn ruling(&self, envelope: &Value) -> Result<(), TrustError> {
+        let row: Ruling = serde_json::from_value(envelope.clone())
+            .map_err(|error| TrustError::Store(format!("ruling: {error}")))?;
+        self.connection.execute(
+            "INSERT INTO rulings VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
+            params![
+                row.data.decision_id,
+                row.data.subject,
+                row.data.authority_source,
+                row.ts,
+                envelope.to_string()
+            ],
+        )?;
+        Ok(())
+    }
+}
+
+/// The `merge_grant` a session row carries.
+#[derive(Debug, serde::Deserialize)]
+pub struct Grant {
+    pub approved: bool,
+    pub source: String,
+    pub recorded_by: String,
+    pub recorded_at: String,
+}
+
+#[derive(serde::Deserialize)]
+struct Ruling {
+    ts: String,
+    data: RulingData,
+}
+
+#[derive(serde::Deserialize)]
+struct RulingData {
+    decision_id: String,
+    subject: String,
+    authority_source: String,
+}
+
+/// Whether a resolved authority speaks for the user.
+pub fn is_user(authority: Option<&str>) -> bool {
+    matches!(authority, Some("operator" | "chat_attested"))
+}
+
+/// The refusal a sandboxed worker gets for a user ruling, or None. Asked
+/// before anything is recorded, so a refused ruling leaves no row behind. A
+/// store that fails for another reason does not stop the user's ruling.
+pub fn ruling_refusal(authority: Option<&str>) -> Option<String> {
+    if !is_user(authority) {
+        return None;
+    }
+    match TrustStore::open() {
+        Err(TrustError::Bounded(_)) => Some(
+            "a sandboxed worker cannot record a user ruling. Mail your lead the user's \
+             exact words: fno agent mail send <lead> \"<words>\" --from-self"
+                .to_string(),
+        ),
+        _ => None,
+    }
+}
+
+/// Record a user ruling beside the rows its door just wrote. Only a door that
+/// built the ruling from the caller's own words calls this. One that copies an
+/// older row out of `db/` does not, because that row can be forged.
+pub fn record_ruling(envelope: &Value) {
+    let authority = envelope
+        .pointer("/data/authority_source")
+        .and_then(Value::as_str);
+    if !is_user(authority) {
+        return;
+    }
+    if let Err(error) = TrustStore::open().and_then(|store| store.ruling(envelope)) {
+        eprintln!("trust: the ruling is not recorded as trusted: {error}");
+    }
+}
+
+/// Record the grant beside the session row its door just wrote. The row in
+/// `db/` stands either way.
+pub fn record_grant(node: &str, harness: &str, session: &str, grant: &Value) {
+    let recorded = serde_json::from_value::<Grant>(grant.clone())
+        .map_err(|error| TrustError::Store(format!("grant: {error}")))
+        .and_then(|grant| TrustStore::open()?.grant(node, harness, session, &grant));
+    if let Err(error) = recorded {
+        eprintln!("trust: the merge grant on {node} is not recorded as trusted: {error}");
+    }
+}
+
+/// Record a PR link beside the node row its door just wrote.
+pub fn record_pr_link(node: &str, pr_url: &str) {
+    let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let recorded = TrustStore::open().and_then(|store| store.pr_link(node, pr_url, &at));
+    if let Err(error) = recorded {
+        eprintln!("trust: the PR link on {node} is not recorded as trusted: {error}");
+    }
+}
+
+#[cfg(test)]
+#[path = "trust_store_tests.rs"]
+mod tests;

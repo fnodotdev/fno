@@ -1773,6 +1773,14 @@ pub(crate) struct Caller {
 /// Resolve the caller from process truth: the ancestry prover first, the
 /// attended terminal second, the fail-closed refusal last.
 pub(crate) fn resolve_caller() -> Result<Caller, String> {
+    let caller = caller_from_process()?;
+    match crate::trust_store::ruling_refusal(Some(&caller.authority)) {
+        Some(refusal) => Err(refusal),
+        None => Ok(caller),
+    }
+}
+
+fn caller_from_process() -> Result<Caller, String> {
     if let Some(handle) = crate::identity::ambient_agent_handle() {
         return Ok(Caller {
             authority: "chat_attested".to_string(),
@@ -2513,6 +2521,7 @@ pub(crate) fn record_door_write(door: RecordDoor, decision: String, caller: &Cal
     if let Err(code) = append_decision(&envelope, &decision_id) {
         return code;
     }
+    crate::trust_store::record_ruling(&envelope);
     let shown = crate::numbers::display(&decision_id);
     if matches_node_id_shape(&door.subject.to_lowercase()) {
         // The node-view projection (`_project`) is Python-side and not ported;

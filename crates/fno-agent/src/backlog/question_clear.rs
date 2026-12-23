@@ -1232,6 +1232,16 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                             continue;
                         }
                     }
+                    let user = Some(authority)
+                        .filter(|a| !a.is_empty())
+                        .or(Some("operator"));
+                    if let Some(refusal) = crate::trust_store::ruling_refusal(user) {
+                        refused += 1;
+                        answer.lines.push(format!(
+                            "outstanding: refused: {refusal}. This question stays open."
+                        ));
+                        continue;
+                    }
                     let event = match make_decision(req, qid, question_event, &text) {
                         Ok(event) => event,
                         Err(error) => {
@@ -1259,6 +1269,9 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                             error.0
                         ));
                         break;
+                    }
+                    if !id.is_empty() {
+                        crate::trust_store::record_ruling(&event);
                     }
                     let line = match serde_json::to_string(&event) {
                         Ok(line) => line,
