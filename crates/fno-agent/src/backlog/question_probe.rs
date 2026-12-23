@@ -329,7 +329,7 @@ fn host_reading(target: &str) -> (ProbeState, String) {
 }
 
 /// The census fold: the registry row's door verdict reconciled with the
-/// transcript probe, exactly what `fno agent liveness` answers. `finished`
+/// transcript probe, exactly what `fno agent admit liveness` answers. `finished`
 /// reads done; `unknown` reads unread, never dead.
 fn worker_reading(target: &str, home: &AgentsHome) -> (ProbeState, String) {
     let Ok(reg) = crate::state::load_registry(&home.registry_json()) else {

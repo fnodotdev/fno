@@ -676,7 +676,7 @@ fn deliver_answer(
     } else {
         crate::numbers::display(decision_id)
     };
-    let recovery = format!("Decision {did}; recover it via: fno backlog decisions");
+    let recovery = format!("Decision {did}; recover it via: fno inbox decisions");
     if asker.is_empty() {
         return format!(
             "outstanding: {shown} answered; no asker on record (lead escalation), nobody to wake. {recovery}"
@@ -745,7 +745,7 @@ fn deliver_answer(
     let (code, detail) = mail_send_captured(&argv);
     if code != 0 {
         return format!(
-            "outstanding: {shown} answered; delivery failed ({detail}). Retry: fno agent mail send {full_id} \"<the answer>\" --style-exception \"operator answer verbatim\""
+            "outstanding: {shown} answered; delivery failed ({detail}). Retry: fno mail send {full_id} \"<the answer>\" --style-exception \"operator answer verbatim\""
         );
     }
     // The send is accepted by some lane, so the answer reaches the asker
@@ -1281,7 +1281,7 @@ fn mine_list_at(path: &std::path::Path, as_json: bool) -> i32 {
 fn live_law_rows() -> Vec<crate::law_match::LawRow> {
     let argv = vec![
         crate::mail_cli::send_raw::agents_binary(),
-        "backlog".to_string(),
+        "inbox".to_string(),
         "decisions".to_string(),
         "--lane".to_string(),
         "law".to_string(),

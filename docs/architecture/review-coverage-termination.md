@@ -51,7 +51,7 @@ Every allowed merge prints `coverage waived: standing operator decision` or `cov
 
 A waiver green can outlive its decision on the GitHub side. A retraction or a conflicting ruling changes the verdict locally at once. The posted status stays green until a publisher next runs. Two surfaces heal it, and both recompute the decision live. One is any `fno do pr status` read: a posted state that disagrees with the computed verdict triggers the republish. The other is every sanctioned merge attempt, which re-derives the verdict and never trusts the marker. No webhook fires on a decision change. The residual exposure is a human merge button in the window before any publisher runs. Every commit status carries the same staleness.
 
-The Python gate and the Rust stop gate read the same law. The Rust side shells the canonical query (`fno backlog decisions <subject> --lane law --state live --json`) and parses only `current_law.status`. Both spell the standing subject identically, and the coverage-path tests pin that parity.
+The Python gate and the Rust stop gate read the same law. The Rust side shells the canonical query (`fno inbox decisions <subject> --lane law --state live --json`) and parses only `current_law.status`. Both spell the standing subject identically, and the coverage-path tests pin that parity.
 
 ## The round budget
 

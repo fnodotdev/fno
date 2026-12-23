@@ -1804,7 +1804,7 @@ pub fn run_health(args: &[String]) -> i32 {
             );
         }
         println!(
-            "  liveness is not decided here. For each row: the transcript mtime for the holder session under the harness projects dir, AND the registry row from `fno agent list --json`. A claim lockfile confirms a live holder; its absence confirms nothing."
+            "  liveness is not decided here. For each row: the transcript mtime for the holder session under the harness projects dir, AND the registry row from `fno agent session list --json`. A claim lockfile confirms a live holder; its absence confirms nothing."
         );
     }
     let dnm_violations = report["done_not_merged"]

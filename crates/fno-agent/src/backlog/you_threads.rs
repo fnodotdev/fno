@@ -1238,7 +1238,7 @@ fn is_deferral_only(t: &str) -> bool {
     .is_match(t)
 }
 
-/// The flat cross-session asks list behind `fno inbox user list --all`:
+/// The flat cross-session asks list behind `fno inbox operator list --all`:
 /// one row per item over every enumerated session, pending first, the rest
 /// newest first. Row fields: `session_id`, `name`, `turn_id`, `ts`,
 /// `typed_text`, `reply_excerpt`, `state`.
@@ -1444,7 +1444,7 @@ fn ends_on_question(item: &YouItem) -> bool {
     reply_asks_user(text)
 }
 
-/// The asks list reached back to `since` behind `fno inbox user list --all
+/// The asks list reached back to `since` behind `fno inbox operator list --all
 /// --since`: [`ask_turns_since`] serialized, oldest first, so an audit reads
 /// them in order. Rows carry the asks-list fields plus `project` (the claude
 /// project dir, or `codex`) and `transcript`.

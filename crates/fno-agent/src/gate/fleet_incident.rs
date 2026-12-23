@@ -36,7 +36,7 @@
 //!
 //! Binary command `fno-agent fleet-incident stop|clear|status|check|claim`, matched
 //! in `bin/client.rs` next to `test-run` (direct dispatch, no daemon RPC).
-//! The public surface is the thin Python adapter `fno agent incident`,
+//! The public surface is the thin Python adapter `fno agent audit incident`,
 //! which relays exit/stdout/stderr and decides nothing.
 
 use serde::{Deserialize, Serialize};
@@ -915,7 +915,8 @@ fn write_transition_locked(
                 if record.state == "stopped" && record.origin.as_deref() != Some("pause-all") =>
             {
                 return Err(
-                    "fleet incident owns the breaker; use fno agent incident clear first".into(),
+                    "fleet incident owns the breaker; use fno agent audit incident clear first"
+                        .into(),
                 );
             }
             Verdict::Unavailable(detail) => {
@@ -1572,7 +1573,7 @@ pub fn run_fleet_incident(args: &[String]) -> i32 {
                 ttl_ms = ttl_ms.or(Some(crate::reserve::DEFAULT_FOR_MS));
                 reason = reason.or_else(|| {
                     Some(format!(
-                        "the user reserved the machine for {preset}; `fno agent incident clear` ends it early"
+                        "the user reserved the machine for {preset}; `fno agent audit incident clear` ends it early"
                     ))
                 });
             }

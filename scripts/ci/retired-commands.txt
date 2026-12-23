@@ -9,20 +9,28 @@
 # it in the decision record alone does not: the decision record fires when
 # someone goes looking, and a runtime string fires when someone is about to
 # act. Only the second is the moment that matters.
-claude rm|fno agent rm, then fno agent adopt <session-id> to reverse it|d-1900e419
+claude rm|fno agent session rm, then fno agent registry adopt <session-id> to reverse it|d-1900e419
 worktree cargo-offload|nothing: cargo writes outside the checkout now (build.build-dir); reclaim stale intermediates with fno agent workspace worktree cleanup --cargo-targets|the cargo build-dir move
 config setup codex-plugin|fno config plugin install codex [--force], the one install command for every harness|the one-install-command ruling
-claude stop|fno agent stop|d-1900e419
+claude stop|fno agent session stop|d-1900e419
 # root folds: the old root spellings forward for one release, but no
 # caller-facing string may TEACH them. Full two-token paths so the canonical
 # nested spellings (fno backlog done, fno inbox decide, ...) never match.
 fno done|fno backlog done (same flags)|d-9de9f05b
 fno decide|fno inbox decide|d-add90c60
 fno law|fno inbox decisions|d-add90c60
-# user law D2741 reverses d-b93d7754: root fno mail is the mail command, and
-# the D972-era nested spelling is what no string may teach. The root and the
-# singular nested spelling (fno agent mail) are both live.
-fno agents mail|fno mail|user law D2741 reverses d-b93d7754
+# One spelling per command. These still run until the refusals land, and no
+# string may teach them.
+fno agents mail|fno mail|user law D2741
+fno agent mail|fno mail|user law D2741
+fno doctor update|fno update|one spelling per command
+fno agent restart|fno restart|user law D1103
+fno agent session restart|fno restart|user law D1103
+fno agent audit restart|fno restart|user law D1103
+fno do loops|fno agent loop control|one spelling per command
+fno backlog decide|fno inbox decide|one spelling per command
+fno backlog decisions|fno inbox decisions|one spelling per command
+fno inbox user|fno inbox operator|one spelling per command
 fno test|fno doctor test|d-df6c29a6
 fno workspace|fno agent workspace|d-cf2d6fe1
 fno project|fno config project|d-344fe242

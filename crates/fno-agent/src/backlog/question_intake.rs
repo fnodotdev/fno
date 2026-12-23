@@ -1004,8 +1004,8 @@ choice starts>'.",
         let reversible = parsed.reversible.trim().eq_ignore_ascii_case("yes");
         if !user_only && (rules.asker_decides(class) || reversible) && !retraction_ask {
             let decide = match node {
-                Some(n) => format!("fno backlog decide {n} \"<ruling>\""),
-                None => "fno backlog decide <node> \"<ruling>\"".to_string(),
+                Some(n) => format!("fno inbox decide {n} \"<ruling>\""),
+                None => "fno inbox decide <node> \"<ruling>\"".to_string(),
             };
             answer.lines.push(format!(
                 "outstanding: refused: this question is yours to rule. Decide door \

@@ -492,7 +492,7 @@ fn place_bundle(meta: &BundleMeta, transcript: &[u8], origin: Option<SessionOrig
     }
     if meta.harness.as_harness() == Harness::Codex {
         println!(
-            "next: check out that branch here, then fno agent adopt {} and fno agent resume; a different harness goes through a handoff doc",
+            "next: check out that branch here, then fno agent registry adopt {} and fno agent session resume; a different harness goes through a handoff doc",
             meta.session_id
         );
     } else {

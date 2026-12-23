@@ -18,7 +18,7 @@ The `footnote` plugin is installed. Two surfaces compose: workflow skills and at
 
 ## Relay compression contract
 
-Agent-authored `fno agent mail send`, `fno agent mail reply`, `fno mux pane send` are handoffs: 80 words or fewer. Keep technical terms, commands, errors, numbers, negation exact. Send outcome, reason, next action. A stop, resume or scope change starts the body with `control:`.
+Agent-authored `fno mail send`, `fno mail reply`, `fno mux pane send` are handoffs: 80 words or fewer. Keep technical terms, commands, errors, numbers, negation exact. Send outcome, reason, next action. A stop, resume or scope change starts the body with `control:`.
 
 ## Verified facts only
 

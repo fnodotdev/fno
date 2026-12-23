@@ -702,7 +702,8 @@ fn trace_logic(args: &TraceArgs, events_path: &Path, registry_path: &Path) -> Tr
         return TraceResult {
             exit_code: 2,
             output: String::new(),
-            stderr: "fno agent trace: agent NAME is required unless --all is set\n".to_string(),
+            stderr: "fno agent fleet trace: agent NAME is required unless --all is set\n"
+                .to_string(),
         };
     }
 
@@ -714,7 +715,7 @@ fn trace_logic(args: &TraceArgs, events_path: &Path, registry_path: &Path) -> Tr
             Some(dt) => since_dt = Some(dt),
             None => {
                 since_warn = format!(
-                    "fno agent trace: warn: --since '{since}' did not parse as ISO8601; falling back to raw-string compare\n"
+                    "fno agent fleet trace: warn: --since '{since}' did not parse as ISO8601; falling back to raw-string compare\n"
                 );
             }
         }
@@ -731,7 +732,7 @@ fn trace_logic(args: &TraceArgs, events_path: &Path, registry_path: &Path) -> Tr
                     return TraceResult {
                         exit_code: 12,
                         output: String::new(),
-                        stderr: format!("fno agent trace: registry load failed: {exc}\n"),
+                        stderr: format!("fno agent fleet trace: registry load failed: {exc}\n"),
                     };
                 }
                 Ok(rows) => match find_agent_entry(&rows, token) {
@@ -748,7 +749,7 @@ fn trace_logic(args: &TraceArgs, events_path: &Path, registry_path: &Path) -> Tr
                         return TraceResult {
                             exit_code: 13,
                             output: String::new(),
-                            stderr: format!("fno agent trace: {detail}\n"),
+                            stderr: format!("fno agent fleet trace: {detail}\n"),
                         };
                     }
                     _ => match resolve_entry_with_heal(&rows, token, registry_path) {
@@ -764,7 +765,7 @@ fn trace_logic(args: &TraceArgs, events_path: &Path, registry_path: &Path) -> Tr
                             return TraceResult {
                                 exit_code: 13,
                                 output: String::new(),
-                                stderr: format!("fno agent trace: {}\n", err.message()),
+                                stderr: format!("fno agent fleet trace: {}\n", err.message()),
                             };
                         }
                     },
@@ -851,7 +852,7 @@ fn trace_logic(args: &TraceArgs, events_path: &Path, registry_path: &Path) -> Tr
     let malformed_warn = |buf: &mut String| {
         if malformed > 0 {
             buf.push_str(&format!(
-                "fno agent trace: skipped {malformed} malformed line(s) in {}\n",
+                "fno agent fleet trace: skipped {malformed} malformed line(s) in {}\n",
                 events_path.display()
             ));
         }
@@ -1822,7 +1823,7 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
     let entries = match read_registry_entries(&home.registry_json()) {
         Ok(e) => e,
         Err(exc) => {
-            eprintln!("fno agent resume: registry read failed: {exc}");
+            eprintln!("fno agent session resume: registry read failed: {exc}");
             return 13;
         }
     };
@@ -1831,7 +1832,7 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
         Err(err) => {
             // Session-shaped miss: try adopting from a target manifest (the durable
             // evidence heal-token does not consult) before refusing, so
-            // `fno agent resume <session-id>` revives a /target orphan. A plain
+            // `fno agent session resume <session-id>` revives a /target orphan. A plain
             // name keeps today's refusal (AC7-HP: byte-identical for name args).
             let adopted = if is_session_shaped(&name) {
                 crate::adopt_identity::adopt_from_manifest(&name, home)
@@ -1852,18 +1853,18 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
                         return 13;
                     }
                     let next_step = if is_uuid_shaped(&name.to_ascii_lowercase()) {
-                        format!("or run `fno agent adopt {name}` to register it first")
+                        format!("or run `fno agent registry adopt {name}` to register it first")
                     } else {
                         "or pass a full session id to resume an orphaned session".to_string()
                     };
                     eprintln!(
-                        "fno agent resume: {}. Use `fno agent list` to see registered agents, {next_step}.",
+                        "fno agent session resume: {}. Use `fno agent session list` to see registered agents, {next_step}.",
                         err.message()
                     );
                     return 13;
                 }
                 Err(crate::adopt_identity::AdoptError::Io(message)) => {
-                    eprintln!("fno agent resume: manifest adoption failed: {message}");
+                    eprintln!("fno agent session resume: manifest adoption failed: {message}");
                     return 13;
                 }
             }
@@ -1901,11 +1902,11 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
                     .unwrap_or("");
                 if !related.is_empty() && matched == related {
                     eprintln!(
-                        "fno agent resume: {matched} is the related session id of claude row {row:?}, a second valid id of the same row. Resume re-enters the primary; name the related one with `fno agent recover {row:?} --session {matched}`, or resume the row by name."
+                        "fno agent session resume: {matched} is the related session id of claude row {row:?}, a second valid id of the same row. Resume re-enters the primary; name the related one with `fno agent session recover {row:?} --session {matched}`, or resume the row by name."
                     );
                 } else {
                     eprintln!(
-                        "fno agent resume: {matched} is a predecessor of claude row {row:?}, and this runtime cannot restore its model or route. Resume the row by name, or seed a new session on the lane template you want."
+                        "fno agent session resume: {matched} is a predecessor of claude row {row:?}, and this runtime cannot restore its model or route. Resume the row by name, or seed a new session on the lane template you want."
                     );
                 }
                 return 13;
@@ -1915,7 +1916,7 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
     let contract = match crate::harness_capabilities::HarnessContract::packaged() {
         Ok(contract) => contract,
         Err(error) => {
-            eprintln!("fno agent resume: resume contract is unavailable: {error}");
+            eprintln!("fno agent session resume: resume contract is unavailable: {error}");
             return 13;
         }
     };
@@ -1988,7 +1989,7 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
         if matches!(&route, ResumeRoute::ClientResume) && acct != recorded {
             if let Err(reason) = crate::reentry::account_binding(acct) {
                 eprintln!(
-                    "fno agent resume: --account {acct:?} does not resolve: {reason}. \
+                    "fno agent session resume: --account {acct:?} does not resolve: {reason}. \
                      --account never re-binds an existing row; re-spawn the worker under the account you want."
                 );
                 return 13;
@@ -2003,7 +2004,7 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
         match crate::resume_reroute::apply(home, entry, new_route) {
             Ok(updated) => updated,
             Err(line) => {
-                eprintln!("fno agent resume: {line}");
+                eprintln!("fno agent session resume: {line}");
                 return 13;
             }
         }
@@ -2050,14 +2051,14 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
     } else {
         if !crate::resume_route::interactive_resume_supported(harness) {
             eprintln!(
-                "fno agent resume: harness {} resume not supported by this fno version.",
+                "fno agent session resume: harness {} resume not supported by this fno version.",
                 py_repr_str(harness)
             );
             return 13;
         }
         if session_id.is_empty() {
             eprintln!(
-                "fno agent resume: agent {} has no recorded session_id for harness {}.",
+                "fno agent session resume: agent {} has no recorded session_id for harness {}.",
                 py_repr_str(&name),
                 py_repr_str(harness)
             );
@@ -2076,7 +2077,7 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
             Some(v) => v,
             None => {
                 eprintln!(
-                    "fno agent resume: harness {} resume contract is invalid.",
+                    "fno agent session resume: harness {} resume contract is invalid.",
                     py_repr_str(harness)
                 );
                 return 13;
@@ -2138,7 +2139,7 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
         ) {
             Ok(plan) => reentry_plan = Some(plan.carry_pins(&mut argv)),
             Err(reason) => {
-                eprintln!("fno agent resume: refused: {reason}");
+                eprintln!("fno agent session resume: refused: {reason}");
                 return crate::reentry::REENTRY_REFUSED_EXIT;
             }
         }
@@ -2153,7 +2154,7 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
     ) {
         Ok(a) => a,
         Err(why) => {
-            eprintln!("fno agent resume: {why}; refusing an unattributable resume");
+            eprintln!("fno agent session resume: {why}; refusing an unattributable resume");
             return 13;
         }
     };
@@ -2163,7 +2164,7 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
         ResumeRoute::ClientResume | ResumeRoute::TerminalExec | ResumeRoute::KeeperRevive
     ) && !which_on_path(&argv[0])
     {
-        eprintln!("fno agent resume: {} CLI not on PATH", argv[0]);
+        eprintln!("fno agent session resume: {} CLI not on PATH", argv[0]);
         return 14;
     }
 
@@ -2301,14 +2302,14 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
             Ok(argv) => argv,
             Err(_) => {
                 eprintln!(
-                    "fno agent resume: harness {} resume contract is invalid.",
+                    "fno agent session resume: harness {} resume contract is invalid.",
                     py_repr_str(harness)
                 );
                 return 13;
             }
         };
         if !which_on_path(&argv[0]) {
-            eprintln!("fno agent resume: {} CLI not on PATH", argv[0]);
+            eprintln!("fno agent session resume: {} CLI not on PATH", argv[0]);
             return 14;
         }
     }
@@ -2346,10 +2347,10 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
     // misleading "agent_resumed" event followed by a failed exec.
     if let Err(exc) = std::env::set_current_dir(cwd) {
         eprintln!(
-            "fno agent resume: cwd {} for agent {} is no longer reachable: {exc}. \
+            "fno agent session resume: cwd {} for agent {} is no longer reachable: {exc}. \
              the row is the resume handle; rm deletes it and the session binding with it. \
              rm is for a path that is gone for good - recover the path (or rm, then \
-             `fno agent adopt <id>` to rebind from a live cwd) instead of clearing this \
+             `fno agent registry adopt <id>` to rebind from a live cwd) instead of clearing this \
              refusal.",
             py_repr_str(cwd),
             py_repr_str(&name)
@@ -2402,7 +2403,10 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
     }
     let err = exec_command.exec();
     // exec only returns on failure.
-    eprintln!("fno agent resume: failed to exec {}: {err}", argv[0]);
+    eprintln!(
+        "fno agent session resume: failed to exec {}: {err}",
+        argv[0]
+    );
     1
 }
 
@@ -2410,7 +2414,7 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
 // recover (task 3.2)
 // ---------------------------------------------------------------------------
 
-/// `fno agent recover <agent> [--session <id>] [--print-command]` -- restore a
+/// `fno agent session recover <agent> [--session <id>] [--print-command]` -- restore a
 /// session the row can still prove, under its recorded account and route.
 ///
 /// Hidden-but-invocable: the operator's manual escape hatch after a fork or a
@@ -2444,7 +2448,7 @@ pub fn run_recover(rest: &[String], home: &AgentsHome) -> i32 {
             }
             other if !other.starts_with('-') && name.is_none() => name = Some(other.to_string()),
             other => {
-                eprintln!("fno agent recover: unexpected argument {other:?}");
+                eprintln!("fno agent session recover: unexpected argument {other:?}");
                 return 2;
             }
         }
@@ -2461,7 +2465,7 @@ pub fn run_recover(rest: &[String], home: &AgentsHome) -> i32 {
     }
     let Some(name) = name else {
         eprintln!(
-            "fno agent recover: an agent name is required, or pass --boot-failed to rerun \
+            "fno agent session recover: an agent name is required, or pass --boot-failed to rerun \
              this boot's failed and skipped rows. With two recorded ids, \
              pass --session <id> to choose."
         );
@@ -2480,7 +2484,7 @@ pub fn run_recover(rest: &[String], home: &AgentsHome) -> i32 {
     ) {
         Ok(plan) => plan,
         Err(reason) => {
-            eprintln!("fno agent recover: refused: {reason}");
+            eprintln!("fno agent session recover: refused: {reason}");
             return crate::reentry::REENTRY_REFUSED_EXIT;
         }
     };
@@ -2520,12 +2524,15 @@ pub fn run_recover(rest: &[String], home: &AgentsHome) -> i32 {
     crate::boot_revival::reseat_resumed_row(home, &name);
 
     if !which_on_path(&plan.argv[0]) {
-        eprintln!("fno agent recover: {} CLI not on PATH", plan.argv[0]);
+        eprintln!(
+            "fno agent session recover: {} CLI not on PATH",
+            plan.argv[0]
+        );
         return 14;
     }
     if !Path::new(&plan.cwd).is_dir() {
         eprintln!(
-            "fno agent recover: cwd {} for {} is no longer reachable; the row keeps the \
+            "fno agent session recover: cwd {} for {} is no longer reachable; the row keeps the \
              binding, recover the path (or rebind via rm + adopt) instead.",
             py_repr_str(&plan.cwd),
             py_repr_str(&name)
@@ -2551,7 +2558,7 @@ pub fn run_recover(rest: &[String], home: &AgentsHome) -> i32 {
 
     if let Err(exc) = std::env::set_current_dir(&plan.cwd) {
         eprintln!(
-            "fno agent recover: cwd {} for {} is no longer reachable: {exc}",
+            "fno agent session recover: cwd {} for {} is no longer reachable: {exc}",
             py_repr_str(&plan.cwd),
             py_repr_str(&name)
         );
@@ -2583,7 +2590,10 @@ pub fn run_recover(rest: &[String], home: &AgentsHome) -> i32 {
     }
     let err = exec_command.exec();
     // exec only returns on failure.
-    eprintln!("fno agent recover: failed to exec {}: {err}", plan.argv[0]);
+    eprintln!(
+        "fno agent session recover: failed to exec {}: {err}",
+        plan.argv[0]
+    );
     1
 }
 
@@ -2633,7 +2643,7 @@ pub fn run_adopt(rest: &[String], home: &AgentsHome) -> i32 {
             if code == 2 && rest.is_empty() {
                 eprintln!("fno-agent: usage: fno-agent adopt <session-id | 8-hex short id>");
                 eprintln!(
-                    "fno agent adopt: accepts a harness session id or its 8-hex short id; resolves the registry, .fno/target-state.md, then harness stores."
+                    "fno agent registry adopt: accepts a harness session id or its 8-hex short id; resolves the registry, .fno/target-state.md, then harness stores."
                 );
             }
             return code;
@@ -2648,13 +2658,13 @@ pub fn run_adopt(rest: &[String], home: &AgentsHome) -> i32 {
             println!("{name}");
             if !short.is_empty() {
                 eprintln!(
-                    "fno agent adopt: short_id={short} (resolved from {})",
+                    "fno agent registry adopt: short_id={short} (resolved from {})",
                     source.label()
                 );
             }
             if let Some(fid) = fno_id {
                 if !fid.is_empty() {
-                    eprintln!("fno agent adopt: fno_id={fid}");
+                    eprintln!("fno agent registry adopt: fno_id={fid}");
                 }
             }
             if source != AdoptSource::Registry {
@@ -2710,13 +2720,13 @@ pub fn run_adopt(rest: &[String], home: &AgentsHome) -> i32 {
         }
         Err(AdoptError::NoEvidence) => {
             eprintln!(
-                "fno agent adopt: no evidence for session {}. Searched: the registry, .fno/target-state.md across git worktrees, and the harness session stores. Pass the full harness session id, or `fno agent list` to see registered agents.",
+                "fno agent registry adopt: no evidence for session {}. Searched: the registry, .fno/target-state.md across git worktrees, and the harness session stores. Pass the full harness session id, or `fno agent session list` to see registered agents.",
                 py_repr_str(&session_id)
             );
             13
         }
         Err(AdoptError::Io(msg)) => {
-            eprintln!("fno agent adopt: could not adopt {session_id}: {msg}");
+            eprintln!("fno agent registry adopt: could not adopt {session_id}: {msg}");
             13
         }
     }
@@ -2962,7 +2972,7 @@ fn run_logs_claude(entry: &Value, args: &LogsArgs) -> i32 {
             .and_then(Value::as_str)
             .unwrap_or("");
         eprintln!(
-            "claude agent {} (created {created}) has no short id on file; cannot read logs. This entry may predate US1's short-id capture; try re-dispatching with `fno agent ask`.",
+            "claude agent {} (created {created}) has no short id on file; cannot read logs. This entry may predate US1's short-id capture; try re-dispatching with `fno mail ask`.",
             args.name
         );
         return 1;
@@ -3653,7 +3663,7 @@ mod tests {
 
         // The live-attach arm ((["claude","attach",short_id], None)) is the one
         // this binary used to exec bare, with no pty/route/verification. It is
-        // the only combination that should delegate to `fno agent resume`.
+        // the only combination that should delegate to `fno agent session resume`.
         assert!(should_delegate_claude_live_attach("claude", &None, &None,));
         // Dead-relaunch arm carries Some(uuid) -> Rust already restores the
         // route and relaunches itself; must not also delegate.
@@ -3857,7 +3867,7 @@ mod tests {
         });
         let msg = claude_attach_pointer_with_truth(&ch_dead, &entry, "w", |_| Some("done".into()))
             .expect("dead row -> pointer");
-        assert!(msg.contains("fno agent resume w"));
+        assert!(msg.contains("fno agent session resume w"));
         assert!(msg.contains(&format!("claude --bg --name w --resume {uuid}")));
 
         // No uuid -> no pointer (never print an unusable command).

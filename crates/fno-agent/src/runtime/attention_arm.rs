@@ -1118,7 +1118,7 @@ fn bounce_not_ready(items: &[AttentionItem], dir: &Path, deadline: std::time::In
         // The command rebuilds per attempt: the bounded helper consumes it.
         let build_cmd = || {
             let mut cmd = crate::loop_dispatch::fno_cmd("fno");
-            cmd.args(["agents", "mail", "send", asker, body]);
+            cmd.args(["mail", "send", asker, body]);
             cmd.args(["--from-name", "fno/questions"]);
             cmd
         };

@@ -370,7 +370,7 @@ fn park_reason(path: &Path, now: u64, key: &str) -> Option<String> {
         .and_then(Value::as_str)
         .unwrap_or_default();
     Some(format!(
-        "[fno refusal-streak] `{preview_text}` already failed with the identical result {count} times in this session; the third unchanged attempt is parked. Retrying it cannot succeed while the answer stays identical. Park the action: file the blocker (`fno backlog idea \"<what is blocked and why>\"`) or mail your lead (`fno agent mail send <lead>`), then move to other work. A changed command is judged fresh."
+        "[fno refusal-streak] `{preview_text}` already failed with the identical result {count} times in this session; the third unchanged attempt is parked. Retrying it cannot succeed while the answer stays identical. Park the action: file the blocker (`fno backlog idea \"<what is blocked and why>\"`) or mail your lead (`fno mail send <lead>`), then move to other work. A changed command is judged fresh."
     ))
 }
 

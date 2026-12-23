@@ -1,4 +1,4 @@
-//! `fno agent peek <handle>`: the read-only twin of `fno agent mail send`.
+//! `fno agent session peek <handle>`: the read-only twin of `fno mail send`.
 //! A read leaf with no action of its own: the router rewrites it into
 //! `status --peek`, because the binary's action list is shrink-only.
 //!
@@ -6,7 +6,7 @@
 //! records through [`crate::session_truth::session_records`], so peek, truth
 //! and the lead check-in read one transcript reader. A pane worker with no
 //! session id yet reads its mux pane screen. Peek output is NOT a liveness
-//! signal: for a verdict use `fno agent truth`. It writes nothing.
+//! signal: for a verdict use `fno agent fleet truth`. It writes nothing.
 
 use crate::client_commands::py_repr_str;
 use crate::harness::{AsHarness, Harness};
@@ -97,7 +97,7 @@ fn parse(args: &[String]) -> Result<Args, i32> {
             "--json" | "-J" => out.json = true,
             "--lines" | "-n" | "--grep" => {
                 let Some(value) = it.next() else {
-                    eprintln!("fno agent peek: {arg} requires a value");
+                    eprintln!("fno agent session peek: {arg} requires a value");
                     return Err(2);
                 };
                 if arg == "--grep" {
@@ -111,18 +111,18 @@ fn parse(args: &[String]) -> Result<Args, i32> {
                     }
                     Ok(n) => out.lines = n as usize,
                     Err(_) => {
-                        eprintln!("fno agent peek: {value:?} is not a valid integer");
+                        eprintln!("fno agent session peek: {value:?} is not a valid integer");
                         return Err(2);
                     }
                 }
             }
             s if s.starts_with('-') && s.len() > 1 => {
-                eprintln!("fno agent peek: no such option: {s}");
+                eprintln!("fno agent session peek: no such option: {s}");
                 return Err(2);
             }
             _ if out.handle.is_none() => out.handle = Some(arg),
             s => {
-                eprintln!("fno agent peek: got unexpected extra argument ({s})");
+                eprintln!("fno agent session peek: got unexpected extra argument ({s})");
                 return Err(2);
             }
         }
@@ -354,7 +354,7 @@ fn try_mux_pane(
     let Some(text) = read_pane(mux, args.lines) else {
         if crate::session_truth::pane_gone(mux) {
             eprintln!(
-                "{handle}: pane {} is gone; the worker exited. Resume: fno agent resume {handle}",
+                "{handle}: pane {} is gone; the worker exited. Resume: fno agent session resume {handle}",
                 mux.pane_id
             );
             return None;
@@ -498,7 +498,7 @@ fn peek_one(
         eprintln!(
             "the registry is not the transcript. A reaped row leaves its transcript on disk."
         );
-        eprintln!("try: fno agent adopt {handle}");
+        eprintln!("try: fno agent registry adopt {handle}");
         return EXIT_NOT_FOUND;
     };
     let agent = session.agent.as_str();
@@ -601,7 +601,7 @@ fn peek_one(
         eprintln!(
             "--follow: {handle} resolved from durable state (a registry row or transcript store), \
              not from a live session, so there is no writer to tail; showed the tail only. For a \
-             liveness verdict: fno agent truth"
+             liveness verdict: fno agent fleet truth"
         );
         return EXIT_OK;
     }

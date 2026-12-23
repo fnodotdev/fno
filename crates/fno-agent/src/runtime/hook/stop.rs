@@ -1321,7 +1321,7 @@ fn correction_law(store: Option<crate::decision_index::Index>) -> String {
         Some(row) => format!("The live law ({CORRECTION_SUBJECT}): {}", row.decision),
         None => format!(
             "The live law sits under decision {CORRECTION_SUBJECT}; read it with \
-             `fno backlog decisions {CORRECTION_SUBJECT}`."
+             `fno inbox decisions {CORRECTION_SUBJECT}`."
         ),
     }
 }

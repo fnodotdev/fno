@@ -813,7 +813,7 @@ fn explain_rows() {
     assert_eq!(ab.cause.as_deref(), Some("stale_daemon"));
     assert!(ab.stale);
     assert!(ab.line.contains("STALE"), "line: {}", ab.line);
-    assert!(ab.line.contains("fno agent restart"), "line: {}", ab.line);
+    assert!(ab.line.contains("fno restart"), "line: {}", ab.line);
 
     let mut rows = read_arms(&[journal], now);
     explain(

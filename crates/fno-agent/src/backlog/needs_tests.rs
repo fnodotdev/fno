@@ -150,7 +150,7 @@ fn refused_probe(model: &str) -> crate::truth_probe::TruthProbe {
 #[test]
 fn refused_leg_pays_exactly_one_batch_call_regardless_of_roster_size() {
     // this leg used to spawn one Python interpreter per registry
-    // row on every `fno agent needs`. One batch, one process, 24 rows.
+    // row on every `fno agent fleet needs`. One batch, one process, 24 rows.
     let home = refused_home("batchonce", 24);
     let calls = std::cell::RefCell::new(Vec::new());
 

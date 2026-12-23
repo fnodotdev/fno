@@ -176,7 +176,7 @@ pub(crate) fn not_landed(
             "  envelope in composer?   fno mux pane send {pane} --raw --submit   # presses Enter"
         ));
         lines.push(format!(
-            "  then verify:            fno agent peek {target} --grep {msg_id}"
+            "  then verify:            fno agent session peek {target} --grep {msg_id}"
         ));
     } else if harness.map(Harness::parse) == Some(Harness::Codex) && session_id.is_some() {
         lines
@@ -184,9 +184,9 @@ pub(crate) fn not_landed(
         lines.push(
             "  surface (the user's Codex window) must receive it. The durable copy".to_string(),
         );
-        lines.push("  drains on the recipient's next `fno agent mail unread` poll.".to_string());
+        lines.push("  drains on the recipient's next `fno mail unread` poll.".to_string());
         lines.push(format!(
-            "  verify later:           fno agent peek {target} --grep {msg_id}"
+            "  verify later:           fno agent session peek {target} --grep {msg_id}"
         ));
     } else if harness.map(Harness::parse) == Some(Harness::Claude) {
         lines.push(
@@ -208,14 +208,14 @@ pub(crate) fn not_landed(
                 .to_string(),
         );
         lines.push(format!(
-            "  or attach directly:     fno agent attach {target}"
+            "  or attach directly:     fno agent session attach {target}"
         ));
         lines.push(format!(
-            "  then verify:            fno agent peek {target} --grep {msg_id}"
+            "  then verify:            fno agent session peek {target} --grep {msg_id}"
         ));
     } else {
         lines.push(format!(
-            "  verify:                 fno agent peek {target} --grep {msg_id}"
+            "  verify:                 fno agent session peek {target} --grep {msg_id}"
         ));
     }
     lines.join("\n")
@@ -226,7 +226,7 @@ pub(crate) fn not_landed(
 /// so this carries no recovery ladder and the send exits 0.
 pub(crate) fn held_for_turn(msg_id: &str, target: &str) -> String {
     format!(
-        "{msg_id} queued, not landed yet - the recipient is live and drains at its next turn boundary\n  verify later:           fno agent peek {target} --grep {msg_id}"
+        "{msg_id} queued, not landed yet - the recipient is live and drains at its next turn boundary\n  verify later:           fno agent session peek {target} --grep {msg_id}"
     )
 }
 
@@ -238,14 +238,14 @@ pub(crate) fn held_for_turn(msg_id: &str, target: &str) -> String {
 pub(crate) fn failed_live_leg(msg_id: &str, target: &str, reason: Option<&str>) -> String {
     let why = reason.unwrap_or("no reason recorded");
     format!(
-        "{msg_id} FAILED on the live leg ({why}) - nothing was injected and nothing will wake this recipient; the durable copy sits unclaimed\n  recover, in this order:\n    fno agent session peek {target}          # confirm nothing landed\n    fno agent session attach {target}        # drive it yourself (claude)\n    fno agent mail admin withdraw {msg_id} # retract the durable copy FIRST\n    fno agent mail send {target} '<body>'  # then re-send"
+        "{msg_id} FAILED on the live leg ({why}) - nothing was injected and nothing will wake this recipient; the durable copy sits unclaimed\n  recover, in this order:\n    fno agent session peek {target}          # confirm nothing landed\n    fno agent session attach {target}        # drive it yourself (claude)\n    fno mail admin withdraw {msg_id} # retract the durable copy FIRST\n    fno mail send {target} '<body>'  # then re-send"
     )
 }
 
 const PROJECT_ARM: &str = concat!(
     "mail: project inbox ",
     "{TARGET}",
-    " has no live drain; queued durably as recovery only - a session must drain the project inbox to read this, and may never do so\n  this is NOT delivery. Address a live session instead: `fno agent top` to find one, then `fno agent mail send <short-id>`",
+    " has no live drain; queued durably as recovery only - a session must drain the project inbox to read this, and may never do so\n  this is NOT delivery. Address a live session instead: `fno agent fleet top` to find one, then `fno mail send <short-id>`",
 );
 
 const LOCK_ARM: &str = concat!(
@@ -253,9 +253,9 @@ const LOCK_ARM: &str = concat!(
     "{TARGET}",
     " was not attempted (another command held ",
     "{TARGET}",
-    "'s agent lock past the wait); queued durably. That holder is any command on this agent - a send, an ask, a spawn, a stop, an rm - so the token proves nothing about the recipient in either direction. Do not resurrect it on this evidence, and do not read it as healthy either: check it.\n  a busy peer may not drain soon, so the rungs that stay open,\n  in this order - a bare re-send DOUBLE-DELIVERS, since the queued\n  copy still lands at the recipient's next drain:\n    fno agent peek ",
+    "'s agent lock past the wait); queued durably. That holder is any command on this agent - a send, an ask, a spawn, a stop, an rm - so the token proves nothing about the recipient in either direction. Do not resurrect it on this evidence, and do not read it as healthy either: check it.\n  a busy peer may not drain soon, so the rungs that stay open,\n  in this order - a bare re-send DOUBLE-DELIVERS, since the queued\n  copy still lands at the recipient's next drain:\n    fno agent session peek ",
     "{TARGET}",
-    "     # still taking turns, or just stopped?\n    fno agent mail withdraw <id>      # retract the queued copy FIRST\n    fno agent mail send ",
+    "     # still taking turns, or just stopped?\n    fno mail admin withdraw <id>      # retract the queued copy FIRST\n    fno mail send ",
     "{TARGET}",
     " '<message>'  # then retry live\n  a withdraw that refuses because the recipient already claimed\n  the message is telling you it LANDED. Stop there: re-sending on\n  top of that is the double delivery this ladder exists to avoid.",
 );
@@ -271,7 +271,7 @@ const LIVE_ARM: &str = concat!(
     "{TARGET}",
     "   # wakes it (claude) or resumes it (other harnesses)\n    fno agent session attach ",
     "{TARGET}",
-    "   # drive it yourself (claude)\n    fno agent mail admin withdraw <id> # retract the queued copy FIRST\n    fno agent mail send ",
+    "   # drive it yourself (claude)\n    fno mail admin withdraw <id> # retract the queued copy FIRST\n    fno mail send ",
     "{TARGET}",
     " '<message>'  # then re-send\n  a withdraw that refuses because the recipient already claimed\n  the message is telling you it LANDED. Stop there: re-sending on\n  top of that is the double delivery this ladder exists to avoid.",
 );
@@ -284,7 +284,7 @@ const PLAIN_ARM: &str = concat!(
     "{TARGET}",
     "   # wakes it (claude) or resumes it (other harnesses)\n    fno agent session attach ",
     "{TARGET}",
-    "   # drive it yourself (claude)\n    fno agent mail admin withdraw <id> # retract the queued copy FIRST\n    fno agent mail send ",
+    "   # drive it yourself (claude)\n    fno mail admin withdraw <id> # retract the queued copy FIRST\n    fno mail send ",
     "{TARGET}",
     " '<message>'  # then re-send\n  a withdraw that refuses because the recipient already claimed\n  the message is telling you it LANDED. Stop there: re-sending on\n  top of that is the double delivery this ladder exists to avoid.",
 );

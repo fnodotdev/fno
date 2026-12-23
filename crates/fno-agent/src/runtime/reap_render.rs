@@ -110,7 +110,7 @@ pub fn render_reap(summary: &GcSummary, json_out: bool, dry_run: bool) -> String
         let mut s = format!(" [held {}, {}]", human_duration(age), h.age_basis);
         if h.escalated {
             s.push_str(&format!(
-                "; past {}: fno agent reap --release {id}",
+                "; past {}: fno agent registry reap --release {id}",
                 human_duration(summary.hold_escalate_after_s.unwrap_or(0) as i64)
             ));
         }

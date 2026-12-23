@@ -17,7 +17,7 @@ fn the_correction_refusal_quotes_the_live_law_or_names_the_read() {
     assert!(!live.contains("is a product change for every fno user"));
     let unread = correction_law(None);
     assert!(
-        unread.contains("fno backlog decisions user-corrections-are-product-fixes"),
+        unread.contains("fno inbox decisions user-corrections-are-product-fixes"),
         "{unread}"
     );
 }

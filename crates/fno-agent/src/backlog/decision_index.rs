@@ -542,7 +542,7 @@ pub fn read_store_rows_raw(graph: &Path, jsonl: &Path) -> Result<(Vec<Value>, us
 }
 
 /// The store read through the lifecycle derivation: the rows a Python
-/// `fno backlog decisions` call renders.
+/// `fno inbox decisions` call renders.
 pub fn read_store_live(graph: &Path, jsonl: &Path) -> Result<Index, String> {
     let (rows, damaged) = read_store_rows(graph, jsonl)?;
     let mut index = derive_rows(rows, damaged);

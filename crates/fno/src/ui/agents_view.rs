@@ -2620,7 +2620,7 @@ pub async fn watch_registry(
 }
 
 /// One `agent.list` round trip against the daemon, if one answers: the
-/// whole live fleet's rows, the same answer `fno agent list --json`
+/// whole live fleet's rows, the same answer `fno agent session list --json`
 /// prints after its Python cold start (the mux truth probe
 /// rides this instead of spawning the CLI, so no interpreter is ever a
 /// mux child). Params are empty exactly as the CLI's no-arg list sends
@@ -4167,7 +4167,7 @@ config_dir = "~/.claude-alt"
         assert_eq!(resolve_node_id("worker-x-dddd-foo", &empty), None);
     }
 
-    /// Copied verbatim from `fno agent list` on 2026-08-20. The negative
+    /// Copied verbatim from `fno agent session list` on 2026-08-20. The negative
     /// half ensures loose candidates cannot turn ordinary worker names into
     /// wrong node badges.
     const LIVE_NAMES: &[(&str, Option<&str>)] = &[
@@ -4542,7 +4542,7 @@ config_dir = "~/.claude-alt"
         assert_eq!(thread_reach(None, None), Reach::Locate);
     }
 
-    /// The Follow set mirrors the file-backed reader arms `fno agent peek
+    /// The Follow set mirrors the file-backed reader arms `fno agent session peek
     /// --follow` dispatches on: `record_parser` in fno-agent'
     /// session_truth.rs. This crate does not link fno-agent, so the test
     /// parses that seam's source; adding a reader arm there without moving

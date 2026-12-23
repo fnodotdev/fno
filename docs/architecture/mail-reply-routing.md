@@ -1,4 +1,4 @@
-# `fno agent mail reply` routing
+# `fno mail reply` routing
 
 `reply` resolves the answered msg-id in two places, in order.
 

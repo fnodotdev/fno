@@ -80,7 +80,7 @@
 # v41: additive `spawn_payload` - the seed payload the spawner handed the
 # session at birth, verbatim as delivered, so the attended guard can exempt
 # the harness-rendered slash-command turn a seeded spawn writes (a spawn
-# seeded with a slash command held its own row against `fno agent stop` for
+# seeded with a slash command held its own row against `fno agent session stop` for
 # 15 minutes because that turn read as a person). Same additive-optional
 # writer-protection rationale as v22 through v37: a pre-v41 writer accepts
 # the unknown key and erases it on its next read-modify-write, so the bump

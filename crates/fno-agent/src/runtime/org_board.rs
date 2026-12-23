@@ -119,9 +119,9 @@ pub(crate) const SRC_PR_NODES: &str = "gh pr list --state open --json number,tit
 pub(crate) const SRC_PR_GATE: &str =
     "fno do pr status <n> (ready + ready_blockers per mergeable candidate)";
 pub(crate) const SRC_QUESTIONS: &str = "fno inbox outstanding --json";
-pub(crate) const SRC_NEEDS: &str = "fno agent needs --json";
+pub(crate) const SRC_NEEDS: &str = "fno agent fleet needs --json";
 pub(crate) const SRC_DISTRESS: &str =
-    "~/.fno/events.jsonl (blocked rows) + bus/messages.jsonl + fno agent distress-verdicts";
+    "~/.fno/events.jsonl (blocked rows) + bus/messages.jsonl + fno agent loop distress verdicts";
 pub(crate) const SRC_STRANDED: &str = "git worktree list --porcelain (per repo) + per-tree probe";
 
 fn worked_node_ids(read: &SourceRead) -> HashSet<String> {

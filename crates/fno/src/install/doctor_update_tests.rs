@@ -1,4 +1,4 @@
-//! Tests for the native `fno doctor update` command. Unit-shaped: pure parsing,
+//! Tests for the native `fno update` command. Unit-shaped: pure parsing,
 //! marker IO, guard parsing, and verdict-row folding. Anything that shells to
 //! cargo/uv belongs to the manual verify pass on a scratch CARGO_INSTALL_ROOT.
 
@@ -210,16 +210,13 @@ fn component_lines_extract_only_non_fresh_rows() {
             {"component": "fno-app", "status": "absent", "line": "app absent"}
         ]
     });
-    let lines = component_lines(Some(&report), "fno doctor update");
+    let lines = component_lines(Some(&report), "fno update");
     assert_eq!(
         lines,
-        vec![
-            "fno doctor update: image is stale",
-            "fno doctor update: app absent"
-        ]
+        vec!["fno update: image is stale", "fno update: app absent"]
     );
     // A None report carries no rows: the call site names the path instead.
-    assert!(component_lines(None, "fno doctor update").is_empty());
+    assert!(component_lines(None, "fno update").is_empty());
 }
 const REV_A: &str = "2e55d52aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const REV_B: &str = "19bbc27bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

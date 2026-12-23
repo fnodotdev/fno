@@ -34,7 +34,7 @@ fn plugin_verdict((err, verdict): (Option<String>, Value)) -> Value {
         "detail": err.unwrap_or_else(|| "plugin-install codex --status: not a JSON object".into()),
         // The plugin install runs through the same binary, so it cannot be
         // the repair for a binary that did not answer.
-        "remedy": "fno doctor update --rust",
+        "remedy": "fno update --rust",
     })
 }
 

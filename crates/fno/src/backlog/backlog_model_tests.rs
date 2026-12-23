@@ -1015,8 +1015,7 @@ fn a_board_facts_failure_degrades_to_created_at_order() {
     let mut inp = fixture(rows);
     inp.order = Vec::new();
     inp.errors.push(
-        "board order unavailable: the store keeper predates the board mode; run fno doctor update"
-            .into(),
+        "board order unavailable: the store keeper predates the board mode; run fno update".into(),
     );
     let b = board(&inp, &Query::default());
     assert!(b

@@ -718,7 +718,7 @@ pub fn run_comment(args: &[String]) -> i32 {
                 (None, Some(cid)) => notice_holder(
                     &node_id,
                     &format!(
-                        "comment {cid} on {node_id}: {}\nReply: fno backlog note comment {node_id} --reply {cid} --state accepted|done|declined",
+                        "comment {cid} on {node_id}: {}\nReply: fno backlog comment {node_id} --reply {cid} --state accepted|done|declined",
                         first_line(&text)
                     ),
                 ),
@@ -909,7 +909,7 @@ written by session {}. Nothing was cleared. Pass --if-revision {} to clear it de
     if parsed.replace {
         eprintln!(
             "fno-agent backlog-note: --replace is retired: a note appends to the \
-thread and cannot clobber anything. Read the feed: fno backlog note comment {node_id} --list"
+thread and cannot clobber anything. Read the feed: fno backlog comment {node_id} --list"
         );
         return 3;
     }
@@ -960,7 +960,7 @@ appends to the thread and cannot conflict"
         Ok(payload) if payload.success => {
             let line = format!(
                 "noted {node_id}: {kind} appended to the thread; \
-read the feed: fno backlog note comment {node_id} --list"
+read the feed: fno backlog comment {node_id} --list"
             );
             emit_human(
                 parsed.json_out,

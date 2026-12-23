@@ -62,7 +62,7 @@ struct Fake {
     /// reads made, so a test can prove the one retry.
     coverage_unread: usize,
     coverage_reads: Cell<usize>,
-    /// The `fno backlog decisions` exit and stdout the head-grant read
+    /// The `fno inbox decisions` exit and stdout the head-grant read
     /// gets. `None` exit reads 0; `None` stdout reads empty (malformed).
     decisions_exit: Option<i32>,
     decisions_stdout: Option<Vec<u8>>,
@@ -980,7 +980,7 @@ fn an_unreadable_body_or_graph_refuses_to_assume_bound() {
     let ProbeOutcome::Inconclusive(reason) = outcome else {
         unreachable!("a missing body is Inconclusive, never a verdict")
     };
-    assert!(reason.contains("fno doctor update"));
+    assert!(reason.contains("fno update"));
 
     // A repo-scoped PR with no binding key at all is the refusal, with
     // the bind remedy.

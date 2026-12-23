@@ -210,7 +210,7 @@ pub enum MissionDispatch {
 /// state, recoverable via `fno backlog undefer`. Node ids are global, so the
 /// epic's cwd is a valid working dir for the child-node defer.
 /// `retry_etxtbsy` like every other shellout here - this was the one that
-/// skipped it. A transient busy binary (a concurrent `fno doctor update`, or under
+/// skipped it. A transient busy binary (a concurrent `fno update`, or under
 /// `cargo test` a sibling thread's freshly-written stub) makes the spawn fail,
 /// and `let _ =` swallows it, so a tripped breaker silently never defers its
 /// node and re-dispatches it into the same crash loop.
@@ -249,7 +249,7 @@ fn defer_node(fno_bin: &str, cwd: &Path, node: &str, reason: &str) -> bool {
 /// healthy node.
 fn node_has_pr_ref(cfg: &DrainConfig, node_id: &str) -> bool {
     // retry_etxtbsy like every other shellout here: a transient busy binary
-    // (a concurrent `fno doctor update`) must not read as "healthy, has PR" and quietly
+    // (a concurrent `fno update`) must not read as "healthy, has PR" and quietly
     // disable the guard.
     let Ok(out) = retry_etxtbsy(|| {
         fno_cmd(&cfg.fno_bin)

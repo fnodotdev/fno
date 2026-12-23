@@ -72,7 +72,7 @@ pub(crate) fn run_group_bounded(command: &mut Command, bound: Duration) -> std::
                 if !named_holders && started.elapsed() >= HOLDER_NOTICE_AFTER {
                     named_holders = true;
                     for held in other_cargo_holders(child.id()) {
-                        eprintln!("fno doctor update: still installing; {held}");
+                        eprintln!("fno update: still installing; {held}");
                     }
                 }
                 std::thread::sleep(Duration::from_millis(100));
@@ -143,9 +143,7 @@ pub(crate) fn lock_holder_report(ended: &Ended) -> Vec<String> {
             "cargo install passed its {} minute bound and was killed",
             CARGO_INSTALL_BOUND.as_secs() / 60
         ),
-        Ended::Interrupted(_) => {
-            "cargo install was killed: fno doctor update was told to stop".into()
-        }
+        Ended::Interrupted(_) => "cargo install was killed: fno update was told to stop".into(),
         Ended::Exited(_) => return Vec::new(),
     };
     let holders = cargo_lock_holders();

@@ -1,4 +1,4 @@
-//! `fno agent watchdog`: the operator's unfinished-work report, and the explicit
+//! `fno agent fleet watchdog`: the operator's unfinished-work report, and the explicit
 //! doors to the internal recovery lanes.
 
 use super::apply::{apply_verdict, outcome_event, SKIPPED};
@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "usage: fno agent watchdog [--json] [--apply] [--apply-all] [--only VERDICT] [--since DURATION] [--cwd DIR] [--session-id UUID] [--mail HANDLE]";
+const USAGE: &str = "usage: fno agent fleet watchdog [--json] [--apply] [--apply-all] [--only VERDICT] [--since DURATION] [--cwd DIR] [--session-id UUID] [--mail HANDLE]";
 
 #[derive(Default)]
 struct Args {
@@ -178,7 +178,7 @@ fn run_recoverable_lane(args: &Args, now: f64) -> i32 {
     use super::recoverable as rec;
     if let Some(session_id) = args.session_id.as_deref().filter(|s| !s.is_empty()) {
         if !rec::is_canonical_full_uuid(session_id) {
-            eprintln!("fno agent watchdog: --session-id requires one canonical full UUID");
+            eprintln!("fno agent fleet watchdog: --session-id requires one canonical full UUID");
             return 2;
         }
     }
@@ -189,7 +189,7 @@ fn run_recoverable_lane(args: &Args, now: f64) -> i32 {
     ) {
         (Ok(recency), Ok(scope)) => (recency, scope),
         (Err(exc), _) | (_, Err(exc)) => {
-            eprintln!("fno agent watchdog: {exc}");
+            eprintln!("fno agent fleet watchdog: {exc}");
             return 2;
         }
     };
@@ -251,7 +251,9 @@ fn run_recoverable_lane(args: &Args, now: f64) -> i32 {
         if args.json_out {
             print_json(&payload);
         } else {
-            eprintln!("fno agent watchdog: session {session_id} is not one recoverable candidate");
+            eprintln!(
+                "fno agent fleet watchdog: session {session_id} is not one recoverable candidate"
+            );
         }
         return 3;
     }
@@ -323,7 +325,7 @@ fn run_verdict_lanes(args: &Args, now: f64) -> i32 {
     if let Some(refused) = payload.get("refused").and_then(Value::as_str) {
         // A zero-row roster is an unreadable instrument: write no sweep file and
         // advance no gate, so staleness reads loud. The warnings say why.
-        eprintln!("fno agent watchdog: {refused}");
+        eprintln!("fno agent fleet watchdog: {refused}");
         for warning in payload
             .get("warnings")
             .and_then(Value::as_array)
@@ -513,7 +515,7 @@ fn run_verdict_lanes(args: &Args, now: f64) -> i32 {
     0
 }
 
-/// `fno agent watchdog`, nested under the census action.
+/// `fno agent fleet watchdog`, nested under the census action.
 pub fn run(args: &[String]) -> i32 {
     let parsed = match parse_args(args) {
         Ok(Some(parsed)) => parsed,
@@ -522,14 +524,14 @@ pub fn run(args: &[String]) -> i32 {
             return 0;
         }
         Err(message) => {
-            eprintln!("fno agent watchdog: {message}");
+            eprintln!("fno agent fleet watchdog: {message}");
             eprintln!("{USAGE}");
             return 2;
         }
     };
     if let Some(only) = parsed.only.as_deref() {
         if !VERDICTS.contains(&only) {
-            eprintln!("fno agent watchdog: unknown verdict '{only}'");
+            eprintln!("fno agent fleet watchdog: unknown verdict '{only}'");
             return 2;
         }
     }

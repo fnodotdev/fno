@@ -236,7 +236,7 @@ fn a_missing_provider_on_a_serve_with_live_sessions_refuses_and_keeps_the_serve(
     .unwrap_err()
     .to_string();
     assert!(
-        err.contains("studio64") && err.contains("fno agents restart"),
+        err.contains("studio64") && err.contains("fno restart"),
         "{err}"
     );
     assert!(

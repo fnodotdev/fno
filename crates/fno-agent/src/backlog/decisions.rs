@@ -457,7 +457,7 @@ fn attach_subject(connection: &Connection, event: &Value, event_id: &str) -> Res
     };
     // Exact id first, then the resolver's next tiers (slug, then the
     // casefolded id): the deleted Python projection attached a ruling to the
-    // node its subject RESOLVED to, so `fno backlog decide closed-one ...`
+    // node its subject RESOLVED to, so `fno inbox decide closed-one ...`
     // lands on the node view the same way an exact id does. Exact-only
     // would print a node receipt the node view does not carry.
     let resolved: Option<String> = connection

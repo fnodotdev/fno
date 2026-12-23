@@ -998,7 +998,7 @@ fn render_board_targets(targets: &[RenderTarget], vault: Option<String>) -> usiz
             // tick retries after the update.
             eprintln!(
                 "Warning: local board render skipped: the installed fno predates \
-                 the local-snapshot door; run `fno doctor update --rust`"
+                 the local-snapshot door; run `fno update --rust`"
             );
             return 0;
         }

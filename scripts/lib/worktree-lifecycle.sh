@@ -1109,7 +1109,7 @@ case "${1:-status}" in
         if [[ -n "$_wt_status_bin" && -x "$_wt_status_bin" ]]; then
             "$_wt_status_bin" worktree-status --repo "$(pwd)" "$@"
         else
-            echo "worktree status: the fno-agent binary was not found; run \`fno doctor update --rust\`." >&2
+            echo "worktree status: the fno-agent binary was not found; run \`fno update --rust\`." >&2
             exit 127
         fi
         ;;

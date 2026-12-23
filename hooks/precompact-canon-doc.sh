@@ -167,11 +167,11 @@ case "$_ci" in
 esac
 if [[ -z "$DOC_PATH" && -n "$TEAM_SCOPE" ]]; then
 # retired-ok: fallback supports the preceding binary release
-  DOC_PATH="$(fno config doctor --paths handoff --scope "$TEAM_SCOPE" 2>/dev/null || fno config paths handoff --scope "$TEAM_SCOPE" 2>/dev/null || true)"
+  DOC_PATH="$(fno config doctor --paths handoff --scope "$TEAM_SCOPE" 2>/dev/null || true)"
 fi
 if [[ -z "$DOC_PATH" ]]; then
 # retired-ok: fallback supports the preceding binary release
-  DOC_PATH="$(fno config doctor --paths handoff --session-id "$SID" 2>/dev/null || fno config paths handoff --session-id "$SID" 2>/dev/null || true)"
+  DOC_PATH="$(fno config doctor --paths handoff --session-id "$SID" 2>/dev/null || true)"
 fi
 # No resolvable doc path -> a bare discard list with no pointer is worth little.
 [[ -n "$DOC_PATH" ]] || exit 0

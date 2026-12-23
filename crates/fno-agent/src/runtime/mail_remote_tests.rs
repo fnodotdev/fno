@@ -30,7 +30,7 @@ fn relay_units_guard_their_contracts() {
     assert_eq!(sh_quote("two words"), "'two words'");
     // A peek runs the current spelling on the far side.
     let words = peek_words("nemo".into(), &["-n".into(), "5".into()]);
-    assert_eq!(words, ["agents", "session", "peek", "nemo", "-n", "5"]);
+    assert_eq!(words, ["agent", "session", "peek", "nemo", "-n", "5"]);
     let argv = ssh_argv("mbp3", &words);
     assert_eq!(argv[0], "ssh");
     assert_eq!(argv[1], "-o");
@@ -43,7 +43,7 @@ fn relay_units_guard_their_contracts() {
     assert_eq!(argv[8], "-lc");
     assert_eq!(argv[9], "'exec fno \"$@\"'");
     assert_eq!(argv[10], "sh");
-    assert_eq!(argv[11], "'agents'");
+    assert_eq!(argv[11], "'agent'");
     assert_eq!(argv[14], "'nemo'");
     // The send tail lifts identity flags and keeps the rest in order.
     let tail = parse_send_tail(&[
@@ -98,7 +98,6 @@ fn relay_units_guard_their_contracts() {
     assert_eq!(
         words,
         vec![
-            "agents".to_string(),
             "mail".to_string(),
             "send".to_string(),
             "Quinlan".to_string(),
@@ -516,7 +515,7 @@ fn relay_units_guard_their_contracts() {
         reply_route("u@some-remote/u"),
         ReplyRoute::Refuse(
             "sender u@some-remote/u carries no role name; send to the lead \
-                 by name with fno agent mail send <name>@some-remote \"...\""
+                 by name with fno mail send <name>@some-remote \"...\""
                 .to_string()
         )
     );

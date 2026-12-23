@@ -193,7 +193,7 @@ fn the_pr_hold_row_reads_held_and_disarms_on_record() {
     assert_eq!(
         hold_read_args("o/r", 7),
         vec![
-            "backlog".to_string(),
+            "inbox".to_string(),
             "decisions".to_string(),
             "pr-hold:o/r#7".to_string(),
             "--json".to_string(),
@@ -246,7 +246,7 @@ fn the_pr_hold_row_reads_held_and_disarms_on_record() {
     assert_eq!(
         held(Some(&specimen(
             "do not merge this pull request: merging the 0.1.0 bump before a \
-                 0.1.0 release lets fno doctor update build 0.1.0 from main"
+                 0.1.0 release lets fno update build 0.1.0 from main"
         ))),
         Ok(Some("d-aa7a5d91".to_string()))
     );

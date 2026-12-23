@@ -833,7 +833,7 @@ pub fn run_done(args: &[String]) -> i32 {
                         2,
                         &format!(
                             "lead: refusing to expire {}: this session's role is {}, and an \
-                             agent expires only its own role. Call `fno agent lead done` with \
+                             agent expires only its own role. Call `fno agent hq done` with \
                              no --scope, or ask the lead over that territory.",
                             py_repr(&scope),
                             own.as_deref().map_or("None".to_string(), py_repr)
@@ -907,7 +907,7 @@ pub fn run_done(args: &[String]) -> i32 {
             &format!(
                 "lead: refusing to expire {}: this row no longer holds it (the role moved or was \
                  already vacated), so the manifest on disk may belong to a successor. Re-read \
-                 with `fno agent team` before expiring anything.",
+                 with `fno agent hq` before expiring anything.",
                 py_repr(&scope)
             ),
         );
@@ -932,7 +932,7 @@ pub fn run_done(args: &[String]) -> i32 {
             &format!(
                 "lead: row vacated, but the manifest for {} could not be removed: the file no \
                  longer names the session this expiry snapshotted, so a successor promoted \
-                 mid-expiry likely owns it now. Re-read with `fno agent team` before touching \
+                 mid-expiry likely owns it now. Re-read with `fno agent hq` before touching \
                  anything.",
                 py_repr(&scope)
             ),

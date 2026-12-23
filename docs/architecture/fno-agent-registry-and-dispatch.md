@@ -2,7 +2,7 @@
 
 > **Partly retired.** The `dispatch_ask` orchestrator and the Python ask legs are gone: the ask-adapter port moved them to the Rust runtime (2026-09-02). `ask` now auto-routes to the `fno-agent` binary, and `--to-project` resolves in Python before that exec. The registry, locking, spawn and send material below is current.
 
-Storage and dispatch primitives for the `fno agent` subsystem. The registry remembers which named agent belongs to which provider; the dispatch layer routes `fno agent mail ask` to the right provider adapter under a per-agent lock. Everything else in the subsystem (follow-up, list/logs, lifecycle commands, the codex and gemini providers, the MCP channel) builds on this layer.
+Storage and dispatch primitives for the `fno agent` subsystem. The registry remembers which named agent belongs to which provider; the dispatch layer routes `fno mail ask` to the right provider adapter under a per-agent lock. Everything else in the subsystem (follow-up, list/logs, lifecycle commands, the codex and gemini providers, the MCP channel) builds on this layer.
 
 ## Why this exists
 
@@ -11,7 +11,7 @@ Storage and dispatch primitives for the `fno agent` subsystem. The registry reme
 ## Surface
 
 ```
-fno agent mail ask <name> <message> [--harness P] [--cwd PATH] [--timeout SECS]
+fno mail ask <name> <message> [--harness P] [--cwd PATH] [--timeout SECS]
 fno agent session list
 ```
 
@@ -169,7 +169,7 @@ Concurrent `emit()` calls from sibling processes interleave at JSONL line bounda
 ## Create dispatch (claude)
 
 > **Group 1 (cross-agent bus epic):** creation moved off `ask`.
-> `fno agent mail ask` now messages EXISTING agents only (unknown name -> exit 16,
+> `fno mail ask` now messages EXISTING agents only (unknown name -> exit 16,
 > "spawn it first"); the create machinery below is reached via
 > `fno agent spawn` (the native lane; `dispatch_spawn` in `dispatch.py`),
 > and the codex/gemini one-shot create lineage via `spawn --once`.
@@ -186,7 +186,7 @@ The `claude` provider's create path is the reference dispatch flow every other p
 ### Surface
 
 ```
-fno agent mail ask <name> <message> --harness claude [--cwd PATH] [--timeout SECS]
+fno mail ask <name> <message> --harness claude [--cwd PATH] [--timeout SECS]
 ```
 
 On success the command prints the 8-hex supervisor short-id on stdout and exits 0. The assistant reply is asynchronous — `claude --bg` spawns the supervisor and returns immediately; reply retrieval is `claude logs <short-id>` (or `fno agent session logs <name>`).

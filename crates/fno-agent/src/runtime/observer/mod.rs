@@ -813,7 +813,7 @@ fn load_corpus(
 fn judge_via_rust(argv: &[String]) -> Option<Value> {
     use std::os::unix::process::CommandExt;
     let Ok(exe) = std::env::current_exe() else {
-        eprintln!("judge fault: fno-agent binary not found; run `fno doctor update --rust`");
+        eprintln!("judge fault: fno-agent binary not found; run `fno update --rust`");
         return None;
     };
     let timeout: u64 = if argv.iter().any(|a| a == "--labels") {
@@ -1386,7 +1386,7 @@ fn replay_run(
     let scratch_str = scratch.display().to_string();
     let spawned = std::process::Command::new(crate::scrape::fno_bin())
         .args([
-            "agents",
+            "agent",
             "spawn",
             "--name",
             &spawn_name,

@@ -526,7 +526,7 @@ fn a_law_named_at_a_command_or_door_fires_at_the_action() {
         "subject": "registry-identity",
         "decision": "Mail resolves by session id; a name is an alias",
         "scope": "global",
-        "at_command": ["fno agent mail send *"],
+        "at_command": ["fno mail send *"],
         "at_door": {"door": "send", "subjects": ["by-name:*"]},
     });
     let laws = decision_index::Index {
@@ -562,10 +562,10 @@ fn a_law_named_at_a_command_or_door_fires_at_the_action() {
         ..Default::default()
     };
     assert_eq!(
-        fired(&bash("fno agent mail send nova \"x\"")),
+        fired(&bash("fno mail send nova \"x\"")),
         ["law-d-0000a7a7-at"]
     );
-    assert!(fired(&bash("fno agent mail unread")).is_empty());
+    assert!(fired(&bash("fno mail unread")).is_empty());
     let send = |subjects: &[&str]| crate::rules::Event {
         kind: "door:send".into(),
         subjects: subjects.iter().map(|s| s.to_string()).collect(),

@@ -8,7 +8,7 @@ use super::*;
 /// A Codex thread row startup recovery may auto-resume: it needs a full
 /// durable identity AND a status that was non-terminal when the daemon died.
 /// `handle_stop` marks a stopped thread `Exited`; resurrecting that row on the
-/// next daemon start would silently undo `fno agent stop`. It also needs a
+/// next daemon start would silently undo `fno agent session stop`. It also needs a
 /// RECENT real turn: re-opening a month-idle row stamps it Live and
 /// makes the app-server touch its rollout, which manufactures the very
 /// liveness the ladder then trusts. Freshness reads the row's own turn

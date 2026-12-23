@@ -21,7 +21,7 @@
 //! Retirement removes the session from its harness's ACTIVE surface only
 //! (the agent list, the session index); the native history is never deleted,
 //! and neither is a branch. The node's `sessions[]` row and the transcript
-//! survive the retirement, so `fno agent resume` still opens the session
+//! survive the retirement, so `fno agent session resume` still opens the session
 //! afterwards.
 
 use crate::backlog::row_facts::{RowFacts, SessionFacts};
@@ -52,7 +52,7 @@ use crate::state;
 
 pub(crate) use crate::gc_inventory::HarnessStoreIndex;
 
-/// Outcome of one retirement pass, for the `fno agent reap` report and
+/// Outcome of one retirement pass, for the `fno agent registry reap` report and
 /// tests. Every row the pass judged lands in exactly one bucket, zero
 /// counts included - a pass that names nothing is indistinguishable from a
 /// pass that never ran.

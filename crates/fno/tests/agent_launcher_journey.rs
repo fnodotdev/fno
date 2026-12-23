@@ -291,7 +291,7 @@ fn launcher_journey_argv_stdin_and_birth_decode() {
     let argv: Vec<String> = argv.lines().map(str::to_string).collect();
     let home_cwd = scratch.home_cwd();
     let expect = [
-        "agents",
+        "agent",
         "spawn",
         "--cwd",
         home_cwd.as_str(),
@@ -373,7 +373,7 @@ fn launcher_journey_empty_substrate_takes_the_door_default() {
     let argv: Vec<String> = argv.lines().map(str::to_string).collect();
     let home_cwd = scratch.home_cwd();
     let expect = [
-        "agents",
+        "agent",
         "spawn",
         "--cwd",
         home_cwd.as_str(),

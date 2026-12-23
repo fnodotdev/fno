@@ -214,13 +214,13 @@ fn emit_status_stale(view: &de::DoctorReport, src: Option<&Path>, err: bool) {
         }
         emit(
             err,
-            &format!("{msg} Run `fno doctor update` (or `fno doctor --fix`)."),
+            &format!("{msg} Run `fno update` (or `fno doctor --fix`)."),
         );
         return;
     }
     if marker_stale {
         emit(err, &format!(
-            "fno doctor: installed fno is behind {src_label} (installed rev {} != source {}). Run `fno doctor update` (or `fno doctor --fix`).",
+            "fno doctor: installed fno is behind {src_label} (installed rev {} != source {}). Run `fno update` (or `fno doctor --fix`).",
             view.installed_rev.as_deref().unwrap_or("None"),
             view.source_rev.as_deref().unwrap_or("None")
         ));
@@ -230,12 +230,12 @@ fn emit_status_stale(view: &de::DoctorReport, src: Option<&Path>, err: bool) {
     let rs = view.rust_source_rev.as_deref();
     if let (Some(ri), Some(rs)) = (ri, rs) {
         emit(err, &format!(
-            "fno doctor: rust bins STALE (installed {} != source {}). Run fno doctor update (or fno doctor --fix).",
+            "fno doctor: rust bins STALE (installed {} != source {}). Run fno update (or fno doctor --fix).",
             short12(ri), short12(rs)
         ));
         return;
     }
-    emit(err, "fno doctor: rust bins STALE (a deployed component does not match the source build). Run fno doctor update (or fno doctor --fix); the component lines below name which one.");
+    emit(err, "fno doctor: rust bins STALE (a deployed component does not match the source build). Run fno update (or fno doctor --fix); the component lines below name which one.");
 }
 
 fn emit_status_unknown(src: Option<&Path>, err: bool) {
@@ -272,7 +272,7 @@ fn emit_rust_binary(view: &de::DoctorReport, err: bool, cargo_present: bool) {
         let rs = view.rust_source_rev.as_deref().unwrap_or_default();
         let label = bin.unwrap_or("(cargo-installed)");
         emit(err, &format!(
-            "fno doctor: rust fno-agent binary: {label} rust bins STALE (installed {} != source {}). Run fno doctor update (or fno doctor --fix).",
+            "fno doctor: rust fno-agent binary: {label} rust bins STALE (installed {} != source {}). Run fno update (or fno doctor --fix).",
             short12(ri), short12(rs)
         ));
         return;
@@ -299,7 +299,7 @@ fn emit_rust_binary(view: &de::DoctorReport, err: bool, cargo_present: bool) {
     }
     if ri.is_none() {
         emit(err, &format!(
-            "fno doctor: rust fno-agent binary: {label} rust revision unknown (binary does not self-report a crates/ rev; rebuild via fno doctor update)."
+            "fno doctor: rust fno-agent binary: {label} rust revision unknown (binary does not self-report a crates/ rev; rebuild via fno update)."
         ));
         return;
     }
@@ -397,7 +397,7 @@ fn emit_gh_proxy(view: &de::DoctorReport, err: bool) {
         emit(
             err,
             &format!(
-                "fno doctor: gh: fno shim at {} stands in for the real GitHub CLI; fno never replaces gh. Run `fno doctor update` to remove it. fno's wrapper runs by name: `fno-agent gh`.",
+                "fno doctor: gh: fno shim at {} stands in for the real GitHub CLI; fno never replaces gh. Run `fno update` to remove it. fno's wrapper runs by name: `fno-agent gh`.",
                 view.gh_proxy_shim.as_deref().unwrap_or("?")
             ),
         );
@@ -415,7 +415,7 @@ fn emit_mux_front_door(view: &de::DoctorReport, err: bool) {
         ),
         Some("not-installed") => emit(
             err,
-            "fno doctor: mux front door: crates/fno not cargo-installed; bare `fno` will not launch the mux. Run `fno doctor update` (or cargo install --path crates/fno).",
+            "fno doctor: mux front door: crates/fno not cargo-installed; bare `fno` will not launch the mux. Run `fno update` (or cargo install --path crates/fno).",
         ),
         Some("shadowed") => emit(
             err,
@@ -433,7 +433,7 @@ fn emit_stale_servers(view: &de::DoctorReport, err: bool) {
     for _sess in view.mux_server_stale.iter().flatten() {
         emit(
             err,
-            "fno doctor: mux server below the wire compatibility floor; run `fno agent restart` to cut it over (auto-heals pane-less servers; add `--mux` to also end servers with live panes).",
+            "fno doctor: mux server below the wire compatibility floor; run `fno restart` to cut it over (auto-heals pane-less servers; add `--mux` to also end servers with live panes).",
         );
     }
 }
@@ -956,7 +956,7 @@ fn emit_launch_agents(view: &de::DoctorReport, err: bool) {
         let remedy = if label == crate::setup_services::pr_watcher_label() {
             "run `fno do pr watch refresh`"
         } else {
-            "re-run `fno doctor update` if the entry point moved"
+            "re-run `fno update` if the entry point moved"
         };
         let exit_code = entry.exit.as_ref();
         let exit_text = exit_code

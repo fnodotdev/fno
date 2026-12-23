@@ -76,14 +76,14 @@ enum MatchRequest {
     Archive(RecordDoorRequest),
     #[serde(rename = "scope-split")]
     ScopeSplit(ScopeSplitRequest),
-    /// The decisions listing read: `argv` is the `fno backlog decisions`
+    /// The decisions listing read: `argv` is the `fno inbox decisions`
     /// command line. The door owns stdout and the exit code (0 answered,
     /// 1 unreadable index, 2 usage), like `record` and `retract`.
     #[serde(rename = "decisions")]
     Decisions(RecordDoorRequest),
     /// The decide record command, ported from `_record` + `record_decision`
     /// (cli/src/fno/decide/cli.py + decide/__init__.py, deleted): `argv` is
-    /// the `fno inbox decide` / `fno backlog decide` command line. Same
+    /// the `fno inbox decide` command line. Same
     /// ownership as `record`: the door owns stdout (the decision id) and the
     /// exit code (0 recorded, 1 failed write, 2 bad flag value, 3 refused).
     #[serde(rename = "decide")]
@@ -530,7 +530,7 @@ fn law_answer_with(req: &LawRequest, near: Vec<String>) -> LawAnswer {
         let q100 = one_line(&q.question, 100);
         let line = match q.session_id.as_deref().or(q.asker.as_deref()) {
             Some(to) => format!(
-                "decision: {law_id} may answer open {qid}{ident}: \"{q100}\" If it does, tell the asker: fno agent mail send {to} \"Decision {law_id} may answer your question {qid}. Read it: fno inbox decisions {law_id}. If it answers you, act on it and withdraw {qid}.\"",
+                "decision: {law_id} may answer open {qid}{ident}: \"{q100}\" If it does, tell the asker: fno mail send {to} \"Decision {law_id} may answer your question {qid}. Read it: fno inbox decisions {law_id}. If it answers you, act on it and withdraw {qid}.\"",
                 law_id = law_id,
                 qid = q.id,
                 ident = ident,
@@ -764,7 +764,7 @@ fn render_read_receipt(damaged: usize, unread: &[String]) -> String {
     text
 }
 
-/// `- <id> (<subject>): fno backlog decisions <id>`, cut from a full stage
+/// `- <id> (<subject>): fno inbox decisions <id>`, cut from a full stage
 /// line at its first `): `. Laws the 2000-byte cap could not summarize still
 /// get a line matching the validator's `- <id> (<subject>):` shape.
 fn short_law_line(full: &str) -> Option<String> {
@@ -772,7 +772,7 @@ fn short_law_line(full: &str) -> Option<String> {
     let cut = rest.find("): ")?;
     let head = &rest[..cut];
     let id = head.split(" (").next()?;
-    Some(format!("- {head}): fno backlog decisions {id}"))
+    Some(format!("- {head}): fno inbox decisions {id}"))
 }
 
 /// The stage answer, backed by `crate::rules::decide` on a skill event. A
@@ -840,7 +840,7 @@ fn stage_answer(req: StageRequest) -> Value {
         Err(reason) => {
             unread.push(format!("the decision index ({reason})"));
             let text = format!(
-                "The decision index could not be read ({reason}), so the rulings that govern this {stage_name} are unknown. Run fno backlog decisions --lane user --state live before you act on {stage_name} policy.\n{}",
+                "The decision index could not be read ({reason}), so the rulings that govern this {stage_name} are unknown. Run fno inbox decisions --lane user --state live before you act on {stage_name} policy.\n{}",
                 render_read_receipt(0, &unread)
             );
             return json!({
@@ -2536,7 +2536,7 @@ pub(crate) fn record_door_write(door: RecordDoor, decision: String, caller: &Cal
         eprintln!(
             "decide: recorded {shown}, but the node projection is not \
              ported to the record door yet; the decision is durable and \
-             recoverable with `fno backlog decisions`."
+             recoverable with `fno inbox decisions`."
         );
     }
     println!("{shown}");

@@ -34,10 +34,6 @@ pub(crate) fn line(view: &View) -> Result<String, String> {
         let at = argv.len().saturating_sub(2);
         argv.splice(at..at, flags);
     }
-    // The launch runs the routing word; the line shows the public spelling.
-    if let Some(word) = argv.get_mut(1).filter(|w| *w == "agents") {
-        *word = "agent".to_string();
-    }
     let mut text = shlex::try_join(argv.iter().map(String::as_str)).map_err(|e| e.to_string())?;
     if let Some(home) = std::env::var("HOME").ok().filter(|h| h.len() > 1) {
         text = text.replace(&format!(" {home}"), " ~");

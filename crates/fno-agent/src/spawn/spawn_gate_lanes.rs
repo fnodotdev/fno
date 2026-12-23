@@ -1012,7 +1012,7 @@ pub(crate) fn check_registry_schema(
         "spawn-gate: shared agent registry at {} was written by {writer_rev} with \
          schema_version={on_disk} and min_writer_version={min_writer}; this reader is \
          {reader_rev} and understands schema_version={understood}. Refusing to spawn; \
-         upgrade this fno with fno doctor update.",
+         upgrade this fno with fno update.",
         registry_path.display(),
     ));
     let data_dir = registry_path.parent().unwrap_or_else(|| Path::new("."));
@@ -1046,7 +1046,7 @@ pub(crate) fn check_registry_schema(
             "understood": understood,
             "writer_rev": writer_rev,
             "reader_rev": reader_rev,
-            "remedy": "fno doctor update",
+            "remedy": "fno update",
         }),
     ))
 }

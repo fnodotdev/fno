@@ -563,7 +563,7 @@ pub fn apply(
                 &key,
                 &row.cwd,
                 &text,
-                Some(&format!("fno agent resume {}", row.session_id)),
+                Some(&format!("fno agent session resume {}", row.session_id)),
                 Some(&row.node),
             ) {
                 eprintln!("pr-nudge: task refused: {e}");
@@ -605,7 +605,8 @@ pub fn apply(
             };
             let mut resume_argv = vec![
                 "fno".to_string(),
-                "agents".to_string(),
+                "agent".to_string(),
+                "session".to_string(),
                 "resume".to_string(),
                 row.session_id.clone(),
                 "--message".to_string(),
@@ -621,7 +622,6 @@ pub fn apply(
             let (code, stdout, landed, fallback) = if action == NudgeAction::Mail {
                 let argv = vec![
                     "fno".to_string(),
-                    "agents".to_string(),
                     "mail".to_string(),
                     "send".to_string(),
                     "--from-name".to_string(),
@@ -786,7 +786,7 @@ fn authority_escalation_text(marker: &str, row: &OpenPrRow) -> String {
         "{marker}, session {sid}: PR #{pr} is green and settled, and the merge \
          authority refuses it (no merge grant on this session). Nudges cannot \
          clear that, so none will be sent. To let it merge, rule on the head: \
-         `fno backlog decide 'merge-grant:<repo>#{pr}@<head>' <ruling>`.",
+         `fno inbox decide 'merge-grant:<repo>#{pr}@<head>' <ruling>`.",
         sid = row.session_id,
     )
 }
@@ -853,7 +853,7 @@ fn escalation_text(marker: &str, sid: &str, undelivered: u32) -> String {
     };
     format!(
         "{marker}, session {sid}: {MAX_ATTEMPTS} nudges drew no activity{note}. \
-         The row is kept. Resume it with `fno agent resume {sid}`, \
+         The row is kept. Resume it with `fno agent session resume {sid}`, \
          or record a merge order."
     )
 }
@@ -1839,7 +1839,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(std::env::temp_dir().join("fno-pn-resume"));
 
         // AC3-HP: a pr: None row due for a nudge runs exactly one
-        // `fno agent resume <sid> --message continue: node ...` and
+        // `fno agent session resume <sid> --message continue: node ...` and
         // never runs `fno do pr status`. The event carries pr: null.
         let mut calls: Vec<Vec<String>> = Vec::new();
         let mut runner = |argv: &[String], _cwd: &str| -> (i32, String, String) {
@@ -1861,12 +1861,11 @@ mod tests {
             &mut runner,
         );
         assert_eq!(calls.len(), 1, "one resume, no status read: {calls:?}");
-        assert_eq!(calls[0][1], "agents");
-        assert_eq!(calls[0][2], "resume");
-        assert_eq!(calls[0][3], r.session_id);
-        assert_eq!(calls[0][4], "--message");
-        assert_eq!(&calls[0][6..8], &["--from-name", NUDGE_SENDER]);
-        let text = &calls[0][5];
+        assert_eq!(&calls[0][1..4], &["agent", "session", "resume"]);
+        assert_eq!(calls[0][4], r.session_id);
+        assert_eq!(calls[0][5], "--message");
+        assert_eq!(&calls[0][7..9], &["--from-name", NUDGE_SENDER]);
+        let text = &calls[0][6];
         assert!(text.contains("node x-node is in_progress"));
         // /tmp/wt is not a git checkout, so the canonical read takes the
         // safe side: the nudge must commit nothing there and route the
@@ -2129,7 +2128,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(home.root().to_path_buf());
 
         let r = row(false);
-        let stderr_line = "fno agent resume: t-x (9a879b3b) is 'Working'; \
+        let stderr_line = "fno agent session resume: t-x (9a879b3b) is 'Working'; \
                            it was not woken and the message was NOT delivered.";
         let mut runner = |argv: &[String], _cwd: &str| -> (i32, String, String) {
             if argv.contains(&"do".to_string()) {
@@ -2180,7 +2179,7 @@ mod tests {
                 (
                     16,
                     String::new(),
-                    "fno agent resume: refused: the second-writer gate holds\n".into(),
+                    "fno agent session resume: refused: the second-writer gate holds\n".into(),
                 )
             } else {
                 (0, String::new(), String::new())
@@ -2204,7 +2203,7 @@ mod tests {
         assert_eq!(ev["data"]["resume_exit"], serde_json::json!(16));
         assert_eq!(
             ev["data"]["resume_reason"],
-            "fno agent resume: refused: the second-writer gate holds"
+            "fno agent session resume: refused: the second-writer gate holds"
         );
         let _ = std::fs::remove_dir_all(home.root().to_path_buf());
 

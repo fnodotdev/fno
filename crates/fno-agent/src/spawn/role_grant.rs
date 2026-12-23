@@ -1,4 +1,4 @@
-//! `fno agent role` (`fno agent hq promote`): grant, re-scope or reclaim a
+//! `fno agent hq promote` (`fno agent hq promote`): grant, re-scope or reclaim a
 //! role on an existing registered session. A leaf with no action of its own:
 //! the router rewrites it into `status --role`, because the binary's action
 //! list is shrink-only.
@@ -22,7 +22,7 @@ use std::collections::HashMap;
 const TERMINAL: [&str; 4] = ["exited", "orphaned", "failed", "permanent_dead"];
 
 const HELP: &str = "\
-Usage: fno agent role [OPTIONS] [HANDLE]
+Usage: fno agent hq promote [OPTIONS] [HANDLE]
 
   Role an existing session from an attended shell, from a level 0 lead over
   any scope, from an agent whose own role strictly contains the requested
@@ -290,7 +290,7 @@ pub fn promote(home: &AgentsHome, handle: &str, scopes: &[String]) -> Result<Val
 
     let calling = calling_row(home);
     let resolved_target = resolve_target(home, handle)
-        .map_err(|e| format!("{e}. `fno agent list` shows every handle you can role."))?;
+        .map_err(|e| format!("{e}. `fno agent session list` shows every handle you can role."))?;
     let target_name = resolved_target.name.clone();
     let caller = match &calling {
         Calling::Agent(row, _) => Some(RegistryEntry::clone(row)),
@@ -317,7 +317,7 @@ pub fn promote(home: &AgentsHome, handle: &str, scopes: &[String]) -> Result<Val
         });
     }
     if widened && self_edit && widen["grantor"].as_str().is_none_or(str::is_empty) {
-        return Err("role self-edit admitted with no grantor in the answer; update the fno-agent binary (`fno doctor update --rust`)".to_string());
+        return Err("role self-edit admitted with no grantor in the answer; update the fno-agent binary (`fno update --rust`)".to_string());
     }
     let grantor_name = caller
         .as_ref()
@@ -363,7 +363,7 @@ pub fn promote(home: &AgentsHome, handle: &str, scopes: &[String]) -> Result<Val
                 return Err(format!(
                     "refusing to role {}: this session's own role moved from {} to {} while the \
                      grant was in flight, so the authority it was checked against no longer holds. \
-                     Re-read your role with `fno agent team`, then retry if it still contains the \
+                     Re-read your role with `fno agent hq`, then retry if it still contains the \
                      scope.",
                     py_repr_str(&target_name),
                     granting_scope.as_deref().map_or("None".into(), py_repr_str),
@@ -382,10 +382,10 @@ pub fn promote(home: &AgentsHome, handle: &str, scopes: &[String]) -> Result<Val
             return Err(format!(
                 "refusing to role {}: its STORED status is {}, which is terminal. That is a \
                  recorded snapshot, not a live probe, so it can be stale for a session that is \
-                 still running. Two ways out:\n  target is alive    run `fno agent register` IN \
+                 still running. Two ways out:\n  target is alive    run `fno agent registry register` IN \
                  the target session (it restamps the row idle in place), then retry\n  target \
-                 really died `fno agent reconcile`, then role a live row instead; `fno agent \
-                 list` shows stored status beside the computed live_status, and a disagreement \
+                 really died `fno agent registry reconcile`, then role a live row instead; `fno agent \
+                 session list` shows stored status beside the computed live_status, and a disagreement \
                  means the stored one is stale",
                 py_repr_str(&target.name),
                 py_repr_str(&status_of(&target))
@@ -414,9 +414,9 @@ pub fn promote(home: &AgentsHome, handle: &str, scopes: &[String]) -> Result<Val
                 "refusing to role {}: scope {} is already held by live row {} (holding {}). \
                  Three ways out, cheapest first:\n  re-scope the holder   fno agent hq promote \
                  {} --scope <other territory>   (both sessions stay live; retry this command \
-                 after)\n  holder looks dead     fno agent reconcile   (a row whose harness \
+                 after)\n  holder looks dead     fno agent registry reconcile   (a row whose harness \
                  session is gone flips to orphaned, which frees the scope)\n  end the holder        \
-                 fno agent stop {}, then retry",
+                 fno agent session stop {}, then retry",
                 py_repr_str(&target.name),
                 py_repr_str(&scope),
                 py_repr_str(&holder.name),

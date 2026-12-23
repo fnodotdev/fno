@@ -229,7 +229,7 @@ const AUDIT: &[Node] = &[
     command("friction-escalate", &["friction-escalate"], "Reconcile one watchdog-friction question to the fleet."),
     moved("incident", &["incident"], &[&["fleet-incident"]], "The durable fleet incident breaker."),
     command("test-run", &["test-run"], "The native test-suite process-group owner."),
-    moved("restart", &["restart"], &[&["session", "restart"]], "Restart running fno processes onto fresh binaries."),
+    moved("restart", &["restart"], &[&["session", "restart"]], "The fno restart command: running fno processes onto fresh binaries."),
     command("harness", &["harness"], "Instruments over the harness capability table."),
     command(
         "claude-fallback",
@@ -514,7 +514,7 @@ const INTERNAL_FLEET: &[Node] = &[
 const ENTRIES: &[Node] = &[
     command("spawn", &["spawn"], "Spawn a new agent; `mail ask` is the follow-up lane."),
     group("admit", "Spawn admission: gate, guard, overlays, axes, slot.", ADMIT),
-    kept("mail", &["mail"], "Durable polled mailbox: send, reply, unread, ack, drain.", MAIL),
+    kept("mail", &["mail"], "The fno mail group: send, reply, unread, ack, drain.", MAIL),
     Node {
         bare: true,
         strict: true,
@@ -648,7 +648,7 @@ pub fn note_only_help(path: &[&str]) -> Option<String> {
         return None;
     }
     let (_, node) = walk(&ROOT).into_iter().find(|(p, _)| p == path)?;
-    Some(format!("usage: fno agent {joined} - {}\n", node.about))
+    Some(format!("usage: {} - {}\n", spelled(path), node.about))
 }
 
 /// [`note_only_help`] for a whole `agents <path> --help` argv.
@@ -688,11 +688,19 @@ fn old_hit(words: &[&str]) -> Option<(Vec<&'static str>, &'static Node, usize)> 
     best
 }
 
+/// The one spelling of a menu path. The mailbox and the daemon restart are
+/// root commands; every other path sits under `fno agent`.
 fn spelled(words: &[&str]) -> String {
-    if words.is_empty() {
-        "fno agent".to_string()
-    } else {
-        format!("fno agent {}", words.join(" "))
+    match words {
+        [] => "fno agent".to_string(),
+        ["mail", ..] => format!("fno {}", words.join(" ")),
+        ["audit", "restart", rest @ ..] => ["fno restart"]
+            .iter()
+            .chain(rest)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => format!("fno agent {}", words.join(" ")),
     }
 }
 
@@ -985,7 +993,7 @@ mod tests {
             (
                 &["mail", "hold"][..],
                 &["agents", "mail", "hold"][..],
-                "fno agent mail admin hold",
+                "fno mail admin hold",
             ),
             (
                 &["lead", "checkin"][..],

@@ -2,7 +2,7 @@
 
 > **Retired implementation.** The Python follow-up flow this page describes was ported to the Rust runtime and deleted (the ask-adapter port, 2026-09-02). The page stays as the design record. The live contract is the Rust ask path plus the frozen goldens in `crates/fno-agent/tests/claude_ask_parity.rs`.
 
-Calling `fno agent mail ask <existing-name> "<message>"` against a running Claude agent delivers the message to its `claude --bg` supervisor over the supervisor's messaging socket and prints the agent's reply on stdout. Re-using a name routes to this follow-up flow instead of failing as a duplicate.
+Calling `fno mail ask <existing-name> "<message>"` against a running Claude agent delivers the message to its `claude --bg` supervisor over the supervisor's messaging socket and prints the agent's reply on stdout. Re-using a name routes to this follow-up flow instead of failing as a duplicate.
 
 Parent: [fno-agent-registry-and-dispatch.md](fno-agent-registry-and-dispatch.md). User guide: [../guides/fno-agent-ask-followup.md](../guides/fno-agent-ask-followup.md).
 

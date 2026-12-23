@@ -443,7 +443,7 @@ pub fn parse_head_grant_subject(subject: &str) -> Option<(String, i64, String)> 
 /// one remedy a per-run refusal names.
 pub fn attended_grant_command(repo_slug: &str, pr: i64, head: &str) -> String {
     format!(
-        "fno backlog decide '{}' '{}' --authority operator",
+        "fno inbox decide '{}' '{}' --authority operator",
         head_grant_subject(repo_slug, pr, head),
         MERGE_GRANT_DECISION
     )

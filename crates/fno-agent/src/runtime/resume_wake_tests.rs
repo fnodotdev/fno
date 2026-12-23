@@ -975,7 +975,6 @@ fn live_claude_working_mail_uses_receipts_and_done_refuses_messages() {
         sends.borrow().as_slice(),
         &[vec![
             "fno".to_string(),
-            "agents".to_string(),
             "mail".to_string(),
             "send".to_string(),
             "parked-w".to_string(),

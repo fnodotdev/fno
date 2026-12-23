@@ -447,9 +447,10 @@ pub(crate) fn wake_and_deliver(
     if session_uuid.is_empty() {
         return (false, "no-session-uuid".to_string());
     }
-    // argv[0] is the front-door binary itself, so the command starts at `agents`.
+    // argv[0] is the front-door binary itself, so the command starts at `agent`.
     let mut argv = vec![
-        "agents".to_string(),
+        "agent".to_string(),
+        "session".to_string(),
         "resume".to_string(),
         session_uuid.to_string(),
         "--message".to_string(),

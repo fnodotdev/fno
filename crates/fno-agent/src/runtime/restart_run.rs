@@ -123,12 +123,12 @@ pub(crate) fn render_upgrade(
     match outcome {
         UpgradeOutcome::Absent => (
             Vec::new(),
-            vec!["fno agent restart: no codex CLI on this machine; the shared-daemon upgrade leg is skipped.".to_string()],
+            vec!["fno restart: no codex CLI on this machine; the shared-daemon upgrade leg is skipped.".to_string()],
             false,
         ),
         UpgradeOutcome::ReusedCurrent { installed, live } => {
             let say = format!(
-                "fno agent restart: codex app-server reused (installed {}, live {}).",
+                "fno restart: codex app-server reused (installed {}, live {}).",
                 installed.as_deref().unwrap_or("unreadable"),
                 live.as_deref().unwrap_or("unreadable"),
             );
@@ -142,7 +142,7 @@ pub(crate) fn render_upgrade(
             pid,
         } => {
             let say = format!(
-                "fno agent restart: codex app-server held ({reason}; installed {}, live {}, pid {}).",
+                "fno restart: codex app-server held ({reason}; installed {}, live {}, pid {}).",
                 installed.as_deref().unwrap_or("unreadable"),
                 live.as_deref().unwrap_or("unreadable"),
                 pid.map(|p| p.to_string()).unwrap_or_else(|| "?".to_string()),
@@ -151,7 +151,7 @@ pub(crate) fn render_upgrade(
         }
         UpgradeOutcome::Refused { reason, threads } => {
             let say = format!(
-                "fno agent restart: codex upgrade refused before mutation ({reason}); {} thread(s) hold the daemon as-is.",
+                "fno restart: codex upgrade refused before mutation ({reason}); {} thread(s) hold the daemon as-is.",
                 threads.len()
             );
             (Vec::new(), vec![say], false)
@@ -162,7 +162,7 @@ pub(crate) fn render_upgrade(
             missing_ids,
         } => {
             let say = format!(
-                "fno agent restart: codex upgrade FAILED ({reason}); snapshot {} thread(s), missing after restart: [{}]. NO success is claimed.",
+                "fno restart: codex upgrade FAILED ({reason}); snapshot {} thread(s), missing after restart: [{}]. NO success is claimed.",
                 threads.len(),
                 missing_ids.join(", "),
             );
@@ -177,7 +177,7 @@ pub(crate) fn render_upgrade(
             model_context_window_after,
         } => {
             let say = format!(
-                "fno agent restart: codex app-server upgraded ({} -> {}, {} thread(s) re-read; config {}; model_context_window {:?} -> {:?}).",
+                "fno restart: codex app-server upgraded ({} -> {}, {} thread(s) re-read; config {}; model_context_window {:?} -> {:?}).",
                 before.get("live").and_then(|v| v.as_str()).unwrap_or("?"),
                 after.get("live").and_then(|v| v.as_str()).unwrap_or("?"),
                 threads.len(),
@@ -406,13 +406,13 @@ pub async fn run_restart(
         });
         match kept {
             Some(_) => say(&format!(
-                "fno agent restart: thread {} ({}) preserved with session {}.",
+                "fno restart: thread {} ({}) preserved with session {}.",
                 row.name,
                 row.harness.as_deref().unwrap_or("unknown"),
                 row.session_id.clone().unwrap_or_default(),
             )),
             None => say(&format!(
-                "fno agent restart: thread {} ({}) LOST across the restart (session {:?}).",
+                "fno restart: thread {} ({}) LOST across the restart (session {:?}).",
                 row.name,
                 row.harness.as_deref().unwrap_or("unknown"),
                 row.session_id,
@@ -439,8 +439,8 @@ pub async fn run_restart(
         eprintln!("{line}");
     }
     // The pr-watch LaunchAgent embeds an absolute binary path that a daemon
-    // swap never re-renders (`fno agent restart` reaches no launchd job);
-    // re-render and bounce it, the same tail `fno doctor update` appends.
+    // swap never re-renders (`fno restart` reaches no launchd job);
+    // re-render and bounce it, the same tail `fno update` appends.
     // The command self-gates on pr_watch.enabled and prints its own skip line
     // then, so this is not behind --force, matching the keeper cycle above.
     // Receipt lands BEFORE the summary, which stays the last stdout line.
@@ -448,13 +448,13 @@ pub async fn run_restart(
     let said = said.trim();
     if rc == 0 {
         if said.is_empty() {
-            say("fno agent restart: pr-watch refreshed.");
+            say("fno restart: pr-watch refreshed.");
         } else {
-            say(&format!("fno agent restart: {said}"));
+            say(&format!("fno restart: {said}"));
         }
     } else {
         eprintln!(
-            "fno agent restart: pr-watch refresh failed (rc={rc}); run `fno do pr watch refresh` by hand."
+            "fno restart: pr-watch refresh failed (rc={rc}); run `fno do pr watch refresh` by hand."
         );
     }
     // The mux leg: pane-less stale-wire servers heal automatically; --mux
@@ -485,7 +485,7 @@ pub async fn run_restart(
         Err(_) => true,
     };
     if mux_failed {
-        eprintln!("fno agent restart: the mux leg failed; its refusal is above.");
+        eprintln!("fno restart: the mux leg failed; its refusal is above.");
     }
 
     // The post-mux keeper refresh. The pre-kill cycle above cannot
@@ -584,7 +584,7 @@ pub async fn run_restart(
         "ok": verdict(code, mux_failed, cycled.iter().any(|c| c.result != "cycled") || post_mux_unproven, upgrade_failed).0,
         "verdict": verdict(code, mux_failed, cycled.iter().any(|c| c.result != "cycled") || post_mux_unproven, upgrade_failed).1,
     });
-    println!("fno agent restart: keepers {summary}");
+    println!("fno restart: keepers {summary}");
     let legs_failed = cycled.iter().any(|c| c.result != "cycled")
         || post_mux_unproven
         || mux_failed
@@ -602,12 +602,12 @@ pub async fn run_restart(
         DriftState::Unknown => Err("could not confirm which build the daemon runs".to_string()),
     };
     match (&daemon, legs_failed) {
-        (Ok(line), false) => say(&format!("fno agent restart: done; {line}.")),
+        (Ok(line), false) => say(&format!("fno restart: done; {line}.")),
         (Ok(line), true) => {
-            eprintln!("fno agent restart: FAILED: a fleet leg did not heal (see above); {line}.")
+            eprintln!("fno restart: FAILED: a fleet leg did not heal (see above); {line}.")
         }
         (Err(line), _) => eprintln!(
-            "fno agent restart: FAILED: {line}; build on disk {}.",
+            "fno restart: FAILED: {line}; build on disk {}.",
             build_rev()
         ),
     }
@@ -623,7 +623,7 @@ fn build_rev() -> String {
 /// THIS build fine (its status read answered an error), so the line reports
 /// the incompleteness and the cause; it never verdicts which build runs.
 fn failed_summary_line(build: &str, cause: &str) -> String {
-    format!("fno agent restart: FAILED: restart did not complete (build on disk {build}): {cause}")
+    format!("fno restart: FAILED: restart did not complete (build on disk {build}): {cause}")
 }
 
 /// The legs a failed daemon swap never reached, named so the operator does
@@ -643,7 +643,7 @@ fn skipped_legs_line(mux: bool) -> String {
         "the post-mux keeper refresh",
     ];
     format!(
-        "fno agent restart: the daemon leg failed first, so {} did not run.",
+        "fno restart: the daemon leg failed first, so {} did not run.",
         legs.join(", ")
     )
 }
@@ -678,13 +678,13 @@ fn say_keeper_cycle(
     for c in cycled {
         if c.result == "cycled" {
             say(&format!(
-                "fno agent restart: store keeper {} pid {:?} shut down (stale build; respawns on next read).",
+                "fno restart: store keeper {} pid {:?} shut down (stale build; respawns on next read).",
                 c.graph.as_deref().unwrap_or("unknown graph"),
                 c.old_pid
             ));
         } else {
             eprintln!(
-                "fno agent restart: store keeper {} {}; it was NOT refreshed.",
+                "fno restart: store keeper {} {}; it was NOT refreshed.",
                 c.graph.as_deref().unwrap_or("unknown graph"),
                 c.result
             );
@@ -692,7 +692,7 @@ fn say_keeper_cycle(
     }
     if stale_panes > 0 {
         say(&format!(
-            "fno agent restart: {stale_panes} pane keeper(s) run an older build; kept with their panes, current when each pane ends."
+            "fno restart: {stale_panes} pane keeper(s) run an older build; kept with their panes, current when each pane ends."
         ));
     }
 }
@@ -702,7 +702,7 @@ fn say_keeper_cycle(
 /// restarts the daemon, touches mux servers, upgrades codex, or refreshes
 /// pr-watch. Exit 0 only when every keeper found is proven cycled; a busy or
 /// unresponsive keeper is reported spared and fails the command (never an
-/// unproven kill). `fno agent restart --mux` drives this after each mux
+/// unproven kill). `fno restart --mux` drives this after each mux
 /// kill, closing the gap where a keeper spawned by the OLD server outlived
 /// the restart.
 pub async fn run_keepers_only(json: bool) -> i32 {
@@ -724,7 +724,7 @@ pub async fn run_keepers_only(json: bool) -> i32 {
         "ok": ok,
         "verdict": label,
     });
-    println!("fno agent restart: keepers {summary}");
+    println!("fno restart: keepers {summary}");
     i32::from(spared)
 }
 

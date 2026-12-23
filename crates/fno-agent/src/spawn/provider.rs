@@ -66,7 +66,7 @@ pub struct CreateContext {
     pub append_system_prompt: Option<String>,
 }
 
-/// Inputs for continuing an existing session (`fno agent ask`).
+/// Inputs for continuing an existing session (`fno mail ask`).
 #[derive(Debug, Clone)]
 pub struct ResumeContext {
     pub session_id: String,

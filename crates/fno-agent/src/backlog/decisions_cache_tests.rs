@@ -7,7 +7,7 @@ fn argv(parts: &[&str]) -> Vec<String> {
 #[test]
 fn parses_the_gate_argv_shapes() {
     let held = argv(&[
-        "backlog",
+        "inbox",
         "decisions",
         "pr-hold:o/r#7",
         "--lane",
@@ -23,7 +23,7 @@ fn parses_the_gate_argv_shapes() {
     assert_eq!(q.limit, 0);
 
     let lane_only = argv(&[
-        "backlog",
+        "inbox",
         "decisions",
         "--lane",
         "law",
@@ -37,7 +37,7 @@ fn parses_the_gate_argv_shapes() {
     assert_eq!(q.subject, None);
     assert_eq!(q.limit, 0);
 
-    let dash_j = argv(&["backlog", "decisions", "x", "-J"]);
+    let dash_j = argv(&["inbox", "decisions", "x", "-J"]);
     let q = parse_query(&dash_j).expect("the machine-output twin spelling parses");
     assert_eq!(q.subject, Some("x"));
 }
@@ -46,12 +46,12 @@ fn parses_the_gate_argv_shapes() {
 fn non_decisions_or_human_argv_answers_none() {
     assert!(parse_query(&argv(&["doctor", "test"])).is_none());
     assert!(
-        parse_query(&argv(&["backlog", "decisions", "x", "--lane", "law"])).is_none(),
+        parse_query(&argv(&["inbox", "decisions", "x", "--lane", "law"])).is_none(),
         "no --json falls through to the CLI"
     );
     assert!(
         parse_query(&argv(&[
-            "backlog",
+            "inbox",
             "decisions",
             "x",
             "--json",
@@ -62,7 +62,7 @@ fn non_decisions_or_human_argv_answers_none() {
         "an --output ask renders through the CLI"
     );
     assert!(
-        parse_query(&argv(&["backlog", "decisions", "x", "--wat", "--json"])).is_none(),
+        parse_query(&argv(&["inbox", "decisions", "x", "--wat", "--json"])).is_none(),
         "an unknown flag refuses at the CLI"
     );
 }
@@ -155,7 +155,7 @@ fn cache_render_parity_with_the_full_read() {
         }),
     ];
     let held = argv(&[
-        "backlog",
+        "inbox",
         "decisions",
         "pr-hold:o/r#7",
         "--lane",
@@ -399,7 +399,7 @@ fn advisory_render_cannot_hide_a_reopened_hold_from_authorization() {
         "data":{"decision_id":"d-00000077", "subject":"pr-hold:o/r#77", "decision":"hold", "lane":"law", "scope":"internal", "authority_source":"operator", "expiry_ref":{"kind":"node", "node_id":"x-0001"}}
     })).unwrap();
     let args = argv(&[
-        "backlog",
+        "inbox",
         "decisions",
         "pr-hold:o/r#77",
         "--state",

@@ -165,7 +165,7 @@ struct HoldPayload {
     decisions: Vec<HoldRow>,
 }
 
-/// The rows of one `fno backlog decisions --json` payload, or `None` when
+/// The rows of one `fno inbox decisions --json` payload, or `None` when
 /// the payload carries no `decisions` array. The hold reader takes every
 /// authority on purpose: the specimens (D3376, D3379) are coord-lane role
 /// rows, the waiver reader's operator filter is its own trust boundary and
@@ -412,7 +412,7 @@ fn real_gh(args: &[&str]) -> Result<(bool, String), String> {
 /// coord rows); the subject is the identity and `held()` classifies the
 /// lifecycle per row.
 pub(crate) fn hold_read_args(slug: &str, pr: u64) -> Vec<String> {
-    ["backlog", "decisions", &hold_subject(slug, pr), "--json"]
+    ["inbox", "decisions", &hold_subject(slug, pr), "--json"]
         .iter()
         .map(|s| s.to_string())
         .collect()
@@ -495,7 +495,7 @@ pub(crate) fn pr_hold(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
                 crate::merge_hold::disarm_automerge(cwd, facts.number, &repo);
             }
             ProbeOutcome::Refused(format!(
-                "pr_hold: the owner holds PR #{} ({id}); release: fno backlog decide '{}' \
+                "pr_hold: the owner holds PR #{} ({id}); release: fno inbox decide '{}' \
                  'release' --authority operator --supersedes {id}",
                 facts.number,
                 hold_subject(&slug, facts.number)

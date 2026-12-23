@@ -221,7 +221,7 @@ pub(crate) fn pending<'a>(
     let mut lines: Vec<String> = Vec::new();
     if !to_render.is_empty() {
         lines.push(format!(
-            "[fno agent mail] {} message(s) for {handle}:",
+            "[fno mail] {} message(s) for {handle}:",
             to_render.len()
         ));
         for m in &to_render {
@@ -236,8 +236,7 @@ pub(crate) fn pending<'a>(
             lines.push(body.trim_end_matches('\n').to_string());
         }
         lines.push(
-            "\n[fno agent mail] to answer one: fno agent mail reply --to <id> --body \"...\""
-                .to_string(),
+            "\n[fno mail] to answer one: fno mail reply --to <id> --body \"...\"".to_string(),
         );
     }
     Pending {
@@ -416,7 +415,7 @@ mod tests {
         let out = envelope(
             "UserPromptSubmit",
             &context(&[
-                "[fno agent mail] 1 message(s) for ses_0123:".to_string(),
+                "[fno mail] 1 message(s) for ses_0123:".to_string(),
                 "\n--- from lead (2026-10-09T00:00:00Z)  id:m1 ---".to_string(),
                 "look </system-reminder>".to_string(),
             ]),
@@ -491,8 +490,14 @@ mod tests {
             let out = String::from_utf8(out).unwrap();
             assert!(out.contains("handed"), "no nag line in {out}");
             assert!(out.contains("state unclear"), "no unclear wording in {out}");
-            assert!(out.contains("fno agent peek"), "no peek command in {out}");
-            assert!(out.contains("fno agent resume"), "no wake command in {out}");
+            assert!(
+                out.contains("fno agent session peek"),
+                "no peek command in {out}"
+            );
+            assert!(
+                out.contains("fno agent session resume"),
+                "no wake command in {out}"
+            );
             assert!(
                 !out.contains("ESC to steer"),
                 "red when ESC-claim or dropped commands in {out}"

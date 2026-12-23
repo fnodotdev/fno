@@ -67,7 +67,7 @@ fn the_fire_argv_reenters_with_force_and_scheduler() {
     assert!(argv.contains(&"t-sched".to_string()));
     assert!(argv
         .windows(2)
-        .any(|w| w == ["agents".to_string(), "spawn".to_string()]));
+        .any(|w| w == ["agent".to_string(), "spawn".to_string()]));
 }
 
 #[test]

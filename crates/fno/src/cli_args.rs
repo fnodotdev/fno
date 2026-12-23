@@ -705,7 +705,7 @@ pub enum RootCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Remove the fno plugins, binaries, launchd agents and harness hooks
+    /// Remove the fno config plugin, binaries, launchd agents and harness hooks
     #[command(disable_help_flag = true)]
     Uninstall(crate::uninstall::Opts),
     /// Unclaimed argv: the forwarded Python surface, byte-verbatim.
@@ -987,7 +987,7 @@ The addressing door onto a live thread row. An explicit placement flag creates a
 
   fno mux thread w2
   fno mux thread w2 --portal new --split right --from portal 0
-  fno agent whoami prints both values: `name` for either harness, the full `session` id for Codex, and the `short_id` job id for Claude - a full Claude transcript UUID is not accepted here.
+  fno agent registry whoami prints both values: `name` for either harness, the full `session` id for Codex, and the `short_id` job id for Claude - a full Claude transcript UUID is not accepted here.
 
 Move a live pane-hosted worker into a portal, keeping its terminal:
   fno mux thread reseat <name> --portal N"
@@ -1491,7 +1491,7 @@ mod tests {
         assert!(help.contains("explicit placement flag creates"), "{help}");
         assert!(help.contains("No flag tunes"), "{help}");
         assert!(help.contains("halves the caller's own pane"), "{help}");
-        assert!(help.contains("fno agent whoami"), "{help}");
+        assert!(help.contains("fno agent registry whoami"), "{help}");
         assert!(help.contains("exact"), "{help}");
         assert!(help.contains("refuse and spawn no worker"), "{help}");
         assert!(help.contains("short_id"), "{help}");

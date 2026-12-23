@@ -59,7 +59,7 @@ fn sends(home: &AgentsHome, now: i64, open: &HashSet<u64>, reads: &[Read]) -> (u
 }
 
 /// One pass over these reads with a runner that records every command argv
-/// it is handed: mails, phones, and the `fno backlog decide` record calls.
+/// it is handed: mails, phones, and the `fno inbox decide` record calls.
 fn sighted_pass(
     home: &AgentsHome,
     now: i64,

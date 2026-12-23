@@ -1,7 +1,7 @@
 //! The dead-team sweep: a manifest-only team whose holder session is
 //! proven dead leaves its territory. The org (`org_vacancies`) DETECTS
 //! these teams; this module is the REMEDY, run by the daemon retire arm and
-//! the manual `fno agent reap` command. A vacate hands territory back, so it
+//! the manual `fno agent registry reap` command. A vacate hands territory back, so it
 //! refuses over guessing: holder death and territory emptiness are both
 //! re-checked under the manifest flock and the registry lock before anything
 //! is removed.
@@ -530,7 +530,7 @@ pub fn production_sweep(home: &crate::paths::AgentsHome, cwd: &Path, apply: bool
         Err(e) => eprintln!("team-reap: succession revert: {e}"),
     }
     // The name prune reads the same live-team truth the sweep judged with:
-    // a record whose scope has no live team (a stale `fno agent team` or
+    // a record whose scope has no live team (a stale `fno agent hq` or
     // `reclaim_team` grant, a reaped lead) is the machine sweep's to drop
     // (laws d-b97b70eb, d-3e73d257), not a hand edit.
     let pruned = if apply {

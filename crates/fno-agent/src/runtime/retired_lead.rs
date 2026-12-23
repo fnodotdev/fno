@@ -2,7 +2,7 @@
 //! purpose. A stop, `org done` and the old holder's side of a succession each
 //! write it. The lead wake, the team-revival sweep, scheduler wakes and
 //! workspace restore read it, because a stopped lead otherwise looks the same
-//! as a lead that went idle or died. Only `fno agent resume` and a new role
+//! as a lead that went idle or died. Only `fno agent session resume` and a new role
 //! grant clear it. `crates/fno/src/sessions/restore_gate.rs` reads the same files.
 
 use crate::harness::Harness;

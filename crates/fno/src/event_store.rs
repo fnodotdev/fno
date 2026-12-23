@@ -2719,7 +2719,7 @@ pub fn journal_text_checked(journal: &Path, q: &EventQuery) -> Result<String, Ev
 
 /// The arms-fold reduction for one journal's store, computed inside SQLite so
 /// a fold that consumes a handful of per-arm maxima never parses the window.
-/// `fno agent status` paid a ~95k-row `serde_json::Value` parse per read at
+/// `fno agent session status` paid a ~95k-row `serde_json::Value` parse per read at
 /// fleet scale (two ordered-map folds over seven days of tick rows) where the
 /// store already holds the `(type, ts_ms)` index the fold rides; this reads
 /// the maxima and the starvation verdict in the store and hands back only the

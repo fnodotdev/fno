@@ -788,7 +788,7 @@ for i in 0 1 2; do
   # identity", skips the claim, and the board's sweep surfaces the gap
   # as a live error in the shot.
   "$FNO" backlog session add "${IDS[$i]}" --phase execute --harness "${HARNESSES[$i]}" --session-id "${SIDS[$i]}" >/dev/null
-  "$FNO" agents claim acquire "node:${IDS[$i]}" --holder "target-session:${SIDS[$i]}" --ttl 2h --pid-unavailable >/dev/null
+  "$FNO" agent claim acquire "node:${IDS[$i]}" --holder "target-session:${SIDS[$i]}" --ttl 2h --pid-unavailable >/dev/null
 done
 # The selected card carries a plan and a rank. --operator: this script is
 # the operator's own tool, writing a graph that dies with the shot.
@@ -1621,7 +1621,7 @@ for sid, body in marks.items():
 PY
 
 # FNO_DEMO_PIN=1 pins the scout row: a keep marker on its session id, the
-# file `fno agent reap --keep` writes.
+# file `fno agent registry reap --keep` writes.
 if [ -n "${FNO_DEMO_PIN:-}" ]; then
   mkdir -p "$FNO_AGENT_HOME/keep"
   printf '{"session_id":"%s","name":"scout","set_at":"2026-10-28T12:00:00Z","set_by":"human"}' \

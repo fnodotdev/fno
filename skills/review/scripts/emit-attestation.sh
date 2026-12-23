@@ -271,7 +271,7 @@ branch_rc=0
 branch="$(cd "${repo_root_target:-.}" && "${FNO:-fno}" do review read --print-branch 2>"$branch_err")" || branch_rc=$?
 if [[ "$branch_rc" == "2" ]] || grep -q 'takes only --base' "$branch_err" 2>/dev/null; then
   rm -f "$branch_err"
-  echo "emit-attestation: the installed fno does not know \`fno do review read --print-branch\`; run \`fno doctor update\`, then emit again. No event emitted" >&2
+  echo "emit-attestation: the installed fno does not know \`fno do review read --print-branch\`; run \`fno update\`, then emit again. No event emitted" >&2
   exit 1
 fi
 if [[ "$branch_rc" != "0" || -z "$branch" || "$branch" == *$'\n'* ]]; then
@@ -355,8 +355,8 @@ if [[ -n "$repo_root_target" ]]; then
   # checkout, whose space the caller-scoped list never scans: the claim list
   # resolves to the cwd's repo space. Read both and let the filter below pick
   # the live row this session holds.
-  claims_json="$("${FNO:-fno}" agents claim list --prefix review:branch: --json 2>/dev/null || true)"
-  target_claims_json="$(cd "$repo_root_target" && "${FNO:-fno}" agents claim list --prefix review:branch: --json 2>/dev/null || true)"
+  claims_json="$("${FNO:-fno}" agent claim list --prefix review:branch: --json 2>/dev/null || true)"
+  target_claims_json="$(cd "$repo_root_target" && "${FNO:-fno}" agent claim list --prefix review:branch: --json 2>/dev/null || true)"
   claims_json="$(printf '%s\n%s\n' "$claims_json" "$target_claims_json" \
     | jq -c -s 'add // []' 2>/dev/null || true)"
   held_claim="$(printf '%s' "$claims_json" | jq -c --arg holder "review-session:$harness_session_id" --arg key "review:branch:$branch" --arg local_key "review:branch:$local_branch" --arg head "$head_sha" '

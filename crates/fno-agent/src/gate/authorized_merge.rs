@@ -1980,7 +1980,7 @@ fn authority_refusal<P: Probes>(
         let subject =
             crate::merge_grant::head_grant_subject(&slug, facts.number as i64, &facts.head_sha);
         let args: Vec<String> = [
-            "backlog",
+            "inbox",
             "decisions",
             subject.as_str(),
             "--lane",
@@ -3692,7 +3692,7 @@ fn node_binding_from_entries(root: &Path, entries: &[Value], facts: &PrFacts) ->
     let Some(body) = facts.body.as_deref() else {
         return ProbeOutcome::Inconclusive(
             "PR body was not in the fetch (deployed fno predates the body field; \
-             fno doctor update); refusing to assume bound"
+             fno update); refusing to assume bound"
                 .to_string(),
         );
     };
@@ -3927,7 +3927,7 @@ fn merges_breaker_refusal() -> Option<(i32, String)> {
             crate::spawn_gate::EXIT_FLEET_STOP,
             format!(
                 "refused: fleet incident stop holds merges (generation {}, reason: {}); \
-                 reopen with `fno agent incident clear --reason <text>`\n",
+                 reopen with `fno agent audit incident clear --reason <text>`\n",
                 r.generation, r.reason
             ),
         )),

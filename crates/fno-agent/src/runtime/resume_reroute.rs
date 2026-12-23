@@ -140,7 +140,7 @@ pub(crate) fn apply(
             .collect();
         return Err(format!(
             "resume --route: no registry row answers session {session_id}; registry {} \
-             holds {} row(s) ({}); adopt it first (fno agent adopt)",
+             holds {} row(s) ({}); adopt it first (fno agent registry adopt)",
             home.registry_json().display(),
             registry.entries.len(),
             if names.is_empty() {
@@ -356,7 +356,7 @@ fn clear_saved_job(
     );
     if listing == JobListing::Unread {
         eprintln!(
-            "fno agent resume: warning: `claude agents` could not be read, so job {short} \
+            "fno agent session resume: warning: `claude agents` could not be read, so job {short} \
              is not cleared; a listed job comes back as a refused copy"
         );
     }

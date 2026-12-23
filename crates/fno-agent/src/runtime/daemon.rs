@@ -514,7 +514,7 @@ pub(crate) const CASCADE_TIMEOUT: Duration = Duration::from_secs(15);
 /// calls this after its registry reap; explicit `rm` uses the detailed outcome
 /// before its registry write so a failure stays retryable.
 ///
-/// claude: `claude rm <short_id>` - the same surface `fno agent rm` shells
+/// claude: `claude rm <short_id>` - the same surface `fno agent session rm` shells
 /// out to, bounded here by CASCADE_TIMEOUT, when `claude agents --json --all`
 /// still sees the row or that list is unreadable. codex: drop the session's
 /// entry from `~/.codex/session_index.jsonl`
@@ -1085,7 +1085,7 @@ pub async fn bind_supervisor_socket(
     // stale -- with one exception the lock cannot see. A daemon from a PREVIOUS
     // build holds this socket and knows nothing about the lockfile, so the lock
     // reads free while a live listener serves. Unlinking there recreates the
-    // exact defect this guard removes, once at every `fno doctor update`.
+    // exact defect this guard removes, once at every `fno update`.
     //
     // So keep a connect probe as a BELT on top of the lock, never instead of
     // it. It is only ever reached when no lock-aware daemon holds the
@@ -2801,7 +2801,7 @@ async fn handle_ask(ctx: &Ctx, req: &Request) -> Response {
         return Response::err(
             req.id,
             ErrorCode::InvalidStatus,
-            format!("agent {name} is orphaned; use `fno agent reconcile` or `rm`"),
+            format!("agent {name} is orphaned; use `fno agent registry reconcile` or `rm`"),
         );
     }
 
@@ -4032,7 +4032,7 @@ async fn handle_rm_with(
     // it listed. Anything less keeps refusing, and `--force` remains the only
     // escape. One death verdict for the whole gate, shared with the reaper: a
     // merge cleanup whose stop cleared on it must not be refused by the very
-    // next `fno agent rm`.
+    // next `fno agent session rm`.
     let mut provably_gone = claude_agents
         .as_ref()
         .is_some_and(|snapshot| row_death_reason(&entry, snapshot).is_some())
@@ -4250,7 +4250,7 @@ async fn handle_rm_with(
             ErrorCode::Internal,
             format!(
                 "agent {name}: resolved to a row the registry does not hold; nothing was removed. \
-                 Re-read it with `fno agent list --json` and rm by the exact `name` field."
+                 Re-read it with `fno agent session list --json` and rm by the exact `name` field."
             ),
         );
     }
@@ -4374,7 +4374,7 @@ const RECONCILE_SWEEP_BUDGET: Duration = Duration::from_secs(5);
 
 /// Publish one inside-leg completion event for a row that is about to be marked
 /// `Exited` (ordered exit teardown, E3.3 / AC-X2-4). Emitted BEFORE the registry
-/// write clears [`RegistryEntry::inside_leg`], so `fno agent list` / waiters
+/// write clears [`RegistryEntry::inside_leg`], so `fno agent session list` / waiters
 /// observe the final state before the badge goes blank. A no-op for a row with
 /// no report (a normal exit, nothing to tear down).
 fn emit_inside_leg_completion(emitter: &EventEmitter, e: &RegistryEntry) {
@@ -5403,7 +5403,7 @@ fn handle_push_to_channel(ctx: &Ctx, req: &Request) -> Response {
 }
 
 /// The machine-stable reason for a delivery failure, matching the shape the
-/// shelled `fno agent mcp send` used to surface (its stderr tail).
+/// shelled `fno mail admin mcp send` used to surface (its stderr tail).
 fn reason_of(e: &crate::mcp::client::ClientError) -> String {
     match e {
         crate::mcp::client::ClientError::Sidecar { reason } => reason.clone(),

@@ -5,7 +5,7 @@
 //! deployed `fno-agent`'s crates rev against the source checkout's. A stale
 //! reading opens the key and waits one CI publish cycle, since the post-merge
 //! sync installs the build itself when it runs. Past the grace the arm runs
-//! `fno doctor update --published`, which installs the newest build CI
+//! `fno update --published`, which installs the newest build CI
 //! published and never compiles: main's head build rarely publishes, because
 //! every merge cancels the build in flight. A pass that moves the deployed
 //! rev notifies once and restarts the daemon where the autonomy policy lets
@@ -91,8 +91,8 @@ impl std::fmt::Display for InstallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoBinary(name) => write!(f, "{name} is not beside the daemon"),
-            Self::TimedOut => write!(f, "fno doctor update did not answer in time"),
-            Self::Exit { code, tail } => write!(f, "fno doctor update exited {code:?}: {tail}"),
+            Self::TimedOut => write!(f, "fno update did not answer in time"),
+            Self::Exit { code, tail } => write!(f, "fno update exited {code:?}: {tail}"),
             Self::Spawn(e) => write!(f, "the daemon restart did not start: {e}"),
         }
     }
@@ -110,7 +110,7 @@ fn install(cwd: &Path, before: &str) -> Result<Option<String>, InstallError> {
     let fno = bin_beside("fno").ok_or(InstallError::NoBinary("fno"))?;
     let mut update = Command::new(fno);
     update
-        .args(["doctor", "update", "--published", "--no-restart"])
+        .args(["update", "--published", "--no-restart"])
         .current_dir(cwd);
     let out = crate::bounded_cmd::output_with_timeout(update, UPDATE_BUDGET_S)
         .ok_or(InstallError::TimedOut)?;
@@ -198,7 +198,7 @@ fn pass(cwd: &Path, home: &crate::paths::AgentsHome, up: Duration, now: i64) -> 
                     outcome.self_restart = Some(format!("self-restart from {deployed} to {after}"));
                     "The daemon is restarting onto it."
                 } else {
-                    "The autonomy policy holds the daemon restart: run `fno agent restart --if-drifted`."
+                    "The autonomy policy holds the daemon restart: run `fno restart --if-drifted`."
                 };
                 crate::operator_notice::notify_operator(
                     "fno: installed the newest published main build",
@@ -292,7 +292,7 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
             if let Err(why) = restart() {
                 crate::operator_notice::notify_operator(
                     "fno: the daemon did not restart onto its new build",
-                    &format!("{why}. Run `fno agent restart --if-drifted`."),
+                    &format!("{why}. Run `fno restart --if-drifted`."),
                     None,
                 );
             }

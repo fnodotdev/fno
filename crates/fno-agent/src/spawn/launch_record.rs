@@ -331,7 +331,7 @@ pub fn claude_bg_refusal(launches: &[Launch], held: impl Fn(&str) -> bool) -> Op
             return Some(format!(
                 "claude --bg --resume {id}: that session is still running, and the resume \
                  would start a copy under a new session id. Mail it with \
-                 `fno agent mail send {short} ...`, attach it with `claude attach {short}`, \
+                 `fno mail send {short} ...`, attach it with `claude attach {short}`, \
                  or stop it first."
             ));
         }
@@ -646,6 +646,11 @@ fn segment_launches(seg: &[String], here: &mut String, out: &mut Vec<Launch>) {
 
 /// The cheap first test the hook runs on every Bash call: no harness word,
 /// no parse.
+/// Whether the line runs `fno agent spawn`, in either root spelling.
+pub(crate) fn names_fno_spawn(cmd: &str) -> bool {
+    cmd.contains("agent spawn") || cmd.contains("agents spawn")
+}
+
 pub fn may_launch(cmd: &str) -> bool {
     [
         "claude",

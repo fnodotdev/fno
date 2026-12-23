@@ -523,7 +523,7 @@ fn mixed_pair(source_dir: &Path, stage_head: Option<&str>, binary_crates: &str) 
     }
     let short = |rev: &str| rev.chars().take(12).collect::<String>();
     Some(format!(
-        "the plugin is staged from {} and the fno-agent binary is built from {}: a mixed pair, so a script can call a command the binary lacks. Fix: fno doctor update",
+        "the plugin is staged from {} and the fno-agent binary is built from {}: a mixed pair, so a script can call a command the binary lacks. Fix: fno update",
         short(staged),
         short(binary_crates)
     ))
@@ -1609,7 +1609,7 @@ fn check_roots_report(
         // The update stages a live root from the binary's own build. The
         // install command stages the source tip, whatever the binary is.
         let remedy = if root.live {
-            "fno doctor update"
+            "fno update"
         } else {
             check.remedy.as_str()
         };
@@ -1670,7 +1670,7 @@ fn check_roots_report(
             None
         },
         stage: live.map(|r| r.path.clone()),
-        remedy: live.map(|_| "fno doctor update".to_string()),
+        remedy: live.map(|_| "fno update".to_string()),
         detail: joined,
         enumeration_detail: detail,
         roots,
@@ -2262,7 +2262,7 @@ fn remove_stale_copies(home: &Path, roots: &[PluginRoot]) -> (Vec<PathBuf>, Vec<
     (removed, refused)
 }
 
-/// `--source` default: the source checkout `fno doctor update` pinned at its
+/// `--source` default: the source checkout `fno update` pinned at its
 /// last successful install, else the cwd.
 fn default_source_dir() -> PathBuf {
     let pin = crate::state_layout::place(&state_root(), "source-path");
@@ -2395,7 +2395,7 @@ struct PluginInstallArgs {
     release: bool,
     /// Install the pack profile: no mux skills, no mux hooks.
     pack: bool,
-    /// Skip the post-install reclaim chain. `fno doctor update`'s codex
+    /// Skip the post-install reclaim chain. `fno update`'s codex
     /// refresh runs the janitor itself, after its budget fold, so a big
     /// reclaim (6.3 GB measured) is not charged to the update's 60 s budget.
     no_reclaim: bool,
@@ -2624,7 +2624,7 @@ pub fn run_plugin_install(args: &[String]) -> i32 {
                 worst
             }
         }
-        // Deploy-only rebuild of an existing stage; fno doctor update calls
+        // Deploy-only rebuild of an existing stage; fno update calls
         // this after a successful install.
         Some("--restage") => {
             let source_dir = source.map(PathBuf::from).unwrap_or_else(default_source_dir);
@@ -3835,7 +3835,7 @@ const PLUGIN_LINK_NAME: &str = "fno";
 /// read: the `linked` receipt prints only when that read is reachable. Why
 /// a link and not `grok plugin install --trust`: the plugins directory is
 /// trusted automatically (vendor guide 09-plugins.md), and the link
-/// follows every `fno doctor update` restage of the 186 MB stage where a
+/// follows every `fno update` restage of the 186 MB stage where a
 /// copied install would go stale. Measured 2026-09-26 (grok 1.0.34): the
 /// linked copy reads under the root manifest's name ("footnote"), so the
 /// compat copy is NOT deduped away, and grok still auto-disabled the

@@ -304,7 +304,6 @@ fn first_fleet_steps() -> Vec<Vec<String>> {
         ]),
         step(&[
             "fno",
-            "agent",
             "mail",
             "send",
             "worker",
@@ -359,7 +358,7 @@ fn run_first_fleet(manifest: &Manifest) -> i32 {
         "  read in the sandbox: fno config project sandbox shell {}",
         manifest.name
     );
-    println!("    mail        fno agent mail unread worker");
+    println!("    mail        fno mail unread worker");
     println!("    board       fno backlog list");
     println!("    provenance  fno agent session list");
     println!(

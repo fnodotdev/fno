@@ -147,7 +147,7 @@ fn retired_lead_refusals_in(root: &std::path::Path) -> std::collections::HashMap
             out.insert(
                 session.to_string(),
                 format!(
-                    "retired lead: {} gave up {}; fno agent resume brings it back",
+                    "retired lead: {} gave up {}; fno agent session resume brings it back",
                     value["by"].as_str().unwrap_or("unknown"),
                     value["scope"].as_str().unwrap_or("its role"),
                 ),
@@ -172,7 +172,7 @@ mod retired_lead_tests {
         assert_eq!(refusals.len(), 1);
         assert_eq!(
             refusals["s-1"],
-            "retired lead: stop gave up fno; fno agent resume brings it back"
+            "retired lead: stop gave up fno; fno agent session resume brings it back"
         );
         assert!(super::retired_lead_refusals_in(&dir.path().join("absent")).is_empty());
     }

@@ -497,7 +497,7 @@ pub struct HarnessCapabilities {
     /// audit-only fact.
     #[serde(default)]
     pub hooks: BTreeMap<String, HookJob>,
-    /// The pane-to-thread lifecycle move (`fno agent resume <name>
+    /// The pane-to-thread lifecycle move (`fno agent session resume <name>
     /// --substrate thread`), one stanza per harness. ABSENT reads
     /// `unsupported` at the accessor with a named refusal - absence is the
     /// default-off, never a guess - so only rows that measured a conversion

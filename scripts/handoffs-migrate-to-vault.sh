@@ -23,7 +23,7 @@ if ! command -v fno >/dev/null 2>&1; then
 fi
 
 # retired-ok: fallback supports the preceding binary release
-PATHS_SH="$(fno config doctor --paths shell-stub 2>/dev/null || fno config paths shell-stub 2>/dev/null || true)"
+PATHS_SH="$(fno config doctor --paths shell-stub 2>/dev/null || true)"
 if [[ -z "$PATHS_SH" || ! -f "$PATHS_SH" ]]; then
   echo "handoffs-migrate-to-vault: could not resolve live paths via 'fno config doctor --paths shell-stub'" >&2
   exit 1

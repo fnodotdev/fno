@@ -23,7 +23,7 @@ The readout: `fno agent session status` prints one row per arm. The reader folds
 Every red row names its cause as the first rule that holds. If no rule fires, the row reads `unexplained`, so a reader can see the rules ran. When arms stay failing, or go stale from a dead scheduler, longer than `[notify] arm_failing_after_s` (default 1800), the `arm_watch` arm sends one operator notice. The notice is deduped on the set of arms and their anchors, and recovery is silent.
 
 - `daemon_young`: A daemon-scheduled arm reads `pending`, not red, while the daemon is up less than twice the interval. The first window has not elapsed.
-- `stale_daemon`: The daemon predates the installed build. Run `fno agent session restart`.
+- `stale_daemon`: The daemon predates the installed build. Run `fno restart`.
 - `daemon_down`: The daemon is not running.
 - `tick_timeout`: The newest pr-watch tick end named this arm's phase (or, for `pr_watch_merge`, the `merge` phase) in its cut list. A killed, errored, or legacy tick end carries no cut list. That case falls back to blaming `pr_watch_merge`'s own row.
 - `tick_overdue`: No completed pr-watch tick stamp inside 2x interval. When the tick's attempt/end records show a tick started and did not complete, the cause names the phase. Run `fno do pr watch status`.
@@ -37,10 +37,10 @@ A red row says more than how long it has been down. `crates/fno-agent/src/runtim
 | cause | repair | heal |
 |---|---|---|
 | `tick_overdue`, `launchd_foreign_plist`, `scheduler_down` on launchd | `fno do pr watch refresh` | auto |
-| `scheduler_down` on the daemon, `stale_daemon`, `daemon_down` | `fno agent session restart` | operator |
+| `scheduler_down` on the daemon, `stale_daemon`, `daemon_down` | `fno restart` | operator |
 | `tick_timeout`, `timeout` | `fno do pr watch status` | operator |
 | `dead_holder` | `fno agent claim release <key> --holder <holder>` | auto |
-| `stale_build` | `fno doctor update` | auto |
+| `stale_build` | `fno update` | auto |
 | `upstream_down` | the upstream row's repair | the upstream row's owner |
 | `parent_gone` | `fno backlog reconcile --json` | operator |
 | `sweep_failures` | `fno backlog reconcile --json` | operator |
@@ -63,7 +63,7 @@ Every `arm_watch` tick runs the `heal=auto` repairs before it pages, and then pa
 
 - **Dead holder.** The tick releases each dead `flight:` hold. It reads the claim again and probes the pid just before the release, and the release is holder-bound. A claim that a live holder took in the meantime stays, and the detail reads `skipped:1`.
 - **Launchd refresh.** A launchd arm can be stale past the threshold with `tick_overdue`, `scheduler_down` or `launchd_foreign_plist`. Then the tick runs `fno do pr watch refresh` with a 120 s limit. It runs once for each episode. The set of stale arms and their last ticks is the episode token in the notify signal store.
-- **Stale build.** A row can read `stale_build`. Then the tick starts `fno doctor update` in the background from the canonical checkout. It does this at most once in 6 hours. The source-pin gate in `fno doctor update` still refuses a source that is not eligible. The next tick reads the pin again to see the result.
+- **Stale build.** A row can read `stale_build`. Then the tick starts `fno update` in the background from the canonical checkout. It does this at most once in 6 hours. The source-pin gate in `fno update` still refuses a source that is not eligible. The next tick reads the pin again to see the result.
 - **Unmeasured selection.** A `select-unmeasured` row means the bounded backlog read did not answer or the store refused it. The bound comes from `[auto_continue] select_timeout_s` and defaults to 120 seconds. The tick starts one detached `fno backlog advance` retry per failed attempt. It starts at most one retry per 300-second `arm_watch` tick. The single-flight guard prevents overlap. A new failure timestamp permits the next retry.
 
 `recovery.self_heal.enabled` (default `true`) is the switch. When it is `false`, no repair runs, the tick detail reads `heal=off`, and the rows still print their repair commands for the operator.
@@ -335,7 +335,7 @@ Legacy manifests (those with a `status:` key written by the pre-wedge init) are 
 
 ## The lead board's budget, and the dispatch census
 
-Two measured facts shaped this, both from 2026-09-02 on the reference machine. First, the board was unreadable. `read_lead_board` wrapped the whole board in a 30s kill. The Python board handed each of its 13 subprocess reads a 60s budget of its own. That is twice the outer bound, so no inner timeout ever fired. Thirteen interpreter startups cost about 41s against a 30s ceiling, and ~0.25s of that was query time. Second, the same load killed the dispatch channel. A `fno agent mail send` killed at 180s wrote nothing. Its durable bus row came only after a 70.37s `resolve_or_suggest` and a missed inject ladder.
+Two measured facts shaped this, both from 2026-09-02 on the reference machine. First, the board was unreadable. `read_lead_board` wrapped the whole board in a 30s kill. The Python board handed each of its 13 subprocess reads a 60s budget of its own. That is twice the outer bound, so no inner timeout ever fired. Thirteen interpreter startups cost about 41s against a 30s ceiling, and ~0.25s of that was query time. Second, the same load killed the dispatch channel. A `fno mail send` killed at 180s wrote nothing. Its durable bus row came only after a 70.37s `resolve_or_suggest` and a missed inject ladder.
 
 The remedy for both is a port, and the file-budget gate decides that, not preference: Python is the compatibility shell, and the lead board plus the mail send lane are the two Python surfaces this failure indicts. Both porting efforts are filed in the backlog with the measurements and the built-but-unlanded branch work attached. The board port ends with `lead/board.py` retired entirely; the mail port ends with a send whose durable row exists before resolution runs, so a kill in the resolution window leaves the message on the bus.
 

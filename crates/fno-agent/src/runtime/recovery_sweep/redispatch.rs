@@ -112,7 +112,7 @@ pub fn redispatch(
     };
 
     if let Some(name) = name {
-        let stop = argv(&["fno", "agents", "stop", name]);
+        let stop = argv(&["fno", "agent", "session", "stop", name]);
         let Some(stopped) = seams.run(&stop, cwd, SHORT_TIMEOUT_S, &[]) else {
             return NotStarted;
         };
@@ -134,7 +134,7 @@ pub fn redispatch(
     let claim = format!("node:{node}");
     let reason = format!("failover respawn {}", candidate.short_id);
     let release = argv(&[
-        "fno", "agents", "claim", "release", &claim, "--force", "-R", &reason,
+        "fno", "agent", "claim", "release", &claim, "--force", "-R", &reason,
     ]);
     let Some(released) = seams.run(&release, cwd, SHORT_TIMEOUT_S, &[]) else {
         return NotStarted;
@@ -148,7 +148,7 @@ pub fn redispatch(
         return NotStarted;
     }
 
-    let mut spawn = argv(&["fno", "agents", "spawn"]);
+    let mut spawn = argv(&["fno", "agent", "spawn"]);
     match flags.filter(|f| !f.is_empty()) {
         Some(axis) => spawn.extend_from_slice(axis),
         None => spawn.extend(argv(&["--harness", "claude", "--substrate", "bg"])),

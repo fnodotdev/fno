@@ -242,7 +242,7 @@ RECEIPT_RC=$?
   && pass "an fno without --print-branch refuses the emit" \
   || fail "old fno: want a refusal and no event (exit $RECEIPT_RC)"
 case "$RECEIPT" in
-  *"does not know"*"fno doctor update"*) pass "the old-binary refusal names the update" ;;
+  *"does not know"*"fno update"*) pass "the old-binary refusal names the update" ;;
   *) fail "old-binary refusal lacks the remedy: $RECEIPT" ;;
 esac
 git -C "$REPO" checkout -q feature/x-e601

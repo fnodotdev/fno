@@ -200,7 +200,7 @@ pub fn run(claim: &Claim) -> i32 {
         Err(e) => {
             eprintln!(
                 "fno agent lead: could not run fno-agent: {e}. Reinstall fno, run \
-                 `fno doctor update --rust`, or set FNO_AGENT_BIN."
+                 `fno update --rust`, or set FNO_AGENT_BIN."
             );
             2
         }

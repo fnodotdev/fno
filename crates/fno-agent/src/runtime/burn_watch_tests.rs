@@ -201,7 +201,7 @@ fn a_refused_mail_falls_back_to_the_resume() {
         let mut calls: Vec<Vec<String>> = Vec::new();
         let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
             calls.push(argv.to_vec());
-            if argv[2] == "mail" {
+            if argv[1] == "mail" {
                 (code, stdout.into(), String::new())
             } else {
                 (0, String::new(), String::new())
@@ -524,7 +524,7 @@ fn a_refused_mail_falls_back_to_the_resume() {
     let mut replay_mails: Vec<Vec<String>> = Vec::new();
     let woke = {
         let replay_runner: crate::burn_watch::Runner = &mut |argv: &[String], _: &str| {
-            if argv.len() > 2 && argv[2] == "mail" {
+            if argv.len() > 2 && argv[1] == "mail" {
                 replay_mails.push(argv.to_vec());
             }
             (0, "msg-1 accepted-new-turn".to_string(), String::new())

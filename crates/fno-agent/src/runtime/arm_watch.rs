@@ -76,7 +76,7 @@ pub fn tick_arm_watch(
         &token,
         title,
         &body,
-        Some("fno agent status"),
+        Some("fno agent session status"),
         || send(title, &body),
     );
     match verdict {
@@ -196,7 +196,7 @@ fn notice_body(overdue: &[&ArmStatus], findings: &[crate::stuck_work::Finding]) 
     let mut kept = 0;
     for line in &lines {
         let sep = if body.is_empty() { "" } else { "\n" };
-        if body.len() + sep.len() + line.len() + 1 + "fno agent status".len() + MORE > CAP {
+        if body.len() + sep.len() + line.len() + 1 + "fno agent session status".len() + MORE > CAP {
             break;
         }
         body.push_str(sep);
@@ -204,8 +204,8 @@ fn notice_body(overdue: &[&ArmStatus], findings: &[crate::stuck_work::Finding]) 
         kept += 1;
     }
     let pointer = match lines.len() - kept {
-        0 => "fno agent status".to_string(),
-        cut => format!("+{cut} more: fno agent status"),
+        0 => "fno agent session status".to_string(),
+        cut => format!("+{cut} more: fno agent session status"),
     };
     if body.is_empty() {
         return pointer;
@@ -339,7 +339,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
                 crate::operator_notice::notify_operator_confirmed(
                     title,
                     body,
-                    Some("fno agent status"),
+                    Some("fno agent session status"),
                 )
             },
         );
