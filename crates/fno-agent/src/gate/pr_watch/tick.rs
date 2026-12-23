@@ -1245,8 +1245,8 @@ fn merge_cut_token(counts: &QueueCounts) -> Option<&'static str> {
     (handled > 0).then_some("progressing")
 }
 
-/// Report, never reap: only STRANDED rows get pushed and filed; only UNKNOWN
-/// rows get recorded. The sweep always feeds the board's provenance cache;
+/// Report, never reap and never push: only STRANDED rows get a local ref; only
+/// UNKNOWN rows get recorded. The sweep always feeds the board's provenance cache;
 /// the lane's arming decides only whether it acts.
 fn phase_stranded(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
     clock::set_phase("stranded");

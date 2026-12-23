@@ -1,0 +1,78 @@
+// Test harness: these children are short local git calls; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
+use super::*;
+
+#[test]
+fn a_stranded_head_gets_a_local_ref_and_its_origin_gets_nothing() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", state.to_str().unwrap());
+    let git = |dir: &Path, args: &[&str]| -> String {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "core.hooksPath=/dev/null"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let (origin, repo) = (tmp.path().join("origin.git"), tmp.path().join("repo"));
+    let work = tmp.path().join("work");
+    std::fs::create_dir(&repo).unwrap();
+    git(tmp.path(), &["init", "-q", "--bare", "origin.git"]);
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    git(&repo, &["remote", "add", "origin", "../origin.git"]);
+    git(&repo, &["push", "-q", "origin", "main"]);
+    git(&repo, &["worktree", "add", "-q", "-b", "side", "../work"]);
+    git(
+        &work,
+        &["commit", "-q", "--allow-empty", "-m", "unfinished"],
+    );
+    let on_origin = || git(&origin, &["for-each-ref"]);
+    let before = on_origin();
+
+    let row = classify(
+        work.to_str().unwrap(),
+        Some("side"),
+        1,
+        true,
+        Some("x-1"),
+        Some(&json!({"status": "ready"})),
+        true,
+        None,
+        true,
+        "now",
+        Some(false),
+    );
+    assert_eq!(row.klass, STRANDED);
+    let kept = |want_ref: &str, want_made: bool| {
+        let outcome = act_on_stranded(&row);
+        assert_eq!(outcome.pointer("/branch"), Some(&json!("side")));
+        assert_eq!(outcome.pointer("/acts/0/ref"), Some(&json!(want_ref)));
+        assert_eq!(outcome.pointer("/acts/0/made"), Some(&json!(want_made)));
+        assert_eq!(outcome.pointer("/stopped_at"), Some(&Value::Null));
+        assert_eq!(
+            git(&work, &["rev-parse", want_ref]),
+            git(&work, &["rev-parse", "HEAD"])
+        );
+        assert_eq!(on_origin(), before);
+    };
+    kept("refs/fno/salvage/work", true);
+    kept("refs/fno/salvage/work", false);
+
+    // The ref holds other work: it stays, and this head gets its own.
+    git(&work, &["reset", "-q", "--hard", "main"]);
+    git(&work, &["commit", "-q", "--allow-empty", "-m", "other"]);
+    let held = git(&work, &["rev-parse", "refs/fno/salvage/work"]);
+    let head = git(&work, &["rev-parse", "HEAD"]);
+    let short: String = head.chars().take(8).collect();
+    kept(&format!("refs/fno/salvage/work-{short}"), true);
+    assert_eq!(git(&work, &["rev-parse", "refs/fno/salvage/work"]), held);
+}

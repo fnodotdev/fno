@@ -12,8 +12,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const FETCH_TIMEOUT_SECS: u64 = 15;
-/// Matches `pr_push::PUSH_TIMEOUT`: the push runs the repo pre-push hook.
-const PUSH_TIMEOUT_SECS: u64 = 300;
 const QUIET_TERMINAL_STATUSES: [&str; 2] = ["superseded", "deferred"];
 
 /// The class vocabulary. CLEAN and the quiet classes are informational;
@@ -356,64 +354,60 @@ fn emit_sweep_event(row: &Row, sha: Option<&str>, acts: Vec<String>) -> bool {
     crate::event_store::append_envelope(&journal, &envelope.to_string(), None).is_ok()
 }
 
-pub fn act_on_stranded(row: &Row) -> Value {
-    let path = row.facts.get("path").and_then(Value::as_str).unwrap_or("");
-    let branch = row.facts.get("branch").and_then(Value::as_str);
-    let node = row.node.clone().unwrap_or_default();
-    let sha = git_out(Path::new(path), &["rev-parse", "HEAD"])
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
-    let (push_branch, push) = match branch {
-        Some(br) => (
-            br.to_string(),
-            git_bounded(
-                Path::new(path),
-                &["push", "-u", "origin", br],
-                PUSH_TIMEOUT_SECS,
-            ),
-        ),
-        None => {
-            let recovered = format!("recovered/{node}");
-            (
-                recovered.clone(),
-                git_bounded(
-                    Path::new(path),
-                    &["push", "origin", &format!("HEAD:refs/heads/{recovered}")],
-                    PUSH_TIMEOUT_SECS,
-                ),
-            )
+/// Keep a stranded head under a local ref, and nowhere else: a push would
+/// publish work that nobody has read. The commit hook writes the same ref, so
+/// most heads need nothing. A ref that holds other work is never moved: this
+/// head then gets a ref with its short sha. Gives the ref, and whether this
+/// call wrote it.
+fn keep_local_ref(dir: &Path, sha: &str) -> Option<(String, bool)> {
+    let git = |args: &[&str]| git_out(dir, args).filter(|out| out.status.success());
+    let name = dir.file_name()?.to_string_lossy();
+    let own = format!("refs/fno/salvage/{name}");
+    let second = format!("{own}-{}", sha.get(..8)?);
+    for reference in [own, second] {
+        let Some(held) = git(&["rev-parse", "--verify", "-q", &reference]) else {
+            let absent = "0".repeat(sha.len());
+            git(&["update-ref", &reference, sha, &absent])?;
+            return Some((reference, true));
+        };
+        let held = String::from_utf8_lossy(&held.stdout).trim().to_string();
+        if git(&["merge-base", "--is-ancestor", sha, &held]).is_some() {
+            return Some((reference, false));
         }
-    };
-    let push_ok = push.as_ref().map(|o| o.status.success()).unwrap_or(false);
-    let detail = push
-        .map(|o| {
-            let text = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            text.chars().take(500).collect::<String>()
-        })
-        .unwrap_or_default();
-    let acts = vec![json!({
-        "act": "push",
-        "branch": push_branch,
-        "ok": push_ok,
-        "detail": detail,
-    })];
-    if !push_ok {
-        return json!({
-            "node": row.node,
-            "class": row.klass,
-            "acts": acts,
-            "stopped_at": "push",
-        });
+        if git(&["merge-base", "--is-ancestor", &held, sha]).is_some() {
+            git(&["update-ref", &reference, sha, &held])?;
+            return Some((reference, true));
+        }
     }
-    let ev_ok = emit_sweep_event(row, Some(&sha), vec!["push".to_string()]);
+    None
+}
+
+pub fn act_on_stranded(row: &Row) -> Value {
+    let dir = Path::new(row.facts.get("path").and_then(Value::as_str).unwrap_or(""));
+    let sha = git_out(dir, &["rev-parse", "HEAD"])
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
+    let kept = sha.as_deref().and_then(|sha| keep_local_ref(dir, sha));
+    // A head that was already kept is no news: a row each pass would only
+    // repeat it.
+    let recorded = !matches!(kept, Some((_, true)))
+        || emit_sweep_event(row, sha.as_deref(), vec!["local_ref".to_string()]);
+    let stopped_at = match (&kept, recorded) {
+        (None, _) => Some("local_ref"),
+        (_, false) => Some("event_emit"),
+        _ => None,
+    };
     json!({
         "node": row.node,
         "class": row.klass,
-        "acts": [
-            acts[0].clone(),
-            {"act": "event_emit", "ok": ev_ok},
-        ],
-        "stopped_at": if ev_ok { Value::Null } else { Value::String("event_emit".into()) },
+        "branch": row.facts.get("branch"),
+        "acts": [{
+            "act": "local_ref",
+            "ref": kept.as_ref().map(|(reference, _)| reference),
+            "made": kept.as_ref().is_some_and(|(_, made)| *made),
+            "ok": kept.is_some(),
+        }],
+        "stopped_at": stopped_at,
     })
 }
 
@@ -431,7 +425,7 @@ fn record_unknown(row: &Row) -> Value {
 ///
 /// The deleted leg's contract: the default is classify-and-print only, so
 /// without `--apply` nothing acts and `outcomes` stays empty. `--apply`
-/// implies the wake (push + file for STRANDED, record for UNKNOWN) unless
+/// implies the wake (a local ref for STRANDED, a record for UNKNOWN) unless
 /// `--no-wake` names the report posture explicitly - the shape the pr-watch
 /// leg sends, and the reason the flag survives a wake-implying apply.
 pub fn run_client(args: &[String]) -> i32 {
@@ -630,3 +624,7 @@ fn bare_hex_tier(q: &str, rows: &[Value]) -> Option<(String, Value)> {
     }
     None
 }
+
+#[cfg(test)]
+#[path = "stranded_tests.rs"]
+mod tests;

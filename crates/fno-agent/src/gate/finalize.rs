@@ -2429,12 +2429,10 @@ pub(crate) fn git_capture(cwd: &Path, args: &[&str]) -> Option<String> {
 /// branch rescue, its branch name; `None` on a clean tree / non-git dir /
 /// commit failure.
 ///
-/// `git add -A` is deliberate here, unlike the stale-base-rebase case this
-/// repo otherwise warns off `-A` for (AGENTS.md pitfalls corpus): this is the
+/// The save takes new untracked files as well as modifications: this is the
 /// SAME worker's own in-flight work, not a merge in progress (checked below,
-/// not assumed), and only `-A` reliably captures new untracked files alongside
-/// modifications - the exact shape of the measured near-miss (950 insertions,
-/// 11 files, none staged).
+/// not assumed). Build and package folders stay out, and so does a pile of
+/// files over the limit ([`super::wip_stage`]).
 fn commit_wip_if_dirty(cwd: &Path, reason: &str, session_id: &str) -> Option<WipRescue> {
     if !cwd.join(".git").exists() {
         return None; // not a git worktree at all
@@ -2474,22 +2472,52 @@ fn commit_wip_if_dirty(cwd: &Path, reason: &str, session_id: &str) -> Option<Wip
     if status.trim().is_empty() {
         return None; // clean tree, nothing to rescue
     }
-    let files: Vec<&str> = status.lines().collect();
-    let shown: Vec<&str> = files.iter().take(20).copied().collect();
-    let mut landed = shown.join("; ");
-    if files.len() > shown.len() {
-        landed.push_str(&format!("; +{} more", files.len() - shown.len()));
-    }
 
     let head_branch = git_capture(cwd, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
     let on_default = head_branch
         .as_deref()
         .is_some_and(|b| b == crate::canonical_check::default_branch(cwd));
     if crate::canonical_check::is_canonical_checkout(cwd) || head_branch.is_none() || on_default {
-        rescue_wip_to_branch(cwd, reason, session_id, &landed)
+        rescue_wip_to_branch(cwd, reason, session_id)
     } else {
-        commit_wip_in_place(cwd, reason, &landed)
+        commit_wip_in_place(cwd, reason)
     }
+}
+
+/// Stage the save and write its message. None when git fails, or when every
+/// changed file is one the save leaves out.
+fn stage_wip(cwd: &Path, index: Option<&Path>, reason: &str) -> Option<String> {
+    let Some(staged) = super::wip_stage::stage(cwd, index) else {
+        eprintln!("finalize: WIP staging failed; leaving worktree dirty");
+        return None;
+    };
+    if let Some(left_out) = &staged.left_out {
+        eprintln!("finalize: WIP save: {left_out}");
+    }
+    if staged.landed.is_empty() {
+        eprintln!("finalize: no WIP commit: nothing else to save ({reason})");
+        return None;
+    }
+    let mut landed = staged
+        .landed
+        .iter()
+        .take(20)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("; ");
+    if staged.landed.len() > 20 {
+        landed.push_str(&format!("; +{} more", staged.landed.len() - 20));
+    }
+    let left_out = staged
+        .left_out
+        .map_or(String::new(), |n| format!("\n\n{n}"));
+    Some(format!(
+        "WIP: session terminated ({reason}) with uncommitted work\n\n\
+         Auto-committed by the terminal WIP-commit gate so a killed \
+         worker never loses in-flight work. Not reviewed, not tested - treat \
+         as a checkpoint, not a finished change.\n\n\
+         Landed:\n{landed}{left_out}"
+    ))
 }
 
 /// The rescue's outcome: the WIP commit sha and, when the work was rescued to
@@ -2527,12 +2555,7 @@ fn git_with_temp_index(cwd: &Path, index: &Path, args: &[&str]) -> Option<String
 /// hooks and signing config - the same failure modes the in-place path
 /// retries around - and the unsigned `-c commit.gpgsign=false` retry is kept
 /// for parity anyway.
-fn rescue_wip_to_branch(
-    cwd: &Path,
-    reason: &str,
-    session_id: &str,
-    landed: &str,
-) -> Option<WipRescue> {
+fn rescue_wip_to_branch(cwd: &Path, reason: &str, session_id: &str) -> Option<WipRescue> {
     let session = branch_token(session_id);
     let reason_token = branch_token(reason);
     let parent = git_capture(cwd, &["rev-parse", "--verify", "-q", "HEAD"]);
@@ -2541,13 +2564,6 @@ fn rescue_wip_to_branch(
         branch_token(&format!("{session_id}-{reason}")),
         std::process::id()
     ));
-    let message = format!(
-        "WIP: session terminated ({reason}) with uncommitted work\n\n\
-         Auto-committed by the terminal WIP-commit gate so a killed \
-         worker never loses in-flight work. Not reviewed, not tested - treat \
-         as a checkpoint, not a finished change.\n\n\
-         Landed:\n{landed}"
-    );
     let outcome = (|| -> Option<(String, String)> {
         // The provisional commit only NAMES the branch; the branch itself
         // points at the final commit whose message carries that name.
@@ -2557,10 +2573,7 @@ fn rescue_wip_to_branch(
             eprintln!("finalize: WIP rescue read-tree failed");
             return None;
         }
-        if git_with_temp_index(cwd, &index_path, &["add", "-A"]).is_none() {
-            eprintln!("finalize: WIP rescue git add failed");
-            return None;
-        }
+        let message = stage_wip(cwd, Some(&index_path), reason)?;
         let Some(tree) = git_with_temp_index(cwd, &index_path, &["write-tree"]) else {
             eprintln!("finalize: WIP rescue write-tree failed");
             return None;
@@ -2609,24 +2622,8 @@ fn rescue_wip_to_branch(
 
 /// Today's in-place WIP commit, kept for a linked worktree on a named feature
 /// branch - the one branch a session owns, where committing is safe.
-fn commit_wip_in_place(cwd: &Path, reason: &str, landed: &str) -> Option<WipRescue> {
-    let message = format!(
-        "WIP: session terminated ({reason}) with uncommitted work\n\n\
-         Auto-committed by the terminal WIP-commit gate so a killed \
-         worker never loses in-flight work. Not reviewed, not tested - treat \
-         as a checkpoint, not a finished change.\n\n\
-         Landed:\n{landed}"
-    );
-    let add_ok = Command::new("git")
-        .current_dir(cwd)
-        .args(["add", "-A"])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !add_ok {
-        eprintln!("finalize: WIP git add failed; leaving worktree dirty");
-        return None;
-    }
+fn commit_wip_in_place(cwd: &Path, reason: &str) -> Option<WipRescue> {
+    let message = stage_wip(cwd, None, reason)?;
     // Try the repo's own commit hooks + signing config first; a hook
     // rejection or an unavailable gpg key must never be the reason in-flight
     // work is lost, so fall back to skipping both rather than leaving the
