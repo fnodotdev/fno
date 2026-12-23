@@ -79,7 +79,7 @@ class ReachabilityProbeError(RuntimeError):
 
 Previously, `stop_agent` and `rm_agent` open-coded the pre-flock + `hold_agent_lock` + post-flock re-read pattern. The pre-flock snapshot was a TOCTOU seed — a future contributor that forgot the post-lock re-read would silently operate on stale `provider` / `short_id`.
 
-The new context manager encapsulated the shape: pre-flock validation, `hold_agent_lock` for the block, and a post-flock re-read as the one value yielded. The pre-flock snapshot was intentionally NOT yielded. Callers used the post-lock entry. The CI lint at `scripts/lint-flock-pattern.sh` forbade co-occurrence outside the helper. The helper was deleted with the Python stop leg (2026-10-16, the stop-twin retirement). `scripts/lint-flock-pattern.sh` remains until its own lint-leaf retirement PR.
+The new context manager encapsulated the shape: pre-flock validation, `hold_agent_lock` for the block, and a post-flock re-read as the one value yielded. The pre-flock snapshot was intentionally NOT yielded. Callers used the post-lock entry. The CI lint at `scripts/lint-flock-pattern.sh` forbade co-occurrence outside the helper. The helper was deleted with the Python stop leg (2026-10-16, the stop-twin retirement). `scripts/lint-flock-pattern.sh` remains until its own lint-leaf retirement PR. <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
 
 ### 3. Batched `reconcile_agents`
 
@@ -131,7 +131,7 @@ _GEMINI_KEYS = {
 }
 ```
 
-The smoke script `cli/scripts/smoke/capture-gemini-json.sh` regenerated the fixture against a live gemini binary; the script and the fixture retired with the agents package (2026-11-03). The drift-detector contract (`test_pinned_keys_match_fixture`) moved with the Rust gemini reader.
+The smoke script `cli/scripts/smoke/capture-gemini-json.sh` regenerated the fixture against a live gemini binary; the script and the fixture retired with the agents package (2026-11-03). The drift-detector contract (`test_pinned_keys_match_fixture`) moved with the Rust gemini reader. <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
 
 ### Reachability probe
 

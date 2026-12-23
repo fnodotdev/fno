@@ -9,6 +9,7 @@ metadata:
 allowed-tools: Read
 ---
 
+
 # fno-me
 
 Register THIS session in the fno roster so peer sessions can discover and message

@@ -2,7 +2,7 @@
 
 footnote answers two different questions with two different truth families.
 
-Family 1 is `fno agent fleet truth`, backed by `cli/src/fno/agents/session_truth.py`.
+Family 1 is `fno agent fleet truth`, backed by `crates/fno-agent/src/runtime/session_truth.rs`.
 It reads the resolved transcript tail and content-aware activity age to answer whether a session is alive or working.
 
 Family 2 is `truth_status` plus the target orienter's `manifest-live` check.
@@ -52,7 +52,7 @@ Every liveness word the fleet renders is one of two things. A measurement, which
 
 `classify` in `crates/fno-agent/src/runtime/claims.rs` is the one implementation of the rule, including the hybrid and suspect arms. The Python twin is deleted. `crates/fno-agent/tests/claim_classifier_parity.rs` holds the verdicts it froze.
 
-`liveness_origin` still has two producers, and a shared corpus guards them. Both producers read one corpus, `schemas/agents-row-contradiction.json`, asserted from Python in `cli/tests/agents/test_row_contradiction.py` and from Rust in `row_contradiction_fixture_matches_python_projection`.
+`liveness_origin` still has two producers, and a shared corpus guards them. Both producers read one corpus, `schemas/agents-row-contradiction.json`, asserted from Python in `cli/tests/agents/test_row_contradiction.py` and from Rust in `row_contradiction_fixture_matches_python_projection`. <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
 
 That corpus is worth reading before trusting any parity claim here. It existed and drove both languages while the two producers still disagreed, because none of its cases carried the one row shape that separated them. A corpus blind to a divergence reads exactly like a corpus proving there is none. Add the case that fails before you add the rule that passes.
 
@@ -98,7 +98,7 @@ A session's identity has more than one answerer, and they disagree (a 2026-09-08
 
 | Store | Reader | What it answers |
 |---|---|---|
-| `~/.claude/projects/<proj>/<uuid>.jsonl` | `_reachable_from_transcripts` (`cli/src/fno/agents/discover.py:2239`), directory from `default_projects_dir()` (`:125`) | Every claude session that ever ran under this HOME. The broadest source, no recency cutoff: staleness is what makes a session asleep rather than absent. |
+| `~/.claude/projects/<proj>/<uuid>.jsonl` | `_reachable_from_transcripts` (`cli/src/fno/agents/discover.py:2239`), directory from `default_projects_dir()` (`:125`) | Every claude session that ever ran under this HOME. The broadest source, no recency cutoff: staleness is what makes a session asleep rather than absent. | <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
 | `~/.fno/agents/registry.json` | `_reachable_from_registry` (`discover.py:2301`) via `fno.agents.registry.load_registry` | fno-adopted rows for every provider, including dead-pid and exited ones. |
 | `~/.claude/daemon/roster.json` | `_reachable_from_roster` (`discover.py:2353`), directory from `FNO_CLAUDE_DAEMON_DIR` | The claude daemon's own worker roster, including exited stamps. |
 | `node.sessions[]` in `~/.fno/graph.json` | `_reachable_from_graph` (`discover.py:2407`) via `fno.graph.load.load_graph` | The weakest source: a session proven to have existed for some phase of some node. |

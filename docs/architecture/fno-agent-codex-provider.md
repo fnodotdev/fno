@@ -26,7 +26,7 @@ The `--yolo` flag is provider-agnostic in spec but a no-op for claude (`claude -
 
 The layout below is the design-time Python implementation, deleted by the
 Rust port; the live door is `crates/fno-agent`, and the capture script's
-fixture lands in `crates/fno-agent/tests/fixtures/codex-jsonl/` now.
+fixture lands in `crates/fno-agent/tests/fixtures/codex-jsonl/` now. <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
 
 ```
 cli/src/fno/agents/
@@ -49,7 +49,7 @@ cli/tests/agents/
 
 ## Event vocabulary pinning
 
-The parser does NOT guess codex's JSONL event-type strings. A smoke run of `scripts/smoke/capture-codex-jsonl.sh` against the live `codex` CLI (0.130.0 at design time) saves the captured stream to a committed fixture, and the distinct event types are pinned into a module-level constants dict:
+The parser does NOT guess codex's JSONL event-type strings. A smoke run of `cli/scripts/smoke/capture-codex-jsonl.sh` against the live `codex` CLI (0.130.0 at design time) saves the captured stream to a committed fixture, and the distinct event types are pinned into a module-level constants dict:
 
 ```python
 _EVENT_TYPES = {

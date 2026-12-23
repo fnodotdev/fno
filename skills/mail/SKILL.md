@@ -10,6 +10,7 @@ metadata:
 allowed-tools: Read
 ---
 
+
 # Mail
 
 ## Relay compression contract

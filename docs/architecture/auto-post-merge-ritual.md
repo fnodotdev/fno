@@ -45,7 +45,7 @@ config:
     enabled: true                                              # opt-in per repo (default true)
 ```
 
-`PostMergeBlock` (`cli/src/fno/config/__init__.py`) defaults `parking_lot_path` to `None` so an un-opted-in repo resolves to an empty value (`fno config get` prints an empty line on exit 0) and the skill fails loud rather than guessing. The validator rejects glob chars, over-length paths, and - because the skill joins this onto the repo root and writes to it - **absolute paths, `~`, and `..` segments** at the schema level (the single enforcement point; the skill's bash guard is defense-in-depth for a stale installed `fno`).
+`PostMergeBlock` (`cli/src/fno/config/__init__.py`) defaults `parking_lot_path` to `None` so an un-opted-in repo resolves to an empty value (`fno config get` prints an empty line on exit 0) and the skill fails loud rather than guessing. The validator rejects glob chars, over-length paths, and - because the skill joins this onto the repo root and writes to it - **absolute paths, `~`, and `..` segments** at the schema level (the single enforcement point; the skill's bash guard is defense-in-depth for a stale installed `fno`). <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
 
 ### Idempotency
 
@@ -71,6 +71,6 @@ The original per-repo-launchd sketch this section replaced is retained only as d
 |---|---|
 | `skills/ship/references/merged.md` | the skill |
 | `skills/ship/scripts/inbox-has-pr.sh` | fno-free idempotency guard (marker grep) |
-| `cli/src/fno/config/__init__.py` | `PostMergeBlock` (parking_lot_path, enabled) + validator |
-| `cli/tests/unit/test_config_post_merge.py` | schema + `fno config get` resolution tests |
+| `cli/src/fno/config/__init__.py` | `PostMergeBlock` (parking_lot_path, enabled) + validator | <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
+| `cli/tests/unit/test_config_post_merge.py` | schema + `fno config get` resolution tests | <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
 | `tests/py/unit/test_post_merge_inbox_idempotency.py` | idempotency-guard tests |
