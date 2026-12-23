@@ -18,7 +18,6 @@
 //! like a merge order: the row pauses, and a held PR gets no "drive it to
 //! merge" nudge, because the hold forbids exactly that.
 
-use crate::backlog::row_facts::RowFacts;
 #[allow(unused_imports)]
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::events::EventEmitter;
@@ -363,7 +362,7 @@ struct SweepReads {
     /// `None`: neither decision leg is readable.
     decisions: Option<crate::decision_index::Index>,
     /// `None`: the graph is unreadable, so every row reads held.
-    graph_by_id: Option<std::collections::BTreeMap<String, Value>>,
+    graph_by_id: Option<crate::graph_store::RowsById>,
     /// Sessions a lead stopped with no activity since.
     stopped: std::collections::HashSet<String>,
 }
@@ -373,7 +372,7 @@ impl SweepReads {
         let graph = crate::gc_sweep::read_graph_rows(home);
         Self {
             decisions: live_decisions(home, graph.as_ref().map(|rows| rows.as_slice())),
-            graph_by_id: graph.as_ref().map(|rows| rows_by_id(rows)),
+            graph_by_id: graph.map(crate::graph_store::RowsById::new),
             stopped: crate::gc_sweep::lead_stopped_sessions(home),
         }
     }
@@ -406,7 +405,7 @@ fn paused_work_hold(row: &OpenPrRow, reads: &SweepReads) -> bool {
 
 fn paused_node(
     node: &str,
-    by_id: Option<&std::collections::BTreeMap<String, Value>>,
+    by_id: Option<&crate::graph_store::RowsById>,
     rulings: &[Value],
 ) -> bool {
     by_id
@@ -436,17 +435,12 @@ fn node_dispatch_hold_rows(node: &str, entries: Option<&[Value]>) -> bool {
     node_dispatch_hold_by_id(node, entries.map(rows_by_id).as_ref())
 }
 
-fn rows_by_id(entries: &[Value]) -> std::collections::BTreeMap<String, Value> {
-    entries
-        .iter()
-        .filter_map(|e| RowFacts::id_of(e).map(|id| (id.to_string(), e.clone())))
-        .collect()
+#[cfg(test)]
+fn rows_by_id(entries: &[Value]) -> crate::graph_store::RowsById {
+    crate::graph_store::RowsById::new(std::sync::Arc::new(entries.to_vec()))
 }
 
-fn node_dispatch_hold_by_id(
-    node: &str,
-    by_id: Option<&std::collections::BTreeMap<String, Value>>,
-) -> bool {
+fn node_dispatch_hold_by_id(node: &str, by_id: Option<&crate::graph_store::RowsById>) -> bool {
     let Some(by_id) = by_id else {
         return true;
     };

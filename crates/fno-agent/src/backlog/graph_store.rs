@@ -1232,6 +1232,32 @@ pub(crate) fn index_by_id(entries: &[Value]) -> std::collections::HashMap<&str, 
         .collect()
 }
 
+/// The shared rows with an id-to-position map: a daemon sweep keeps this
+/// for its whole run without copying a row. A row with an empty id is not
+/// indexed; a repeated id answers its last row, as a collected map would.
+#[derive(Clone)]
+pub(crate) struct RowsById {
+    rows: std::sync::Arc<Vec<Value>>,
+    at: HashMap<String, usize>,
+}
+
+impl RowsById {
+    pub(crate) fn new(rows: std::sync::Arc<Vec<Value>>) -> Self {
+        let at = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| RowFacts::id_of(e).map(|id| (id, i)))
+            .filter(|(id, _)| !id.is_empty())
+            .map(|(id, i)| (id.to_string(), i))
+            .collect();
+        Self { rows, at }
+    }
+
+    pub(crate) fn get(&self, id: &str) -> Option<&Value> {
+        self.at.get(id).and_then(|&i| self.rows.get(i))
+    }
+}
+
 /// Overlay read-time dependency readiness onto `status`/`blocked_reason`
 /// (store._apply_readiness_overlay).
 pub fn apply_readiness_overlay(entries: &mut [Value]) {

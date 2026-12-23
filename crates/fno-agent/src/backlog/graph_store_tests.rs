@@ -527,3 +527,20 @@ fn an_epic_with_unchanged_blocked_children_keeps_one_status_across_both_derivati
     recompute_statuses_with_plan_rungs(&mut rows, Some(&BTreeMap::new()));
     assert_eq!(status_of(&rows, 2).as_deref(), Some("idea"));
 }
+
+/// A daemon sweep's id view answers rows out of the shared Arc, never a
+/// copy, and indexes the way the maps it replaced did.
+#[test]
+fn rows_by_id_answers_from_the_shared_rows() {
+    let rows = std::sync::Arc::new(vec![
+        json!({"id": "x-a", "status": "ready"}),
+        json!({"id": "", "status": "ready"}),
+        json!({"id": "x-a", "status": "done"}),
+        json!("not a row"),
+    ]);
+    let view = RowsById::new(rows.clone());
+    assert!(std::ptr::eq(view.get("x-a").unwrap(), &rows[2]));
+    assert!(view.get("").is_none());
+    assert!(view.get("x-missing").is_none());
+    assert_eq!(std::sync::Arc::strong_count(&rows), 2);
+}
