@@ -190,7 +190,7 @@ fn seeded_ended_lead_writes_part1_through_the_full_read() {
     );
     let live: BTreeSet<String> = BTreeSet::new();
     let due = due_sessions(
-        &checkins,
+        &fold_checkins(&checkins),
         &live,
         |s| session_has_eval(s).unwrap_or(true),
         chrono::Utc::now(),
@@ -199,7 +199,7 @@ fn seeded_ended_lead_writes_part1_through_the_full_read() {
     assert!(!session_has_eval(session).unwrap());
 
     let cwd = PathBuf::from(crate::provenance::first_cwd_row(&transcript).unwrap());
-    let root = default_eval_dir_for(session, &checkins, &cwd).unwrap();
+    let root = default_eval_dir_for(session, first_scope(&checkins), &cwd).unwrap();
 
     // The write the arm's child performs, in-process: current_exe()
     // under cargo test is the libtest harness, so only the spawn
@@ -253,5 +253,58 @@ fn an_eagain_fold_stays_retryable_and_the_eval_reads_the_last_lead() {
     assert!(
         table.contains("| Asks repeated more than twice | 1 | 0 |"),
         "{table}"
+    );
+}
+
+#[test]
+fn the_checkin_fold_keeps_what_the_arm_reads() {
+    let kind = crate::lead_history::LEAD_CHECKIN;
+    let rows = vec![
+        json!({"type": kind, "ts": "2026-12-23T10:00:00Z",
+               "data": {"holder_session": "s-a", "scope": "lead-x1,lead-x2"}}),
+        json!({"type": kind, "data": {"holder_session": "s-b", "scope": "lead-y"}}),
+        json!({"type": kind, "ts": "2026-12-23T10:20:00Z",
+               "data": {"holder_session": "s-a", "scope": "lead-z"}}),
+        json!({"type": kind, "ts": "2026-12-23T09:00:00Z", "data": {"holder_session": "s-b"}}),
+        json!({"type": kind, "data": {"holder_session": "s-c"}}),
+        json!({"type": "other", "ts": "2026-12-23T08:00:00Z",
+               "data": {"holder_session": "s-d"}}),
+    ];
+    let fold = fold_checkins(&rows);
+    let read = |s: &str| {
+        fold.get(s).map(|seen| {
+            (
+                seen.last_ts.map(|t| t.to_rfc3339()),
+                seen.first_scope.clone(),
+            )
+        })
+    };
+    // The newest stamp wins; the scope is the first check-in's, stamped or not.
+    assert_eq!(
+        read("s-a"),
+        Some((
+            Some("2026-12-23T10:20:00+00:00".into()),
+            Some("lead-x1,lead-x2".into())
+        ))
+    );
+    assert_eq!(
+        read("s-b"),
+        Some((
+            Some("2026-12-23T09:00:00+00:00".into()),
+            Some("lead-y".into())
+        ))
+    );
+    assert_eq!(read("s-c"), Some((None, None)));
+    assert_eq!(read("s-d"), None, "only check-ins fold");
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-23T12:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    // Newest first; a holder with no stamp is never due.
+    let due = due_sessions(&fold, &BTreeSet::new(), |_| false, now);
+    assert_eq!(due, ["s-a", "s-b"]);
+    let live = BTreeSet::from(["s-a".to_string()]);
+    assert_eq!(
+        due_sessions(&fold, &live, |s| s == "s-b", now),
+        Vec::<String>::new()
     );
 }

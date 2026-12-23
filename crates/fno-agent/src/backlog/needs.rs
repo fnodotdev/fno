@@ -1322,9 +1322,9 @@ pub(crate) fn held_map(fno_dir: &Path, cwd: &Path) -> std::collections::BTreeMap
 
 /// One shared answer for the held-node read and the question sweep.
 struct QuestionSnapshot {
-    raw: String,
+    raw: std::sync::Arc<str>,
     /// The asks no close names, in the same line shape as `raw`.
-    open: String,
+    open: std::sync::Arc<str>,
     held: Vec<HeldRow>,
 }
 
@@ -1341,7 +1341,11 @@ struct QuestionJournal {
 struct QuestionCache {
     revisions: Vec<u64>,
     answer: Option<std::sync::Arc<QuestionSnapshot>>,
+    read_at: Option<std::time::Instant>,
 }
+
+/// How long an answer set stays cached with no read asking for it.
+const ANSWER_IDLE: std::time::Duration = std::time::Duration::from_secs(600);
 
 #[derive(Default)]
 struct QuestionCaches {
@@ -1361,10 +1365,33 @@ fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
     };
     // A background rebuild never makes a foreground reader wait for it.
     let caches = shared.as_deref_mut().unwrap_or(&mut local);
+    question_snapshot_in(caches, journals, std::time::Instant::now())
+}
+
+fn question_snapshot_in(
+    caches: &mut QuestionCaches,
+    journals: &[PathBuf],
+    now: std::time::Instant,
+) -> std::sync::Arc<QuestionSnapshot> {
     // A daemon visits many checkout paths over its lifetime.
     if caches.answers.len() >= 32 && !caches.answers.contains_key(journals) {
         *caches = QuestionCaches::default();
     }
+    // A set no read asked for lately drops out, with every journal only it named.
+    caches.answers.retain(|set, cache| {
+        set.as_slice() == journals
+            || cache
+                .read_at
+                .is_some_and(|at| now.duration_since(at) < ANSWER_IDLE)
+    });
+    let named: std::collections::BTreeSet<PathBuf> = caches
+        .answers
+        .keys()
+        .flatten()
+        .chain(journals)
+        .cloned()
+        .collect();
+    caches.journals.retain(|path, _| named.contains(path));
     let mut readable = true;
     for path in journals {
         let held = caches.journals.entry(path.clone()).or_default();
@@ -1382,6 +1409,7 @@ fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
         })
         .collect();
     let cache = caches.answers.entry(journals.to_vec()).or_default();
+    cache.read_at = Some(now);
     let changed = cache.answer.is_none() || cache.revisions != revisions;
     if changed {
         let mut fold = HeldFold::default();
@@ -1414,8 +1442,8 @@ fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
             (fold.question_text(), fold.open_text())
         };
         let answer = std::sync::Arc::new(QuestionSnapshot {
-            raw,
-            open,
+            raw: raw.into(),
+            open: open.into(),
             held: fold.finish(),
         });
         if !readable {
@@ -1517,13 +1545,13 @@ impl QuestionJournal {
     }
 }
 
-pub(crate) fn question_journals_raw(journals: &[PathBuf]) -> String {
-    question_snapshot(journals).raw.clone()
+pub(crate) fn question_journals_raw(journals: &[PathBuf]) -> std::sync::Arc<str> {
+    std::sync::Arc::clone(&question_snapshot(journals).raw)
 }
 
 /// The open asks alone, for a reader that has no use for the closed history.
-pub(crate) fn open_questions_raw(journals: &[PathBuf]) -> String {
-    question_snapshot(journals).open.clone()
+pub(crate) fn open_questions_raw(journals: &[PathBuf]) -> std::sync::Arc<str> {
+    std::sync::Arc::clone(&question_snapshot(journals).open)
 }
 
 fn held_rows(journals: &[PathBuf]) -> Vec<HeldRow> {
