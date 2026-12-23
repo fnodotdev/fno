@@ -281,3 +281,23 @@ fn dirty_markdown_parser_keeps_modified_untracked_and_renamed_paths() {
         vec!["newdir/draft.mdx"]
     );
 }
+
+/// The package ships only the protected words that can change an answer.
+/// A `style_words.txt` edit can make another word split, or stop one.
+#[test]
+fn the_shipped_protection_tier_answers_as_the_whole_one() {
+    let whole = include_str!("../../tests/fixtures/style_protect.txt");
+    let dict = dictionary();
+    let needed: BTreeSet<&str> = whole
+        .split_whitespace()
+        .filter(|word| glued_parts(word, dict).is_some())
+        .collect();
+    let add: Vec<_> = needed.difference(protection()).collect();
+    let drop: Vec<_> = protection().difference(&needed).collect();
+    assert!(
+        add.is_empty() && drop.is_empty(),
+        "edit src/backlog/style_protect_split.txt. Add {add:?}. Drop {drop:?}."
+    );
+    let flagged = check_glue(whole);
+    assert!(flagged.is_empty(), "{:?}", flagged.first());
+}
