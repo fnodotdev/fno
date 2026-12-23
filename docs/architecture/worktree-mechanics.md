@@ -146,7 +146,7 @@ A locked worktree refuses `git worktree remove`, even with `--force`. Git locks 
 
 A daemon cleanup pass has a time limit, and one repository can hold hundreds of worktrees. The pass judges them in name order and stops before the limit. It stores the last path it judged. The next pass starts after that path, so no tree waits forever. The backlog is read once for the whole list. That answer is only advice: the archive script asks again before it removes a tree.
 
-Close probes run in a throwaway checkout named `fno-probe-root-<pid>-<time>`. If its process dies, the checkout stays, or only a locked entry with no folder. An apply pass removes such an entry first. It checks the exact name, the temp folder, the dead process and an age over one hour.
+Close probes run in a throwaway checkout named `fno-probe-root-<pid>-<time>`. If its process dies, the checkout stays, or only a locked entry with no folder. The next close probe in that repository removes it, once the process is gone and the entry is over five minutes old. An apply pass of the worktree cleanup removes what no probe came back for. It checks the exact name, the temp folder, the dead process and an age over one hour.
 
 Every removal emits one `worktree_removed` event row (path, caller, claim read, reason). The row mirrors to the machine-global journal. Before this emission landed no removal path recorded anything, so a lost tree left no attributable evidence.
 
