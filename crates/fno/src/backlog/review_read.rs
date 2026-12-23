@@ -457,7 +457,7 @@ pub fn run(args: &[OsString]) -> i32 {
         print!("{HELP}");
         return 0;
     }
-    if args.len() == 1 && args[0] == "--base" {
+    if args == ["--base"] {
         return print_base();
     }
     if !args.is_empty() {
