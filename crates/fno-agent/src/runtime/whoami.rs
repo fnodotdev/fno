@@ -255,7 +255,7 @@ pub(crate) fn plugin_root_from_pointer() -> Option<PathBuf> {
         .then_some(root)
 }
 
-fn plugin_root_from_stage() -> Option<PathBuf> {
+pub(crate) fn plugin_root_from_stage() -> Option<PathBuf> {
     let anchor = fno_anchor()?;
     // Profile::Full.stage_dir() is the stage's canonical project-dir name;
     // the literal reads as a binary-resolution site to the seam ratchet.
