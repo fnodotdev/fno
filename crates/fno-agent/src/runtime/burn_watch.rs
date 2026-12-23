@@ -250,23 +250,7 @@ pub fn decide(
             (Some(_), None)
         );
     if probe_died {
-        next = BurnState {
-            cost_usd: prev.cost_usd,
-            head: prev.head.clone(),
-            commits: prev.commits,
-            touched_at: prev.touched_at,
-            last_thread_at: prev.last_thread_at,
-            own_note_at: prev.own_note_at,
-            last_commit_at: prev.last_commit_at,
-            attempts: prev.attempts,
-            escalated: prev.escalated,
-            last_wake_at: prev.last_wake_at,
-            task_key: prev.task_key.clone(),
-            task_cwd: prev.task_cwd.clone(),
-            escalation_noted: prev.escalation_noted,
-            first_edit_noted: prev.first_edit_noted,
-        };
-        return (Decision::Hold, next);
+        return (Decision::Hold, prev.clone());
     }
     // Progress is POSITIVE change: (Some, Some) that differ, or an axis
     // APPEARING (None -> Some) where real work became measurable.
