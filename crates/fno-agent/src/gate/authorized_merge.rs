@@ -1624,6 +1624,38 @@ pub(crate) fn preview_walk_with<P: Probes>(
     }
 }
 
+/// The `review_in_flight` answer. Held is a review still running at this head,
+/// so it has not finished. Every other word of the probe (an older head, a
+/// dirty worktree, an unread hold) is Unknown and only warns. An unread hold
+/// record is read once more before it is reported unread.
+fn running_review<P: Probes>(probes: &P, request: &Request, facts: &PrFacts) -> Option<Blocker> {
+    let cwd = request.cwd.as_path();
+    let supplied = match request.effect {
+        Effect::Preview => request.supplied_review_hold.as_ref(),
+        _ => None,
+    };
+    let mut review = match supplied {
+        Some(None) => ProbeOutcome::Clear,
+        Some(Some(reason)) => ProbeOutcome::Refused(reason.clone()),
+        None => probes.review_hold(cwd, facts.number),
+    };
+    let unread = match &review {
+        ProbeOutcome::Inconclusive(_) => true,
+        ProbeOutcome::Refused(reason) => crate::pr_status::reviews::review_hold_unread(reason),
+        ProbeOutcome::Clear => false,
+    };
+    if unread {
+        std::thread::sleep(crate::merge_gates::REVIEW_RETRY_PAUSE);
+        review = probes.review_hold(cwd, facts.number);
+    }
+    let reason = review.fail_closed()?;
+    if crate::pr_status::reviews::review_runs_at(&reason, &facts.head_sha) {
+        Some(Blocker::held("review_in_flight", reason))
+    } else {
+        Some(Blocker::unknown("review_in_flight", reason))
+    }
+}
+
 /// The evidence both walks collect: warnings, and the holds in the order the
 /// merge door raises them.
 fn process_warnings<P: Probes>(
@@ -1638,32 +1670,11 @@ fn process_warnings<P: Probes>(
     if let Some(reason) = probes.posture_floor_block(cwd) {
         warnings.push(Warning::new("posture_floor", reason));
     }
-    let mut review = if request.effect == Effect::Preview {
-        match &request.supplied_review_hold {
-            Some(None) => ProbeOutcome::Clear,
-            Some(Some(reason)) => ProbeOutcome::Refused(reason.clone()),
-            None => probes.review_hold(cwd, facts.number),
-        }
-    } else {
-        probes.review_hold(cwd, facts.number)
-    };
-    // An unread hold record is read once more before it is reported unread.
-    let unread = match &review {
-        ProbeOutcome::Inconclusive(_) => true,
-        ProbeOutcome::Refused(reason) => crate::pr_status::reviews::review_hold_unread(reason),
-        ProbeOutcome::Clear => false,
-    };
-    if unread {
-        std::thread::sleep(crate::merge_gates::REVIEW_RETRY_PAUSE);
-        review = probes.review_hold(cwd, facts.number);
-    }
-    // A review still running at this head has not finished. The other words
-    // of the probe (an older head, a dirty worktree, an unread hold) warn.
-    if let Some(reason) = review.fail_closed() {
-        if crate::pr_status::reviews::review_runs_at(&reason, &facts.head_sha) {
-            holds.push(Blocker::held("review_in_flight", reason));
+    if let Some(review) = running_review(probes, request, facts) {
+        if review.class == BlockerClass::Held {
+            holds.push(review);
         } else {
-            warnings.push(Warning::new("review_in_flight", reason));
+            warnings.push(Warning::from(review));
         }
     }
     let optional = request
