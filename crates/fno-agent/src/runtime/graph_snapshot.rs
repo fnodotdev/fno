@@ -253,16 +253,17 @@ fn read_working_rows(
 pub(crate) fn shared_rows(
     graph: &Path,
     extra: &[PathBuf],
-    read: impl FnOnce() -> Result<Vec<serde_json::Value>, ()>,
+    read: impl FnOnce() -> Result<Arc<Vec<serde_json::Value>>, ()>,
 ) -> Option<Arc<Vec<serde_json::Value>>> {
     static ROWS: Snapshot<Arc<Vec<serde_json::Value>>> = Snapshot::new();
-    // Weak identity invalidates derived caches on source refresh without
-    // retaining the old full graph or extending its freshness window.
+    // Weak identity invalidates this slot on source refresh without
+    // extending the source's freshness window. With no archive rows the slot
+    // holds the source Arc itself, until the next read replaces it.
     let source = working_rows(graph).ok()?;
     ROWS.read_with_age(
         token(graph, extra).map(|t| t.with_source(source)),
         false,
-        || read().map(Arc::new),
+        read,
     )
     .ok()
 }
