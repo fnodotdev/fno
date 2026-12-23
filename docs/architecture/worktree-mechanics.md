@@ -144,6 +144,10 @@ Post-merge pruning is automated. Every gh-confirmed MERGED archive leg first min
 
 A locked worktree refuses `git worktree remove`, even with `--force`. Git locks a tree with the reason `initializing` while `git worktree add` builds it, and a killed add leaves that lock behind. Setup releases the lock on every exit of its add. Every removal path (the cleanup command, `archive-worktree.sh`, the merge reaper, the row removal) releases an `initializing` lock older than one hour before it removes. A younger `initializing` lock may be a setup still running, so the tree is kept. A lock with any other reason is never touched. The cleanup dry run names a locked tree (`kept (locked)`, or `SKIP ... locked`) and no longer reports it as removable. The code is `scripts/lib/worktree-init-lock.sh` and `crates/fno-agent/src/runtime/worktree/init_lock.rs`.
 
+A daemon cleanup pass has a time limit, and one repository can hold hundreds of worktrees. The pass judges them in name order and stops before the limit. It stores the last path it judged. The next pass starts after that path, so no tree waits forever. The backlog is read once for the whole list. That answer is only advice: the archive script asks again before it removes a tree.
+
+Close probes run in a throwaway checkout named `fno-probe-root-<pid>-<time>`. If its process dies, the checkout stays, or only a locked entry with no folder. An apply pass removes such an entry first. It checks the exact name, the temp folder, the dead process and an age over one hour.
+
 Every removal emits one `worktree_removed` event row (path, caller, claim read, reason). The row mirrors to the machine-global journal. Before this emission landed no removal path recorded anything, so a lost tree left no attributable evidence.
 
 ### The DIRTY bucket under a done node

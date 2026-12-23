@@ -300,6 +300,58 @@ impl FakeReaders {
 }
 
 #[test]
+fn a_list_reads_the_backlog_once_and_answers_like_single_checks() {
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let done = done_node_fixture(one.path(), "x-abc123");
+    let open = done_node_fixture(two.path(), "x-def456");
+    let gone = one.path().join("gone");
+    let fakes = FakeReaders {
+        rows: vec![
+            value_row("x-abc123", "done"),
+            value_row("x-def456", "ready"),
+        ],
+        claims: vec![],
+    };
+    let reads = std::cell::Cell::new(0);
+    let read_rows = || {
+        reads.set(reads.get() + 1);
+        Some(std::sync::Arc::new(fakes.rows.clone()))
+    };
+    let readers = DoneNodeReaders {
+        read_rows: &read_rows,
+        claim_live: &|_: &str| false,
+        session_live: &|_: &str| false,
+    };
+    let paths: Vec<String> = [&done, &open, &gone, &done]
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let mut lines = Vec::new();
+    judge_all(paths.iter().cloned(), false, true, &readers, &mut |line| {
+        lines.push(line);
+        true
+    });
+
+    let single: Vec<String> = paths
+        .iter()
+        .map(|p| format!("{p}\t{}", receipt_line(p, &fakes.reap(p, true))))
+        .collect();
+    assert_eq!(lines, single);
+    assert_eq!(reads.get(), 1);
+    assert!(single
+        .iter()
+        .any(|line| line.contains("reapable=yes reason=done-node")));
+
+    // A reader that went away ends the list.
+    let mut seen = 0;
+    judge_all(paths.into_iter(), false, true, &readers, &mut |_| {
+        seen += 1;
+        false
+    });
+    assert_eq!(seen, 1);
+}
+
+#[test]
 fn done_node_rows() {
     let tmp = tempfile::tempdir().unwrap();
     let wt = done_node_fixture(tmp.path(), "x-abc123");

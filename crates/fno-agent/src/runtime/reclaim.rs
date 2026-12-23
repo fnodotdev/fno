@@ -120,6 +120,15 @@ fn receipt_path(home: &AgentsHome) -> PathBuf {
     crate::state_layout::place(&reclaim_state_root(home), "reclaim").join("last-run.json")
 }
 
+/// Where the worktree cleanup of `repo` stopped. One line, the last path it
+/// judged; a missing file starts the list at the top.
+pub(crate) fn cleanup_position_path(home: &AgentsHome, repo: &str) -> PathBuf {
+    crate::state_layout::place(&reclaim_state_root(home), "reclaim").join(format!(
+        "worktree-cleanup{}.position",
+        repo.replace('/', "-")
+    ))
+}
+
 /// The state root the reclaim surfaces read: the agents home's parent in the
 /// default layout, overridable by env so tests and custom roots can point the
 /// gate, the receipt, the drift lane, and the check-in reading at one place.

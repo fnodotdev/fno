@@ -20,7 +20,6 @@
 //! still leaving `detail` the remainder of the line.
 
 use crate::backlog::row_facts::RowFacts;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
@@ -507,25 +506,17 @@ fn done_node_arm(
     let evidence;
     if !ids.is_empty() {
         let rows = (readers.read_rows)().unwrap_or_default();
-        // Working-graph rows come before archive rows; first writer wins so
-        // the live store outranks its own archive.
-        let mut status: HashMap<String, String> = HashMap::new();
-        for row in rows.iter() {
-            if let Some(id) = RowFacts::id_of(row) {
-                status.entry(id.to_string()).or_insert_with(|| {
-                    row.get("status")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or_default()
-                        .to_string()
-                });
-            }
-        }
         for id in &ids {
-            match status.get(id) {
+            // Working-graph rows come before archive rows; the first match
+            // wins so the live store outranks its own archive.
+            let row = rows
+                .iter()
+                .find(|row| RowFacts::id_of(row) == Some(id.as_str()));
+            match row.map(|row| row.get("status").and_then(serde_json::Value::as_str)) {
                 None => {
                     return Verdict::block("node-unknown", format!("no store knows {id}"));
                 }
-                Some(s) if s == "done" || s == "superseded" => {}
+                Some(Some("done" | "superseded")) => {}
                 // open or blocked still owns its tree (blocked treated as open)
                 Some(_) => return base,
             }
@@ -688,18 +679,62 @@ pub(crate) fn reapable_opts_with(
     verdict
 }
 
+/// The receipt line a caller parses. An aggressive done-node receipt names
+/// the policy, the one channel the bash salvage pass reads, so the caller
+/// knows a tracked diff must be salvaged to a ref before removal. Balanced
+/// is the default and says nothing.
+fn receipt_line(path: &str, verdict: &Verdict) -> String {
+    let mut line = verdict.line();
+    if verdict.reason == "done-node"
+        && crate::agents_config::worktree_prune_done(Path::new(path))
+            == crate::agents_config::WorktreePruneDone::Aggressive
+    {
+        line.push_str(" prune_done=aggressive");
+    }
+    line
+}
+
+/// One `<path>\t<receipt>` per path, in order, with one backlog read for the
+/// whole list. The answers age while the list runs, so they are advice: a
+/// caller that removes a tree asks about that tree again first. `emit`
+/// returns false when nobody reads any more.
+fn judge_all(
+    paths: impl Iterator<Item = String>,
+    allow_unborn: bool,
+    done_node: bool,
+    readers: &DoneNodeReaders,
+    emit: &mut dyn FnMut(String) -> bool,
+) {
+    let rows = std::cell::OnceCell::new();
+    let read_rows = || rows.get_or_init(|| (readers.read_rows)()).clone();
+    let once = DoneNodeReaders {
+        read_rows: &read_rows,
+        claim_live: readers.claim_live,
+        session_live: readers.session_live,
+    };
+    for path in paths {
+        let verdict = reapable_opts_with(&path, allow_unborn, done_node, &once);
+        if !emit(format!("{path}\t{}", receipt_line(&path, &verdict))) {
+            return;
+        }
+    }
+}
+
 /// The direct client command: `fno-agent worktree-reapable <path>
 /// [--allow-unborn] [--done-node]`. Prints the receipt line; exit 0 yes,
-/// 1 no. Beside `reclaim` in `bin/client.rs`, the same daemon-free direct
+/// 1 no. With `--batch` the paths come on stdin, one a line, and the exit is
+/// 0. Beside `reclaim` in `bin/client.rs`, the same daemon-free direct
 /// dispatch.
 pub fn run_client(args: &[String]) -> i32 {
     let mut path: Option<&String> = None;
     let mut allow_unborn = false;
     let mut done_node = false;
+    let mut batch = false;
     for a in args {
         match a.as_str() {
             "--allow-unborn" => allow_unborn = true,
             "--done-node" => done_node = true,
+            "--batch" => batch = true,
             other => {
                 if other.starts_with('-') {
                     eprintln!("fno-agent worktree-reapable: unknown flag {other}");
@@ -713,23 +748,27 @@ pub fn run_client(args: &[String]) -> i32 {
             }
         }
     }
-    let Some(path) = path else {
-        eprintln!("usage: fno-agent worktree-reapable <path> [--allow-unborn] [--done-node]");
+    if batch && path.is_none() {
+        use std::io::{BufRead, Write};
+        let paths = std::io::stdin().lock().lines().map_while(Result::ok);
+        let mut out = std::io::stdout();
+        judge_all(
+            paths,
+            allow_unborn,
+            done_node,
+            &production_readers(),
+            &mut |line| writeln!(out, "{line}").is_ok(),
+        );
+        return 0;
+    }
+    let (Some(path), false) = (path, batch) else {
+        eprintln!(
+            "usage: fno-agent worktree-reapable (<path> | --batch) [--allow-unborn] [--done-node]"
+        );
         return 2;
     };
     let verdict = reapable_opts(path, allow_unborn, done_node);
-    // The one channel the bash salvage pass reads: an aggressive done-node
-    // receipt names the policy, so the caller knows a tracked diff must be
-    // salvaged to a ref before removal. Balanced is the default and says
-    // nothing.
-    let mut line = verdict.line();
-    if verdict.reason == "done-node"
-        && crate::agents_config::worktree_prune_done(Path::new(path))
-            == crate::agents_config::WorktreePruneDone::Aggressive
-    {
-        line.push_str(" prune_done=aggressive");
-    }
-    println!("{line}");
+    println!("{}", receipt_line(path, &verdict));
     if verdict.reapable {
         0
     } else {
