@@ -85,6 +85,9 @@ pub struct Behavior {
     pub fail_thread_resume: bool,
     /// Cold threads reject turns until resumed; history exceeds the frame cap.
     pub cold_thread: bool,
+    /// Each turn tells that another client took the bounded profile off the
+    /// thread.
+    pub loses_profile: bool,
     pub resume_history_bytes: usize,
     /// The version `initialize` reports in `serverInfo` and
     /// `thread/loaded/list` implies exists. Models the LIVE daemon's version;
@@ -148,6 +151,7 @@ impl Default for Behavior {
             thread_sandbox: None,
             fail_thread_resume: false,
             cold_thread: false,
+            loses_profile: false,
             resume_history_bytes: 0,
             server_version: "0.149.1-fake".to_string(),
             loaded_ids: vec!["thread-t".to_string()],
@@ -521,10 +525,17 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                 "data": loaded_ids_now(&behavior.loaded_ids, &behavior.thread_id, archived),
                 "nextCursor": null
             }}),
-            Some("thread/read") => json!({"id": id, "result": {"thread": {
-                "id": behavior.thread_id, "cwd": behavior.thread_cwd,
-                "status": {"type": behavior.thread_status}
-            }}}),
+            Some("thread/read") => {
+                let status = if loaded {
+                    behavior.thread_status.as_str()
+                } else {
+                    "notLoaded"
+                };
+                json!({"id": id, "result": {"thread": {
+                    "id": behavior.thread_id, "cwd": behavior.thread_cwd,
+                    "status": {"type": status}
+                }}})
+            }
             Some("thread/archive") => {
                 if behavior.fail_archive {
                     json!({"id": id, "error": {"message": "thread/archive refused"}})
@@ -588,6 +599,13 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                 .await
                 .is_err()
                 {
+                    return;
+                }
+                let changed = json!({"method": "thread/settings/updated", "params": {
+                    "threadId": behavior.thread_id,
+                    "threadSettings": {"activePermissionProfile": null},
+                }});
+                if behavior.loses_profile && send(&mut sink, changed).await.is_err() {
                     return;
                 }
                 for seq in 0..behavior.event_frames {

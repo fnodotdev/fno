@@ -832,7 +832,8 @@ async fn mail_turn_ignores_sender_grant() {
 /// A turn that carries a policy replaces the bounded profile, so mail to a
 /// thread that has the profile carries none. Its definition goes with a resume
 /// of that thread only: any other thread would load under it too. Without a
-/// definition the thread stays unloaded, and the sender reads why.
+/// definition the thread stays unloaded, and the sender reads why. When another
+/// client took the profile off the thread, its older policy bounds it again.
 #[tokio::test]
 async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_definition() {
     let _env = crate::claims::test_env_lock()
@@ -852,17 +853,11 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
         cold_thread: true,
         ..crate::codex_fake_daemon::Behavior::quick()
     });
-    let socket = codex_app_server_socket_path();
-    let sessions = socket
-        .ancestors()
-        .nth(2)
-        .unwrap()
-        .join("sessions/2026/12/23");
-    std::fs::create_dir_all(&sessions).unwrap();
-    for (thread, profile) in [
-        ("thread-fenced", json!({"id": "fno-bounded-1"})),
-        ("thread-plain", serde_json::Value::Null),
-    ] {
+    let save = |thread: &str, profile: serde_json::Value| {
+        let socket = codex_app_server_socket_path();
+        let home = socket.ancestors().nth(2).unwrap();
+        let sessions = home.join("sessions/2026/12/23");
+        std::fs::create_dir_all(&sessions).unwrap();
         let context = json!({"type": "turn_context", "payload": {
             "cwd": repo.path(),
             "sandbox_policy": {"type": "workspace-write", "writable_roots": [],
@@ -871,7 +866,9 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
         }});
         let name = format!("rollout-2026-12-23T03-19-27-{thread}.jsonl");
         std::fs::write(sessions.join(name), format!("{context}\n")).unwrap();
-    }
+    };
+    save("thread-fenced", json!({"id": "fno-bounded-1"}));
+    save("thread-plain", serde_json::Value::Null);
 
     let bin = tempfile::tempdir().unwrap();
     crate::write_exec_stub(bin.path(), "codex", "#!/bin/sh\nexit 1\n");
@@ -920,6 +917,21 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
         argv
     });
     assert_eq!(fenced.await.unwrap(), pane);
+
+    drop(daemon);
+    let daemon = crate::codex_fake_daemon::FakeDaemon::start(
+        crate::codex_fake_daemon::Behavior {
+            thread_id: "thread-fenced".to_string(),
+            thread_cwd: repo.path().display().to_string(),
+            ..crate::codex_fake_daemon::Behavior::quick()
+        }
+        .with_thread_sandbox(json!({"type": "dangerFullAccess"})),
+    );
+    save("thread-fenced", json!({"id": "fno-bounded-1"}));
+    let sent = deliver_via_codex_daemon("thread-fenced", "hello").await;
+    assert!(sent.is_ok(), "{sent:?}");
+    let turn = daemon.first_params("turn/start").expect("turn ran");
+    assert_eq!(turn["sandboxPolicy"]["type"], "workspaceWrite", "{turn}");
 }
 
 /// A newest `turn_context` whose policy is unreadable stops the rollout

@@ -11,7 +11,8 @@
 //! fail in the workspace.
 //!
 //! A turn that carries a `sandboxPolicy` replaces the profile, so a bounded
-//! turn on a fenced thread sends none.
+//! turn on a fenced thread sends none. It does not name the profile either:
+//! codex would build the profile again, from config that can differ by then.
 
 use serde_json::{json, Map, Value};
 use std::cmp::Ordering;
@@ -22,9 +23,8 @@ use std::path::{Path, PathBuf};
 /// entry to the profile.
 const PREFIX: &str = "fno-bounded";
 
-/// How long one question to codex can take. Two of them fit in the bound of a
-/// mail delivery.
-const ASK_LIMIT: std::time::Duration = std::time::Duration::from_secs(4);
+/// How long one question to codex can take. It is asked twice at most.
+pub(crate) const ASK_LIMIT: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// A profile as a launch carries it.
 #[derive(Clone, Debug)]
@@ -609,6 +609,17 @@ pub(crate) fn reply_is_fenced(raw: &str) -> bool {
         .ok()
         .and_then(|reply| reply.result.profile)
         .is_some_and(|profile| profile.is_ours())
+}
+
+/// Whether `frame` says that thread `thread_id` no longer has the profile:
+/// another client changed its settings.
+pub(crate) fn profile_ended(frame: &Value, thread_id: &str) -> bool {
+    use serde::Deserialize;
+    let is = |at: &str, wanted: &str| frame.pointer(at).and_then(Value::as_str) == Some(wanted);
+    let active = frame.pointer("/params/threadSettings/activePermissionProfile");
+    is("/method", "thread/settings/updated")
+        && is("/params/threadId", thread_id)
+        && !active.is_some_and(|named| Named::deserialize(named).is_ok_and(|named| named.is_ours()))
 }
 
 /// A profile as codex names it, in a reply and in a rollout's turn context.

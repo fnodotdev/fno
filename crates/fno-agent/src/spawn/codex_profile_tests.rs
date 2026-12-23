@@ -381,8 +381,11 @@ fn a_recorded_grant_never_widens_a_saved_threads_profile() {
 /// Every argv lane, as its own builder returns it with the profile in force.
 #[test]
 fn every_bounded_argv_lane_carries_the_profile_and_no_older_setting() {
+    let _guard = crate::path_test_guard();
     let repo = tempfile::tempdir().unwrap();
     let cwd = repo.path();
+    // No codex server answers from this home.
+    let _home = crate::claims::EnvVarGuard::set("CODEX_HOME", cwd.to_str().unwrap());
     git(cwd, &["init", "-q"]);
     IN_FORCE.set(true);
     let create = CreateContext {

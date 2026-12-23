@@ -2,12 +2,15 @@ use super::*;
 
 /// The whole start path with the profile in force: the start asks for it, the
 /// turn sends no policy that would replace it, and a repo whose git does not
-/// answer starts nothing.
+/// answer starts nothing. When another client takes the profile off the
+/// thread, the next turn bounds it again.
 #[tokio::test(flavor = "current_thread")]
 async fn a_bounded_thread_runs_under_the_profile_or_does_not_start() {
     let _guard = crate::path_test_guard();
-    let daemon =
-        crate::codex_fake_daemon::FakeDaemon::start(crate::codex_fake_daemon::Behavior::quick());
+    let daemon = crate::codex_fake_daemon::FakeDaemon::start(crate::codex_fake_daemon::Behavior {
+        loses_profile: true,
+        ..crate::codex_fake_daemon::Behavior::quick()
+    });
     let repo = tempfile::tempdir().unwrap();
     let made = std::process::Command::new("git")
         .args(["init", "-q"])
@@ -30,6 +33,7 @@ echo open slash_tmp; echo asked
         .await
         .expect("thread starts");
     thread.drive_turn("go").await.expect("turn");
+    thread.drive_turn("on").await.expect("second turn");
     std::fs::write(repo.path().join(".git/HEAD"), "broken").unwrap();
     let refused = CodexThread::start(repo.path(), None, &bounded, None).await;
     let line = |cwd: &Path| crate::codex_profile::older_setting_note(cwd).unwrap_or_default();
@@ -48,6 +52,16 @@ echo open slash_tmp; echo asked
     assert!(start.get("sandbox").is_none(), "{start}");
     let turn = daemon.first_params("turn/start").expect("a turn/start");
     assert!(turn.get("sandboxPolicy").is_none(), "{turn}");
+    assert!(turn.get("permissions").is_none(), "{turn}");
+    let turns = daemon.received().into_iter();
+    let second = turns
+        .filter(|f| f["method"] == "turn/start")
+        .nth(1)
+        .unwrap();
+    assert_eq!(
+        second["params"]["sandboxPolicy"]["type"], "workspaceWrite",
+        "{second}"
+    );
     assert!(refused.is_err());
     assert!(unanswered.contains("git gave no answer"), "{unanswered}");
     assert!(no_repo.contains("is not in a git repo"), "{no_repo}");

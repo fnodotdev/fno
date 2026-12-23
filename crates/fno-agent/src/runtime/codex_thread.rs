@@ -1268,9 +1268,11 @@ impl CodexThread {
                 .map_err(|_| ThreadDriverError::Timeout)?;
             match frame {
                 Some(Ok(Message::Text(text))) => {
-                    return serde_json::from_str(text.trim()).map_err(|_| {
+                    let frame: Value = serde_json::from_str(text.trim()).map_err(|_| {
                         ThreadDriverError::Protocol("app-server emitted a non-JSON frame".into())
-                    })
+                    })?;
+                    self.note_settings(&frame);
+                    return Ok(frame);
                 }
                 // Ping/pong/binary carry no protocol payload; keep reading
                 // inside the SAME budget rather than charging the caller a
@@ -1321,6 +1323,14 @@ impl CodexThread {
     /// Images the next `turn/start` attaches beside its text.
     pub fn attach_seed_images(&mut self, images: Vec<String>) {
         self.seed_images = images;
+    }
+
+    /// Another client can take the profile off the thread. The turns after that
+    /// carry the older policy, which bounds the thread again.
+    fn note_settings(&mut self, frame: &Value) {
+        if self.fenced && crate::codex_profile::profile_ended(frame, &self.thread_id) {
+            self.fenced = false;
+        }
     }
 
     /// What a turn's policy is built from. A fenced thread names nothing, so
@@ -2360,6 +2370,7 @@ impl ActorCtx {
     /// to the approval desk: its id is the server's own and can equal one fno
     /// is waiting on.
     fn route_frame(&mut self, frame: Value) {
+        self.driver.note_settings(&frame);
         if let Some(id) = frame.pointer("/id") {
             if is_server_message(&frame) {
                 self.desk.receive(frame);
@@ -3127,6 +3138,12 @@ fn profile_for(
     mut typed: crate::codex_profile::Typed,
     granted: Vec<String>,
 ) -> Result<Option<Profile>, ThreadDriverError> {
+    if !cwd.is_dir() {
+        return Err(ThreadDriverError::Protocol(format!(
+            "the worker's folder {} is gone",
+            cwd.display()
+        )));
+    }
     if let Some(relative) = granted.iter().find(|root| !Path::new(root).is_absolute()) {
         return Err(ThreadDriverError::Protocol(format!(
             "--add-dir {relative} is not an absolute path. Name the full path"
