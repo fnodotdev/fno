@@ -58,7 +58,7 @@ The ask door writes the project journal, then the machine index, and the board r
 
 ## The store
 
-`agents/conditions/open.json` under the agents home holds one entry per open key. Each entry names the condition, the state it last spoke, its owner, its open time and its last speak time. Every write runs under a file lock and prunes keys past their receipt and keys quiet for 7 days. A lock that cannot be taken speaks, so a stalled store never swallows a notice.
+`~/.fno/agents/conditions/open.json` holds one entry per open key. Each entry names the condition, the state it last spoke, its owner, its open time and its last speak time. Every write runs under a file lock and prunes keys past their receipt and keys quiet for 7 days. A lock that cannot be taken speaks, so a stalled store never swallows a notice.
 
 ## Later weeks
 
