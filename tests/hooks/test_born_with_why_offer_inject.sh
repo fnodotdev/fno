@@ -77,9 +77,11 @@ pass "missing journal returns before cursor-lock retries"
 
 # The project journal the leg and the birth hook both resolve. No raw file is
 # ever written there: every row is committed to the store beside it.
+# The smoke runner pins FNO_EVENTS_PATH outside this sandbox, and the leg reads
+# the space whatever that pin says.
 source "$REPO_ROOT/scripts/lib/store-bin.sh"
 [[ -n "$ROWS_BIN" ]] || skip "no fno binary to commit rows with"
-journal_of() { ( cd "$1" && "$FNO_AGENT_BIN" state path events ); }
+journal_of() { ( cd "$1" && env -u FNO_EVENTS_PATH "$FNO_AGENT_BIN" state path events ); }
 commit_rows() { # commit_rows [journal] < envelope lines
     local line
     while IFS= read -r line; do
