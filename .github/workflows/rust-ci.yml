@@ -379,7 +379,7 @@ jobs:
             bash scripts/ops/mux-demo-snapshot.sh --out "shots/${view}.png" --format png --view "$view" --size 200x56 --fit
           done
           # The selection paints with the theme's sel surface: shoot it light too.
-          for view in composer-empty composer-complete composer-source-branch bell-wide feed-detail question-detail review-diff review-panel decisions bell-audit bell-decisions bell-audit-tab needs-input needs-input-pulse-on needs-input-pulse-off keys keys-tags; do
+          for view in composer-empty composer-complete composer-source-branch bell-wide feed-detail question-detail review-diff review-panel decisions bell-audit bell-decisions bell-audit-tab needs-input needs-input-pulse-on needs-input-pulse-off keys keys-tags org-table org-overview org-graph; do
             bash scripts/ops/mux-demo-snapshot.sh --out "shots/${view}-light.png" --format png --view "$view" --theme light --size 200x56 --fit
           done
           # One live-to-exited pair chat from each side: fmail-demo-15 opens on
