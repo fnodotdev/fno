@@ -561,13 +561,37 @@ pub(crate) fn respawn_and_deliver(
     from_name: Option<&str>,
     home: &AgentsHome,
 ) -> i32 {
+    deliver_after(plan, name, message, from_name, home, |plan, name| {
+        run_and_confirm_respawn(plan, name, "resume", "agent_resumed", home)
+    })
+}
+
+/// Deliver `message` to a session its caller just relaunched and confirmed.
+pub(crate) fn deliver_to_relaunched(
+    plan: &crate::reentry::ReentryPlan,
+    name: &str,
+    message: &str,
+    from_name: Option<&str>,
+    home: &AgentsHome,
+) -> i32 {
+    deliver_after(plan, name, Some(message), from_name, home, |_, _| 0)
+}
+
+fn deliver_after(
+    plan: &crate::reentry::ReentryPlan,
+    name: &str,
+    message: Option<&str>,
+    from_name: Option<&str>,
+    home: &AgentsHome,
+    respawn: impl Fn(&crate::reentry::ReentryPlan, &str) -> i32,
+) -> i32 {
     respawn_and_deliver_with(
         plan,
         name,
         message,
         from_name,
         home,
-        |plan, name| run_and_confirm_respawn(plan, name, "resume", "agent_resumed", home),
+        respawn,
         |uuid, wrapped| {
             crate::mail_inject::deliver_via_control_sock(
                 uuid,
@@ -1146,12 +1170,8 @@ pub(crate) fn parked_claude_route(
     if short_id.is_empty() {
         return None;
     }
-    let session_uuid = entry
-        .get("claude_session_uuid")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    if !is_uuid_shaped(session_uuid) {
+    let session_uuid = full_session_id(entry);
+    if session_uuid.is_empty() {
         return None;
     }
     // `_with`'s own roster-state gate (1): a row the snapshot does not list,
@@ -1257,6 +1277,18 @@ fn claude_live_mail_runner(argv: &[String]) -> (i32, String, String) {
     }
 }
 
+/// The full session id a claude row records, "" when it records none.
+/// `claude_session_uuid` never serializes, so a typed row carries only
+/// `harness_session_id`; the short id is never an answer here.
+pub(crate) fn full_session_id(entry: &Value) -> &str {
+    ["claude_session_uuid", "harness_session_id"]
+        .into_iter()
+        .filter_map(|key| entry.get(key).and_then(Value::as_str))
+        .map(str::trim)
+        .find(|id| is_uuid_shaped(id))
+        .unwrap_or("")
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn claude_live_route(
     entry: &Value,
@@ -1325,12 +1357,8 @@ where
         eprintln!("fno agent resume: claude row {name} has no short id");
         return 16;
     }
-    let session_uuid = entry
-        .get("claude_session_uuid")
-        .and_then(Value::as_str)
-        .filter(|value| is_uuid_shaped(value))
-        .unwrap_or_else(|| crate::client_commands::resume_session_id(entry, "claude"));
-    if !is_uuid_shaped(session_uuid) {
+    let session_uuid = full_session_id(entry);
+    if session_uuid.is_empty() {
         eprintln!("fno agent resume: no valid claude session id for {name} ({short_id})");
         return 16;
     }
@@ -1359,7 +1387,6 @@ where
                 session_uuid,
                 cwd,
                 wake,
-                pins,
                 entry,
             );
         }
@@ -1619,6 +1646,11 @@ fn relaunch_name(
 /// transcript, and let its exit answer; the resumed session adopts its own
 /// fleet row at SessionStart. Refuse only when no transcript exists to seed
 /// from. A wake message seeds the fork as its opening prompt.
+///
+/// The launch is the row's own re-entry plan, so the recorded route and
+/// account ride it. A plan that cannot be built refuses: a bare
+/// `claude --bg --resume` comes back on the account default model while the
+/// row still names its route.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn relaunch_exited_claude(
     home: &AgentsHome,
@@ -1628,12 +1660,35 @@ pub(crate) fn relaunch_exited_claude(
     session_uuid: &str,
     cwd: &str,
     message: Option<&str>,
-    pins: (Option<&str>, Option<&str>),
     entry: &Value,
 ) -> i32 {
     let rulings = crate::decision_index::default_store_live()
         .map(|index| index.rows)
         .unwrap_or_default();
+    // The caller just read a full roster without this row, so the plan does
+    // not ask again: a listed job is not what it relaunches.
+    let unlisted = ClaudeHome::from_env()
+        .with_listing(crate::claude_roster::ClaudeAgentsSnapshot::known(Vec::new()));
+    let plan = crate::state::load_registry(&home.registry_json())
+        .map_err(|e| e.to_string())
+        .and_then(|registry| {
+            crate::reentry::resolve_reentry_with(
+                &registry,
+                row_name,
+                crate::reentry::ReentryTransition::Resume,
+                None,
+                &crate::reentry::account_binding,
+                &unlisted,
+                Some(cwd),
+            )
+        });
+    let plan = match plan {
+        Ok(plan) => plan,
+        Err(reason) => {
+            eprintln!("fno agent resume: refused: {reason}");
+            return crate::reentry::REENTRY_REFUSED_EXIT;
+        }
+    };
     relaunch_exited_claude_with(
         home,
         name,
@@ -1642,7 +1697,7 @@ pub(crate) fn relaunch_exited_claude(
         session_uuid,
         cwd,
         message,
-        pins,
+        &plan,
         entry,
         &rulings,
         &ClaudeHome::from_env(),
@@ -1659,11 +1714,12 @@ pub(crate) fn relaunch_exited_claude_with(
     session_uuid: &str,
     cwd: &str,
     message: Option<&str>,
-    pins: (Option<&str>, Option<&str>),
+    plan: &crate::reentry::ReentryPlan,
     entry: &Value,
     rulings: &[Value],
     claude_home: &ClaudeHome,
 ) -> i32 {
+    let pins = plan_pins(Some(plan));
     let uuid = match exited_relaunch_transcript(claude_home, short_id, session_uuid) {
         Some(uuid) if transcript_exists(claude_home, &uuid) => uuid,
         _ => {
@@ -1673,7 +1729,7 @@ pub(crate) fn relaunch_exited_claude_with(
                 session_uuid,
                 cwd,
                 "no transcript exists to relaunch from",
-                pins,
+                (pins.0.as_deref(), pins.1.as_deref()),
             );
         }
     };
@@ -1708,23 +1764,28 @@ pub(crate) fn relaunch_exited_claude_with(
          the transcript on a thread",
         short = short_id
     );
-    let mut argv: Vec<String> = vec![
-        "--bg".to_string(),
-        "--name".to_string(),
-        spawn_name.clone(),
-        "--resume".to_string(),
-        uuid.clone(),
-    ];
-    // The row's launch model/effort ride every relaunch: claude resumes on the
-    // account default without them (resume_pin's discipline).
-    crate::resume_pin::append_axes(&mut argv, pins.0, pins.1);
+    // The plan's own route, model, effort and permission mode, under the
+    // name and the id this relaunch chose.
+    let launch: Vec<String> = ["claude", "--bg", "--name", &spawn_name, "--resume", &uuid]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let planned = plan.argv.get(1..).unwrap_or_default();
+    let argv = crate::relaunch_flags::with_saved_flags(launch, planned, true);
     let mut command = std::process::Command::new("claude");
-    command.args(argv);
+    command.args(argv.iter().skip(1));
     if !cwd.is_empty() {
         command.current_dir(cwd);
     }
     crate::claims::stamp_command_env(&mut command, Some(&spawn_name), "claude", Some(&uuid));
     crate::spawn::git_identity::stamp(&mut command);
+    command.envs(&plan.env);
+    crate::claude_supervisor::strip_route_carriers(&mut command);
+    if let crate::claude_supervisor::BirthVerdict::Refuse(_) =
+        crate::claude_supervisor::guard_birth_for_plan(&plan.env)
+    {
+        return crate::claude_supervisor::BIRTH_REFUSED_EXIT;
+    }
     if let Some(message) = message {
         command.arg(message);
     }

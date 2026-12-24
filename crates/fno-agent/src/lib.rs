@@ -215,8 +215,8 @@ pub(crate) use runtime::{
     claude_restart_watch, codex_approval, codex_restart_watch, fnod, fnod_tags, footprint_cache,
     keeper_revival, lead_checkin_batch, lead_checkin_beat_budget, lead_checkin_pick,
     ledger_register, ledger_workers, opencode_permission, park_sweep, prompt_wait, reap_evidence,
-    resume_reroute, resume_route, retired_lead, served_liveness, session_receipt, shot_save,
-    thread_dialog, thread_permission,
+    relaunch_flags, resume_reroute, resume_route, retired_lead, served_liveness, session_receipt,
+    shot_save, thread_dialog, thread_permission,
 };
 use runtime::{
     agent_lock, boot_revival, codex_thread_entry, repo_identity, state_layout_class,

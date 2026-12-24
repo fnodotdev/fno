@@ -258,6 +258,7 @@ pub mod registry_guard;
 pub mod registry_json;
 pub mod registry_read;
 pub mod registry_store;
+pub(crate) mod relaunch_flags;
 pub mod remote_control_watch;
 pub mod removals;
 pub mod rename;

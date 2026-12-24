@@ -72,7 +72,7 @@ A single capped row never reaches the provider-cap actor: its lane opens only at
 
 ### Start in one pass, prove in a later one
 
-A resume can outlast the 30 seconds the `watchdog` phase gets. A phase cut kills every process in the tick's group. `resume --route` stops the session before it launches the new one, so a cut in between leaves the session down. The tick therefore starts each restart in its own process group and does not wait. This holds for a reroute, a return and a signed-out session (`crates/fno-agent/src/runtime/watchdog/restart.rs`).
+A resume can outlast the 30 seconds the `watchdog` phase gets. A phase cut kills every process in the tick's group. `resume --route` stops the session before it launches the new one, so a cut in between leaves the session down. If the launch fails, the command brings the session back. A killed command cannot. The tick therefore starts each restart in its own process group and does not wait. This holds for a reroute, a return and a signed-out session (`crates/fno-agent/src/runtime/watchdog/restart.rs`).
 
 1. The session is written to `recovery/watchdog-restart.json` first. If that write fails, nothing starts. Only one restart is open at a time.
 2. The session is read again just before the start. A new turn stops the start, and so does a person's turn in the last 30 minutes. A park, a halt, a node hold or a ruling stops it too. So does a source that cannot be read.
