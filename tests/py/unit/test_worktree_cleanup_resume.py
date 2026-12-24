@@ -41,6 +41,7 @@ def _cleanup(repo: Path, tmp: Path, *args: str) -> list[str]:
         "#!/bin/sh\n"
         '[ "$2" = "--batch" ] || { echo "single" >> "$0.singles"; exit 2; }\n'
         "while IFS= read -r p; do\n"
+        "  echo \"$p\" >> \"$0.asked\"\n"
         "  printf '%s\\treapable=no reason=modified-tracked\\n' \"$p\"\n"
         "done\n"
     )
@@ -65,6 +66,8 @@ def test_a_pass_starts_after_the_last_judged_tree(tmp_path: Path) -> None:
 
     first = _cleanup(repo, tmp, "--position-file", str(position))
     assert judged(first) == ["a", "b", "c", "d"]
+    asked = tmp / "gate.asked"
+    assert asked.read_text().splitlines() == [str(tmp / n) for n in "abcd"]
     assert position.read_text() == f"{tmp / 'd'}\n"
 
     # The stored tree is gone, and the order still holds.
@@ -72,12 +75,41 @@ def test_a_pass_starts_after_the_last_judged_tree(tmp_path: Path) -> None:
     resumed = _cleanup(repo, tmp, "--position-file", str(position))
     assert judged(resumed) == ["c", "d", "a", "b"]
 
-    # A pass with no time left says so and moves nothing.
+    # A pass with no time left says so and moves nothing. It asks the judge
+    # about no tree: the judge reads a tree only when the loop reaches it.
+    asked.unlink()
     stopped = _cleanup(repo, tmp, "--position-file", str(position), "--stop-after", "0")
+    assert not asked.exists(), asked.read_text()
     assert judged(stopped) == []
     assert "enumerated 4 judged 0" in stopped[-1]
     assert "stopped at 0 of 4" in stopped[-1]
     assert position.read_text() == f"{tmp / 'b'}\n"
+
+
+def test_a_stuck_judge_costs_one_bound_then_each_tree_is_asked_alone(tmp_path: Path) -> None:
+    tmp = tmp_path.resolve()
+    repo = _repo(tmp, ["a", "b", "c"])
+    gate = tmp / "gate"
+    gate.write_text(
+        "#!/bin/sh\n"
+        'if [ "$2" = "--batch" ]; then sleep 20; exit 0; fi\n'
+        'echo "$3" >> "$0.singles"\n'
+        "echo 'reapable=no reason=modified-tracked'\n"
+        "exit 1\n"
+    )
+    gate.chmod(0o755)
+    env = {**os.environ, "FNO_AGENT_BIN": str(gate), "TMPDIR": str(tmp), "FNO_WT_ASK_WAIT_S": "1"}
+    started = time.monotonic()
+    r = subprocess.run(
+        ["bash", str(LIFECYCLE), "cleanup", "--merged"],
+        cwd=repo, env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert r.returncode == 0, r.stderr
+    assert time.monotonic() - started < 15, "the sweep waited on the stuck judge"
+    kept = [x.split()[-2].rsplit("/", 1)[-1] for x in r.stdout.splitlines() if x.startswith("kept")]
+    assert kept == ["a", "b", "c"]
+    singles = (tmp / "gate.singles").read_text().splitlines()
+    assert [s.rsplit("/", 1)[-1] for s in singles] == ["a", "b", "c"]
 
 
 def test_only_a_dead_and_old_probe_checkout_is_a_leftover(tmp_path: Path) -> None:

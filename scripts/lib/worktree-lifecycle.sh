@@ -54,6 +54,39 @@ else
     }
 fi
 
+# Lockstep with the batch judge: one tree in, one receipt out, asked only when
+# the loop reaches a tree. Fed the whole list at once, the batch judged ahead to
+# the pipe's limit and paid a git status for each tree a time-limited pass never
+# reached. Bash 3.2 has no coproc, so two FIFOs carry it, unlinked once open.
+_wt_ask_open() {
+    _WT_ASK_LIVE=""
+    local dir
+    dir="$(mktemp -d -t fno-wt-ask.XXXXXX 2>/dev/null)" || return 0
+    if mkfifo "$dir/ask" "$dir/answer" 2>/dev/null; then
+        # Its stderr goes nowhere: a stuck judge must not hold the caller's pipe.
+        wt_reapable_batch < "$dir/ask" > "$dir/answer" 2>/dev/null &
+        exec 4> "$dir/ask" 5< "$dir/answer"
+        _WT_ASK_LIVE=1
+    fi
+    rm -rf "$dir"
+}
+
+# _wt_ask <tree>: the batch's receipt for one tree in $known, or "". A batch
+# that died, answers out of step, or stays silent past the bound is dropped,
+# and wt_reapable then asks about each tree alone. The bound covers one git
+# status (30 s in the judge) plus the backlog read on the first answer.
+_wt_ask() {
+    known=""
+    [[ -n "${_WT_ASK_LIVE:-}" ]] || return 0
+    local answered=""
+    if ( trap '' PIPE; printf '%s\n' "$1" >&4 ) 2>/dev/null \
+        && IFS=$'\t' read -r -t "${FNO_WT_ASK_WAIT_S:-45}" answered known <&5 \
+        && [[ "$answered" == "$1" ]]; then
+        return 0
+    fi
+    _WT_ASK_LIVE=""; known=""
+}
+
 if [[ -f "${_WT_LIFECYCLE_DIR}/worktree-init-lock.sh" ]]; then
     # shellcheck source=/dev/null
     source "${_WT_LIFECYCLE_DIR}/worktree-init-lock.sh"
@@ -1248,18 +1281,14 @@ case "${1:-status}" in
             # partial sweep.
             N_ENUM="$(printf '%s' "$TREES" | grep -c '')"
             TREES="$(printf '%s\n' "$TREES" | _wt_from_position "$(head -n 1 "${POSITION_FILE:-/dev/null}" 2>/dev/null)")"
-            exec 3< <(printf '%s\n' "$TREES") 4< <(printf '%s\n' "$TREES" | wt_reapable_batch)
+            exec 3< <(printf '%s\n' "$TREES")
+            _wt_ask_open
             STOPPED=""; LAST_JUDGED=""
             while IFS= read -r wt <&3; do
                 [[ -n "$wt" ]] || continue
                 if [[ -n "$STOP_AFTER" && "$SECONDS" -ge "$STOP_AFTER" ]]; then
                     STOPPED="true"; break
                 fi
-                # The two lists run in step. A binary without the batch answers
-                # nothing, and wt_reapable then asks about each tree itself.
-                known_wt=""; known=""
-                IFS=$'\t' read -r known_wt known <&4 || true
-                [[ "$known_wt" == "$wt" ]] || known=""
                 LAST_JUDGED="$wt"
                 # Saved before the work, so a tree whose removal outlives the
                 # time limit cannot hold the next pass at the same place.
@@ -1293,6 +1322,7 @@ case "${1:-status}" in
                 #    it never blocks - see scripts/lib/worktree-reapable.sh. The
                 #    receipt names the recoverable-deletion count so a
                 #    systematic cause is visible instead of the word "dirty".
+                _wt_ask "$wt"
                 if ! wt_reapable "$wt" "$known"; then
                     # Print the reason, or the promise above is empty: "dirty"
                     # alone cannot tell an untracked scratch file from a probe
@@ -1422,7 +1452,7 @@ case "${1:-status}" in
                     *) printf '%-18s %-34s %s\n' "failed (rc=$rc)" "$branch" "$wt"; N_FAIL=$((N_FAIL + 1)) ;;
                 esac
             done
-            exec 3<&- 4<&-
+            exec 3<&- 4>&- 5<&-
             # A dry run that found nothing leaves nothing to come back for.
             [[ "$N_REAP" -eq 0 ]] && _wt_save_position "$LAST_JUDGED"
 
