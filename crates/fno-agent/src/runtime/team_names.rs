@@ -1289,7 +1289,7 @@ pub fn ensure_named_team(
     // rename_team still read it.
     let mut holder_bound = rec.holder_session.clone();
     if let Some(sid) = holder_bound.as_deref() {
-        if session_vacated(registry_path, sid)? {
+        if session_vacated(registry_path, sid).map_err(|e| e.to_string())? {
             update(store_path, |store| {
                 if let Some(rec) = store.teams.get_mut(&canon) {
                     if rec.holder_session.as_deref() == Some(sid) {
@@ -1327,8 +1327,8 @@ pub fn ensure_named_team(
 
 /// Whether the session a name record is bound to is over: its row is terminal,
 /// or no registry row answers for it.
-fn session_vacated(registry_path: &Path, sid: &str) -> Result<bool, String> {
-    let registry = crate::state::load_registry(registry_path).map_err(|e| e.to_string())?;
+fn session_vacated(registry_path: &Path, sid: &str) -> Result<bool, crate::state::StateError> {
+    let registry = crate::state::load_registry(registry_path)?;
     Ok(registry
         .entries
         .iter()
@@ -1864,7 +1864,7 @@ pub fn set_theme(
     theme: &str,
 ) -> Result<String, String> {
     validate_theme(store_path, registry_path, scope, theme)?;
-    if let Some(gap) = name_gap(store_path, registry_path, scope)? {
+    if let Some(gap) = name_gap(store_path, registry_path, scope).map_err(|e| e.to_string())? {
         return Err(gap);
     }
     // A person-named holder with no record passes the check above; adopt its
@@ -2144,6 +2144,25 @@ pub fn snapshot(store_path: &Path) -> Result<serde_json::Value, String> {
 const UNNAMED_TEAM_HINT: &str =
     "every live team needs a name, and this holder row has none; check in with --name redraw and the machine draws one (a holder already named a person is adopted as is, never redrawn)";
 
+/// Why a check-in cannot name its lead.
+#[derive(Debug, thiserror::Error)]
+pub enum NamingError {
+    #[error("{0}")]
+    Read(String),
+    #[error(transparent)]
+    Registry(#[from] crate::state::StateError),
+    #[error("{0}")]
+    Gap(String),
+    #[error("{} things stop this check-in; settle them in one run:\n  {}", .0.len(), .0.join("\n  "))]
+    Gaps(Vec<String>),
+}
+
+impl From<String> for NamingError {
+    fn from(error: String) -> Self {
+        Self::Read(error)
+    }
+}
+
 /// What keeps the live team over `scope` from having a name of its own, or
 /// `None`. The team is unnamed when it has no record and its row carries no
 /// person name. A record that a session no longer live left behind is the
@@ -2153,7 +2172,7 @@ fn name_gap(
     store_path: &Path,
     registry_path: &Path,
     scope: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, NamingError> {
     let canon = crate::territory::canonical_scope(scope);
     let live = live_index(registry_path)?;
     let Some(team) = live.get(&canon) else {
@@ -2190,7 +2209,7 @@ pub fn naming_gaps(
     theme: Option<&str>,
     level: Option<i64>,
     scope: &str,
-) -> Result<(), String> {
+) -> Result<(), NamingError> {
     let mut gaps: Vec<String> = Vec::new();
     if !naming {
         gaps.extend(name_gap(store_path, registry_path, scope)?);
@@ -2206,11 +2225,8 @@ pub fn naming_gaps(
     }
     match gaps.len() {
         0 => Ok(()),
-        1 => Err(gaps.concat()),
-        n => Err(format!(
-            "{n} things stop this check-in; settle them in one run:\n  {}",
-            gaps.join("\n  ")
-        )),
+        1 => Err(NamingError::Gap(gaps.concat())),
+        _ => Err(NamingError::Gaps(gaps)),
     }
 }
 
@@ -2236,7 +2252,8 @@ pub fn apply_team_naming(
         theme,
         level,
         scope,
-    )?;
+    )
+    .map_err(|e| e.to_string())?;
     match (name, rescope_from) {
         (Some(_), Some(_)) => Err("use one of --name or --keep-name-from, not both".into()),
         (Some(n), None) => name_team(&store_path, &registry_path, scope, n).map(|_| ()),
