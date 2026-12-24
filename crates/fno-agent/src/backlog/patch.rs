@@ -661,9 +661,19 @@ fn apply_sets(
         } else {
             field
         };
-        if field == "done_means" {
+        let bare_field = match field {
+            "done_means" | "audience" | "why" => Some(field),
+            "context" => Some("details"),
+            _ => None,
+        };
+        if let Some(bare_field) = bare_field {
+            let reason = if field == "audience" {
+                " 'why=<reason for the audience change>'"
+            } else {
+                ""
+            };
             return Err(PatchRefusal::refused(format!(
-                "refused: done_means uses a bare field. Omit --set and run\nfno backlog update {id} 'done_means=<text>'"
+                "refused: {field} uses a bare field. Omit --set and run\nfno backlog update {id} '{bare_field}=<text>'{reason}"
             )));
         }
         let policy = policy_for(field).ok_or_else(|| {
