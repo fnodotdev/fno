@@ -15,11 +15,7 @@
 //! session, unchanged); this module only reads claims, plus the one
 //! successor re-acquire path.
 //!
-//! Known port degradations, each fail-closed (documented for the review):
-//! - `_classify_worktree_occupancy`'s transcript leg (`crate::watchdog`
-//!   tail facts) has no native twin, so a linked worktree whose dirt is
-//!   stale-but-unreapable answers `unknown` and refuses takeover instead of
-//!   reading transcript engagement.
+//! Known port degradation, fail-closed:
 //! - The codex-desktop handoff's worktree-policy read walks the same config
 //!   candidate order as `backlog::settings` (env > global > default) without
 //!   Python's `_match_project_entry` slug machinery; an unreadable or
@@ -1652,21 +1648,10 @@ fn bind_worktree(
         return Ok(true);
     }
     if is_linked_worktree(wt_path) {
-        let (occupancy, occupancy_info) = classify_worktree_occupancy(wt_path);
-        if occupancy != "available" {
-            let remedy = if occupancy == "unknown" {
-                " No automatic path re-marks this worktree available; a human must \
-                 clear it (fno agent fleet watchdog for the fleet sweep, fno agent \
-                 workspace worktree cleanup for merged leftovers) and retry."
-            } else {
-                ""
-            };
+        if let Some(reason) = takeover_refusal(node, wt_path, &manifest) {
             return Err(refuse(format!(
-                "fno do target start: refusing takeover of {}: {} {}{}",
-                wt_path.display(),
-                occupancy,
-                occupancy_info,
-                remedy
+                "fno do target start: refusing takeover of {}: {reason}",
+                wt_path.display()
             )));
         }
     }
@@ -1862,29 +1847,45 @@ fn placeholder_record(key: &str) -> crate::claims::ClaimRecord {
     }
 }
 
-/// Join meaningful worktree dirt with recent transcript activity. Only a
-/// clean tree or positively stale transcript makes a free/stale claim
-/// available for takeover. The transcript leg has no native twin, so a
-/// dirty-but-unreapable tree answers unknown: takeover refuses, the safe
-/// direction (a live worker's tree is never taken over on this port's say-so).
-fn classify_worktree_occupancy(wt_path: &Path) -> (String, String) {
+/// Why this session cannot take `wt_path` over, or `None` when it can. A
+/// finished tree is free. Another one is free when this session is the one the
+/// manifest names, or when nothing holds that session any more.
+fn takeover_refusal(node: &str, wt_path: &Path, manifest: &Path) -> Option<String> {
     let verdict = crate::worktree_reapable::reapable(&wt_path.to_string_lossy());
     if verdict.reapable {
-        return ("available".to_string(), String::new());
+        return None;
     }
     if verdict.reason == "probe-failed" {
-        return (
-            "unknown".to_string(),
-            format!(
-                "{{'reason': 'probe-failed', 'detail': '{}'}}",
-                verdict.detail.replace('\'', "'")
-            ),
-        );
+        return Some(format!(
+            "its state could not be read ({}). A human must clear it, then retry.",
+            verdict.detail
+        ));
     }
-    (
-        "unknown".to_string(),
-        "{'reason': 'transcript-activity-unavailable'}".to_string(),
-    )
+    let content = std::fs::read_to_string(manifest).unwrap_or_default();
+    let field = |key: &str| crate::hook::stop::first_raw_field(&content, &[key]);
+    let Some(session) = field("harness_session_id") else {
+        return Some(
+            "it has unfinished work and its manifest names no session. A human must \
+             clear it, then retry."
+                .to_string(),
+        );
+    };
+    let holder = format!("target-session:{session}");
+    if session_holder().as_deref() == Some(holder.as_str()) {
+        return None;
+    }
+    let record = crate::claims::ClaimRecord {
+        holder,
+        session_id: Some(session.clone()),
+        harness: field("harness"),
+        ..placeholder_record(&format!("node:{node}"))
+    };
+    super::predecessor::hold(&record, &session, wt_path).map(|why| {
+        format!(
+            "it holds unfinished work of session {session}, and {why}. Nothing was \
+             changed. Retry when that session is gone, or ask its lead."
+        )
+    })
 }
 
 /// Name a --no-merge that did not take: start's idempotent early returns
