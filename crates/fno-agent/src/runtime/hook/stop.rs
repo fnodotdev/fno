@@ -1285,6 +1285,13 @@ fn correction_gate(cwd: &Path, fire: &Fire) -> Option<String> {
         chrono::Utc::now().timestamp_millis() as f64 / 1000.0,
     )
     .ok()?;
+    // `corrections_in` first: an empty queue is the common case, and
+    // `chosen`/`governed` cost a repo-config read plus a possible SQLite
+    // open, so they run only once a correction actually exists to report.
+    let turns = crate::operator_turns::corrections_in(&outcome);
+    if turns.is_empty() {
+        return None;
+    }
     let tracked = matches!(
         crate::backlog::tracking::chosen(cwd),
         crate::backlog::tracking::Choice::On
@@ -1294,7 +1301,6 @@ fn correction_gate(cwd: &Path, fire: &Fire) -> Option<String> {
         session,
         cwd,
     );
-    let turns = crate::operator_turns::corrections_in(&outcome);
     let turn = if tracked {
         turns.into_iter().next()?
     } else {

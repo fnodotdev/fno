@@ -146,12 +146,14 @@ fn run_chain() -> i32 {
     if crate::agents_config::preset_runs(preset, "refusal-streak") {
         let streak_refusal = super::refusal_streak::judge_pre(&payload);
         super::emit_guard_decision(&cwd, "refusal-streak", "Bash", streak_refusal.is_some());
-        let tracked = matches!(
-            crate::backlog::tracking::chosen(&cwd),
-            crate::backlog::tracking::Choice::On
-        );
+        // `chosen` opens SQLite on a mapped repo with no id: run it only once
+        // a refusal is actually owed, never on every ordinary Bash call.
         refusals.extend(streak_refusal.map(|r| {
             let refusal = Refusal::new(super::refusal::Guard::RefusalStreak, r);
+            let tracked = matches!(
+                crate::backlog::tracking::chosen(&cwd),
+                crate::backlog::tracking::Choice::On
+            );
             if tracked {
                 refusal
             } else {

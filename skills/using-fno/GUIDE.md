@@ -112,9 +112,11 @@ A harness can also launch its own way. The [native launch table](../../docs/HARN
 
 **File the node, never ask first.** Work worth tracking gets a node. Run `fno backlog find "<topic>"` first. No live hit means `fno backlog idea` now, never a question. A duplicate costs one `fno backlog update`. A missed node costs the work. Give `--audience` only as the user or the plan names it, else `--audience ask`.
 
-**Relay compression contract.** Agent-authored `fno mail send`, `fno mail reply`, `fno mux pane send` are handoffs: 80 words or fewer, outcome, reason, next action. Keep terms, commands, errors, numbers, negation exact. A stop, resume or scope change starts the body with `control:`. A format the user asks for wins.
-
 **Verified facts only.** State facts verified this turn, each with its footnote: a file:line, a command output, or a source link. Before "cannot", name each other route tried. A refusal from one tool is a fact about that tool, never the task. Worked examples: `skills/verify-footnotes/SKILL.md`.
+
+## Relay compression contract
+
+Agent-authored `fno mail send`, `fno mail reply`, `fno mux pane send` are handoffs: 80 words or fewer, outcome, reason, next action. Keep terms, commands, errors, numbers, negation exact. A stop, resume or scope change starts the body with `control:`. A format the user asks for wins. A tracked or governed session gets this text alongside `## Tracked work`'s own. This is its own topic, so a reader who needs only the mail contract, such as `skills/mail/SKILL.md`, never lands on the filing rule above.
 
 ## Turn tracking on
 

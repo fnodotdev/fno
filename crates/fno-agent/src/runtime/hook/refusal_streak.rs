@@ -48,15 +48,19 @@ pub fn run(_args: &[String]) -> i32 {
     0
 }
 
-/// The PreToolUse half: a refusal when this exact shape sits parked.
+/// The PreToolUse half: a refusal when this exact shape sits parked. The
+/// ledger gate runs first and costs nothing beyond a file read; `chosen`
+/// opens SQLite on a mapped repo with no id, so it runs only once the gate
+/// has already decided a refusal is owed.
 pub(super) fn judge_pre(payload: &Value) -> Option<String> {
     let (cwd, session, command) = parts(payload)?;
     let key = shape_key(&cwd, &command);
+    let (count, preview_text) = park_entry(&ledger_path(&cwd, &session), now_secs(), &key)?;
     let tracked = matches!(
         crate::backlog::tracking::chosen(&cwd),
         crate::backlog::tracking::Choice::On
     );
-    park_reason(&ledger_path(&cwd, &session), now_secs(), &key, tracked)
+    Some(park_message(count, &preview_text, tracked))
 }
 
 /// A stop that returned `ask` leaves its shape and guards here. PostToolUse
@@ -363,6 +367,14 @@ fn record_at(path: &Path, now: u64, key: &str, failed: bool, digest: &str, previ
 /// threshold, otherwise None. `tracked` names `fno backlog idea` only in a
 /// project that chose tracking; the parking itself does not change.
 fn park_reason(path: &Path, now: u64, key: &str, tracked: bool) -> Option<String> {
+    let (count, preview_text) = park_entry(path, now, key)?;
+    Some(park_message(count, &preview_text, tracked))
+}
+
+/// The ledger gate alone: whether this shape sits parked, and if so, its
+/// count and command preview. No tracking read - `judge_pre` computes
+/// `tracked` only once this answers `Some`.
+fn park_entry(path: &Path, now: u64, key: &str) -> Option<(u64, String)> {
     let entries = load(path);
     let entry = entries.get(key)?;
     let count = entry.get("count").and_then(Value::as_u64)?;
@@ -373,15 +385,20 @@ fn park_reason(path: &Path, now: u64, key: &str, tracked: bool) -> Option<String
     let preview_text = entry
         .get("preview")
         .and_then(Value::as_str)
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .to_string();
+    Some((count, preview_text))
+}
+
+fn park_message(count: u64, preview_text: &str, tracked: bool) -> String {
     let way_out = if tracked {
         "Park the action: file the blocker (`fno backlog idea \"<what is blocked and why>\"`) or mail your lead (`fno mail send <lead>`), then move to other work."
     } else {
         "Park the action: report the blocker to the user or mail your lead, then move to other work."
     };
-    Some(format!(
+    format!(
         "[fno refusal-streak] `{preview_text}` already failed with the identical result {count} times in this session; the third unchanged attempt is parked. Retrying it cannot succeed while the answer stays identical. {way_out} A changed command is judged fresh."
-    ))
+    )
 }
 
 #[cfg(test)]

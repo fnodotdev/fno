@@ -108,10 +108,20 @@ path, table = sys.argv[1], sys.argv[2]
 try:
     conn = sqlite3.connect(path)
     n = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-except Exception:
-    n = 0
-print(n)
+    print(n)
+except Exception as e:
+    # Never 0 for a real query failure: a missing db is already handled
+    # above by its own literal 0, so an exception here is the database
+    # existing but the read failing (bad schema, locked file). Printing a
+    # fake 0 would make a before/after count comparison pass by accident.
+    print(f"ERR:{e}")
 PY
+}
+
+# A captured table_count answer that is not a plain integer is a query
+# failure, never a legitimate zero: fail loud instead of comparing it.
+require_count() { # label value
+    [[ "$2" =~ ^[0-9]+$ ]] || fail "$1: table_count answered '$2', not a count (query failed)"
 }
 
 # --- join markers, written directly: is_joined() only checks existence,
@@ -160,6 +170,31 @@ run_session_start() { # sbx repo sid
       HOME="$sbx" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" FNO_HOOK_CONTEXT=1 \
       FNO_HARNESS=claude FNO_AGENT_BIN="$AGENTS_BIN" CLAUDE_CODE_SESSION_ID="$sid" \
       bash "$REPO_ROOT/hooks/session-start-using-fno.sh" <<<"$payload" )
+}
+
+join_prompt_payload() {
+    python3 -c 'import json,sys; print(json.dumps({"session_id":sys.argv[1],"cwd":sys.argv[2],"prompt":sys.argv[3],"hook_event_name":"UserPromptSubmit"}))' "$1" "$2" "$3"
+}
+
+# An ordinary, non-governed join prompt (never target/lead/blueprint/
+# execute, so it never escalates a marker past Adopting on its own).
+run_join_prompt() { # sbx repo sid
+    local sbx="$1" repo="$2" sid="$3"
+    local payload
+    payload="$(join_prompt_payload "$sid" "$repo" "/fno:mail check status")"
+    ( cd "$repo" && \
+      HOME="$sbx" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" FNO_HOOK_CONTEXT=1 \
+      FNO_HARNESS=claude FNO_AGENT_BIN="$AGENTS_BIN" CLAUDE_CODE_SESSION_ID="$sid" \
+      bash "$REPO_ROOT/hooks/session-join-prompt.sh" <<<"$payload" )
+}
+
+# No hook answer, from any surface, ever orders a filing outside tracked work.
+assert_no_filing_text() { # name context out
+    local name="$1" context="$2" out="$3"
+    [[ "$out" != *"File the node, never ask first"* ]] \
+        || fail "$name: $context carried the filing rule: $out"
+    [[ "$out" != *"backlog idea"* ]] \
+        || fail "$name: $context ordered a filing: $out"
 }
 
 # --- a registered-but-not-live recipient, for the mail cases ----------------
@@ -213,11 +248,25 @@ assert_untracked_case() { # name setup_fn
     local skill_before
     skill_before="$(skill_digest "$repo")"
 
-    "$setup_fn" "$sbx" "$repo" "$sid"
-
+    # Baseline BEFORE the trigger, not after: some triggers (a real `fno
+    # mail send`/`reply`) are themselves capable of writing graph rows, and
+    # a baseline taken after the trigger would bake a trigger-caused row
+    # into n0/c0, hiding the exact regression this script exists to catch.
     local n0 c0
     n0="$(table_count "$(db_path "$sbx")" nodes)"
+    require_count "$name: n0" "$n0"
     c0="$(table_count "$(db_path "$sbx")" claims)"
+    require_count "$name: c0" "$c0"
+
+    "$setup_fn" "$sbx" "$repo" "$sid"
+
+    local n_after_setup c_after_setup
+    n_after_setup="$(table_count "$(db_path "$sbx")" nodes)"
+    require_count "$name: n_after_setup" "$n_after_setup"
+    c_after_setup="$(table_count "$(db_path "$sbx")" claims)"
+    require_count "$name: c_after_setup" "$c_after_setup"
+    [[ "$n_after_setup" == "$n0" ]] || fail "$name: the trigger itself moved node count $n0 -> $n_after_setup"
+    [[ "$c_after_setup" == "$c0" ]] || fail "$name: the trigger itself moved claim count $c0 -> $c_after_setup"
 
     do_edit "$repo"
     local transcript="$sbx/transcript.jsonl"
@@ -230,7 +279,9 @@ assert_untracked_case() { # name setup_fn
     local skill_after n1 c1
     skill_after="$(skill_digest "$repo")"
     n1="$(table_count "$(db_path "$sbx")" nodes)"
+    require_count "$name: n1" "$n1"
     c1="$(table_count "$(db_path "$sbx")" claims)"
+    require_count "$name: c1" "$c1"
 
     [[ "$rc" -eq 0 ]] || fail "$name: the Stop hook exited $rc, expected 0 (allow): $out"
     [[ "$out" != *'"decision":"block"'* ]] || fail "$name: the Stop hook blocked the turn: $out"
@@ -239,17 +290,41 @@ assert_untracked_case() { # name setup_fn
     [[ "$c1" == "$c0" ]] || fail "$name: claim count moved $c0 -> $c1"
     [[ "$skill_before" == "$skill_after" ]] || fail "$name: the third-party skill file changed"
     pass "$name: allows, orders no filing, leaves nodes and claims at $n0/$c0"
+
+    # SessionStart and the join hook, in this same untracked session: no
+    # surface hands out the filing rule just because tracking is off.
+    local ss_out
+    ss_out="$(run_session_start "$sbx" "$repo" "$sid")"
+    assert_no_filing_text "$name" "SessionStart" "$ss_out"
+    pass "$name: SessionStart carries no filing order"
+
+    local join_out
+    join_out="$(run_join_prompt "$sbx" "$repo" "$sid")"
+    assert_no_filing_text "$name" "the join hook" "$join_out"
+    pass "$name: the join hook carries no filing order"
 }
 
 # --- the two tracked triggers: the filing rule arrives, one ask = one row --
 
-assert_tracked_case() { # name setup_fn
-    local name="$1" setup_fn="$2"
+assert_tracked_case() { # name setup_fn [pre_untracked]
+    local name="$1" setup_fn="$2" pre_untracked="${3:-}"
     local sbx repo sid
     sbx="$(new_sbx)"
     repo="$sbx/repo"
     sid="sess-$name"
     make_repo "$repo"
+
+    # Finding 1 (scarlett's review of PR 1747): a session that starts
+    # untracked and only later turns governed must still get the filing
+    # rule, not find the once-per-session stamp already spent on nothing.
+    # Exercise that transition for real, before the trigger that turns this
+    # session governed or tracked ever runs.
+    if [[ -n "$pre_untracked" ]]; then
+        local pre_out
+        pre_out="$(run_session_start "$sbx" "$repo" "$sid")"
+        assert_no_filing_text "$name" "the pre-trigger SessionStart" "$pre_out"
+        pass "$name: starts untracked with no filing order before the trigger"
+    fi
 
     "$setup_fn" "$sbx" "$repo" "$sid"
 
@@ -259,8 +334,18 @@ assert_tracked_case() { # name setup_fn
         || fail "$name: SessionStart did not carry the tracked-work filing rule: $start_out"
     pass "$name: SessionStart carries the tracked-work filing rule"
 
+    # The section arrives once: a second SessionStart in the same session,
+    # no compaction between, must not repeat it - otherwise this assertion
+    # could never fail even if every SessionStart handed it out.
+    local repeat_out
+    repeat_out="$(run_session_start "$sbx" "$repo" "$sid")"
+    [[ "$repeat_out" != *"File the node, never ask first"* ]] \
+        || fail "$name: the tracked section arrived twice with no compaction between: $repeat_out"
+    pass "$name: the tracked section arrives once, not on every SessionStart"
+
     local n0
     n0="$(table_count "$(db_path "$sbx")" nodes)"
+    require_count "$name: n0" "$n0"
     do_edit "$repo"
     local transcript="$sbx/transcript.jsonl"
     write_transcript "$transcript" "u-$name-1" "$PROMPT_TEXT"
@@ -276,6 +361,7 @@ assert_tracked_case() { # name setup_fn
         --done-means "totals round correctly" --difficulty low >/dev/null 2>&1 )
     local n1
     n1="$(table_count "$(db_path "$sbx")" nodes)"
+    require_count "$name: n1" "$n1"
     [[ "$n1" -eq $((n0 + 1)) ]] \
         || fail "$name: one asked-for filing should leave exactly one row, got $n0 -> $n1"
     pass "$name: one asked-for filing leaves exactly one row ($n0 -> $n1)"
@@ -285,8 +371,11 @@ assert_tracked_case() { # name setup_fn
 
 setup_install() {
     local sbx="$1"
-    ( HOME="$sbx" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" FNO_HARNESS=claude \
-        "$FNO_BIN" config setup run --yes --once --json >/dev/null 2>&1 ) || true
+    local out rc
+    out="$( HOME="$sbx" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" FNO_HARNESS=claude \
+        "$FNO_BIN" config setup run --yes --once --json 2>&1 )"
+    rc=$?
+    [[ "$rc" -eq 0 ]] || fail "setup_install: fno config setup run failed (rc=$rc): $out"
 }
 
 case_install() {
@@ -376,9 +465,13 @@ case_mail_skill() {
 }
 
 setup_managed() {
-    local repo="$2"
+    local sbx="$1" repo="$2" sid="$3"
     mkdir -p "$repo/.fno"
     printf '[project]\nid = "demo"\n' >"$repo/.fno/config.toml"
+    # AC2-HP names "a joined session in a managed project": the tracked
+    # section requires a joined session regardless of chosen(), so this
+    # case joins the ordinary way, an fno command, before SessionStart.
+    write_marker "$sbx" "$sid" "command"
 }
 
 case_managed() {
@@ -391,7 +484,7 @@ setup_governed() {
 }
 
 case_governed() {
-    assert_tracked_case "governed" setup_governed
+    assert_tracked_case "governed" setup_governed 1
 }
 
 # --- run every case -----------------------------------------------------

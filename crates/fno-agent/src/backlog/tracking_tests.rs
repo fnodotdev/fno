@@ -207,4 +207,32 @@ fn chosen_reads_the_eight_cases_right() {
             "a work-map row whose project has a node with a pull request turns tracking on"
         );
     }
+
+    // 9. A dotfiles HOME: the home folder is itself a git repo, and its
+    // global `.fno/config.toml` carries `backlog.id_prefix` the way `fno
+    // config setup` writes it. A plain subfolder with no `.git` of its own
+    // resolves its main-checkout root to HOME itself; that must not make
+    // the global file read as that subfolder's repo config (D4258: install
+    // never turns tracking on).
+    if git_available() {
+        let home_repo = tmp("dotfiles-home");
+        git(&home_repo, &["init", "-q"]);
+        git(&home_repo, &["config", "user.email", "t@t"]);
+        git(&home_repo, &["config", "user.name", "t"]);
+        git(&home_repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        std::fs::create_dir_all(home_repo.join(".fno")).unwrap();
+        std::fs::write(
+            home_repo.join(".fno").join("config.toml"),
+            "[backlog]\nid_prefix = \"demo\"\n",
+        )
+        .unwrap();
+        let _home = crate::claims::EnvVarGuard::set("HOME", home_repo.to_str().unwrap());
+        let sub = home_repo.join("projects").join("plain-repo");
+        std::fs::create_dir_all(&sub).unwrap();
+        assert_eq!(
+            chosen(&sub),
+            Choice::Off,
+            "a subfolder of a dotfiles HOME repo must not read the global config as its own"
+        );
+    }
 }

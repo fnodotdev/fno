@@ -112,7 +112,7 @@ pub(super) fn using_fno(event: &str, join: bool, trigger: &str, raw: &str) -> i3
     } else {
         check_due(&harness, &sid, transcript, compacted)
     };
-    let tracked_text = tracked_section(&root, &harness, &sid, transcript, &payload);
+    let tracked_text = tracked_section(&root, &harness, &sid, transcript, &payload, compacted);
     if !due {
         // The detached context pass replays this leg and drops its answer, so
         // it must not spend the once-only line.
@@ -301,28 +301,40 @@ fn tracked_wrap(addition: &str) -> String {
 }
 
 /// Whether this due check owes the tracked-work section, and if so, what it
-/// says. Reads `tracking::chosen`/`governed` only when the tracked-work
-/// lesson is itself due (its own stamp, independent of the stub's), so an
-/// ordinary prompt in an already-taught session pays no extra read. On
-/// `Unreadable`, the stub gets one visible-miss line and the lesson is left
-/// due, so the next check retries the read instead of settling on a guess.
+/// says. Joined sessions only: an unjoined session gets no fno text at all
+/// (the stub's own rule), tracked work included. Reads `tracking::chosen`/
+/// `governed` only when the tracked-work lesson is itself due (its own
+/// stamp, independent of the stub's), so an ordinary prompt in an
+/// already-taught session pays no extra read. `compacted` forces due the
+/// way the stub's own `preamble_due_now` does: opencode, pi and agy
+/// transcripts carry no boundary shape the stamp could read otherwise.
+/// Stamps taught only when something was actually delivered, so a session
+/// that starts untracked and later turns governed or tracked still gets
+/// the section then, instead of finding the stamp already spent on nothing.
 fn tracked_section(
     root: &Path,
     harness: &str,
     sid: &str,
     transcript: Option<&str>,
     payload: &Payload,
+    compacted: bool,
 ) -> Option<String> {
     let home = crate::paths::AgentsHome::from_env();
+    let joined = crate::join_marker::is_joined(home.root(), harness, sid)
+        || env_nonempty("FNO_AGENT_SELF").is_some();
+    if !joined {
+        return None;
+    }
     let transcript = transcript.map(Path::new);
-    let due = crate::mail_teach::lesson_due_at(
-        home.root(),
-        crate::mail_teach::Lesson::TrackedWork,
-        sid,
-        transcript,
-        None,
-        false,
-    );
+    let due = compacted
+        || crate::mail_teach::lesson_due_at(
+            home.root(),
+            crate::mail_teach::Lesson::TrackedWork,
+            sid,
+            transcript,
+            None,
+            false,
+        );
     if !due {
         return None;
     }
@@ -335,7 +347,7 @@ fn tracked_section(
     let governed = crate::backlog::tracking::governed(home.root(), harness, sid, &cwd);
     let guide = std::fs::read_to_string(root.join(crate::whoami::GUIDE_REL)).unwrap_or_default();
     let addition = tracked_addition(&choice, governed, &guide);
-    if !matches!(choice, crate::backlog::tracking::Choice::Unreadable(_)) {
+    if addition.is_some() {
         crate::mail_teach::lesson_due_at(
             home.root(),
             crate::mail_teach::Lesson::TrackedWork,
@@ -348,8 +360,10 @@ fn tracked_section(
     addition
 }
 
-/// The text itself: the guide's `## Tracked work` section when tracking is
-/// chosen or the session is governed, one line naming an unreadable config,
+/// The text itself: the guide's tracked-work topic plus the relay
+/// contract's own topic when tracking is chosen or the session is
+/// governed, one line naming an unreadable config, both when a governed
+/// session's config is also unreadable (governed always wins the section),
 /// or nothing when neither applies.
 fn tracked_addition(
     choice: &crate::backlog::tracking::Choice,
@@ -357,15 +371,40 @@ fn tracked_addition(
     guide: &str,
 ) -> Option<String> {
     use crate::backlog::tracking::Choice;
-    match choice {
+    let deliver = matches!(choice, Choice::On) || governed;
+    let section = if deliver {
+        guide_tracked_text(guide)
+    } else {
+        None
+    };
+    let warning = match choice {
         Choice::Unreadable(path) => Some(format!(
             "fno could not read {}, so it treats this project as not tracked. Tell the user.",
             path.display()
         )),
-        Choice::On => crate::whoami::guide_section(guide, "tracked-work"),
-        Choice::Off if governed => crate::whoami::guide_section(guide, "tracked-work"),
-        Choice::Off => None,
+        _ => None,
+    };
+    match (section, warning) {
+        (Some(s), Some(w)) => Some(format!("{s}\n\n{w}")),
+        (Some(s), None) => Some(s),
+        (None, Some(w)) => Some(w),
+        (None, None) => None,
     }
+}
+
+/// The `## Tracked work` topic (filing rule, verified-facts rule) plus the
+/// relay contract's own `## Relay compression contract` topic, concatenated:
+/// one guide, two independently addressable sections (`skills/mail/SKILL.md`
+/// points at the latter alone), delivered together here.
+fn guide_tracked_text(guide: &str) -> Option<String> {
+    let parts: Vec<String> = [
+        crate::whoami::guide_section(guide, "tracked-work"),
+        crate::whoami::guide_section(guide, "relay-compression-contract"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 /// The answer shape each carrier reads: injectSteps (agy), `additional_context`

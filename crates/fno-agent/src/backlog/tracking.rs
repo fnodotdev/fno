@@ -79,7 +79,11 @@ fn is_home(cwd: &Path) -> bool {
 /// The repo-local config candidates only: this worktree's own `.fno`, then
 /// the main checkout's (through the same main-checkout resolver
 /// `create_cli::detect_project` uses for repo identity). Never the global
-/// `~/.fno` file - that is not a project signal.
+/// `~/.fno` file - that is not a project signal. `is_home(cwd)` alone misses
+/// a dotfiles HOME: a plain subfolder with no `.git` of its own resolves its
+/// main checkout root to HOME itself, and the global file would otherwise
+/// read as that root's repo-local config. Drop any candidate that
+/// canonicalizes to the global file, by path, however it was reached.
 fn repo_config_candidates(cwd: &Path) -> Vec<PathBuf> {
     let mut out = local_config_candidates(cwd);
     if let Some(main) = crate::paths::canonical_repo_root(cwd) {
@@ -87,7 +91,17 @@ fn repo_config_candidates(cwd: &Path) -> Vec<PathBuf> {
             out.extend(local_config_candidates(&main));
         }
     }
+    let global: Vec<PathBuf> = global_config_paths().iter().map(|p| canon(p)).collect();
+    out.retain(|p| !global.contains(&canon(p)));
     out
+}
+
+/// The global config's own two candidate spellings (config.toml preferred,
+/// settings.yaml legacy), the same file `door_global_path` names for the
+/// ordinary settings chain - never a project signal here.
+fn global_config_paths() -> Vec<PathBuf> {
+    let yaml = super::settings::door_global_path();
+    vec![yaml.with_file_name("config.toml"), yaml]
 }
 
 fn local_config_candidates(dir: &Path) -> Vec<PathBuf> {

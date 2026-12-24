@@ -676,7 +676,7 @@ fn door_canonical_root(root: &std::path::Path) -> Option<PathBuf> {
 
 /// config_cli::global_settings_path: FNO_GLOBAL_SETTINGS_PATH when set, else
 /// ~/.fno/settings.yaml.
-fn door_global_path() -> PathBuf {
+pub(crate) fn door_global_path() -> PathBuf {
     match std::env::var_os("FNO_GLOBAL_SETTINGS_PATH") {
         Some(v) if !v.is_empty() => PathBuf::from(v),
         _ => match std::env::var_os("HOME") {
