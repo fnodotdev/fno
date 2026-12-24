@@ -90,7 +90,7 @@ fn lease(session: &str) -> Option<String> {
         Err(error) => Some(unread("its park", error)),
         Ok(parks) => parks
             .iter()
-            .any(|park| park.session_id == session)
+            .any(|park| park.is(session))
             .then(|| "it is parked on a person".to_string()),
     }
 }

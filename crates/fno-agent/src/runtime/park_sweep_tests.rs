@@ -267,7 +267,12 @@ fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
     };
     let now_ms = now.timestamp_millis() + 1_000;
     run_pass_with(&home, now_ms, &mut runner).unwrap();
-    assert_eq!(current_parks(&home, now_ms).unwrap().len(), 2);
+    let parks = current_parks(&home, now_ms).unwrap();
+    assert_eq!(parks.len(), 2);
+    assert!(
+        parks.iter().any(|park| park.is("s-worker")),
+        "a park answers to the id its session had before it resumed"
+    );
     stage(
         &questions,
         json!({"ts": at(1), "type": CLOSED_EVENT, "source": "target", "data": {

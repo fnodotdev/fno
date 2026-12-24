@@ -75,7 +75,7 @@ pub(crate) struct Park {
 
 impl Park {
     /// Whether `id` names this session, now or before it resumed.
-    fn is(&self, id: &str) -> bool {
+    pub(crate) fn is(&self, id: &str) -> bool {
         self.session_id == id || self.former.iter().any(|old| old == id)
     }
 }
