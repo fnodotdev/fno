@@ -21,6 +21,8 @@ mod gateway_acts;
 #[cfg(feature = "web")]
 mod gateway_bridge;
 #[cfg(feature = "app")]
+pub mod gateway_dial;
+#[cfg(feature = "app")]
 pub mod gateway_link;
 #[cfg(feature = "web")]
 mod gateway_reads;

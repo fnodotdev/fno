@@ -366,6 +366,7 @@ impl Poller {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::window::MainView;
 
     #[test]
     fn the_token_count_reads_only_while_hq_shows_in_an_active_window() {
@@ -382,5 +383,13 @@ mod tests {
         gate.set_on_screen(true);
         gate.close();
         assert!(stopped() && !gate.wait(Instant::now()));
+
+        // A switch to a remote host ends the poll. The next one counts again.
+        let mut page = crate::hq_page::State::default();
+        page.allow_count();
+        page.gate(MainView::Orchestration).close();
+        let next = page.gate(MainView::Orchestration);
+        next.set(|s| s.active = true);
+        assert!(next.wait(Instant::now()));
     }
 }

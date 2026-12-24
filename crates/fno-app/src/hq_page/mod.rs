@@ -96,18 +96,26 @@ pub(crate) struct State {
     placed: Rc<RefCell<Scene>>,
     /// Holds the token count while HQ is off screen.
     gate: Arc<CountGate>,
+    /// The token count may read the user's transcripts.
+    may_count: bool,
 }
 
 impl State {
-    /// The token count's gate, set for the view the window opens on.
-    pub(crate) fn gate(&self, view: MainView) -> Arc<CountGate> {
+    /// A new gate for a new poll, set for the view on screen. The poll before
+    /// it closed its own for good, as a switch to a remote host does.
+    pub(crate) fn gate(&mut self, view: MainView) -> Arc<CountGate> {
+        self.gate = Arc::default();
+        if self.may_count {
+            self.gate.allow();
+        }
         self.gate.set_on_screen(view == MainView::Orchestration);
         self.gate.clone()
     }
 
     /// Let the token count read the user's transcripts. A shot never calls
     /// this: its world must not read the user's files.
-    pub(crate) fn allow_count(&self) {
+    pub(crate) fn allow_count(&mut self) {
+        self.may_count = true;
         self.gate.allow();
     }
 

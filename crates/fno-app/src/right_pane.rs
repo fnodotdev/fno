@@ -132,7 +132,8 @@ impl PanelAct {
 
 /// Whether the panel takes a column in this view.
 pub fn mounted(root: &Root) -> bool {
-    root.right.saved.open
+    root.watching_host().is_none()
+        && root.right.saved.open
         && matches!(
             root.main,
             MainView::Chat | MainView::Terminal | MainView::Diff
@@ -511,6 +512,9 @@ fn tidy_path(p: &str) -> String {
 pub fn start(cx: &mut Context<Root>) -> Task<()> {
     cx.spawn(async move |this, cx| loop {
         let want = this.update(cx, |root, _| {
+            if root.watching_host().is_some() {
+                return None;
+            }
             let views: Vec<String> = root
                 .right
                 .saved

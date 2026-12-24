@@ -16,6 +16,8 @@ use fno::proto::chat_event::SessionKey;
 /// current, and both quit paths, the quit shortcut and the red close
 /// button, write it beside the window's live frame to the state file.
 pub(super) struct UiState {
+    pub(super) remote_host: Option<String>,
+    pub(super) remote_session: Option<String>,
     pub(super) view: MainView,
     pub(super) folds: HashSet<String>,
     pub(super) group_by: GroupBy,
@@ -37,6 +39,10 @@ pub(super) fn record_ui_state(root: &Root, cx: &mut App) {
         return;
     }
     let ui = cx.global_mut::<UiState>();
+    ui.remote_host = root.watching_host().map(str::to_owned);
+    ui.remote_session = root
+        .watching_host()
+        .map(|_| root.target.session().to_owned());
     ui.view = root.main;
     ui.folds = root.folds.clone();
     ui.group_by = root.group_by;
@@ -60,6 +66,8 @@ pub(super) fn persist_window_state(window: &Window, cx: &mut App) {
         WindowBounds::Fullscreen(b) => (super::app_state::SavedMode::Fullscreen, b),
     };
     let state = super::app_state::AppState {
+        remote_host: ui.remote_host.clone(),
+        remote_session: ui.remote_session.clone(),
         version: super::app_state::STATE_VERSION,
         view: ui.view,
         bounds: super::app_state::SavedBounds {

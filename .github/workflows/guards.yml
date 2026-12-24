@@ -898,6 +898,13 @@ jobs:
           SKILL_EVALS_BASE_SHA: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: bash scripts/ci/check-skill-has-evals.sh
 
+      # The runner of the skill cases refuses a paid lane. The stub run proves
+      # each refusal and starts no worker.
+      - name: Skill cases run only on our own network (self-test)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash scripts/ops/run-skill-cases.sh --self-test
+
       # The growth-studio pack declares its scenarios in plugin.yaml, and pack
       # verification only checks that each command is runnable - it never
       # executes one. So the pack's own behavior assertions ran nowhere, and a

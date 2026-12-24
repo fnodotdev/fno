@@ -9,6 +9,9 @@ struct Args {
     /// The mux session to attach to (default: FNO_SERVER, then `default`).
     #[arg(long)]
     session: Option<String>,
+    /// Watch a paired remote host.
+    #[arg(long)]
+    remote: Option<String>,
     /// The terminal font family. Overrides `app.font` in the global
     /// config, which the Settings page writes.
     #[arg(long)]
@@ -222,6 +225,12 @@ fn parse_size(s: &str) -> Result<(f32, f32), std::num::ParseFloatError> {
 /// The --shot-ui values.
 #[derive(clap::ValueEnum, Clone)]
 enum ShotUi {
+    RemoteHosts,
+    RemoteCode,
+    RemoteChat,
+    RemoteTerminal,
+    RemoteOldServer,
+    RemoteReconnect,
     /// The first agent's row menu, opened as a right-click opens it.
     RowMenu,
     /// The same menu for an agent that carries a node.
@@ -303,6 +312,12 @@ fn main() {
             }),
             tap: args.shot_tap.as_deref().and_then(parse_point),
             ui: args.shot_ui.map(|u| match u {
+                ShotUi::RemoteHosts => fno_app::UiShot::RemoteHosts,
+                ShotUi::RemoteCode => fno_app::UiShot::RemoteCode,
+                ShotUi::RemoteChat => fno_app::UiShot::RemoteChat,
+                ShotUi::RemoteTerminal => fno_app::UiShot::RemoteTerminal,
+                ShotUi::RemoteOldServer => fno_app::UiShot::RemoteOldServer,
+                ShotUi::RemoteReconnect => fno_app::UiShot::RemoteReconnect,
                 ShotUi::RowMenu => fno_app::UiShot::RowMenu,
                 ShotUi::RowMenuNode => fno_app::UiShot::RowMenuNode,
                 ShotUi::TabRename => fno_app::UiShot::TabRename,
@@ -344,6 +359,7 @@ fn main() {
     };
     std::process::exit(fno_app::run(fno_app::Options {
         session: args.session,
+        remote: args.remote,
         font: args.font,
         font_size: args.font_size,
         probe: args.probe,

@@ -1028,6 +1028,8 @@ fn shot(args: &crate::cli_args::AppShotArgs) -> i32 {
     };
     let mut server_cmd = world_cmd(&world.root, &front);
     server_cmd
+        .env("SHELL", "/bin/sh")
+        .env("PS1", "demo$ ")
         .args(["mux", "server", "--server", "default"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
