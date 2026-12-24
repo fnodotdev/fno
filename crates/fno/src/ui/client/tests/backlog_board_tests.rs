@@ -987,14 +987,22 @@ fn facet_rows() {
     assert!(lines.iter().any(|l| l.text.contains("Project: any")));
 
     let mut inputs = board_inputs();
-    inputs.scope = crate::backlog_view::parse_board_scope("fno");
+    inputs.scope = crate::backlog_view::parse_board_scope("payments");
     let mut scoped = board_with(inputs);
     let bar = |b: &BoardView| filter_bar_lines(b, b.body.as_ref().unwrap(), 120);
     let lines = bar(&scoped);
     assert!(lines
         .iter()
-        .any(|l| l.text.contains("Scope: fno + unscoped")));
-    assert!(!lines.iter().any(|l| l.text.contains("Project: any")));
+        .any(|l| l.text.contains("Project: payments + no project")));
+    assert!(!lines
+        .iter()
+        .any(|l| l.text.contains("Scope:") || l.text.contains("unscoped")));
+
+    scoped.inputs.as_mut().unwrap().scope = crate::backlog_view::parse_board_scope(",");
+    rederive(&mut scoped);
+    assert!(bar(&scoped)
+        .iter()
+        .any(|l| l.text.contains("Project: no project")));
 
     scoped.query.sets.insert("project", vec!["other".into()]);
     rederive(&mut scoped);
