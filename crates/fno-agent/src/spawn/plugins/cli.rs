@@ -443,7 +443,8 @@ fn list(ctx: &Ctx) -> i32 {
                 row
             })
             .collect();
-        emit_json(&envelope(json!({"packs": packs})));
+        let shipped = shipped_packs(&registry);
+        emit_json(&envelope(json!({"packs": packs, "shipped": shipped})));
         return 0;
     }
     if registry.packs.is_empty() {
@@ -600,6 +601,100 @@ pub(crate) fn ui_rows(pack: &super::registry::InstalledPack) -> serde_json::Map<
     out.insert("mods".into(), json!(mods));
     out.insert("layouts".into(), json!(layouts));
     out
+}
+
+/// A pack this Mac has not installed, offered under Available because its
+/// own manifest declares a mod or a layout. Read from the plugin's own
+/// shipped tree (`plugin_install::stage_parent()`), not the registry: a
+/// fresh Mac's `packs` array is empty (AC11-HP), so this is the one row a
+/// zero-pack machine has to press.
+fn shipped_packs(registry: &super::registry::Registry) -> Vec<Value> {
+    let active: std::collections::HashSet<&str> =
+        registry.packs.iter().map(|p| p.pack_id.as_str()).collect();
+    let root = crate::spawn::plugin_install::stage_parent()
+        .join(crate::spawn::pack_profile::Profile::Full.stage_dir())
+        .join("plugins");
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Value> = entries
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| {
+            let dir = entry.path();
+            let manifest = load_manifest(&dir).ok()?;
+            (!active.contains(manifest.id.as_str()) && offerable(&manifest))
+                .then(|| shipped_row(&dir, &manifest))
+        })
+        .collect();
+    out.sort_by(|a, b| a["pack_id"].as_str().cmp(&b["pack_id"].as_str()));
+    out
+}
+
+/// A blanket "turn it on" press never asks the code-mod confirm first, so a
+/// pack offered here may run no code and reach no agent (skill, role,
+/// workflow or bundled subagent) - only mods and layouts, and at least one.
+fn offerable(manifest: &super::manifest::PackManifest) -> bool {
+    let has_ui = !manifest.mods.is_empty() || !manifest.layouts.is_empty();
+    let reaches_agents = !manifest.agents.is_empty()
+        || !manifest.roles.is_empty()
+        || !manifest.skills.is_empty()
+        || !manifest.workflows.is_empty();
+    let runs_code = manifest.mods.iter().any(|m| m.runs_code());
+    has_ui && !reaches_agents && !runs_code
+}
+
+fn shipped_row(dir: &Path, manifest: &super::manifest::PackManifest) -> Value {
+    let abs = |rel: &str| {
+        super::resolve_path(&dir.join(rel))
+            .to_string_lossy()
+            .into_owned()
+    };
+    let mods: Vec<Value> = manifest
+        .mods
+        .iter()
+        .map(|m| {
+            let kind = match m.render() {
+                Some(super::ui::Render::Run(_)) => "run",
+                Some(super::ui::Render::Feed(_)) => "feed",
+                Some(super::ui::Render::Native(_)) => "native",
+                Some(super::ui::Render::View(_)) => "view",
+                None => "invalid",
+            };
+            json!({
+                "id": m.id,
+                "title": m.title,
+                "summary": m.summary,
+                "preview": abs(&m.preview),
+                "recipe": abs(&m.recipe),
+                "kind": kind,
+                "runs_code": m.runs_code(),
+                "enabled": false,
+            })
+        })
+        .collect();
+    let layouts: Vec<Value> = manifest
+        .layouts
+        .iter()
+        .map(|l| {
+            json!({
+                "id": l.id,
+                "title": l.title,
+                "summary": l.summary,
+                "preview": abs(&l.preview),
+                "recipe": abs(&l.recipe),
+                "enabled": false,
+                "tree": l.tree,
+                "slots": l.slots,
+            })
+        })
+        .collect();
+    json!({
+        "pack_id": manifest.id,
+        "dir": dir.to_string_lossy(),
+        "mods": mods,
+        "layouts": layouts,
+    })
 }
 
 /// `remove PACK_ID`: the Uninstall the Mods page offers. A pack with a

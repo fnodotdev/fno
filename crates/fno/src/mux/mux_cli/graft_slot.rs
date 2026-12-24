@@ -25,6 +25,38 @@ pub(super) fn parse_graft_slot(s: &str) -> Result<LayoutBinding, String> {
     }
 }
 
+/// Why `resolve_spec` could not build a graft spec (R6: a caller matches a
+/// variant, `layout_graft_cli` only ever prints it).
+pub(super) enum SpecProblem {
+    Combined(&'static str),
+    NeedsOne,
+    FewSlots,
+    Template(crate::templates::TemplateError),
+    SpecFile(String),
+    LayoutRead(crate::plugins_feed::ReadFailed),
+    LayoutOff(String),
+}
+
+impl std::fmt::Display for SpecProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Combined(with) => write!(f, "{with} cannot combine with the others"),
+            Self::NeedsOne => write!(
+                f,
+                "needs --template <name> (+ --slot ...), --spec <file>, or --layout <pack>/<id>"
+            ),
+            Self::FewSlots => write!(f, "a graft needs at least two --slot bindings"),
+            Self::Template(e) => write!(f, "{e}"),
+            Self::SpecFile(e) => write!(f, "{e}"),
+            Self::LayoutRead(e) => write!(f, "{e}"),
+            Self::LayoutOff(target) => write!(
+                f,
+                "{target} is off; turn it on with `fno config plugin enable {target}`"
+            ),
+        }
+    }
+}
+
 /// Build the graft spec from exactly one of `--spec <file>`,
 /// `--template <name>` (with >=2 `--slot`), or `--layout <pack>/<id>`. A
 /// combination of more than one, too few slots for a template, an unreadable
@@ -35,31 +67,29 @@ pub(super) fn resolve_spec(
     template: Option<crate::proto::TemplateName>,
     slot_bindings: Vec<LayoutBinding>,
     layout_target: Option<String>,
-) -> Result<AnchoredLayoutSpec, String> {
+) -> Result<AnchoredLayoutSpec, SpecProblem> {
     use crate::templates::template_to_tree;
 
     if let Some(target) = layout_target {
         if spec_file.is_some() || template.is_some() || !slot_bindings.is_empty() {
-            return Err("--layout cannot combine with --spec/--template/--slot".into());
+            return Err(SpecProblem::Combined("--layout"));
         }
         return pack_layout_spec(&target);
     }
     if let Some(f) = spec_file {
         if template.is_some() || !slot_bindings.is_empty() {
-            return Err("--spec cannot combine with --template/--slot".into());
+            return Err(SpecProblem::Combined("--spec"));
         }
-        return super::load_anchored_spec_file(&f);
+        return super::load_anchored_spec_file(&f).map_err(SpecProblem::SpecFile);
     }
     let Some(t) = template else {
-        return Err(
-            "needs --template <name> (+ --slot ...), --spec <file>, or --layout <pack>/<id>".into(),
-        );
+        return Err(SpecProblem::NeedsOne);
     };
     if slot_bindings.len() < 2 {
-        return Err("a graft needs at least two --slot bindings".into());
+        return Err(SpecProblem::FewSlots);
     }
     let names: Vec<String> = (0..slot_bindings.len()).map(|i| format!("s{i}")).collect();
-    let tree = template_to_tree(t, &names).map_err(|e| e.to_string())?;
+    let tree = template_to_tree(t, &names).map_err(SpecProblem::Template)?;
     let slots = names
         .into_iter()
         .zip(slot_bindings)
@@ -75,12 +105,10 @@ pub(super) fn resolve_spec(
 /// Read `pack/id`'s layout row fresh from `ls --json` and turn it into the
 /// spec a graft sends. Refuses an off layout with the command that turns it
 /// on, and an unknown `pack/id` with the reader's own "no layout" message.
-fn pack_layout_spec(target: &str) -> Result<AnchoredLayoutSpec, String> {
-    let row = crate::plugins_feed::find_layout(target).map_err(|e| e.to_string())?;
+fn pack_layout_spec(target: &str) -> Result<AnchoredLayoutSpec, SpecProblem> {
+    let row = crate::plugins_feed::find_layout(target).map_err(SpecProblem::LayoutRead)?;
     if !row.enabled {
-        return Err(format!(
-            "{target} is off; turn it on with `fno config plugin enable {target}`"
-        ));
+        return Err(SpecProblem::LayoutOff(target.to_string()));
     }
     let pack = target.split_once('/').map_or(target, |(pack, _)| pack);
     Ok(layout_to_anchored_spec(pack, &row.tree, &row.slots))
@@ -217,7 +245,8 @@ mod tests {
             vec![LayoutBinding::Shell, LayoutBinding::Shell],
             Some("fno-panels/review-desk".into()),
         )
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("--layout cannot combine"), "{err}");
 
         let err = resolve_spec(
@@ -226,13 +255,16 @@ mod tests {
             Vec::new(),
             Some("fno-panels/review-desk".into()),
         )
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("--layout cannot combine"), "{err}");
     }
 
     #[test]
     fn pack_layout_names_both_no_template_and_no_spec_in_its_usage_error() {
-        let err = resolve_spec(None, None, Vec::new(), None).unwrap_err();
+        let err = resolve_spec(None, None, Vec::new(), None)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("--spec"), "{err}");
         assert!(err.contains("--layout"), "{err}");
     }

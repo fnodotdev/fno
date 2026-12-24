@@ -260,6 +260,38 @@ pub fn parse_installed(
         .collect())
 }
 
+/// A pack offered under Available because this Mac has not installed it:
+/// its own mods and layouts, read straight from the shipped plugin tree
+/// (AC11-HP). `dir` is what `config plugin activate` takes.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Shipped {
+    pub pack_id: String,
+    pub dir: String,
+    #[serde(default)]
+    pub mods: Vec<Component>,
+    #[serde(default)]
+    pub layouts: Vec<Component>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ShippedListing {
+    #[serde(default)]
+    shipped: Vec<Shipped>,
+}
+
+/// Parse the `shipped` array a fresh `ls --json` carries alongside `packs`.
+pub fn parse_shipped(read: Result<Vec<u8>, ReadFailed>) -> Result<Vec<Shipped>, ReadFailed> {
+    let bytes = read?;
+    let listing: ShippedListing = serde_json::from_slice(&bytes)
+        .map_err(|e| ReadFailed(format!("fno {} printed no listing: {e}", LS.join(" "))))?;
+    Ok(listing.shipped)
+}
+
+/// Turn a shipped pack on through `config plugin activate <dir>`.
+pub fn activate(dir: &str) -> Result<(), ReadFailed> {
+    fno_json(&["config", "plugin", "activate", dir]).map(|_| ())
+}
+
 /// Read and parse `gallery --json`.
 pub fn read_gallery() -> Result<Vec<Published>, ReadFailed> {
     fno_read_json(&GALLERY).and_then(|bytes| parse_gallery(&bytes))
@@ -304,6 +336,68 @@ pub fn fill_live(view: &mut fno_proto::pack::View) {
 /// and its record go. A built-in or active pack refuses with the reason.
 pub fn remove(pack: &str) -> Result<(), ReadFailed> {
     fno_json(&["config", "plugin", "remove", pack]).map(|_| ())
+}
+
+/// Graft `target`'s (`pack/id`) layout at `anchor`, through `fno mux layout
+/// graft --layout`, the command task 2.1 built. Not the pane-run door: a
+/// graft moves the mux's own panes, so it runs straight and its result is a
+/// notice, never a terminal.
+pub fn graft_layout(
+    target: &str,
+    anchor: u64,
+    server: Option<&str>,
+    focus: bool,
+) -> Result<(), ReadFailed> {
+    let anchor = anchor.to_string();
+    let mut args: Vec<&str> = vec![
+        "mux", "layout", "graft", "--at", &anchor, "--layout", target,
+    ];
+    if let Some(server) = server {
+        args.push("--server");
+        args.push(server);
+    }
+    if focus {
+        args.push("--focus");
+    }
+    fno_json(&args).map(|_| ())
+}
+
+/// Make a fresh tab (`fno mux tab create --json`) and return its one pane's
+/// id and the tab's own id, so a refused graft can close the tab again.
+pub fn open_tab(server: Option<&str>) -> Result<(u64, u64), ReadFailed> {
+    let mut args: Vec<&str> = vec!["mux", "tab", "create", "--json"];
+    if let Some(server) = server {
+        args.push("--server");
+        args.push(server);
+    }
+    let bytes = fno_json(&args)?;
+    #[derive(Deserialize)]
+    struct Placement {
+        tab: u64,
+    }
+    #[derive(Deserialize)]
+    struct Created {
+        pane_id: u64,
+        placement: Option<Placement>,
+    }
+    let created: Created = serde_json::from_slice(&bytes)
+        .map_err(|e| ReadFailed(format!("fno mux tab create --json printed no pane: {e}")))?;
+    let tab = created
+        .placement
+        .map(|p| p.tab)
+        .ok_or_else(|| ReadFailed("fno mux tab create --json printed no tab id".into()))?;
+    Ok((created.pane_id, tab))
+}
+
+/// Close tab `id` through `fno mux tab close --tab id:<id>`.
+pub fn close_tab(id: u64, server: Option<&str>) -> Result<(), ReadFailed> {
+    let tab_arg = format!("id:{id}");
+    let mut args: Vec<&str> = vec!["mux", "tab", "close", "--tab", &tab_arg];
+    if let Some(server) = server {
+        args.push("--server");
+        args.push(server);
+    }
+    fno_json(&args).map(|_| ())
 }
 
 /// The `mux pane run` argv that shows `fno config plugin <args>` in a pane
@@ -430,6 +524,26 @@ mod tests {
     fn pack_layout_unknown_target_names_the_pack_and_id() {
         let err = layout_in_listing(br#"{"packs":[]}"#, "fno-panels/missing").unwrap_err();
         assert_eq!(err.0, "no layout fno-panels/missing");
+    }
+
+    #[test]
+    fn pack_layout_shipped_array_parses_beside_the_empty_packs_list() {
+        const LISTING: &[u8] = br#"{"packs": [], "shipped": [
+            {"pack_id": "fno-panels", "dir": "/stage/plugins/fno-panels",
+             "mods": [{"id": "backlog-board", "title": "Backlog board", "enabled": false}],
+             "layouts": [{"id": "review-desk", "title": "Review desk", "enabled": false}]}
+        ]}"#;
+        let shipped = parse_shipped(Ok(LISTING.to_vec())).unwrap();
+        assert_eq!(shipped.len(), 1);
+        assert_eq!(shipped[0].pack_id, "fno-panels");
+        assert_eq!(shipped[0].dir, "/stage/plugins/fno-panels");
+        assert_eq!(shipped[0].mods.len(), 1);
+        assert_eq!(shipped[0].layouts[0].id, "review-desk");
+    }
+
+    #[test]
+    fn pack_layout_no_shipped_key_parses_as_no_shipped_packs() {
+        assert_eq!(parse_shipped(Ok(br#"{"packs":[]}"#.to_vec())).unwrap(), []);
     }
 
     #[test]
