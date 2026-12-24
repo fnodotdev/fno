@@ -110,15 +110,27 @@ fn a_stopped_pane_gets_a_new_client_and_loses_no_text() {
     assert_eq!(send, "send 9 --raw --source codex-restart --stdin");
     assert_eq!(paste, "stdin \x1b[200~half a thought\x1b[201~");
 
-    // The resume ends, or it never gets past its first screen: only the new
-    // pane goes.
+    // The resume ends, it never gets past its first screen, or it stops at a
+    // menu: only the new pane goes.
+    let menu = "  Where should the new conversation run?\n\n\n\
+                › 1. Use current Git worktree  Keep using the current working directory\n  \
+                2. Create new Git worktree   Create a separate checkout\n\n  \
+                enter select · esc back\n";
     let resuming = [screen("Resuming session…", "› Ask Codex to do anything")];
+    let asks = [menu.to_string()];
     let ended: [String; 0] = [];
-    for failed in [&ended[..], &resuming[..]] {
+    for failed in [&ended[..], &resuming[..], &asks[..]] {
         let (seen, calls) = look(&stopped, failed, PaneClient::Stopped);
         assert_eq!(seen, Look::Failed);
         assert_eq!(calls.get(1..), Some(&["kill 9".to_string()][..]));
     }
+
+    // The person has a menu open in the stopped pane.
+    let choosing = [format!("{NOTICE}\n\n{menu}")];
+    assert_eq!(
+        look(&choosing, &ready, PaneClient::Stopped),
+        (Look::Typing, vec![])
+    );
 
     // The person goes on typing, before the resume or during it.
     let typed = screen(NOTICE, "› half a thought more");

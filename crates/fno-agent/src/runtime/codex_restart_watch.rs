@@ -77,7 +77,7 @@ enum Look {
     Works,
     /// Not known yet: codex gave no answer, or the notice is not there yet.
     Unclear,
-    /// A person is typing in the stopped pane.
+    /// A person types in the stopped pane, or has a menu open there.
     Typing,
     Relaunched,
     /// The resume did not show a composer. The stopped pane is as it was.
@@ -99,6 +99,14 @@ fn composer_rows(screen: &str) -> Option<Vec<&str>> {
     if let Some(end) = block.iter().position(is_rule) {
         block.truncate(end);
     } else {
+        // A menu takes the place of the composer and marks a row with `›` too.
+        // Its last row names the keys.
+        let last = block.iter().skip(1).rfind(|row| !row.is_empty());
+        let is_key = |word: &str| ["enter", "esc"].contains(&word.to_lowercase().as_str());
+        let mut words = last.into_iter().flat_map(|row| row.split([' ', '/']));
+        if words.any(is_key) {
+            return None;
+        }
         let below = |row: &&str| row.is_empty() || HINTS.iter().any(|hint| row.contains(hint));
         while block.len() > 1 && block.last().is_some_and(below) {
             block.pop();
@@ -200,9 +208,11 @@ fn look_at(
         PaneClient::Unsure | PaneClient::Stopped => {}
     }
     // A person can open another conversation in this pane, and that one works.
-    let stopped = mux.read(pane).filter(|screen| says_stopped(screen));
-    let Some(draft) = stopped.as_deref().and_then(composer) else {
+    let Some(stopped) = mux.read(pane).filter(|screen| says_stopped(screen)) else {
         return Look::Unclear;
+    };
+    let Some(draft) = composer(&stopped) else {
+        return Look::Typing;
     };
     nap(Duration::from_secs(1));
     if mux.draft(pane).as_ref() != Some(&draft) {
