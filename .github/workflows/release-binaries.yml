@@ -129,10 +129,10 @@ jobs:
         run: python3 -m pip install --quiet cargo-zigbuild
 
       - name: Build the fno and fno-agent binaries
-        # One call, from fno's workspace. fno links the fno-agent library, and
-        # that library is most of the build: a call per crate compiled it
-        # twice, about 25 minutes each on macOS. So fno-agent ships with the
-        # versions in crates/fno/Cargo.lock.
+        # From fno's workspace. fno links the fno-agent library, and that
+        # library is most of the build: a call per crate compiled it twice,
+        # about 25 minutes each on macOS. So fno-agent ships with the versions
+        # in crates/fno/Cargo.lock.
         working-directory: crates/fno
         # The public PostHog key for the opt-in usage report. Only this
         # release build embeds it; every other build never sends.
@@ -145,8 +145,17 @@ jobs:
         # reaches cargo install, which the bootstrap script stops at 900 s.
         shell: bash
         run: |
+          set -euo pipefail
+          # Cargo asks the linker to drop debug info by default, and zig answers
+          # by dropping every symbol. The split step below saves them first.
+          export CARGO_PROFILE_RELEASE_STRIP=none
           if [ "$FAT_LTO" = true ]; then export CARGO_PROFILE_RELEASE_LTO=fat; fi
-          ${{ matrix.target.cargo }} --release --target ${{ matrix.target.rust-target }} -p fno -p fno-agent --bins
+          # One binary at a time: two fat links at once run a 16 GB runner out
+          # of memory. Both calls name both packages, so they resolve the same
+          # features and the second one compiles no library again.
+          for bin in fno fno-agent; do
+            ${{ matrix.target.cargo }} --release --target ${{ matrix.target.rust-target }} -p fno -p fno-agent --bin "$bin"
+          done
 
       - name: Split the symbols and strip the binaries
         # The script comes from THIS workflow's commit, as the version stamp
