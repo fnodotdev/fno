@@ -277,6 +277,12 @@ async fn phone_chat_closes_after_live_invite_revocation() {
         "tailscale-user-login",
         HeaderValue::from_static("operator@example.test"),
     );
+    let mut missing_origin = req.clone();
+    missing_origin.headers_mut().remove("origin");
+    let refusal = tokio_tungstenite::connect_async(missing_origin).await;
+    assert!(
+        matches!(refusal, Err(tokio_tungstenite::tungstenite::Error::Http(response)) if response.status() == 403)
+    );
     let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
     let first = tokio::time::timeout(Duration::from_secs(2), ws.next())
         .await

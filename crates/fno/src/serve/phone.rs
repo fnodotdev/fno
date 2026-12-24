@@ -93,7 +93,7 @@ impl Access {
                 "Host does not name this machine's tailnet name",
             ));
         }
-        browser_guard(h, post)?;
+        browser_guard(h, post, true)?;
         if !self.invited(&login) {
             return Err((
                 StatusCode::FORBIDDEN,
@@ -113,7 +113,11 @@ impl Access {
         }
     }
 }
-fn browser_guard(h: &axum::http::HeaderMap, post: bool) -> Result<(), (StatusCode, &'static str)> {
+fn browser_guard(
+    h: &axum::http::HeaderMap,
+    post: bool,
+    require_origin: bool,
+) -> Result<(), (StatusCode, &'static str)> {
     if h.get("sec-fetch-site").is_some_and(|v| v == "cross-site") {
         return Err((StatusCode::FORBIDDEN, "cross-site requests are refused"));
     }
@@ -123,7 +127,7 @@ fn browser_guard(h: &axum::http::HeaderMap, post: bool) -> Result<(), (StatusCod
     let browser = h.contains_key("sec-fetch-site")
         || h.contains_key("sec-fetch-mode")
         || h.contains_key("origin");
-    if (socket || (post && browser)) && !h.contains_key("origin") {
+    if require_origin && (socket || (post && browser)) && !h.contains_key("origin") {
         return Err((StatusCode::FORBIDDEN, "Origin is required"));
     }
     if h.get(axum::http::header::ORIGIN)
@@ -163,9 +167,6 @@ pub(super) async fn gate(
     mut req: Request<Body>,
     next: Next,
 ) -> Response {
-    if let Err(e) = browser_guard(req.headers(), req.method() == axum::http::Method::POST) {
-        return refusal(&req, e.0.as_u16(), e.1);
-    }
     let token = crate::chat_ws::ws_token(req.headers()).or_else(|| {
         let path = req.uri().path();
         if req.method() == axum::http::Method::GET
@@ -179,6 +180,13 @@ pub(super) async fn gate(
             None
         }
     });
+    if let Err(e) = browser_guard(
+        req.headers(),
+        req.method() == axum::http::Method::POST,
+        token.is_none(),
+    ) {
+        return refusal(&req, e.0.as_u16(), e.1);
+    }
     let caller = if let Some(token) = token {
         let sinks = crate::attention_api::load_sink_auth(&file);
         match crate::attention_api::authorize(&sinks, Some(&token)) {

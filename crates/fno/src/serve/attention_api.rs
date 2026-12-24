@@ -877,16 +877,22 @@ mod tests {
         request
             .headers_mut()
             .insert("Authorization", format!("Bearer {bearer}").parse().unwrap());
-        request
-            .headers_mut()
-            .insert("Origin", format!("http://{addr}").parse().unwrap());
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            tokio_tungstenite::connect_async(request),
+            tokio_tungstenite::connect_async(request.clone()),
         )
         .await
         .expect("WebSocket auth handshake timed out");
         if admitted {
+            for (header, value) in [
+                ("Origin", "https://foreign.test"),
+                ("Sec-Fetch-Site", "cross-site"),
+            ] {
+                let mut refused = request.clone();
+                refused.headers_mut().insert(header, value.parse().unwrap());
+                let refusal = tokio_tungstenite::connect_async(refused).await;
+                assert!(matches!(refusal, Err(Error::Http(response)) if response.status() == 403));
+            }
             let (mut socket, response) = result.unwrap();
             assert_eq!(response.status(), 101);
             let frame = tokio::time::timeout(std::time::Duration::from_secs(5), socket.next())

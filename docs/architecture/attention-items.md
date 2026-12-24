@@ -331,7 +331,7 @@ The remote gateway calls the existing needs door with `--sink remote --device <i
 
 `GET /app` serves the phone page. Its client calls `/v1` routes only. `GET /hq?question=<id>` redirects to the mount-relative `app?q=<id>`. The existing bridge's `/hq` remains on its own listener.
 
-The caller is either a configured sink bearer or an invited phone login. A supplied bearer wins and an invalid bearer fails. A tokenless login needs a loopback peer and bind, exact tailnet Host, and a trusted owner invite with scope `*`. Every request reads the invite again. A sent Origin must match Host. Browser POSTs and every WebSocket require Origin. `Sec-Fetch-Site: cross-site` is refused. No bearer and no login returns 401. Other login refusals return 403 and name the failed check.
+The caller is either a configured sink bearer or an invited phone login. A supplied bearer wins and an invalid bearer fails. A tokenless login needs a loopback peer and bind, exact tailnet Host, and a trusted owner invite with scope `*`. Every request reads the invite again. A sent Origin must match Host. Tokenless browser POSTs and WebSockets require Origin. Bearer requests can omit Origin and must pass token validation. `Sec-Fetch-Site: cross-site` is refused. No bearer and no login returns 401. Other login refusals return 403 and name the failed check.
 
 An answer from a phone records sink `phone` and the login as `identity`. Its authority remains `sink`, and its decision is [unproven](authorized-merge.md#which-answers-prove-the-user). The existing idempotency receipt and first-answer rules apply. A phone permission answer is refused and asks the operator to answer at the Mac. Existing sink-token answers, including deny actions, remain available.
 
