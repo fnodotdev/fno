@@ -296,10 +296,7 @@ exec sh -c "$(echo "$*" | sed 's/^sh -lc/sh -c/')"
     }
 
     fn script(&self, name: &str, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        let path = self.dir.path().join(name);
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_exec_stub(self.dir.path(), name, body);
     }
 
     /// The targets since the last call.
