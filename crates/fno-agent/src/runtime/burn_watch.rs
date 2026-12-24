@@ -833,22 +833,25 @@ fn no_edits_yet(cwd: &str, base: &str, runner: Runner) -> Option<bool> {
 
 /// The first-edit deadline: a worker whose own execute row opened at least
 /// `minutes` ago and whose checkout still holds no work. The node's earliest
-/// execute start would fire at once for a fresh worker on a resumed node.
+/// execute start would fire at once for a fresh worker on a resumed node. A
+/// node with a PR has its first edit, and the checkout read here need not be
+/// the one the PR came from.
 /// Returns the note naming the gate the arm can read without a transcript.
 fn first_edit_overdue(
-    node: &str,
+    scoped: &ScopedSession,
+    pr_number: Option<u64>,
     sid: &str,
     harness: &str,
     cwd: &str,
-    started_at: Option<i64>,
     minutes: i64,
     runner: Runner,
     now_epoch: i64,
 ) -> Option<String> {
-    if minutes <= 0 {
+    if minutes <= 0 || pr_number.is_some() {
         return None;
     }
-    let age_min = (now_epoch - started_at?) / 60;
+    let node = &scoped.node;
+    let age_min = (now_epoch - scoped.started_at?) / 60;
     if age_min < minutes {
         return None;
     }
@@ -1890,11 +1893,11 @@ fn run_pass(
         if !next.first_edit_noted {
             let harness = entry.harness.as_deref().unwrap_or("unknown");
             if let Some(text) = first_edit_overdue(
-                node,
+                scoped,
+                facts.get(node).and_then(|facts| facts.pr_number),
                 sid,
                 harness,
                 cwd,
-                scoped.started_at,
                 thresholds.first_edit_minutes,
                 runner,
                 now_epoch,

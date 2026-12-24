@@ -1399,4 +1399,18 @@ fn a_session_is_judged_on_every_node_it_holds() {
     assert_eq!(d, Decision::StandDown);
     let (d, _) = pass(5.0, &facts, Some(&state));
     assert!(matches!(d, Decision::Wake(_)), "{d:?}");
+
+    // An empty checkout is a missing first edit, until the node has a PR.
+    let (work, cwd) = current_work(&checkouts).unwrap();
+    let mut empty = |argv: &[String], _: &str| {
+        let out = match argv.get(1).map(String::as_str) {
+            Some("rev-parse") => "origin/main",
+            Some("rev-list") => "0",
+            _ => "",
+        };
+        (0, out.to_string(), String::new())
+    };
+    let mut overdue = |pr| first_edit_overdue(work, pr, "s-1", "claude", cwd, 20, &mut empty, 2000);
+    assert!(overdue(None).is_some_and(|note| note.contains("node x-work")));
+    assert_eq!(overdue(Some(1696)), None);
 }
