@@ -49,6 +49,10 @@ Forbidden locations (regardless of config):
 - Anything beneath `$CODEX_HOME/worktrees`. Footnote never allocates there.
 
 
+### A bare main repository
+
+A bare repository works as the main repository, and so does a `.bare` folder beside a `.git` file that points to it. A bare repository inside the working tree of another repository is different: `fno` does not read it from its own root. Keep it outside that tree, or work in one of its worktrees.
+
 ## Branch names
 
 A node's work branches at `<kind>/<node>-<mini-slug>`, for example `feature/x-aaaa-install-channels`. The kind comes from the node row. Type `bug` gives `bugfix/`. Type `chore` or `docs` (or a docs domain) gives `chore/`. Everything else gives `feature/`. The mini-slug is up to 4 words of the node's immutable slug. Words keep only `[a-z0-9]`, and the joined tail caps at 30 chars. The node id stays whole, so the branch maps back. A slug word that parses as a second node id (`fix-dead`, `beef`) drops from the tail. Every scanner then reads exactly the node back.
