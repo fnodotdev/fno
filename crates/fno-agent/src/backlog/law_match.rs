@@ -4366,6 +4366,18 @@ pub(crate) mod scope_tests {
             &Caller::as_authority("chat_attested"),
         );
         assert_eq!(code, 0, "a per-head door subject records: {code}");
+
+        // A role-grant subject is the same kind of machine contract: a first
+        // chat grant over a free scope records with no live law under it.
+        let code = record_door_write(
+            door("role-grant:fno-books", "lead-a792"),
+            "lead-a792".to_string(),
+            &Caller::as_authority("chat_attested"),
+        );
+        assert_eq!(code, 0, "a free-scope role grant records: {code}");
+        assert!(env
+            .index_text()
+            .contains("\"subject\":\"role-grant:fno-books\""));
     }
 
     #[test]
