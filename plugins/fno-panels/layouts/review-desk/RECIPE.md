@@ -25,4 +25,4 @@ From the Mods page: select "Review desk" under fno-panels, and press "Add beside
 
 ## Maintainers: re-shoot the preview
 
-The shipped preview is a placeholder mockup, not a real shot: `mux-demo-snapshot.sh`'s `--mod-pane` only covers a single mod's own preview today, and shooting a grafted two-pane layout needs that script extended first. Until then this file's own picture stands in.
+The shipped preview is a placeholder mockup, not a real shot. `mux-demo-snapshot.sh`'s `--mod-pane` only covers a single mod's own preview today. Shooting a grafted two-pane layout needs that script extended first. Until then this file's own picture stands in.
