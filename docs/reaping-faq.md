@@ -113,7 +113,7 @@ These five move or remove state around sessions. None stops or removes a session
 2. keep mark: `kept {id} (keep mark: ...)`. Set by `fno agent registry reap --keep <row>`, lifted by `--unkeep`
 3. graph unreadable: `kept {id} (graph unreadable: never a retirement on a failed read)`
 4. attended: `kept {id} (attended: ...)`
-5. policy `gc_decide`, in order: a live claim, an open PR the session drives, a brainstorm, then the idle window
+5. policy `gc_decide`, in order: a live claim, an open PR the session drives, a stored exit past its guard retires outright, a pending question to the user, a brainstorm, then the idle window
 6. live descendant: `kept {id} (live descendant: {child})`, skipped for a terminal row
 7. freshness re-check, in the dry run too: `kept {id} (active: ...)` or `kept {id} (probe unread: ...)`
 8. the stop gate and receipt stage: the `needs live stop`, `stop refused` and `no resumable receipt` lines
@@ -183,6 +183,10 @@ A kept row names one of these reasons. Each is a positive fact.
 `kept {id} (live claim held: {detail})`, where detail is `{claim key} (holder {holder})`. A live or suspect work-claim names this session as its holder, and the holder process answered the pid probe. A claim on a done node does not count. Shared-host node and task claims stop receiving heartbeat renewal after one awake day without turn activity. Bookkeeping rows do not count. The session witness then answers unresolved, so the claim lapses after its lease and grace expire. An explicit park or watch lease still holds until expiry. CI waits under a day and open tool calls within their declared timeout keep renewal. Unreadable activity evidence keeps renewal.
 
 A legacy node claim without a session stamp protects only sessions with an open execution row on that node. A child that merely inherits the node does not gain that keep. Claim scopes are read separately: an unread local scope keeps its own rows and does not erase known global claims. An unread global scope keeps the pass's rows under `claims unreadable` (`gc_sweep.rs` `run_with_release`).
+
+### waiting on user
+
+`kept {id} (waiting on user: pending question in the transcript tail)`. The newest assistant turn, with no newer user turn after it, is a pending question - the same `your-move` signal `session_truth.rs` `classify_tail` reads elsewhere (ends `?`, a y/n-style prompt, or a `<help>` distress tag). This keep is unconditional and read straight from the transcript, so it holds even when the row's own inside-leg report claims the work is done; a self-report that says done is exactly what a live question contradicts. Free prose that says "waiting" with none of those markers is not caught - widening the match to lexical phrases would also catch an actively-working turn like "waiting for CI to finish".
 
 ### open pr
 
