@@ -1162,10 +1162,7 @@ fn local_composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Optio
         .py_2()
         .rounded(px(8.0))
         .bg(rgb(p.raised));
-    bar = attachment_chips(root, bar, cx);
-    if let Some(line) = mail_state_line(root, p) {
-        bar = bar.child(line);
-    }
+    bar = attachment_chips(root, bar, cx).children(mail_state_line(root, p));
     if let Some(pop) = root.chat.skill_view().and_then(|v| {
         crate::launch::skill_popover(
             v,

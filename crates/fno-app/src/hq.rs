@@ -59,6 +59,63 @@ pub fn owning_lead(fleet: Option<&fno::app_api::client::org_seats::Fleet>) -> Op
     machine.leads.first().map(|l| l.name.clone())
 }
 
+/// One HQ composer send to the owning lead. Awaited inline in the poll
+/// loop: rarer than a chat send, so blocking on it is accepted.
+async fn mail_hq(board: &Board, text: String) -> Reply {
+    match owning_lead(board.fleet()) {
+        None => Reply::Mailed {
+            ok: false,
+            text: "no lead on this machine".into(),
+        },
+        Some(lead) => {
+            let sent =
+                fno::app_api::mail_door::send(&lead, fno::app_api::mail_door::FROM, &text).await;
+            match sent {
+                fno::app_api::mail_door::MailVerdict::Sent(receipt)
+                | fno::app_api::mail_door::MailVerdict::Queued(receipt) => Reply::Mailed {
+                    ok: true,
+                    text: receipt,
+                },
+                fno::app_api::mail_door::MailVerdict::Unknown => Reply::Mailed {
+                    ok: false,
+                    text: "Delivery outcome unknown. Check the recipient before sending again."
+                        .into(),
+                },
+                fno::app_api::mail_door::MailVerdict::Refused(reason) => Reply::Mailed {
+                    ok: false,
+                    text: reason,
+                },
+            }
+        }
+    }
+}
+
+/// One chat composer mail send, off the poll loop: unlike `mail_hq`,
+/// every chat send goes through this, so awaiting it inline would
+/// stall the board refresh and every other ask for up to mail_door's own
+/// timeout on each one. The verdict reports back through `out`.
+fn spawn_chat_mail(out: UnboundedSender<Reply>, to: SessionKey, text: String) {
+    tokio::spawn(async move {
+        let sent = fno::app_api::mail_door::send(
+            &to.session_id,
+            fno::app_api::mail_door::FROM_CHAT,
+            &text,
+        )
+        .await;
+        let outcome = match sent {
+            fno::app_api::mail_door::MailVerdict::Sent(receipt)
+            | fno::app_api::mail_door::MailVerdict::Queued(receipt) => {
+                ChatMailOutcome::Sent(receipt)
+            }
+            fno::app_api::mail_door::MailVerdict::Unknown => ChatMailOutcome::Unknown,
+            fno::app_api::mail_door::MailVerdict::Refused(reason) => {
+                ChatMailOutcome::Refused(reason)
+            }
+        };
+        out.send(Reply::ChatMailed { to, outcome }).ok();
+    });
+}
+
 enum Ask {
     Refresh,
     Answer {
@@ -160,72 +217,13 @@ impl Poller {
                                 true
                             }
                             Ok(Some(Ask::Mail { text })) => {
-                                let reply = match owning_lead(board.fleet()) {
-                                    None => Reply::Mailed {
-                                        ok: false,
-                                        text: "no lead on this machine".into(),
-                                    },
-                                    Some(lead) => {
-                                        let sent = fno::app_api::mail_door::send(
-                                            &lead,
-                                            fno::app_api::mail_door::FROM,
-                                            &text,
-                                        )
-                                        .await;
-                                        match sent {
-                                            fno::app_api::mail_door::MailVerdict::Sent(receipt)
-                                            | fno::app_api::mail_door::MailVerdict::Queued(
-                                                receipt,
-                                            ) => Reply::Mailed {
-                                                ok: true,
-                                                text: receipt,
-                                            },
-                                            fno::app_api::mail_door::MailVerdict::Unknown => Reply::Mailed {
-                                                ok: false,
-                                                text: "Delivery outcome unknown. Check the recipient before sending again.".into(),
-                                            },
-                                            fno::app_api::mail_door::MailVerdict::Refused(
-                                                reason,
-                                            ) => Reply::Mailed {
-                                                ok: false,
-                                                text: reason,
-                                            },
-                                        }
-                                    }
-                                };
-                                if out.send(reply).is_err() {
+                                if out.send(mail_hq(&board, text).await).is_err() {
                                     return;
                                 }
                                 true
                             }
-                            // Spawned off this loop, unlike Ask::Mail above:
-                            // every chat send goes through this arm, so
-                            // awaiting it here would stall the board
-                            // refresh and every other ask for up to
-                            // mail_door's own timeout on each one.
                             Ok(Some(Ask::ChatMail { to, text })) => {
-                                let out = out.clone();
-                                tokio::spawn(async move {
-                                    let sent = fno::app_api::mail_door::send(
-                                        &to.session_id,
-                                        fno::app_api::mail_door::FROM_CHAT,
-                                        &text,
-                                    )
-                                    .await;
-                                    let outcome = match sent {
-                                        fno::app_api::mail_door::MailVerdict::Sent(receipt)
-                                        | fno::app_api::mail_door::MailVerdict::Queued(receipt) => {
-                                            ChatMailOutcome::Sent(receipt)
-                                        }
-                                        fno::app_api::mail_door::MailVerdict::Unknown => {
-                                            ChatMailOutcome::Unknown
-                                        }
-                                        fno::app_api::mail_door::MailVerdict::Refused(reason) => {
-                                            ChatMailOutcome::Refused(reason)
-                                        }
-                                    };
-                                    let _ = out.send(Reply::ChatMailed { to, outcome });
-                                });
+                                spawn_chat_mail(out.clone(), to, text);
                                 true
                             }
                             // An inactive window reads nothing until it returns.
