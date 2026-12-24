@@ -2523,7 +2523,8 @@ impl crate::pr_status_facts::GhProbe for RunGhProbe<'_> {
         cwd: &Path,
         calls: &[Vec<String>],
     ) -> Vec<crate::pr_status_facts::GhReply> {
-        // The status transport's batch: a rate limit stops the sibling reads.
+        // The status transport's batch: a refused token is not asked again, and
+        // the reads stop when both refuse.
         let _step = step_timer::step("gh batch");
         crate::pr_status_facts::GhProbe::run_gh_batch(
             &crate::pr_status_facts::RealGhProbe,
