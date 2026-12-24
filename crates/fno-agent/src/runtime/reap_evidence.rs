@@ -7,7 +7,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::session_truth::{
-    classify_tail, injected_record_text, record_parser, tail_records, STALLED_AFTER_S,
+    classify_tail, injected_record_text, record_parser, tail_records, watching_reason_person_re,
+    STALLED_AFTER_S,
 };
 
 pub(crate) fn reported_done(row: &crate::state::RegistryEntry, now_secs: u64) -> bool {
@@ -31,22 +32,49 @@ pub(crate) fn fno_skill(paths: Option<&[PathBuf]>) -> Option<bool> {
     )
 }
 
-/// The newest transcript's tail classification (`classify_tail`'s word:
-/// `"done"`, `"your-move"`, `"working"`, ...), read off the LAST non-injected
-/// user/assistant record. `None` when the harness has no parser or no
-/// transcript resolved. The sweep reads this once per row and compares the
-/// word for both `tail_done` ("done") and `waiting_on_user` ("your-move"),
-/// rather than parsing the same tail twice for two separate yes/no calls.
-pub(crate) fn tail_signal(paths: Option<&[PathBuf]>, harness: &str) -> Option<String> {
+/// The newest transcript's last non-injected user/assistant record: its
+/// raw text, and `classify_tail`'s word for it.
+pub(crate) struct TailFinding {
+    pub text: String,
+    pub word: String,
+}
+
+/// `classify_tail`'s word (`"done"`, `"your-move"`, `"watching"`, ...) for
+/// the newest transcript's last non-injected user/assistant record, with
+/// its raw text alongside for a caller that needs to look past the word
+/// (`finding_waits_on_user`'s reason check). `None` when the harness has no
+/// parser or no transcript resolved. The age passed to `classify_tail` is
+/// always `None`, by construction: this answers "what does the text
+/// itself say", never "is the row stale", so a question or a watching tag
+/// reads the same whether the row is a minute or a day idle. The sweep
+/// reads this once per row and derives every tail-text question
+/// (`tail_done`, `waiting_on_user`) from it, rather than parsing the same
+/// tail once per question.
+pub(crate) fn tail_finding(paths: Option<&[PathBuf]>, harness: &str) -> Option<TailFinding> {
     let parse = record_parser(harness)?;
     let path = paths.and_then(newest)?;
     let records = tail_records(&path, TAIL_RECORDS, parse).ok()?;
-    records
+    let r = records
         .iter()
         .rev()
         .filter(|r| !(r.role == "user" && injected_record_text(&r.text)))
-        .find(|r| matches!(r.role.as_str(), "user" | "assistant"))
-        .map(|r| classify_tail(Some(&r.role), &r.text, None, STALLED_AFTER_S))
+        .find(|r| matches!(r.role.as_str(), "user" | "assistant"))?;
+    let word = classify_tail(Some(&r.role), &r.text, None, STALLED_AFTER_S);
+    Some(TailFinding {
+        text: r.text.clone(),
+        word,
+    })
+}
+
+/// Does this finding read as a pending question to the user - a syntactic
+/// question (`"your-move"`), or a `<watching reason="person">` tag (the
+/// target skill's own "waits on a human" marker)? The only other watching
+/// reasons (`ci`, `review`, `merge_slot`, `outside_hold`) name an async
+/// check a harness-tracked watcher re-invokes on its own; they are not this
+/// question.
+pub(crate) fn finding_waits_on_user(finding: &TailFinding) -> bool {
+    finding.word == "your-move"
+        || (finding.word == "watching" && watching_reason_person_re().is_match(&finding.text))
 }
 
 fn newest(paths: &[PathBuf]) -> Option<PathBuf> {

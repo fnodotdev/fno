@@ -1,13 +1,13 @@
 use super::*;
 
-// Single-question wrappers over `tail_signal`, kept test-side: production
-// code reads both questions off one parsed signal instead of two.
+// Single-question wrappers over `tail_finding`, kept test-side: production
+// code reads both questions off one parsed finding instead of two.
 fn tail_done(paths: Option<&[PathBuf]>, harness: &str) -> bool {
-    tail_signal(paths, harness).as_deref() == Some("done")
+    tail_finding(paths, harness).is_some_and(|f| f.word == "done")
 }
 
 fn waiting_on_user(paths: Option<&[PathBuf]>, harness: &str) -> bool {
-    tail_signal(paths, harness).as_deref() == Some("your-move")
+    tail_finding(paths, harness).is_some_and(|f| finding_waits_on_user(&f))
 }
 
 fn transcript(tag: &str, lines: &[&str]) -> PathBuf {
@@ -24,6 +24,11 @@ const CHAT: &str =
 const PROMISE: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"<promise>MISSION COMPLETE: shipped</promise>"}]}}"#;
 const PLAIN: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"working on it"}]}}"#;
 const QUESTION: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Grant the lead role?"}]}}"#;
+// A second live-fleet specimen: a turn that ends on a `<watching>` tag
+// naming a person, not an async check - the shape that was lost before this
+// tag joined the your-move signal as a reason to keep.
+const WATCHING_PERSON: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"<watching reason=\"person\" on=\"lead\">"}]}}"#;
+const WATCHING_CI: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"<watching reason=\"ci\" pr=\"1744\" timeout=\"15m\">"}]}}"#;
 // A live-fleet specimen: plain prose that says it is waiting on the user,
 // with no `?`, no y/n pattern, and no `<promise>` or `<help>` tag.
 // `classify_tail` reads this as "working", same as PLAIN - the project's one
@@ -73,4 +78,18 @@ fn a_pending_question_reads_waiting_on_user_never_done() {
 
     assert!(!waiting_on_user(Some(&[]), "claude"));
     assert!(!waiting_on_user(None, "claude"));
+}
+
+#[test]
+fn a_watching_tag_waits_on_user_only_when_its_reason_is_a_person() {
+    let waits_on_lead = transcript("watching-person", &[TARGET, PLAIN, WATCHING_PERSON]);
+    let watches_ci = transcript("watching-ci", &[TARGET, PLAIN, WATCHING_CI]);
+    let one = |p: &PathBuf| Some(vec![p.clone()]);
+
+    assert!(waiting_on_user(one(&waits_on_lead).as_deref(), "claude"));
+    assert!(!tail_done(one(&waits_on_lead).as_deref(), "claude"));
+
+    // An async-check watcher (ci/review/merge_slot/outside_hold) re-invokes
+    // the row on its own; it is not a wait on a person.
+    assert!(!waiting_on_user(one(&watches_ci).as_deref(), "claude"));
 }

@@ -197,6 +197,12 @@ pub const DONE_NODE_IDLE_RETIRE_SECS: i64 = 1_800;
 /// machine, ages 0 to 73 hours).
 pub const EXIT_ROW_REAP_SECS: i64 = 7_200;
 
+/// A pending question keeps a row whatever its age (`KeepReason::WaitingOnUser`),
+/// but not forever: past this many idle seconds the keep lifts and the row
+/// falls through to its ordinary idle window, so a session that ended on a
+/// casual question is not held for good.
+pub const WAITING_ON_USER_CAP_SECS: i64 = 72 * 3_600;
+
 /// WHICH positive fact holds a [`GcAction::Keep`] row. Removal is the
 /// default, so an unknown fact never keeps a row: there is no variant for
 /// one.
@@ -282,9 +288,17 @@ pub fn gc_decide(row: &GcRow, grace_secs: i64) -> (GcAction, Option<KeepReason>)
     }
     // A pending question in the row's own transcript outranks a self-report:
     // `tail_done`/`reported_done` answering "done" is exactly what a live
-    // question contradicts, so this keep is unconditional, like Teamed,
-    // LiveClaim and OpenPr above.
-    if row.waiting_on_user {
+    // question contradicts, so this keep holds whatever `tail_done` or the
+    // idle window would otherwise say, like Teamed, LiveClaim and OpenPr
+    // above - but it is not forever: past the cap it falls through to the
+    // ordinary checks below, so a session that ended on a casual question
+    // is not held for good.
+    if row.waiting_on_user
+        && row
+            .transcript_age_s
+            .or(row.report_age_s)
+            .is_none_or(|age| age < WAITING_ON_USER_CAP_SECS)
+    {
         return (GcAction::Keep, Some(KeepReason::WaitingOnUser));
     }
     if row.fno_skill == Some(false) && !row.eval_finished && row.origin.as_deref() != Some("spawn")
@@ -335,6 +349,15 @@ pub fn retire_rule(row: &GcRow, grace_secs: i64) -> String {
     if let Some(age) = row.exited_age_s {
         if age >= EXIT_ROW_REAP_SECS {
             return format!("exit stamp past {EXIT_ROW_REAP_SECS}s: age {age}s");
+        }
+    }
+    if row.waiting_on_user {
+        if let Some(age) = row.transcript_age_s.or(row.report_age_s) {
+            if age >= WAITING_ON_USER_CAP_SECS {
+                return format!(
+                    "waiting-on-user cap past {WAITING_ON_USER_CAP_SECS}s: idle {age}s"
+                );
+            }
         }
     }
     let spawned = row.origin.as_deref() == Some("spawn");
@@ -2455,15 +2478,41 @@ mod tests {
     /// was waiting on the user.
     #[test]
     fn waiting_on_user_outranks_tail_done_and_wins_unconditionally() {
+        // A two-hour-old question still counts: `tail_finding` passes
+        // `classify_tail` no age at all, so a row's own idle time never
+        // makes the your-move/watching word itself read stale.
         let asking = GcRow {
             waiting_on_user: true,
             tail_done: true,
-            transcript_age_s: Some(30 * SKILL_IDLE_RETIRE_SECS),
+            transcript_age_s: Some(2 * 3_600),
             ..retiring()
         };
         assert_eq!(
             gc_decide(&asking, GRACE),
             (GcAction::Keep, Some(KeepReason::WaitingOnUser))
+        );
+        // Still kept one second under the cap.
+        let near_cap = GcRow {
+            transcript_age_s: Some(WAITING_ON_USER_CAP_SECS - 1),
+            ..asking.clone()
+        };
+        assert_eq!(
+            gc_decide(&near_cap, GRACE),
+            (GcAction::Keep, Some(KeepReason::WaitingOnUser))
+        );
+        // At the cap the keep lifts and the row falls through to its
+        // ordinary idle window (here, tail_done's grace) - not kept for
+        // good just because the last turn was a question.
+        let past_cap = GcRow {
+            transcript_age_s: Some(WAITING_ON_USER_CAP_SECS),
+            ..asking.clone()
+        };
+        assert_eq!(gc_decide(&past_cap, GRACE), (GcAction::Retire, None));
+        assert_eq!(
+            retire_rule(&past_cap, GRACE),
+            format!(
+                "waiting-on-user cap past {WAITING_ON_USER_CAP_SECS}s: idle {WAITING_ON_USER_CAP_SECS}s"
+            )
         );
         // With no pending question, the exact same row retires as before:
         // this keep adds a case, it never removes one.

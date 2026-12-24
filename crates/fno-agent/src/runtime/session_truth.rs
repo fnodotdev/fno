@@ -44,6 +44,15 @@ pub(crate) fn watching_re() -> &'static regex::Regex {
     RE.get_or_init(|| regex::Regex::new(r"<watching[>\s]").unwrap())
 }
 
+/// A `<watching ...>` tag whose `reason` names a person, not an async
+/// check: the target skill's own vocabulary for "a question, a lead's
+/// order, a merge freeze" - the loop waits on a human, not a watcher that
+/// re-invokes it.
+pub(crate) fn watching_reason_person_re() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r#"<watching\b[^>]*\breason="person""#).unwrap())
+}
+
 pub(crate) fn api_error_re() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     RE.get_or_init(|| regex::Regex::new(r"^API Error\b").unwrap())
