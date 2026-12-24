@@ -228,7 +228,9 @@ impl Default for Chat {
 }
 
 impl Chat {
-    /// Show `key`, parking the conversation shown now.
+    /// Show `key`, parking the conversation shown now. The composer's mail
+    /// send state lives outside `Chat` entirely (`Root::chat_mail`, keyed
+    /// by session), so a park or restore never touches it.
     pub fn switch(&mut self, key: Option<SessionKey>, project: &str) {
         let conv = key
             .as_ref()

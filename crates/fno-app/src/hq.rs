@@ -12,6 +12,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use fno::app_api::web_hq::Board;
 use fno::backlog_model::Inputs;
 use fno::needs_overlay::AnswerPick;
+use fno::proto::chat_event::SessionKey;
 use fno::proto::AgentRow;
 
 /// The fleet and question reads, at the bridge's own cadence. Measured on
@@ -32,6 +33,23 @@ pub enum Reply {
     /// The composer's send verdict: the porcelain's own line, or why the
     /// send never left.
     Mailed { ok: bool, text: String },
+    /// The chat composer's mail-door send verdict for session `to`, echoed
+    /// back so a reply for a chat the window has since left is dropped
+    /// rather than applied to whatever chat now shows.
+    ChatMailed {
+        to: SessionKey,
+        outcome: ChatMailOutcome,
+    },
+}
+
+/// A chat composer mail send's outcome. `Unknown` is kept apart from
+/// `Refused`: the child may have acted before its outcome became
+/// unavailable, so replaying the paste fallback on it could duplicate a
+/// turn that already landed.
+pub enum ChatMailOutcome {
+    Sent(String),
+    Unknown,
+    Refused(String),
 }
 
 /// The machine the app runs on, then its first lead: who the composer's
@@ -41,10 +59,78 @@ pub fn owning_lead(fleet: Option<&fno::app_api::client::org_seats::Fleet>) -> Op
     machine.leads.first().map(|l| l.name.clone())
 }
 
+/// One HQ composer send to the owning lead. Awaited inline in the poll
+/// loop: rarer than a chat send, so blocking on it is accepted.
+async fn mail_hq(board: &Board, text: String) -> Reply {
+    match owning_lead(board.fleet()) {
+        None => Reply::Mailed {
+            ok: false,
+            text: "no lead on this machine".into(),
+        },
+        Some(lead) => {
+            let sent =
+                fno::app_api::mail_door::send(&lead, fno::app_api::mail_door::FROM, &text).await;
+            match sent {
+                fno::app_api::mail_door::MailVerdict::Sent(receipt)
+                | fno::app_api::mail_door::MailVerdict::Queued(receipt) => Reply::Mailed {
+                    ok: true,
+                    text: receipt,
+                },
+                fno::app_api::mail_door::MailVerdict::Unknown => Reply::Mailed {
+                    ok: false,
+                    text: "Delivery outcome unknown. Check the recipient before sending again."
+                        .into(),
+                },
+                fno::app_api::mail_door::MailVerdict::Refused(reason) => Reply::Mailed {
+                    ok: false,
+                    text: reason,
+                },
+            }
+        }
+    }
+}
+
+/// One chat composer mail send, off the poll loop: unlike `mail_hq`,
+/// every chat send goes through this, so awaiting it inline would
+/// stall the board refresh and every other ask for up to mail_door's own
+/// timeout on each one. The verdict reports back through `out`.
+fn spawn_chat_mail(out: UnboundedSender<Reply>, to: SessionKey, text: String) {
+    tokio::spawn(async move {
+        let sent = fno::app_api::mail_door::send(
+            &to.session_id,
+            fno::app_api::mail_door::FROM_CHAT,
+            &text,
+        )
+        .await;
+        let outcome = match sent {
+            fno::app_api::mail_door::MailVerdict::Sent(receipt)
+            | fno::app_api::mail_door::MailVerdict::Queued(receipt) => {
+                ChatMailOutcome::Sent(receipt)
+            }
+            fno::app_api::mail_door::MailVerdict::Unknown => ChatMailOutcome::Unknown,
+            fno::app_api::mail_door::MailVerdict::Refused(reason) => {
+                ChatMailOutcome::Refused(reason)
+            }
+        };
+        out.send(Reply::ChatMailed { to, outcome }).ok();
+    });
+}
+
 enum Ask {
     Refresh,
-    Answer { id: String, pick: AnswerPick },
-    Mail { text: String },
+    Answer {
+        id: String,
+        pick: AnswerPick,
+    },
+    Mail {
+        text: String,
+    },
+    /// A chat composer send, addressed to its own session rather than the
+    /// owning lead.
+    ChatMail {
+        to: SessionKey,
+        text: String,
+    },
 }
 
 /// Read the fleet and the questions, and the backlog unless `backlog` is
@@ -131,42 +217,13 @@ impl Poller {
                                 true
                             }
                             Ok(Some(Ask::Mail { text })) => {
-                                let reply = match owning_lead(board.fleet()) {
-                                    None => Reply::Mailed {
-                                        ok: false,
-                                        text: "no lead on this machine".into(),
-                                    },
-                                    Some(lead) => {
-                                        let sent = fno::app_api::mail_door::send(
-                                            &lead,
-                                            fno::app_api::mail_door::FROM,
-                                            &text,
-                                        )
-                                        .await;
-                                        match sent {
-                                            fno::app_api::mail_door::MailVerdict::Sent(receipt)
-                                            | fno::app_api::mail_door::MailVerdict::Queued(
-                                                receipt,
-                                            ) => Reply::Mailed {
-                                                ok: true,
-                                                text: receipt,
-                                            },
-                                            fno::app_api::mail_door::MailVerdict::Unknown => Reply::Mailed {
-                                                ok: false,
-                                                text: "Delivery outcome unknown. Check the recipient before sending again.".into(),
-                                            },
-                                            fno::app_api::mail_door::MailVerdict::Refused(
-                                                reason,
-                                            ) => Reply::Mailed {
-                                                ok: false,
-                                                text: reason,
-                                            },
-                                        }
-                                    }
-                                };
-                                if out.send(reply).is_err() {
+                                if out.send(mail_hq(&board, text).await).is_err() {
                                     return;
                                 }
+                                true
+                            }
+                            Ok(Some(Ask::ChatMail { to, text })) => {
+                                spawn_chat_mail(out.clone(), to, text);
                                 true
                             }
                             // An inactive window reads nothing until it returns.
@@ -214,5 +271,13 @@ impl Poller {
     /// receipt that never lands.
     pub fn mail(&self, text: String) -> bool {
         self.asks.send(Ask::Mail { text }).is_ok()
+    }
+
+    /// Route one chat composer send to session `to`'s own mailbox, off the
+    /// UI thread. The verdict comes back as [`Reply::ChatMailed`]. False
+    /// when the poll thread is gone: the caller falls back to the paste
+    /// path at once instead of waiting on a receipt that never lands.
+    pub fn mail_chat(&self, to: SessionKey, text: String) -> bool {
+        self.asks.send(Ask::ChatMail { to, text }).is_ok()
     }
 }
