@@ -251,6 +251,17 @@ pub enum MailState {
     Refused(String),
 }
 
+/// One session's chat composer send through the mail door: its state, and
+/// (only meaningful while `state` is `Sending`) the text a definite
+/// refusal falls back to pasting. Keyed by session on `Root` rather than
+/// held on `Chat`, so a park, a restore, or a verdict for a backgrounded
+/// chat all read and update the same entry.
+pub struct PendingMail {
+    pub state: MailState,
+    pub text: String,
+    pub harness: String,
+}
+
 /// A menu action runs a local `fno-agent` state command; past this it is killed
 /// and the toast reads "did not start".
 const AGENT_TOOL_SECS: u64 = 30;
@@ -345,6 +356,9 @@ pub struct Root {
     /// The composer's draft and its send state.
     pub(super) board_draft: Draft,
     pub(super) mail: Option<MailState>,
+    /// Every session's chat composer send through the mail door, by its
+    /// own session key.
+    pub(super) chat_mail: HashMap<SessionKey, PendingMail>,
     /// The persisted fold keys (workspace cwds, or names when the cwd is
     /// empty); absence means open.
     pub(super) folds: HashSet<String>,
@@ -628,6 +642,7 @@ impl Root {
             answers: HashMap::new(),
             board_draft: Default::default(),
             mail: None,
+            chat_mail: HashMap::new(),
             folds,
             group_by,
             left_w,
@@ -1896,6 +1911,7 @@ impl Root {
                 });
                 self.say(text, cx);
             }
+            Reply::ChatMailed { to, outcome } => self.on_chat_mailed(to, outcome, cx),
         }
         cx.notify();
     }
@@ -1969,8 +1985,13 @@ impl Root {
             if let Some(key) = launch::stream_key(&self.layout.agents, &name) {
                 self.launch.show = None;
                 self.pinned = Some(key.clone());
-                let project = self.chat_project(Some(&key));
-                self.chat.switch(Some(key), &project);
+                // Already-open stays open: a switch here would reset the
+                // conversation's scroll, pending list and stream for
+                // nothing, the same already-shown guard `sync_chat` keeps.
+                if Some(&key) != self.chat.key.as_ref() {
+                    let project = self.chat_project(Some(&key));
+                    self.chat.switch(Some(key), &project);
+                }
                 self.open_chat(cx);
             }
         }

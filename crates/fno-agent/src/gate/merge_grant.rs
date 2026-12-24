@@ -458,7 +458,7 @@ pub fn attended_grant_command(repo_slug: &str, pr: i64, head: &str) -> String {
 /// ruling dressed up as chat.
 pub fn chat_grant_command(repo_slug: &str, pr: i64, head: &str) -> String {
     format!(
-        "fno inbox decisions set '{}' '{}' --scope internal --rationale 'user in chat: <the exact words the user wrote>'",
+        "fno inbox decisions set '{}' '{}' --scope internal --quote '<the exact words the user wrote>' --why 'the user granted this PR's head in chat'",
         head_grant_subject(repo_slug, pr, head),
         MERGE_GRANT_DECISION
     )

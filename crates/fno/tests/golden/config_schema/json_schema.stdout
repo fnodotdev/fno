@@ -1082,6 +1082,11 @@
           },
           "title": "Artifacts",
           "type": "object"
+        },
+        "repeat_rules": {
+          "default": false,
+          "title": "Repeat Rules",
+          "type": "boolean"
         }
       },
       "title": "ContextBlock",

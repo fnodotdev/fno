@@ -1430,12 +1430,17 @@ fn phase_recovery(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
     Ok(())
 }
 
+/// Seconds of the watchdog slice kept back from the child's own budget.
+const WATCHDOG_ANSWER_MARGIN_S: f64 = 2.0;
+
 fn phase_watchdog(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
     clock::set_phase("watchdog");
     let interval = t.interval;
     t.watchdog_interval = interval;
     let left = clock::left().unwrap_or(0.0);
-    let budget = format!("{left:.1}");
+    // The child plans inside the slice less its spawn, answer and exit, so a
+    // full pass answers before the door cuts it.
+    let budget = format!("{:.1}", (left - WATCHDOG_ANSWER_MARGIN_S).max(0.0));
     let answer = match clock::door(
         &["census", "watchdog-tick", "--budget-s", &budget],
         None,

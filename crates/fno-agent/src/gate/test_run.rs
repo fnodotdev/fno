@@ -268,7 +268,7 @@ const AGENT_FREEZE_LINE: &str = "[cargo freeze] build.agent_freeze is set: an ag
 /// Whether the config freeze key is set for this checkout. The candidates
 /// read the worktree, then the canonical checkout, then global, so one line
 /// in `~/.fno/config.toml` freezes every worktree's agent cargo at once.
-fn agent_freeze_set(worktree: &Path) -> bool {
+pub(crate) fn agent_freeze_set(worktree: &Path) -> bool {
     crate::agents_config::config_lookup(worktree, &["build", "agent_freeze"])
         .and_then(|v| v.as_bool())
         .unwrap_or(false)

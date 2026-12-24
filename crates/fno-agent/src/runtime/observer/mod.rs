@@ -15,7 +15,9 @@ mod fold;
 mod isolation;
 mod sweep_lock;
 
-pub(crate) use fold::{default_read_transcript, extract_skill_runs};
+pub(crate) use fold::{
+    calls_on_line, default_read_transcript, extract_skill_runs, typed_command, InvocationKind,
+};
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};

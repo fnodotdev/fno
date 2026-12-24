@@ -177,6 +177,43 @@ pub(crate) fn run_slot_path() -> std::path::PathBuf {
         .join("run.lock")
 }
 
+/// The two lines a run prints about the slot. The gate reads them back from
+/// the run's log with [`slot_wait`].
+pub(crate) const SLOT_QUEUED: &str = "machine evals slot held by pid";
+const SLOT_TAKEN: &str = "machine evals slot acquired";
+
+pub(crate) fn slot_taken_line(at: i64) -> String {
+    format!("{SLOT_TAKEN} at {at}")
+}
+
+/// How a run stands with the machine slot.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SlotWait {
+    /// The slot was free, so the run had it from its launch.
+    Never,
+    Queued,
+    /// Queued first, then had the slot from this epoch second.
+    Taken(i64),
+}
+
+/// Read a run's own log. A take line with no time is an older runner's, and
+/// then the launch stands in for the take.
+pub(crate) fn slot_wait(log: &std::path::Path) -> SlotWait {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let mut wait = SlotWait::Never;
+    for line in text.lines() {
+        if line.starts_with(SLOT_QUEUED) {
+            wait = SlotWait::Queued;
+        } else if let Some(at) = line.strip_prefix(SLOT_TAKEN) {
+            wait = at
+                .trim_start_matches(" at ")
+                .parse()
+                .map_or(SlotWait::Never, SlotWait::Taken);
+        }
+    }
+    wait
+}
+
 fn slot_holder_pid(path: &std::path::Path) -> Option<u32> {
     std::fs::read_to_string(path)
         .ok()?
@@ -247,10 +284,10 @@ impl RunSlot {
         let holder = slot_holder_pid(path)
             .map(|p| p.to_string())
             .unwrap_or_else(|| "unknown".into());
-        eprintln!("machine evals slot held by pid {holder}; queuing");
+        eprintln!("{SLOT_QUEUED} {holder}; queuing");
         loop {
             if let Some(slot) = RunSlot::try_acquire(path) {
-                eprintln!("machine evals slot acquired");
+                eprintln!("{}", slot_taken_line(chrono::Utc::now().timestamp()));
                 return slot;
             }
             // Held, or the lockfile swapped: wait on a blocking lock of the
@@ -915,12 +952,17 @@ fn read_fence(tree: &std::path::Path, home: &std::path::Path) -> serde_json::Val
 /// drops the spawn's state grants. Git and ripgrep would fail on the user's
 /// config files, which the fence denies, so git reads only the tree's own and
 /// ripgrep reads none.
-const SEALED_WORKER_ENV: [(&str, &str); 5] = [
+///
+/// The sealed tree is a fresh repo on its default branch, which the write hook
+/// takes for a shared checkout, and it blocks the worker's answer file. The
+/// spawn pins this policy only for some caller folders, so the run pins it.
+const SEALED_WORKER_ENV: [(&str, &str); 6] = [
     ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
     (crate::spawn_seam::EVALS_SEALED_ENV, "1"),
     ("GIT_CONFIG_GLOBAL", "/dev/null"),
     ("GIT_CONFIG_NOSYSTEM", "1"),
     ("RIPGREP_CONFIG_PATH", ""),
+    ("FNO_WORKTREE_POLICY", "never"),
 ];
 
 /// The env var that names the spaces root, pinned per worker spawn.
