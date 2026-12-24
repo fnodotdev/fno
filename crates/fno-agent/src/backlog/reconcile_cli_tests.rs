@@ -681,6 +681,88 @@ fn merged_record(node: &str, pr: i64) -> MergeDriftRecord {
     }
 }
 
+/// A pass that would change no row never opens the store: here the path cannot
+/// be opened at all. A pass that would change one judges again on the rows the
+/// store holds by then.
+#[test]
+fn a_close_writes_only_when_a_row_changes_and_judges_the_fresh_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let rows = |successor: &str| {
+        vec![
+            json!({"id": "x-aaaa", "slug": "the-successor", "title": "the successor",
+                   "type": "feature", "status": "done", "priority": "p2", "domain": "code",
+                   "created_at": "2026-11-20T00:00:00Z", "completed_at": "2026-11-21T00:00:00Z",
+                   "pr_number": 9, "pr_url": "https://github.com/o/r/pull/9"}),
+            json!({"id": "x-bbbb", "slug": "the-old-node", "title": "the old node",
+                   "type": "feature", "status": "superseded", "priority": "p2", "domain": "code",
+                   "created_at": "2026-11-20T00:00:00Z", "superseded_by": successor,
+                   "supersession": {"cause": "same work", "surfaces": ["src/a.rs"]}}),
+        ]
+    };
+    let close = |graph: &Path, changed: &str| {
+        let sweep = Sweep {
+            closeable: Vec::new(),
+            closed_unmerged: Vec::new(),
+            failures: Vec::new(),
+            strandable_epics: Vec::new(),
+            strandable_contained: Vec::new(),
+            strandable_orphans: Vec::new(),
+            owed_evidence: vec![(
+                "x-aaaa".into(),
+                json!({"changed_files": [changed], "files_truncated": false,
+                       "pr_number": 9, "merged_at": "2026-11-21T00:00:00Z"}),
+            )],
+            owed_failures: Vec::new(),
+            settlement: json!({}),
+        };
+        let none = HashMap::new();
+        close_leg(
+            graph,
+            &rows("x-aaaa"),
+            &[],
+            &none,
+            &none,
+            &sweep,
+            &[],
+            true,
+            &Default::default(),
+            &mut Vec::new(),
+        )
+    };
+
+    let file = dir.path().join("a-file");
+    std::fs::write(&file, "").unwrap();
+    let no_store = file.join("graph.json");
+    let held = close(&no_store, "src/other.rs").expect("no write, so nothing to fail");
+    assert_eq!(held.supersession_unverified.len(), 1);
+    assert!(close(&no_store, "src/a.rs").is_none(), "a change writes");
+    let mut stderr_log = Vec::new();
+    let unmet: HeldRow = ("x-aaaa".into(), "docs".into(), "promise_unmet".into());
+    let merged = [merged_record("x-aaaa", 9)];
+    stamp_held_merges(
+        &no_store,
+        &rows("x-aaaa"),
+        &merged,
+        &[unmet],
+        &mut stderr_log,
+    );
+    assert!(stderr_log.is_empty(), "{stderr_log:?}");
+
+    for (stored, verified) in [("x-aaaa", true), ("x-cccc", false)] {
+        let graph = dir.path().join(stored).join("graph.json");
+        std::fs::create_dir_all(graph.parent().unwrap()).unwrap();
+        graph_store::seed_rows(&graph, &rows(stored)).unwrap();
+        assert!(close(&graph, "src/a.rs").is_some());
+        let after = read_rows(&graph).unwrap();
+        let old = after
+            .iter()
+            .find(|r| RowFacts::id_of(r) == Some("x-bbbb"))
+            .unwrap();
+        let stamp = old.pointer("/supersession/verified_at");
+        assert_eq!(stamp.is_some(), verified, "{stored}: {old}");
+    }
+}
+
 #[test]
 fn a_held_merged_node_gets_the_merge_stamp_and_stays_open() {
     let mut rows = vec![

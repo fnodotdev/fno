@@ -584,16 +584,21 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
             .unwrap_or_default(),
     );
     if !args.dry_run {
-        stamp_held_merges(graph_path, &merged_records, &promise_held, &mut stderr_log);
+        stamp_held_merges(
+            graph_path,
+            &entries,
+            &merged_records,
+            &promise_held,
+            &mut stderr_log,
+        );
     }
-    let post_entries = match read_rows(graph_path) {
-        Ok(rows) => rows,
-        Err(_) => entries.clone(),
+    let closed_rows = match close.as_ref().filter(|c| !c.actually_closed.is_empty()) {
+        Some(c) => {
+            let post_entries = read_rows(graph_path).unwrap_or_else(|_| entries.clone());
+            post_close_leg(c, &post_entries, args.json_out, &mut stderr_log)
+        }
+        None => Vec::new(),
     };
-    let closed_rows = close
-        .as_ref()
-        .map(|c| post_close_leg(c, &post_entries, args.json_out, &mut stderr_log))
-        .unwrap_or_default();
 
     // The dry-run preview simulates the exact close on a throwaway copy.
     let preview = args.dry_run.then(|| {
@@ -629,6 +634,7 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
     clock.enter("closed-unmerged");
     let closed_unmerged = super::closed_unmerged::closed_unmerged_leg(
         graph_path,
+        &entries,
         &sweep.closed_unmerged,
         args.dry_run,
     );
@@ -1509,6 +1515,7 @@ fn summarize_promise_held(held: &[HeldRow], dry_run: bool) -> String {
 /// children, cascade-close now-all-done ancestor epics, then the
 /// full-sweep self-heals. Everything the post-lock legs and the report
 /// consume.
+#[derive(Default)]
 struct CloseResult {
     actually_closed: Vec<MergeDriftRecord>,
     cascade_closed: Vec<String>,
@@ -1617,53 +1624,40 @@ fn close_leg(
                 .map(|node| (record.node_id.clone(), rollup_from_runs(node)))
         })
         .collect();
-    let result: std::cell::RefCell<CloseResult> = std::cell::RefCell::new(CloseResult {
-        actually_closed: Vec::new(),
-        cascade_closed: Vec::new(),
-        contained_closed: Vec::new(),
-        contained_released: Vec::new(),
-        contained_held: Vec::new(),
-        carried_stamped: Vec::new(),
-        reparented: Vec::new(),
-        supersession_unverified: Vec::new(),
-        settlement_receipts: Vec::new(),
-        contained_errors: Vec::new(),
-        held_recheck: Vec::new(),
-    });
+    let result = std::cell::RefCell::new(CloseResult::default());
+    let mut close = |rows: &mut [Value]| {
+        // Each run starts over: the last one's answers win.
+        *result.borrow_mut() = CloseResult::default();
+        close_mutator(
+            rows,
+            closeable,
+            supersession_files,
+            commit_claims,
+            sweep,
+            reopen_expired,
+            full_sweep,
+            rollup_held,
+            &rollups,
+            &result,
+            stderr_log,
+        );
+    };
+    // Most passes hold the same nodes as the last one and change no row. The
+    // trial on the rows this pass already read only decides whether to write:
+    // the write judges again on fresh rows.
+    let mut trial = entries.to_vec();
+    close(&mut trial);
+    if trial == entries {
+        return Some(result.take());
+    }
+    drop(trial);
     let published = graph_store::mutate_rows(
         graph_path,
         std::time::Duration::from_secs(60),
         None,
         None,
-        |entries| {
-            // A conflict retry reruns the closure from a fresh read: the
-            // last attempt's collections win.
-            let mut r = result.borrow_mut();
-            r.actually_closed.clear();
-            r.cascade_closed.clear();
-            r.contained_closed.clear();
-            r.contained_released.clear();
-            r.contained_held.clear();
-            r.carried_stamped.clear();
-            r.reparented.clear();
-            r.supersession_unverified.clear();
-            r.settlement_receipts.clear();
-            r.contained_errors.clear();
-            r.held_recheck.clear();
-            drop(r);
-            close_mutator(
-                entries,
-                closeable,
-                supersession_files,
-                commit_claims,
-                sweep,
-                reopen_expired,
-                full_sweep,
-                rollup_held,
-                &rollups,
-                &result,
-                stderr_log,
-            );
+        |rows| {
+            close(rows);
             Ok(true)
         },
     );
@@ -1873,18 +1867,22 @@ fn stamp_held_merged(
     stamped
 }
 
-/// Persist `stamp_held_merged` in one locked mutation. A failure is named on
-/// stderr and never changes the reconcile exit: the next pass retries.
+/// Persist `stamp_held_merged` in one locked mutation. The rows this pass read
+/// only decide whether to write. A failure is named on stderr and never changes
+/// the reconcile exit: the next pass retries.
 fn stamp_held_merges(
     graph_path: &Path,
+    entries: &[Value],
     records: &[MergeDriftRecord],
     held: &[HeldRow],
     stderr_log: &mut Vec<String>,
 ) {
-    if !held
+    let mut trial: Vec<Value> = entries
         .iter()
-        .any(|h| MERGE_STAMP_HOLDS.contains(&h.2.as_str()))
-    {
+        .filter(|e| RowFacts::id_of(e).is_some_and(|id| held.iter().any(|h| h.0 == id)))
+        .cloned()
+        .collect();
+    if stamp_held_merged(&mut trial, records, held).is_empty() {
         return;
     }
     let published = graph_store::mutate_rows(

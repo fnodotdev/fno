@@ -3077,6 +3077,11 @@ fn prepare_mutate(
         None => {
             let row_versions = crate::backlog::row_versions(path, None).map_err(StoreError::Db)?;
             let begin_version = crate::backlog::version(path).map_err(StoreError::Db)?;
+            // `commit_prepared` refuses this same mismatch, but only after the
+            // seconds a whole-graph plan takes.
+            if begin_version != base_version {
+                return Err(StoreError::Conflict);
+            }
             let raw = if stored_statuses {
                 crate::backlog::read_entries_stored(path).map_err(StoreError::Db)?
             } else {

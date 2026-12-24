@@ -350,6 +350,17 @@ fn mutate_rows_retries_when_a_row_lands_between_read_and_publish() {
     .unwrap();
     assert!(outcome.is_some(), "the cycle landed on its second attempt");
     assert_eq!(apply_runs, 2, "apply ran once per attempt, exactly twice");
+    // The stale base is refused before the plan, not only at the commit.
+    let stale = MutateInput {
+        entries: read_rows(&graph).unwrap(),
+        canonical_path: None,
+        base_version: "an older version".into(),
+        plan_rungs: None,
+    };
+    assert!(matches!(
+        prepare_mutate(&graph, stale, true, None),
+        Err(StoreError::Conflict)
+    ));
     let ids: Vec<String> = read_rows(&graph)
         .unwrap()
         .iter()
