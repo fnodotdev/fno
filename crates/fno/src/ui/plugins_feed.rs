@@ -353,13 +353,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn bounded_read_reports_a_child_that_never_answers() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = std::env::temp_dir().join(format!("fno-plugin-read-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let child = dir.join("fno");
-        std::fs::write(&child, "#!/bin/sh\nsleep 5\n").unwrap();
-        std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let child = crate::write_exec_stub(&dir, "fno", "#!/bin/sh\nsleep 5\n");
         let error = fno_json_inner(child, &LS, Some(1)).unwrap_err();
         assert_eq!(error.0, "fno config plugin ls --json gave no answer in 1s");
         let _ = std::fs::remove_dir_all(dir);
