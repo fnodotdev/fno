@@ -72,8 +72,10 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # The app's window-driven tests use GPUI's test harness.
 gpui = { version = "=0.3.0", features = ["test-support"] }
 
+# codegen-units stays at the default: one unit does not build inside a CI job.
+# Line tables are enough to read a crash stack; ci/release.sh moves them into a
+# dSYM and then strips the binary.
 [profile.release]
 strip = "symbols"
-lto = "thin"
-codegen-units = 1
-debug = 1
+lto = "fat"
+debug = "line-tables-only"
