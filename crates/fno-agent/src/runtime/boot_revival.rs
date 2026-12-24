@@ -8,7 +8,7 @@
 //! cursor-agent) never rides that listing - it never lists their jobs - and
 //! comes back through its own keeper revival on the contract's resume form.
 //! A worker whose node is done or superseded stays stopped.
-//! A worker an `fno agent stop` or `claude stop` stopped on purpose (an
+//! A worker an `fno agent session stop` or `claude stop` stopped on purpose (an
 //! Exited row still carrying its stop record) stays stopped on any node.
 //! Leads go first. A revival re-seats a row that already held a seat, so it
 //! never asks the spawn gate. One receipt row per worker lands in
@@ -153,18 +153,20 @@ pub(crate) fn start(home: &AgentsHome) {
     let Ok(registry) = crate::state::load_registry(&home.registry_json()) else {
         return;
     };
-    let listing = crate::claude_roster::read_all_agents_union();
+    let listing = crate::claude_roster::read_all_agents_union_fresh();
     // An unread listing reads every claude job as unlisted. The claude rows
     // wait as named skip rows; keeper rows need no listing and revive
     // regardless. Stamping done then would skip the claude fleet for good,
     // so the receipt stays unfinished and the retire arm's interval kick
     // retries until a listing reads, bounded by the hold ceiling.
-    let listing_readable = listing.is_known() && listing.warning_text().is_empty();
+    let listing_readable = listing.is_known();
     if !listing_readable {
         eprintln!(
             "boot revival: claude agents --json --all unread ({}); claude rows wait for the retire arm's interval kick",
             listing.warning_text()
         );
+    } else if !listing.warning_text().is_empty() {
+        eprintln!("boot revival: {}", listing.warning_text());
     }
     if BATCH_RUNNING.swap(true, Ordering::SeqCst) {
         return;
@@ -262,7 +264,7 @@ pub(crate) fn reseat_resumed_row(home: &AgentsHome, row_name: &str) {
         return;
     };
     if let Err(reason) = reseat_one_name(home, &registry.entries, row_name, "agents") {
-        eprintln!("fno agent resume: {reason}");
+        eprintln!("fno agent session resume: {reason}");
     }
 }
 
@@ -274,7 +276,7 @@ pub(crate) fn reseat_registered_row(home: &AgentsHome, row_name: &str) {
         return;
     };
     if let Err(reason) = reseat_one_name(home, &registry.entries, row_name, "agents") {
-        eprintln!("fno agent register: {reason}");
+        eprintln!("fno agent registry register: {reason}");
     }
 }
 
@@ -808,7 +810,7 @@ pub(crate) fn plan(
     let mut workers = Vec::new();
     let mut keepers = Vec::new();
     let mut skipped = Vec::new();
-    let listing_readable = listing.is_known() && listing.warning_text().is_empty();
+    let listing_readable = listing.is_known();
     let contract = crate::harness_capabilities::HarnessContract::packaged();
     for e in entries {
         if e.mux.is_some() {
@@ -822,7 +824,7 @@ pub(crate) fn plan(
         if !crate::state::is_non_terminal(e.status) && !exited_after_boot {
             continue;
         }
-        // A stop someone ran through `fno agent stop` or `claude stop`
+        // A stop someone ran through `fno agent session stop` or `claude stop`
         // still stands on the row: the worker was put down on purpose, so a
         // daemon restart or a reboot must not bring it back. A resume clears
         // the record, which is the one way back.
@@ -1268,7 +1270,7 @@ pub(crate) fn rerun_failed(home: &AgentsHome) -> i32 {
         );
         return 1;
     };
-    let listing = crate::claude_roster::read_all_agents_union();
+    let listing = crate::claude_roster::read_all_agents_union_fresh();
     // The unread-listing refusal scoped to the claude half: claude rows
     // re-judge to named skip rows while keeper rows still re-judge and
     // revive.

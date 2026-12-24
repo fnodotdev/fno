@@ -80,6 +80,24 @@ fn mappers_map_both_transports_onto_the_rest_keys() {
         mapped.get("transport").and_then(Value::as_str),
         Some("graphql")
     );
+
+    // `--files`: a served list rides whole, a failed read names its reason.
+    let mut listed = rest.clone();
+    add_github_files(&mut listed, |pr| Ok(vec![format!("{pr}.rs")]));
+    assert_eq!(
+        listed.get("github_files"),
+        Some(&serde_json::json!(["7.rs"]))
+    );
+    let mut unread = rest;
+    let refusal = crate::backlog::merge_evidence::PrReadError::new("HTTP 502", "");
+    add_github_files(&mut unread, |_| Err(refusal));
+    assert_eq!(unread.get("github_files"), None);
+    assert_eq!(
+        unread
+            .pointer("/missing/github_files")
+            .and_then(Value::as_str),
+        Some("HTTP 502")
+    );
 }
 
 /// The op refuses with a named cause and spawns nothing when the ask is

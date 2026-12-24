@@ -242,3 +242,30 @@ fn close_releases_the_blueprint_holder_and_stamps_the_row() {
     // The row stamp is second-resolution; the claim's ms acquire time truncates.
     assert_eq!(parsed.timestamp_millis(), (acquired / 1000) * 1000);
 }
+
+#[test]
+fn reap_open_no_match_names_the_attempted_command() {
+    let (_dir, config, graph) = sandbox();
+    seed(&graph, &[]);
+    let (code, _, stderr) = session(
+        &config,
+        &graph,
+        &[
+            "reap-open",
+            "--harness",
+            "codex",
+            "--session-id",
+            "missing-session",
+            "--phase",
+            "review",
+        ],
+        &[],
+        false,
+    );
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("no open row carries that identity"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("fno backlog session reap-open --phase review --harness codex --session-id missing-session"), "{stderr}");
+}

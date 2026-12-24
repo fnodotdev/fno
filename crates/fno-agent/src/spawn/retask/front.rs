@@ -7,7 +7,7 @@
 //! # Surface
 //!
 //! `fno-agent rename retask <worker> --node <id> [--model M] [--effort E]
-//! [--registry PATH] [--json]` — the Python `fno agent retask` shim execs
+//! [--registry PATH] [--json]` — the Python `fno agent registry retask` shim execs
 //! this form. `fno-agent rename` with no argv was the old payload door; it
 //! is gone with its only producer.
 //!

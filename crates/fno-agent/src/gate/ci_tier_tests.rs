@@ -44,10 +44,11 @@ fn a_head_folds_to_its_latest_run_per_workflow_and_skips_the_queue_gate() {
         run(30, "ci-required", "completed", "failure"),
         run(31, "rust-ci", "completed", "cancelled"),
     ];
-    assert_eq!(
-        head_of(&held, "merge-queue-gate.yml"),
-        head(&[], &[31], false, 0, 2)
-    );
+    let held_head = Head {
+        aggregate_red: Some(30),
+        ..head(&[], &[31], false, 0, 2)
+    };
+    assert_eq!(head_of(&held, "merge-queue-gate.yml"), held_head);
     let mut red = held.clone();
     red.push(run(32, "cli-ci", "completed", "failure"));
     assert!(head_of(&red, "merge-queue-gate.yml").failed);
@@ -75,7 +76,7 @@ fn ci_required_does_not_block_cancelled_code_reruns_or_enter_cancellations() {
         &HashSet::new(),
         &HashSet::new(),
     );
-    assert_eq!(tier.active, vec![1]);
+    assert_eq!(tier.active, vec![2]);
     assert!(tier.rerun.is_empty());
 
     let aggregate_with_cancelled = head_of(
@@ -108,7 +109,7 @@ fn ci_required_does_not_block_cancelled_code_reruns_or_enter_cancellations() {
         &HashSet::new(),
         &HashSet::new(),
     );
-    assert_eq!(failed.active, vec![5]);
+    assert!(failed.active.is_empty());
     assert!(failed.rerun.is_empty());
 
     let code_with_cancelled = head_of(
@@ -256,4 +257,94 @@ fn a_recancelled_rerun_holds_because_a_fleet_keeper_is_live() {
     assert_eq!(fact["cancelled_runs"], json!([71]));
     let note = fact["note"].as_str().unwrap();
     assert!(note.contains("gh run rerun"), "{note}");
+}
+
+/// The log and rows of ci-required run 51176871955, attempt 1: an apt
+/// timeout failed the podman job, and its rerun passed later.
+#[test]
+fn a_stale_aggregate_reruns_once_after_its_named_cause_clears() {
+    let run = |id: u64, wf: &str, conclusion: &str| json!({"id": id, "name": wf, "status": "completed", "conclusion": conclusion});
+    let stale = |runs: &[Value]| head_of(runs, "merge-queue-gate.yml").stale_aggregate();
+    let aggregate = run(30, "ci-required", "failure");
+    let passed = run(31, "sandbox-e2e", "success");
+    assert_eq!(stale(&[aggregate.clone(), passed.clone()]), Some(30));
+    // Any other run that is red, cancelled or in flight withholds the rerun.
+    let busy = json!({"id": 32, "name": "rust-ci", "status": "in_progress"});
+    for other in [
+        run(32, "rust-ci", "failure"),
+        run(32, "rust-ci", "cancelled"),
+        busy,
+    ] {
+        assert_eq!(stale(&[aggregate.clone(), passed.clone(), other]), None);
+    }
+    assert_eq!(stale(&[run(30, "ci-required", "success"), passed]), None);
+
+    let log = "2026-12-22T21:40:20.1Z ci-required: waiting on 4 row(s) at a551\n\
+               2026-12-22T22:01:51.5Z ci-required: FAILED at a551\n\
+               2026-12-22T22:01:51.5Z   sandbox journey (podman): failure\n\
+               2026-12-22T22:01:51.5Z ##[error]Process completed with exit code 1.\n";
+    let row = |name: &str, bucket: &str| json!({"name": name, "bucket": bucket});
+    let red = row("ci-required", "fail");
+    let cleared = |log: &str, rows: &[Value]| cleared_causes(log, rows);
+    let podman = "sandbox journey (podman)";
+    assert_eq!(
+        cleared(log, &[red.clone(), row(podman, "pass")]),
+        Some(vec![podman.to_string()])
+    );
+    // The cause still red, still running, taken away, or gone from the head.
+    for bucket in ["fail", "pending", "cancel"] {
+        assert_eq!(cleared(log, &[red.clone(), row(podman, bucket)]), None);
+    }
+    assert_eq!(cleared(log, &[red.clone(), row("clippy", "pass")]), None);
+    // A real failure beside the cleared cause.
+    let real = [red.clone(), row(podman, "pass"), row("clippy", "fail")];
+    assert_eq!(cleared(log, &real), None);
+    // A hold label and a refused read name no job, so no rerun clears them.
+    let hold = "t ci-required: FAILED at a551\n\
+                t   pr-hold: a live pr-hold decision holds this pull request; release: fno x\n";
+    for no_job in [hold, "t ci-required: GitHub refused a read\n", ""] {
+        assert_eq!(cleared(no_job, &[red.clone(), row(podman, "pass")]), None);
+    }
+
+    // The same rule frees a run a wait cancelled. Its recorded cause can name
+    // the aggregate, which reruns last and so never counts.
+    let recorded = [podman.to_string(), "ci-required".to_string()];
+    let rerunning = row("ci-required", "pending");
+    assert!(wait_cause_is_clear(
+        &recorded,
+        &[rerunning.clone(), row(podman, "pass")]
+    ));
+    for bucket in ["fail", "pending"] {
+        assert!(!wait_cause_is_clear(&recorded, &[row(podman, bucket)]));
+    }
+    assert!(!wait_cause_is_clear(&recorded[1..], &[rerunning]));
+
+    // One accepted rerun is the only one: the pass row is the record.
+    let pass =
+        |ok: bool| json!({"data": {"aggregate": [{"pr": 1598, "runs": [{"run": 30, "ok": ok}]}]}});
+    assert!(landed(&[pass(true)], "/data/aggregate").contains(&30));
+    assert!(!landed(&[pass(false)], "/data/aggregate").contains(&30));
+}
+
+#[test]
+fn a_slot_pause_names_only_runs_a_live_tier_cancelled() {
+    let now = 1_797_000_000_000;
+    let pass = |age_min: i64| {
+        let ts = chrono::DateTime::from_timestamp_millis(now - age_min * 60_000).unwrap();
+        json!({"ts": ts.to_rfc3339(), "data": {"cancelled": [
+            {"pr": 1598, "runs": [{"run": 31, "ok": true}, {"run": 32, "ok": false}]}]}})
+    };
+    let paused = head(&[], &[31, 32], false, 1, 4);
+    let sha = "a551e5f35114cbaf";
+    let note = pause_note(1598, sha, &paused, &[pass(5)], now).unwrap();
+    assert!(note.starts_with("Slot pause:"), "{note}");
+    assert!(note.contains("cancelled 1 CI run at a551e5f3"), "{note}");
+    assert!(note.contains("fno do ci tier promote 1598"), "{note}");
+    // A dead keeper reruns nothing, a hand cancel is no pause, and a real
+    // failure keeps the tier from rerunning the head.
+    assert_eq!(pause_note(1598, sha, &paused, &[pass(20)], now), None);
+    let by_hand = head(&[], &[40], false, 1, 4);
+    assert_eq!(pause_note(1598, sha, &by_hand, &[pass(5)], now), None);
+    let red = head(&[], &[31], true, 1, 4);
+    assert_eq!(pause_note(1598, sha, &red, &[pass(5)], now), None);
 }

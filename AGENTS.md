@@ -34,10 +34,16 @@ Traps a fresh agent re-hits because no lint, guard or refusal catches them yet. 
 AC9 delivery sentinel (echoed verbatim by a fresh worker, asserted by unit test): `kdc-delivery-sentinel-1932`.
 
 ### No local compile: read each new crate path, serde default and import scope against its definition
-Before the push, find every new `crate::<mod>` path in `lib.rs`'s re-export lists, that every `#[serde(default)]` field's type, or container type, implements `Default`, and that every name a new helper uses is imported in the helper's own scope: a `use` inside one fn does not reach its sibling. A reading review calls all three verified, and rustc rejects them in one pass. PR 579 spent nine CI errors and a moved head on the first two. PR 1378's merge head failed E0433 on the third.
+Before push, verify each new `crate::<mod>` against `lib.rs` re-exports. Check every `#[serde(default)]` field and container against `Default`. Check each helper name in that helper's own imports. A `use` inside one fn does not reach siblings. Rustc rejects all three.
 - specimens: crates/fno-agent/src/lib.rs:203, crates/fno-agent/src/runtime/attention.rs:830, crates/fno-agent/src/gate/pr_status_facts.rs:231
 - graduates-to: A new crate-root path or serde default derive is read against lib.rs re-exports and the type's Default before the push
 - added: 2026-12-06
+
+### Sweep test files on signature changes
+Sweep every caller after a signature change, including tests. Source-only searches miss test fixtures with stale argument counts or types.
+- specimens: crates/fno/src/serve/web_hq.rs:127, crates/fno/src/serve/web_invite_tests.rs:104, crates/fno-app/src/orchestration.rs:751
+- graduates-to: A workspace-wide argument-count gate or pre-push cargo check
+- added: 2026-12-21
 
 ## Repository
 
@@ -65,7 +71,7 @@ footnote/
 - **File budget:** a file over 5,000 lines is shrink-only. A new `.py` file lands only in an allowed home such as `tests/py`. Product code goes in `crates/`. `scripts/ci/check-file-budget.sh` enforces both at push.
 - **Large files:** a source file over 1,000 lines gets read the exact range, edit, re-read, and a test count proved with `rg -c '#\[test\]'` (or `def test_`) before and after.
 - **Rust rules:** [docs/rust-style.md](docs/rust-style.md), R1 to R17. Parse JSON once into a typed struct and return typed errors. `scripts/ci/check-value-reads.sh` holds `.get("field")` and `Result<_, String>` shrink-only per crate.
-- **Test value:** Pre-push runs no local build or test (decision D3323). The checks are `cargo fmt --check`, `bash scripts/ci/check-file-budget.sh`, and `fno doctor lint style` on changed markdown. CI builds and tests. New tests pass test-audit and replace tests guarding no distinct contract. The suite is shrink-only at a net cap of 22 (`fno agent internal target test-delta --max-net 22`). pr create refuses a code PR with no cut and no `Audited owners:` line.
+- **Test value:** Pre-push runs no local build or test (decision D3323). The checks are `cargo fmt --check`, `bash scripts/ci/check-file-budget.sh`, `bash scripts/ci/check-value-reads.sh`, and `fno doctor lint style` on changed markdown. CI builds and tests. New tests pass test-audit and replace tests guarding no distinct contract. The suite is shrink-only at a net cap of 22 (`fno agent internal target test-delta --max-net 22`). pr create refuses a code PR with no cut and no `Audited owners:` line.
 - **Multi-CLI:** skills are portable. Orchestration needs per-CLI hook config. See `docs/HARNESSES.md`, `docs/architecture/multi-cli-hooks.md`, `docs/SKILL-COMPAT-MATRIX.md`.
 
 ## Commands
@@ -94,7 +100,7 @@ Day-to-day usage (create/edit/columns/lifecycle/roadmap) is in [docs/backlog-usa
 - **Lifecycle:** `intake -> triage -> ready/next -> done`. Side states: `blocked`, `deferred` (`defer`/`undefer`), `superseded`.
 - **Priority:** `p0`..`p3` (default `p2`); orthogonal to `--size S|M|L`.
 - **Editing:** `fno backlog update <id>` in place (`details+=text` appends, `blocked_by+=<id>` adds, ...). Never recreate via `idea` (dupes). Status moves through the same command: `update <id> --status <word>`, a repeatable `--set <field>=<value>`, and `--leave deferred|superseded`. The patch door validates the move. A refusal names the missing fact and the flag or command that supplies it.
-- **Operator asks:** `fno backlog idea "..." --audience internal --why "the goal" --done-means "what done reads as" --parent <epic-id> --source-kind operator_request`. Read the queue with `fno inbox operator status`. Ack disposes it.
+- **Operator asks:** `fno backlog idea "..." --audience internal --why "the goal" --done-means "what done reads as" --parent <epic-id> --source-kind operator_request`. Read the queue with `fno inbox user status`. Ack disposes it.
 - **Subtasks:** `fno backlog contain <owner> <id>...` folds nodes into a feature with no plan. They stay on the board, never dispatch alone, and close when the owner PR names them. Never defer to mean contained.
 - **Board == work order:** non-Done cards share a rank suffix (live-epic children before epics, then priority, then created_at); project lane is a board-only display prefix; `rank <id> --top` orders, never dispatches; `_kanban_column` is the sole column authority. [backlog-board-ordering](docs/architecture/backlog-board-ordering.md).
 - **Hygiene:** `fno backlog groom` (daily pass), `triage health [--check]`, `maintain [--apply]`, `reconcile` (auto-fires on SessionStart), `advance` (merge-triggered auto-continue, opt-in).
@@ -114,7 +120,7 @@ Day-to-day usage (create/edit/columns/lifecycle/roadmap) is in [docs/backlog-usa
 
 NEVER edit these directly (a `PreToolUse` hook detects it). Use `fno backlog` / `fno do state`:
 - `~/.fno/db/graph.db` - the backlog graph. Mutate via `fno backlog` only.
-- `<space>/worktrees/<name>/target-state.md` - immutable manifest for agent tools. Native post-init writes stay legal: the plan_path first-fill via `fno do state set`, the claim-handover refresh, and the child rebind. The child rebind lands the forked child's claim in the parent's worktree and re-points the node lines. When a `--handover-from` acquire lands for the manifest's node, the refresh drops the stale line and appends the claim lines.
+- `<space>/worktrees/<name>/target-state.md` - immutable manifest for agent tools. Post-init writes include the plan_path first-fill via `fno do state set`, claim-handover refresh, child rebind, and successor rebind. A session that holds the claim rebinds through `fno do target start`. The child rebind lands the forked child's claim in the parent's worktree and re-points the node lines. When a `--handover-from` acquire lands for the manifest's node, the refresh drops the stale line and appends the claim lines.
 - Generated copies named in `generated-artifacts.tsv` or `skill-bundles.yaml`, and the installed plugin copy. Edit, Write, and Bash writes are refused. The refusal names the source and regen command. A regen that runs a compiled binary also names the build it needs. An installed binary renders the table baked into its own build. Running it writes the previous revision's bytes over the copy.
 
 | File | Default | Purpose | Owner |
@@ -156,8 +162,8 @@ Bug in plan -> fix inline, note in SUMMARY.md. Minor enhancement (<15 min) -> im
 ## CLI subsystems (summary + doc)
 
 - **`fno agent claim`** - the one work-claim primitive with atomic lockfiles. `target init` already claims the node - never `claim acquire` manually. [coordination](docs/architecture/coordination.md).
-- **`fno agent mail` - coordination.** Review inline via `/fno:review` or Codex `$fno:review`. Never use mail or spawn a reviewer. The merge gate enforces review. `review.self_review_required = false` needs a live claim, expires after `review.optout_ttl_minutes`, and disables auto-merge. [review lanes](docs/architecture/review-lanes.md).
-- **`fno inbox decide`** - records a ruling per subject. `fno inbox decisions X` recovers it, newest first. Every live ruling reads in `decision-log.md` beside the plans dir. `fno backlog decisions --log` prints its path. [decision-record](docs/architecture/decision-record.md).
+- **`fno mail` - coordination.** Review inline via `/fno:review` or Codex `$fno:review`. Never use mail or spawn a reviewer. The merge gate enforces review. `review.self_review_required = false` needs a live claim, expires after `review.optout_ttl_minutes`, and disables auto-merge. [review lanes](docs/architecture/review-lanes.md).
+- **`fno inbox decide`** - records a ruling per subject. `fno inbox decisions X` recovers it, newest first. Every live ruling reads in `decision-log.md` beside the plans dir. `fno inbox decisions --log` prints its path. [decision-record](docs/architecture/decision-record.md).
 - **`fno agent fleet feed`** - one ordered projection of questions.jsonl + the graph store. Rows carry the node id + session id the mux `prefix+e` overlay deep-links through. [activity-feed](docs/architecture/activity-feed.md).
 - **`fno whoami` / `fno whoami status`** - read-only self-introspection; run when confused after compaction.
 - **`fno do target start <node>`** - one-command worktree cold-start (ensure off `origin/main` -> `target init`), idempotent. [target-start-command](docs/architecture/target-start-command.md).
@@ -165,7 +171,7 @@ Bug in plan -> fix inline, note in SUMMARY.md. Minor enhancement (<15 min) -> im
 - **`fno mux workspace restore`** - one command resumes a session's workers through their harness's resume form after reboot or server kill. Every member it cannot bring back is named with the reason. [workspace-restore](docs/architecture/workspace-restore.md).
 - **Pane keeper** - every pane's pty master lives in a keeper, not the server. A fresh server re-adopts the same pid; kill-server refuses an unkept pane. `fno mux pane keeper list` reads survivors. The page answers why, not the daemon. [pane-keeper](docs/architecture/pane-keeper.md).
 - **watchdog** - transcript-truth wake/reroute/reap; dry run, `--apply`/`--apply-all`. [fleet-watchdog](docs/architecture/fleet-watchdog.md)
-- **`fno doctor`** - compares deployed `fno` with local source. Reports lag. `--fix` runs `fno doctor update`. [installed-fno-staleness](docs/architecture/installed-fno-staleness.md).
+- **`fno doctor`** - compares deployed `fno` with local source. Reports lag. `--fix` runs `fno update`. [installed-fno-staleness](docs/architecture/installed-fno-staleness.md).
 - **`fno doctor footprint`** - measures sustained fleet CPU, process count and spawn rate; the demoted load average decides nothing. See [machine footprint](docs/architecture/machine-footprint.md).
 - **Accounts + rotation** - `fno config accounts`: records, failover, lockout, routing, combos. Five axes, never confuse them: harness (`-H`), provider (vendor, `-P`), model (`-m`), effort (`--effort`), account (`--account`). `opencode` is legally both harness and provider. Never infer the axis from a value. Defined in [axis-vocabulary](docs/architecture/axis-vocabulary.md).
 - **[Stage table](docs/architecture/role-based-model-routing.md)** (per-stage axis) - `config.agents.profiles.<command>` overlays `agents.defaults`, reaches autonomous dispatch. `dispatch.harness` is deprecated. `route`=vendor/model (`--route`) beside `provider`=harness (`provider` is the config key name, not the axis. It holds a harness value.)

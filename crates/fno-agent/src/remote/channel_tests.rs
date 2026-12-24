@@ -47,9 +47,9 @@ async fn sealed_frame_opens_exactly_and_sessions_differ() {
     for _ in 0..2 {
         // Both writes are the first transport message (nonce 0), so only
         // the session keys differ between them.
-        let (mut dev, _door) = pair_up(&daemon, &device).await;
+        let (dev, _door) = pair_up(&daemon, &device).await;
         let mut out = vec![0u8; 64];
-        let m = dev.noise.write_message(b"same", &mut out).unwrap();
+        let m = dev.noise.state().write_message(b"same", &mut out).unwrap();
         sealed.push(out.get(..m).unwrap().to_vec());
     }
     assert_ne!(sealed.first(), sealed.get(1));
@@ -63,7 +63,11 @@ async fn flipped_byte_and_unknown_key_are_refused() {
     let device = generate_keypair().unwrap();
     let (mut dev, mut door) = pair_up(&daemon, &device).await;
     let mut out = vec![0u8; 64];
-    let n = dev.noise.write_message(b"\x02\0\0\0{}", &mut out).unwrap();
+    let n = dev
+        .noise
+        .state()
+        .write_message(b"\x02\0\0\0{}", &mut out)
+        .unwrap();
     *out.get_mut(n - 1).unwrap() ^= 0x01;
     write_msg(&mut dev.stream, out.get(..n).unwrap())
         .await
@@ -89,4 +93,33 @@ async fn flipped_byte_and_unknown_key_are_refused() {
     let dev = initiate(a, &stranger, &daemon.public, b"").await;
     assert!(matches!(dev, Err(ChannelError::Refused(r)) if r == "unknown device"));
     assert!(matches!(door.await.unwrap(), Err(ChannelError::Refused(_))));
+}
+
+#[tokio::test]
+async fn pairing_both_ends_show_the_same_six_digits() {
+    let daemon = generate_keypair().unwrap();
+    let device = generate_keypair().unwrap();
+    let (client, server) = pair_up(&daemon, &device).await;
+    assert_eq!(client.pairing_code(), server.pairing_code());
+    assert_eq!(client.pairing_code().len(), 6);
+    assert!(client.pairing_code().bytes().all(|b| b.is_ascii_digit()));
+}
+
+#[tokio::test]
+async fn pending_verdict_is_visible_on_both_channel_ends() {
+    for pending in [false, true] {
+        let daemon = generate_keypair().unwrap();
+        let device = generate_keypair().unwrap();
+        let (a, b) = duplex(1 << 20);
+        let public = daemon.public;
+        let server = tokio::spawn(async move {
+            respond_pending(b, &daemon, |_, _| Ok(((), pending)))
+                .await
+                .unwrap()
+                .0
+        });
+        let client = initiate(a, &device, &public, b"").await.unwrap();
+        assert_eq!(client.pending(), pending);
+        assert_eq!(server.await.unwrap().pending(), pending);
+    }
 }

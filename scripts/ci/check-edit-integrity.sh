@@ -54,5 +54,5 @@ done
 if [[ "$ANSWER_RC" -le 1 ]]; then
     exit "$ANSWER_RC"
 fi
-echo "check-edit-integrity: no fno-agent answered hook edit-integrity; run cargo build --bin fno-agent (or fno doctor update)" >&2
+echo "check-edit-integrity: no fno-agent answered hook edit-integrity; run cargo build --bin fno-agent (or fno update)" >&2
 exit 3

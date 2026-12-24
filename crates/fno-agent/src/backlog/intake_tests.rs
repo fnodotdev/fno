@@ -138,3 +138,105 @@ fn the_plan_filename_reads_a_sequential_id_in_sequential_mode_only() {
         None
     );
 }
+
+const SCOPED: &str = "status: ready\ncreated: 2026-12-21\ndifficulty: low\naudience: internal\nwhy: the goal behind the ask\ndone_means: the node carries the facts\n";
+
+fn prepared(dir: &Path, frontmatter: &str, entries: &[Value]) -> Result<IntakeOutcome, String> {
+    let plan = dir.join("scope-facts.md");
+    std::fs::write(&plan, format!("---\n{frontmatter}---\n\n# Scope facts\n")).unwrap();
+    let plan = plan.display().to_string();
+    prepare_intake(
+        &plan,
+        entries,
+        None,
+        None,
+        None,
+        &[],
+        None,
+        Some("fno"),
+        None,
+    )
+}
+
+#[test]
+fn a_mint_needs_every_scope_fact_and_carries_them() {
+    let _lock = crate::claims::test_env_lock();
+    let dir = tempfile::tempdir().unwrap();
+    for (line, named) in [
+        ("audience: internal\n", "--audience"),
+        ("why: the goal behind the ask\n", "--why"),
+        ("done_means: the node carries the facts\n", "--done-means"),
+        (
+            "audience: internal\nwhy: the goal behind the ask\n",
+            "--why",
+        ),
+    ] {
+        assert!(SCOPED.contains(line), "{line}");
+        let refusal = prepared(dir.path(), &SCOPED.replace(line, ""), &[])
+            .err()
+            .unwrap_or_else(|| panic!("a plan without `{line}` must refuse"));
+        assert!(refusal.contains(named), "{refusal}");
+        assert!(refusal.contains("the plan's frontmatter"), "{refusal}");
+    }
+    for frontmatter in [
+        SCOPED.to_string(),
+        SCOPED.replace("done_means:", "done-means:"),
+    ] {
+        let Ok(IntakeOutcome::Ready { spec }) = prepared(dir.path(), &frontmatter, &[]) else {
+            panic!("a scoped plan must mint: {frontmatter}");
+        };
+        let mut row = json!({});
+        spec.scope.stage(&mut row);
+        assert_eq!(
+            row,
+            json!({
+                "audience": "internal",
+                "why": "the goal behind the ask",
+                "done_means": "the node carries the facts",
+            })
+        );
+    }
+}
+
+#[test]
+fn a_claim_that_lands_ready_needs_a_scoped_node() {
+    let _lock = crate::claims::test_env_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let mut rows = vec![json!({
+        "id": "x-aaaa1111",
+        "title": "filed with a coarse audience",
+        "status": "idea",
+        "project": "fno",
+        "cwd": "/repo",
+        "audience": "customers",
+        "why": "the goal the node was filed with",
+    })];
+    let bare =
+        "status: ready\ncreated: 2026-12-21\ndifficulty: low\nclaims: x-aaaa1111\n".to_string();
+
+    let refusal = prepared(dir.path(), &bare, &rows)
+        .err()
+        .expect("an unscoped node must not land ready");
+    assert!(
+        refusal.contains("fno backlog update x-aaaa1111"),
+        "{refusal}"
+    );
+    let design = bare.replace("status: ready", "status: design");
+    assert!(
+        prepared(dir.path(), &design, &rows).is_ok(),
+        "a design plan does not make its node ready"
+    );
+
+    let scoped = format!("{SCOPED}claims: x-aaaa1111\n");
+    let Ok(IntakeOutcome::Claim { id, spec, .. }) = prepared(dir.path(), &scoped, &rows) else {
+        panic!("a scoped plan must bind its node");
+    };
+    apply_claim_in_place(&mut rows, &id, &spec.plan_path, &spec, None);
+    let stored = Value::Array(rows);
+    let at = |pointer: &str| stored.pointer(pointer).and_then(Value::as_str);
+    assert_eq!(at("/0/done_means"), Some("the node carries the facts"));
+    assert_eq!(at("/0/audience"), Some("internal"));
+    assert_eq!(at("/0/audience_history/0/from"), Some("customers"));
+    // The node's own goal stands; the plan only fills gaps.
+    assert_eq!(at("/0/why"), Some("the goal the node was filed with"));
+}

@@ -1,6 +1,6 @@
 //! Native authority for machine-wide update source eligibility.
 //!
-//! `fno doctor update` installs whatever source its resolution picks, and that
+//! `fno update` installs whatever source its resolution picks, and that
 //! resolution cached a bare path: a linked worktree whose HEAD diverged from
 //! origin/main got installed machine-wide and every later update re-installed
 //! it (measured 2026-09-09 and 2026-09-13). This module owns the decision
@@ -47,7 +47,7 @@ pub enum Decision {
 pub struct ResolveAnswer {
     /// Dialect marker: the running helper's resolve vocabulary. A reply
     /// without it comes from a helper predating the marker, whose refusal
-    /// remedies the front cannot trust; `fno doctor update` fails closed on
+    /// remedies the front cannot trust; `fno update` fails closed on
     /// its absence.
     pub schema: u32,
     pub decision: Decision,
@@ -373,7 +373,7 @@ fn classify(path: &str, origin: &str) -> ResolveAnswer {
             Some(format!(
                 "refusing source {path}: {op}. A checkout mid-operation holds conflict resolutions \
                  HEAD never committed; installing ships a half-done tree. Finish or abort the \
-                 operation, then re-run fno doctor update."
+                 operation, then re-run fno update."
             )),
         )
     } else {
@@ -458,7 +458,7 @@ fn classify(path: &str, origin: &str) -> ResolveAnswer {
                 let sh = short(&s.source_head);
                 let rh = short(&s.remote_head);
                 guidance = Some(format!(
-                    "source checkout {sh} is {n} commit(s) behind {rref} {rh}; merged changes there are not installed. Sync it (git -C {repo} pull --ff-only), then run fno doctor update"
+                    "source checkout {sh} is {n} commit(s) behind {rref} {rh}; merged changes there are not installed. Sync it (git -C {repo} pull --ff-only), then run fno update"
                 ));
                 if warning.is_none() {
                     warning = Some(format!(
@@ -734,7 +734,7 @@ fn record_from_str(raw: &str, cache: &str, companion: &str) -> Result<serde_json
         .map_err(|e| format!("companion write failed: {e}"))?;
     atomic_write(Path::new(cache), &format!("{path}\n"), false)
         .map_err(|e| format!("legacy source-path write failed: {e}"))?;
-    // A JSON receipt, not silence: `fno doctor update` parses every
+    // A JSON receipt, not silence: `fno update` parses every
     // source-pin subcommand's stdout as an object (doctor_update.rs
     // source_pin_call), so an empty record reply reads as a failed step.
     Ok(serde_json::json!({
@@ -753,6 +753,7 @@ pub fn run_source_pin(args: &[String]) -> i32 {
             "usage: fno-agent source-pin resolve [--override <cli>] [--env-source <cli>]\n\
              [--cache <file>] [--candidate <cli>]...\n\
              | sync --source <cli>\n\
+             | hold   (the install hold on this machine)\n\
              | record --cache <file> --companion <file>   (resolve JSON on stdin)"
         );
         return 0;
@@ -760,7 +761,7 @@ pub fn run_source_pin(args: &[String]) -> i32 {
     let (sub, rest) = match args.split_first() {
         Some((s, r)) => (s.as_str(), r),
         None => {
-            eprintln!("fno-agent source-pin: a subcommand is required (resolve|sync|record)");
+            eprintln!("fno-agent source-pin: a subcommand is required (resolve|sync|record|hold)");
             return 2;
         }
     };
@@ -781,6 +782,7 @@ pub fn run_source_pin(args: &[String]) -> i32 {
                 2
             }
         },
+        "hold" => print_json(&crate::backlog::install_hold::answer()),
         "sync" => match value_of(rest, "--source") {
             Ok(Some(src)) => print_json(&sync(&src)),
             Ok(None) => {

@@ -291,7 +291,47 @@ fn markers_resolve_main_and_linked_worktree_without_spawning_git() {
         matches!(probe_repo(&linked.join("sub")), RepoProbe::Found(top, _) if top == linked_real),
         "the walk stops at the linked worktree, not the main checkout"
     );
+    // "." is settled here too: git would list every worktree to answer it.
+    assert!(canonical_root_of_probe(Path::new(".")).is_some());
+    // A removed worktree answers "no repo" here, so nothing asks git.
+    assert_eq!(canonical_root_of_probe(&main.join("gone")), Some(None));
     std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn an_origin_url_reads_from_the_config_or_is_left_to_git() {
+    let root = tmp("origin-url");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    let shared = root.join("shared");
+    let read = |config: &str| {
+        std::fs::write(root.join(".git/config"), config).unwrap();
+        origin_url_from_files(&root, &[shared.clone()])
+    };
+    let plain = "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = git@github.com:o/r.git\n\
+                 \tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"x\"]\n\tremote = origin\n";
+    let url = Some("git@github.com:o/r.git".to_string());
+    assert_eq!(read(plain), url, "no shared config file");
+    std::fs::write(&shared, "[user]\n\tname = n\n").unwrap();
+    assert_eq!(read(plain), url);
+
+    for git_answers in [
+        "[remote \"upstream\"]\n\turl = u\n".to_string(),
+        format!("{plain}[include]\n\tpath = other\n"),
+        format!("{plain}[includeIf \"gitdir:/x\"]\n\tpath = other\n"),
+        format!("{plain}[url \"m:\"]\n\tinsteadOf = git@github.com:\n"),
+        format!("{plain}[extensions]\n\tworktreeConfig = true\n"),
+        format!("{plain}[remote \"origin\"]\n\turl = second\n"),
+        format!("{plain}[remote.origin]\n\turl = second\n"),
+        "[remote \"origin\"]\n\turl = \"quoted\"\n".to_string(),
+        "[remote \"origin\"]\n\turl = u # note\n".to_string(),
+    ] {
+        assert_eq!(read(&git_answers), None, "{git_answers}");
+    }
+    for rewrite in ["[url \"m:\"]\n\tinsteadOf = g\n", "[include]\n\tpath = p\n"] {
+        std::fs::write(&shared, rewrite).unwrap();
+        assert_eq!(read(plain), None, "{rewrite}");
+    }
+    std::fs::remove_dir_all(&root).ok();
 }
 
 #[test]
@@ -517,6 +557,60 @@ fn migrate_durable_root_still_moves_checkout_journal() {
     std::fs::remove_dir_all(&base).ok();
     std::fs::remove_dir_all(&agents_home).ok();
     std::fs::remove_dir_all(&state_root).ok();
+}
+
+/// Every worktree of a repo writes one journal under the state root, so a row
+/// outlives its worktree. A process with no state root keeps the checkout path.
+#[test]
+fn a_repo_has_one_project_journal_and_a_spaceless_process_keeps_the_checkout() {
+    if !git_available() {
+        return;
+    }
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _env = EnvGuard::capture();
+    let base = tmp("one-journal");
+    let repo = base.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["config", "user.name", "t"]);
+    git(&repo, &["config", "user.email", "t@example.invalid"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let worktree = base.join("wt");
+    git(
+        &repo,
+        &["worktree", "add", "-q", worktree.to_str().unwrap()],
+    );
+    let checkout = std::fs::canonicalize(&repo)
+        .unwrap()
+        .join(".fno/events.jsonl");
+
+    let spaces = base.join("spaces");
+    std::env::set_var("FNO_SPACES_DIR", &spaces);
+    let journal = project_journal(&worktree);
+    assert!(journal.starts_with(&spaces), "{}", journal.display());
+    assert_eq!(journal, project_journal(&repo));
+    assert_eq!(
+        crate::claims::claim_events_path(Some(&worktree), &base),
+        journal,
+        "a claim row named to a checkout lands in its repo's journal"
+    );
+    assert_eq!(checkout_journal(&worktree), checkout);
+
+    // No pin, no sandbox claim and an empty HOME: nothing declares a root.
+    for var in [
+        "FNO_SPACES_DIR",
+        "FNO_STATE_DIR",
+        HOME_ENV,
+        "FNO_TEST_HERMETIC",
+    ] {
+        std::env::remove_var(var);
+    }
+    let _config = crate::claims::EnvVarGuard::unset("FNO_CONFIG");
+    let _home = crate::claims::EnvVarGuard::set("HOME", base.to_str().unwrap());
+    assert_eq!(project_journal(&worktree), checkout);
+    std::fs::remove_dir_all(&base).ok();
 }
 
 /// A non-repo root reached through a symlink mints the same slug

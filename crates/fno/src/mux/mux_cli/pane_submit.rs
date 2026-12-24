@@ -352,7 +352,7 @@ pub(super) fn run_submit(
     if clear_composer_wanted {
         let Some((caps, name)) = caps.as_ref().zip(harness) else {
             eprintln!(
-                "fno mux pane: --clear-composer unsupported on {}: no declared composer keys",
+                "fno mux pane: --clear-composer unsupported on {}: no composer read-back row (clear keys, queue and empty markers)",
                 harness.unwrap_or("unknown")
             );
             return EXIT_ERROR;

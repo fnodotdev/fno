@@ -41,6 +41,6 @@ demo_beat 'fno backlog find "webhook"'
 demo_beat "fno backlog done $WEBHOOK_ID --note \"demo: the retry design landed in the plan\""
 
 # 6. The board, after.
-demo_beat "fno backlog board summary"
+demo_beat "fno backlog board"
 
 demo_note "idea, get, update, find, done, board: one vocabulary for the whole shape of work."

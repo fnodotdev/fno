@@ -296,23 +296,25 @@ fn mirror_origin_stamps_the_mirror_slug_never_the_canonical_name() {
 
 #[test]
 fn count_loop_fires_counts_session_scoped_fires() {
+    let _root = crate::paths::DeclaredRoot::declare("ledger_fires");
     let dir = TempDir::new().unwrap();
     let root = dir.path().join("wt");
-    std::fs::create_dir_all(root.join(".fno")).unwrap();
-    std::fs::write(
-        root.join(".fno").join("events.jsonl"),
-        concat!(
-            "{\"type\":\"loop_check\",\"data\":{\"session_id\":\"s1\"}}\n",
-            "{\"type\":\"loop_check\",\"data\":{\"session_id\":\"s1\"}}\n",
-            "{\"type\":\"loop_check\",\"data\":{\"session_id\":\"s2\"}}\n",
-            "not json\n",
-        ),
-    )
-    .unwrap();
+    std::fs::create_dir_all(&root).unwrap();
+    let journal = crate::paths::project_journal(&root);
+    for (n, session) in ["s1", "s1", "s2"].into_iter().enumerate() {
+        let row = json!({
+            "ts": format!("2026-12-01T00:00:0{n}Z"), "type": "loop_check", "source": "hook",
+            "data": {"session_id": session, "fingerprint": "f", "fires": n,
+                "consecutive_unchanged": 0, "decision": "block", "intent": "none",
+                "pr_state": "none", "ci": "none", "reviewed": false},
+        });
+        crate::event_store::append_envelope(&journal, &row.to_string(), None).unwrap();
+    }
+    assert!(!journal.exists(), "the store is the only file");
     assert_eq!(
         count_loop_fires(root.to_str().unwrap(), "s1"),
         Some(2),
-        "two fires for s1, the s2 fire and any malformed line never count"
+        "two fires for s1, and the s2 fire never counts"
     );
     assert_eq!(count_loop_fires("/nonexistent-root", "s1"), None);
 }

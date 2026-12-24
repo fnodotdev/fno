@@ -5,6 +5,29 @@
 //! parsers, and the shared `MuxCommon` group in one place.
 use super::*;
 
+pub(super) fn kill_command(
+    pane: u64,
+    hand_off_to: Option<String>,
+    expected_child_pid: Option<u32>,
+) -> ControlCommand {
+    match expected_child_pid {
+        Some(expected_child_pid) => ControlCommand::PaneKillChecked {
+            pane,
+            expected_child_pid,
+            hand_off_to,
+        },
+        None => ControlCommand::PaneKill { pane, hand_off_to },
+    }
+}
+
+pub(super) fn replace_command(pane: u64, expected_child_pid: u32, with: u64) -> ControlCommand {
+    ControlCommand::PaneReplace {
+        pane,
+        expected_child_pid,
+        with,
+    }
+}
+
 /// The result of parsing the tokens after `mux pane`. Public for the same
 /// reason as [`PaneCmd`]: the daemon-side refusal round-trip test reads it.
 #[derive(Debug, PartialEq, Eq)]
@@ -485,6 +508,7 @@ pub fn parse_pane_args(
     let mut provenance: Option<String> = None;
     let mut quiet_ms = None;
     let mut hand_off_to: Option<String> = None;
+    let mut seat_to: Option<u64> = None;
     let mut expected_child_pid = None;
     let mut pattern = None;
     let mut timeout_s = None;
@@ -577,6 +601,7 @@ pub fn parse_pane_args(
             // server's side - this pane stops being ours - and a second
             // command would duplicate the pane-resolution and refusal ladder.
             "--hand-off-to" => hand_off_to = Some(value_of!()),
+            "--seat-to" => seat_to = Some(parse_u64(&value_of!(), "--seat-to")?),
             "--expect-child-pid" => {
                 let v = value_of!();
                 let pid = parse_u64(&v, "--expect-child-pid")?;
@@ -643,11 +668,13 @@ pub fn parse_pane_args(
             name: name.filter(|n| !n.trim().is_empty()),
         },
         crate::cli_args::PaneOp::Focus(_) => {
-            if fzf && !positionals.is_empty() {
-                return Err("--fzf takes no pane id or selector".into());
+            if fzf && positionals.len() > 1 {
+                return Err("--fzf takes at most one node token".into());
             }
             let (target, session) = if fzf {
-                (FocusTarget::Pick, None)
+                let seed = positionals.first().map(|t| t.trim().to_string());
+                let seed = seed.filter(|t| !t.is_empty());
+                (FocusTarget::Pick { seed }, None)
             } else {
                 parse_focus_target(positionals.first())?
             };
@@ -690,6 +717,12 @@ pub fn parse_pane_args(
             timeout_ms: timeout_s.unwrap_or(DEFAULT_WAIT_TIMEOUT_S) * 1000,
             command_done,
         },
+        crate::cli_args::PaneOp::Kill(_) if seat_to.is_some() => {
+            match (seat_to, expected_child_pid, &hand_off_to) {
+                (Some(with), Some(child), None) => PaneCmd::Replace(pane_arg("kill")?, child, with),
+                _ => return Err("--seat-to needs --expect-child-pid and no --hand-off-to".into()),
+            }
+        }
         crate::cli_args::PaneOp::Kill(_) => PaneCmd::Kill {
             pane: pane_arg("kill")?,
             hand_off_to,
@@ -776,8 +809,29 @@ mod tests {
             "run" => PaneOp::Run(t()),
             "send" => PaneOp::Send(t()),
             "read" => PaneOp::Read(t()),
+            "focus" => PaneOp::Focus(t()),
+            "kill" => PaneOp::Kill(t()),
             _ => panic!("no test op mapping for {word}"),
         }
+    }
+
+    /// `--fzf` carries at most one node token as the picker seed; bare
+    /// `--fzf` keeps the unseeded roster.
+    #[test]
+    fn focus_fzf_takes_one_node_token_as_the_seed() {
+        let pick = |a: &[&str]| parse_pane_args(&op_of("focus"), &os(a)).map(|p| p.cmd);
+        let seeded = |seed: Option<&str>| PaneCmd::Focus {
+            target: FocusTarget::Pick {
+                seed: seed.map(str::to_string),
+            },
+        };
+        assert_eq!(pick(&["--fzf", "df9e"]), Ok(seeded(Some("df9e"))));
+        assert_eq!(pick(&["df9e", "--fzf"]), Ok(seeded(Some("df9e"))));
+        assert_eq!(pick(&["--fzf"]), Ok(seeded(None)));
+        assert_eq!(
+            pick(&["--fzf", "df9e", "a632"]),
+            Err("--fzf takes at most one node token".to_string())
+        );
     }
 
     /// Moved from mux_cli.rs: this file owns the run grammar, the test
@@ -843,6 +897,10 @@ mod tests {
         );
         // An empty command is a usage error.
         assert!(parse_pane_args(&op_of("run"), &os(&["--cwd", "/x"])).is_err());
+        let kill = |args: &[&str]| parse_pane_args(&op_of("kill"), &os(args)).map(|p| p.cmd);
+        let seat = ["7", "--seat-to", "9", "--expect-child-pid", "70"];
+        assert_eq!(kill(&seat), Ok(PaneCmd::Replace(7, 70, 9)));
+        assert!(kill(&["7", "--seat-to", "9"]).is_err(), "no child to check");
 
         let p = parse_pane_args(
             &op_of("run"),

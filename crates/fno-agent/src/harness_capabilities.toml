@@ -48,10 +48,9 @@ efforts = ["low", "medium", "high", "xhigh", "max"]
 permission_modes = ["default", "acceptEdits", "auto", "dontAsk", "plan", "bypassPermissions"]
 # The Model tab's floor for this harness: the launchable model ids, so the
 # composer never reads an empty list just because no account record pins a
-# model. Family aliases plus the current full ids, off the vendor's published
-# roster (2026-09-27). Configured account records merge in on top at read
-# time, so a routed pin keeps its route.
-models = ["opus", "sonnet", "haiku", "fable", "claude-opus-5-5", "claude-sonnet-5", "claude-sonnet-5-5", "claude-haiku-4-5-20251001", "claude-fable-5-1"]
+# model. Configured account records merge in at read time, so a routed
+# pin keeps its route.
+models = ["opus", "sonnet", "haiku", "fable", "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5", "claude-sonnet-5-5", "claude-haiku-4-5-20251001", "claude-fable-5-1"]
 # The lead-spawn frontier model: the final tier of the lead pin when no
 # agents.leads key and no predecessor row answers (team key, then default,
 # then predecessor, then this). A row without the key leaves --promote and
@@ -71,6 +70,13 @@ launch_flags = [
   "--system-prompt <prompt>",
   "--verbose",
 ]
+# The composer's `+` attach row: how the first message carries a file or an
+# image. `mention` appends ` @<abs path>` (the form claude's own `@` picker
+# inserts; measured 2026-12-20: an `@`-mentioned png in a `-p` prompt was read
+# as the image). `path` appends the bare path. A `--flag` rides argv as one
+# `<flag>=<abs path>` token. `reason` is the refusal a kind with no form
+# shows. A row without the table offers no attach row.
+composer_attach = { file = "mention", image = "mention" }
 resume = "native-session"
 autonomous_pane = false
 route_on_pane = true
@@ -134,6 +140,15 @@ submit_keys = ["enter"]
 stop_strategy = "claude-short-id"
 remove_strategy = "claude-short-id"
 session_binding = { strategy = "preassigned-or-session-start", required = true, timeout_ms = 60000 }
+# The keys that empty residue a past delivery left in the composer, sent as
+# ONE write ahead of the typed turn. Measured 2026-12-23 on a live tmux pane,
+# Claude Code 2.1.357: Ctrl-U kills to the start of the visual row and, at
+# column 0, deletes the line break above, so N rows need at most 2N keys; 48
+# clear 24 rows. A single write of 64 or more Ctrl-U is dropped whole (read
+# as a paste), 63 apply. Surplus Ctrl-U on an empty composer is inert, and
+# mid-turn the clear leaves the turn running. Ctrl-C is out: it arms exit
+# even when it clears text. Ctrl-A Ctrl-K kills one line; Esc cancels a turn.
+composer_clear_keys = ["\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015"]
 
 # How each harness and substrate stands toward the fno state root. One of:
 #
@@ -308,6 +323,10 @@ launch_flags = [
   "--no-alt-screen",
   "--no-daemon",
 ]
+# codex's `@` search inserts a bare path; an image rides its `--image` flag.
+# The thread lane carries it onto the seed turn as a `localImage` input item
+# (app-server TurnStartParams, measured on codex-cli 0.179.0, 2026-12-21).
+composer_attach = { file = "path", image = "--image" }
 resume = "native-thread"
 # A codex thread lives on the SHARED `codex app-server daemon`, which owns it.
 # So it survives mux death AND daemon-lane death: neither process
@@ -395,7 +414,7 @@ headless = "argv-add-dir"
 # paneless start.
 [harness.codex.thread]
 carries = ["model", "yolo", "permission_mode", "effort", "add_dir"]
-passthrough = ["-c", "--config", "--add-dir", "-m", "--model", "--effort", "--permission-mode"]
+passthrough = ["-c", "--config", "--add-dir", "-m", "--model", "--effort", "--permission-mode", "--image", "-i"]
 
 # Keys answer a codex PANE's prompt. A thread answers the app-server's
 # requestApproval by its request id (runtime/codex_approval.rs).
@@ -610,6 +629,9 @@ state = "absent"
 state = "capable"
 
 [harness.agy]
+# The `+` attach row (see claude's): unmeasured, the CLI was absent on the
+# probe host.
+composer_attach = { reason = "attach form not measured yet" }
 # Which fresh-context reviewer this harness offers for `/fno:review --fresh`:
 # native (its own subagent or fork), package (an installed package adds one), none (no measured fresh path).
 fresh_review = "none"
@@ -788,6 +810,11 @@ takes_add_dir = true
 clear_modal = ["trust (?:this )?folder|do you trust", "\r"]
 
 [harness.opencode]
+# The `+` attach row (see claude's). Measured 2026-12-21, opencode 2.0.20:
+# `run --file <png>` read red and blue right, but an `@path` in the message
+# attached nothing (a .txt secret read "Unknown" with tools barred), the TUI
+# takes no --file, and the thread lane sends one text part.
+composer_attach = { reason = "its --file rides only `opencode run`; a launch sends text" }
 # Which fresh-context reviewer this harness offers for `/fno:review --fresh`:
 # native (its own subagent or fork), package (an installed package adds one), none (no measured fresh path).
 fresh_review = "package"
@@ -961,7 +988,7 @@ status_pattern = ""
 state = "native"
 
 # MEASURED 2026-09-03, live daemon-owned session: no native verb
-# (interactive_attach reads unsupported), yet `fno agent attach` landed in
+# (interactive_attach reads unsupported), yet `fno agent session attach` landed in
 # the session's own pane through the daemon-kept lane. Reachability yes,
 # verb inventory no: the split this key exists to record.
 [harness.opencode.features.attach]
@@ -1001,6 +1028,11 @@ measured_by = { reader = "daemon-kept attach journey", date = "2026-09-03" }
 # identity is the pair (cwd, session_id) and never the id alone. A resume issued
 # from the canonical checkout will not see a session started in a worktree.
 [harness.pi]
+# The `+` attach row (see claude's). Measured 2026-12-21, pi 0.84.2:
+# `pi -p @<png> "<ask>"` read red, blue and a .txt secret right; an `@path`
+# inside the message attached nothing. The launch carries flags only, and the
+# spawn door reads a bare word before the prompt as the prompt.
+composer_attach = { reason = "its @file argv word has no launch carrier" }
 # Which fresh-context reviewer this harness offers for `/fno:review --fresh`:
 # native (its own subagent or fork), package (an installed package adds one), none (no measured fresh path).
 fresh_review = "package"
@@ -1225,7 +1257,7 @@ once_refusal = "--once is not supported on the pi thread lane (it is persistent)
 carries = ["model", "effort", "tools", "deny_tools"]
 passthrough = ["*"]
 ready_marker = "(sub)"
-resume_refusal = "is not supported on the pi thread lane yet; the keeper row resumes by name (fno agent ask/resume <name>). Refusing rather than silently spawning a fresh session."
+resume_refusal = "is not supported on the pi thread lane yet; the keeper row resumes by name (fno mail ask/resume <name>). Refusing rather than silently spawning a fresh session."
 
 # oh-my-pi (`omp`, npm @oh-my-pi/pi-coding-agent), a fork of earendil pi that
 # is now its own harness. Every value below is READ FROM SOURCE at
@@ -1245,6 +1277,9 @@ resume_refusal = "is not supported on the pi thread lane yet; the keeper row res
 #            claude-shaped {decision: "block", reason} (shared-events.ts
 #            SessionStopEventResult). omp has no `agent_settled`.
 [harness.omp]
+# The `+` attach row (see claude's): unmeasured, the CLI was absent on the
+# probe host.
+composer_attach = { reason = "attach form not measured yet" }
 # Which fresh-context reviewer this harness offers for `/fno:review --fresh`:
 # native (its own subagent or fork), package (an installed package adds one), none (no measured fresh path).
 fresh_review = "none"
@@ -1341,6 +1376,9 @@ headless = "unmeasured"
 state = "unmeasured"
 
 [harness.cursor-agent]
+# The `+` attach row (see claude's): unmeasured, the CLI was absent on the
+# probe host.
+composer_attach = { reason = "attach form not measured yet" }
 # Which fresh-context reviewer this harness offers for `/fno:review --fresh`:
 # native (its own subagent or fork), package (an installed package adds one), none (no measured fresh path).
 fresh_review = "none"
@@ -1657,6 +1695,9 @@ takes_model = true
 takes_add_dir = true
 
 [harness.grok]
+# The `+` attach row (see claude's): unmeasured, the CLI was absent on the
+# probe host.
+composer_attach = { reason = "attach form not measured yet" }
 # Which fresh-context reviewer this harness offers for `/fno:review --fresh`:
 # native (its own subagent or fork), package (an installed package adds one), none (no measured fresh path).
 fresh_review = "none"
@@ -1812,7 +1853,7 @@ once_refusal = "--once is not supported on the grok thread lane (it is persisten
 carries = ["model", "yolo", "permission_mode", "effort"]
 passthrough = ["*"]
 ready_marker = "Shift+Tab:mode"
-resume_refusal = "is not supported on the grok thread lane yet; the keeper row resumes by name (fno agent ask/resume <name>). Refusing rather than spawning a fresh session."
+resume_refusal = "is not supported on the grok thread lane yet; the keeper row resumes by name (fno mail ask/resume <name>). Refusing rather than spawning a fresh session."
 headless_refusal = "grok's headless lane is unmeasured: a signed-in live create-and-resume journey is required before it can be enabled"
 bypass_flag = "--always-approve"
 takes_model = true
@@ -1828,6 +1869,9 @@ takes_effort = true
 # journey. No keeper arm = the thread substrate refuses with the TUI-dead
 # evidence.
 [harness.zcode]
+# The `+` attach row (see claude's): unmeasured, the CLI was absent on the
+# probe host.
+composer_attach = { reason = "attach form not measured yet" }
 # Which fresh-context reviewer this harness offers for `/fno:review --fresh`:
 # native (its own subagent or fork), package (an installed package adds one), none (no measured fresh path).
 fresh_review = "none"
@@ -1949,6 +1993,9 @@ measured_by = { reader = "session-id resume journey", version = "3.14.3", date =
 # declares `footnote/author: agent`. The id is footnote's own fno_id,
 # minted before the first record, so the binding is preassigned.
 [harness.footnote]
+# The `+` attach row (see claude's): unmeasured, the CLI was absent on the
+# probe host.
+composer_attach = { reason = "attach form not measured yet" }
 # Which fresh-context reviewer this harness offers for `/fno:review --fresh`:
 # native (its own subagent or fork), package (an installed package adds one), none (no measured fresh path).
 fresh_review = "none"
@@ -2046,6 +2093,9 @@ state = "capable"
 # `muse exec --help`, the exported MSP schema, or an echo-provider probe
 # (2026-10-24, no model spend).
 [harness.muse]
+# The `+` attach row (see claude's). Unmeasured: muse 1.5.1 lists --image and
+# reads `@path` in a text part, but the probe host had no meta credentials.
+composer_attach = { reason = "attach form not measured yet" }
 # Which fresh-context reviewer this harness offers for `/fno:review --fresh`:
 # native (its own subagent or fork), package (an installed package adds one), none (no measured fresh path).
 fresh_review = "none"
@@ -2158,7 +2208,7 @@ headless = "yolo-disable-sandbox"
 [harness.muse.features.spawn]
 state = "capable"
 
-# PANE-TO-THREAD CONVERSION (`fno agent resume <name> --substrate thread`).
+# PANE-TO-THREAD CONVERSION (`fno agent session resume <name> --substrate thread`).
 # One stanza per harness naming HOW a live pane becomes a persistent thread.
 # One stanza per harness naming HOW a live pane becomes a persistent thread.
 # Code branches on `strategy` only, never on a harness name; a harness with

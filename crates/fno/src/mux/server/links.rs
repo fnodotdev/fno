@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use super::observers::clean_label;
-use super::{Core, CoreMsg, Flow, TabId};
+use super::{bottom_non_empty_lines, frame_text, pid_alive, Core, CoreMsg, Flow, TabId};
 use crate::proto::{LinkHello, ObserverHello, ObserverVia};
 
 /// Client id -> the pane it may drive.
@@ -150,13 +150,79 @@ impl Links {
             CoreMsg::Input { .. } => true,
             CoreMsg::Mouse { pane, .. }
             | CoreMsg::PaneScroll { pane, .. }
-            | CoreMsg::PaneScrollEdge { pane, .. } => *pane == own,
+            | CoreMsg::PaneScrollEdge { pane, .. }
+            | CoreMsg::PaneAnswer { pane, .. } => *pane == own,
             _ => false,
         }
     }
 }
 
 impl Core {
+    /// Answer a blocked prompt without focusing the pane. The freshness
+    /// contract: re-read the pane's live bottom-N region, re-hash, and inject the
+    /// daemon-pinned `keystroke` ONLY when the hash matches the `fingerprint` the
+    /// operator read - so a picked answer can never land on a pane that advanced
+    /// since the scrape (fail closed to focus). A foreign live writer-claim
+    /// bounces (never inject under a relay's in-flight write). The re-read + send
+    /// is atomic on the serial core loop: no other input interleaves for this
+    /// pane between the hash check and the send (no in-server TOCTOU).
+    ///
+    /// Deliberately NOT the `rerun_allowed` idle-guard: that guard refuses a
+    /// `blocked` pane, which is exactly the pane we answer. The fingerprint match
+    /// IS the proof the pane is still at the prompt the human saw. The bytes sent
+    /// are only ever the daemon-pinned `keystroke` (Locked 2), never fabricated.
+    pub(super) fn pane_answer(
+        &mut self,
+        client_id: u64,
+        pane: u64,
+        fingerprint: [u8; 32],
+        region_lines: u16,
+        keystroke: &[u8],
+    ) {
+        let Some(entry) = self.panes.get(&pane) else {
+            self.notice(client_id, "pane closed - answer not sent");
+            return;
+        };
+        // Re-read the SAME region the daemon fingerprinted: full grid text ->
+        // bottom_non_empty_lines(region_lines). The daemon's `mux pane read
+        // --json` returns this same frame_text, so the hashes agree iff the grid
+        // is unchanged. Empty keystroke or an unhostable region can never produce
+        // a match against a real prompt, so both fail closed here.
+        let live = frame_text(&entry.vt.frame());
+        let region = bottom_non_empty_lines(&live, region_lines as usize);
+        if keystroke.is_empty() || *blake3::hash(region.as_bytes()).as_bytes() != fingerprint {
+            self.notice(client_id, "prompt changed - focus to answer");
+            return;
+        }
+        // Writer-claim interlock (same as rerun/Input): a live relay holder
+        // bounces; a dead holder releases here so the answer resumes (AC3-FR).
+        // Single map lookup via Entry; the notice is deferred past the borrow.
+        let mut driven_by_relay = false;
+        if let std::collections::hash_map::Entry::Occupied(e) = self.claims.entry(pane) {
+            if pid_alive(*e.get()) {
+                driven_by_relay = true;
+            } else {
+                e.remove();
+            }
+        }
+        if driven_by_relay {
+            self.notice(client_id, "driven by relay - focus to answer");
+            return;
+        }
+        if let Some(entry) = self.panes.get(&pane) {
+            if let Err(error) = entry.pty.write_input(keystroke) {
+                self.notice(client_id, format!("answer not sent: {error}"));
+                return;
+            }
+        }
+        if self.links.pane(client_id) == Some(pane) {
+            self.notice(client_id, "answer sent");
+        }
+        // W4 touch telemetry: one submitted answer = one steering action (a
+        // bounced answer returned above and never emits).
+        self.touch(pane, "answer", false);
+    }
+
     /// The pane whose terminal modes this client's terminal follows: a link
     /// client's own pane, which its view's focus says nothing about.
     pub(super) fn modes_pane(&self, id: u64, view: (u64, super::TabId)) -> Option<u64> {

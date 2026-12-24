@@ -1658,7 +1658,6 @@ fn defer_batch(ids_raw: &[String], reason: &str, kind: Option<&str>, command: &s
                 };
                 let obj = node.as_object_mut().expect("row is an object");
                 obj.insert("status".into(), json!("deferred"));
-                obj.insert("deferred_at".into(), json!(graph_store::now_isoformat()));
                 obj.insert("deferred_reason".into(), json!(reason_value));
                 obj.insert(
                     "deferred_kind".into(),
@@ -1667,6 +1666,8 @@ fn defer_batch(ids_raw: &[String], reason: &str, kind: Option<&str>, command: &s
                         None => Value::Null,
                     },
                 );
+                super::patch::stamp_deferred(node, id, &mut Vec::new())
+                    .map_err(|err| graph_store::StoreError::Invalid(err.message))?;
             }
             Ok(true)
         },
@@ -1786,6 +1787,7 @@ pub fn run_undefer(tail: &[String]) -> i32 {
                 {
                     let obj = node.as_object_mut().expect("row is an object");
                     obj.insert("deferred_at".into(), Value::Null);
+                    obj.insert("deferred_by".into(), Value::Null);
                     obj.insert("deferred_reason".into(), Value::Null);
                     obj.insert("deferred_kind".into(), Value::Null);
                     obj.remove("status");

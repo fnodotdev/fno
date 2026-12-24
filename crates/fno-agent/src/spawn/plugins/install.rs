@@ -1,4 +1,4 @@
-//! `fno config plugins install <url>`: a pack from a git URL, behind one
+//! `fno config plugin install <url>`: a pack from a git URL, behind one
 //! consent boundary. No step before consent lets repo content run.
 //!
 //! 1. Stage: a shallow clone with hooks pointed at /dev/null and no
@@ -466,7 +466,7 @@ pub fn run(json: bool, root: &Path, url: &str) -> i32 {
                 println!("installed {} at {}", card.manifest.id, card.commit);
                 if card.manifest.mods.iter().any(|m| m.runs_code()) {
                     println!(
-                        "  mods that run code start off: fno config plugins enable {}/<mod>",
+                        "  mods that run code start off: fno config plugin enable {}/<mod>",
                         card.manifest.id
                     );
                 }

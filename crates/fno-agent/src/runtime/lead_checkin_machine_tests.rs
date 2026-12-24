@@ -10,16 +10,15 @@ fn journal_with(rows: &[serde_json::Value]) -> (tempfile::TempDir, std::path::Pa
 
 fn sample_row(ts: chrono::DateTime<chrono::Utc>, processes: u64) -> serde_json::Value {
     serde_json::json!({"ts": ts.to_rfc3339(), "type": "machine_sample", "source": "daemon",
-            "data": {"processes": processes, "swap_used_gb": 15.7, "swap_total_gb": 95.0}})
+            "data": {"processes": processes, "swap_used_gb": 15.7, "swap_total_gb": 95.0, "daemon_cpu_alarm": "over target for 30m"}})
 }
 
 #[test]
 fn the_machine_line_folds_the_newest_fresh_sample_and_reads_unmeasured_otherwise() {
     let now = chrono::Utc::now();
-    let (_dir, journal) = journal_with(&[
-        sample_row(now - chrono::Duration::hours(2), 1005),
-        sample_row(now, 144),
-    ]);
+    let latest = sample_row(now, 144);
+    let (_dir, journal) =
+        journal_with(&[sample_row(now - chrono::Duration::hours(2), 1005), latest]);
     let reading = newest_reading(&[journal]).unwrap();
     assert_eq!(reading["state"], "measured");
     assert_eq!(reading["processes"], 144, "newest row wins");
@@ -30,7 +29,7 @@ fn the_machine_line_folds_the_newest_fresh_sample_and_reads_unmeasured_otherwise
         line.starts_with("machine: 144 processes, swap 15.7 of 95.0 GB ("),
         "{line}"
     );
-    assert!(line.ends_with("s old)"), "{line}");
+    assert!(line.ends_with("s old); over target for 30m"), "{line}");
     // Absent and stale branches read unmeasured, never old news.
     let (_dir, absent) = journal_with(&[]);
     assert_eq!(newest_reading(&[absent]).unwrap()["state"], "unmeasured");

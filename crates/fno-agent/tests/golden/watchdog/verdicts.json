@@ -386,32 +386,6 @@
    }
   },
   {
-   "name": "silence",
-   "row": {
-    "state": "idle",
-    "node": "x-4"
-   },
-   "facts": {
-    "age": 2000,
-    "text": "ok"
-   },
-   "env": {
-    "node": {
-     "status": "in_progress"
-    },
-    "silence": 900.0
-   },
-   "verdict": {
-    "row_id": "s-silence",
-    "name": "n-silence",
-    "state": "idle",
-    "verdict": "silence",
-    "basis": "open node x-4, transcript quiet 33m",
-    "action": "drive",
-    "agent": "claude"
-   }
-  },
-  {
    "name": "no_stamp_not_wakeable",
    "row": {
     "state": "idle"

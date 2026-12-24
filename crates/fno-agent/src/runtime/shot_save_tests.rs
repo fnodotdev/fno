@@ -92,3 +92,51 @@ fn a_contested_save_stages_nothing() {
     );
     let _ = std::fs::remove_dir_all(&t);
 }
+
+#[test]
+fn the_head_comes_from_the_pr_and_a_cwd_on_another_head_refuses() {
+    let pr = "074b96bb0b1111111111111111111111111111aa";
+    let main = "621e3b23ab041111111111111111111111111111";
+    let refused = pick_head(None, Some(main), PrHead::Head(7, pr.to_string()))
+        .expect_err("a cwd off the PR head refuses")
+        .to_string();
+    assert!(
+        refused.contains("621e3b23ab04")
+            && refused.contains("074b96bb0b11")
+            && refused.contains("--head="),
+        "the refusal names both heads and the flag: {refused}"
+    );
+    assert_eq!(
+        pick_head(None, Some(pr), PrHead::Head(7, pr.to_string())).as_deref(),
+        Ok(pr),
+        "a cwd on the PR head names the shots by it"
+    );
+    assert_eq!(
+        pick_head(Some(main), Some(pr), PrHead::NoPr).as_deref(),
+        Ok(main),
+        "the flag names the head over the cwd"
+    );
+    assert!(pick_head(None, Some(main), PrHead::Unread(7)).is_err());
+    assert!(pick_head(None, Some(main), PrHead::NoNode("x-15".into())).is_err());
+    assert_eq!(
+        pick_head(None, Some(main), PrHead::NoPr).as_deref(),
+        Ok(main),
+        "a node with no PR yet names the shots by the cwd head"
+    );
+}
+
+#[test]
+fn the_vault_anchor_is_the_nodes_checkout_not_job_tmp() {
+    let t = std::env::temp_dir().join(format!("shot-save-anchor-{}", std::process::id()));
+    let checkout = t.join("repo");
+    let job_tmp = t.join("jobs").join("tmp");
+    std::fs::create_dir_all(&checkout).unwrap();
+    std::fs::create_dir_all(&job_tmp).unwrap();
+    let node_cwd = checkout.to_string_lossy().into_owned();
+    assert_eq!(vault_anchor(&job_tmp, Some(&node_cwd)), checkout);
+    // A node whose checkout is gone, or that records none, keeps the cwd.
+    let gone = t.join("gone").to_string_lossy().into_owned();
+    assert_eq!(vault_anchor(&job_tmp, Some(&gone)), job_tmp);
+    assert_eq!(vault_anchor(&job_tmp, None), job_tmp);
+    let _ = std::fs::remove_dir_all(&t);
+}

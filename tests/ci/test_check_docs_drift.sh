@@ -25,6 +25,12 @@ cat > "$WORK/fno" <<'STUB'
 args="$*"
 case "$args" in
   "--help") printf 'Commands:\n  backlog  the backlog\n  doctor   health\n' ;;
+  "lint --help") echo "fno lint is now fno doctor lint" >&2; exit 2 ;;
+  "notify --help") echo "fno notify is now fno inbox notify" >&2; exit 2 ;;
+  "target --help") echo "fno target is now fno do target" >&2; exit 2 ;;
+  "pr --help") echo "fno pr is now fno do pr" >&2; exit 2 ;;
+  "mux --help") printf 'Commands:\n  pane  Manage panes.\n' ;;
+  "mux bogus --help") echo "fno mux: unrecognized subcommand 'bogus'" >&2; exit 2 ;;
   "backlog --help") printf 'fno backlog\n\n  get    Read a node.\n  groom  Daily pass.\n' ;;
   "doctor --help") printf 'fno doctor\n\n  style  Check text.\n  lint   Repository checks.\n' ;;
   "doctor lint style --help") printf 'Usage: fno doctor lint style [OPTIONS]\n' ;;
@@ -60,13 +66,15 @@ pass "live commands and arguments resolve"
 mkdir -p docs/architecture
 echo 'Historical: `fno retired-command`.' > docs/architecture/dual-implementation-inventory.md
 out=$(run_gate docs/good.md docs/architecture/dual-implementation-inventory.md); rc=$?
-[[ $rc -eq 0 ]] || fail "historical inventory should be skipped (rc=$rc): $out"
-grep -q 'skipped 1 historical inventory file(s)' <<< "$out" || fail "missing skip count: $out"
-pass "historical inventory is counted and skipped"
+[[ $rc -eq 1 ]] || fail "inventory drift should exit 1 (rc=$rc): $out"
+grep -q 'docs/architecture/dual-implementation-inventory.md:1:.*fno retired-command' <<< "$out" || fail "missing inventory drift: $out"
+pass "inventory commands are inspected"
 
 cat > docs/bad.md <<'DOC'
 Dead leaf under a group: `fno backlog retired-cmd --x`.
 Dead group: `fno lint style`.
+Unknown mux child: `fno mux bogus`.
+Retired aliases: `fno notify`, `fno target init`, `fno pr status`.
 <!-- docs-drift-ok: names the retired command on purpose -->
 Marked: `fno lint style`.
 ```
@@ -78,8 +86,12 @@ out=$(run_gate docs/bad.md); rc=$?
 [[ $rc -eq 1 ]] || fail "removed commands should exit 1 (rc=$rc): $out"
 grep -q 'docs/bad.md:1:.*fno backlog retired-cmd' <<< "$out" || fail "missing group-child drift: $out"
 grep -q 'docs/bad.md:2:.*fno lint' <<< "$out" || fail "missing top-level drift: $out"
-grep -q 'docs/bad.md:4' <<< "$out" && fail "docs-drift-ok line was listed: $out"
-grep -q 'docs/bad.md:8:.*fno lint' <<< "$out" || fail "wrong line after fence: $out"
+grep -q 'docs/bad.md:3:.*fno mux bogus' <<< "$out" || fail "missing unrecognized subcommand drift: $out"
+grep -q 'docs/bad.md:4:.*fno notify' <<< "$out" || fail "missing notify retirement: $out"
+grep -q 'docs/bad.md:4:.*fno target' <<< "$out" || fail "missing target retirement: $out"
+grep -q 'docs/bad.md:4:.*fno pr' <<< "$out" || fail "missing pr retirement: $out"
+grep -q 'docs/bad.md:6' <<< "$out" && fail "docs-drift-ok line was listed: $out"
+grep -q 'docs/bad.md:10:.*fno lint' <<< "$out" || fail "wrong line after fence: $out"
 pass "removed commands are listed with doc:line; a marked line is not"
 
 : > docs/empty.md

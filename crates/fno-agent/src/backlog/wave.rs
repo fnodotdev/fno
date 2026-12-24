@@ -1176,7 +1176,7 @@ fn parse_wave_operation_args(
 /// Transport entrypoint: `fno-agent wave check|fork|join ...`.
 pub fn run(args: &[String]) -> i32 {
     let Some(command) = args.first().map(String::as_str) else {
-        eprintln!("usage: fno-agent wave check|fork|join|ready|emit-boundary|product-gate|constraints ...");
+        eprintln!("usage: fno-agent wave check|fork|join|ready|start|emit-boundary|product-gate|constraints ...");
         return 2;
     };
     let rest = &args[1..];
@@ -1234,7 +1234,11 @@ const WAVES_BACKFILL_PER_WRITE: usize = 50;
 /// per write; a done or superseded row is never backfilled. A plan that
 /// declares no waves stamps 0, so it is not parsed again; a row with no plan
 /// drops the field.
-pub(crate) fn stamp_waves_declared(raw: &[serde_json::Value], entries: &mut [serde_json::Value]) {
+pub(crate) fn stamp_waves_declared(
+    raw: &[serde_json::Value],
+    entries: &mut [serde_json::Value],
+    within: Option<&std::collections::HashSet<String>>,
+) {
     use crate::backlog::row_facts::{key, str_field};
     use serde_json::Value as Json;
     let text = |e: &Json, k: &str| str_field(e, k).map(str::to_string);
@@ -1249,15 +1253,26 @@ pub(crate) fn stamp_waves_declared(raw: &[serde_json::Value], entries: &mut [ser
         .collect();
     let mut backfill = WAVES_BACKFILL_PER_WRITE;
     for entry in entries.iter_mut() {
+        let context =
+            within.is_some_and(|ids| text(&*entry, key::ID).is_none_or(|id| !ids.contains(&id)));
+        if context {
+            continue;
+        }
         let plan = text(&*entry, key::PLAN_PATH).filter(|p| !p.is_empty());
         let Some(plan) = plan else {
             if let Some(obj) = entry.as_object_mut() {
                 obj.remove(key::WAVES_DECLARED);
+                obj.remove("current_wave");
             }
             continue;
         };
         let now = (Some(plan), text(&*entry, key::STATUS));
         let id = text(&*entry, key::ID).unwrap_or_default();
+        if before.get(&id).is_some_and(|old| old.0 != now.0) {
+            if let Some(obj) = entry.as_object_mut() {
+                obj.remove("current_wave");
+            }
+        }
         let moved = before.get(&id) != Some(&now);
         let missing = entry.get(key::WAVES_DECLARED).is_none();
         let live = !crate::graph_store::is_terminal_entry(entry);

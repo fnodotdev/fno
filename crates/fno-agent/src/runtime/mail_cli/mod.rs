@@ -22,7 +22,7 @@ pub mod you_pairs;
 pub fn run(rest: &[String]) -> i32 {
     let first = rest.first().map(String::as_str);
     if rest.is_empty() || first == Some("--help") || first == Some("-h") {
-        print_help();
+        print_help(None);
         return if rest.is_empty() { 2 } else { 0 };
     }
     let help_asked = rest[1..]
@@ -68,7 +68,7 @@ pub fn run(rest: &[String]) -> i32 {
                     | "drain-self"
             ) =>
         {
-            print_help();
+            print_help(Some(cmd));
             0
         }
         "hold" | "dnd" => hold::run_hold(&rest[1..]),
@@ -96,13 +96,20 @@ pub fn run(rest: &[String]) -> i32 {
 /// The style rules the send gate enforces, stated where senders read: one
 /// copy of the paragraph (STYLE_RULES), so help and lint cannot drift.
 fn print_style_rules() {
+    println!(
+        "\nFor a stop, resume, or scope change, start with control: (counts as one word).\n\
+Control mail skips the style check and shares a rolling limit of {} words per\n\
+sender-recipient pair over {} minutes. A reply from the recipient resets it.",
+        send::BUDGET_CONTROL_CAP,
+        send::BUDGET_WINDOW_MINUTES
+    );
     println!("\nStyle (checked before send):");
     println!("{}", crate::backlog::style_check::STYLE_RULES);
     println!("Preview a body: fno doctor lint style --surface mail --stdin");
 }
 
 const SEND_HELP: &str = "\
-Usage: fno agent mail send [OPTIONS] [session-id] [message]
+Usage: fno mail send [OPTIONS] [session-id] [message]
 
   Send a message to a registered agent or a project.
 
@@ -150,7 +157,7 @@ Options:
                            its sender stays visible. A payload starting /fno:
                            or $fno: is an fno command, and the lane rewrites
                            the marker to the form of the receiving harness. A
-                           showing prompt is answered with `fno agent ask`.
+                           showing prompt is answered with `fno mail ask`.
                            Never queues durable. An actor OTHER than the model
                            must supply the trigger; self-injection is barred
                            unless --to-self. Mechanics and the reviewer-off-
@@ -181,7 +188,7 @@ Options:
 ";
 
 const REPLY_HELP: &str = "\
-Usage: fno agent mail reply --to MSG_ID [OPTIONS] [BODY]
+Usage: fno mail reply --to MSG_ID [OPTIONS] [BODY]
 
   Reply to a message, routed by the answered message's lane.
 
@@ -200,7 +207,7 @@ Options:
 ";
 
 const BACKFILL_HELP: &str = "\
-Usage: fno agent mail backfill [--all | --since T --until T] [--apply]
+Usage: fno mail admin backfill [--all | --since T --until T] [--apply]
                                [--root DIR]... [--live PATH]
 
   Rebuild past cross-session mail: scan Claude Code transcripts for
@@ -222,8 +229,9 @@ Options:
   --help           Show this message and exit.
 ";
 
-fn print_help() {
-    println!("fno-agent mail - the do-not-disturb hold, team broadcast, sent view, withdraw, backfill, unread listing, ack, raw prompt-line send, reply, and drain-self for agent mail");
+fn print_help(command: Option<&str>) {
+    let path = command.unwrap_or("<command>");
+    println!("Usage: fno-agent mail {path} [args]\n\nfno-agent mail - the do-not-disturb hold, team broadcast, sent view, withdraw, backfill, unread listing, ack, raw prompt-line send, reply, and drain-self for agent mail");
     println!("  hold [--minutes N | --for N] [--status] [--off]   alias: dnd");
     println!("  hold-release --handle KEY [--poll-s S]");
     println!("  backfill [--all | --since T --until T] [--apply] [--root DIR]... [--live PATH]");

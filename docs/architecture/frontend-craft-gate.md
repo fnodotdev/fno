@@ -77,6 +77,4 @@ so the gate stays a no-op for installs that never added a craft executor.
 
 ## Follow-up
 
-The gate machinery described here was removed in the control-plane collapse.
-
-## Tests
+The gate booleans and phase verifiers described here were removed in the control-plane collapse. The executor-route matcher remains in use.

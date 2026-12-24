@@ -2,7 +2,7 @@
 //!
 //! Three stop answerers decided "this pane worker stopped" and none asked
 //! the process: the reap asked a roster or a worker socket that never held
-//! the pane, and `fno agent rm` killed the row's STORED pane id and read a
+//! the pane, and `fno agent session rm` killed the row's STORED pane id and read a
 //! missing pane as absent - while a server that re-adopts a keeper re-mints
 //! pane ids, so the stored id is not an address for a process. One helper
 //! answers the question the same way for every caller: verify the row's
@@ -10,7 +10,9 @@
 //! only. Extracted from daemon.rs under the file-budget gate; `run_mux_pane_kill`
 //! and `mux_pane_is_absent` moved with the code that uses them.
 
-use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
+use crate::bounded_cmd::{
+    output_with_timeout_result, output_with_timeout_stdin, OutputBounded, LOCAL_SECS,
+};
 use crate::pid::{Pid, SignalResult};
 use crate::state::RegistryEntry;
 use std::time::Duration;
@@ -102,7 +104,7 @@ pub(crate) fn requires_pane_stop(e: &RegistryEntry) -> bool {
                 && e.harness_session_id.as_deref().is_none_or(str::is_empty)))
 }
 
-/// The one pane-stop body, shared by the reap and `fno agent rm`. Resolves
+/// The one pane-stop body, shared by the reap and `fno agent session rm`. Resolves
 /// the process to end once, then requires both its death and removal of
 /// any pane still hosting that child.
 pub(crate) fn stop_pane_process_confirmed_with(
@@ -543,7 +545,7 @@ pub(crate) enum LsofRead {
 }
 
 /// The one pane-stop precheck, shared by the real stop, the reap dry run,
-/// `fno agent rm`, and the merge trigger. A map of [`resolve_stop_target`],
+/// `fno agent session rm`, and the merge trigger. A map of [`resolve_stop_target`],
 /// so a dry run can never answer differently from the real stop.
 pub(crate) fn precheck_pane_stop_with(e: &RegistryEntry, seams: &PaneStopSeams) -> PanePrecheck {
     match resolve_stop_target(e, seams) {
@@ -676,7 +678,7 @@ fn session_holder_live(e: &RegistryEntry) -> SessionHolder {
             );
             match answer {
                 SessionHolder::Unmeasured(why) => {
-                    let snapshot = crate::claude_roster::read_all_agents_union();
+                    let snapshot = crate::claude_roster::read_all_agents_union_fresh();
                     match crate::daemon::row_death_reason(e, &snapshot) {
                         Some(reason) => SessionHolder::NotHeld(reason),
                         None => SessionHolder::Unmeasured(format!(
@@ -814,12 +816,23 @@ pub(crate) struct FnoRun {
 /// stderr, because several callers treat "the command refused" as data rather
 /// than as a failure of their own.
 pub(crate) fn run_fno(args: &[&str]) -> Result<FnoRun, String> {
-    let output = std::process::Command::new(crate::scrape::fno_bin())
-        .args(args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output_bounded(LOCAL_SECS)
-        .map_err(|error| format!("fno {} failed to start: {error}", args.join(" ")))?;
+    run_fno_with(args, None)
+        .map_err(|error| format!("fno {} failed to start: {error}", args.join(" ")))
+}
+
+/// The `fno` that [`run_fno`] starts, for a pane that must start the same one.
+pub(crate) fn fno_program() -> std::ffi::OsString {
+    crate::scrape::fno_bin()
+}
+
+/// [`run_fno`], with `input` on stdin.
+pub(crate) fn run_fno_with(args: &[&str], input: Option<&str>) -> std::io::Result<FnoRun> {
+    let mut cmd = std::process::Command::new(fno_program());
+    cmd.args(args);
+    let output = match input {
+        Some(input) => output_with_timeout_stdin(cmd, LOCAL_SECS, input),
+        None => output_with_timeout_result(cmd, LOCAL_SECS),
+    }?;
     Ok(FnoRun {
         ok: output.status.success(),
         stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),

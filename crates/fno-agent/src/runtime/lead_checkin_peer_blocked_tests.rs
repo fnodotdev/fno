@@ -29,7 +29,7 @@ fn a_trailing_block_run_over_an_hour_old_names_the_peer_and_the_remedy() {
     let line = blocked.line();
     assert!(line.starts_with("PEER BLOCKED: rowan (codex)"), "{line}");
     assert!(
-        line.contains("fno agent resume rowan restores the promoted sandbox"),
+        line.contains("fno agent session resume rowan restores the promoted sandbox"),
         "{line}"
     );
 

@@ -12,9 +12,10 @@
 //! - `check-review-gate`: 0 clear, 9 refused (the Python command restamped the
 //!   door's exit 2 to the shell callers' REVIEW_GATE_REFUSED = 9), anything
 //!   else reads as a BROKEN gate and proceeds.
-//! - `check-contained` / `check-dispatch-hold`: the same 0/9/broken shape; an
-//!   unreachable store prints the DID-NOT-RUN line and proceeds (fail-open),
-//!   an unreadable hold world refuses.
+//! - `check-contained`: the same 0/9/broken shape; an unreachable store prints
+//!   the DID-NOT-RUN line and proceeds (fail-open).
+//! - `check-dispatch-hold`: prints a hold and exits 0, because a hold binds the
+//!   merge gate; 9 only when the graph is unreadable.
 //! - `resolve-owned-identity`: a resolver, never a gate - always 0, six
 //!   `KEY=value` lines.
 //! - `resolve-model`: the resolved model on stdout, nothing (exit 0) when the
@@ -579,73 +580,15 @@ fn check_dispatch_hold_run(args: &[String]) -> i32 {
             return 0;
         }
     };
-    // A hold is a footnote-graph-resident concept: under an external tracker
-    // backend the graph is not the delivery record of truth, so there is no
-    // plan hold to enforce here (Python checked after resolution; the exit is
-    // the same 0 either way, and an unreadable store still refuses above).
-    if crate::graph_get::external_backend_selected() {
-        return 0;
-    }
-    let Some(node) = resolve_dispatch_node(input.as_deref(), plan.as_deref(), &entries) else {
-        return 0;
-    };
-    let node_id = node
-        .get("id")
-        .and_then(|v| v.as_str())
-        .unwrap_or(input.as_deref().unwrap_or("unknown"))
-        .to_string();
-    // The hold verdict is one native op already (authorized-merge
-    // hold-verdict): the Python ladder wrapper was transport over it.
-    let graph = crate::graph_get::default_graph_path();
-    let payload = serde_json::json!({
-        "op": "hold-verdict",
-        "node": node_id,
-        "graph": graph.to_string_lossy(),
-    });
-    let receipt = door_json("authorized-merge", &[], &payload);
-    let Some(receipt) = receipt else {
-        eprintln!(
-            "fno do target: dispatch-hold-invalid:{node_id}: hold verdict read failed; \
-             refusing to assume unheld. Nothing was claimed."
-        );
-        return REVIEW_GATE_REFUSED;
-    };
-    if receipt.get("outcome").and_then(|v| v.as_str()) == Some("absent") {
-        return 0;
-    }
-    let field = |k: &str| {
-        receipt
-            .get(k)
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string()
-    };
-    if receipt.get("outcome").and_then(|v| v.as_str()) != Some("held") {
-        let detail = field("detail");
-        eprintln!(
-            "fno do target: dispatch-hold-invalid:{node_id}: {detail}. The plan cannot prove \
-             that dispatch is unheld; fix or remove the declaration, then retry. \
-             Nothing was claimed."
-        );
-        return REVIEW_GATE_REFUSED;
-    }
-    let owner = field("owner");
-    let reason = field("reason");
-    let set_by = field("set_by");
-    let release_when = field("release_when");
-    let review_on = field("review_on");
-    let exempt = field("exempt");
-    eprintln!(
-        "fno do target: dispatch held by plan {owner}\n  reason: {reason}\n  set_by: {set_by}\n  \
-         release_when: {release_when}\n  review_on: {review_on}\n{}\
-         Remove dispatch_hold only after the release condition is confirmed. Nothing was claimed.",
-        if exempt.is_empty() {
-            String::new()
-        } else {
-            format!("  exempt: {exempt}\n")
-        }
+    let node = resolve_dispatch_node(input.as_deref(), plan.as_deref(), &entries);
+    // A hold binds the merge gate, so init prints it and proceeds. Refusing
+    // here stopped a worker that `start` had already let through.
+    crate::target_start::note_merge_hold(
+        "fno do target init",
+        node.as_ref(),
+        Some(entries.as_slice()),
     );
-    REVIEW_GATE_REFUSED
+    0
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -765,9 +708,15 @@ fn resolve_model_run(args: &[String]) -> i32 {
 // denominator-ratio
 // ─────────────────────────────────────────────────────────────────────────────
 
-fn parse_naive_ts(raw: &str) -> Option<chrono::NaiveDateTime> {
-    let cleaned = raw.trim().trim_end_matches('Z');
-    chrono::NaiveDateTime::parse_from_str(cleaned, "%Y-%m-%dT%H:%M:%S%.f").ok()
+#[derive(serde::Deserialize)]
+struct DenominatorLine {
+    data: DenominatorData,
+}
+
+#[derive(serde::Deserialize)]
+struct DenominatorData {
+    denominator: String,
+    count: Option<i64>,
 }
 
 fn denominator_ratio_run(args: &[String]) -> i32 {
@@ -788,37 +737,36 @@ fn denominator_ratio_run(args: &[String]) -> i32 {
     }
     let root = resolve_repo_root();
     let events_path = crate::paths::events_path(&root);
-    let cutoff = chrono::Local::now().naive_local() - chrono::Duration::days(since_days);
+    let since = chrono::Utc::now() - chrono::Duration::days(since_days);
+    let query = crate::event_store::EventQuery {
+        types: vec!["target_denominator".to_string()],
+        since_ms: Some(since.timestamp_millis()),
+        ..Default::default()
+    };
+    // A store that cannot be read is a refusal: an empty count would print as
+    // "no declared-denominator inits".
+    let text = match crate::event_store::journal_text_checked(&events_path, &query) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln!("fno do target denominator-ratio: {e}");
+            return REFUSED;
+        }
+    };
     let mut counts: BTreeMap<&str, i64> = ["plan", "deliverables", "derived", "none"]
         .into_iter()
         .map(|k| (k, 0))
         .collect();
     let mut ones: i64 = 0;
-    if let Ok(text) = std::fs::read_to_string(&events_path) {
-        for line in text.lines() {
-            let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else {
-                continue;
-            };
-            let ts = row
-                .get("ts")
-                .and_then(|v| v.as_str())
-                .and_then(parse_naive_ts);
-            let Some(ts) = ts else { continue };
-            if ts < cutoff {
-                continue;
-            }
-            let data = row.get("data").cloned().unwrap_or(serde_json::json!({}));
-            let denominator = data.get("denominator").and_then(|v| v.as_str());
-            if let Some(d) = denominator {
-                if let Some(count) = counts.get_mut(d.to_ascii_lowercase().as_str()) {
-                    *count += 1;
-                }
-                if d.eq_ignore_ascii_case("deliverables")
-                    && data.get("count").and_then(|v| v.as_i64()) == Some(1)
-                {
-                    ones += 1;
-                }
-            }
+    for line in text.lines() {
+        let Ok(DenominatorLine { data }) = serde_json::from_str(line) else {
+            continue;
+        };
+        let kind = data.denominator.to_ascii_lowercase();
+        if let Some(count) = counts.get_mut(kind.as_str()) {
+            *count += 1;
+        }
+        if kind == "deliverables" && data.count == Some(1) {
+            ones += 1;
         }
     }
     let declared = counts["plan"] + counts["deliverables"];
@@ -1386,7 +1334,7 @@ fn request_self_review_send(harness: &str, session_id: &str, payload: &str) -> s
             return serde_json::json!({
                 "outcome": "refused",
                 "transport": harness,
-                "reason": "the fno-agent binary was not found; reinstall fno or run `fno doctor update --rust`, or set FNO_AGENT_BIN to its path",
+                "reason": "the fno-agent binary was not found; reinstall fno or run `fno update --rust`, or set FNO_AGENT_BIN to its path",
             });
         }
     };

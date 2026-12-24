@@ -30,9 +30,8 @@ use std::sync::OnceLock;
 use crate::test_env;
 use crate::test_smoke_registry::TAIL_LINES;
 
-pub const SCOPE_STATEMENT: &str =
-    "fno doctor test runs tests only and does NOT type-check; ruff + mypy \
-run separately: bash scripts/ci/check-python-static.sh (CI job \
+pub const SCOPE_STATEMENT: &str = "fno doctor test runs tests only and does NOT lint Python; ruff \
+runs separately: bash scripts/ci/check-python-static.sh (CI job \
 main-python-static runs the same script).";
 
 /// Which ambient shape the child processes run under. `Clean` is today's

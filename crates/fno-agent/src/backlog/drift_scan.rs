@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::merge_evidence::PrReadError;
@@ -204,9 +205,9 @@ fn rest_pr_rows(
     deadline: Option<Instant>,
     stop: &mut dyn FnMut(&[Value]) -> bool,
 ) -> Result<Vec<Value>, PrReadError> {
-    let Some(gh) = gh_executable() else {
+    if gh_executable().is_none() {
         return Ok(Vec::new());
-    };
+    }
     let slug = super::pr_link::resolve_current_repo_slug(cwd.to_str())
         .ok_or_else(|| PrReadError::new("could not resolve owner/repo from the checkout", ""))?;
     let mut rows: Vec<Value> = Vec::new();
@@ -238,7 +239,7 @@ fn rest_pr_rows(
             crate::gh_etag::conditional_api_get(cwd, door, |spawn_args| {
                 crate::pr_push::run_labeled(
                     "backlog-evidence",
-                    gh.to_str().unwrap_or("gh"),
+                    "gh",
                     spawn_args,
                     cwd,
                     Duration::from_secs(30),
@@ -249,7 +250,7 @@ fn rest_pr_rows(
         } else {
             crate::pr_push::run_labeled(
                 "backlog-evidence",
-                gh.to_str().unwrap_or("gh"),
+                "gh",
                 &["api", "--allow-escape-sequences", &path],
                 cwd,
                 Duration::from_secs(30),
@@ -402,7 +403,8 @@ pub(crate) fn repo_group_key(cwd: &str, memo: &mut HashMap<String, String>) -> S
     hit
 }
 
-/// One gh listing per repo per run, shared by the scans. A failed fetch
+/// One gh listing per repo per run, lent to the scans: it holds thousands of
+/// rows with their bodies, and the scans ask for it once per node. A failed fetch
 /// caches the error so later asks re-raise, not re-hit gh. The merged
 /// listing walks deep pages under one stop cutoff per repo: the oldest
 /// `created_at` over every open candidate the run scoped, noted before the
@@ -410,7 +412,7 @@ pub(crate) fn repo_group_key(cwd: &str, memo: &mut HashMap<String, String>) -> S
 #[derive(Default)]
 pub(crate) struct ListingCache {
     repo_keys: RefCell<HashMap<String, String>>,
-    store: RefCell<HashMap<(String, String), Vec<Value>>>,
+    store: RefCell<HashMap<(String, String), Rc<[Value]>>>,
     errors: RefCell<HashMap<(String, String), String>>,
     merged_cutoffs: RefCell<HashMap<String, Option<String>>>,
     /// The running scan's wall-clock deadline; a listing walk stops paging
@@ -486,7 +488,7 @@ impl ListingCache {
     }
 
     /// Cached rows for `kind` ("open" | "merged") of `cwd`'s repo.
-    pub(crate) fn rows_for(&self, kind: &str, cwd: &str) -> Result<Vec<Value>, PrReadError> {
+    pub(crate) fn rows_for(&self, kind: &str, cwd: &str) -> Result<Rc<[Value]>, PrReadError> {
         let cutoff = if kind == "merged" {
             let mut keys = self.repo_keys.borrow_mut();
             let key = repo_group_key(cwd, &mut keys);
@@ -513,7 +515,7 @@ impl ListingCache {
         kind: &str,
         cwd: &str,
         fetch: impl Fn(&str) -> Result<Vec<Value>, PrReadError>,
-    ) -> Result<Vec<Value>, PrReadError> {
+    ) -> Result<Rc<[Value]>, PrReadError> {
         let mut keys = self.repo_keys.borrow_mut();
         let key = (kind.to_string(), repo_group_key(cwd, &mut keys));
         drop(keys);
@@ -525,6 +527,7 @@ impl ListingCache {
         }
         match fetch(cwd) {
             Ok(rows) => {
+                let rows: Rc<[Value]> = rows.into();
                 self.store.borrow_mut().insert(key, rows.clone());
                 Ok(rows)
             }
@@ -770,7 +773,8 @@ pub(crate) fn reverse_map_unstamped(
                 MERGED_LISTING_MAX_PAGES,
                 None,
                 Some(deadline),
-            ),
+            )
+            .map(Rc::from),
         };
         let merged_rows = match merged_rows {
             Ok(rows) => rows,
@@ -1093,8 +1097,8 @@ pub(crate) fn scan_merge_drift(
             }
         };
 
-        let mut merged_rows: Vec<Value> = Vec::new();
-        let mut open_rows: Vec<Value> = Vec::new();
+        let mut merged_rows: Rc<[Value]> = Rc::default();
+        let mut open_rows: Rc<[Value]> = Rc::default();
         if let Some(cache) = listings {
             if cwd.is_some() && !pending_supersede.contains(nid) {
                 if let Ok(rows) = cache.rows_for("merged", cwd.as_deref().unwrap_or("")) {
@@ -1351,7 +1355,7 @@ pub(crate) fn collect_open_binding_heals(
             .unwrap_or_default();
         let rows = match listings {
             Some(cache) => cache.rows_for("open", gh_cwd),
-            None => list_open_pr_branches(gh_cwd, 100),
+            None => list_open_pr_branches(gh_cwd, 100).map(Rc::from),
         };
         let rows = match rows {
             Ok(rows) => rows,
@@ -1363,7 +1367,7 @@ pub(crate) fn collect_open_binding_heals(
                 continue;
             }
         };
-        for verdict in crate::org_board::prs::pr_binding_verdicts(&rows, entries) {
+        for verdict in crate::org_board::prs::pr_binding_verdicts(rows.iter(), entries) {
             match verdict.verdict {
                 "ambiguous" => {
                     if let Some(detail) = &verdict.detail {

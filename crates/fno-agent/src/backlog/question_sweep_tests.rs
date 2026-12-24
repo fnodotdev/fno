@@ -7,6 +7,7 @@ const TEST_LADDER: LadderDoors = LadderDoors {
         Some(json!({"level": "lead", "holder_session": "lead-sid", "holder_name": "muriel"}))
     },
     wake: |_, _, _, _| {},
+    mail: |_| 0,
 };
 
 fn tmp_home(tag: &str) -> AgentsHome {
@@ -35,7 +36,7 @@ fn fixture_read(
     move |_, _| RungFacts {
         statuses: statuses.iter().cloned().collect(),
         merged_prs: Default::default(),
-        raw: raw.clone(),
+        raw: raw.as_str().into(),
         ..Default::default()
     }
 }
@@ -53,7 +54,7 @@ fn fixture_read_merged(
         RungFacts {
             statuses: statuses.iter().cloned().collect(),
             merged_prs,
-            raw: raw.clone(),
+            raw: raw.as_str().into(),
             ..Default::default()
         }
     }
@@ -76,9 +77,10 @@ fn failed_index_writes_are_reported_and_retried_without_advancing_the_stamp() {
         vec![("x-done".to_string(), "done".to_string())],
         open_row("q-done", "x-done"),
     );
+    let cwd = home.root().parent().unwrap().to_path_buf();
 
     assert_eq!(
-        question_sweep_in(&home, &emitter, 1_000_000, &read, &TEST_LADDER),
+        question_sweep_in_at(&home, &emitter, 1_000_000, &cwd, &read, &TEST_LADDER),
         0
     );
     assert!(!home.root().join("question-sweep.stamp").exists());
@@ -88,7 +90,7 @@ fn failed_index_writes_are_reported_and_retried_without_advancing_the_stamp() {
 
     std::fs::remove_dir_all(blocked_store).unwrap();
     assert_eq!(
-        question_sweep_in(&home, &emitter, 1_000_001, &read, &TEST_LADDER),
+        question_sweep_in_at(&home, &emitter, 1_000_001, &cwd, &read, &TEST_LADDER),
         1
     );
     assert_eq!(
@@ -112,14 +114,19 @@ fn closes_pr_and_machine_questions_leaving_the_user_ask_open() {
     let user_row = format!(
         r#"{{"ts":"2026-09-17T10:00:00Z","type":"operator_question","source":"target","data":{{"question_id":"q-user","question":"approve the rules?","node":"x-done","blocks":["x-done"],"why_user":"a product or taste call"}}}}"#
     );
+    let blocker = r#"{"ts":"t","type":"operator_question","source":"target","data":{"question_id":"q-help","node":"x-done","session_id":"lead-sid","subject":"blocker:help:stuck","class":"gate-override","options":[],"question":"Worker stuck"}}"#;
     let paint_row = r#"{"ts":"2026-09-17T10:00:00Z","type":"operator_question","source":"target","data":{"question_id":"q-paint","question":"does the paint look right?","node":"x-done","blocks":["x-done"],"why_user":"taste - whether the paint looks right is the user's call","subject":"visual approval PR 7 at 1111111a"}}"#;
     let read = fixture_read_merged(
         vec![("x-done".to_string(), "done".to_string())],
         vec![("x-done".to_string(), 7)],
-        format!("{user_row}\n{paint_row}\n{}", open_row("q-mach", "x-done")),
+        format!(
+            "{user_row}\n{paint_row}\n{blocker}\n{}",
+            open_row("q-mach", "x-done")
+        ),
     );
+    let cwd = home.root().parent().unwrap().to_path_buf();
     assert_eq!(
-        question_sweep_in(&home, &emitter, 1_000_000, &read, &TEST_LADDER),
+        question_sweep_in_at(&home, &emitter, 1_000_000, &cwd, &read, &TEST_LADDER),
         1
     );
     let questions = crate::event_store::journal_text(
@@ -138,9 +145,15 @@ fn closes_pr_and_machine_questions_leaving_the_user_ask_open() {
     );
     assert!(
         questions.contains("q-mach")
-            && questions.contains(r#""reason":"node-closed: x-done done""#),
+            && questions.contains(r#""reason":"node-closed: x-done done (PR 7 merged)""#),
         "{questions}"
     );
+    assert!(questions
+        .lines()
+        .any(|line| line.contains("q-help") && line.contains(r#""closed_by":"question-sweep""#)));
+    let nudged = std::fs::read_to_string(home.root().join("question-nudged.json")).unwrap();
+    assert!(nudged.contains("q-user"));
+    assert!(!nudged.contains("q-help"));
 }
 
 #[test]
@@ -150,15 +163,16 @@ fn a_done_node_with_a_live_pr_moves_its_question_to_the_lead_and_keeps_it_open()
     let raw = r#"{"ts":"2026-10-18T21:33:38Z","type":"operator_question","source":"target","data":{"question_id":"q-land","question":"Close PR 3212 (x-gone)?","cwd":"/repo","node":"x-gone"}}"#;
     let read = |_: &Path, _: &AgentsHome| {
         let mut facts = RungFacts {
-            raw: raw.to_string(),
+            raw: raw.into(),
             ..Default::default()
         };
         facts.statuses.insert("x-gone".into(), "done".into());
         facts.pr_open.insert(("/repo".into(), 3212), true);
         facts
     };
+    let cwd = home.root().parent().unwrap().to_path_buf();
     assert_eq!(
-        question_sweep_in(&home, &emitter, 1_000_000, &read, &TEST_LADDER),
+        question_sweep_in_at(&home, &emitter, 1_000_000, &cwd, &read, &TEST_LADDER),
         1
     );
     let index = crate::provider_cap::questions_path(&home);
@@ -172,4 +186,106 @@ fn a_done_node_with_a_live_pr_moves_its_question_to_the_lead_and_keeps_it_open()
         rows.contains("node x-gone reads done; PR 3212 is still open"),
         "{rows}"
     );
+}
+
+/// A gone asker never answers, so its ask is mailed once, and so is one whose
+/// copy was saved but not landed. A send that timed out or saved nothing is
+/// mailed again. The mailed ask stays open and still moves to a live lead.
+#[test]
+fn an_asker_is_mailed_once_and_the_ask_still_moves_to_a_live_lead() {
+    static MAILED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    static WOKEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let ladder = LadderDoors {
+        mail: |argv| {
+            let to = argv.get(3).cloned().unwrap_or_default();
+            let code = match to.as_str() {
+                "gone" => crate::mail_arm::UNKNOWN_HANDLE_EXIT,
+                "saved" => crate::mail_receipt::NOT_LANDED_EXIT,
+                "slow" => 124,
+                "unsaved" => 12,
+                _ => 0,
+            };
+            MAILED.lock().unwrap().push(to);
+            code
+        },
+        wake: |rung, qid, _, _| {
+            let lead = rung.get("holder_session").and_then(|v| v.as_str());
+            WOKEN
+                .lock()
+                .unwrap()
+                .push(format!("{qid} -> {}", lead.unwrap_or("")));
+        },
+        ..TEST_LADDER
+    };
+    let home = tmp_home("asker-gone");
+    let emitter = crate::events::EventEmitter::new(home.events_jsonl(), "daemon");
+    let ask = |who: &str| {
+        json!({"ts": "2026-09-17T10:00:00Z", "type": "operator_question", "source": "target",
+               "data": {"question_id": format!("q-{who}"), "question": format!("Close PR 7, {who}?"),
+                        "asker": who, "cwd": "/repo", "node": format!("x-{who}")}})
+        .to_string()
+    };
+    let raw = ["gone", "live", "saved", "slow", "unsaved"]
+        .map(ask)
+        .join("\n");
+    let cwd = home.root().parent().unwrap().to_path_buf();
+    // The node closes with its PR open only after the first sweep mailed.
+    for (now, status) in [
+        (1_000_000, "ready"),
+        (1_000_000 + QUESTION_SWEEP_INTERVAL_SECS, "done"),
+    ] {
+        let read = |_: &Path, _: &AgentsHome| {
+            let mut facts = RungFacts {
+                raw: raw.as_str().into(),
+                ..Default::default()
+            };
+            facts.statuses.insert("x-saved".into(), status.into());
+            facts.pr_open.insert(("/repo".into(), 7), true);
+            facts
+        };
+        question_sweep_in_at(&home, &emitter, now, &cwd, &read, &ladder);
+    }
+    assert_eq!(
+        *MAILED.lock().unwrap(),
+        ["gone", "live", "saved", "slow", "unsaved", "slow", "unsaved"]
+    );
+    assert_eq!(*WOKEN.lock().unwrap(), ["q-saved -> lead-sid"]);
+    let index = crate::provider_cap::questions_path(&home);
+    let closed = crate::event_store::journal_text(&index, &["operator_question_closed"]);
+    assert!(!closed.contains("q-saved"), "{closed}");
+    let events = crate::events::committed_journal_text(&home.events_jsonl());
+    let sent_back: Vec<&str> = events
+        .lines()
+        .filter(|line| line.contains("question_sweep_sent_back"))
+        .collect();
+    assert_eq!(sent_back.len(), 1, "{sent_back:?}");
+    assert!(
+        sent_back
+            .iter()
+            .all(|line| line.contains(r#""ids":["q-live","q-saved"]"#)
+                && line.contains(r#""asker_gone":["q-gone"]"#)),
+        "{sent_back:?}"
+    );
+}
+
+/// The display read borrows the shared rows across a store write; a closing
+/// door sees that write at once.
+#[test]
+fn an_advisory_status_read_shares_one_graph_load_and_a_door_reads_the_store() {
+    use crate::gc_sweep::graph_snapshot::{advisory, whole_reads};
+    let dir = tempfile::tempdir().unwrap();
+    crate::paths::pin_test_claims_root(dir.path());
+    let graph = dir.path().join("graph.json");
+    let node = |id: &str| json!({"id": id, "status": "done", "title": id, "completed_at": "2026-09-01T00:00:00Z"});
+    crate::graph_store::seed_rows(&graph, &[node("x-aaaa")]).unwrap();
+    let store = crate::backlog::api::Store::new(&graph);
+    let shared = || advisory(|| statuses_of(&store)).statuses;
+
+    let before = whole_reads();
+    assert_eq!(shared().get("x-aaaa").map(String::as_str), Some("done"));
+    crate::graph_store::seed_rows(&graph, &[node("x-aaaa"), node("x-bbbb")]).unwrap();
+    assert_eq!(shared().len(), 1);
+    assert_eq!(whole_reads() - before, 1, "one load serves both reads");
+    assert_eq!(statuses_of(&store).statuses.len(), 2);
+    assert_eq!(whole_reads() - before, 1, "the door reads its six fields");
 }

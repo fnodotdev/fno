@@ -65,12 +65,6 @@ fi | sort -u | while IFS= read -r f; do
   in_scope "$f" && [ -f "$f" ] && printf '%s\n' "$f"
 done > "$WORK/docs"
 
-# This inventory is a historical port record, not current command guidance.
-skipped=$(grep -Fxc 'docs/architecture/dual-implementation-inventory.md' "$WORK/docs" || :)
-grep -Fxv 'docs/architecture/dual-implementation-inventory.md' "$WORK/docs" > "$WORK/checked-docs" || :
-mv "$WORK/checked-docs" "$WORK/docs"
-echo "check-docs-drift: skipped $skipped historical inventory file(s)"
-
 if [ ! -s "$WORK/docs" ]; then
   echo "check-docs-drift: no in-scope markdown to check"
   exit 0
@@ -116,7 +110,7 @@ resolve() { # prints "ok", "group" or "no" for the chain
       echo ok > "$CACHE/$key"
     fi
   else
-    if printf '%s\n' "$out" | grep -Eiq '(unknown (sub)?command|no such command|no command([[:space:]]|$))'; then
+    if printf '%s\n' "$out" | grep -Eiq '(unknown (sub)?command|unrecognized subcommand|no such command|no command([[:space:]]|$)|^fno .+ is now fno )'; then
       echo no > "$CACHE/$key"
     else
       echo listed > "$CACHE/$key"

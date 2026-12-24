@@ -71,9 +71,9 @@ admit() {
             else
                 reason=command_missing
                 if [[ "$mode" == "build" ]]; then
-                    echo "cargo-rustc-wrapper: the deployed fno-agent ($(command -v fno-agent)) has no build-admit; building unadmitted. Run: fno doctor update" >&2
+                    echo "cargo-rustc-wrapper: the deployed fno-agent ($(command -v fno-agent)) has no build-admit; building unadmitted. Run: fno update" >&2
                 else
-                    echo "cargo-rustc-wrapper: the deployed fno-agent ($(command -v fno-agent)) has no run-admit; running unadmitted. Run: fno doctor update" >&2
+                    echo "cargo-rustc-wrapper: the deployed fno-agent ($(command -v fno-agent)) has no run-admit; running unadmitted. Run: fno update" >&2
                 fi
             fi
             if command -v fno >/dev/null 2>&1; then

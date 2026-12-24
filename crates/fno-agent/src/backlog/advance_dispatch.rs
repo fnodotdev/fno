@@ -589,7 +589,7 @@ pub(crate) fn exec_agents_spawn(
     exec_agents(&["spawn"], args, env, clear_env, 600)
 }
 
-/// Exec `fno agents <subcommand...> <args>` under a `secs` bound. The one place
+/// Exec `fno agent <subcommand...> <args>` under a `secs` bound. The one place
 /// the dispatch family reaches the front door, so the seam count holds.
 pub(crate) fn exec_agents(
     subcommand: &[&str],
@@ -600,7 +600,7 @@ pub(crate) fn exec_agents(
 ) -> std::io::Result<std::process::Output> {
     let exe = crate::scrape::fno_bin();
     let mut cmd = std::process::Command::new(&exe);
-    cmd.arg("agents");
+    cmd.arg("agent");
     cmd.args(subcommand);
     cmd.args(args);
     if clear_env {
@@ -1189,7 +1189,7 @@ fn reuse_planner(
         .unwrap_or("retask unanswered");
     if receipt["cleared"] == true {
         let worker = receipt["registry_name"].as_str().unwrap_or(&candidate.name);
-        let argv = ["agents", "rm", worker, "--force"].map(str::to_string);
+        let argv = ["agent", "session", "rm", worker, "--force"].map(str::to_string);
         let reaped = super::advance::bounded_command_env(
             Path::new(&crate::scrape::fno_bin()),
             &argv,
@@ -1199,7 +1199,7 @@ fn reuse_planner(
         .map(|o| o.code == 0)
         .unwrap_or(false);
         if !reaped {
-            return Err(SpawnOutcome::Failed(SpawnFailure::general(format!("retask of {worker} onto {node} refused after clear: {reason}; reap failed; resume handle {}; run fno agent rm {worker} --force",candidate.harness_session_id.as_deref().unwrap_or("unknown")))));
+            return Err(SpawnOutcome::Failed(SpawnFailure::general(format!("retask of {worker} onto {node} refused after clear: {reason}; reap failed; resume handle {}; run fno agent session rm {worker} --force",candidate.harness_session_id.as_deref().unwrap_or("unknown")))));
         }
     } else if out.is_err() || receipt.is_null() {
         return Err(SpawnOutcome::Failed(SpawnFailure::general(format!(

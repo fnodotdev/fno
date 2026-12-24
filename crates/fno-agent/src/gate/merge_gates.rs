@@ -150,17 +150,48 @@ impl GateReads for ScopedReads {
     }
 }
 
+/// The pause before the one retry of an unread review record. Zero under
+/// test: the retry is the contract, the wait is not.
+pub(crate) const REVIEW_RETRY_PAUSE: std::time::Duration = if cfg!(test) {
+    std::time::Duration::ZERO
+} else {
+    std::time::Duration::from_secs(2)
+};
+
+/// The review verdict that holds a merge: the record was read and it does not
+/// cover the head (law D2100). A record nobody could read is a process
+/// condition and only warns (law D3173).
+pub(crate) fn review_holds_merge(code: &str) -> bool {
+    code == "review_coverage_uncovered"
+}
+
+/// The one command that clears a refused review verdict. The person gate is
+/// cleared by a person; every other refusal is cleared by a review round at
+/// the head, which either covers it or spends the budget.
+fn review_clearing_command(cwd: &Path, pr: u64, refusal: &str) -> String {
+    if refusal.starts_with(crate::loopcheck::coverage_gate::HUMAN_APPROVAL_SENTENCE) {
+        return format!("fno mux app approve {pr}");
+    }
+    crate::loopcheck::coverage_gate::sized_self_review_hint(cwd)
+        .unwrap_or_else(|| "/fno:review --comment".to_string())
+}
+
 /// The coverage gate, polarity kept. The native verdict is the one
 /// computation: it applies the operator waiver overlay inside itself, so a
 /// waived PR reads Covered with the `override: ` note, and the waiver
 /// travels with the gate's answer instead of a caller re-deriving it.
+/// An unread record is read once more before it is reported as unread.
 /// Returns (blocker, waiver).
 pub(crate) fn coverage_gate<P: Probes>(
     probes: &P,
     cwd: &Path,
     pr: u64,
 ) -> (Option<Blocker>, Option<String>) {
-    let v = probes.coverage_verdict(cwd, pr);
+    let mut v = probes.coverage_verdict(cwd, pr);
+    if v.state == GateState::Unanswered {
+        std::thread::sleep(REVIEW_RETRY_PAUSE);
+        v = probes.coverage_verdict(cwd, pr);
+    }
     match v.state {
         GateState::Covered => {
             // The prefix literal matches Python's OVERRIDE_NOTE_PREFIX.
@@ -168,19 +199,16 @@ pub(crate) fn coverage_gate<P: Probes>(
         }
         GateState::Refused => {
             let line = refusal_line(&v.refusal, &v.note);
-            // Advisory evidence, never a refusal: both walks demote this
-            // blocker to a warning (law d-3173 - process conditions never
-            // stop a merge; the architect pass is the guard), so the detail
-            // must not claim a refusal that never happened.
+            let clear = review_clearing_command(cwd, pr, &v.refusal);
+            let mut detail = format!(
+                "the review is not finished on the code that merges; \
+                 clear it with `{clear}` at the PR head"
+            );
+            if !line.is_empty() {
+                detail.push_str(&format!(" ({line})"));
+            }
             (
-                Some(Blocker::held(
-                    "review_coverage_uncovered",
-                    if line.is_empty() {
-                        "no review coverage at this head".to_string()
-                    } else {
-                        format!("no review coverage at this head: {line}")
-                    },
-                )),
+                Some(Blocker::held("review_coverage_uncovered", detail)),
                 None,
             )
         }
@@ -188,9 +216,9 @@ pub(crate) fn coverage_gate<P: Probes>(
             Some(Blocker::unknown(
                 "review_coverage_unknown",
                 if v.note.is_empty() {
-                    "coverage probe failed".to_string()
+                    "coverage probe failed twice".to_string()
                 } else {
-                    format!("coverage probe failed: {}", v.note)
+                    format!("coverage probe failed twice: {}", v.note)
                 },
             )),
             None,
@@ -434,12 +462,16 @@ fn pr_url_names_this_repo(url: &str, slug: &str) -> bool {
 fn origin_slug(cwd: &Path) -> String {
     use std::process::Command;
 
-    let origin = Command::new("git")
-        .args(["config", "--get", "remote.origin.url"])
-        .current_dir(cwd)
-        .output_bounded(LOCAL_SECS)
-        .ok()
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    let asked = || {
+        Command::new("git")
+            .args(["config", "--get", "remote.origin.url"])
+            .current_dir(cwd)
+            .output_bounded(LOCAL_SECS)
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let origin = crate::paths::configured_origin_url(cwd)
+        .or_else(asked)
         .unwrap_or_default();
     // The pr_url names `owner/repo` inside its path; the remote url names the
     // same pair in ssh, https, and .git-suffixed spellings. Compare the
@@ -1462,9 +1494,53 @@ fn approval_carries<P: GateReads>(
     if hunks.is_empty() {
         return Carry::Clear;
     }
+    if node.is_some_and(|node| lead_carries(probes, cwd, pr, node, approved, head)) {
+        return Carry::Clear;
+    }
     Carry::Ask(CarryAsk {
         approved: approved.to_string(),
         hunks,
+    })
+}
+
+fn lead_carries<P: GateReads>(
+    probes: &P,
+    cwd: &Path,
+    pr: u64,
+    node: &str,
+    approved: &str,
+    head: &str,
+) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Rulings {
+        decisions: Vec<Ruling>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Ruling {
+        subject: String,
+        authority_source: String,
+        lifecycle: String,
+        decision: String,
+        rationale: String,
+    }
+    let Some(payload) = role_decisions_payload(probes, cwd, node) else {
+        return false;
+    };
+    let Ok(rows) = serde_json::from_value::<Rulings>(payload) else {
+        return false;
+    };
+    let expected = format!("Carry visual approval: PR {pr} from {approved} to {head}");
+    rows.decisions.iter().any(|row| {
+        row.subject == node
+            && row.authority_source == "role"
+            && matches!(row.lifecycle.as_str(), "live" | "unscoped")
+            && row.decision == expected
+            && row.rationale.starts_with("Checked diff: ")
+            && !row
+                .rationale
+                .trim_start_matches("Checked diff: ")
+                .trim()
+                .is_empty()
     })
 }
 
@@ -1752,13 +1828,14 @@ fn approving_pages(root: &Path, pr: u64) -> Vec<(String, String)> {
             crate::lead_answers::read_question_pages(dir)
                 .unwrap_or_default()
                 .into_iter()
+                // Before the parse: the folder holds every page ever asked.
+                .filter(|(_stem, text)| page_names_pr(text, pr))
                 .filter_map(|(_stem, text)| {
                     let (front, _) = crate::attention_file::parse_page(&text)?;
                     let stamped_ok = stamp_allows(&front.project, stamp);
                     (front.status == "answered"
                         && stamped_ok
-                        && front.answer.as_deref().is_some_and(answer_approves)
-                        && page_names_pr(&text, pr))
+                        && front.answer.as_deref().is_some_and(answer_approves))
                     .then_some((front.question_id, text))
                 })
         })
@@ -1838,13 +1915,13 @@ fn declining_pages(root: &Path, pr: u64) -> Vec<String> {
                 .unwrap_or_default()
                 .into_iter()
                 .map(|(_stem, text)| text)
+                .filter(|text| page_names_pr(text, pr))
                 .filter_map(|text| {
                     let (front, _) = crate::attention_file::parse_page(&text)?;
                     let stamped_ok = stamp_allows(&front.project, stamp);
                     (front.status == "answered"
                         && stamped_ok
-                        && front.answer.as_deref().is_some_and(|a| !answer_approves(a))
-                        && page_names_pr(&text, pr))
+                        && front.answer.as_deref().is_some_and(|a| !answer_approves(a)))
                     .then_some(text)
                 })
         })
@@ -2010,7 +2087,7 @@ pub(crate) fn visual_tap_clears_pr<P: GateReads>(
             .any(|text| text_names_head(text, head))
 }
 
-/// One `fno backlog decisions ... --json` read; None when the read fails.
+/// One `fno inbox decisions ... --json` read; None when the read fails.
 fn decisions_payload<P: GateReads>(probes: &P, cwd: &Path, args: &[&str]) -> Option<Value> {
     let args: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
     let Some((Some(0), out, _)) = probes.fno_read(cwd, &args).ok() else {
@@ -2024,7 +2101,7 @@ fn role_decisions_payload<P: GateReads>(probes: &P, cwd: &Path, node: &str) -> O
         probes,
         cwd,
         &[
-            "backlog",
+            "inbox",
             "decisions",
             node,
             "--lane",
@@ -2102,7 +2179,7 @@ fn law_decline_texts<P: GateReads>(probes: &P, cwd: &Path, pr: u64) -> Vec<Strin
         probes,
         cwd,
         &[
-            "backlog",
+            "inbox",
             "decisions",
             "--lane",
             "law",
@@ -2187,7 +2264,7 @@ fn law_approval_texts<P: GateReads>(probes: &P, cwd: &Path, pr: u64) -> Vec<Stri
         probes,
         cwd,
         &[
-            "backlog",
+            "inbox",
             "decisions",
             "--lane",
             "law",

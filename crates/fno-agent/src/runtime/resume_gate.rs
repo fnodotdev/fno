@@ -1,4 +1,4 @@
-//! May this `fno agent resume` launch? A resume can bring an exited session
+//! May this `fno agent session resume` launch? A resume can bring an exited session
 //! back after its node or PR took a different live holder; relaunching then
 //! puts a second writer on one branch (measured 2026-09-18 on PR 2187: a
 //! `dead` reading reassigned the PR, the resume fast-forwarded the branch
@@ -27,6 +27,12 @@ pub const RESUME_REASSIGNED_EXIT: i32 = 17;
 /// nudge already stands down on (pr_nudge.rs record_pause), so both new
 /// refusals reuse it and no consumer changes.
 pub const RESUME_PAUSED_EXIT: i32 = 19;
+
+/// `resume --route` did not move the session, and it is up again on its old
+/// route.
+pub(crate) const BACK_ON_OLD_ROUTE_EXIT: i32 = 20;
+/// `resume --route` did not move the session, and it could not be brought back.
+pub(crate) const LEFT_STOPPED_EXIT: i32 = 21;
 
 /// The revival window a node reservation holds: long enough to relaunch.
 /// The recorded pid is this short-lived CLI, so liveness inside the window
@@ -226,9 +232,9 @@ fn refused_line(
     let pr_clause = hit.pr.map(|pr| format!(" (PR #{pr})")).unwrap_or_default();
     let who = holder_handle(&hit.holder);
     eprintln!(
-        "fno agent resume: refused: node {sn}{pr_clause} is now held by {holder} on node {node}. \
+        "fno agent session resume: refused: node {sn}{pr_clause} is now held by {holder} on node {node}. \
 Resuming {name} would put a second writer on that branch. Stop or hand off that holder first; \
-read it with fno agent truth {who}.",
+read it with fno agent fleet truth {who}.",
         sn = hit.session_node,
         pr_clause = pr_clause,
         holder = hit.holder,
@@ -286,7 +292,7 @@ pub(crate) fn loop_pause_hold(
 }
 
 /// Refuse every wake route while the subject's loop door is held. The
-/// watchdog and PR nudge both enter through `fno agent resume`.
+/// watchdog and PR nudge both enter through `fno agent session resume`.
 pub(crate) fn pause_refusal_for_entry(
     home: &AgentsHome,
     row_name: &str,
@@ -305,15 +311,15 @@ pub(crate) fn pause_refusal_for_entry(
                 .and_then(|target| target.split_once(':'))
             {
                 Some(("session", id)) => {
-                    format!("fno agent incident clear --session {id} --reason '<why>'")
+                    format!("fno agent audit incident clear --session {id} --reason '<why>'")
                 }
                 Some(("territory", scope)) => {
-                    format!("fno agent incident clear --territory {scope} --reason '<why>'")
+                    format!("fno agent audit incident clear --territory {scope} --reason '<why>'")
                 }
-                _ => "fno agent incident clear --reason '<why>'".to_string(),
+                _ => "fno agent audit incident clear --reason '<why>'".to_string(),
             };
             eprintln!(
-                "fno agent resume: refused: {row_name} is paused by {} at generation {}: {}. \
+                "fno agent session resume: refused: {row_name} is paused by {} at generation {}: {}. \
                  Clear the matching halt with {clear}.",
                 record.target.as_deref().unwrap_or("machine"),
                 record.generation,
@@ -323,7 +329,7 @@ pub(crate) fn pause_refusal_for_entry(
         }
         crate::fleet_incident::Verdict::Unavailable(detail) => {
             eprintln!(
-                "fno agent resume: refused: cannot verify the loop pause for {row_name}: {detail}"
+                "fno agent session resume: refused: cannot verify the loop pause for {row_name}: {detail}"
             );
             Some(RESUME_PAUSED_EXIT)
         }
@@ -350,16 +356,16 @@ pub(crate) fn revive_admission_refusal(
     match crate::fleet_incident::verdict_for_subject_at(home, "spawns", &subject) {
         crate::fleet_incident::Verdict::Stopped(record) => {
             eprintln!(
-                "fno agent resume: refused: a fleet stop holds spawns (generation {}, \
+                "fno agent session resume: refused: a fleet stop holds spawns (generation {}, \
                  reason: {}). Reviving {} would bring a worker back while the fleet's \
-                 spawn door is held. Clear it with `fno agent incident clear`.",
+                 spawn door is held. Clear it with `fno agent audit incident clear`.",
                 record.generation, record.reason, row_name
             );
             return Some(RESUME_PAUSED_EXIT);
         }
         crate::fleet_incident::Verdict::Unavailable(detail) => {
             eprintln!(
-                "fno agent resume: refused: cannot verify the fleet spawn door for \
+                "fno agent session resume: refused: cannot verify the fleet spawn door for \
                  {row_name}: {detail}; holding beats reviving under an unreadable breaker."
             );
             return Some(RESUME_PAUSED_EXIT);
@@ -373,9 +379,9 @@ pub(crate) fn revive_admission_refusal(
         crate::codex_watch::quiet::parked_by_newest_ruling_text(rulings, node)
     {
         eprintln!(
-            "fno agent resume: refused: node {node} is parked by its newest live \
+            "fno agent session resume: refused: node {node} is parked by its newest live \
              ruling ({ruling_id}): \"{text}\". The ruling, not a resume, decides \
-             when the work resumes. Read it with `fno backlog decisions {node}`; \
+             when the work resumes. Read it with `fno inbox decisions {node}`; \
              a newer decision lifts the park."
         );
         return Some(RESUME_PAUSED_EXIT);
@@ -397,7 +403,7 @@ pub fn gate_and_reserve(
     harness: &str,
 ) -> Option<i32> {
     let Some(entries) = gc_sweep::read_graph_rows(home) else {
-        eprintln!("fno agent resume: warning: graph unreadable, holder check skipped");
+        eprintln!("fno agent session resume: warning: graph unreadable, holder check skipped");
         return None;
     };
     if let Some(code) = refused_line(home, &entries, session_id, row_name) {
@@ -421,12 +427,12 @@ thread_local! {
 /// it expired.
 pub fn settle_reserved(code: i32) {
     let minted = MINTED.with(|m| std::mem::take(&mut *m.borrow_mut()));
-    if code == 0 || code == LAUNCH_UNCONFIRMED_EXIT {
+    if matches!(code, 0 | LAUNCH_UNCONFIRMED_EXIT | BACK_ON_OLD_ROUTE_EXIT) {
         return;
     }
     for (key, holder, root) in minted {
         if let Err(e) = claims::release(&key, &holder, root.as_deref(), None) {
-            eprintln!("fno agent resume: warning: freeing {key} failed ({e})");
+            eprintln!("fno agent session resume: warning: freeing {key} failed ({e})");
         }
     }
 }
@@ -475,9 +481,9 @@ fn reserve_nodes(
             AcquireOutcome::HeldByOther { holder: other, .. } => {
                 let who = holder_handle(&other);
                 eprintln!(
-                    "fno agent resume: refused: node {id} was just claimed by {other}. \
+                    "fno agent session resume: refused: node {id} was just claimed by {other}. \
 Resuming {name} would put a second writer on that branch. Stop or hand off that holder first; \
-read it with fno agent truth {who}.",
+read it with fno agent fleet truth {who}.",
                     id = id,
                     other = other,
                     name = py_repr_str(row_name),
@@ -489,7 +495,7 @@ read it with fno agent truth {who}.",
                 // Same posture as an unreadable graph: the reserve degrades
                 // to the gate alone, it never blocks the revival.
                 eprintln!(
-                    "fno agent resume: warning: reserve on node {id} failed ({e}); continuing"
+                    "fno agent session resume: warning: reserve on node {id} failed ({e}); continuing"
                 );
             }
         }
@@ -507,10 +513,10 @@ fn holder_handle(holder: &str) -> &str {
 pub(crate) fn missing_cwd_refusal(name: &str, session_id: &str) -> i32 {
     if !session_id.is_empty() {
         eprintln!(
-            "fno agent resume: agent {} has no recorded cwd. \
+            "fno agent session resume: agent {} has no recorded cwd. \
              the row is the resume handle and still carries the session id: the harness \
              itself can reach the session directly (e.g. claude --resume <id>). To re-drive \
-             it under fno, rm this row and `fno agent adopt <id>` rebinds a fresh one \
+             it under fno, rm this row and `fno agent registry adopt <id>` rebinds a fresh one \
              with a live cwd - that pair spends the recorded route bindings. rm alone just \
              deletes the handle.",
             py_repr_str(name)
@@ -519,7 +525,7 @@ pub(crate) fn missing_cwd_refusal(name: &str, session_id: &str) -> i32 {
         // Neither cwd nor session id: nothing to resume and nothing to
         // rebind. Do not claim an id the row does not carry.
         eprintln!(
-            "fno agent resume: agent {} has no recorded cwd and no session id. \
+            "fno agent session resume: agent {} has no recorded cwd and no session id. \
              The row holds nothing resumable; rm it and re-spawn is the honest cleanup, \
              and nothing is lost.",
             py_repr_str(name)
@@ -530,10 +536,10 @@ pub(crate) fn missing_cwd_refusal(name: &str, session_id: &str) -> i32 {
 
 pub(crate) fn gone_cwd_refusal(cwd: &str, name: &str) -> i32 {
     eprintln!(
-        "fno agent resume: cwd {} for {} is no longer reachable. Check whether the path \
+        "fno agent session resume: cwd {} for {} is no longer reachable. Check whether the path \
          is recoverable first (renamed worktree base, unmounted volume): \
          the row is the resume handle. To re-drive the session under fno from a live cwd, \
-         rm this row and `fno agent adopt <id>` rebinds a fresh one; rm alone deletes the \
+         rm this row and `fno agent registry adopt <id>` rebinds a fresh one; rm alone deletes the \
          handle and the session binding with it. rm is for a path that is gone for good.",
         py_repr_str(cwd),
         py_repr_str(name)

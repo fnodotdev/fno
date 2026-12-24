@@ -1,4 +1,4 @@
-//! The public `fno backlog note` face: evidence gate, archived refusal, the
+//! The public `fno backlog note` face: evidence gate, archive resolution, the
 //! reader walk, the thread append, and the pointer delivery. Readers resolve
 //! BEFORE the append: nobody bound refuses and writes nothing. The contract
 //! lives in docs/architecture/backlog-graph-command-contracts.md.
@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use super::node_ref::resolve_tiers;
 use super::settings;
-use super::workflows::{archived_entry, text_at};
+use super::workflows::text_at;
 use crate::graph_store;
 use crate::spawn_context::session_identity_key;
 
@@ -19,14 +19,14 @@ const POINTER_WORDS: usize = 20;
 const SEND_TIMEOUT_SECONDS: u64 = 30;
 const GRAPH_FIELDS: [&str; 3] = ["locked_by_harness_session", "session_id", "locked_by"];
 const QUIET_HINT: &str =
-    "Write it anyway with --quiet, or find a reader with fno agent team and mail them by name.";
+    "Write it anyway with --quiet, or find a reader with fno agent hq and mail them by name.";
 const LONG_NOTE_FACTOR: usize = 4;
 
 pub(super) const NOTE_HELP: &str = "Usage: fno backlog note <id> [TEXT] [OPTIONS]
 
 Append a note to the node's thread (one feed, oldest first). A note is a
 comment row stamped with this session's identity. It never replaces
-current_state. Read the feed: fno backlog note comment <id> --list
+current_state. Read the feed: fno backlog comment <id> --list
 
 Options:
       --body-file PATH  Read the text from a file ('-' = stdin).
@@ -490,22 +490,34 @@ fn deliver(readers: &NoteReaders, text: &str, json_out: bool) -> i32 {
     4
 }
 
-/// The live row, the alias and slug tiers included. The by-id read answers
-/// the hot path; the whole read answers what it misses. `Err` is an
-/// unreadable store: the reader walk then refuses, never guesses.
-fn live_entry(graph: &Path, query: &str) -> Result<Option<Value>, String> {
-    let is_live = |row: &Value| row.get("archived_at").is_none_or(Value::is_null);
-    if let Ok(Some(row)) = graph_store::read_one(graph, query) {
-        if is_live(&row) {
-            return Ok(Some(row));
+/// Resolve resident rows before consulting the separate archive stores.
+fn live_entry(graph: &Path, query: &str) -> Result<Option<Value>, graph_store::StoreError> {
+    if let Some(row) = graph_store::read_one(graph, query)? {
+        return Ok(Some(row));
+    }
+    let rows = graph_store::read_rows(graph)?;
+    Ok(resolve_tiers(&rows, query).cloned())
+}
+
+fn note_entry(
+    graph: &Path,
+    query: &str,
+) -> Result<Option<(std::path::PathBuf, Value)>, graph_store::StoreError> {
+    if let Some(row) = live_entry(graph, query)? {
+        return Ok(Some((graph.to_path_buf(), row)));
+    }
+    if let Some(state_dir) = settings::state_dir() {
+        for name in ["graph-archive.db", "graph-archive.json"] {
+            let rows = graph_store::archive_rows_from(&state_dir, name);
+            if let Some(row) = resolve_tiers(&rows, query) {
+                return Ok(Some((
+                    graph_store::archive_file_path(&state_dir, name),
+                    row.clone(),
+                )));
+            }
         }
     }
-    let rows: Vec<Value> = graph_store::read_rows(graph)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(|r| is_live(r))
-        .collect();
-    Ok(resolve_tiers(&rows, query).cloned())
+    Ok(None)
 }
 
 fn own_session() -> Option<String> {
@@ -590,7 +602,7 @@ pub fn run(tail: &[String]) -> i32 {
     if args.replace {
         eprintln!(
             "--replace is retired: a note appends to the thread and cannot clobber anything. \
-             Read the feed: fno backlog note comment {task_id} --list"
+             Read the feed: fno backlog comment {task_id} --list"
         );
         return 3;
     }
@@ -622,7 +634,7 @@ pub fn run(tail: &[String]) -> i32 {
                 return 1;
             }
         };
-    let entry = match live_entry(&graph, &task_id) {
+    let entry = match note_entry(&graph, &task_id) {
         Ok(found) => found,
         Err(e) if args.quiet => {
             eprintln!("Error: the backlog graph could not be read: {e}");
@@ -639,15 +651,8 @@ pub fn run(tail: &[String]) -> i32 {
             return 3;
         }
     };
-    let Some(entry) = entry else {
-        if let Some(archived) = archived_entry(&task_id) {
-            let aid = text_at(&archived, "id").unwrap_or(&task_id);
-            eprintln!(
-                "Error: node {aid} is archived; run `fno backlog unarchive {aid}` to restore it before updating."
-            );
-        } else {
-            eprintln!("Error: no node resolves to '{task_id}'");
-        }
+    let Some((graph, entry)) = entry else {
+        eprintln!("Error: no node resolves to '{task_id}'");
         return 1;
     };
     let readers = if args.quiet {

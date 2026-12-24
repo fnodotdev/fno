@@ -84,6 +84,17 @@ fn routing() -> Routing {
 
 #[test]
 fn ac3_hp_full_question_renders_frontmatter_and_body() {
+    let mut permission = item();
+    permission.subject = Some("worker permission ask req".into());
+    permission.title = format!("run [x] | {} end", "a".repeat(121));
+    permission.body = Some("echo %%hidden%%".into());
+    permission.evidence = Some("patch %%change%%".into());
+    let page = render_page(&permission, &routing());
+    let (front, body) = parse_page(&page).unwrap();
+    assert_eq!(front.title, permission.title);
+    assert!(body.contains("&#37;&#37;hidden&#37;&#37;"));
+    assert!(body.contains("&#37;&#37;change&#37;&#37;"));
+
     let page = render_page(&item(), &routing());
     let (front, body) = parse_page(&page).unwrap();
     assert_eq!(front.question_id, "q-e5e5520b");

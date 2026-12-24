@@ -158,7 +158,7 @@ fn refence_stray_file(path: &Path) -> Result<(), StateError> {
     Ok(())
 }
 
-/// Rows `fno agent rm` removed stay removed through an import: drop every
+/// Rows `fno agent session rm` removed stay removed through an import: drop every
 /// row whose harness session a tombstone beside the registry names. Session
 /// ids are unique across harnesses, so the id alone decides.
 fn drop_removed(path: &Path, mut raw: Value) -> Value {

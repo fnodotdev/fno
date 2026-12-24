@@ -209,6 +209,28 @@ pub fn project_graph_nodes(
     force_status_off_terminal_for: Option<String>,
     clear_keys_for: Option<(String, Vec<String>)>,
 ) -> (usize, Vec<String>) {
+    project_graph_nodes_near(
+        entries,
+        node_ids,
+        true,
+        root,
+        mirror_keys_for,
+        force_status_off_terminal_for,
+        clear_keys_for,
+    )
+}
+
+/// [`project_graph_nodes`], with the siblings of each node left alone unless
+/// `siblings` says the change can move their waves or links.
+pub(crate) fn project_graph_nodes_near(
+    entries: &[Value],
+    node_ids: &[String],
+    siblings: bool,
+    root: Option<&str>,
+    mirror_keys_for: Option<(String, Vec<String>)>,
+    force_status_off_terminal_for: Option<String>,
+    clear_keys_for: Option<(String, Vec<String>)>,
+) -> (usize, Vec<String>) {
     let mut warnings: Vec<String> = Vec::new();
     let mut ids: Vec<String> = Vec::new();
     let mut seen: std::collections::HashSet<String> = Default::default();
@@ -223,7 +245,7 @@ pub fn project_graph_nodes(
 
     // Parent-repaint hop: a child mutation also repaints its parent epic's
     // doc so its rollup counters stay live. Walk up two hops with siblings.
-    expand_repaint_targets(entries, &mut ids);
+    expand_repaint_targets(entries, &mut ids, siblings);
 
     let slug_by_id: std::collections::HashMap<&str, Option<&str>> = entries
         .iter()
@@ -319,7 +341,7 @@ pub fn project_graph_nodes(
 /// wave. Order-preserving, deduped; sibling expansion only at hop 0 (at the
 /// mission hop the "siblings" are other epics sharing neither strata nor
 /// rollup).
-fn expand_repaint_targets(entries: &[Value], ids: &mut Vec<String>) {
+fn expand_repaint_targets(entries: &[Value], ids: &mut Vec<String>, siblings: bool) {
     let by_id: std::collections::HashMap<&str, &Value> = entries
         .iter()
         .filter(|n| n.is_object())
@@ -347,7 +369,7 @@ fn expand_repaint_targets(entries: &[Value], ids: &mut Vec<String>) {
             if seen.insert(parent.clone()) {
                 ids.push(parent.clone());
             }
-            if hops == 0 {
+            if hops == 0 && siblings {
                 for sib in children_by_parent
                     .get(parent.as_str())
                     .into_iter()

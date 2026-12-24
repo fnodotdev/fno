@@ -105,6 +105,47 @@ async fn checked_pane_kill_refuses_a_replaced_child_before_closing_the_pane() {
 }
 
 #[test]
+fn a_pane_takes_the_seat_of_another_one() {
+    let _store = StoreScratch::new("pane-replace");
+    let (mut core, beside) = template_core();
+    let old = core.spawn_pane(24, 80, "/a").unwrap();
+    let new = core.spawn_pane(24, 80, "/a").unwrap();
+    let split = |right| Node::Branch {
+        axis: Axis::Horizontal,
+        children: vec![(0.3, Node::Leaf(beside)), (0.7, Node::Leaf(right))],
+    };
+    let work = Tab {
+        name: Some("work".into()),
+        id: 5,
+        root: split(old),
+        focus: old,
+    };
+    core.session.squad_mut(1).unwrap().tabs = vec![work, leaf_tab(6, new)];
+    let child = core.panes.get(&old).unwrap().pty.child_pid().unwrap();
+    let ask = |core: &mut Core, child: u32, with: u64| {
+        let (tx, mut rx) = oneshot::channel();
+        core.replace_pane(old, child, with, tx);
+        rx.try_recv().unwrap()
+    };
+    for (child, with) in [(child + 1, new), (child, old), (child, 999)] {
+        let refused = ask(&mut core, child, with);
+        assert!(matches!(refused, ServerMsg::Err { .. }), "{refused:?}");
+    }
+    assert!(core.panes.contains_key(&old) && core.session.squad(1).unwrap().tabs.len() == 2);
+
+    assert!(matches!(ask(&mut core, child, new), ServerMsg::Ok));
+    let [tab] = core.session.squad(1).unwrap().tabs.as_slice() else {
+        panic!("the tab of the new pane is gone");
+    };
+    assert_eq!(
+        (tab.id, tab.name.as_deref(), tab.focus),
+        (5, Some("work"), new)
+    );
+    assert_eq!(tab.root, split(new));
+    assert!(!core.panes.contains_key(&old) && core.panes.contains_key(&new));
+}
+
+#[test]
 fn lifecycle_resolution_prefers_identity_over_label() {
     let mut core = empty_core();
     let mut row = exited_claude_row("label", Some("11111111-1111-4111-8111-111111111111"));

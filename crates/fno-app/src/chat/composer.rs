@@ -14,8 +14,37 @@ use unicode_segmentation::UnicodeSegmentation;
 /// attachment crosses the pane as a keystroke, never as bytes in the stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attachment {
+    pub path: Option<std::path::PathBuf>,
     pub format: ImageFormat,
     pub bytes: Arc<Vec<u8>>,
+}
+
+impl Attachment {
+    pub fn file(path: std::path::PathBuf) -> Self {
+        Self {
+            path: Some(path),
+            format: ImageFormat::Png,
+            bytes: Arc::new(Vec::new()),
+        }
+    }
+
+    pub fn quoted_path(&self) -> Option<String> {
+        self.path.as_ref().map(|path| {
+            let escaped = path
+                .to_string_lossy()
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"");
+            format!("\"{escaped}\"")
+        })
+    }
+
+    pub fn label(&self) -> String {
+        self.path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| format!("Image · {} KB", self.bytes.len() / 1024))
+    }
 }
 
 #[derive(Default, Clone)]
@@ -26,6 +55,7 @@ pub struct Draft {
     marked: Option<Range<usize>>,
     /// The pasted image, held until the send.
     attachment: Option<Attachment>,
+    files: Vec<Attachment>,
     /// Bumped on every text change, so a stored layout can tell it is stale.
     revision: u64,
 }
@@ -46,7 +76,17 @@ impl Draft {
     /// Attach the clipboard's image. The draft holds one image, so a second
     /// paste replaces it: the newer paste is the one the user means.
     pub fn attach(&mut self, image: Attachment) {
-        self.attachment = Some(image);
+        if image.path.is_some() {
+            if !self
+                .files
+                .iter()
+                .any(|existing| existing.path == image.path)
+            {
+                self.files.push(image);
+            }
+        } else {
+            self.attachment = Some(image);
+        }
         self.revision += 1;
     }
 
@@ -59,6 +99,22 @@ impl Draft {
     pub fn take_attachment(&mut self) -> Option<Attachment> {
         self.revision += 1;
         self.attachment.take()
+    }
+
+    pub fn files(&self) -> &[Attachment] {
+        &self.files
+    }
+
+    pub fn remove_file(&mut self, index: usize) {
+        if index < self.files.len() {
+            self.files.remove(index);
+            self.revision += 1;
+        }
+    }
+
+    pub fn take_files(&mut self) -> Vec<Attachment> {
+        self.revision += 1;
+        std::mem::take(&mut self.files)
     }
 
     pub fn marked(&self) -> Option<Range<usize>> {
@@ -93,6 +149,7 @@ impl Draft {
         self.reversed = false;
         self.marked = None;
         self.attachment = None;
+        self.files.clear();
         self.revision += 1;
         std::mem::take(&mut self.text)
     }
@@ -260,7 +317,9 @@ impl Draft {
 
     pub fn backspace(&mut self) {
         if self.text.is_empty() {
-            if self.attachment.is_some() {
+            if self.files.pop().is_some() {
+                self.revision += 1;
+            } else if self.attachment.is_some() {
                 self.attachment = None;
                 self.revision += 1;
             }
@@ -412,6 +471,7 @@ mod tests {
 
     fn png() -> Attachment {
         Attachment {
+            path: None,
             format: gpui::ImageFormat::Png,
             bytes: vec![1, 2, 3].into(),
         }
@@ -421,6 +481,26 @@ mod tests {
     fn an_attachment_rides_until_the_send_spends_it() {
         let mut d = Draft::default();
         assert!(d.attachment().is_none());
+        for name in ["one.pdf", "two.png", "three.xyz"] {
+            d.attach(Attachment::file(std::path::PathBuf::from(name)));
+        }
+        assert_eq!(d.files().len(), 3);
+        d.remove_file(1);
+        assert_eq!(
+            d.files().iter().map(Attachment::label).collect::<Vec<_>>(),
+            ["one.pdf", "three.xyz"]
+        );
+        let screenshot = Attachment::file(std::path::PathBuf::from(
+            "Screenshot 12.30.00\u{202f}PM.png",
+        ));
+        assert_eq!(
+            screenshot.quoted_path().as_deref(),
+            Some("\"Screenshot 12.30.00\u{202f}PM.png\"")
+        );
+        let escaped = Attachment::file(std::path::PathBuf::from("a\\b\".pdf"));
+        assert_eq!(escaped.quoted_path().as_deref(), Some("\"a\\\\b\\\".pdf\""));
+        assert_eq!(d.take_files().len(), 2);
+        assert!(d.files().is_empty());
         d.attach(png());
         assert!(d.attachment().is_some());
         d.replace_selection("look");

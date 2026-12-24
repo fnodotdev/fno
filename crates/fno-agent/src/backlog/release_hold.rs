@@ -1,4 +1,4 @@
-//! `fno backlog move release-hold <node> --evidence <decision-id>`: the
+//! `fno backlog release-hold <node> --evidence <decision-id>`: the
 //! backlog door that lifts a met `dispatch_hold`. It rides the same writer
 //! and evidence guard as the `authorized-merge` `hold-release` op, then
 //! posts one `ruling` row on the node's thread naming who lifted the hold,
@@ -8,7 +8,7 @@ use crate::gate::merge_hold;
 use crate::graph_get::default_graph_path;
 use serde_json::json;
 
-const HELP: &str = "Usage: fno backlog move release-hold NODE --evidence DECISION_ID [--why TEXT]
+const HELP: &str = "Usage: fno backlog release-hold NODE --evidence DECISION_ID [--why TEXT]
 
 Lift a node's dispatch_hold once its release_when is met. DECISION_ID names
 the live ruling that proves it. A hold the user set, or one that names a

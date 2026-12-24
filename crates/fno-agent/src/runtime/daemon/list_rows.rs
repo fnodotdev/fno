@@ -81,7 +81,7 @@ where
                 req.id,
                 ErrorCode::InvalidStatus,
                 format!(
-                    "invalid --status '{st}' (status is served activity: writing | quiet | parked | orphaned | refused | unknown | signed_out | harness_error; process liveness is the liveness field on fno agent list --json)"
+                    "invalid --status '{st}' (status is served activity: writing | quiet | parked | orphaned | refused | unknown | signed_out | harness_error; process liveness is the liveness field on fno agent session list --json)"
                 ),
             );
         }
@@ -446,7 +446,7 @@ where
                         .unwrap_or_else(|| e.harness_title.clone()),
                     "status": rendered_status,
                     // The reachability triple, from the same probe the rendered
-                    // word above came from. `fno agent list` is where `peek` and
+                    // word above came from. `fno agent session list` is where `peek` and
                     // the census helpers below send a reader for this evidence, and
                     // the default `list` is THIS projection whenever an installed
                     // binary is present -- so emitting it Python-side only left the
@@ -521,7 +521,7 @@ where
                     // How this session came to exist: "operator" for one a human
                     // started by hand, "spawn" for a footnote-created worker, null
                     // for a row nothing stamped. Emitted on BOTH serializers because
-                    // `fno agent list` auto-routes to this projection whenever an
+                    // `fno agent session list` auto-routes to this projection whenever an
                     // installed binary is present, so a Python-only key would be
                     // missing from the path nearly every reader takes.
                     "origin": e.origin,
@@ -542,7 +542,7 @@ where
                     // stale-spawning rule cannot match it. Injecting the input
                     // would be a guard that never fires, reading as coverage.
                     // The rule's one live carrier is Python's
-                    // `spawn_gate.census` (`fno agent top`), which measures
+                    // `spawn_gate.census` (`fno agent fleet top`), which measures
                     // liveness itself and renders the stored token.
                     apply_row_contradiction(object, e.exited_at.as_deref(), chrono::Utc::now());
                     object.remove("pid_start_time");
@@ -774,7 +774,7 @@ pub(crate) fn synthetic_tail_row(
     if session_id.is_empty() {
         return None;
     }
-    let records = crate::watchdog::tail::tail_entries(session_id, &e.cwd, "claude", listing)?;
+    let records = crate::watchdog::tail::tail_entries(session_id, &e.cwd, "claude", Some(listing))?;
     crate::synthetic_tail::from_records(&records)
 }
 

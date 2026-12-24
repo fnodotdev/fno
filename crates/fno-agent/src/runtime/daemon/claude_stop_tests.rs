@@ -11,6 +11,7 @@ fn roster_with(session_id: &str, pid: Option<u32>) -> ClaudeRoster {
         workers: Default::default(),
     };
     let worker = RosterWorker {
+        job_id: String::new(),
         session_id: session_id.to_string(),
         pid,
         repl_pid: None,

@@ -20,7 +20,7 @@ pub(crate) fn fold_positive_death(
 }
 
 /// The claude-uuid candidate handles for the sweep's ONE truth batch: the
-/// ladder never launches a serial per-row `fno agent truth` subprocess
+/// ladder never launches a serial per-row `fno agent fleet truth` subprocess
 /// inside the sweep - N rows would otherwise hold the GC worker for roughly
 /// N probe timeouts. Every row qualifies, not only stamped ones: the
 /// ladder's `is_live` vote reads the truth rung for unstamped rows

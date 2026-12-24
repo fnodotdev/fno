@@ -2,25 +2,6 @@ use super::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-#[test]
-fn ac2_hp_resume_argv_names_fno_worker_wake() {
-    let argv = resume_argv("sid-123", "continue: node x-node");
-    assert_eq!(
-        argv,
-        vec![
-            "fno",
-            "agents",
-            "session",
-            "resume",
-            "sid-123",
-            "--message",
-            "continue: node x-node",
-            "--from-name",
-            "fno/worker-wake",
-        ]
-    );
-}
-
 struct Fixture {
     _dir: tempfile::TempDir,
     home: AgentsHome,
@@ -346,7 +327,7 @@ fn team_budget_terminal_parks_until_a_later_transcript_timestamp() {
 
 #[test]
 fn lead_notice_counts_a_queued_durable_send_as_sent() {
-    let demoted = "{\"status\":\"queued (durable)\"}\nverify later: fno agent mail sent";
+    let demoted = "{\"status\":\"queued (durable)\"}\nverify later: fno mail admin sent";
     assert!(lead_notice_sent(14, demoted));
     assert!(lead_notice_sent(14, "queued, not landed yet\nverify later"));
     assert!(!lead_notice_sent(14, "send failed: no such session"));

@@ -85,7 +85,8 @@ pub(crate) const PUSH_DEBOUNCE_SECS: u64 = 120;
 
 // ── shared push layer (moved here from heal.rs) ─────────────────────────────
 
-/// A bounded external read with a caller label for the diagnostic.
+/// A bounded external read with a caller label for the diagnostic. A plain
+/// GitHub GET answers through curl; everything else spawns `bin`.
 pub(crate) fn run_labeled(
     label: &str,
     bin: &str,
@@ -93,6 +94,9 @@ pub(crate) fn run_labeled(
     cwd: &Path,
     timeout: Duration,
 ) -> Result<(bool, String, String), String> {
+    if let Some(answer) = curl_read(bin, args, cwd, timeout) {
+        return Ok(answer);
+    }
     match crate::loopcheck::bounded_read(bin.as_ref(), args, cwd, label, timeout) {
         Ok(out) => Ok((
             out.status.success(),
@@ -103,6 +107,23 @@ pub(crate) fn run_labeled(
             crate::loopcheck::bounded_read_diagnostic(label, &err).replacen("loop-check: ", "", 1),
         ),
     }
+}
+
+/// A `gh api` read answered by [`crate::gate::gh_curl`], or None for the
+/// caller's gh spawn. Only the bare `gh` name qualifies: a caller that names
+/// another binary (a test's staged fake) always gets that binary.
+pub(crate) fn curl_read(
+    gh_bin: &str,
+    args: &[&str],
+    cwd: &Path,
+    timeout: Duration,
+) -> Option<(bool, String, String)> {
+    if gh_bin != "gh" || args.first() != Some(&"api") {
+        return None;
+    }
+    let literal: Vec<String> = args.iter().map(|arg| literalize(cwd, arg)).collect();
+    let literal: Vec<&str> = literal.iter().map(String::as_str).collect();
+    crate::gate::gh_curl::get(cwd, &literal, timeout)
 }
 
 /// Process-wide memo of each cwd's resolved `owner/repo`, so a heal tick
@@ -127,6 +148,9 @@ fn resolved_slug(cwd: &Path) -> Option<String> {
 /// `gh_etag::eligible`. An unresolvable origin leaves `path` unchanged -
 /// today's behavior, where gh substitutes the placeholder itself.
 pub(crate) fn literalize(cwd: &Path, path: &str) -> String {
+    if !path.contains('{') {
+        return path.to_string();
+    }
     match resolved_slug(cwd) {
         Some(slug) => match slug.split_once('/') {
             Some((owner, repo)) => path.replace("{owner}", owner).replace("{repo}", repo),
@@ -311,6 +335,7 @@ pub(crate) fn read_checks_rows(gh_bin: &str, cwd: &Path, head: &str) -> Result<V
             .map(str::to_string)
             .unwrap_or_else(|| suite.to_string())
     };
+    let slug = resolved_slug(cwd).unwrap_or_default();
     let mut rows: Vec<Value> = Vec::new();
     let mut raw: Vec<Value> = Vec::new();
     for page in pages {
@@ -319,29 +344,11 @@ pub(crate) fn read_checks_rows(gh_bin: &str, cwd: &Path, head: &str) -> Result<V
         };
         for run in runs {
             raw.push(run.clone());
-            let timeout = if run.get("conclusion").and_then(Value::as_str) == Some("cancelled")
-                && run
-                    .pointer("/output/annotations_count")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0)
-                    > 0
-            {
-                run.get("id")
-                    .and_then(Value::as_u64)
-                    .and_then(|id| {
-                        gh_api_pages_conditional(
-                            gh_bin,
-                            cwd,
-                            &format!("repos/{{owner}}/{{repo}}/check-runs/{id}/annotations"),
-                        )
-                        .ok()
-                    })
-                    .and_then(|pages| {
-                        crate::pr_status_facts::timeout_annotation(&Value::Array(pages))
-                    })
-            } else {
-                None
-            };
+            let timeout = crate::pr_status_facts::run_timeout(cwd, &slug, run, |id| {
+                let path = format!("repos/{{owner}}/{{repo}}/check-runs/{id}/annotations");
+                let pages = gh_api_pages_conditional(gh_bin, cwd, &path).ok()?;
+                Some(Value::Array(pages))
+            });
             let mut row = json!({
                 "name": run.get("name").and_then(|v| v.as_str()).unwrap_or(""),
                 "bucket": if timeout.is_some() { "fail" } else { rest_bucket(run) },
@@ -371,7 +378,7 @@ pub(crate) fn read_checks_rows(gh_bin: &str, cwd: &Path, head: &str) -> Result<V
 
 /// The head_sha-scoped Actions runs listing. A failed runs read is an
 /// `Err`, like a failed check-runs read.
-fn head_runs(gh_bin: &str, cwd: &Path, head: &str) -> Result<Vec<Value>, String> {
+pub(crate) fn head_runs(gh_bin: &str, cwd: &Path, head: &str) -> Result<Vec<Value>, String> {
     let pages = gh_api_pages_conditional(
         gh_bin,
         cwd,
@@ -699,6 +706,8 @@ pub(crate) struct PushCtx {
     /// Set only with `remote_branch`. The push then runs with hooks off and
     /// sets no upstream, because the host branch never moves.
     pub source: Option<String>,
+    /// fno pushes with nobody present, so the push takes no hook.
+    pub unattended: bool,
 }
 
 /// What a push decision ended as. `ci` names why the push went out:
@@ -853,7 +862,7 @@ fn push_once(ctx: &PushCtx, target: &str) -> Result<(), PushOutcome> {
     let mut push_args: Vec<&str> = if ctx.source.is_some() {
         vec![
             "-c",
-            "core.hooksPath=/dev/null",
+            crate::git_paths::NO_HOOKS,
             "push",
             "origin",
             refspec.as_str(),
@@ -861,6 +870,9 @@ fn push_once(ctx: &PushCtx, target: &str) -> Result<(), PushOutcome> {
     } else {
         vec!["push", "--set-upstream", "origin", refspec.as_str()]
     };
+    if ctx.unattended && ctx.source.is_none() {
+        push_args.splice(0..0, ["-c", crate::git_paths::NO_HOOKS]);
+    }
     let lease_flag;
     if let Some(sha) = &ctx.lease {
         lease_flag = format!("--force-with-lease=refs/heads/{target}:{sha}");
@@ -1067,9 +1079,10 @@ pub(crate) fn in_flight(ctx: &PushCtx, branch: &str, head: &str) -> Result<Optio
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let red = latest
-        .iter()
-        .any(|row| row.get("bucket").and_then(|v| v.as_str()) == Some("fail"));
+    // The wait's own rule decides the red: a failure its rerun is answering,
+    // or an old ci-required summary of one, arms no cancel.
+    let listing = head_runs(&ctx.gh_bin, &ctx.cwd, head).unwrap_or_default();
+    let red = !crate::pr_status::wait::red_is_stale(&latest, &listing);
     let pending: Vec<&Value> = latest
         .iter()
         .filter(|row| {
@@ -1194,6 +1207,9 @@ fn current_branch_quoted(ctx: &PushCtx) -> String {
 /// Parsed command arguments.
 struct CommandArgs {
     force: bool,
+    /// `--unattended`: a background run pushes, so its fold and its push take
+    /// no hook.
+    unattended: bool,
     pr: Option<String>,
     in_flight: Option<String>,
     preflight: bool,
@@ -1208,6 +1224,7 @@ struct CommandArgs {
 fn parse_command_args(argv: &[String]) -> Result<CommandArgs, String> {
     let mut a = CommandArgs {
         force: false,
+        unattended: false,
         pr: None,
         in_flight: None,
         preflight: false,
@@ -1233,6 +1250,7 @@ fn parse_command_args(argv: &[String]) -> Result<CommandArgs, String> {
         };
         match arg {
             "--force-ci-cancel" => a.force = true,
+            "--unattended" => a.unattended = true,
             "--pr" => {
                 a.pr = Some(take("--pr")?);
                 i += 1;
@@ -1288,6 +1306,10 @@ fn resolve_pr_worktree_for_push(pr: &str, cwd: &Path, gh_bin: &str) -> Result<Pa
 
 fn unknown_flag(other: &str) -> String {
     format!("unknown flag: {other}")
+}
+
+fn in_flight_hint() -> &'static str {
+    "to replace that run with your commit, run fno do pr push --force-ci-cancel."
 }
 
 /// The state-root `push-stamps` folder under `${FNO_HOME:-~/.fno}`,
@@ -1689,14 +1711,16 @@ fn test_fn_names(src: &str) -> std::collections::BTreeSet<String> {
 }
 
 /// The integrate leg: bring the fetched base into the branch. The fold is a merge, never a rebase: a rebase rewrites the pushed commits, so the compare leg's patch-equivalence check could refuse the very commits this leg produced, and the forced push it needs cancels CI on the old head and invalidates a head-pinned attestation. A merge keeps the remote commits as true ancestors of HEAD, so the compare passes trivially and the push fast-forwards. A conflicted fold is LEFT in progress for the caller (the door never aborts the integration it started); the dirty guard refuses the next push until it is concluded. `Err` carries the exit code.
-fn integrate_origin_main(git: &str, cwd: &Path) -> Result<&'static str, i32> {
-    let (ok, _, err) = match run_labeled(
-        "pr-push",
-        git,
-        &["merge", "--no-edit", "origin/main"],
-        cwd,
-        READ_TIMEOUT,
-    ) {
+fn integrate_origin_main(git: &str, cwd: &Path, unattended: bool) -> Result<&'static str, i32> {
+    let fold = [
+        "-c",
+        crate::git_paths::NO_HOOKS,
+        "merge",
+        "--no-edit",
+        "origin/main",
+    ];
+    let fold = if unattended { &fold[..] } else { &fold[2..] };
+    let (ok, _, err) = match run_labeled("pr-push", git, fold, cwd, READ_TIMEOUT) {
         Ok(result) => result,
         Err(e) => {
             eprintln!("pr-push: the fold merge of origin/main could not run ({e}); nothing moved");
@@ -1889,6 +1913,7 @@ pub fn run_push(argv: &[String]) -> i32 {
             lease: None,
             remote_branch: None,
             source: None,
+            unattended: false,
         };
         return match in_flight(&ctx, probe_branch, &head) {
             Ok(Some(flight)) => print_in_flight(
@@ -1971,7 +1996,8 @@ pub fn run_push(argv: &[String]) -> i32 {
         "none"
     } else {
         match pr_merge_state(&a.gh_bin, &cwd, &target).as_deref() {
-            Some("dirty") | Some("behind") => match integrate_origin_main(&git, &cwd) {
+            Some("dirty") | Some("behind") => match integrate_origin_main(&git, &cwd, a.unattended)
+            {
                 Ok(which) => which,
                 Err(rc) => return rc,
             },
@@ -2137,9 +2163,9 @@ pub fn run_push(argv: &[String]) -> i32 {
 
     // (5d) The scoped test-delta gate, the same `--scopes
     // docs/test-audit/scopes.tsv` table the guards workflow reads in CI.
-    // Scope G3 caps net additions at 0 over plan/lead/review/pr_/eval
-    // paths, so a branch that adds such a test passes the unscoped cap and
-    // dies only in CI without this. A malformed table refuses too: a cap
+    // Scope G3 caps net additions over plan/lead/review/pr_/eval paths, so a
+    // branch that exceeds its cap passes the unscoped cap and dies only in
+    // CI without this. A malformed table refuses too: a cap
     // that cannot be read is never read as no cap, and CI would refuse the
     // same branch one full round later.
     if let Err(gate) = crate::test_delta::scoped_gate(&git, &cwd, "origin/main", "HEAD") {
@@ -2315,6 +2341,7 @@ pub fn run_push(argv: &[String]) -> i32 {
         lease,
         remote_branch: Some(target.clone()),
         source: None,
+        unattended: a.unattended,
     };
 
     // (7) Read the in-flight state before preflight: a doomed push must not
@@ -2326,9 +2353,10 @@ pub fn run_push(argv: &[String]) -> i32 {
             Ok(Some(flight)) if !flight.red => {
                 eprintln!(
                     "pr-push: a run is in flight on the remote head, nothing pushed: \
-                     check '{}' job {}.",
+                     check '{}' job {}. {}",
                     flight.check,
-                    flight.job.as_deref().unwrap_or("?")
+                    flight.job.as_deref().unwrap_or("?"),
+                    in_flight_hint()
                 );
                 return 2;
             }
@@ -2434,8 +2462,9 @@ pub fn run_push(argv: &[String]) -> i32 {
         PushOutcome::InFlight { check, job } => {
             eprintln!(
                 "pr-push: a run is in flight on the remote head, nothing pushed: \
-                 check '{check}' job {}.",
-                job.as_deref().unwrap_or("?")
+                 check '{check}' job {}. {}",
+                job.as_deref().unwrap_or("?"),
+                in_flight_hint()
             );
             2
         }
@@ -2445,6 +2474,12 @@ pub fn run_push(argv: &[String]) -> i32 {
         }
         PushOutcome::PushFailed(err) => {
             eprintln!("pr-push: the push failed: {}", err.trim());
+            // git's own words when no credential helper answered it.
+            if err.contains("could not read Username") {
+                if let Some(note) = crate::codex_daemon_login::worker_note() {
+                    eprintln!("pr-push: {note}");
+                }
+            }
             4
         }
     }

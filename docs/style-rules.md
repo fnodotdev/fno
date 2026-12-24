@@ -168,7 +168,9 @@ The trigger set has three reads. The first covers pure words. It fires on eight 
 
 The refusal names the split and points at the honest repairs: write the words apart, or put the detail in a linked node note. Quoting a token is the mention escape: a quoted or backticked span is masked to one placeholder before any rule runs.
 
-Two vendored wordlists carry the rule, both closed. The split tier at `crates/fno-agent/src/backlog/style_words.txt` validates split parts: google-10000-english (MIT), filtered to ASCII words of three or more letters, plus a tech and fleet supplement. Entries that serve speech only as prefix or suffix ("pre", "con", "ing", "able") are removed, so a split through one cannot happen. The protection tier at `crates/fno-agent/src/backlog/style_protect.txt` covers the whole token. It is the dwyl english-words list (public domain), kept to entries of ten or more letters or attested words. The attestation source is the top-200k slice of a subtitle frequency list. An established compound such as "beforehand" or "bottleneck" sits in the protection tier and never fires. Obscure junk that shields fabricated glue stays outside it, "underhold" among them. A stem pass protects inflections, so "backfilled" is covered by "backfill" and "footnotes" by "footnote". Hex-shaped tokens are bare ids and shas, and never fire.
+Two vendored wordlists carry the rule, both closed. The split tier at `crates/fno-agent/src/backlog/style_words.txt` validates split parts: google-10000-english (MIT), filtered to ASCII words of three or more letters, plus a tech and fleet supplement. Entries that serve speech only as prefix or suffix ("pre", "con", "ing", "able") are removed, so a split through one cannot happen. The protection tier at `crates/fno-agent/tests/fixtures/style_protect.txt` covers the whole token. It is the dwyl english-words list (public domain), kept to entries of ten or more letters or attested words. The attestation source is the top-200k slice of a subtitle frequency list. An established compound such as "beforehand" or "bottleneck" sits in the protection tier and never fires. Obscure junk that shields fabricated glue stays outside it, "underhold" among them. A stem pass protects inflections, so "backfilled" is covered by "backfill" and "footnotes" by "footnote". Hex-shaped tokens are bare ids and shas, and never fire.
+
+The binary ships a part of the protection tier, `crates/fno-agent/src/backlog/style_protect_split.txt`. It holds the 13,449 entries of 210,421 that split into two or more wordlist words. No other entry can change an answer, and the whole list took 0.7 MB of the compressed package. A test compares the two files. After an edit to either wordlist, it names each word to add to the shipped file or drop from it.
 
 2026-11-02: "sandbox" joined the split-tier supplement so the sandbox vocabulary rename stems through its ed/ing inflections. The rule split "sandboxed" into sand and boxed before it.
 
@@ -221,9 +223,9 @@ Replaced by one placeholder token, so they cost one word:
 
 ## The escape
 
-Add a `style-exception:` line with a reason to bypass one body. An empty reason does not count. On a mail body, a PR body, or a `--files` run, the escape scopes to the whole unit, so reaching for it is a decision. The receipt prints the reason, so the bypass is never silent.
+Add a `style-exception:` line with a reason to bypass one body. An empty reason does not count. On a mail body, a PR body, or a `--files` run, the escape scopes to the whole unit, so reaching for it is a decision. The lint receipt names each skipped input. If the skip leaves zero lines to check, lint exits 2. To check a whole body, omit the marker from the submitted copy.
 
-A `--diff-base` run reads every added line, marker or not. A marker at the top of a file cannot scope a line that someone writes later.
+Run `fno doctor lint style --surface markdown --diff-base origin/main` to check committed Markdown additions even in files with a marker. A marker at the top of a file cannot scope a line that someone writes later.
 
 Quoting a word is not a bypass. A banned word inside double quotes or backticks is a mention, not a use. The masking pass turns the quoted span into one placeholder token before any rule runs. So `"should"` names the word without tripping rule 3. Reach for this before the `style-exception` line: it scopes to one word, the exception scopes to a whole body.
 
@@ -231,7 +233,7 @@ Set `FNO_STYLE_ENFORCE` to 0 to disable the check in an emergency.
 
 ## Where the check runs
 
-- `fno agent mail send` rejects a body that breaks the rules.
+- `fno mail send` rejects a body that breaks the rules.
 - Run `fno doctor lint style --surface pr-body --stdin` to check a PR body by hand.
 - Run `fno doctor lint style --surface markdown --diff-base <base>` to check every changed Markdown file by hand. Add `--files <paths>` to narrow it.
 - Every run prints how many lines it read. A run that read zero lines because every input carried a marker exits 2.

@@ -70,6 +70,96 @@ impl Queue {
 /// The send path both the chat draft and the diff-comment batch run,
 /// extracted from the window so the two cannot drift.
 impl Root {
+    /// Send the draft as the TUI reply path does: a paste addressed to the
+    /// session's own pane, then Enter to that same pane once the harness has
+    /// taken it. Focus moving in between changes nothing. The draft leaves
+    /// the composer only after the pane resolved, so a refused send keeps it.
+    pub(super) fn submit_chat(&mut self, cx: &mut Context<Self>) {
+        if self.chat.closed.is_some() {
+            return;
+        }
+        let attach_now = self.chat.draft.attachment().cloned();
+        if self.chat.draft.text().trim().is_empty()
+            && attach_now.is_none()
+            && self.chat.draft.files().is_empty()
+        {
+            return;
+        }
+        let Some(key) = self.chat.key.clone() else {
+            self.say(Self::PANE_SEND_REFUSAL.into(), cx);
+            return;
+        };
+        let Some(((pane, identity), link)) = chat::target_pane(self, &key).zip(self.link.clone())
+        else {
+            self.say(Self::PANE_SEND_REFUSAL.into(), cx);
+            return;
+        };
+        let attachment = self.chat.draft.take_attachment();
+        let files = self.chat.draft.take_files();
+        let mut text = self.chat.draft.take();
+        for file in files {
+            if let Some(path) = file.quoted_path() {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(&path);
+            }
+        }
+        let sent = text.clone();
+        self.deliver_feedback(
+            pane,
+            identity,
+            link,
+            text,
+            attachment,
+            key.harness.clone(),
+            cx,
+        );
+        if !sent.is_empty() {
+            self.chat.pending.push(sent);
+        }
+    }
+
+    pub(super) fn attach_chat_path(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        if !path.is_file() {
+            self.say("Choose a file to attach".into(), cx);
+            return;
+        }
+        self.chat.draft.attach(Attachment::file(path));
+        self.chat_moved(cx);
+    }
+
+    pub(super) fn pick_chat_attachment(&mut self, cx: &mut Context<Self>) {
+        let key = self.chat.key.clone();
+        let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach file".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = picker.await;
+            drop(this.update(cx, |root, cx| {
+                if root.chat.key != key {
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        for path in paths {
+                            root.attach_chat_path(path, cx);
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    _ => root.say(
+                        "The file picker did not open. Try attaching again.".into(),
+                        cx,
+                    ),
+                }
+            }));
+        })
+        .detach();
+    }
+
     /// The refusal both send paths say when no pane hosts the session,
     /// named once so the chat draft and the comment batch cannot drift.
     pub(super) const PANE_SEND_REFUSAL: &str =

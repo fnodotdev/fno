@@ -6,7 +6,7 @@ use std::ffi::OsString;
 /// real command. The fno-agent runtime spawns `fno` with a row of
 /// [`FNO_ARGVS`] - daemon arms, the check-in reader, the lead loop - and
 /// those run for months unwatched, so a rename that drops a word fails
-/// this test instead of failing a tick log. agents rows walk this
+/// this test instead of failing a tick log. agent rows walk this
 /// crate's live menu - the surface the org->hq rename broke for
 /// team_ledger and the check-in drain. mux rows hold against the
 /// generated native tree. Rows on other roots (the merge-close arm's
@@ -22,8 +22,10 @@ fn every_door_argv_row_resolves_to_a_real_command() {
             panic!("door argv row is empty");
         };
         match *root {
-            "agents" => {
-                let args: Vec<OsString> = argv.iter().map(OsString::from).collect();
+            "agent" => {
+                // The menu routes on the plural word the front door writes.
+                let mut args: Vec<OsString> = argv.iter().map(OsString::from).collect();
+                fno::command_names::route_agent_root(&mut args);
                 match classify(&args) {
                     Some(Agents::Run(_)) => {}
                     other => panic!(

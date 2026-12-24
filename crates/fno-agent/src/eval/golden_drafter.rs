@@ -345,17 +345,6 @@ pub(crate) fn fill(
     Ok(json!({"kept": kept.len(), "dropped": dropped, "pr": url}))
 }
 
-/// The bank checkout the PR is cut from, or None when no registered project
-/// carries one.
-pub(crate) fn bank_repo() -> Option<PathBuf> {
-    let has_bank = |p: &PathBuf| p.join("evals").join("bank").is_dir();
-    crate::provider::plugin_root()
-        .filter(|r| r.join(".git").exists())
-        .into_iter()
-        .chain(crate::backlog::settings::project_roots())
-        .find(has_bank)
-}
-
 /// The golden drafter's one-shot: routed through the reader route (profile
 /// `golden-drafter`) with the harness's tool-bearing form in the fence.
 fn spawn_reader(
@@ -371,16 +360,15 @@ fn spawn_reader(
 }
 
 /// The daemon's daily entry, called after the drafts pass.
-pub(crate) fn daily(dir: &Path) {
-    let Some(repo) = bank_repo() else { return };
+pub(crate) fn daily(dir: &Path, repo: &Path) {
     let open = |branch: &str, title: &str, body: &str, edits: &[(PathBuf, Vec<u8>)]| {
-        crate::bank_pr::ship(&repo, branch, title, body, edits).map_err(|e| e.to_string())
+        crate::bank_pr::ship(repo, branch, title, body, edits).map_err(|e| e.to_string())
     };
     match fill(
         dir,
-        &repo,
+        repo,
         std::time::SystemTime::now(),
-        max_per_day(&repo),
+        max_per_day(repo),
         &spawn_reader,
         &open,
     ) {

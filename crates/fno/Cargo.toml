@@ -4,7 +4,7 @@ name = "fno"
 # stamped by scripts/release/sync-version.sh. crates/fno-agent versions on its
 # own and bumps only when it changes; the updater proves a download by this
 # crate's version (release_install.rs). Protocol compat is PROTO_VERSION.
-version = "0.0.21"
+version = "0.0.22"
 edition = "2021"
 # The mux pulls in tokio + rio-vt + portable-pty, so this crate no
 # longer targets the old pure-std 1.74 floor. 1.89 matched fno-agent (the
@@ -82,11 +82,13 @@ app = [
     "dep:tempfile",
     "dep:jsonc-parser",
     "dep:tokio",
+    "dep:tokio-tungstenite",
+    "dep:futures-util",
 ]
 # `fno mux serve --web` and the attention API: the read-only HTTP + WebSocket bridge.
 web = ["app", "dep:axum"]
-# `fno agents transcript` and `session-move`: the wormhole transfer wire.
-transfer = ["app", "dep:magic-wormhole", "dep:futures-util"]
+# `fno agent registry transcript` and `session-move`: the wormhole transfer wire.
+transfer = ["app", "dep:magic-wormhole"]
 # The file viewer's PDF pages.
 pdf = ["app", "dep:hayro"]
 full = ["app", "web", "transfer", "pdf"]
@@ -99,13 +101,13 @@ fno-mail = { path = "../fno-mail", version = "0.0.2" }
 # The wire contract plus the homes module (the one class-home resolver):
 # unconditional now, because its base (serde + serde_json) already sits in
 # the light set a contract build carries.
-fno-proto = { path = "../fno-proto", version = "0.0.7" }
+fno-proto = { path = "../fno-proto", version = "0.0.10" }
 # The agent runtime library. The daemon and worker lanes keep their library
 # entries here; the two binaries retire as their callers move onto this edge.
 # Twin pin like fno-mail: the caret range rides one exact 0.0.x release.
 # Optional, enabled by `app`: the contract build (--no-default-features)
 # links neither this crate nor rusqlite.
-fno-agent = { path = "../fno-agent", version = "0.0.22", optional = true }
+fno-agent = { path = "../fno-agent", version = "0.0.23", optional = true }
 # `fno mux serve --web`: the read-only web bridge's HTTP + WebSocket
 # surface. axum handles the untrusted-input HTTP parsing and WS handshake so
 # the web-facing bridge does not hand-roll that security-sensitive code.
@@ -155,8 +157,12 @@ sha2 = "0.10"
 # The session-bundle transfer wire (send/receive over a pairing code).
 magic-wormhole = { version = "0.7.7", optional = true }
 # magic-wormhole's transfer reader is a futures AsyncRead, so the cursor
-# and the rest of its io types come from here.
-futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
+# and the rest of its io types come from here. The remote gateway's
+# WebSocket is a futures Stream and Sink.
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"], optional = true }
+# The remote gateway's WebSocket frames, on the listener and on the client.
+# fno-agent already builds this version into every `app` build.
+tokio-tungstenite = { version = "0.29", optional = true }
 # The shared event store: the native front door routes `fno doctor event`
 # onto this library; the runtime binary links the same types.
 # Re-verify a picked answer's region fingerprint against the live grid before
@@ -213,5 +219,6 @@ tokio = { optional = true, version = "1", features = [
 [dev-dependencies]
 # Twin tests in tests/ that moved over from fno-agent.
 base64 = "0.22"
-futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-tokio-tungstenite = "0.29"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"

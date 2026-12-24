@@ -62,7 +62,7 @@ fi
 # name both read the executable (`yes`), and only the argument vector carries
 # the rename. The orphan sweep attributes on argv[0]
 # (crates/fno-agent/src/runtime/orphans.rs), so proving the emitted shape satisfies
-# the sweep's own predicate is what makes `fno agent orphans` a net for a
+# the sweep's own predicate is what makes `fno agent fleet orphans` a net for a
 # generator whose creator died before the bound fired. Both facts checked
 # here in ps terms: the argv[0] basename is fno- prefixed, and the comm
 # (which ps truncates to 16 chars) is NOT that basename, i.e. renamed.

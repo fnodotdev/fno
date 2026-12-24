@@ -800,15 +800,16 @@ fn check_message_length(masked: &str, count: usize, cap: usize) -> Vec<Violation
 /// The glue wordlists. The split tier (`style_words.txt`) validates split
 /// PARTS: google-10000-english (MIT) filtered to ASCII words of 3+ letters,
 /// minus morphology-only entries that would carry prefix and suffix splits,
-/// plus a tech and fleet supplement. The protection tier
-/// (`style_protect.txt`) covers the WHOLE token: dwyl english-words (public
-/// domain) entries at least 10 letters long or attested in a subtitle
-/// frequency slice, so an established compound never fires while obscure
-/// junk that shields fabricated glue stays outside. Both lists are closed;
-/// the rebuild script and the measurement record live in
-/// docs/style-rules.md.
+/// plus a tech and fleet supplement. The protection tier covers the WHOLE
+/// token: dwyl english-words (public domain) entries at least 10 letters long
+/// or attested in a subtitle frequency slice, so an established compound never
+/// fires while obscure junk that shields fabricated glue stays outside.
+/// `style_protect_split.txt` ships only the entries that `glued_parts` would
+/// flag, because no other entry can change an answer. The whole tier is
+/// `tests/fixtures/style_protect.txt`, and a test holds the two together. Both
+/// lists are closed; the measurement record lives in docs/style-rules.md.
 static GLUE_WORDLIST: &str = include_str!("style_words.txt");
-static GLUE_PROTECT: &str = include_str!("style_protect.txt");
+static GLUE_PROTECT: &str = include_str!("style_protect_split.txt");
 
 const GLUE_MIN_TOKEN: usize = 8;
 const GLUE_MIN_PART: usize = 3;
@@ -873,6 +874,15 @@ fn greedy_split<'a>(token: &'a str, dict: &BTreeSet<&'static str>) -> Option<Vec
     } else {
         None
     }
+}
+
+/// The words a lowercased all-letter token joins, before the protection tier
+/// is asked. A token this returns `None` for passes whatever that tier holds.
+fn glued_parts<'a>(token: &'a str, dict: &BTreeSet<&'static str>) -> Option<Vec<&'a str>> {
+    if token.len() < GLUE_MIN_TOKEN || dict.contains(token) || stem_hit(token, dict) {
+        return None;
+    }
+    greedy_split(token, dict)
 }
 
 /// Digit-glue check for a lowercased mixed token. Hex-shaped tokens are bare
@@ -949,12 +959,8 @@ fn check_glue(masked: &str) -> Vec<Violation> {
             detail,
         };
         if low.bytes().all(|b| b.is_ascii_alphabetic()) {
-            if low.len() >= GLUE_MIN_TOKEN
-                && !protection().contains(low.as_str())
-                && !dict.contains(low.as_str())
-                && !stem_hit(&low, dict)
-            {
-                if let Some(parts) = greedy_split(&low, dict) {
+            if !protection().contains(low.as_str()) {
+                if let Some(parts) = glued_parts(&low, dict) {
                     let detail = if parts.len() == 2 {
                         format!(
                             "the token \"{tok}\" joins \"{}\" and \"{}\". Write them apart.",
@@ -1636,11 +1642,8 @@ fn style_skip_receipt(names: &[String], err: bool) {
     }
 }
 
-fn style_refuse_zero_read() -> i32 {
-    eprintln!(
-        "style: read 0 lines, because every input carried a style-exception, \
-so nothing was checked."
-    );
+fn style_refuse_zero_read(hint: &str) -> i32 {
+    eprintln!("style: read 0 lines after skipping inputs with a style-exception.\nstyle: {hint}");
     2
 }
 
@@ -2130,7 +2133,9 @@ gate rather than something to annotate in the file:\n  {}",
             if fix_mode {
                 print!("{text}");
             }
-            return style_refuse_zero_read();
+            return style_refuse_zero_read(
+                "Omit the style-exception marker from the submitted text and retry.",
+            );
         }
         eprintln!(
             "style: inspected {} line(s) across 1 input(s).",
@@ -2178,7 +2183,10 @@ gate rather than something to annotate in the file:\n  {}",
             files.len() - skipped.len()
         );
         if !skipped.is_empty() && read_lines == 0 {
-            return style_refuse_zero_read();
+            return style_refuse_zero_read(
+                "To check committed Markdown additions, run fno doctor lint style \
+--surface markdown --diff-base origin/main.",
+            );
         }
     } else {
         eprintln!("style: pass --stdin, --files, or --diff-base.");

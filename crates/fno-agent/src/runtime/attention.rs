@@ -287,10 +287,14 @@ pub fn problems(item: &AttentionItem) -> Vec<String> {
             Some(a) if a.handle.trim().is_empty() => out.push("missing asker".to_string()),
             Some(_) => {}
         }
-        match &item.node {
-            None => out.push("missing node".to_string()),
-            Some(n) if n.trim().is_empty() => out.push("missing node".to_string()),
-            Some(_) => {}
+        // Only a lead sees a worker's blocker, and its raiser can hold no node.
+        let leads_only = crate::question_ladder::is_machine_blocker(
+            item.subject.as_deref(),
+            item.class.as_deref().unwrap_or(""),
+            !item.options.is_empty(),
+        );
+        if !leads_only && item.node.as_ref().is_none_or(|n| n.trim().is_empty()) {
+            out.push("missing node".to_string());
         }
         if item
             .blocked_because
@@ -370,6 +374,12 @@ pub fn problems(item: &AttentionItem) -> Vec<String> {
 }
 
 impl AttentionItem {
+    pub(crate) fn is_permission_ask(&self) -> bool {
+        self.subject
+            .as_deref()
+            .is_some_and(|s| s.contains(crate::thread_permission::SUBJECT_MARK))
+    }
+
     /// `ready` and `missing` derived from [`problems`], so the gate and the
     /// message the asker receives can never disagree.
     pub fn seal_readiness(&mut self) {
@@ -481,6 +491,10 @@ fn strip_marker_bracket(line: &str) -> &str {
         Some(ch) if ch.is_whitespace() => after.trim_start(),
         Some(_) => line,
     }
+}
+
+pub(crate) fn question_item(row: &Value, ts: &str) -> Option<AttentionItem> {
+    item_from_question_row(row, ts)
 }
 
 /// Build one item from an `operator_question` row (`data` fields read
@@ -1044,7 +1058,7 @@ pub fn project(
 }
 
 /// Join each question item's asker to the agents registry: a row whose
-/// liveness reads alive yields `fno agent attach <name>`. A miss or an
+/// liveness reads alive yields `fno agent session attach <name>`. A miss or an
 /// unmeasured row leaves `reach` None (unmeasured, never false).
 pub fn attach_reach(items: &mut [AttentionItem], registry: &crate::state::Registry) {
     for item in items {
@@ -1059,7 +1073,7 @@ pub fn attach_reach(items: &mut [AttentionItem], registry: &crate::state::Regist
         };
         if row.liveness.as_deref() == Some("alive") {
             asker.live = Some(true);
-            asker.reach = Some(format!("fno agent attach {}", row.name));
+            asker.reach = Some(format!("fno agent session attach {}", row.name));
         }
     }
 }
@@ -1079,6 +1093,9 @@ pub struct Answered {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
     pub at: String,
+    /// The epoch second this row leaves the panel.
+    #[serde(skip)]
+    pub until: u64,
 }
 
 /// The answered fold: closed or answered items whose answer or delivery row
@@ -1154,9 +1171,8 @@ pub fn answered(journals_raw: &str, now: u64) -> Vec<Answered> {
             .and_then(|d| d.get("ts"))
             .and_then(Value::as_str)
             .and_then(parse);
-        let fresh = answer_at.is_some_and(|t| now.saturating_sub(t) < ttl)
-            || delivery_at.is_some_and(|t| now.saturating_sub(t) < ttl);
-        if !fresh {
+        let until = answer_at.max(delivery_at).map_or(0, |t| t + ttl);
+        if until <= now {
             continue;
         }
         // The ask row supplies title, asker and the option texts the answer
@@ -1213,6 +1229,7 @@ pub fn answered(journals_raw: &str, now: u64) -> Vec<Answered> {
                 .and_then(Value::as_str)
                 .map(str::to_string),
             at: at.clone(),
+            until,
         });
     }
     out.sort_by(|a, b| b.at.cmp(&a.at));

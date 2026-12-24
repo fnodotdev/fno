@@ -871,8 +871,8 @@ impl MessagesBoard {
 
     /// Column 2's rows for `agent`, per the active tab: the Chats tab lists
     /// the user's own thread with the agent first (Me), then the pair
-    /// threads whose other party is not reaped; the System tab one entry per
-    /// system arm; the Archive tab the threads whose other party is reaped.
+    /// threads where neither party is reaped; the System tab one entry per
+    /// system arm; the Archive tab the threads where either party is reaped.
     pub(crate) fn chat_rows(&self, agent: &str) -> Rc<Vec<ChatRow>> {
         let key = (agent.to_string(), self.col2);
         if let Some(rows) = self.derived().chats.get(&key) {
@@ -944,10 +944,12 @@ impl MessagesBoard {
                 if other_row.is_some_and(|p| bool_of(p, "system")) {
                     continue;
                 }
-                let other_reaped = other_row.is_some_and(|p| {
-                    !bool_of(p, "live") && !text_of(p, "archive_scope").is_empty()
-                });
-                if other_reaped != (self.col2 == ChatTab::Archive) {
+                // Either side reaped archives the chat, so both participants
+                // list it on the same tab.
+                let archived = [agent, other]
+                    .into_iter()
+                    .any(|k| self.participant(k).is_some_and(|p| self.reaped(p)));
+                if archived != (self.col2 == ChatTab::Archive) {
                     continue;
                 }
                 let other_name = self.participant_name(other);
@@ -1897,6 +1899,13 @@ pub(crate) fn apply_gather(view: &mut View, gen: u64, mail: Result<std::sync::Ar
                     b.sel_thread = Some(thread.clone());
                     if let Some(agent) = agent {
                         b.sel_agent = Some(agent.clone());
+                        if let Some(i) = b
+                            .tree_rows()
+                            .iter()
+                            .position(|r| matches!(r, TreeRow::Agent { key, .. } if key == &agent))
+                        {
+                            b.cursors[0] = i;
+                        }
                         let rows = b.chat_rows(&agent);
                         if let Some(i) = rows
                             .iter()

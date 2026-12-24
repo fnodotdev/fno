@@ -1,5 +1,5 @@
 //! One cached decisions read per process, answering the merge gate's
-//! repeated `fno backlog decisions` argv in process.
+//! repeated `fno inbox decisions` argv in process.
 //!
 //! Every spawned CLI re-read the whole decision store and, for a subject
 //! that is no wellformed node id (`pr-hold:`, `merge-grant:`, waiver
@@ -36,7 +36,7 @@ struct Query<'a> {
 
 fn parse_query(args: &[String]) -> Option<Query<'_>> {
     if args.len() < 2
-        || args.first().map(String::as_str) != Some("backlog")
+        || args.first().map(String::as_str) != Some("inbox")
         || args.get(1).map(String::as_str) != Some("decisions")
     {
         return None;
@@ -210,11 +210,44 @@ fn live_at(graph: &Path, jsonl: &Path) -> Result<crate::decision_index::Index, C
     match store_rows_at(graph, jsonl) {
         StoreRead::Rows(rows, damaged) => {
             let mut index = crate::decision_index::derive_rows(rows.as_ref().clone(), damaged);
-            crate::decision_index::drop_expired_cached(&mut index, graph);
+            crate::decision_index::drop_expired(&mut index, graph);
             Ok(index)
         }
         StoreRead::Unreadable(reason) => Err(CoreError::Read(reason)),
     }
+}
+
+/// The store at a few subjects, over the machine's default paths.
+pub(crate) fn at_subjects(
+    subjects: &[&str],
+) -> Result<crate::decision_index::SubjectRows, CoreError> {
+    at_subjects_in(
+        &crate::graph_get::default_graph_path(),
+        &crate::decision_index::default_state_path("decisions.jsonl"),
+        subjects,
+    )
+}
+
+/// The default reads skip archived rows, and the archive takes retractions
+/// too. A retraction must keep counting, so a store with an archive is read
+/// whole.
+pub(crate) fn at_subjects_in(
+    graph: &Path,
+    jsonl: &Path,
+    subjects: &[&str],
+) -> Result<crate::decision_index::SubjectRows, CoreError> {
+    let (rows, damaged) = if crate::decision_index::graph_archive(graph).exists() {
+        crate::decision_index::read_store_rows_everything(graph, jsonl)
+            .map_err(|error| CoreError::Read(error.0))?
+    } else {
+        match store_rows_at(graph, jsonl) {
+            StoreRead::Rows(rows, damaged) => (rows.as_ref().clone(), damaged),
+            StoreRead::Unreadable(reason) => return Err(CoreError::Read(reason)),
+        }
+    };
+    let mut found = crate::decision_index::rows_at(rows, damaged, subjects);
+    crate::decision_index::drop_expired(&mut found.live, graph);
+    Ok(found)
 }
 
 /// The machine graph rows for expiry and resolution: the shared snapshot,
@@ -285,6 +318,9 @@ pub(crate) enum Answer {
 /// not a cacheable decisions query (the caller spawns the CLI).
 pub(crate) fn payload(args: &[String]) -> Option<Answer> {
     let query = parse_query(args)?;
+    if crate::gc_sweep::graph_snapshot::background() {
+        return Some(render(&query));
+    }
     let graph = crate::graph_get::default_graph_path();
     let jsonl = crate::decision_index::default_state_path("decisions.jsonl");
     // A render reads the graph too, so its version rides the key here.

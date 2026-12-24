@@ -10,6 +10,40 @@ fn node(extra: Value) -> Value {
     base
 }
 
+/// A link counts as stored on its repo and its number together.
+#[test]
+fn a_stored_link_is_the_repo_and_the_number() {
+    let stored = |number: i64, url: Value| {
+        let rows = [node(json!({"pr_number": number, "pr_url": url}))];
+        links_are_stored(&rows, &["x-aaaa".to_string()], 7, None, Some("o/r"))
+    };
+    assert!(stored(7, json!("https://github.com/o/r/pull/7")));
+    assert!(!stored(8, json!("https://github.com/o/r/pull/8")));
+    assert!(!stored(7, json!("https://github.com/o/other/pull/7")));
+    assert!(!stored(7, Value::Null), "a number with no repo");
+
+    let url = "https://github.com/o/r/pull/7";
+    let rows = [
+        node(json!({"additional_prs": [{"number": 7, "url": url}]})),
+        json!({"id": "x-bbbb"}),
+    ];
+    let claims = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+    assert!(links_are_stored(
+        &rows,
+        &claims(&["x-aaaa"]),
+        7,
+        Some(url),
+        None
+    ));
+    assert!(!links_are_stored(
+        &rows,
+        &claims(&["x-aaaa", "x-bbbb"]),
+        7,
+        Some(url),
+        None
+    ));
+}
+
 #[test]
 fn an_unknown_claim_refuses_before_any_row_changes() {
     let mut entries = vec![node(json!({}))];

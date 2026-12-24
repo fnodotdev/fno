@@ -61,6 +61,9 @@ fn a_cut_child_dies_and_reads_as_a_cut() {
         ..Default::default()
     };
     assert_eq!(merge_cut_token(&held), Some("progressing"));
+    // The report takes half of the watchdog phase. A restart must still fit.
+    let cap = phase_cap("watchdog", 0.0).expect("the watchdog phase has a cap");
+    assert!(crate::watchdog::tick::START_FLOOR_S < cap / 2.0);
 }
 
 #[test]

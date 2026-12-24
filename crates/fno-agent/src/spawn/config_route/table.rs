@@ -1,4 +1,4 @@
-//! The routing table read: the `fno config route ls` fold, one row per
+//! The routing table read: the `fno config accounts route ls` fold, one row per
 //! role. Mirror of `fno.agents.model_routing.build_route_table` over the
 //! spawn-overlay providers answer (the key column is the one Rust owner's).
 

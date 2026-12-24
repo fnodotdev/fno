@@ -11,6 +11,7 @@
 //! Wave 6. The handlers here are deliberately the minimum that makes the daemon
 //! a working supervisor end-to-end.
 
+use super::daemon_read_rpc::rpc as read_rpc;
 use crate::events::EventEmitter;
 pub use crate::gc::{gc_sweep, gc_sweep_dry_run};
 use crate::harness::{AsHarness, Harness};
@@ -513,7 +514,7 @@ pub(crate) const CASCADE_TIMEOUT: Duration = Duration::from_secs(15);
 /// calls this after its registry reap; explicit `rm` uses the detailed outcome
 /// before its registry write so a failure stays retryable.
 ///
-/// claude: `claude rm <short_id>` - the same surface `fno agent rm` shells
+/// claude: `claude rm <short_id>` - the same surface `fno agent session rm` shells
 /// out to, bounded here by CASCADE_TIMEOUT, when `claude agents --json --all`
 /// still sees the row or that list is unreadable. codex: drop the session's
 /// entry from `~/.codex/session_index.jsonl`
@@ -1084,7 +1085,7 @@ pub async fn bind_supervisor_socket(
     // stale -- with one exception the lock cannot see. A daemon from a PREVIOUS
     // build holds this socket and knows nothing about the lockfile, so the lock
     // reads free while a live listener serves. Unlinking there recreates the
-    // exact defect this guard removes, once at every `fno doctor update`.
+    // exact defect this guard removes, once at every `fno update`.
     //
     // So keep a connect probe as a BELT on top of the lock, never instead of
     // it. It is only ever reached when no lock-aware daemon holds the
@@ -1596,7 +1597,7 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
 
 /// Daemon-wide context passed to handlers.
 pub(super) struct Ctx {
-    home: AgentsHome,
+    pub(super) home: AgentsHome,
     emitter: EventEmitter,
     opts: DaemonOptions,
     started_at: Instant,
@@ -1798,9 +1799,8 @@ pub(super) async fn dispatch_agent(ctx: &Arc<Ctx>, req: &Request) -> Response {
             run_blocking(ctx, req, sandbox_host::handle_sandbox_plan).await
         }
         Some("truth") => run_blocking(ctx, req, crate::truth_probe::truth_rpc).await,
-        // Probe readings and the rule set, each built once per TTL or store
-        // change and served over the socket, never once per client or call.
-        Some("gate-probe") => run_blocking(ctx, req, crate::spawn_gate_probe::gate_probe_rpc).await,
+        // Cached read requests are served by the daemon rather than per-call children.
+        Some("gate-probe" | "lanes" | "needs") => run_blocking(ctx, req, read_rpc).await,
         Some("rule-set") => run_blocking(ctx, req, crate::rules_source::rule_set_rpc).await,
         Some("reconcile") => run_blocking(ctx, req, handle_reconcile).await,
         // Label rename: the registry transaction under the flock, off-loop.
@@ -2801,7 +2801,7 @@ async fn handle_ask(ctx: &Ctx, req: &Request) -> Response {
         return Response::err(
             req.id,
             ErrorCode::InvalidStatus,
-            format!("agent {name} is orphaned; use `fno agent reconcile` or `rm`"),
+            format!("agent {name} is orphaned; use `fno agent registry reconcile` or `rm`"),
         );
     }
 
@@ -4032,7 +4032,7 @@ async fn handle_rm_with(
     // it listed. Anything less keeps refusing, and `--force` remains the only
     // escape. One death verdict for the whole gate, shared with the reaper: a
     // merge cleanup whose stop cleared on it must not be refused by the very
-    // next `fno agent rm`.
+    // next `fno agent session rm`.
     let mut provably_gone = claude_agents
         .as_ref()
         .is_some_and(|snapshot| row_death_reason(&entry, snapshot).is_some())
@@ -4072,7 +4072,6 @@ async fn handle_rm_with(
         let row = harness_row_id
             .clone()
             .unwrap_or_else(|| "(no harness row id)".into());
-        let roster_known = claude_agents.as_ref().is_some_and(|snap| snap.is_known());
         let warnings = claude_agents
             .as_ref()
             .map(|snapshot| snapshot.warning_text())
@@ -4086,7 +4085,6 @@ async fn handle_rm_with(
             &name,
             &row,
             harness_row_id.is_none(),
-            roster_known,
             row_present,
             &warnings,
         );
@@ -4250,7 +4248,7 @@ async fn handle_rm_with(
             ErrorCode::Internal,
             format!(
                 "agent {name}: resolved to a row the registry does not hold; nothing was removed. \
-                 Re-read it with `fno agent list --json` and rm by the exact `name` field."
+                 Re-read it with `fno agent session list --json` and rm by the exact `name` field."
             ),
         );
     }
@@ -4374,7 +4372,7 @@ const RECONCILE_SWEEP_BUDGET: Duration = Duration::from_secs(5);
 
 /// Publish one inside-leg completion event for a row that is about to be marked
 /// `Exited` (ordered exit teardown, E3.3 / AC-X2-4). Emitted BEFORE the registry
-/// write clears [`RegistryEntry::inside_leg`], so `fno agent list` / waiters
+/// write clears [`RegistryEntry::inside_leg`], so `fno agent session list` / waiters
 /// observe the final state before the badge goes blank. A no-op for a row with
 /// no report (a normal exit, nothing to tear down).
 fn emit_inside_leg_completion(emitter: &EventEmitter, e: &RegistryEntry) {
@@ -5403,7 +5401,7 @@ fn handle_push_to_channel(ctx: &Ctx, req: &Request) -> Response {
 }
 
 /// The machine-stable reason for a delivery failure, matching the shape the
-/// shelled `fno agent mcp send` used to surface (its stderr tail).
+/// shelled `fno mail admin mcp send` used to surface (its stderr tail).
 fn reason_of(e: &crate::mcp::client::ClientError) -> String {
     match e {
         crate::mcp::client::ClientError::Sidecar { reason } => reason.clone(),

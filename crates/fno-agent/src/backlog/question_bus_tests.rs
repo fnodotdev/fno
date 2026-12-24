@@ -80,6 +80,22 @@ fn a_question_crosses_machines_and_its_close_follows() {
     assert_eq!(beat(remote, &a).unwrap().copied, 1);
     assert_eq!(climbs(&fold(&a.index()).asked["q-1@hostb"]), 1);
 
+    // B's top lead keeps the row: a new stamp and no climb. A's copy takes the
+    // stamp, so the row stays off A's board while a lead holds it.
+    let mut kept = climbed;
+    *kept.pointer_mut("/ts").unwrap() = json!(chrono::Utc::now().to_rfc3339());
+    let data = kept.pointer_mut("/data").and_then(Value::as_object_mut);
+    let rung = json!({"level": "higher", "holder_session": "s-top"});
+    data.unwrap().insert("rung".into(), rung);
+    crate::provider_cap::append_questions_row(&b.index(), &kept).unwrap();
+    assert_eq!(beat(remote, &b).unwrap().published, 1);
+    assert_eq!(beat(remote, &a).unwrap().copied, 1);
+    let copy = fold(&a.index()).asked.remove("q-1@hostb").unwrap();
+    assert_eq!(copy.pointer("/ts"), kept.pointer("/ts"));
+    assert!(!crate::question_ladder::envelope_on_board(&copy));
+    assert_eq!(beat(remote, &b).unwrap().published, 0);
+    assert_eq!(beat(remote, &a).unwrap().copied, 0);
+
     // B closes it; the close publishes and A's copy follows.
     let close = json!({"ts": "2026-10-27T00:01:00Z", "type": "operator_question_closed",
             "source": "test", "data": {"question_id": "q-1", "answer": "yes"}});
@@ -238,7 +254,8 @@ fn a_chat_answer_and_a_withdrawal_travel_to_the_asking_machine() {
     let store = crate::backlog::api::Store::new(&b.graph);
     let decisions = crate::backlog::api::decisions(&store, None, None).unwrap();
     assert_eq!(decisions.len(), 1, "{decisions:?}");
-    assert_eq!(decisions[0]["authority_source"], "chat_attested");
+    // The relay came through a store, so it proves no user.
+    assert!(decisions.iter().all(crate::decision_index::is_unproven));
     assert_eq!(decisions[0]["quote"], "yes, approved");
     assert_eq!(decisions[0]["relayed_by"], "s-lead");
     assert_eq!(decisions[0]["subject"], "question:q-chat", "no grant");

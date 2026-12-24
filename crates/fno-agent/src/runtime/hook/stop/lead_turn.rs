@@ -127,6 +127,7 @@ struct Row {
 
 #[derive(Deserialize)]
 struct Message {
+    id: Option<String>,
     stop_reason: Option<String>,
     content: Option<Content>,
 }
@@ -187,9 +188,11 @@ impl Row {
 }
 
 /// The turn that `message` ends. When the harness already wrote `message`
-/// as the newest end-of-turn row, the boundary is the end-of-turn row
-/// before it. None for a transcript with no claude assistant row, such as a
-/// codex rollout, whose commands this parser cannot see.
+/// as the newest end-of-turn row, the boundary is the end-of-turn row of the
+/// reply before it. One reply can land as several rows, its thinking and then
+/// its text, each stamped `end_turn` under one message id. None for a
+/// transcript with no claude assistant row, such as a codex rollout, whose
+/// commands this parser cannot see.
 fn parse_turn(raw: &str, message: &str) -> Option<Turn> {
     let rows: Vec<Row> = raw
         .lines()
@@ -211,7 +214,16 @@ fn parse_turn(raw: &str, message: &str) -> Option<Turn> {
             .is_some_and(|row| row.text().trim() == message.trim())
             && !rows.iter().skip(i + 1).any(Row::is_assistant)
     });
-    let boundary = if written { ends.next() } else { last };
+    let reply_id = |i: usize| {
+        rows.get(i)
+            .and_then(|row| row.message.as_ref()?.id.as_deref())
+    };
+    let boundary = match last {
+        Some(i) if written => {
+            ends.find(|&end| reply_id(end).is_none() || reply_id(end) != reply_id(i))
+        }
+        _ => last,
+    };
     let current: Vec<&Row> = rows.iter().skip(boundary.map_or(0, |i| i + 1)).collect();
     let commands = current
         .iter()
@@ -229,6 +241,7 @@ fn parse_turn(raw: &str, message: &str) -> Option<Turn> {
         .take(boundary.map_or(0, |i| i + 1))
         .filter(|row| row.is_end_turn_reply())
         .map(Row::text)
+        .filter(|text| !text.trim().is_empty())
         .collect();
     let excess = prior_replies.len().saturating_sub(PRIOR_WINDOW);
     prior_replies.drain(..excess);
@@ -351,7 +364,7 @@ fn undispatched_reason(nodes: &[(String, String)], level: Option<i64>) -> String
     if level.is_some_and(|l| l <= 1) {
         return format!(
             "This lead filed {list} from a user request (`operator_request`) and left it a bare idea. \
-Your org is lead reports, so route it to the lead that owns its epic: fno agent mail send \
+Your org is lead reports, so route it to the lead that owns its epic: fno mail send \
 <epic-lead> \"{first} is yours to dispatch\". If the epic has no live lead, seat one: \
 fno agent spawn --as thread --promote <epic> \"/fno:lead\". Or park it: fno backlog defer {first} \
 -K later -R \"<why it waits>\", or name its blocker: fno backlog update {first} blocked_by+=<id>."

@@ -41,7 +41,7 @@ pub struct RuleSet {
 pub fn rule_set_fast(cwd: &Path) -> ServedRules {
     let graph = crate::graph_get::default_graph_path();
     if RESIDENT.load(std::sync::atomic::Ordering::Relaxed) {
-        return cached_rules(&graph, cwd);
+        return ServedRules::clone(&cached_rules(&graph, cwd));
     }
     if let Some(served) = ask_daemon(&graph, cwd) {
         return served;
@@ -122,7 +122,7 @@ pub(crate) fn rule_set_rpc<C>(
         .map(PathBuf::from)
         .unwrap_or_else(crate::graph_get::default_graph_path);
     let served = cached_rules(&graph, Path::new(&params.cwd));
-    match serde_json::to_value(served) {
+    match serde_json::to_value(&*served) {
         Ok(v) => crate::protocol::Response::ok(req.id, v),
         Err(e) => crate::protocol::Response::err(
             req.id,
@@ -141,7 +141,7 @@ struct Cached {
     dir: Option<(u64, std::time::SystemTime)>,
     laws: Arc<Laws>,
     built: Instant,
-    rules: ServedRules,
+    rules: Arc<ServedRules>,
 }
 
 type CacheKey = (PathBuf, PathBuf);
@@ -256,11 +256,11 @@ fn cached_laws(graph: &Path) -> Result<Arc<Laws>, LawsUnread> {
     Ok(laws)
 }
 
-fn cached_rules(graph: &Path, cwd: &Path) -> ServedRules {
+fn cached_rules(graph: &Path, cwd: &Path) -> Arc<ServedRules> {
     let laws = match cached_laws(graph) {
         Ok(laws) => laws,
         // Served, never cached: the next fire retries.
-        Err(LawsUnread(reason)) => return ServedRules::of(Err(reason)),
+        Err(LawsUnread(reason)) => return Arc::new(ServedRules::of(Err(reason))),
     };
     let dir = project_rules_dir(cwd).and_then(|dir| file_stamp(&dir));
     let key: CacheKey = (graph.to_path_buf(), cwd.to_path_buf());
@@ -271,18 +271,21 @@ fn cached_rules(graph: &Path, cwd: &Path) -> ServedRules {
                 && hit.dir == dir
                 && hit.built.elapsed() < CACHE_MAX_AGE
             {
-                return hit.rules.clone();
+                return Arc::clone(&hit.rules);
             }
         }
     }
     let built = assemble_laws(cwd, &laws).map_err(|LawsUnread(reason)| reason);
     let failed = built.is_err();
-    let rules = ServedRules::of(built);
+    let rules = Arc::new(ServedRules::of(built));
     // A failed build is served, never cached: the next fire retries.
     if failed {
         return rules;
     }
     if let Ok(mut map) = cache.lock() {
+        // An entry past its age never serves again, yet it would pin its
+        // rule set and the law read it was built from.
+        map.retain(|_, held| held.built.elapsed() < CACHE_MAX_AGE);
         // A bound, not an LRU: past it the next builds refill the map.
         if map.len() >= CACHE_CWDS {
             map.clear();
@@ -293,7 +296,7 @@ fn cached_rules(graph: &Path, cwd: &Path) -> ServedRules {
                 dir,
                 laws,
                 built: Instant::now(),
-                rules: rules.clone(),
+                rules: Arc::clone(&rules),
             },
         );
     }
@@ -681,13 +684,13 @@ fn rules_report_in(cwd: &Path, since: Option<&str>) -> Value {
     let window = since.unwrap_or("7d");
     let cutoff = report_cutoff(window);
     let mut fired: BTreeMap<String, Value> = BTreeMap::new();
-    let journal = crate::law_match::project_events_journal_in(cwd);
+    let journal = crate::paths::project_journal(cwd);
     let mut unread: Vec<String> = Vec::new();
     let query = crate::event_store::EventQuery {
         since_ms: Some(cutoff * 1000),
         ..crate::event_store::EventQuery::of_types(&["decision_span"])
     };
-    match crate::event_store::query_events(&journal, &query) {
+    match crate::law_match::project_rows_in(cwd, &query) {
         Ok(rows) => {
             for row in rows {
                 let Ok(row) = serde_json::from_str::<Value>(&row.line) else {
@@ -830,7 +833,7 @@ fn log_fires(cwd: &Path, ev: &crate::rules::Event, decision: &crate::rules::Deci
     // The caller's directory names the store, never `FNO_REPO_ROOT`: the
     // hook pins that to the plugin root, and the spans then landed where
     // no reader looks.
-    let journal = crate::law_match::project_events_journal_in(cwd);
+    let journal = crate::paths::project_journal(cwd);
     let is_door = ev.kind.starts_with("door:") || ev.kind == "plan-start";
     let trace_id = crate::decision_trace::new_span_id();
     if !is_door {

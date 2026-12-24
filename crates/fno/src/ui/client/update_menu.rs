@@ -1,13 +1,13 @@
 //! The update menu surface : the readiness payload structs, the
 //! off-loop `--check` probe, the sideline menu + update modal builders, and
-//! the foreground `fno agent restart --mux` runner. Split out of client.rs
+//! the foreground `fno restart --mux` runner. Split out of client.rs
 //! so the over-budget file shrinks; everything here reaches the client's
 //! private items through `super::*`.
 
 use super::release_check::{probe_release, run_upgrade_command, Channel, ReleaseOutcome};
 use super::*;
 
-/// The client's view of `fno doctor update --check`'s payload - only
+/// The client's view of `fno update --check`'s payload - only
 /// the fields the menu row and overlay render. `#[serde(default)]` on
 /// `changelog` tolerates an absent key rather than failing the whole parse;
 /// every other field is required, so a shape the Python resolver no longer
@@ -113,7 +113,7 @@ pub(crate) struct RunningRow {
     pub(crate) survives: String,
 }
 
-/// The result of one `fno doctor update --check` probe: parsed
+/// The result of one `fno update --check` probe: parsed
 /// readiness, or a degraded reason (missing binary, non-zero exit, timeout,
 /// unparseable JSON). Mirrors `connections_view::ReadOutcome` (Locked
 /// Decision 4) - the TUI computes nothing beyond folding this into rows.
@@ -154,7 +154,7 @@ pub(crate) async fn probe_update() -> UpdateProbe {
 /// that worst case rather than racing it.
 pub(crate) const UPDATE_PROBE_TIMEOUT: Duration = Duration::from_millis(30_000);
 
-/// Run `fno doctor update --check` off the UI loop and fold it into an
+/// Run `fno update --check` off the UI loop and fold it into an
 /// [`UpdateOutcome`]. Mirrors `connections_view::read_json` exactly (Locked
 /// Decision 4): the event loop never blocks on this subprocess: a
 /// timeout, non-zero exit, or unparseable JSON all degrade rather than hang
@@ -167,7 +167,7 @@ pub(crate) const UPDATE_PROBE_TIMEOUT: Duration = Duration::from_millis(30_000);
 pub(crate) async fn probe_update_readiness() -> UpdateOutcome {
     let mut command = crate::process_admission::tokio_command(crate::server::fno_bin());
     command
-        .args(["doctor", "update", "--check"])
+        .args(["update", "--check"])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
@@ -608,7 +608,7 @@ pub(crate) fn build_update_modal(probe: Option<&UpdateProbe>) -> AuxPopup {
                         .into(),
                 ));
                 rows.push(PopupRow::Text(
-                    "restart detaches, runs `fno agent restart --mux` in the \
+                    "restart detaches, runs `fno restart --mux` in the \
                      foreground, reattaches."
                         .into(),
                 ));
@@ -694,7 +694,7 @@ pub(crate) async fn open_pr(view: &mut View, url: String) {
     }
 }
 
-/// Run `fno agent restart --mux --json` in the FOREGROUND: the caller has
+/// Run `fno restart --mux --json` in the FOREGROUND: the caller has
 /// already restored the terminal, so the receipts (all on stderr in `--json`
 /// mode) print live; stdout carries the one machine line, which the caller
 /// folds into the session's restart receipt. The mux leg kills this client's
@@ -703,7 +703,7 @@ pub(crate) async fn open_pr(view: &mut View, url: String) {
 pub(crate) async fn run_restart_foreground() -> (i32, Option<String>) {
     let mut command = crate::process_admission::tokio_command(crate::server::fno_bin());
     command
-        .args(["agents", "restart", "--mux", "--json"])
+        .args(["restart", "--mux", "--json"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::inherit());
     match command.output().await {

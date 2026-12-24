@@ -50,7 +50,7 @@ pub(crate) fn resume_route(
         Ok(conversion) => conversion,
         Err(_) => {
             return ResumeRoute::Refused(format!(
-                "fno agent resume: harness {} resume not supported by this fno version.",
+                "fno agent session resume: harness {} resume not supported by this fno version.",
                 crate::client_commands::py_repr_str(harness)
             ));
         }
@@ -60,9 +60,10 @@ pub(crate) fn resume_route(
         return match conversion.strategy.as_str() {
             "client-resume" => ResumeRoute::ClientResume,
             "server-resume" => ResumeRoute::ServerResume,
-            "unsupported" => {
-                ResumeRoute::Refused(format!("fno agent resume: {name}: {}", conversion.refusal))
-            }
+            "unsupported" => ResumeRoute::Refused(format!(
+                "fno agent session resume: {name}: {}",
+                conversion.refusal
+            )),
             "keeper-rebind" => {
                 let carries_revival = keeper_carries_revival(contract, harness);
                 if carries_revival {
@@ -73,14 +74,14 @@ pub(crate) fn resume_route(
                     .map(|argv| argv.join(" "))
                     .unwrap_or_else(|_| format!("{harness} interactive_resume"));
                 ResumeRoute::Refused(format!(
-                    "fno agent resume: {name}: the {harness} keeper lane has no proven \
+                    "fno agent session resume: {name}: the {harness} keeper lane has no proven \
                      same-id revival yet ([harness.{harness}.keeper] does not carry \
                      resume_session_id); from a terminal, {form} resumes it by hand"
                 ))
             }
             "host-resume" => ResumeRoute::MuseHostResume,
             strategy => ResumeRoute::Refused(format!(
-                "fno agent resume: {name}: unknown {harness} resume strategy {strategy:?}"
+                "fno agent session resume: {name}: unknown {harness} resume strategy {strategy:?}"
             )),
         };
     }
@@ -93,11 +94,11 @@ pub(crate) fn resume_route(
         ResumeRoute::ClientResume
     } else if has_mux_ref {
         ResumeRoute::Refused(format!(
-            "fno agent resume: {name}: this exited row still records a mux pane; run fno agent resume {name} from a terminal"
+            "fno agent session resume: {name}: this exited row still records a mux pane; run fno agent session resume {name} from a terminal"
         ))
     } else {
         ResumeRoute::Refused(format!(
-            "fno agent resume: {name}: the {harness} resume form is a terminal program and this caller has no terminal; run fno agent resume {name} from a terminal"
+            "fno agent session resume: {name}: the {harness} resume form is a terminal program and this caller has no terminal; run fno agent session resume {name} from a terminal"
         ))
     }
 }
@@ -147,7 +148,7 @@ pub(crate) fn print_resume_command(
     };
     if form_session_id.is_empty() {
         eprintln!(
-            "fno agent resume: agent {} has no recorded session_id for harness {}.",
+            "fno agent session resume: agent {} has no recorded session_id for harness {}.",
             crate::client_commands::py_repr_str(name),
             crate::client_commands::py_repr_str(harness)
         );
@@ -200,7 +201,7 @@ pub(crate) fn print_resume_command(
             eprintln!("{line}");
         } else {
             eprintln!(
-                "fno agent resume: harness {} resume contract is invalid.",
+                "fno agent session resume: harness {} resume contract is invalid.",
                 crate::client_commands::py_repr_str(harness)
             );
         }
@@ -240,7 +241,7 @@ pub(crate) fn print_resume_command(
             Err(reason) => {
                 let reason = reason.lines().next().unwrap_or("re-entry plan unavailable");
                 eprintln!(
-                    "fno agent resume: {reason}; printing the declared contract command only."
+                    "fno agent session resume: {reason}; printing the declared contract command only."
                 );
             }
         }
@@ -253,7 +254,7 @@ pub(crate) fn print_resume_command(
         ) {
             Ok(identity) => identity,
             Err(reason) => {
-                eprintln!("fno agent resume: {reason}; refusing an unattributable resume");
+                eprintln!("fno agent session resume: {reason}; refusing an unattributable resume");
                 return 13;
             }
         }
@@ -275,7 +276,7 @@ pub(crate) fn print_resume_command(
             Ok(argv) => argv,
             Err(_) => {
                 eprintln!(
-                    "fno agent resume: harness {} resume contract is invalid.",
+                    "fno agent session resume: harness {} resume contract is invalid.",
                     crate::client_commands::py_repr_str(harness)
                 );
                 return 13;
