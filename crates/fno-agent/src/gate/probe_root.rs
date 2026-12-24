@@ -9,6 +9,7 @@
 //! the caller said.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -49,25 +50,34 @@ struct Tree {
     canonical: PathBuf,
 }
 
+/// What one [`keep_tree`] scope carries from probe list to probe list.
+#[derive(Default)]
+struct Kept {
+    /// The tree the next [`resolve`] may take over.
+    tree: Option<Tree>,
+    /// The checkouts whose origin this scope already fetched.
+    fetched: HashSet<PathBuf>,
+}
+
 thread_local! {
-    /// The tree the next [`resolve`] may take over. The outer `None` is no
-    /// open [`keep_tree`] scope.
-    static KEPT: RefCell<Option<Option<Tree>>> = const { RefCell::new(None) };
+    /// `None` is no open [`keep_tree`] scope.
+    static KEPT: RefCell<Option<Kept>> = const { RefCell::new(None) };
 }
 
 /// While this lives, the probe lists of this thread take turns in one
-/// temporary tree. Dropping it removes the tree.
+/// temporary tree, and all judge the origin the first one fetched. Dropping it
+/// removes the tree.
 pub(crate) struct KeepTree(());
 
 pub(crate) fn keep_tree() -> KeepTree {
-    KEPT.with(|kept| *kept.borrow_mut() = Some(None));
+    KEPT.with(|kept| *kept.borrow_mut() = Some(Kept::default()));
     KeepTree(())
 }
 
 impl Drop for KeepTree {
     fn drop(&mut self) {
-        let tree = KEPT.with(|kept| kept.borrow_mut().take());
-        drop(tree);
+        let kept = KEPT.with(|kept| kept.borrow_mut().take());
+        drop(kept);
     }
 }
 
@@ -104,7 +114,7 @@ impl Drop for ProbeRoot {
             return;
         };
         let replaced = KEPT.with(|kept| match kept.borrow_mut().as_mut() {
-            Some(slot) => slot.replace(tree),
+            Some(scope) => scope.tree.replace(tree),
             None => Some(tree),
         });
         drop(replaced);
@@ -200,7 +210,12 @@ pub(crate) fn resolve(cwd: &Path) -> ProbeRoot {
         return ProbeRoot::as_given(cwd);
     }
     remove_leftovers(cwd);
-    let state = probe(cwd, true);
+    let fetch = KEPT.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        kept.as_mut()
+            .is_none_or(|scope| scope.fetched.insert(cwd.to_path_buf()))
+    });
+    let state = probe(cwd, fetch);
     // The counts compare the default branch, so they speak for HEAD only
     // when HEAD is that branch; a feature branch checked out in place keeps
     // its own tree.
@@ -211,7 +226,7 @@ pub(crate) fn resolve(cwd: &Path) -> ProbeRoot {
         return ProbeRoot::as_given(cwd);
     }
     let target = format!("origin/{}", state.default);
-    let kept = KEPT.with(|kept| kept.borrow_mut().as_mut().and_then(Option::take));
+    let kept = KEPT.with(|kept| kept.borrow_mut().as_mut().and_then(|s| s.tree.take()));
     if let Some(tree) = kept.filter(|tree| tree.canonical == cwd && tree.reset_to(&target)) {
         return ProbeRoot::in_tree(tree);
     }
