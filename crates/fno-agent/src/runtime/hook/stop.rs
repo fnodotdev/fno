@@ -1254,11 +1254,15 @@ fn evaluate(cwd: &Path, fire: &Fire) -> Verdict {
 
 /// The correction gate (law d-2d9ee096): a turn the user typed that the
 /// classifier reads as a correction or a request must land as a node, a
-/// law, or a code, doc or gate change before this session's turn ends. The
-/// refusal names the turn and the three disposition commands, so the block
-/// carries its own exit. Worker sessions are skipped (their queued turn is
-/// the dispatch prompt, not the operator talking), and an unreadable queue
-/// fails open.
+/// law, or a code, doc or gate change before this session's turn ends in a
+/// tracked project or a governed session. Elsewhere - untracked or
+/// unreadable tracking alike - it blocks only on the first queued turn that
+/// reads as a correction of fno itself ([`crate::correction_detect::about_fno`]):
+/// no machine is an exception, and the decision store never switches the
+/// block on. The refusal names the turn and the disposition commands, so
+/// the block carries its own exit. Worker sessions are skipped (their
+/// queued turn is the dispatch prompt, not the operator talking), and an
+/// unreadable queue fails open.
 fn correction_gate(cwd: &Path, fire: &Fire) -> Option<String> {
     let session = if fire.resolve_harness_id.is_empty() {
         fire.session_id.as_str()
@@ -1281,17 +1285,40 @@ fn correction_gate(cwd: &Path, fire: &Fire) -> Option<String> {
         chrono::Utc::now().timestamp_millis() as f64 / 1000.0,
     )
     .ok()?;
-    let turn = crate::operator_turns::corrections_in(&outcome)
-        .into_iter()
-        .next()?;
+    let tracked = matches!(
+        crate::backlog::tracking::chosen(cwd),
+        crate::backlog::tracking::Choice::On
+    ) || crate::backlog::tracking::governed(
+        home.root(),
+        fire.harness.as_deref().unwrap_or_default(),
+        session,
+        cwd,
+    );
+    let turns = crate::operator_turns::corrections_in(&outcome);
+    let turn = if tracked {
+        turns.into_iter().next()?
+    } else {
+        turns.into_iter().find(|t| t.about_fno)?
+    };
     let law = correction_law(crate::decision_index::default_store_live().ok());
-    Some(format!(
-        "operator turn {} reads as a {} and is undispositioned: \"{}\". {law} Record it with \
-         `fno backlog idea --source-kind operator_request`, `fno backlog capture add`, or \
-         `fno inbox decisions set`, then run `fno inbox user ack {} \
-         --outcome law:<id>|capture:<fu-id>|node:<id>|nothing` before this turn ends.",
-        turn.turn_id, turn.kind, turn.excerpt, turn.turn_id
-    ))
+    if tracked {
+        Some(format!(
+            "operator turn {} reads as a {} and is undispositioned: \"{}\". {law} Record it with \
+             `fno backlog idea --source-kind operator_request`, `fno backlog capture add`, or \
+             `fno inbox decisions set`, then run `fno inbox user ack {} \
+             --outcome law:<id>|capture:<fu-id>|node:<id>|nothing` before this turn ends.",
+            turn.turn_id, turn.kind, turn.excerpt, turn.turn_id
+        ))
+    } else {
+        Some(format!(
+            "operator turn {} reads as a {} about fno itself and is undispositioned: \"{}\". {law} \
+             This project is not tracked, so file nothing unless the user asks. Ack it with \
+             `fno inbox user ack {} --outcome nothing`, record a rule with `fno inbox decisions set` \
+             then ack it, or file a node only if the user asks for one, then ack with \
+             `fno inbox user ack {} --outcome node:<id>` before this turn ends.",
+            turn.turn_id, turn.kind, turn.excerpt, turn.turn_id, turn.turn_id
+        ))
+    }
 }
 
 const CORRECTION_SUBJECT: &str = "user-corrections-are-product-fixes";

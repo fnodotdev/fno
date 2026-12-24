@@ -41,6 +41,12 @@ pub(crate) enum Guard {
     SubagentWorktree,
 }
 
+/// `Guard::RefusalStreak`'s way out in a project that never chose tracking:
+/// [`Refusal::with_way_out`] swaps this in for `contract()`'s default,
+/// which names `fno backlog idea`.
+pub(crate) const REFUSAL_STREAK_WAY_OUT_UNTRACKED: &str =
+    "report the blocker to the user or mail your lead, then move to other work.";
+
 const PRESET_STRICT: &str = "this guard runs only under `guards.preset = \"strict\"`; set `guards.preset = \"standard\"` in .fno/config.toml to stop it.";
 const PRESET_OFF: &str =
     "set `guards.preset = \"off\"` in .fno/config.toml to stop every gatable fno guard.";
@@ -131,6 +137,9 @@ impl Guard {
 pub(crate) struct Refusal {
     guard: Guard,
     why: String,
+    /// Overrides the guard's static `contract().0` way-out line. Only
+    /// `RefusalStreak` sets one today, when its project is untracked.
+    way_out: Option<&'static str>,
 }
 
 impl Refusal {
@@ -138,7 +147,13 @@ impl Refusal {
         Self {
             guard,
             why: why.into(),
+            way_out: None,
         }
+    }
+
+    pub(crate) fn with_way_out(mut self, way_out: &'static str) -> Self {
+        self.way_out = Some(way_out);
+        self
     }
 
     pub(crate) fn guard(&self) -> &'static str {
@@ -149,7 +164,8 @@ impl Refusal {
     /// reason that already carries an `[fno ...]` tag keeps one tag.
     pub(crate) fn render(&self) -> String {
         let why = strip_tag(self.why.trim());
-        let (way_out, override_hint) = self.guard.contract();
+        let (default_way_out, override_hint) = self.guard.contract();
+        let way_out = self.way_out.unwrap_or(default_way_out);
         format!(
             "[fno {}] {why}\nWay out: {way_out}\nOverride: {override_hint}",
             self.guard.tag()

@@ -52,7 +52,11 @@ pub fn run(_args: &[String]) -> i32 {
 pub(super) fn judge_pre(payload: &Value) -> Option<String> {
     let (cwd, session, command) = parts(payload)?;
     let key = shape_key(&cwd, &command);
-    park_reason(&ledger_path(&cwd, &session), now_secs(), &key)
+    let tracked = matches!(
+        crate::backlog::tracking::chosen(&cwd),
+        crate::backlog::tracking::Choice::On
+    );
+    park_reason(&ledger_path(&cwd, &session), now_secs(), &key, tracked)
 }
 
 /// A stop that returned `ask` leaves its shape and guards here. PostToolUse
@@ -356,8 +360,9 @@ fn record_at(path: &Path, now: u64, key: &str, failed: bool, digest: &str, previ
 }
 
 /// The park verdict: a receipt when the shape's live streak sits at the
-/// threshold, otherwise None.
-fn park_reason(path: &Path, now: u64, key: &str) -> Option<String> {
+/// threshold, otherwise None. `tracked` names `fno backlog idea` only in a
+/// project that chose tracking; the parking itself does not change.
+fn park_reason(path: &Path, now: u64, key: &str, tracked: bool) -> Option<String> {
     let entries = load(path);
     let entry = entries.get(key)?;
     let count = entry.get("count").and_then(Value::as_u64)?;
@@ -369,8 +374,13 @@ fn park_reason(path: &Path, now: u64, key: &str) -> Option<String> {
         .get("preview")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    let way_out = if tracked {
+        "Park the action: file the blocker (`fno backlog idea \"<what is blocked and why>\"`) or mail your lead (`fno mail send <lead>`), then move to other work."
+    } else {
+        "Park the action: report the blocker to the user or mail your lead, then move to other work."
+    };
     Some(format!(
-        "[fno refusal-streak] `{preview_text}` already failed with the identical result {count} times in this session; the third unchanged attempt is parked. Retrying it cannot succeed while the answer stays identical. Park the action: file the blocker (`fno backlog idea \"<what is blocked and why>\"`) or mail your lead (`fno mail send <lead>`), then move to other work. A changed command is judged fresh."
+        "[fno refusal-streak] `{preview_text}` already failed with the identical result {count} times in this session; the third unchanged attempt is parked. Retrying it cannot succeed while the answer stays identical. {way_out} A changed command is judged fresh."
     ))
 }
 
