@@ -593,6 +593,54 @@ fn next_action_names_the_fix_on_a_refused_blocker() {
     );
 }
 
+/// Pins pr.md's quoted "held: checks are red" prefix against the real
+/// detail text, through the one const both the gate and this test read.
+/// A change to that text breaks this test before it can go stale in prose.
+#[test]
+fn held_red_ci_detail_matches_what_pr_md_names() {
+    assert!(crate::gate::authorized_merge::RED_CI_HELD_DETAIL.starts_with("checks are red"));
+}
+
+/// The durable-grant lane's red-CI blocker composes to a held line naming
+/// the real detail text, the line pr.md's step 3a routes to check.md.
+#[test]
+fn next_action_on_held_red_ci_names_the_real_detail() {
+    let inputs = green_pr_inputs(json!({
+        "outcome": "held",
+        "blockers": [{
+            "code": "ci_red",
+            "class": "held",
+            "detail": crate::gate::authorized_merge::RED_CI_HELD_DETAIL,
+        }],
+    }));
+    let (_, payload, _) = crate::pr_status::compose::compose_payload(&inputs);
+    assert_eq!(
+        payload["next_action"].as_str(),
+        Some("held: checks are red; the healer or the worker owns the next push")
+    );
+}
+
+/// The interactive lane's red-CI blocker is refused, not held, and composes
+/// to a "fix: " line. That bullet already names the one fix to make, which
+/// means reading the failing check first - the same investigation check.md
+/// would run, with no exception needed for this branch.
+#[test]
+fn next_action_on_refused_red_ci_names_the_fix_to_investigate() {
+    let inputs = green_pr_inputs(json!({
+        "outcome": "held",
+        "blockers": [{
+            "code": "ci_red",
+            "class": "refused",
+            "detail": crate::gate::authorized_merge::RED_CI_REFUSED_DETAIL,
+        }],
+    }));
+    let (_, payload, _) = crate::pr_status::compose::compose_payload(&inputs);
+    assert_eq!(
+        payload["next_action"].as_str(),
+        Some("fix: checks are red; a red head never merges")
+    );
+}
+
 /// A clear receipt on a green, settled, non-terminal PR: next_action is the
 /// merge command itself, never prose - Ship runs it rather than reading it.
 #[test]
