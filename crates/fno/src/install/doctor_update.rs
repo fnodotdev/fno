@@ -22,7 +22,9 @@ use serde_json::Value;
 
 use crate::digest_overlay::fno_agent_bin;
 use crate::model_catalog::state_dir;
-use crate::self_identity::{resolve_self_identity, OwnedDisposition};
+use crate::self_identity::{
+    resolve_self_identity, resolve_session_harness_ambient, OwnedDisposition,
+};
 
 /// The deployed pair: the `fno-agent` client and the `fno` image, two
 /// crates, two bins. They MUST stay a coherent same-build set in every
@@ -892,7 +894,7 @@ fn stopped_by_hold(dry_run: bool) -> bool {
     let env = |name: &str| std::env::var(name).ok();
     let caller = resolve_self_identity(&env, None, None, &registry);
     let person = caller.disposition == OwnedDisposition::Empty
-        && caller.harness.is_none()
+        && resolve_session_harness_ambient().is_none()
         && std::io::stdin().is_terminal();
     match hold_gate(&answer, person) {
         HoldGate::Run => false,
