@@ -36,6 +36,8 @@ pub mod mux_link;
 pub mod observe;
 #[cfg(feature = "app")]
 pub mod org_root;
+#[cfg(feature = "web")]
+mod phone;
 #[cfg(feature = "app")]
 pub(crate) mod screen;
 #[cfg(feature = "web")]

@@ -5255,18 +5255,11 @@ mod tests {
         // A fake renderer that refuses the way the style gate does: a nonzero
         // exit with a stderr line. FNO_BIN is the seam prepare_pane_bytes
         // already exposes for a test or a split install.
-        let script = std::env::temp_dir().join(format!(
-            "fno-fake-renderer-{}-{}.sh",
-            std::process::id(),
-            line!()
-        ));
-        std::fs::write(
-            &script,
+        let script = crate::write_exec_stub(
+            &std::env::temp_dir(),
+            &format!("fno-fake-renderer-{}-{}.sh", std::process::id(), line!()),
             "#!/bin/sh\necho 'pane send refused: rule 1' >&2\nexit 1\n",
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let fno_bin_guard_lock = FNO_BIN_GUARD.lock().unwrap_or_else(|p| p.into_inner());
         let payload = b"you should fix this; it breaks.".to_vec();
         let send_cmd = |raw: bool| PaneCmd::Send {
