@@ -133,18 +133,22 @@ pub fn render_wait_done(
     let pane_exited = matches!(outcome, WaitOutcome::PaneExited);
     let (exit_status, exit_code) = pane_exit_fields(exit_detail);
     if json {
-        let mut obj = serde_json::json!({ "outcome": word });
+        let mut obj = serde_json::Map::new();
+        obj.insert("outcome".to_string(), serde_json::json!(word));
         if let WaitOutcome::CommandDone { exit } = outcome {
-            obj["exit"] = serde_json::json!(exit);
+            obj.insert("exit".to_string(), serde_json::json!(exit));
         }
         if pane_exited {
-            obj["exit_status"] = serde_json::json!(exit_status);
-            obj["exit_code"] = serde_json::json!(exit_code);
+            obj.insert("exit_status".to_string(), serde_json::json!(exit_status));
+            obj.insert("exit_code".to_string(), serde_json::json!(exit_code));
         }
         if degraded {
-            obj["degraded"] = serde_json::json!("no OSC 133 markers; settled by quiet/timeout");
+            obj.insert(
+                "degraded".to_string(),
+                serde_json::json!("no OSC 133 markers; settled by quiet/timeout"),
+            );
         }
-        println!("{obj}");
+        println!("{}", serde_json::Value::Object(obj));
     } else if pane_exited {
         match exit_code {
             Some(code) => println!("{word} ({exit_status} {code})"),
