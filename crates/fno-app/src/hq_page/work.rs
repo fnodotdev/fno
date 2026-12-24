@@ -344,10 +344,10 @@ fn line(
         }
     };
     let about = about.into_iter().flatten().collect::<Vec<_>>().join(" · ");
-    let title = ui::cut_words(title, cells);
+    // Prose is not mono, so the paint cuts it where its own room ends.
     let title = match row {
-        Row::Question(_) => super::prose(title, &p),
-        Row::Node(_) => ui::text(title, Role::Body, &p),
+        Row::Question(_) => super::prose(title.to_string(), &p).w_full().truncate(),
+        Row::Node(_) => ui::text(ui::cut_words(title, cells), Role::Body, &p),
     };
     let item = row.item();
     let id = match &item {

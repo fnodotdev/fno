@@ -24,9 +24,6 @@ use fno::app_api::lattice::LatticeState;
 /// the ground at the center.
 const HUB_GLOW: f32 = 0.34;
 const WRITING_GLOW: f32 = 0.50;
-/// The hub glow's radius, in a wide map and a narrow one.
-const HUB_GLOW_R: f32 = 58.0;
-const HUB_GLOW_NARROW_R: f32 = 36.0;
 
 /// The agents on live machines, with the machines they index into.
 pub(super) struct Fleet {
@@ -252,7 +249,7 @@ pub(super) fn legend(root: &Root, fleet: &Fleet, width: f32) -> Div {
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(16.0))
+        .gap(px(if width < WIDE { 12.0 } else { 16.0 }))
         .px(px(20.0));
     if fleet.agents.is_empty() {
         return out;
@@ -282,6 +279,18 @@ pub(super) fn legend(root: &Root, fleet: &Fleet, width: f32) -> Div {
             div()
                 .flex_none()
                 .child(format!("{hidden} {names} hidden{how}")),
+        );
+    }
+    if fleet.agents.iter().any(|a| a.asks) {
+        let mark = div().text_color(rgb(p.warn)).child("◆");
+        out = out.child(
+            div()
+                .flex_none()
+                .flex()
+                .flex_row()
+                .gap(px(6.0))
+                .child(mark.text_size(px(9.0)))
+                .child("asks you"),
         );
     }
     if width < WIDE {
@@ -353,8 +362,7 @@ impl Paint {
         window.paint_layer(|window| {
             for hub in &scene.hubs {
                 let (radius, peak) = match hub.kind {
-                    HubKind::Project if scene.w >= WIDE => (HUB_GLOW_R, HUB_GLOW),
-                    HubKind::Project => (HUB_GLOW_NARROW_R, HUB_GLOW),
+                    HubKind::Project => (scene::hub_glow(scene.w), HUB_GLOW),
                     HubKind::Machine(_) => (hub.r * 3.0, HUB_GLOW * 0.45),
                     HubKind::Epic => continue,
                 };

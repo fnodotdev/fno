@@ -80,7 +80,11 @@ enum Shown {
 
 fn shown(root: &Root) -> Vec<Shown> {
     match root.board.fleet() {
-        Some(fleet) => fleet.machines.iter().map(machine).collect(),
+        Some(fleet) => {
+            // The rings stay together: a machine that is gone has only words.
+            let (live, gone): (Vec<_>, Vec<_>) = fleet.machines.iter().partition(|m| m.fresh);
+            live.into_iter().chain(gone).map(machine).collect()
+        }
         None if root.board.read_yet() => Vec::new(),
         None => vec![Shown::Reading],
     }

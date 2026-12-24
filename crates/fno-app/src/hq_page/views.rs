@@ -164,7 +164,7 @@ pub(crate) fn subway(agents: &[MapAgent], hosts: &[String], f: &Frame) -> Scene 
             kind: HubKind::Machine(m),
         })
         .collect();
-    settle(&mut at, &scene.hubs, f);
+    settle(&mut at, &scene.hubs, f, 0.0);
     scene.dots = dots(agents, &at);
     let fixed = line_names(&ends, wide, f);
     name_all(&mut scene, agents, fixed, hosts.to_vec(), Vec::new(), f);
