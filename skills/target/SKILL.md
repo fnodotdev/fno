@@ -28,13 +28,13 @@ When `$CODEX_THREAD_ID` is nonblank, before any routing or work, Print exactly o
 ## The spine (happy path - read this first)
 
 ```
-resolve node  →  fno do target start <node>   worktree off origin/main + claim + init prints the orienter
-              →  Step 0 (only if STALE)     orienter says boundary-reconcile: STALE -> read blocker diffs, append landed-facts sections
+resolve node  →  fno do target start <node>   worktree off origin/main + claim + init; its receipt ends with owed: and next:
+              →  Step 0 (only if STALE)     receipt says boundary-reconcile: STALE -> read blocker diffs, append landed-facts sections
               →  premises                   load fno:verify-footnotes; write a verdict per premise under ## Premises in the plan (pr create refuses without it)
               →  investigate                settle each open `- [ ]` unknown in the plan, append `chosen:` under ## Routes
               →  prior-work search          fno backlog find "<topic>" (the graph spans projects) + the sibling plans under the project's plans dir; prints matches; a read, never a gate
               →  implement                  edit the plan; atomic commits as you go
-              →  validate                    cargo fmt --check, bash scripts/ci/check-file-budget.sh, fno doctor lint style  (no local build or test pre-push; CI builds and tests - decision D3323)
+              →  validate                    cargo fmt --check, bash scripts/ci/check-file-budget.sh, fno doctor lint style  (the receipt's tests: line says where tests run)
               →  docs step                   fno do docs surface --diff-base origin/main; a non-empty list is a user-facing change, so run the docs step (references/docs-step.md) before review; the ship phase puts `Docs: fno-web#<n>` in the PR body
               →  review                      /fno:review <size> --comment on local HEAD, in this session (held; posts when the PR opens); a named config.review.reviewers entry replaces this step - run its invocation, then emit
               →  fix + re-review             only when the round raised findings; one clean round is enough
@@ -46,7 +46,7 @@ The fno skills ship together. At each moment in `references/toolbag.md` (a red t
 
 A person's own skill joins the loop as a registered reviewer: `references/own-skills.md`.
 
-When a backlog node or plan is already bound, that is the whole job. `fno do target start` prints an orientation report (node, worktree, tests, `done-when`). Read it and go. Each phase and branch below names its reference.
+When a backlog node or plan is already bound, that is the whole job. `fno do target start` prints a receipt on every start. `owed:` lists what is still open, and `next:` names one action. Do that action. `fno do target status` prints it again. Each phase and branch below names its reference.
 
 **Which path you are on is a READ, not a guess** - dispatch off the node's real state (`fno backlog get <id>`), never self-classification:
 
@@ -83,7 +83,7 @@ Environment-specific traps that defy reasonable assumptions. Read these before y
 
 - **`fno doctor test`, not bare `pytest`.** `fno doctor test [paths...]` pins the worktree `PYTHONPATH`, bypasses the rtk tee wrapper, and returns the real exit code. Bare `pytest` in a worktree imports the wrong `fno` and can report a false green; `cmd | tail` masks the real `$?`.
 - **Read the RESOLVED `auto_merge_approved` from the manifest, never `fno config get auto_merge`.** Init folds config with this run's modifiers. `/target bg` injects `--no-merge` by default. The raw config tells you to merge against an explicit per-run prohibition.
-- **`git checkout -- <file>` destroys uncommitted work** and is NOT stash-recoverable. In a stale-base worktree, `git add -A` can revert an unmerged merge - stage named files, never `-A`.
+- **`git checkout -- <file>` destroys uncommitted work** and is NOT stash-recoverable.
 
 ## When another node costs you time
 
