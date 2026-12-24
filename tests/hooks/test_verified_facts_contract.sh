@@ -40,6 +40,10 @@ out="$(HOME="$HOME_DIR" FNO_AGENT_HOME="$HOME_DIR/agents" FNO_HOME="$HOME_DIR/fn
 PROJECT_DIR="$HOME_DIR/project"
 mkdir -p "$PROJECT_DIR/.fno"
 printf '[project]\nid = "demo"\n' >"$PROJECT_DIR/.fno/config.toml"
+# The tracked section requires a joined session (the stub's own rule), so
+# this one joins the ordinary way first.
+mkdir -p "$HOME_DIR/agents/sessions/claude/verified-facts-contract-tracked"
+: >"$HOME_DIR/agents/sessions/claude/verified-facts-contract-tracked/joined"
 tracked_out="$(cd "$PROJECT_DIR" && HOME="$HOME_DIR" FNO_AGENT_HOME="$HOME_DIR/agents" FNO_HOME="$HOME_DIR/fno" \
     CLAUDE_CODE_SESSION_ID=verified-facts-contract-tracked \
     CLAUDE_PLUGIN_ROOT="$ROOT" bash "$HOOK" </dev/null)"

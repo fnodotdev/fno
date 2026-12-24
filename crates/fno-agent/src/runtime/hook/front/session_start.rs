@@ -125,11 +125,17 @@ pub(super) fn using_fno(event: &str, join: bool, trigger: &str, raw: &str) -> i3
         let shows = harness == "codex"
             || (harness == "claude" && env_nonempty("CLAUDE_CODE_SESSION_ID").is_some());
         let start = shows && !join && !compacted && event == "SessionStart";
-        if start && env_nonempty("FNO_RUN_GROUP").is_none() && install_line_due() {
-            emit_line(&serde_json::json!({"systemMessage": install_line(&harness)}).to_string());
-            return 0;
-        }
+        // The install line only stands in for a stub that has nothing else
+        // to say: a real tracked-text delivery must never be clobbered by
+        // the one-time install line just because both became due on the
+        // same call.
         if tracked_text.is_none() {
+            if start && env_nonempty("FNO_RUN_GROUP").is_none() && install_line_due() {
+                emit_line(
+                    &serde_json::json!({"systemMessage": install_line(&harness)}).to_string(),
+                );
+                return 0;
+            }
             return noop();
         }
     }
@@ -312,9 +318,12 @@ fn tracked_wrap(addition: &str) -> String {
 /// already-taught session pays no extra read. `compacted` forces due the
 /// way the stub's own `preamble_due_now` does: opencode, pi and agy
 /// transcripts carry no boundary shape the stamp could read otherwise.
-/// Stamps taught only when something was actually delivered, so a session
-/// that starts untracked and later turns governed or tracked still gets
-/// the section then, instead of finding the stamp already spent on nothing.
+/// Stamps taught only when the choice has settled AND delivered (On, or Off
+/// with a governed session), never on Unreadable. Either an unsettled Off or
+/// an unresolved Unreadable leaves the stamp alone, so a session that starts
+/// untracked and later turns governed or tracked, or whose broken config
+/// gets fixed mid-session, still gets the section then, instead of finding
+/// the stamp already spent on a state that has since moved on.
 fn tracked_section(
     root: &Path,
     harness: &str,
@@ -351,7 +360,17 @@ fn tracked_section(
     let governed = crate::backlog::tracking::governed(home.root(), harness, sid, &cwd);
     let guide = std::fs::read_to_string(root.join(crate::whoami::GUIDE_REL)).unwrap_or_default();
     let addition = tracked_addition(&choice, governed, &guide);
-    if addition.is_some() {
+    // Stamp only on a SETTLED choice that actually delivered: On always
+    // qualifies, Off qualifies only when governed delivered it. Unreadable
+    // never stamps, governed or not - the read itself is unresolved, and a
+    // stamp here would block the correct delivery once the config is fixed,
+    // the same failure class finding 1 named for Off.
+    let settled_delivery = match choice {
+        crate::backlog::tracking::Choice::On => true,
+        crate::backlog::tracking::Choice::Off => governed,
+        crate::backlog::tracking::Choice::Unreadable(_) => false,
+    };
+    if settled_delivery {
         crate::mail_teach::lesson_due_at(
             home.root(),
             crate::mail_teach::Lesson::TrackedWork,

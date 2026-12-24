@@ -116,7 +116,7 @@ A harness can also launch its own way. The [native launch table](../../docs/HARN
 
 ## Relay compression contract
 
-Agent-authored `fno mail send`, `fno mail reply`, `fno mux pane send` are handoffs: 80 words or fewer, outcome, reason, next action. Keep terms, commands, errors, numbers, negation exact. A stop, resume or scope change starts the body with `control:`. A format the user asks for wins. A tracked or governed session gets this text alongside `## Tracked work`'s own. This is its own topic, so a reader who needs only the mail contract, such as `skills/mail/SKILL.md`, never lands on the filing rule above.
+Agent-authored `fno mail send`, `fno mail reply`, `fno mux pane send` are handoffs: 80 words or fewer, outcome, reason, next action. Keep terms, commands, errors, numbers, negation exact. A stop, resume or scope change starts the body with `control:`. A format the user asks for wins.
 
 ## Turn tracking on
 

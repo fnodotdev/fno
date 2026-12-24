@@ -149,14 +149,20 @@ fn tracked_addition_fires_only_chosen_or_governed_ac2_hp_err() {
 #[test]
 fn tracked_addition_names_an_unreadable_config_without_settling_on_or_off() {
     use crate::backlog::tracking::Choice;
+    let guide = "# g\n\npre\n\n## Tracked work\n\nSave the node.\n\n## Other\n\nignored\n";
     let path = PathBuf::from("/repo/.fno/config.toml");
-    let line = tracked_addition(&Choice::Unreadable(path.clone()), false, "# g\n").expect("line");
+    let line = tracked_addition(&Choice::Unreadable(path.clone()), false, guide).expect("line");
     assert!(line.contains(&path.display().to_string()), "{line}");
     assert!(line.contains("Tell the user"), "{line}");
-    // Governed does not override an unreadable config either: it is a
-    // visible miss, never a guessed On.
-    let line = tracked_addition(&Choice::Unreadable(path), true, "# g\n").expect("line");
+    // An ungoverned session never gets the section on an unreadable config -
+    // it is a visible miss, never a guessed On.
+    assert!(!line.contains("Save the node."), "{line}");
+    // Finding 6 (scarlett's review of PR 1747): governed wins. A governed
+    // session with a broken config gets BOTH the section and the warning,
+    // never the warning alone.
+    let line = tracked_addition(&Choice::Unreadable(path), true, guide).expect("line");
     assert!(line.contains("Tell the user"), "{line}");
+    assert!(line.contains("Save the node."), "{line}");
 }
 
 #[test]

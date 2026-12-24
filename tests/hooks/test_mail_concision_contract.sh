@@ -13,10 +13,12 @@ grep -Fq 'fno mux pane send' "$MAIL_SKILL"
 grep -Fq "80 words or fewer" "$MAIL_SKILL"
 grep -Fq "Keep technical terms" "$MAIL_SKILL"
 
-# The one other home is GUIDE.md's "## Tracked work" section: the stub
-# (skills/using-fno/SKILL.md) dropped its own copy, so a tracked session
-# reads this one instead.
-grep -Fq '**Relay compression contract.**' "$GUIDE"
+# The one other home is GUIDE.md's own "## Relay compression contract"
+# topic: the stub (skills/using-fno/SKILL.md) dropped its copy, so a
+# tracked session reads this one instead (concatenated with "## Tracked
+# work" at delivery time, but addressable on its own for a reader like
+# skills/mail/SKILL.md that needs only the relay contract).
+grep -Fq '## Relay compression contract' "$GUIDE"
 grep -Fq 'fno mux pane send' "$GUIDE"
 grep -Fq "80 words or fewer" "$GUIDE"
 grep -Fq "Keep terms, commands, errors, numbers, negation exact" "$GUIDE"
@@ -34,12 +36,14 @@ unjoined="$(CLAUDE_CODE_SESSION_ID=s1 CLAUDE_PLUGIN_ROOT="$ROOT" bash "$HOOK" </
 [[ "$unjoined" == "{}" ]] || { echo "an unjoined session got a preamble: $unjoined"; exit 1; }
 
 # A managed project (project.id set): the tracked-work section, carrying the
-# relay contract, arrives even on a session that never joined. A fresh
-# session id (s2, not s1) keeps its own once-per-session TrackedWork stamp
-# from colliding with the untracked read above.
+# relay contract, arrives for a joined session. A fresh session id (s2, not
+# s1) keeps its own once-per-session TrackedWork stamp from colliding with
+# the untracked read above; the tracked section requires a joined session
+# (the stub's own rule), so s2 joins the ordinary way first.
 PROJECT_DIR="$HOME_DIR/project"
 mkdir -p "$PROJECT_DIR/.fno"
 printf '[project]\nid = "demo"\n' >"$PROJECT_DIR/.fno/config.toml"
+mkdir -p "$FNO_AGENT_HOME/sessions/claude/s2" && printf 'command' >"$FNO_AGENT_HOME/sessions/claude/s2/joined"
 (cd "$PROJECT_DIR" && CLAUDE_CODE_SESSION_ID=s2 CLAUDE_PLUGIN_ROOT="$ROOT" bash "$HOOK" </dev/null) | python3 -c '
 import json
 import sys

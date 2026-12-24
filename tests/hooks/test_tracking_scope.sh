@@ -317,13 +317,18 @@ assert_tracked_case() { # name setup_fn [pre_untracked]
     # Finding 1 (scarlett's review of PR 1747): a session that starts
     # untracked and only later turns governed must still get the filing
     # rule, not find the once-per-session stamp already spent on nothing.
-    # Exercise that transition for real, before the trigger that turns this
-    # session governed or tracked ever runs.
+    # Join the ordinary way first (a bare "command" marker, same shape as
+    # "mail then Target" in the reviewer's own wording - joined, but not
+    # yet governed) so this SessionStart
+    # actually reaches the tracked_section/tracked_addition read instead of
+    # returning at the unjoined early-exit - an unjoined pre-check would
+    # pass trivially whether or not finding 1's fix is even present.
     if [[ -n "$pre_untracked" ]]; then
+        write_marker "$sbx" "$sid" "command"
         local pre_out
         pre_out="$(run_session_start "$sbx" "$repo" "$sid")"
         assert_no_filing_text "$name" "the pre-trigger SessionStart" "$pre_out"
-        pass "$name: starts untracked with no filing order before the trigger"
+        pass "$name: starts joined-but-untracked with no filing order before the trigger"
     fi
 
     "$setup_fn" "$sbx" "$repo" "$sid"

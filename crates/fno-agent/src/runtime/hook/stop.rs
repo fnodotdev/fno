@@ -1166,6 +1166,14 @@ fn detect_harness(transcript_path: &str, has_codex_turn: bool) -> Option<String>
     .filter(|(e, _)| std::env::var_os(e).is_some_and(|v| !v.is_empty()))
     .map(|(_, n)| *n)
     .collect();
+    // A codex process started from inside a claude shell inherits
+    // CLAUDE_CODE_SESSION_ID alongside its own CODEX_THREAD_ID. By this
+    // point the transcript-path check above already ruled out a
+    // corroborating claude transcript, so CODEX_THREAD_ID's own presence
+    // settles it rather than reading two markers as a disagreement.
+    if present.contains(&"codex") {
+        return Some("codex".to_string());
+    }
     match present[..] {
         [one] => Some(one.to_string()),
         [] if has_codex_turn => Some("codex".to_string()),

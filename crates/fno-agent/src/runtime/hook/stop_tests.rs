@@ -947,3 +947,21 @@ fn an_untracked_project_blocks_only_on_a_turn_about_fno() {
     std::env::remove_var("FNO_OPERATOR_CAPTURE_DIR");
     std::env::remove_var("FNO_AGENT_HOME");
 }
+
+#[test]
+fn detect_harness_prefers_codex_when_a_claude_shell_env_var_rides_along() {
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _codex = crate::claims::EnvVarGuard::set("CODEX_THREAD_ID", "codex-thread-1");
+    // A codex process started from inside a claude shell inherits this one
+    // too: both markers present, no claude transcript to corroborate it.
+    let _claude = crate::claims::EnvVarGuard::set("CLAUDE_CODE_SESSION_ID", "claude-sess-1");
+    let _gemini = crate::claims::EnvVarGuard::unset("GEMINI_SESSION_ID");
+    let _fno_harness = crate::claims::EnvVarGuard::unset("FNO_HARNESS");
+    assert_eq!(
+        detect_harness("", false),
+        Some("codex".to_string()),
+        "codex's own thread id must settle it, not read as two disagreeing markers"
+    );
+}

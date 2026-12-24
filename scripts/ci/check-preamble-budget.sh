@@ -446,23 +446,27 @@ for path in "${FILES[@]}"; do
   fi
 done
 
-# The tracked-section cap: `## Tracked work` in skills/using-fno/GUIDE.md is
-# the text session_start.rs injects whole into a tracked or governed
-# session, behind its own due stamp rather than the stub's always-loaded
-# budget above. A section over 1000 bytes reopens the same growth risk
+# The tracked-section cap: `## Tracked work` plus `## Relay compression
+# contract` in skills/using-fno/GUIDE.md is the text session_start.rs's
+# guide_tracked_text concatenates and injects whole into a tracked or
+# governed session, behind its own due stamp rather than the stub's
+# always-loaded budget above. The two sum under one cap because they are
+# delivered together; over 1000 bytes combined reopens the same growth risk
 # STUB_CEILING_BYTES holds shut for the stub itself. One-sided: 1000 is the
 # contract, not a measured ceiling.
 TRACKED_CEILING_BYTES=1000
 GUIDE_PATH="$REPO_ROOT/skills/using-fno/GUIDE.md"
 if [[ -f "$GUIDE_PATH" ]]; then
-  tracked_section_bytes=$(awk '
-    /^## Tracked work$/ { found=1; print; next }
-    found && /^## / { exit }
-    found { print }
-  ' "$GUIDE_PATH" | LC_ALL=C wc -c)
-  tracked_section_bytes=$((tracked_section_bytes))
+  guide_section_bytes() { # heading
+    awk -v heading="$1" '
+      $0 == heading { found=1; print; next }
+      found && /^## / { exit }
+      found { print }
+    ' "$GUIDE_PATH" | LC_ALL=C wc -c
+  }
+  tracked_section_bytes=$(( $(guide_section_bytes "## Tracked work") + $(guide_section_bytes "## Relay compression contract") ))
   if [[ "$tracked_section_bytes" -gt "${TRACKED_CEILING_BYTES:-1000}" ]]; then
-    echo "check-preamble-budget: skills/using-fno/GUIDE.md's ## Tracked work section is ${tracked_section_bytes} bytes over its ${TRACKED_CEILING_BYTES:-1000}-byte cap. Trim the section; it is injected whole into every tracked or governed session." >&2
+    echo "check-preamble-budget: skills/using-fno/GUIDE.md's ## Tracked work plus ## Relay compression contract sections sum to ${tracked_section_bytes} bytes, over their combined ${TRACKED_CEILING_BYTES:-1000}-byte cap. Trim the sections; both are injected whole into every tracked or governed session." >&2
     exit 1
   fi
 fi
