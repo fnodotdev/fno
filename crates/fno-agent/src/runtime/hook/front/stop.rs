@@ -1289,6 +1289,16 @@ fn operator_capture_nudge(args: &[String]) -> i32 {
             return 0;
         }
     }
+    // Only a project that chose tracking gets the nudge. Never `governed`
+    // here: the Claude SessionStart pass is cached by folder for a day, so
+    // a governed run's text would wrongly replay into the next ordinary
+    // session on that machine. The Stop block still covers a governed run.
+    if !matches!(
+        crate::backlog::tracking::chosen(&super::cwd()),
+        crate::backlog::tracking::Choice::On
+    ) {
+        return 0;
+    }
     // The payload names this session and its transcript, so the read never
     // rests on the ambient identity a hook process may lack.
     let transcript = payload.transcript_path.clone().unwrap_or_default();

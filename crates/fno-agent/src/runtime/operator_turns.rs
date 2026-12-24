@@ -489,6 +489,10 @@ pub(crate) struct CorrectionTurn {
     /// `correct`, `reject` or `request`: the read the gate names.
     pub(crate) kind: &'static str,
     pub(crate) excerpt: String,
+    /// [`crate::correction_detect::about_fno`] read against the turn's full
+    /// text, never the excerpt: the gate in an untracked project blocks
+    /// only on this.
+    pub(crate) about_fno: bool,
 }
 
 /// The queued turns the classifier reads as a correction or a request: the
@@ -517,6 +521,7 @@ pub(crate) fn corrections_in(outcome: &QueueOutcome) -> Vec<CorrectionTurn> {
                 turn_id: turn.turn_id.clone(),
                 kind,
                 excerpt: turn.excerpt.clone(),
+                about_fno: crate::correction_detect::about_fno(&turn.text),
             })
         })
         .collect()

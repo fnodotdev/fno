@@ -14,6 +14,7 @@ pub mod bg_process_guard;
 pub mod bin_install_guard;
 pub mod broad_kill_guard;
 pub mod buddy_statusline;
+pub mod correction_gate;
 pub mod diff_budget;
 pub mod edit_integrity;
 pub mod front;
