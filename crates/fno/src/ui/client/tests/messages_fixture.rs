@@ -964,15 +964,26 @@ async fn message_body_paints_inline_bold_and_code_without_marks() {
         ],
         "system": {}, "channels": [], "announcements": [], "unreadable": 0,
     }));
-    let rows = b.chat_rows("s1");
-    let preview = rows
-        .iter()
-        .find_map(|row| match row {
-            super::super::messages_view::ChatRow::Thread { last, .. } => Some(last.as_str()),
-            _ => None,
-        })
-        .expect("chat preview");
-    assert_eq!(preview, "Settings: use fno doctor now");
+    b.sel_agent = Some("s1".into());
+    let row = b
+        .chats_column(80)
+        .into_iter()
+        .find(|line| line.text.contains("Settings:"))
+        .expect("chat preview row");
+    assert!(!row.text.contains("**") && !row.text.contains('`'));
+    assert!(
+        row.text.ends_with("Settings: use fno doctor now"),
+        "{:?}",
+        row.text
+    );
+    let role_at = |span: &str| {
+        let byte = row.text.find(span).expect("preview span");
+        row.roles[row.text[..byte].chars().count()]
+    };
+    assert_eq!(role_at("Settings:"), TextStyle::Title);
+    assert_eq!(role_at("fno doctor"), TextStyle::Badge);
+    assert_eq!(role_at(" use"), TextStyle::Meta);
+    assert_eq!(role_at(" \u{b7} "), TextStyle::Meta);
     b.sel_thread = Some("chat-md".into());
     let (lines, _) = b.thread_lines(50);
     let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
