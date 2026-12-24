@@ -35,14 +35,26 @@ pub const SUBMIT_SETTLE: Duration = Duration::from_millis(fno::app_api::CR_SETTL
 /// How long a stream may send nothing before the view says it is empty.
 pub const EMPTY_AFTER: Duration = Duration::from_secs(2);
 
-/// What a mail send that is refused or outrun by a chat switch falls back
-/// to: the same paste-then-Enter `deliver_feedback` takes directly.
+/// What a definitely refused mail send falls back to: the same
+/// paste-then-Enter `deliver_feedback` takes directly. Kept across a park
+/// and restore (see [`Parked`]), so a verdict delayed past a chat switch
+/// still has it.
 pub struct MailFallback {
     pub pane: u64,
     pub identity: String,
     pub link: Link,
     pub text: String,
     pub harness: String,
+}
+
+/// One session parked mid-visit: its conversation, and the composer's own
+/// send state, both restored together on a return so a send outrun by a
+/// park and restore keeps the fallback its own eventual reply needs.
+#[derive(Default)]
+pub struct Parked {
+    pub conv: Conversation,
+    pub mail: Option<MailState>,
+    pub mail_fallback: Option<MailFallback>,
 }
 
 /// What the stream thread hands the window.
@@ -191,7 +203,9 @@ pub struct Chat {
     pub key: Option<SessionKey>,
     pub conv: Conversation,
     /// Every other session read this run, so a refocus resumes, never replays.
-    pub parked: HashMap<SessionKey, Conversation>,
+    /// Its own pending send rides along, so a mail send outrun by a park and
+    /// restore still has its fallback when the verdict lands.
+    pub parked: HashMap<SessionKey, Parked>,
     pub stream: Option<Stream>,
     pub closed: Option<Closed>,
     pub opened_at: Instant,
@@ -244,13 +258,17 @@ impl Default for Chat {
 }
 
 impl Chat {
-    /// Show `key`, parking the conversation shown now.
+    /// Show `key`, parking the session shown now with its own send state.
     pub fn switch(&mut self, key: Option<SessionKey>, project: &str) {
-        let conv = key
+        let restored = key
             .as_ref()
             .and_then(|k| self.parked.remove(k))
             .unwrap_or_default();
-        let old = std::mem::replace(&mut self.conv, conv);
+        let old = Parked {
+            conv: std::mem::replace(&mut self.conv, restored.conv),
+            mail: std::mem::replace(&mut self.mail, restored.mail),
+            mail_fallback: std::mem::replace(&mut self.mail_fallback, restored.mail_fallback),
+        };
         if let Some(old_key) = self.key.take() {
             self.parked.insert(old_key, old);
         }
@@ -264,10 +282,6 @@ impl Chat {
         self.sheet = None;
         self.pick = 0;
         self.pending.clear();
-        // A parked chat carries no partial send: a late reply for it is
-        // dropped by the session-id check in `on_hq`, never replayed here.
-        self.mail = None;
-        self.mail_fallback = None;
         self.opened_at = Instant::now();
         self.list.reset(self.conv.items.len());
     }

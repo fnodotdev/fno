@@ -35,7 +35,20 @@ pub enum Reply {
     /// The chat composer's mail-door send verdict for session `to`, echoed
     /// back so a reply for a chat the window has since left is dropped
     /// rather than applied to whatever chat now shows.
-    ChatMailed { to: String, ok: bool, text: String },
+    ChatMailed {
+        to: String,
+        outcome: ChatMailOutcome,
+    },
+}
+
+/// A chat composer mail send's outcome. `Unknown` is kept apart from
+/// `Refused`: the child may have acted before its outcome became
+/// unavailable, so replaying the paste fallback on it could duplicate a
+/// turn that already landed.
+pub enum ChatMailOutcome {
+    Sent(String),
+    Unknown,
+    Refused(String),
 }
 
 /// The machine the app runs on, then its first lead: who the composer's
@@ -191,30 +204,19 @@ impl Poller {
                                     &text,
                                 )
                                 .await;
-                                let reply = match sent {
+                                let outcome = match sent {
                                     fno::app_api::mail_door::MailVerdict::Sent(receipt)
                                     | fno::app_api::mail_door::MailVerdict::Queued(receipt) => {
-                                        Reply::ChatMailed {
-                                            to,
-                                            ok: true,
-                                            text: receipt,
-                                        }
+                                        ChatMailOutcome::Sent(receipt)
                                     }
                                     fno::app_api::mail_door::MailVerdict::Unknown => {
-                                        Reply::ChatMailed {
-                                            to,
-                                            ok: false,
-                                            text: "Delivery outcome unknown.".into(),
-                                        }
+                                        ChatMailOutcome::Unknown
                                     }
                                     fno::app_api::mail_door::MailVerdict::Refused(reason) => {
-                                        Reply::ChatMailed {
-                                            to,
-                                            ok: false,
-                                            text: reason,
-                                        }
+                                        ChatMailOutcome::Refused(reason)
                                     }
                                 };
+                                let reply = Reply::ChatMailed { to, outcome };
                                 if out.send(reply).is_err() {
                                     return;
                                 }

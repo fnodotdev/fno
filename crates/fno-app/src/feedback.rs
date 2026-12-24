@@ -2,6 +2,7 @@
 //! message they leave as.
 use super::chat;
 use super::chat::composer::Attachment;
+use super::hq::ChatMailOutcome;
 use super::keys;
 use super::link::Link;
 use super::window::{MailState, Root};
@@ -71,12 +72,13 @@ impl Queue {
 /// extracted from the window so the two cannot drift.
 impl Root {
     /// Send the draft through the mail door, addressed to the session's own
-    /// mailbox, so a turn lands with no live pane link. An attachment has
-    /// no mail form and keeps the direct paste-then-Enter path; a plain
-    /// text send keeps it too as the fallback a mail refusal, an unknown
-    /// outcome, or a dead poll thread replays at once. Focus moving in
-    /// between changes nothing. The draft leaves the composer only after
-    /// the pane resolved, so a refused send keeps it.
+    /// mailbox, once a pane to fall back to has already resolved. An
+    /// attachment has no mail form and keeps the direct paste-then-Enter
+    /// path; a plain text send keeps it too, as the fallback a definite
+    /// mail refusal or a dead poll thread replays at once (a merely
+    /// unknown outcome never replays one, to avoid sending a turn twice).
+    /// Focus moving in between changes nothing. The draft leaves the
+    /// composer only after the pane resolved, so a refused send keeps it.
     pub(super) fn submit_chat(&mut self, cx: &mut Context<Self>) {
         if self.refuse_remote_action(cx) {
             return;
@@ -112,7 +114,11 @@ impl Root {
             }
         }
         let sent = text.clone();
-        let mailable = attachment.is_none() && !text.is_empty();
+        // A send already in flight owns the single `mail_fallback` slot;
+        // a second mail dispatch before its verdict lands would overwrite
+        // it with this turn's text, losing the first turn's own fallback.
+        let busy = matches!(self.chat.mail, Some(MailState::Sending));
+        let mailable = attachment.is_none() && !text.is_empty() && !busy;
         let mailed = mailable
             && self
                 .poller
@@ -145,6 +151,53 @@ impl Root {
         }
         if !sent.is_empty() {
             self.chat.pending.push(sent);
+        }
+    }
+
+    /// A chat composer mail send's verdict, for session `to`. A chat
+    /// parked, or restored, since the send carries its own mail state
+    /// along (`chat::Parked`), so this still applies correctly if the
+    /// window has come back to it; a reply for a session no longer shown
+    /// anywhere is dropped.
+    pub(super) fn on_chat_mailed(
+        &mut self,
+        to: String,
+        outcome: ChatMailOutcome,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chat.key.as_ref().map(|k| k.session_id.as_str()) != Some(to.as_str()) {
+            return;
+        }
+        match outcome {
+            ChatMailOutcome::Sent(text) => {
+                self.chat.mail = Some(MailState::Sent(text));
+                self.chat.mail_fallback = None;
+            }
+            // The child may have acted before its outcome became
+            // unavailable: replaying the paste here could send the turn
+            // twice, so this drops the fallback unplayed.
+            ChatMailOutcome::Unknown => {
+                self.chat.mail = Some(MailState::Refused("Delivery outcome unknown.".into()));
+                self.chat.mail_fallback = None;
+            }
+            ChatMailOutcome::Refused(text) => {
+                if let Some(fb) = self.chat.mail_fallback.take() {
+                    self.chat.mail = Some(MailState::Refused(format!(
+                        "{text} — pasted instead (fallback)"
+                    )));
+                    self.deliver_feedback(
+                        fb.pane,
+                        fb.identity,
+                        fb.link,
+                        fb.text,
+                        None,
+                        fb.harness,
+                        cx,
+                    );
+                } else {
+                    self.chat.mail = Some(MailState::Refused(text));
+                }
+            }
         }
     }
 

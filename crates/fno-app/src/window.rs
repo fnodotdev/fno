@@ -1930,32 +1930,7 @@ impl Root {
                 });
                 self.say(text, cx);
             }
-            Reply::ChatMailed { to, ok, text } => {
-                // A chat the window has since left carries no fallback to
-                // replay; its own switch already cleared this state.
-                if self.chat.key.as_ref().map(|k| k.session_id.as_str()) != Some(to.as_str()) {
-                    return;
-                }
-                if ok {
-                    self.chat.mail = Some(MailState::Sent(text));
-                    self.chat.mail_fallback = None;
-                } else if let Some(fb) = self.chat.mail_fallback.take() {
-                    self.chat.mail = Some(MailState::Refused(format!(
-                        "{text} — pasted instead (fallback)"
-                    )));
-                    self.deliver_feedback(
-                        fb.pane,
-                        fb.identity,
-                        fb.link,
-                        fb.text,
-                        None,
-                        fb.harness,
-                        cx,
-                    );
-                } else {
-                    self.chat.mail = Some(MailState::Refused(text));
-                }
-            }
+            Reply::ChatMailed { to, outcome } => self.on_chat_mailed(to, outcome, cx),
         }
         cx.notify();
     }
