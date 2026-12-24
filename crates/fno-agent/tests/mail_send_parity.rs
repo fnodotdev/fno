@@ -507,6 +507,7 @@ const ASLEEP_SID: &str = "c4d5e6f7-1111-2222-3333-444455556666";
 const LIVE_SID: &str = "e5f6a7b8-1111-2222-3333-444455556666";
 const BODY: &str = "hello there team";
 const OK: &str = r#"{"delivered": true, "reason": "ok"}"#;
+const WAITS: &str = r#"{"delivered": false, "reason": "codex-gave-no-sandbox-answer"}"#;
 const FORCE: &[&str] = &["worker-1", BODY, "--force"];
 
 const STUB: &str = r#"printf '%s\n' "$*" >> "$STUB_ROOT/calls.log"
@@ -544,8 +545,31 @@ fn pane_seed(root: &Path, name: &str, sid: &str, status: &str) {
     seed_registry(root, &[v]);
 }
 
+/// A bounded codex pane. `answers` links its codex home to the fake server of
+/// this process, which holds no thread.
+fn bounded_pane_seed(root: &Path, answers: bool) {
+    let mut v = row("codework-1", "codex", Some(CODEX_SID));
+    v["mux"] = serde_json::json!({"session": "s1", "pane_id": 7});
+    seed_registry(root, &[v]);
+    let home = root.join(".codex");
+    if answers {
+        let socket = fno_agent::codex_inject::codex_app_server_socket_path();
+        let served = socket.ancestors().nth(2).unwrap();
+        std::os::unix::fs::symlink(served, &home).unwrap();
+    }
+    let sessions = home.join("sessions/2026/12/23");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let turn = serde_json::json!({"type": "turn_context", "payload": {
+        "cwd": root, "active_permission_profile": {"id": "fno-bounded-1"}}});
+    let rollout = format!("rollout-2026-12-23T03-19-27-{CODEX_SID}.jsonl");
+    std::fs::write(sessions.join(rollout), format!("{turn}\n")).unwrap();
+}
+
 fn live_command(root: &Path, env: &[(&str, &str)], argv: &[&str]) -> Command {
     let stub = make_script(root, "stub.sh", STUB);
+    // The resolved path: a socket path is short, and `root` is not.
+    let codex = root.join(".codex");
+    let codex = std::fs::canonicalize(&codex).unwrap_or(codex);
     let mut cmd = Command::new(binary_path());
     base_env(&mut cmd, root)
         .env("FNO_AGENT_BIN", &stub)
@@ -553,6 +577,7 @@ fn live_command(root: &Path, env: &[(&str, &str)], argv: &[&str]) -> Command {
         .env("STUB_ROOT", root)
         .env("STUB_REAL", binary_path())
         .env("FNO_CLAUDE_PROJECTS_DIR", root.join("projects"))
+        .env("CODEX_HOME", codex)
         .envs(env.iter().copied())
         .args(["mail", "send"])
         .args(argv)
@@ -599,6 +624,14 @@ fn live_cases() -> Vec<Live> {
             argv: &["f6a7b8c9-1111-2222-3333-444455556666", BODY],
             want: vec![Exit(0), Has(Stdout, "injected"), Lacks(Stdout, "queued"), Lacks(Log, "agent session resume"),
                 Has(Log, "mail-inject --harness claude --session f6a7b8c9-1111"), Lines(Log, "mail-inject --harness codex", 1)] },
+        // Only a session that codex does not know is refused.
+        Live { contract: "1a2-codex-thread-that-does-not-load-now-is-queued", seed: |_| {}, env: &[("STUB_INJECT_CODEX", WAITS)],
+            argv: &["f6a7b8c9-1111-2222-3333-444455556666", BODY],
+            want: vec![Has(Stdout, "queued (durable)"), Has(Stdout, "codex-gave-no-sandbox-answer"), Lacks(Stderr, "unknown agent"),
+                Has(Bus, r#""to_harness":"codex""#)] },
+        Live { contract: "1a3-unknown-session-is-refused", seed: |_| {}, env: &[],
+            argv: &["f6a7b8c9-1111-2222-3333-444455556666", BODY],
+            want: vec![Exit(16), Has(Stderr, "unknown agent"), Lines(Bus, "", 0)] },
         // contract: "1e-failed-wake-demotes-with-lane-receipt"
         Live { contract: "1b-inject-precedes-durable-write", seed: |r| asleep(r, ASLEEP_SID), env: &[],
             argv: &[ASLEEP_SID, BODY],
@@ -638,6 +671,16 @@ fn live_cases() -> Vec<Live> {
             seed: |r| { pane_seed(r, "worker-1", OTHER_SID, "live"); plant_turn(r, OTHER_SID, "Running the tests now.") },
             env: &[], argv: &["worker-1", BODY],
             want: vec![Exit(0), Has(Stdout, "within ~1h"), Has(Stdout, "queued, not landed yet"), Lacks(Stdout, "NOT LANDED"), Has(Stdout, "fno agent session peek worker-1 --grep fmail-")] },
+        Live { contract: "3c3-stopped-codex-pane-gets-its-mail-on-the-thread", seed: |r| bounded_pane_seed(r, true), env: &[("STUB_INJECT_CODEX", OK)],
+            argv: &["codework-1", BODY],
+            want: vec![Exit(0), Has(Stdout, "[pane-screen-stopped]"), Lacks(Stdout, "queued"), Lines(Log, "mail-inject --harness codex", 1),
+                Lacks(Log, "--pane"), Lacks(Log, "mux pane send")] },
+        Live { contract: "3c4-stopped-pane-whose-thread-waits-is-queued", seed: |r| bounded_pane_seed(r, true), env: &[("STUB_INJECT_CODEX", WAITS)],
+            argv: &["codework-1", BODY],
+            want: vec![Has(Stdout, "queued (durable) [pane-screen-stopped;codex-gave-no-sandbox-answer"), Lacks(Log, "--pane"), Lacks(Log, "mux pane send")] },
+        Live { contract: "3c5-no-answer-from-the-codex-server-types-nothing", seed: |r| bounded_pane_seed(r, false), env: &[("STUB_INJECT_CODEX", OK)],
+            argv: &["codework-1", BODY],
+            want: vec![Has(Stdout, "queued (durable) [codex-server-gave-no-answer"), Lacks(Log, "mail-inject"), Lacks(Log, "mux pane send")] },
         Live { contract: "3d-transcript-veto-names-the-reading", seed: |r| { pane_seed(r, "worker-1", OTHER_SID, "live"); asleep(r, OTHER_SID) },
             env: &[("STUB_INJECT_CLAUDE", OK)], argv: &["worker-1", BODY],
             want: vec![Has(Stdout, "[transcript-stalled"), Lacks(Stdout, "live-miss"), Lines(Log, "mail-inject", 0),
@@ -674,6 +717,13 @@ fn mail_send_live_lanes() {
             .collect()
     };
     let count = |text: &str, needle: &str| text.lines().filter(|l| l.contains(needle)).count();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _entered = runtime.enter();
+    let _codex =
+        fno_agent::codex_fake_daemon::FakeDaemon::start(fno_agent::codex_fake_daemon::Behavior {
+            cold_thread: true,
+            ..fno_agent::codex_fake_daemon::Behavior::quick()
+        });
     let mut failed = Vec::new();
     for case in live_cases() {
         let id = case.contract;

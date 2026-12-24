@@ -4072,7 +4072,6 @@ async fn handle_rm_with(
         let row = harness_row_id
             .clone()
             .unwrap_or_else(|| "(no harness row id)".into());
-        let roster_known = claude_agents.as_ref().is_some_and(|snap| snap.is_known());
         let warnings = claude_agents
             .as_ref()
             .map(|snapshot| snapshot.warning_text())
@@ -4086,7 +4085,6 @@ async fn handle_rm_with(
             &name,
             &row,
             harness_row_id.is_none(),
-            roster_known,
             row_present,
             &warnings,
         );

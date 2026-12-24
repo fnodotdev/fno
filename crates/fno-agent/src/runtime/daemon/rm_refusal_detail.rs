@@ -19,14 +19,12 @@ pub(crate) fn self_removal(
 
 /// Build the Busy-refusal detail for a stored-live claude background thread.
 /// `row` is the harness row id (or the `(no harness row id)` placeholder);
-/// `row_present` only means something when `roster_known` holds; `warnings`
-/// is the snapshot's own warning text (partial-list marker, or the read's
-/// failure reason).
+/// `warnings` is the snapshot's own warning text: the read's failure reason,
+/// or the rows it names.
 pub(crate) fn live_row_refusal(
     name: &str,
     row: &str,
     harness_row_id_none: bool,
-    roster_known: bool,
     row_present: bool,
     warnings: &str,
 ) -> String {
@@ -42,10 +40,7 @@ pub(crate) fn live_row_refusal(
              orphaned, the override for that case is documented in \
              `fno agent session rm --help`, not here."
         )
-    } else if roster_known && row_present {
-        // A Known list can still be partial (warnings). The row IS in
-        // what parsed, but the operator should know the list was not
-        // clean.
+    } else if row_present {
         let mut message = format!(
             "agent {name} is still live. rm ran `claude stop`, and its harness row \
              {row} is still present in `claude agents --json --all`, so the stop did \
@@ -53,20 +48,9 @@ pub(crate) fn live_row_refusal(
              resume handle for nothing, and rm makes the same call itself."
         );
         if !warnings.is_empty() {
-            message.push_str(&format!(
-                " (the roster read carried warnings, so the list is partial: {warnings})"
-            ));
+            message.push_str(&format!(" (the roster read carried warnings: {warnings})"));
         }
         message
-    } else if roster_known {
-        format!(
-            "agent {name} is still live, and its harness row {row} was not in the \
-             parsed rows, but the roster read carried warnings, so the list is \
-             partial and absence is not proof: {warnings}. rm already ran \
-             `claude stop`; retry once the roster reads clean: rm re-reads it and \
-             proceeds on its own when the row is provably gone. Forcing it through \
-             spends the resume handle on unverified evidence."
-        )
     } else {
         // Name the read's own reason: "the roster read failed" without it
         // sends callers to retry a timeout, which reproduces forever.
@@ -78,8 +62,8 @@ pub(crate) fn live_row_refusal(
         format!(
             "agent {name} is still live, and its harness row {row}'s presence in \
              `claude agents --json --all` could not be confirmed (the roster read \
-             failed: {reason}). rm already ran `claude stop`; retry once that read \
-             succeeds: rm re-reads it and proceeds on its own when the row is \
+             failed or was partial: {reason}). rm already ran `claude stop`; retry \
+             once that read succeeds: rm re-reads it and proceeds on its own when the row is \
              provably gone. Forcing it through spends the resume handle on \
              unverified evidence."
         )

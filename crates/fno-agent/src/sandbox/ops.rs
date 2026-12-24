@@ -511,6 +511,7 @@ fn push(b: &Bound) -> Res<Value> {
         lease: None,
         remote_branch: Some(branch.clone()),
         source: Some(head.clone()),
+        unattended: true,
     };
     match crate::pr_push::guarded_push(&ctx, &remote_head) {
         crate::pr_push::PushOutcome::Pushed { remote_branch, .. } => {

@@ -34,6 +34,10 @@ const LIVE_LANE_REASONS: [&str; 7] = [
     "no-confirm-source",
 ];
 
+/// The receipt's words for a bounded codex pane that takes no more input: the
+/// message goes to its thread.
+pub(crate) const PANE_STOPPED: &str = "pane-screen-stopped";
+
 pub(crate) fn is_live_lane_failure(reason: Option<&str>) -> bool {
     let Some(reason) = reason else {
         return false;
@@ -83,8 +87,12 @@ pub(crate) fn durable_leg_story(
     if !is_live_lane_failure(reason) {
         return None;
     }
+    let tokens = reason.unwrap_or("").split(';');
     let mut story = String::from("live leg unconfirmed");
-    for token in (reason.unwrap_or("")).split(';') {
+    if tokens.clone().any(|token| token == PANE_STOPPED) {
+        story = format!("{PANE_STOPPED}, {story}");
+    }
+    for token in tokens {
         if let Some(waited) = token.strip_prefix("waited-") {
             story.push_str(&format!(" after {waited}"));
             break;

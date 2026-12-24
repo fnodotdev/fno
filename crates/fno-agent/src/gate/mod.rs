@@ -139,5 +139,6 @@ pub mod trust_store;
 pub mod verify_advise;
 pub mod verify_evidence;
 pub(crate) mod wake_context;
+pub(crate) mod wip_stage;
 
 mod merge_reads;

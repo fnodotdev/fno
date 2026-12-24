@@ -648,7 +648,7 @@ fn resolve_reentry_inner(
                 None => true,
                 Some(route) => {
                     saved_job_settings(&claude_home.jobs_dir_for(&short_id).join("state.json"))
-                        .is_some_and(|saved| same_route_file(&saved, route))
+                        .is_some_and(|saved| crate::relaunch_flags::same_route_file(&saved, route))
                 }
             };
             // `claude --bg --resume` on a session a live process still holds
@@ -791,34 +791,11 @@ fn resolve_reentry_inner(
 }
 
 /// The `--settings <path>` a saved claude job replays, read from
-/// `jobs/<short>/state.json`'s `respawnFlags`. `None` on any read or parse
-/// miss, or when the saved flags name no settings file.
+/// `jobs/<short>/state.json`. `None` on any read or parse miss, or when the
+/// saved flags name no settings file.
 pub(crate) fn saved_job_settings(state: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(state).ok()?;
-    let v = serde_json::from_str::<serde_json::Value>(&text).ok()?;
-    let flags = v.get("respawnFlags")?.as_array()?;
-    let mut it = flags.iter().filter_map(|f| f.as_str());
-    while let Some(tok) = it.next() {
-        if tok == "--settings" {
-            return it.next().map(str::to_string);
-        }
-    }
-    None
-}
-
-/// Whether a job's saved `--settings` file applies the plan's route. Claude
-/// reads only the file's bytes, so two paths with the same bytes are the same
-/// route: a lane alias (`lane-zai-flash.json`) and the hashed file it was
-/// written from both qualify. Comparing path strings sent such a revive to
-/// `claude --bg --resume`, which copies a session that is still held.
-fn same_route_file(saved: &str, route: &str) -> bool {
-    if saved == route {
-        return true;
-    }
-    match (std::fs::read(saved), std::fs::read(route)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
+    let flags = crate::relaunch_flags::saved_flags(state)?;
+    crate::relaunch_flags::flag_value(&flags, "--settings").map(str::to_string)
 }
 
 /// The revive pane's script. A relaunch can take seconds, so the pane says

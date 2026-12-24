@@ -146,7 +146,7 @@ A locked worktree refuses `git worktree remove`, even with `--force`. Git locks 
 
 A daemon cleanup pass has a time limit, and one repository can hold hundreds of worktrees. The pass judges them in name order and stops before the limit. It stores the last path it judged. The next pass starts after that path, so no tree waits forever. The backlog is read once for the whole list. That answer is only advice: the archive script asks again before it removes a tree.
 
-Close probes run in a throwaway checkout named `fno-probe-root-<pid>-<time>`. If its process dies, the checkout stays, or only a locked entry with no folder. An apply pass removes such an entry first. It checks the exact name, the temp folder, the dead process and an age over one hour.
+Close probes run in a throwaway checkout named `fno-probe-root-<pid>-<time>`. If its process dies, the checkout stays, or only a locked entry with no folder. The next close probe in that repository removes it, once the process is gone and the entry is over five minutes old. An apply pass of the worktree cleanup removes what no probe came back for. It checks the exact name, the temp folder, the dead process and an age over one hour.
 
 Every removal emits one `worktree_removed` event row (path, caller, claim read, reason). The row mirrors to the machine-global journal. Before this emission landed no removal path recorded anything, so a lost tree left no attributable evidence.
 
@@ -200,7 +200,17 @@ An all-inert tree falls through to `would-archive` (dry run) or removal. `archiv
 
 `scripts/setup/setup-worktree.sh` installs a shared `post-commit` dispatcher that runs the committing worktree's `hooks/worktree-salvage-ref.sh`. Every commit advances a local `refs/fno/salvage/<worktree>` ref so a detached or provider-killed worktree stays recoverable without a network dependency.
 
-Remote mirroring is removed. The old `fno.salvageRemoteMirror` opt-in armed every worktree in the clone at once. `git config --local` set inside a worktree writes the clone-common `.git/config`, so one key armed all worktrees. Worktree-scoped config needs `extensions.worktreeConfig`, which stays off here. Its only push target was origin, and a commit reached a public remote with no explicit push. The local salvage ref stays active. A commit reaches a remote only through an explicit push. Deliberate recovery pushes stay with the stranded classifier. `worktree ensure` still reads salvage refs already present on a remote. When `fno do target start` dispatches, it reads `origin/feature/<node>` and the salvage ref and continues whichever is ahead of main. See `worktree ensure`.
+Remote mirroring is removed. The old `fno.salvageRemoteMirror` opt-in armed every worktree in the clone at once. `git config --local` set inside a worktree writes the clone-common `.git/config`, so one key armed all worktrees. Worktree-scoped config needs `extensions.worktreeConfig`, which stays off here. Its only push target was origin, and a commit reached a public remote with no explicit push. The local salvage ref stays active. A commit reaches a remote only through an explicit push. If a clone still has the old key, `fno doctor` names it. `worktree ensure` still reads salvage refs already present on a remote. When `fno do target start` dispatches, it reads `origin/feature/<node>` and the salvage ref and continues whichever is ahead of main. See `worktree ensure`.
+
+## The stranded sweep keeps work local
+
+The stranded sweep finds a worktree with commits on no remote, no live session, no claim on its node, an open node and no PR. It pushes nothing, to any origin. A push publishes work that nobody has read. The sweep reads `refs/fno/salvage/<worktree>`. If that ref is missing or behind the head, the sweep writes it. If the ref holds other work, the ref stays and the head gets `refs/fno/salvage/<worktree>-<sha8>`. The outcome names the branch and the ref. If the sweep wrote a ref, it also writes a `stranded_sweep` event.
+
+This has two costs. There is no off-machine copy of unfinished work that has no PR, so a lost disk loses it. To get a copy, push the branch yourself. The cleanup sweep also keeps such a worktree, because its commits are on no remote.
+
+## The save at the end of a session
+
+A session that ends with uncommitted work gets an automatic WIP commit. A codex worker that stops gets a `recovery/` ref. Both hold every tracked change and the new files that are work (`crates/fno-agent/src/gate/wip_stage.rs`). They leave out each folder with a `CACHEDIR.TAG`, and each folder named `.cargo-*`, `node_modules`, `.venv`, `__pycache__` or `site-packages`. The name `target` is not on the list, because this repo has source folders of that name. New files go in smallest first, up to 500 files and 20 MB. A file that is left out stays on disk. The commit message or the salvage receipt counts it.
 
 ## Cargo build storage
 

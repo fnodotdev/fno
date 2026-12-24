@@ -772,3 +772,34 @@ fn a_restart_that_never_finishes_fails_the_closing_verdict_of_a_fresh_daemon() {
     let line = verdict_after("exit 0", ample).unwrap();
     assert_eq!(line, "daemon pid 7 runs the build on disk (abc123)");
 }
+
+/// The update's own cleanup call: the argv the full cleanup limits, and the
+/// one line about a cut that waits reaches the person who updates.
+#[test]
+fn the_update_cleanup_shows_only_what_waits_for_a_person() {
+    use std::os::unix::fs::PermissionsExt;
+    let _lock = crate::model_catalog::state_env_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let stub = dir.path().join("fno-agent");
+    let waits = format!(
+        "{}25.0 GB of cargo build folders",
+        fno_agent::reclaim::WAITS
+    );
+    std::fs::write(
+        &stub,
+        format!("#!/bin/sh\necho \"$*\" > \"$0.argv\"\necho '  0.0 GB  a lane'\necho '{waits}'\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let before = std::env::var_os("FNO_AGENT_BIN");
+    std::env::set_var("FNO_AGENT_BIN", &stub);
+    let lines = run_janitor();
+    match before {
+        Some(v) => std::env::set_var("FNO_AGENT_BIN", v),
+        None => std::env::remove_var("FNO_AGENT_BIN"),
+    }
+    assert_eq!(lines, [waits]);
+    let argv = std::fs::read_to_string(dir.path().join("fno-agent.argv")).unwrap();
+    let want = format!("reclaim {}", fno_agent::reclaim::AFTER_INSTALL.join(" "));
+    assert_eq!(argv.trim(), want);
+}

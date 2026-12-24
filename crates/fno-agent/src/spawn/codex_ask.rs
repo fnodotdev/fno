@@ -154,28 +154,32 @@ const HOOK_TRUST_FLAG_MIN_VERSION: &str = "0.148.0";
 /// The thread lane carries the same posture as the `bypass_hook_trust`
 /// config override (`codex_thread::config_with_hook_trust_bypass`).
 pub fn hook_trust_flag() -> Vec<String> {
+    hook_trust_tokens(installed_codex_version().as_deref())
+}
+
+/// The version of the codex every argv here launches; `None` when unknown.
+pub(crate) fn installed_codex_version() -> Option<String> {
     // `FNO_CODEX_VERSION` pins the answer, and the Python twin reads the same
     // key, so a run that sets it gets one argv from both runtimes. Empty
-    // means unknown, so the flag is omitted.
+    // means unknown, so a version-gated flag is omitted.
     if let Ok(pinned) = std::env::var("FNO_CODEX_VERSION") {
-        return hook_trust_tokens(pinned_version(&pinned).as_deref());
+        return pinned_version(&pinned);
     }
     // Unit tests swap fake codex binaries onto PATH, and the probe below is
     // cached once per process, so a probe here would make exact-argv tests
     // depend on test order. `hook_trust_tokens` carries the logic under test.
     if cfg!(test) {
-        return Vec::new();
+        return None;
     }
     // The bare PATH `codex` is what every argv here launches, not
     // `FNO_CODEX_BIN`. Only an answer is cached: a probe that timed out on a
     // loaded machine must not strip the flag for the life of the daemon.
     static INSTALLED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let installed = match INSTALLED.get() {
+    match INSTALLED.get() {
         Some(version) => Some(version.clone()),
         None => crate::codex_daemon_readiness::cli_version_of("codex")
             .map(|version| INSTALLED.get_or_init(|| version).clone()),
-    };
-    hook_trust_tokens(installed.as_deref())
+    }
 }
 
 /// The first `major.minor.patch` run in a `FNO_CODEX_VERSION` pin, the same
@@ -276,7 +280,7 @@ pub fn build_argv_create(
     // prompt positional, not a codex flag.
     argv.push("--".to_string());
     argv.push(full_prompt.to_string());
-    argv
+    crate::codex_profile::fence_argv(argv, cwd)
 }
 
 /// Build the resume argv: `codex exec resume <session_id> --json --skip-git-repo-check <sandbox_resume> <full_prompt>`.
@@ -313,7 +317,7 @@ pub fn build_argv_resume(
     // prompt positional, not a codex flag.
     argv.push("--".to_string());
     argv.push(full_prompt.to_string());
-    argv
+    crate::codex_profile::fence_argv(argv, cwd)
 }
 
 // ===========================================================================

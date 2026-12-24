@@ -28,6 +28,12 @@ pub const RESUME_REASSIGNED_EXIT: i32 = 17;
 /// refusals reuse it and no consumer changes.
 pub const RESUME_PAUSED_EXIT: i32 = 19;
 
+/// `resume --route` did not move the session, and it is up again on its old
+/// route.
+pub(crate) const BACK_ON_OLD_ROUTE_EXIT: i32 = 20;
+/// `resume --route` did not move the session, and it could not be brought back.
+pub(crate) const LEFT_STOPPED_EXIT: i32 = 21;
+
 /// The revival window a node reservation holds: long enough to relaunch.
 /// The recorded pid is this short-lived CLI, so liveness inside the window
 /// comes from the session witness, which reads the resumed session the
@@ -421,7 +427,7 @@ thread_local! {
 /// it expired.
 pub fn settle_reserved(code: i32) {
     let minted = MINTED.with(|m| std::mem::take(&mut *m.borrow_mut()));
-    if code == 0 || code == LAUNCH_UNCONFIRMED_EXIT {
+    if matches!(code, 0 | LAUNCH_UNCONFIRMED_EXIT | BACK_ON_OLD_ROUTE_EXIT) {
         return;
     }
     for (key, holder, root) in minted {

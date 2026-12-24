@@ -682,6 +682,7 @@ fn file_user_question(
                 unblock: "Rule the help, or clear what it names",
                 tried: "The route went to every rung the records name, and nobody read it.",
                 why: &why,
+                user_hold: None,
             };
             let runner: burn_watch::Runner = &mut run_fno;
             if let Err(e) = crate::question_ladder::raise_blocker(cwd, &blocker, runner) {

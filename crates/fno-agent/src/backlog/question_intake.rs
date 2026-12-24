@@ -364,16 +364,54 @@ fn is_reversible_word(word: &str) -> bool {
 /// A node whose `dispatch_hold` the user set: only the user's ruling lifts
 /// it, so a gate-override question about it is the user's to answer.
 pub(crate) fn holds_set_by_user(node: &str, graph: &Path) -> bool {
+    node_hold(node, graph).is_some_and(|hold| hold.set_by.eq_ignore_ascii_case("user"))
+}
+
+/// A live `dispatch_hold`: the node that carries it, and its words.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(crate) struct NodeHold {
+    outcome: String,
+    pub owner: String,
+    pub reason: String,
+    pub release_when: String,
+    pub review_on: String,
+    pub set_by: String,
+}
+
+impl NodeHold {
+    /// The key of the card about this hold. It has no id of its own, so its
+    /// words stand in for one.
+    pub(crate) fn key(&self) -> String {
+        let words = [&*self.reason, &*self.release_when, &*self.review_on].join("|");
+        let digest = crate::gate::loopcheck::digest8(&words);
+        format!("hold-{}-{digest}", self.owner)
+    }
+}
+
+/// Whether the user's hold that `key` names still stands on its node. `None`
+/// when the graph does not answer.
+pub(crate) fn node_hold_stands(key: &str, graph: &Path) -> Option<bool> {
+    let (owner, _) = key.strip_prefix("hold-")?.rsplit_once('-')?;
+    let hold = read_node_hold(owner, graph)?;
+    match hold.outcome.as_str() {
+        "absent" => Some(false),
+        "held" => Some(hold.key() == key && hold.set_by.eq_ignore_ascii_case("user")),
+        _ => None,
+    }
+}
+
+/// The live hold over `node`, its own or an ancestor's, when it names a setter.
+pub(crate) fn node_hold(node: &str, graph: &Path) -> Option<NodeHold> {
+    read_node_hold(node, graph).filter(|hold| !hold.set_by.is_empty())
+}
+
+fn read_node_hold(node: &str, graph: &Path) -> Option<NodeHold> {
     let raw = crate::gate::merge_hold::run(
         "hold-verdict",
         &json!({"node": node, "graph": graph.display().to_string()}),
     );
-    #[derive(Deserialize, Default)]
-    #[serde(default)]
-    struct Verdict {
-        set_by: String,
-    }
-    serde_json::from_str::<Verdict>(&raw).is_ok_and(|v| v.set_by.eq_ignore_ascii_case("user"))
+    serde_json::from_str(&raw).ok()
 }
 
 /// Explicit visual holds and PR questions asking the user to judge a look.
@@ -1300,7 +1338,13 @@ outcome; do not ask {who}. Read the record: fno inbox outstanding list."
         data.insert("node".into(), json!(n));
     }
     // A rung row that lacks the card fields would read not-ready once its
-    // lease ran out and never reach the board, so it skips the ladder.
+    // lease ran out and never reach the board, so it skips the ladder. A
+    // machine blocker never reaches the board, so it needs none of them.
+    let leads_only = crate::question_ladder::is_machine_blocker(
+        subject.as_deref(),
+        parsed.class.trim(),
+        has_options,
+    );
     if let Some(rung) = &req.rung {
         let missing: Vec<&str> = [
             ("class", &parsed.class),
@@ -1312,7 +1356,7 @@ outcome; do not ask {who}. Read the record: fno inbox outstanding list."
         .filter(|(_, v)| v.trim().is_empty())
         .map(|(k, _)| k)
         .collect();
-        if missing.is_empty() {
+        if missing.is_empty() || leads_only {
             data.insert("rung".into(), rung.clone());
             answer.rung = Some(rung.clone());
         } else {
@@ -1478,6 +1522,7 @@ outcome; do not ask {who}. Read the record: fno inbox outstanding list."
         .map(str::to_string);
     let (recipient_session, recipient_kind) = match &holder {
         Some(h) => (Some(h.clone()), Some("lead")),
+        None if leads_only => (None, Some("lead")),
         None => (None, Some("user")),
     };
     // On amend with no fresh answers_ask pointer, the original route parent

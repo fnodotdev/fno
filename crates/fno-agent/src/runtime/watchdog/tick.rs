@@ -170,7 +170,7 @@ fn restart_lane(
     // pid for a claude session, so the vendor's own listing answers.
     let roster = LazyCell::new(crate::claude_roster::read_all_agents_union_fresh);
     // A session missing from a partial listing can still be alive.
-    let whole = || roster.is_known() && roster.warning_text().is_empty();
+    let whole = || roster.is_known();
     let alive = |session: &str| {
         let held = roster.holds_session(session);
         (held || whole()).then_some(held)

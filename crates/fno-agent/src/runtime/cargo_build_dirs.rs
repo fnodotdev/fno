@@ -1108,9 +1108,9 @@ pub(crate) struct Pass<'a> {
     pub(crate) apply: bool,
     pub(crate) now: SystemTime,
     pub(crate) budget: Option<&'a crate::disk_report::WalkBudget>,
-    /// The most one run may remove, `None` when a person asked for it. A cap
-    /// that did not run for a while has a backlog nobody has looked at, so the
-    /// daemon stops at `CAP_CEILING_BYTES`. The ceiling, not the effective
+    /// The most one run may remove, `None` when a person asked for this lane by
+    /// name. A cap that did not run for a while has a backlog nobody has looked
+    /// at, so every other run stops at `CAP_CEILING_BYTES`. The ceiling, not the effective
     /// cap: that one shrinks on a full disk, where a cut is needed most.
     pub(crate) cut_limit: Option<u64>,
 }
@@ -1676,6 +1676,25 @@ impl SweepReport {
         self.lines.push(line);
     }
 
+    /// The cut that waits for a person, with the command that makes it. The
+    /// command reads its base from the folder it runs in, so the line names one.
+    pub(crate) fn waits_line(&self, root: &Path) -> Option<String> {
+        if self.waiting_bytes == 0 {
+            return None;
+        }
+        let gb = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
+        let size = match self.before_bytes {
+            Some(_) => format!("{:.1} GB", gb(self.waiting_bytes)),
+            None => "an unread size".to_string(),
+        };
+        Some(format!(
+            "{size} of cargo build folders, over the {:.0} GB one run may remove; none were removed. \
+             By hand: cd {} && fno agent internal fleet reclaim cargo-build-dirs --apply (without --apply it only lists)",
+            gb(CAP_CEILING_BYTES),
+            root.display()
+        ))
+    }
+
     fn count_reaped(&mut self, row: &Row) {
         self.reaped += 1;
         self.reclaimed_bytes += row.bytes.unwrap_or(0);
@@ -1893,12 +1912,7 @@ pub fn occupied_trees(
         .filter_map(|(tree, holders)| (!holders.sessions.is_empty()).then_some(tree))
         .collect();
     let rows = match roster {
-        crate::claude_roster::ClaudeAgentsSnapshot::Known { rows, warnings } => {
-            if !warnings.is_empty() {
-                return Err("roster-unread");
-            }
-            rows
-        }
+        crate::claude_roster::ClaudeAgentsSnapshot::Known { rows, .. } => rows,
         crate::claude_roster::ClaudeAgentsSnapshot::Unknown { .. } => return Err("roster-unread"),
     };
     let phys_trees: Vec<PathBuf> = trees.iter().map(|tree| phys(tree)).collect();

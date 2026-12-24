@@ -328,7 +328,7 @@ impl JobListing {
     ) -> Self {
         if let Some(row) = snapshot.find(short_id) {
             Self::Listed(row.state.clone())
-        } else if snapshot.is_known() && snapshot.warning_text().is_empty() {
+        } else if snapshot.is_known() {
             Self::Unlisted
         } else {
             Self::Unread
@@ -501,6 +501,13 @@ impl ClaudeHome {
     pub fn project_dirs(&self) -> Vec<PathBuf> {
         let mut out = vec![self.projects_dir()];
         out.extend(self.extra_roots.iter().map(|r| r.join("projects")));
+        out
+    }
+
+    /// Every root's `jobs` dir, `<home>/.claude` first.
+    pub(crate) fn jobs_roots(&self) -> Vec<PathBuf> {
+        let mut out = vec![self.home.join(".claude").join("jobs")];
+        out.extend(self.extra_roots.iter().map(|r| r.join("jobs")));
         out
     }
 

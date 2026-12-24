@@ -39,8 +39,12 @@ use crate::backlog::workflows::{
     apply_completion_fields, cascade_close_parents, live_child_ids, reopen_outranks_merge,
     reparent_live_children, rollup_from_runs, stamp_and_graduate_plan, text_at,
 };
+use crate::backlog::write_scope::{read_scoped, ScopeAsk};
 use crate::backlog_ready::node_is_open;
-use crate::graph_store::{self, read_rows, settle_blocked_by_edges};
+use crate::graph_store::{
+    self, apply_defaults_without_readiness_overlay, read_rows, settle_blocked_by_edges,
+    MutateInput, StoreError,
+};
 use crate::prove_it_verdicts::{verdict_rows_of, SharedVerdicts};
 
 const USAGE: &str = "usage: fno-agent backlog reconcile [--dry-run|-N] [--node ID] [--repair-docs-twin] [--json|-J] [--trace-phases] [--pr-number N] [--repo owner/repo] [--audit-contained [--apply]]";
@@ -263,24 +267,24 @@ fn gate(args: &Args, repo_resolved: Option<String>, run: impl FnOnce() -> i32) -
         reason: Some("single-flight".into()),
         ..Default::default()
     };
-    match crate::claims::acquire(&key, &holder, opts) {
+    // A pass killed at its time limit cannot release its claim.
+    match crate::flight_gate::acquire_from_the_dead(&key, &holder, opts) {
         crate::claims::AcquireOutcome::Acquired(_record) => {
             let code = run();
             let _ = crate::claims::release(&key, &holder, None, None);
             code
         }
-        outcome => {
-            // Held, or the lock itself unavailable: the in-flight run owns
-            // the work (held), or the gate is fail-open the way the Python
-            // acquire_flight is (error: the caller owns its action and the
-            // sweep proceeds ungated).
-            if let crate::claims::AcquireOutcome::HeldByOther {
-                holder: held_by, ..
-            } = outcome
-            {
-                report_held(&key, &held_by, args.json_out);
-            }
+        // The in-flight run owns the work.
+        crate::claims::AcquireOutcome::HeldByOther {
+            holder: held_by, ..
+        } => {
+            report_held(&key, &held_by, args.json_out);
             0
+        }
+        // The gate is fail-open: with no lock to ask, the sweep runs ungated.
+        crate::claims::AcquireOutcome::Error(error) => {
+            eprintln!("reconcile: the flight gate is unavailable, running without it: {error}");
+            run()
         }
     }
 }
@@ -584,16 +588,21 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
             .unwrap_or_default(),
     );
     if !args.dry_run {
-        stamp_held_merges(graph_path, &merged_records, &promise_held, &mut stderr_log);
+        stamp_held_merges(
+            graph_path,
+            &entries,
+            &merged_records,
+            &promise_held,
+            &mut stderr_log,
+        );
     }
-    let post_entries = match read_rows(graph_path) {
-        Ok(rows) => rows,
-        Err(_) => entries.clone(),
+    let closed_rows = match close.as_ref().filter(|c| !c.actually_closed.is_empty()) {
+        Some(c) => {
+            let post_entries = read_rows(graph_path).unwrap_or_else(|_| entries.clone());
+            post_close_leg(c, &post_entries, args.json_out, &mut stderr_log)
+        }
+        None => Vec::new(),
     };
-    let closed_rows = close
-        .as_ref()
-        .map(|c| post_close_leg(c, &post_entries, args.json_out, &mut stderr_log))
-        .unwrap_or_default();
 
     // The dry-run preview simulates the exact close on a throwaway copy.
     let preview = args.dry_run.then(|| {
@@ -629,6 +638,7 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
     clock.enter("closed-unmerged");
     let closed_unmerged = super::closed_unmerged::closed_unmerged_leg(
         graph_path,
+        &entries,
         &sweep.closed_unmerged,
         args.dry_run,
     );
@@ -715,10 +725,82 @@ fn single_scope(node: Option<&str>) -> Option<BTreeSet<String>> {
     })
 }
 
+/// Bind one open-binding heal on `rows`: the node must still be open, and a
+/// node that already carries refs only rebinds when its heal says so. Answers
+/// the {node, pr, url} row, or None with no row changed.
+fn bind_heal(rows: &mut [Value], h: &OpenBindingHeal) -> Option<Value> {
+    let current = rows
+        .iter()
+        .find(|e| RowFacts::id_of(e) == Some(h.node_id.as_str()))?;
+    if !node_is_open(current) && !h.followup {
+        return None;
+    }
+    let has_refs = !super::merge_evidence::node_pr_refs(current).is_empty();
+    if has_refs && !h.rebind && !h.followup {
+        return None;
+    }
+    let result = bind_pr_rows(
+        rows,
+        std::slice::from_ref(&h.node_id),
+        h.pr_number,
+        h.pr_url.as_deref(),
+        None,
+        h.rebind,
+        h.followup,
+        &super::pr_link::repo_alias_map(None),
+    );
+    (result.outcome == "bound" && !result.bound_ids().is_empty())
+        .then(|| json!({"node": h.node_id, "pr": h.pr_number, "url": h.pr_url}))
+}
+
+/// Store one heal over only the rows it can change. Each attempt judges the
+/// heal on fresh rows, and the commit refuses when one of them moved since.
+fn persist_heal(graph: &Path, h: &OpenBindingHeal) -> Result<Option<Value>, StoreError> {
+    const ATTEMPTS: usize = 20;
+    let ask = ScopeAsk {
+        node: &h.node_id,
+        ..Default::default()
+    };
+    let mut taken_back = false;
+    for _ in 0..ATTEMPTS {
+        let (base_version, mut snapshot) = match read_scoped(graph, &ask)? {
+            Some(read) => read,
+            None => graph_store::read_snapshot(graph)?,
+        };
+        // Plan over the statuses as stored: the readiness overlay would store
+        // its `blocked` on a row that waits for this node.
+        snapshot.rows = snapshot.raw.clone();
+        apply_defaults_without_readiness_overlay(&mut snapshot.rows, false);
+        let mut entries = snapshot.rows.clone();
+        let Some(bound) = bind_heal(&mut entries, h) else {
+            return Ok(None);
+        };
+        let input = MutateInput {
+            entries,
+            canonical_path: None,
+            base_version,
+            plan_rungs: None,
+        };
+        let wait = Duration::from_secs(30);
+        match graph_store::locked_mutate_snapshot(graph, input, snapshot, wait) {
+            Ok(_) => match crate::backlog_share::publish_after_write(graph) {
+                Ok(()) => return Ok(Some(bound)),
+                // The shared primary took the write back: one resend.
+                Err(refusal) if taken_back => return Err(StoreError::Db(refusal.into())),
+                Err(_) => taken_back = true,
+            },
+            Err(StoreError::Conflict) => {}
+            Err(error) => return Err(error),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(StoreError::Conflict)
+}
+
 /// Persist (or preview) the open-binding heals: only a node id healed by
-/// exactly ONE candidate PR binds (a count above one reads ambiguous),
-/// the node must still be open, and a node that already carries refs only
-/// rebinds when its heal says so. Returns the {node, pr, url} rows.
+/// exactly ONE candidate PR binds (a count above one reads ambiguous).
+/// Returns the {node, pr, url} rows. A heal that could not be stored is named,
+/// and the next pass finds it again.
 fn heals_leg_persist(
     entries: &mut Vec<Value>,
     graph_path: &Path,
@@ -726,87 +808,38 @@ fn heals_leg_persist(
     _node: Option<&str>,
     dry_run: bool,
 ) -> Vec<Value> {
-    if heals.is_empty() {
-        return Vec::new();
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for h in &heals {
+        *counts.entry(h.node_id.as_str()).or_default() += 1;
     }
-    let apply = |rows: &mut Vec<Value>| -> Vec<Value> {
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        for h in &heals {
-            *counts.entry(h.node_id.clone()).or_default() += 1;
-        }
-        let mut kept: Vec<Value> = Vec::new();
-        for h in &heals {
-            if counts.get(&h.node_id).copied() != Some(1) {
-                continue;
-            }
-            let Some(index) = rows
-                .iter()
-                .position(|e| e.get("id").and_then(Value::as_str) == Some(h.node_id.as_str()))
-            else {
-                continue;
-            };
-            let current = &rows[index];
-            if !node_is_open(current) && !h.followup {
-                continue;
-            }
-            let has_refs = !super::merge_evidence::node_pr_refs(current).is_empty();
-            if has_refs && !h.rebind && !h.followup {
-                continue;
-            }
-            let result = bind_pr_rows(
-                rows,
-                std::slice::from_ref(&h.node_id),
-                h.pr_number,
-                h.pr_url.as_deref(),
-                None,
-                h.rebind,
-                h.followup,
-                &super::pr_link::repo_alias_map(None),
-            );
-            if result.outcome == "bound" && !result.bound_ids().is_empty() {
-                kept.push(json!({
-                    "node": h.node_id,
-                    "pr": h.pr_number,
-                    "url": h.pr_url,
-                }));
-            }
-        }
-        kept
-    };
+    let sole = heals
+        .iter()
+        .filter(|h| counts.get(h.node_id.as_str()) == Some(&1));
     if dry_run {
-        let mut rows = entries.clone();
-        let mut kept = apply(&mut rows);
-        for row in kept.iter_mut() {
-            row["would"] = Value::Bool(true);
-        }
         // In-memory only (the Python dry-run contract): the forward-scan
         // preview below sees the healed rows, disk never moves.
-        *entries = rows;
+        let mut kept: Vec<Value> = sole.filter_map(|h| bind_heal(entries, h)).collect();
+        for row in kept.iter_mut().filter_map(Value::as_object_mut) {
+            row.insert("would".into(), Value::Bool(true));
+        }
         return kept;
     }
-    let kept: std::cell::RefCell<Vec<Value>> = std::cell::RefCell::new(Vec::new());
-    let published = graph_store::mutate_rows(
-        graph_path,
-        std::time::Duration::from_secs(30),
-        None,
-        None,
-        |working| {
-            // A conflict retry reruns the closure: the last attempt's rows win.
-            kept.borrow_mut().clear();
-            let filled = apply(working);
-            kept.borrow_mut().extend(filled);
-            Ok(true)
-        },
-    );
-    if published.is_err() {
-        return Vec::new();
-    }
+    let kept: Vec<Value> = sole
+        .filter_map(|h| {
+            persist_heal(graph_path, h).unwrap_or_else(|e| {
+                eprintln!("warning: {} not bound to its open PR: {e}", h.node_id);
+                None
+            })
+        })
+        .collect();
     // Real fills just persisted: the caller's scan must consume the healed
     // rows, not the pre-heal snapshot.
-    if let Ok(rows) = read_rows(graph_path) {
-        *entries = rows;
+    if !kept.is_empty() {
+        if let Ok(rows) = read_rows(graph_path) {
+            *entries = rows;
+        }
     }
-    kept.into_inner()
+    kept
 }
 
 /// The scan scope: --node wins; a --pr-number run sweeps only what THIS PR
@@ -1509,6 +1542,7 @@ fn summarize_promise_held(held: &[HeldRow], dry_run: bool) -> String {
 /// children, cascade-close now-all-done ancestor epics, then the
 /// full-sweep self-heals. Everything the post-lock legs and the report
 /// consume.
+#[derive(Default)]
 struct CloseResult {
     actually_closed: Vec<MergeDriftRecord>,
     cascade_closed: Vec<String>,
@@ -1617,53 +1651,40 @@ fn close_leg(
                 .map(|node| (record.node_id.clone(), rollup_from_runs(node)))
         })
         .collect();
-    let result: std::cell::RefCell<CloseResult> = std::cell::RefCell::new(CloseResult {
-        actually_closed: Vec::new(),
-        cascade_closed: Vec::new(),
-        contained_closed: Vec::new(),
-        contained_released: Vec::new(),
-        contained_held: Vec::new(),
-        carried_stamped: Vec::new(),
-        reparented: Vec::new(),
-        supersession_unverified: Vec::new(),
-        settlement_receipts: Vec::new(),
-        contained_errors: Vec::new(),
-        held_recheck: Vec::new(),
-    });
+    let result = std::cell::RefCell::new(CloseResult::default());
+    let mut close = |rows: &mut [Value]| {
+        // Each run starts over: the last one's answers win.
+        *result.borrow_mut() = CloseResult::default();
+        close_mutator(
+            rows,
+            closeable,
+            supersession_files,
+            commit_claims,
+            sweep,
+            reopen_expired,
+            full_sweep,
+            rollup_held,
+            &rollups,
+            &result,
+            stderr_log,
+        );
+    };
+    // Most passes hold the same nodes as the last one and change no row. The
+    // trial on the rows this pass already read only decides whether to write:
+    // the write judges again on fresh rows.
+    let mut trial = entries.to_vec();
+    close(&mut trial);
+    if trial == entries {
+        return Some(result.take());
+    }
+    drop(trial);
     let published = graph_store::mutate_rows(
         graph_path,
         std::time::Duration::from_secs(60),
         None,
         None,
-        |entries| {
-            // A conflict retry reruns the closure from a fresh read: the
-            // last attempt's collections win.
-            let mut r = result.borrow_mut();
-            r.actually_closed.clear();
-            r.cascade_closed.clear();
-            r.contained_closed.clear();
-            r.contained_released.clear();
-            r.contained_held.clear();
-            r.carried_stamped.clear();
-            r.reparented.clear();
-            r.supersession_unverified.clear();
-            r.settlement_receipts.clear();
-            r.contained_errors.clear();
-            r.held_recheck.clear();
-            drop(r);
-            close_mutator(
-                entries,
-                closeable,
-                supersession_files,
-                commit_claims,
-                sweep,
-                reopen_expired,
-                full_sweep,
-                rollup_held,
-                &rollups,
-                &result,
-                stderr_log,
-            );
+        |rows| {
+            close(rows);
             Ok(true)
         },
     );
@@ -1873,18 +1894,22 @@ fn stamp_held_merged(
     stamped
 }
 
-/// Persist `stamp_held_merged` in one locked mutation. A failure is named on
-/// stderr and never changes the reconcile exit: the next pass retries.
+/// Persist `stamp_held_merged` in one locked mutation. The rows this pass read
+/// only decide whether to write. A failure is named on stderr and never changes
+/// the reconcile exit: the next pass retries.
 fn stamp_held_merges(
     graph_path: &Path,
+    entries: &[Value],
     records: &[MergeDriftRecord],
     held: &[HeldRow],
     stderr_log: &mut Vec<String>,
 ) {
-    if !held
+    let mut trial: Vec<Value> = entries
         .iter()
-        .any(|h| MERGE_STAMP_HOLDS.contains(&h.2.as_str()))
-    {
+        .filter(|e| RowFacts::id_of(e).is_some_and(|id| held.iter().any(|h| h.0 == id)))
+        .cloned()
+        .collect();
+    if stamp_held_merged(&mut trial, records, held).is_empty() {
         return;
     }
     let published = graph_store::mutate_rows(

@@ -72,21 +72,8 @@ pub(crate) fn holder_verdict(
         return HolderVerdict::Live(format!("roster {word}"));
     }
     if !crate::daemon::roster_death::claude_row_provably_absent(Some(snapshot), row_id.as_deref()) {
-        // Either the row IS listed (non-terminal state, live pid) or the
-        // read cannot prove absence. Name which.
-        if !snapshot.is_known() {
-            return HolderVerdict::Unknown("roster unreadable".to_string());
-        }
-        let warnings = snapshot.warning_text();
-        if !warnings.is_empty() {
-            return HolderVerdict::Unknown(format!("roster partial: {warnings}"));
-        }
-        let word = row_id
-            .as_deref()
-            .and_then(|id| snapshot.find(id))
-            .and_then(|row| row.state.clone())
-            .unwrap_or_else(|| "listed".to_string());
-        return HolderVerdict::Live(format!("roster {word}"));
+        // The row is not listed, and the read cannot prove absence.
+        return HolderVerdict::Unknown(format!("roster unreadable: {}", snapshot.warning_text()));
     }
     let Some(age) = transcript_age_s(session) else {
         return HolderVerdict::Unknown("transcript not found".to_string());

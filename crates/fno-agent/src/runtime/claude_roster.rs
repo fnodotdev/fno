@@ -89,10 +89,14 @@ pub fn is_terminal_roster_state(state: &str) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClaudeAgentsSnapshot {
+    /// Each live session is in `rows`, so a missing row is proof of absence.
+    /// A warning names a row that was ignored; it takes nothing from that.
     Known {
         rows: Vec<ClaudeAgentRow>,
         warnings: Vec<String>,
     },
+    /// The read failed, or a live session has a row that names no id. The
+    /// rows that did parse are real; a missing row proves nothing.
     Unknown {
         rows: Vec<ClaudeAgentRow>,
         warnings: Vec<String>,
@@ -175,8 +179,8 @@ impl ClaudeAgentsSnapshot {
     /// continues beside its own working row, and an any() here would reap a
     /// live session off its predecessor. The answer is death, so
     /// [`ClaudeAgentRow::has_live_process`] does not gate it. Only presence
-    /// reads here, so a partial listing (warnings) is still sound; a failed
-    /// read yields no rows and answers false.
+    /// reads here, so a partial listing is still sound; a failed read yields
+    /// no rows and answers false.
     pub fn terminal_row(&self, id: &str) -> bool {
         let named = self.rows_named(id);
         !named.is_empty()
@@ -185,9 +189,7 @@ impl ClaudeAgentsSnapshot {
                 .all(|row| row.state.as_deref().is_some_and(is_terminal_roster_state))
     }
 
-    /// True when at least one row parsed. Known rows can carry warnings (a
-    /// partial list): presence checks on them are sound, absence checks are
-    /// not - gate those on [`Self::warning_text`] being empty.
+    /// The one gate for an absence check. A presence check needs no gate.
     pub fn is_known(&self) -> bool {
         matches!(self, Self::Known { .. })
     }
@@ -282,9 +284,9 @@ fn fresh(root: Option<&Path>, read: impl FnOnce() -> ClaudeAgentsSnapshot) -> Cl
 }
 
 /// One roster copy per account root for the whole process, with single
-/// flight: a caller inside the max age takes the last `Known` read, and a
-/// caller that arrives while a read runs waits for that read. An `Unknown`
-/// read is never served, so the next caller reads again.
+/// flight: a caller inside the max age takes the last answered read, and a
+/// caller that arrives while a read runs waits for that read. A failed read
+/// is never served, so the next caller reads again.
 #[derive(Default)]
 struct RosterCache {
     slots: Mutex<HashMap<Option<PathBuf>, RosterSlot>>,
@@ -331,15 +333,19 @@ impl RosterCache {
         snapshot
     }
 
-    /// Keep a `Known` read as the root's copy unless a newer read already
-    /// landed. An `Unknown` read drops the copy.
+    /// Keep an answered read as the root's copy unless a newer read already
+    /// landed. A failed read has no rows and drops the copy.
     fn store(&self, root: Option<&Path>, at: Instant, snapshot: &ClaudeAgentsSnapshot) {
         let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
         let slot = slots.entry(root.map(Path::to_path_buf)).or_default();
         if slot.last.as_ref().is_some_and(|(prior, _)| *prior > at) {
             return;
         }
-        slot.last = snapshot.is_known().then(|| (at, snapshot.clone()));
+        let answered = match snapshot {
+            ClaudeAgentsSnapshot::Known { .. } => true,
+            ClaudeAgentsSnapshot::Unknown { rows, .. } => !rows.is_empty(),
+        };
+        slot.last = answered.then(|| (at, snapshot.clone()));
     }
 }
 
@@ -390,6 +396,10 @@ fn read_all_agents_with(
 }
 
 fn parse_all_agents(stdout: &[u8]) -> ClaudeAgentsSnapshot {
+    parse_all_agents_with(stdout, crate::priority_band::pid_is_gone)
+}
+
+fn parse_all_agents_with(stdout: &[u8], pid_is_gone: impl Fn(u32) -> bool) -> ClaudeAgentsSnapshot {
     let parsed: serde_json::Value = match serde_json::from_slice(stdout) {
         Ok(parsed) => parsed,
         Err(error) => {
@@ -417,83 +427,106 @@ fn parse_all_agents(stdout: &[u8]) -> ClaudeAgentsSnapshot {
 
     let mut parsed_rows = Vec::new();
     let mut warnings = Vec::new();
-    let mut agent_rows = 0usize;
-    for (index, row) in rows.into_iter().enumerate() {
+    let mut live_unnamed = false;
+    let mut without_pid = false;
+    for (index, row) in rows.iter().enumerate() {
         let Some(object) = row.as_object() else {
+            without_pid = true;
             warnings.push(format!(
-                "claude agents row {index} is not an object; skipped"
+                "claude agents row {index} is not an object, so it is ignored"
             ));
             continue;
         };
-        if object.get("kind").and_then(|value| value.as_str()) == Some("interactive") {
+        if text_field(object, &["kind"]).as_deref() == Some("interactive") {
             continue;
         }
-        agent_rows += 1;
-        let short_id = ["short_id", "id"]
-            .into_iter()
-            .find_map(|key| object.get(key).and_then(|value| value.as_str()))
-            .filter(|value| !value.is_empty());
-        let Some(short_id) = short_id else {
-            warnings.push(format!(
-                "claude agents row {index} has no usable short id; skipped"
-            ));
+        if let Some(row) = agent_row(object) {
+            parsed_rows.push(row);
             continue;
-        };
-        let state = ["state", "status"]
-            .into_iter()
-            .find_map(|key| object.get(key).and_then(|value| value.as_str()));
-        let pid = object
-            .get("pid")
-            .and_then(|value| value.as_u64())
-            .and_then(|value| u32::try_from(value).ok());
-        let mut row = ClaudeAgentRow::new(short_id, state).with_pid(pid);
-        row.session_id = ["session_id", "sessionId"]
-            .into_iter()
-            .find_map(|key| object.get(key).and_then(|value| value.as_str()))
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-        row.name = ["name"]
-            .into_iter()
-            .find_map(|key| object.get(key).and_then(|value| value.as_str()))
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-        row.cwd = ["cwd"]
-            .into_iter()
-            .find_map(|key| object.get(key).and_then(|value| value.as_str()))
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-        row.waiting_for = ["waitingFor", "waiting_for"]
-            .into_iter()
-            .find_map(|key| object.get(key).and_then(|value| value.as_str()))
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-        parsed_rows.push(row);
+        }
+        let pid = row_pid(object);
+        without_pid |= pid.is_none();
+        let live = pid.is_some_and(|pid| !pid_is_gone(pid));
+        live_unnamed |= live;
+        warnings.push(unnamed_row_warning(index, object, live));
     }
-    if !warnings.is_empty() {
-        if parsed_rows.is_empty() {
-            if agent_rows > 0 {
-                warnings.push(format!(
-                    "0 of {agent_rows} Claude agent rows parsed; agent list is unverified"
-                ));
-            }
-            return ClaudeAgentsSnapshot::Unknown {
-                rows: parsed_rows,
-                warnings,
-            };
-        }
-        // Partial parse stays Known: the rows that did parse are real, and
-        // presence/terminal-state checks on them are sound. Absence is not -
-        // the skipped rows could hide the row - so absence-proofs gate on
-        // warning_text() being empty, not on this verdict alone.
-        return ClaudeAgentsSnapshot::Known {
+    // No row has an id and one has no pid either: that is how a changed format
+    // looks, so nothing here proves that a session is gone.
+    let unread_format = parsed_rows.is_empty() && without_pid;
+    if unread_format {
+        warnings.push(format!(
+            "0 of {} Claude agent rows parsed; agent list is unverified",
+            warnings.len()
+        ));
+    }
+    if live_unnamed || unread_format {
+        ClaudeAgentsSnapshot::Unknown {
             rows: parsed_rows,
             warnings,
-        };
+        }
+    } else {
+        ClaudeAgentsSnapshot::Known {
+            rows: parsed_rows,
+            warnings,
+        }
     }
-    ClaudeAgentsSnapshot::Known {
-        rows: parsed_rows,
-        warnings,
-    }
+}
+
+/// The first of `keys` that holds a non-empty string.
+fn text_field(object: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .filter_map(|key| object.get(*key).and_then(Value::as_str))
+        .find(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn row_pid(object: &serde_json::Map<String, Value>) -> Option<u32> {
+    object
+        .get("pid")
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+}
+
+/// One listing row, or `None` when it carries no id at all. Claude's short id
+/// is the head of the session id, so a session id alone names the row.
+fn agent_row(object: &serde_json::Map<String, Value>) -> Option<ClaudeAgentRow> {
+    let session_id = text_field(object, &["session_id", "sessionId"]);
+    let short_id = text_field(object, &["short_id", "id"]).or_else(|| {
+        session_id
+            .as_deref()
+            .map(|id| id.chars().take(8).collect::<String>())
+    })?;
+    let state = text_field(object, &["state", "status"]);
+    let mut row = ClaudeAgentRow::new(&short_id, state.as_deref()).with_pid(row_pid(object));
+    row.session_id = session_id;
+    row.name = text_field(object, &["name"]);
+    row.cwd = text_field(object, &["cwd"]);
+    row.waiting_for = text_field(object, &["waitingFor", "waiting_for"]);
+    Some(row)
+}
+
+/// Name a row that has no id by its place and by each fact it does carry.
+fn unnamed_row_warning(
+    index: usize,
+    object: &serde_json::Map<String, Value>,
+    live: bool,
+) -> String {
+    let mut facts: Vec<String> = ["name", "cwd"]
+        .into_iter()
+        .filter_map(|key| text_field(object, &[key]).map(|value| format!("{key} {value}")))
+        .collect();
+    facts.extend(row_pid(object).map(|pid| format!("pid {pid}")));
+    let facts = if facts.is_empty() {
+        "no name, cwd or pid".to_string()
+    } else {
+        facts.join(", ")
+    };
+    let effect = if live {
+        "its process is alive, so a missing row proves nothing"
+    } else {
+        "not a live process, so it is ignored"
+    };
+    format!("claude agents row {index} has no id ({facts}); {effect}")
 }
 
 /// The RAW `claude agents --json --all` rows, the `claude_agents_rows` twin
@@ -830,11 +863,11 @@ pub fn parse_isolated_config_dirs(
 /// The agent list across EVERY account root: the ambient read first, then
 /// one pinned read per isolated account. Rows carry the account they were
 /// read under, so a removal can be routed to the root that owns them.
-/// The snapshot reads `Known` only when EVERY root's read parsed - a root
-/// that failed leaves the whole union `Unknown`, because absence from a
+/// The snapshot reads `Known` only when EVERY root's read is `Known` - one
+/// other root leaves the whole union `Unknown`, because absence from a
 /// partial union is a WRONG-ROOT absence and must never read as removal
-/// evidence. Each root is served from the process copy as
-/// [`read_all_agents`] is.
+/// evidence. Each warning names the root it came from. Each root is served
+/// from the process copy as [`read_all_agents`] is.
 pub fn read_all_agents_union() -> ClaudeAgentsSnapshot {
     union_of(read_all_agents(), |dir| {
         served(Some(dir), || read_isolated_root(dir))
@@ -863,43 +896,32 @@ fn union_of(
     let mut rows: Vec<ClaudeAgentRow> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     let mut all_known = true;
-    match &ambient {
-        ClaudeAgentsSnapshot::Known { rows: parsed, .. } => rows.extend(parsed.iter().cloned()),
-        ClaudeAgentsSnapshot::Unknown {
+    let mut merge = |account: Option<String>, snapshot: ClaudeAgentsSnapshot| {
+        all_known &= snapshot.is_known();
+        let (ClaudeAgentsSnapshot::Known {
             rows: parsed,
-            warnings: w,
-        } => {
-            all_known = false;
-            warnings.extend(w.iter().cloned());
-            rows.extend(parsed.iter().cloned());
+            warnings: read_warnings,
         }
-    }
+        | ClaudeAgentsSnapshot::Unknown {
+            rows: parsed,
+            warnings: read_warnings,
+        }) = snapshot;
+        let root = account
+            .as_ref()
+            .map_or_else(|| "main account".to_string(), |id| format!("account {id}"));
+        warnings.extend(
+            read_warnings
+                .into_iter()
+                .map(|warning| format!("{root}: {warning}")),
+        );
+        rows.extend(parsed.into_iter().map(|row| ClaudeAgentRow {
+            account: account.clone(),
+            ..row
+        }));
+    };
+    merge(None, ambient);
     for (account, dir) in isolated_account_dirs() {
-        match read_root(dir.as_path()) {
-            ClaudeAgentsSnapshot::Known {
-                rows: parsed,
-                warnings: w,
-            } => {
-                for mut row in parsed {
-                    row.account = Some(account.clone());
-                    rows.push(row);
-                }
-                if !w.is_empty() {
-                    warnings.extend(w);
-                }
-            }
-            ClaudeAgentsSnapshot::Unknown {
-                rows: parsed,
-                warnings: w,
-            } => {
-                all_known = false;
-                warnings.extend(w.iter().cloned());
-                for mut row in parsed {
-                    row.account = Some(account.clone());
-                    rows.push(row);
-                }
-            }
-        }
+        merge(Some(account), read_root(dir.as_path()));
     }
     if all_known {
         ClaudeAgentsSnapshot::Known { rows, warnings }
@@ -1836,8 +1858,82 @@ config_dir = "dir-c"
         let read = cache.read(None, now, ROSTER_MAX_AGE, counted(&starts, failed.clone()));
         assert_eq!(read, failed);
         let later = now + Duration::from_secs(1);
-        let read = cache.read(None, later, ROSTER_MAX_AGE, counted(&starts, one_row()));
-        assert_eq!(read, one_row(), "the next caller reads again");
-        assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let partial = ClaudeAgentsSnapshot::Unknown {
+            rows: vec![ClaudeAgentRow::new("aaaa1111", Some("working"))],
+            warnings: vec!["a live row has no id".into()],
+        };
+        for _ in 0..2 {
+            let read = cache.read(
+                None,
+                later,
+                ROSTER_MAX_AGE,
+                counted(&starts, partial.clone()),
+            );
+            assert_eq!(read, partial);
+        }
+        assert_eq!(
+            starts.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "a partial read did answer, so it is served"
+        );
+    }
+
+    /// A row without an id holds back absence checks only while its process
+    /// is alive; after that it is named and ignored.
+    #[test]
+    fn a_row_without_an_id_blocks_absence_only_while_its_process_lives() {
+        const GOOD: &str = r#"{"id":"aaaa1111","sessionId":"aaaa1111-0000","state":"working"}"#;
+        let parse = |bad: &str| {
+            let list = format!("[{GOOD},{bad}]");
+            let main = parse_all_agents_with(list.as_bytes(), |pid| pid != 41);
+            union_of(main, |_| ClaudeAgentsSnapshot::known(Vec::new()))
+        };
+
+        let named = parse(r#"{"sessionId":"bbbb2222-0000","name":"t-b","pid":41}"#);
+        assert!(named.is_known());
+        assert_eq!(named.warning_text(), "");
+        let row = named
+            .find("bbbb2222")
+            .expect("the session id names the row");
+        assert_eq!(row.session_id.as_deref(), Some("bbbb2222-0000"));
+
+        for (bad, known, text) in [
+            (
+                r#"{"name":"t-x","cwd":"/w","pid":41}"#,
+                false,
+                "main account: claude agents row 1 has no id (name t-x, cwd /w, pid 41); its process is alive, so a missing row proves nothing",
+            ),
+            (
+                r#"{"name":"t-x","pid":42}"#,
+                true,
+                "main account: claude agents row 1 has no id (name t-x, pid 42); not a live process, so it is ignored",
+            ),
+            (
+                r#"{"id":"","state":"working"}"#,
+                true,
+                "main account: claude agents row 1 has no id (no name, cwd or pid); not a live process, so it is ignored",
+            ),
+            (
+                "7",
+                true,
+                "main account: claude agents row 1 is not an object, so it is ignored",
+            ),
+        ] {
+            let snapshot = parse(bad);
+            assert_eq!(snapshot.is_known(), known, "{bad}");
+            assert_eq!(snapshot.warning_text(), text);
+            assert!(snapshot.holds_session("aaaa1111"), "{bad}");
+        }
+
+        let failed = ClaudeAgentsSnapshot::unknown("timed out");
+        let union = union_of(failed, |_| ClaudeAgentsSnapshot::known(Vec::new()));
+        assert!(!union.is_known());
+        assert_eq!(union.warning_text(), "main account: timed out");
+
+        let gone = |list: &str| parse_all_agents_with(list.as_bytes(), |_| true);
+        assert!(gone(r#"[{"pid":42},{"pid":43}]"#).is_known());
+        for list in [r#"[{"name":"t-x"}]"#, r#"[{"pid":42},{"uid":"b"}]"#, "[7]"] {
+            assert!(!gone(list).is_known(), "a changed format: {list}");
+        }
     }
 }

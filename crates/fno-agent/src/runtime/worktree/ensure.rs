@@ -6,7 +6,6 @@
 
 use super::policy::{resolve, Resolved};
 use super::{git_bounded, git_out, resolve_lenient};
-use crate::harness::Harness;
 use std::path::{Path, PathBuf};
 
 const FETCH_TIMEOUT_SECS: u64 = 60;
@@ -85,7 +84,7 @@ fn ahead_count(repo: &Path, base: &str, ref_name: &str) -> Option<i64> {
 /// salvage ref ahead of base. Returns (kind, source, count, fetch-target).
 fn continuation_base(repo: &Path, name: &str, base: &str, br: &str) -> Option<Continuation> {
     let remote_branch = base.split('/').nth(1).unwrap_or("main");
-    let salvage = format!("refs/fno/salvage/{name}");
+    let salvage = crate::finalize::salvage_ref(repo, name);
     let feat_ref = format!("refs/remotes/origin/{br}");
     // Full-path dst: `{br}:{feat_ref}` materializes the tracking ref even on
     // a --single-branch clone. A bare `feat_ref` is a LHS-only refspec: git
@@ -113,7 +112,7 @@ fn continuation_base(repo: &Path, name: &str, base: &str, br: &str) -> Option<Co
             });
         }
     }
-    let remote_salvage = format!("refs/remotes/fno-salvage/{name}");
+    let remote_salvage = salvage.replacen("refs/fno/salvage", "refs/remotes/fno-salvage", 1);
     let sal_fetch = git_bounded(
         repo,
         &[
@@ -326,16 +325,7 @@ fn ensure_step1(
             return 1;
         }
     }
-    let wt =
-        if pol.policy == "harness-native" && harness.map(Harness::parse) == Some(Harness::Claude) {
-            top.join(".claude").join("worktrees").join(name)
-        } else {
-            let repo_name = top
-                .file_name()
-                .map(|n| n.to_os_string())
-                .unwrap_or_default();
-            pol.base.join(repo_name).join(name)
-        };
+    let wt = pol.place(&top, harness).join(name);
     ensure_step2(top, name, branch, harness, pol, &wt, out, err)
 }
 

@@ -118,6 +118,7 @@ pub(super) async fn ensure_codex_thread_handle(
         &posture,
         entry.effort.as_deref(),
         &recorded_roots,
+        &carry.add_dirs,
         Some(&config),
     )
     .await

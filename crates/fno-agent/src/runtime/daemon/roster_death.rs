@@ -22,10 +22,9 @@ pub(crate) fn claude_row_id(e: &state::RegistryEntry) -> Option<String> {
         .map(|session_id| session_id.chars().take(8).collect())
 }
 
-/// True only when a KNOWN, warning-free roster snapshot was consulted and the
-/// row is not in it. A `None`/unknown snapshot proves nothing, so it is never
-/// absent on that basis alone; a list that carried warnings is PARTIAL, and a
-/// row hidden among the skipped rows would read as absent here. The single
+/// True only when a KNOWN roster snapshot was consulted and the row is not in
+/// it. A `None`/unknown snapshot proves nothing, so it is never absent on that
+/// basis alone; a list with a live row that names no id is unknown. The single
 /// predicate both the pre-cascade live-gate and the cascade's own
 /// already-absent check apply, so "what counts as absent" cannot diverge
 /// between the two call sites.
@@ -33,11 +32,8 @@ pub(crate) fn claude_row_provably_absent(
     claude_agents: Option<&crate::claude_roster::ClaudeAgentsSnapshot>,
     row_id: Option<&str>,
 ) -> bool {
-    claude_agents.is_some_and(|snap| {
-        snap.is_known()
-            && snap.warning_text().is_empty()
-            && row_id.is_some_and(|id| snap.find(id).is_none())
-    })
+    claude_agents
+        .is_some_and(|snap| snap.is_known() && row_id.is_some_and(|id| snap.find(id).is_none()))
 }
 
 /// The one death verdict for a claude row, fno-first (the provenance

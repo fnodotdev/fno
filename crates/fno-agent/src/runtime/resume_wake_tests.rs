@@ -776,7 +776,7 @@ fn exited_relaunch_refuses_the_park_ruling() {
         uuid,
         wt_str,
         None,
-        (None, None),
+        &dead_plan(),
         &entry,
         &[park],
         &claude_home,
@@ -816,7 +816,7 @@ fn exited_relaunch_refuses_the_park_ruling() {
         uuid,
         wt_str,
         None,
-        (None, None),
+        &dead_plan(),
         &entry,
         &[],
         &claude_home,
@@ -1178,7 +1178,7 @@ fn an_absent_full_roster_row_relaunches_the_transcript() {
         &bin,
         "claude",
         &format!(
-            "#!/bin/sh\necho \"$(pwd) $*\" >> '{}'\n",
+            "#!/bin/sh\necho \"$(pwd) $* account=$CLAUDE_CONFIG_DIR\" >> '{}'\n",
             launch_log.display()
         ),
     );
@@ -1198,6 +1198,25 @@ fn an_absent_full_roster_row_relaunches_the_transcript() {
     };
 
     let home = AgentsHome::at(temp.path().join("agents-home"));
+    let mut plan = dead_plan();
+    plan.argv = [
+        "claude",
+        "--bg",
+        "--resume",
+        uuid,
+        "--name",
+        "w1",
+        "--settings",
+        "/r/route.json",
+        "--model",
+        "claude-opus-5",
+        "--effort",
+        "high",
+    ]
+    .map(String::from)
+    .to_vec();
+    plan.env
+        .insert("CLAUDE_CONFIG_DIR".into(), "/acct/two".into());
     let code = relaunch_exited_claude_with(
         &home,
         "w1",
@@ -1206,7 +1225,7 @@ fn an_absent_full_roster_row_relaunches_the_transcript() {
         uuid,
         wt_str,
         Some("continue the work"),
-        (Some("claude-opus-5"), Some("high")),
+        &plan,
         &entry,
         &[],
         &claude_home,
@@ -1221,6 +1240,10 @@ fn an_absent_full_roster_row_relaunches_the_transcript() {
     assert!(
         launch.contains("--model claude-opus-5") && launch.contains("--effort high"),
         "the pins ride the relaunch argv: {launch}"
+    );
+    assert!(
+        launch.contains("--settings /r/route.json") && launch.contains("account=/acct/two"),
+        "the recorded route and account ride it: {launch}"
     );
     let wt_real = std::fs::canonicalize(&wt).unwrap();
     assert!(
@@ -1254,7 +1277,7 @@ fn an_absent_full_roster_row_relaunches_the_transcript() {
         uuid,
         wt_str,
         Some("mail wake"),
-        (None, None),
+        &dead_plan(),
         &entry,
         &[],
         &claude_home,
@@ -1279,7 +1302,7 @@ fn an_absent_full_roster_row_relaunches_the_transcript() {
         uuid,
         wt_str,
         None,
-        (None, None),
+        &dead_plan(),
         &entry,
         &[],
         &claude_home,

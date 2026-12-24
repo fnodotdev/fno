@@ -275,9 +275,29 @@ pub(crate) fn silent_switch_report(plugin_cache: &Value, armed: &BTreeMap<String
         }
         findings.push(finding);
     }
+    findings.extend(dead_mirror_key());
     json!({
         "findings": findings,
         "posture": read_posture_stamp(),
+    })
+}
+
+/// A git key that reads as a promise about what reaches the remote, and that
+/// nothing reads any more.
+fn dead_mirror_key() -> Option<Value> {
+    let key = "fno.salvageRemoteMirror";
+    let out = std::process::Command::new("git")
+        .args(["config", "--get", key])
+        .current_dir(cwd_repo_root())
+        .output_bounded(LOCAL_SECS)
+        .ok()?;
+    out.status.success().then(|| {
+        json!({
+            "direction": "dead",
+            "switch": format!("git config {key}"),
+            "command": format!("git config --unset-all {key}"),
+            "cause": "fno pushes no unfinished branch, whatever this key says; the commits stay in local refs/fno/salvage/ refs",
+        })
     })
 }
 

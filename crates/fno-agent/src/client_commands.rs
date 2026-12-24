@@ -1996,22 +1996,19 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
             }
         }
     }
-    // The re-route step: apply refuses before anything stops, restamps the
-    // row, and hands back what the registry now records, so reentry below
-    // reads the restamped row. The flag binds as route_flag because `route`
-    // already names the resume plan above.
-    let entry = if let Some(new_route) = route_flag.as_deref() {
-        match crate::resume_reroute::apply(home, entry, new_route) {
-            Ok(updated) => updated,
-            Err(line) => {
-                eprintln!("fno agent session resume: {line}");
-                return 13;
-            }
-        }
-    } else {
-        entry.clone()
-    };
-    let entry = &entry;
+    // The re-route is its own door: it checks, stops, launches and goes back.
+    // The flag binds as route_flag because `route` names the resume plan above.
+    if let Some(new_route) = route_flag.as_deref() {
+        let ask = crate::resume_reroute::Ask {
+            name: &name,
+            route: new_route,
+            cwd: cwd_override.as_deref(),
+            message,
+            message_already_queued,
+            from_name: from_name.as_deref(),
+        };
+        return crate::resume_reroute::run(home, entry, ask);
+    }
     let recorded_cwd = entry.get("cwd").and_then(Value::as_str).unwrap_or("");
     // claude keys transcript dirs by the session cwd, so a session that ran
     // EnterWorktree after registration has its transcript under a different
@@ -2020,10 +2017,7 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
     let resolved_cwd = if let Some(override_cwd) = cwd_override.clone() {
         override_cwd
     } else if matches!(&route, ResumeRoute::ClientResume) {
-        let claude_uuid = entry
-            .get("claude_session_uuid")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let claude_uuid = crate::resume_wake::full_session_id(entry);
         crate::reentry::resolve_resume_cwd(&ClaudeHome::from_env(), recorded_cwd, claude_uuid)
             .to_string_lossy()
             .into_owned()

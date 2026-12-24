@@ -66,6 +66,37 @@ fn a_killed_add_leaves_no_entry_behind() {
 }
 
 #[test]
+fn a_dead_pass_leaves_nothing_after_the_next_resolve() {
+    let (tmp, _seed, canonical) = repo_with_origin();
+    let mut child = Command::new("true").spawn().unwrap();
+    let dead = child.id();
+    child.wait().unwrap();
+    let old = now_nanos() - 2 * LEFTOVER_AGE.as_nanos();
+    let add = |pid: u32, nanos: u128| {
+        let dir = tmp.path().join(format!("{TREE_PREFIX}{pid}-{nanos}"));
+        let path = dir.to_string_lossy().into_owned();
+        git(&canonical, &["worktree", "add", "-q", "--detach", &path]);
+        Tree {
+            dir,
+            canonical: canonical.clone(),
+        }
+    };
+    let whole = add(dead, old);
+    let no_folder = add(dead, old + 1);
+    let path = no_folder.dir.to_string_lossy().into_owned();
+    git(&canonical, &["worktree", "lock", &path]);
+    std::fs::remove_dir_all(&no_folder.dir).unwrap();
+    let kept = [add(std::process::id(), old), add(dead, now_nanos())];
+
+    drop(resolve(&canonical));
+    let entries = canonical.join(".git/worktrees");
+    let there =
+        |tree: &Tree| tree.dir.exists() || entries.join(tree.dir.file_name().unwrap()).exists();
+    assert!(!there(&whole) && !there(&no_folder), "a leftover stays");
+    assert!(kept.iter().all(there), "a live or a young tree went");
+}
+
+#[test]
 fn a_canonical_checkout_behind_origin_probes_the_merged_tree_and_cleans_up() {
     let (_tmp, seed, canonical) = repo_with_origin();
     commit_file(&seed, "merged.md", "landed");
@@ -149,7 +180,7 @@ fn probe_lists_in_one_scope_share_a_clean_tree_until_a_reset_fails() {
     commit_file(&dir, "stray.md", "stray");
     drop(first);
 
-    commit_file(&seed, "merged.md", "landed since");
+    commit_file(&seed, "later.md", "landed since");
     git(&seed, &["push", "-q", "origin", "main"]);
     let second = resolve(&canonical);
     assert_eq!(second.path(), dir.as_path(), "one tree for both lists");
@@ -159,8 +190,8 @@ fn probe_lists_in_one_scope_share_a_clean_tree_until_a_reset_fails() {
     );
     assert!(!dir.join("built").exists() && !dir.join("stray.md").exists());
     assert!(
-        dir.join("merged.md").exists(),
-        "each list reads origin as it is"
+        !dir.join("later.md").exists(),
+        "one fetch, before the first list, serves the scope"
     );
     git(&canonical, &["cat-file", "-e", "left:stray.md"]);
 
@@ -174,4 +205,6 @@ fn probe_lists_in_one_scope_share_a_clean_tree_until_a_reset_fails() {
     assert!(last.exists());
     drop(scope);
     assert!(!last.exists(), "the scope removes its tree");
+    let next = resolve(&canonical);
+    assert!(next.path().join("later.md").exists(), "a new run fetches");
 }

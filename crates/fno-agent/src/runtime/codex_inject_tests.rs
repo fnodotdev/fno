@@ -829,6 +829,146 @@ async fn mail_turn_ignores_sender_grant() {
     );
 }
 
+/// A turn that carries a policy replaces the bounded profile, so mail to a
+/// thread that has the profile carries none. Its definition goes with a resume
+/// of that thread only: any other thread would load under it too. Without a
+/// definition the thread stays unloaded, and the sender reads why. When another
+/// client took the profile off the thread, its older policy bounds it again.
+#[tokio::test]
+async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_definition() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::path_test_guard();
+    let repo = tempfile::tempdir().unwrap();
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .arg(repo.path())
+        .status()
+        .unwrap();
+    assert!(git.success());
+    let daemon = crate::codex_fake_daemon::FakeDaemon::start(crate::codex_fake_daemon::Behavior {
+        thread_id: "thread-fenced".to_string(),
+        thread_cwd: repo.path().display().to_string(),
+        cold_thread: true,
+        ..crate::codex_fake_daemon::Behavior::quick()
+    });
+    let save = |thread: &str, profile: serde_json::Value| {
+        let socket = codex_app_server_socket_path();
+        let home = socket.ancestors().nth(2).unwrap();
+        let sessions = home.join("sessions/2026/12/23");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let context = json!({"type": "turn_context", "payload": {
+            "cwd": repo.path(),
+            "sandbox_policy": {"type": "workspace-write", "writable_roots": [],
+                "network_access": true, "exclude_slash_tmp": true},
+            "active_permission_profile": profile,
+        }});
+        let name = format!("rollout-2026-12-23T03-19-27-{thread}.jsonl");
+        std::fs::write(sessions.join(name), format!("{context}\n")).unwrap();
+    };
+    save("thread-fenced", json!({"id": "fno-bounded-1"}));
+    save("thread-plain", serde_json::Value::Null);
+
+    let bin = tempfile::tempdir().unwrap();
+    crate::write_exec_stub(bin.path(), "codex", "#!/bin/sh\nexit 1\n");
+    let path = crate::path_with(bin.path());
+    let _path = crate::claims::EnvVarGuard::set("PATH", path.to_str().unwrap());
+    let unanswered = deliver_via_codex_daemon("thread-fenced", "hello").await;
+    let Err(ReviewStartError::Reason(why)) = unanswered else {
+        panic!("{unanswered:?}");
+    };
+    assert_eq!(why, NO_SANDBOX_ANSWER);
+    let receipt = crate::mail_receipt::demotion("m", Some(why), 0.0, None, None, None, None, None);
+    assert!(receipt.contains("queued (durable) [codex-gave-no-sandbox-answer]"));
+    assert!(daemon.first_params("thread/resume").is_none());
+    assert!(thread_waits(&format!("switchboard-miss;{why};waited-1s")));
+    assert!(!thread_waits("thread-not-loaded;waited-1s"));
+
+    // The pane of a thread that the server dropped takes no more input.
+    let pane = ask_pane_client("thread-fenced", None).await;
+    assert_eq!(pane, PaneClient::Stopped);
+    let pane = ask_pane_client("thread-plain", None).await;
+    assert_eq!(pane, PaneClient::Takes);
+
+    let answer = "#!/bin/sh\necho open slash_tmp; echo open tmpdir; echo asked\n";
+    crate::write_exec_stub(bin.path(), "codex", answer);
+    let sent = deliver_via_codex_daemon("thread-fenced", "hello").await;
+    assert!(sent.is_ok(), "{sent:?}");
+    let frames = daemon.received();
+    let has_policy = |frame: &serde_json::Value| frame.pointer("/params/sandboxPolicy").is_some();
+    assert!(!frames.iter().any(has_policy), "{frames:?}");
+    let resume = daemon.first_params("thread/resume").expect("a resume");
+    let saved = resume.get("config").expect("a definition").clone();
+    let name = saved
+        .get("default_permissions")
+        .and_then(|name| name.as_str());
+    let profile = saved.pointer(&format!("/permissions/{}", name.unwrap()));
+    let entry = |key: &str| profile.and_then(|profile| profile.pointer(key));
+    // The last turn had no `/tmp`, and it had its network.
+    assert!(entry("/filesystem/:slash_tmp").is_none(), "{saved}");
+    assert!(entry("/filesystem/:tmpdir").is_some(), "{saved}");
+    assert_eq!(entry("/network/enabled"), Some(&json!(true)));
+    let plain = saved_thread_config("thread-plain", repo.path()).await;
+    assert_eq!(plain, Ok(None));
+    let gone = saved_thread_config("thread-fenced", &repo.path().join("gone")).await;
+    assert_eq!(gone, Err(NO_FOLDER));
+
+    // This server is older than the profile and would ignore it on a pane.
+    let cwd = repo.path().to_path_buf();
+    let pane = ["codex", "--remote", "unix://", "-sworkspace-write"].map(String::from);
+    let asked = pane.to_vec();
+    let fenced = tokio::task::spawn_blocking(move || {
+        crate::codex_profile::IN_FORCE.set(true);
+        let argv = crate::codex_profile::fence_pane_argv(asked, &cwd);
+        crate::codex_profile::IN_FORCE.set(false);
+        argv
+    });
+    assert_eq!(fenced.await.unwrap(), pane);
+
+    drop(daemon);
+    let daemon = crate::codex_fake_daemon::FakeDaemon::start(
+        crate::codex_fake_daemon::Behavior {
+            thread_id: "thread-fenced".to_string(),
+            thread_cwd: repo.path().display().to_string(),
+            ..crate::codex_fake_daemon::Behavior::quick()
+        }
+        .with_thread_sandbox(json!({"type": "dangerFullAccess"})),
+    );
+    save("thread-fenced", json!({"id": "fno-bounded-1"}));
+    let sent = deliver_via_codex_daemon("thread-fenced", "hello").await;
+    assert!(sent.is_ok(), "{sent:?}");
+    let turn = daemon.first_params("turn/start").expect("turn ran");
+    let policy = turn.pointer("/sandboxPolicy/type");
+    assert_eq!(policy, Some(&json!("workspaceWrite")), "{turn}");
+
+    // The server holds the thread now. A pane client from long before the
+    // server's start is still stopped, and a server that is gone says nothing.
+    let socket = codex_app_server_socket_path();
+    let state = socket.ancestors().nth(2).unwrap().join("app-server-daemon");
+    std::fs::create_dir_all(&state).unwrap();
+    let record = r#"{"pid": 1, "processStartToken": 100000000}"#;
+    std::fs::write(state.join("daemon.pid"), record).unwrap();
+    for (started, expected) in [
+        (Some(200_000_000), PaneClient::Takes),
+        (Some(70_000_000), PaneClient::Unsure),
+        (None, PaneClient::Unsure),
+        (Some(10), PaneClient::Stopped),
+    ] {
+        let pane = ask_pane_client("thread-fenced", started).await;
+        assert_eq!(pane, expected, "{started:?}");
+    }
+    // The loader stays connected after it reports, for the pane to attach.
+    let reported = std::cell::Cell::new(false);
+    let load = load_saved_thread("thread-fenced".to_string(), || reported.set(true));
+    let left = tokio::time::timeout(Duration::from_secs(2), load).await;
+    assert!(reported.get() && left.is_err(), "{left:?}");
+
+    std::fs::remove_file(&socket).unwrap();
+    let pane = ask_pane_client("thread-fenced", Some(10)).await;
+    assert_eq!(pane, PaneClient::Silent);
+}
+
 /// A newest `turn_context` whose policy is unreadable stops the rollout
 /// read: the lane falls back to the probe instead of echoing an older
 /// turn's policy, so the older policy's own roots never ride.

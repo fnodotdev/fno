@@ -26,9 +26,6 @@ use crate::paths::{dirs_home, AgentsHome};
 
 const BUILD_DIR_KEY: &str = "CARGO_BUILD_BUILD_DIR";
 const SCCACHE_DIR_KEY: &str = "SCCACHE_DIR";
-/// The reclaim pass an install chains: every lane except the uv cache prune,
-/// which can hold a first install for its full 120s cap.
-const RECLAIM_ON_INSTALL: [&str; 2] = ["--apply", "--no-uv-prune"];
 const RC_MARK: &str = "# fno: cargo build-dir";
 
 /// Same shape as the Python gate's `_PLUGIN_ROOT_RE` in cli/src/fno/lint_cli.py.
@@ -2741,7 +2738,7 @@ pub fn run_plugin_install(args: &[String]) -> i32 {
                     if !no_reclaim {
                         let home = AgentsHome::from_env();
                         let _ = crate::reclaim::run_reclaim(
-                            &RECLAIM_ON_INSTALL.map(String::from),
+                            &crate::reclaim::AFTER_INSTALL.map(String::from),
                             &home,
                         );
                     }
@@ -2949,7 +2946,10 @@ fn run_opencode_arm(
             }
             if !no_reclaim {
                 let home = AgentsHome::from_env();
-                let _ = crate::reclaim::run_reclaim(&RECLAIM_ON_INSTALL.map(String::from), &home);
+                let _ = crate::reclaim::run_reclaim(
+                    &crate::reclaim::AFTER_INSTALL.map(String::from),
+                    &home,
+                );
             }
             let full = Profile::Full.stage_dir();
             prime_plugin_root_pointer(&stage_parent().join(full));

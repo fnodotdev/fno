@@ -268,8 +268,7 @@ pub(crate) fn lead_of(session: &str) -> Option<String> {
 }
 
 /// Read again at the moment of the start: the list this session came from is
-/// seconds old, and `resume --route` stops the session before it reads a pause.
-/// A source that cannot be read holds.
+/// seconds old. A source that cannot be read holds.
 fn hold(home: &AgentsHome, want: &Want, now_s: f64) -> Option<String> {
     let facts = tail_facts(&want.session, &want.cwd, "claude", TAIL_RECORDS);
     let Some(facts) = facts else {

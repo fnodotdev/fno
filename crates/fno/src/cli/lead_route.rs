@@ -76,7 +76,7 @@ const ROUTES: &[Route] = &[
                --name binds the role name on the first beat. --theme sets the scope theme, \
                which an L0 or L2 lead must pass once on its first check-in. \
                --keep-name-from OLD-SCOPE keeps a re-scoped colleague's existing name.\n\
-               After a compaction it refuses until --recall names the canon doc's last-line word.\n",
+               After a compaction it warns until --recall names the canon doc's last-line word.\n",
     },
     Route {
         name: "cancel",

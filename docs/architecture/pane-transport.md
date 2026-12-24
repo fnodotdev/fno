@@ -146,7 +146,11 @@ Note what this does and does not cover. Because the seed usually rides in on arg
 
 A model or effort change is live already: retask drives `/model` and `/effort` in the running session (`crates/fno-agent/src/harness_capabilities.toml` holds the tokens). An endpoint or credential change is not. Claude pins the `--settings` file's content at launch. No edit to any route file reaches a running worker. fno has no channel that asks claude to reload one.
 
-The re-point is `fno agent session resume <name> --route <provider/model>`. It stops the worker, restamps the row's provider, model and route settings path, and re-enters the same session id through `claude --bg --resume` with the new `--settings`. The conversation keeps its transcript and its name. The process is new. When the stop lands mid-turn, the in-flight turn is lost.
+The re-point is `fno agent session resume <name> --route <provider/model>`. It stops the worker, restamps the row's provider, model and route settings path, and re-enters the same session id through `claude --bg --resume` with the new `--settings`. The conversation keeps its transcript and its name. The process is new. When the stop lands mid-turn, the in-flight turn is lost. The new launch keeps the other flags claude saved for the job. These are the plugin folder, the system prompt, the setting sources, the MCP choice and the extra folders. It drops the old model and the old settings file.
+
+A re-point that fails does not cost the session. Every check runs before the stop, so a refusal changes nothing. When the launch fails, the command writes the old route back on the row and starts the old launch. Exit 0 means the session moved. Exit 20 means it did not move and is back on its old route. Exit 21 means it did not move and is stopped. A command killed half way brings nothing back. The row then names the route the next plain resume uses.
+
+The new route file has its own name, `session-<id>-<digest>.json`, so the file of the old route stays as it was. After each re-point the command removes this session's older route files. It keeps a file that a row, a saved claude job or a running process still names.
 
 The account does not move. `CLAUDE_CONFIG_DIR` selects which config claude reads, so it cannot ride a settings file read from that config, and the re-route keeps the row's account. A worker that must move to another account needs a fresh spawn.
 
