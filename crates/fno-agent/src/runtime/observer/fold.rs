@@ -629,7 +629,10 @@ impl InvocationFold {
         };
         let skill = kind == InvocationKind::Skill;
         let name = if skill {
-            args.skill.as_deref()
+            let Some(call) = skill_call(args.skill.as_deref(), args.args.as_deref()) else {
+                return;
+            };
+            Some(call.name)
         } else {
             args.subagent_type.as_deref().or(block.name.as_deref())
         };
@@ -892,10 +895,8 @@ fn command_text(message: &TranscriptMessage) -> Option<(&str, &str)> {
         Some(MessageContent::Text(text)) => text.trim_start(),
         _ => return None,
     };
-    if !(text.starts_with("<command-message>") || text.starts_with("<command-name>")) {
-        return None;
-    }
-    Some((xml_block(text, "<command-name>", "</command-name>")?, text))
+    let (name, _) = typed_command(text)?;
+    Some((name, text))
 }
 
 pub(crate) struct LineCall {
@@ -945,19 +946,23 @@ pub(crate) fn calls_on_line(line: &str) -> Vec<LineCall> {
                 let Some(ToolInput::Args(args)) = block.input else {
                     continue;
                 };
-                let Some(name) = args.skill.filter(|name| !name.is_empty()) else {
-                    continue;
-                };
-                calls.push(LineCall {
-                    kind: InvocationKind::Skill,
-                    name,
-                    args: args.args.unwrap_or_default(),
-                });
+                if let Some(call) = skill_call(args.skill.as_deref(), args.args.as_deref()) {
+                    calls.push(call);
+                }
             }
         }
         _ => {}
     }
     calls
+}
+
+fn skill_call(name: Option<&str>, args: Option<&str>) -> Option<LineCall> {
+    let name = name.filter(|name| !name.is_empty())?;
+    Some(LineCall {
+        kind: InvocationKind::Skill,
+        name: name.to_string(),
+        args: args.unwrap_or_default().to_string(),
+    })
 }
 
 /// The kind=skill slice of [`invocations_from_transcript`]: the `input.skill`
