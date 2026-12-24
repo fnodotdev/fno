@@ -1269,8 +1269,8 @@ pub(crate) fn refused_lines(refusal: &str) -> String {
 // ── assembly + render ─────────────────────────────────────────────────────────
 
 /// Resolve every orientation line. Read-only; never raises.
-/// The report lines, shared by the render and the `target-status` transport
-/// door. The overrides carry the python `load_orientation` contract: an
+/// The report lines, shared by the start receipt and `target-status`. The
+/// overrides carry the python `load_orientation` contract: an
 /// explicit node or plan wins over the manifest's own.
 fn orient_lines(
     project_root: &Path,
@@ -1338,80 +1338,11 @@ pub fn report(project_root: &Path) -> String {
         .join("\n")
 }
 
-/// The one transport-vs-argv decision the door makes after reading stdin:
-/// payload bytes mean a `command_call` request; no value bytes mean a bare
-/// argv call inherited an empty pipe. `Some` carries the input to the
-/// transport parse; `None` renders the argv report.
-fn transport_payload(input: &str) -> Option<&str> {
-    if input.trim().is_empty() {
-        None
-    } else {
-        Some(input)
-    }
-}
-
-/// The `target-status` door, two modes. The transport shape reads one
-/// `command_call` payload on stdin (`{"root": path, "node": id?,
-/// "plan_path": path?}`) and prints `{"lines": [...]}` for the caller to
-/// render. The argv shape is the deleted Python command's own surface: the
-/// front door execs `target-status [node] [--plan-path P] [--json]` and the
-/// door resolves the root itself and renders text or JSON exactly as the
-/// Python caller did (the padded `label: value` lines, or one indented JSON
-/// object). A bare shell call with a TTY stdin takes the argv mode; a piped
-/// stdin with no args keeps the transport contract. Exit 3 names a bad
-/// request on stderr; exit 2 a usage error.
+/// `target-status [node] [--plan-path P] [--json]`: the report as padded
+/// `label: value` lines, or one JSON object (a duplicate label keeps its last
+/// value). It never reads stdin: an agent's shell holds stdin open, and a read
+/// there waits forever. Exit 2 is a usage error.
 pub fn run_status(args: &[String]) -> i32 {
-    if !args.is_empty() || std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        return run_status_argv(args);
-    }
-    let mut input = String::new();
-    use std::io::Read as _;
-    if std::io::stdin().read_to_string(&mut input).is_err() {
-        eprintln!("target-status: stdin read failed");
-        return 3;
-    }
-    // An empty or whitespace pipe is a bare argv call, not a payload: the
-    // front door execs this door with inherited stdin, so an agent shell's
-    // bare `fno do target status` arrives here with zero bytes. Parsing
-    // them read an EOF and refused the door every non-TTY caller shares;
-    // a real command_call payload always carries a JSON value.
-    let Some(payload) = transport_payload(&input) else {
-        return run_status_argv(args);
-    };
-    let req: serde_json::Value = match serde_json::from_str(payload) {
-        Ok(v) => v,
-        Err(error) => {
-            eprintln!("target-status: bad payload: {error}");
-            return 3;
-        }
-    };
-    let Some(root) = req.get("root").and_then(|v| v.as_str()).map(PathBuf::from) else {
-        eprintln!("target-status: payload has no root");
-        return 3;
-    };
-    let node = req
-        .get("node")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    let plan = req
-        .get("plan_path")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    let lines: Vec<(String, String)> = orient_lines(&root, node, plan)
-        .into_iter()
-        .map(|(label, value)| (label.to_string(), value))
-        .collect();
-    println!("{}", serde_json::json!({ "lines": lines }));
-    0
-}
-
-/// The deleted Python command's render, byte-shape for byte-shape: `--json`
-/// prints one pretty JSON object of the lines (a duplicate label collapses
-/// to its last value, the Python dict build), and text pads `label:` to the
-/// longest label plus one column, then the value.
-fn run_status_argv(args: &[String]) -> i32 {
     let mut positional: Vec<String> = Vec::new();
     let mut plan = None;
     let mut json = false;
