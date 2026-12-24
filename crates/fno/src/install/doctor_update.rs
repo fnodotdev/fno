@@ -13,7 +13,7 @@
 //! exec did. Probe-shaped calls carry the Python timeouts.
 
 use crate::pid::Pid;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -22,6 +22,7 @@ use serde_json::Value;
 
 use crate::digest_overlay::fno_agent_bin;
 use crate::model_catalog::state_dir;
+use crate::self_identity::{resolve_self_identity, OwnedDisposition};
 
 /// The deployed pair: the `fno-agent` client and the `fno` image, two
 /// crates, two bins. They MUST stay a coherent same-build set in every
@@ -841,6 +842,70 @@ fn source_pin_call(sub: &str, extra: &[String], input: Option<&str>) -> Result<V
         Ok(data)
     } else {
         Err(format!("fno-agent source-pin {sub} reply is not an object"))
+    }
+}
+
+/// The `source-pin hold` reply.
+#[derive(serde::Deserialize)]
+pub(crate) struct HoldAnswer {
+    pub(crate) state: String,
+    #[serde(default)]
+    pub(crate) line: String,
+}
+
+/// What an install hold does to this run.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum HoldGate {
+    Run,
+    /// A person's run: print the line, then update.
+    Warn(String),
+    Refuse(String),
+}
+
+/// A person updates through a hold, or through a read that failed. Nobody else
+/// does: the daemon, an agent and a script stop at both.
+pub(crate) fn hold_gate(answer: &HoldAnswer, person: bool) -> HoldGate {
+    let line = match answer.state.as_str() {
+        "clear" => return HoldGate::Run,
+        "held" => answer.line.clone(),
+        _ => format!("the install hold could not be read: {}", answer.line),
+    };
+    if person {
+        HoldGate::Warn(line)
+    } else {
+        HoldGate::Refuse(line)
+    }
+}
+
+/// Read the install hold and print it. True when this run stops here.
+fn stopped_by_hold(dry_run: bool) -> bool {
+    let unread = |line: String| HoldAnswer {
+        state: "unreadable".to_string(),
+        line,
+    };
+    let answer = match source_pin_call("hold", &[], None) {
+        Ok(reply) => serde_json::from_value(reply).unwrap_or_else(|e| unread(e.to_string())),
+        Err(cause) => unread(cause),
+    };
+    // An agent can hold a terminal too, so any sign of a session counts first.
+    let registry = crate::ui::agents_view::registry_path();
+    let env = |name: &str| std::env::var(name).ok();
+    let caller = resolve_self_identity(&env, None, None, &registry);
+    let person = caller.disposition == OwnedDisposition::Empty
+        && caller.harness.is_none()
+        && std::io::stdin().is_terminal();
+    match hold_gate(&answer, person) {
+        HoldGate::Run => false,
+        HoldGate::Warn(line) => {
+            eprintln!("fno update: {line}");
+            eprintln!("fno update: a person started this run, so it continues.");
+            false
+        }
+        HoldGate::Refuse(line) => {
+            eprintln!("fno update: refused: {line}");
+            eprintln!("fno update: nothing was installed. A person can still run `fno update` in a terminal.");
+            !dry_run
+        }
     }
 }
 
@@ -2955,6 +3020,9 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
     }
     if target_in_progress() && !flags.force {
         eprintln!("{GUARD_MSG}");
+        return 1;
+    }
+    if stopped_by_hold(flags.dry_run) {
         return 1;
     }
     let pin = match resolve_source_pin(flags.source.as_deref()) {

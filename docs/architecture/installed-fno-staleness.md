@@ -106,6 +106,21 @@ A merge that changes `crates/` has no tarball until its CI build lands, 20 to 25
 
 A second update joins the first. It names the running pid, waits for it to exit, and exits with that run's journaled result. An update that runs past 60 seconds still installs, but exits 1 with a failed step `the 60s budget (took Ns)`.
 
+## An install hold stops unattended updates
+
+A lead or the user can stop every unattended install on a machine. The hold is a decision under the subject `install-hold`, and it needs an end: a date, or a node that closes.
+
+```bash
+fno inbox decide install-hold "Wait for the codex fix" --authority role --expiry node:<id> --audience internal --why "<goal>"
+fno backlog decide-retract install-hold --reason "The fix is live"
+```
+
+`fno update` reads the hold once, before it changes anything. The daemon, an agent session and a script stop there with exit 1. A person at a terminal sees the hold, and the update runs. `--force` does not override a hold for an agent.
+
+If the hold cannot be read, only a person's update runs. The `merged_not_live` tick says `install_hold` and names the hold, or says `install_hold_unreadable` and names the error. After the lift, its next tick can install.
+
+Only a lead or the user sets or lifts a hold. Only the user lifts a hold that the user set. A hold does not stop an install that already runs, and it does not stop a restart. `--adopt` does not read the hold, because the first install uses it.
+
 ## No gate runs the update
 
 No gate invokes `fno update`. Auto-fixing mid-gate can re-exec the CLI during a stop-hook check and risk a reinstall loop. Therefore, `--fix` is the only path that runs `fno update`. It preserves update's refusal during an `IN_PROGRESS` target session.
