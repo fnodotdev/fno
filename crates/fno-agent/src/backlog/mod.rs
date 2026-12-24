@@ -123,6 +123,7 @@ pub(crate) mod think_close;
 pub mod title_gate;
 pub mod tombstones;
 pub(crate) mod trace;
+pub mod tracking;
 pub mod triage;
 pub mod triage_cli;
 pub mod triage_health;

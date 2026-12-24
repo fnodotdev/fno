@@ -49,10 +49,11 @@ pub(crate) fn write_marker(
         .ok_or_else(|| format!("not a session id: {session_id:?}"))?;
     if path.exists() {
         let existing = std::fs::read_to_string(&path).unwrap_or_default();
-        // Escalation-only: a law trigger may overwrite a non-law word; every
-        // other rewrite is a no-op, so a later bare command never strips a
+        // Escalation-only: a word overwrites only a strictly lower-ranked
+        // word; every other rewrite is a no-op, so a later bare command (or
+        // a later Adopting word over a Governed one) never strips a
         // session's adoption evidence.
-        if !(!trigger_is_law(existing.trim()) && trigger_is_law(trigger)) {
+        if rank(trigger) <= rank(existing.trim()) {
             return Ok(());
         }
     }
@@ -62,15 +63,62 @@ pub(crate) fn write_marker(
     std::fs::write(&path, trigger).map_err(|e| format!("marker write: {e}"))
 }
 
+/// The three ranks a marker word can carry, lowest first (`Ord` derives the
+/// escalation-only compare `write_marker` and `join` both use).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Rank {
+    /// Absent, empty/legacy, `command`, or `skill:using-fno` / `prompt:using-fno`.
+    Other,
+    /// Every other `skill:<name>` / `prompt:<name>`, plus `spawn` and `fno-me`.
+    Adopting,
+    /// `skill:target` / `prompt:target`, `-lead`, `-blueprint`, `-execute`:
+    /// a governed workflow outranks an ordinary adopting skill.
+    Governed,
+}
+
+const GOVERNED_NAMES: [&str; 4] = ["target", "lead", "blueprint", "execute"];
+
+/// The rank one marker word carries.
+fn rank(word: &str) -> Rank {
+    match word.split_once(':') {
+        Some(("skill" | "prompt", name)) => {
+            if name.is_empty() || name == "using-fno" {
+                Rank::Other
+            } else if GOVERNED_NAMES.contains(&name) {
+                Rank::Governed
+            } else {
+                Rank::Adopting
+            }
+        }
+        _ => {
+            if matches!(word, "spawn" | "fno-me") {
+                Rank::Adopting
+            } else {
+                Rank::Other
+            }
+        }
+    }
+}
+
 /// The trigger word a join stamps: `spawn` (birth), `fno-me` (the register
 /// act), `skill:<name>` / `prompt:<name>` (a deliberate fno carrier naming a
 /// skill), or `command` (a bare fno CLI call). Only the law words adopt:
-/// user law D2402 names a /fno: skill other than using-fno, or /fno:fno-me.
+/// user law D2402 names a /fno: skill other than using-fno, or /fno:fno-me -
+/// true for both the Adopting and the Governed rank.
 fn trigger_is_law(word: &str) -> bool {
-    match word.split_once(':') {
-        Some(("skill" | "prompt", name)) => !name.is_empty() && name != "using-fno",
-        _ => matches!(word, "spawn" | "fno-me"),
-    }
+    rank(word) != Rank::Other
+}
+
+/// Whether this session's join marker carries a Governed word: Target,
+/// Lead, Blueprint or Execute named by a skill or a prompt. `tracking::governed`
+/// reads this alongside `owner_ladder::role_now`.
+pub(crate) fn marker_is_governed(root: &Path, harness: &str, session_id: &str) -> bool {
+    let Some(path) = marker_path(root, harness, session_id) else {
+        return false;
+    };
+    std::fs::read_to_string(path)
+        .map(|word| rank(word.trim()) == Rank::Governed)
+        .unwrap_or(false)
 }
 
 /// The law-D2402 read: `Some(trigger word)` only when the session's marker
@@ -114,15 +162,18 @@ pub fn join(
     }
     marker_path(root, harness, session_id)
         .ok_or_else(|| format!("not a session id: {session_id:?}"))?;
-    let law = trigger_is_law(trigger);
-    let existing_is_law = marker_path(root, harness, session_id)
+    let new_rank = rank(trigger);
+    let existing_rank = marker_path(root, harness, session_id)
         .and_then(|p| std::fs::read_to_string(p).ok())
-        .map(|s| trigger_is_law(s.trim()))
-        .unwrap_or(false);
-    if is_joined(root, harness, session_id) && (!law || existing_is_law) {
+        .map(|s| rank(s.trim()))
+        .unwrap_or(Rank::Other);
+    if is_joined(root, harness, session_id) && new_rank <= existing_rank {
         return Ok(JoinOutcome::AlreadyJoined);
     }
-    if law && !env_set("FNO_AGENT_SELF") {
+    // The mail-hold register rides only the FIRST rank rise above Other: a
+    // later Adopting -> Governed escalation (mail then target) already has
+    // its registry row, so it must not register a second time.
+    if new_rank != Rank::Other && existing_rank == Rank::Other && !env_set("FNO_AGENT_SELF") {
         crate::mail_cli::hold::register_existing_session(harness, session_id)?;
     }
     write_marker(root, harness, session_id, trigger)?;

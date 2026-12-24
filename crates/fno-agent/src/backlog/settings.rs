@@ -85,8 +85,9 @@ pub struct PrefixError(pub String);
 /// Parse one config file into a JSON value: TOML by suffix, YAML otherwise.
 /// `Err` names the path when the file exists but will not read or parse;
 /// the loud prefix resolver needs that split and the best-effort readers
-/// cannot carry it.
-fn read_flat_result(path: &std::path::Path) -> Result<Value, PrefixError> {
+/// cannot carry it. `tracking::chosen` reuses this exact parse so a
+/// project-id read and the prefix resolver report a bad file the same way.
+pub(crate) fn read_flat_result(path: &std::path::Path) -> Result<Value, PrefixError> {
     read_flat_shared(path).map(|parsed| (*parsed).clone())
 }
 
