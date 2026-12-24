@@ -341,16 +341,9 @@ fn interview_answers_map_to_keyed_proposals() {
         "interview-review",
         Answer::Picked(vec!["code-review".into(), "chatgpt-codex-connector".into()]),
     );
-    state.answers.insert(
-        "interview-favorites",
-        Answer::Picked(vec!["review".into(), "ship".into()]),
-    );
-    state
-        .answers
-        .insert("interview-loop", Answer::Picked(vec!["tdd".into()]));
     let rows = pending(&state);
     let interview: Vec<_> = rows.iter().filter(|r| r.id == "interview").collect();
-    assert_eq!(interview.len(), 5);
+    assert_eq!(interview.len(), 3);
     assert!(interview
         .iter()
         .any(|r| r.key == "agents.defaults.provider" && r.value == "codex"));
@@ -362,12 +355,6 @@ fn interview_answers_map_to_keyed_proposals() {
     assert!(interview
         .iter()
         .any(|r| r.key == "review.github_apps" && r.value == "[\"chatgpt-codex-connector\"]"));
-    assert!(interview
-        .iter()
-        .any(|r| r.key == "user.favorite_skills" && r.value == "[\"review\", \"ship\"]"));
-    assert!(interview
-        .iter()
-        .any(|r| r.key == "target.loop_skills" && r.value == "[\"tdd\"]"));
 }
 
 #[test]
@@ -379,14 +366,38 @@ fn empty_interview_answers_propose_nothing() {
     state
         .answers
         .insert("interview-review", Answer::Picked(Vec::new()));
-    state
-        .answers
-        .insert("interview-favorites", Answer::Picked(Vec::new()));
-    state
-        .answers
-        .insert("interview-loop", Answer::Picked(Vec::new()));
     let rows = pending(&state);
     assert!(rows.iter().all(|r| r.id != "interview"));
+}
+
+/// With no harness picked, the lane ask offers what the machine has. On a
+/// machine with none, it is skipped and nothing is recorded.
+#[test]
+fn the_lane_ask_offers_only_harnesses_on_the_machine() {
+    let index = SCREENS.iter().position(|screen| screen.id == "interview");
+    let bare = Detect {
+        harnesses: Vec::new(),
+        ..fresh_detect()
+    };
+    for (detect, lanes, saved) in [(fresh_detect(), Some(2), true), (bare, None, false)] {
+        let mut state = State::new(Some(Preset::UserReviewed), detect, false);
+        state.index = index.expect("the interview screen");
+        let mut pr = Script::auto();
+        let mut pb = FixedProbes {
+            que: VecDeque::new(),
+        };
+        assert_eq!(step(&mut state, &mut pr, &mut pb), Next::Forward);
+        let offered = pr.offers.iter().find(|o| o.kind == "select");
+        assert_eq!(offered.map(|o| o.options), lanes);
+        // The review lane is the only other ask.
+        assert_eq!(pr.asks(), usize::from(saved) + 1);
+        assert_eq!(pr.notes.is_empty(), saved);
+        let rows = pending(&state);
+        assert_eq!(
+            rows.iter().any(|r| r.key == "agents.defaults.provider"),
+            saved
+        );
+    }
 }
 
 #[test]
@@ -459,8 +470,6 @@ fn back_navigation_and_the_write_latch() {
         Que::C(Conf::No),              // review-merge re-shown: merge (offered true now)
         Que::P(Pick::Ok(0)),           // interview re-shown: lane
         Que::T(Ticks::Ok(vec![])),     // review lane, none
-        Que::T(Ticks::Ok(vec![])),     // favorites, none
-        Que::T(Ticks::Ok(vec![])),     // loop skills, none
         Que::T(Ticks::Ok(vec![0, 2])), // services
         Que::C(Conf::No),              // Auto Mode: decline settings write
         Que::C(Conf::No),              // usage report: decline
@@ -500,8 +509,6 @@ fn back_navigation_and_the_write_latch() {
         Que::C(Conf::No),              // merge
         Que::P(Pick::Ok(0)),           // interview: lane
         Que::T(Ticks::Ok(vec![])),     // interview: review lane, none
-        Que::T(Ticks::Ok(vec![])),     // interview: favorites, none
-        Que::T(Ticks::Ok(vec![])),     // interview: loop skills, none
         Que::T(Ticks::Ok(vec![0, 2])), // services
         Que::C(Conf::No),              // Auto Mode: decline settings write
         Que::C(Conf::No),              // usage report: decline
@@ -545,8 +552,6 @@ fn back_navigation_and_the_write_latch() {
         Que::C(Conf::No),              // review-merge re-shown: no merge
         Que::P(Pick::Ok(0)),           // interview re-shown: lane
         Que::T(Ticks::Ok(vec![])),     // review lane, none
-        Que::T(Ticks::Ok(vec![])),     // favorites, none
-        Que::T(Ticks::Ok(vec![])),     // loop skills, none
         Que::T(Ticks::Ok(vec![0, 2])), // services
         Que::C(Conf::No),              // Auto Mode: decline settings write
         Que::C(Conf::No),              // usage report: decline

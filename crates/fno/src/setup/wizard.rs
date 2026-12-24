@@ -1250,57 +1250,6 @@ fn screen_review_merge(state: &mut State, pr: &mut dyn Prompter, stops: bool) ->
 const REVIEW_LANE_OPTIONS: [&str; 3] = ["code-review", "declare", "chatgpt-codex-connector"];
 const REVIEW_BOT_LOGIN: &str = "chatgpt-codex-connector";
 
-/// The skills the target loop can reach mid-run; mirrors the toolbag table
-/// in skills/target/references/toolbag.md.
-const LOOP_SKILL_OPTIONS: [&str; 16] = [
-    "fix",
-    "tdd",
-    "test-audit",
-    "think",
-    "verify-footnotes",
-    "design-critic",
-    "blueprint",
-    "execute",
-    "review",
-    "ship",
-    "ship-docs",
-    "triage",
-    "law",
-    "harness-commands",
-    "setup",
-    "using-fno",
-];
-
-/// The shipped skills a person can name as favorites; mirrors the `skills/`
-/// directory of the plugin this binary ships in.
-const FAVORITE_SKILL_OPTIONS: [&str; 25] = [
-    "agent",
-    "blueprint",
-    "design-critic",
-    "dnd",
-    "execute",
-    "fix",
-    "fno-me",
-    "groom",
-    "growth-launch",
-    "harness-commands",
-    "law",
-    "lead",
-    "mail",
-    "persona-review",
-    "review",
-    "setup",
-    "ship",
-    "ship-docs",
-    "target",
-    "tdd",
-    "test-audit",
-    "think",
-    "triage",
-    "using-fno",
-    "verify-footnotes",
-];
-
 /// A list of strings as the config writer reads it: a TOML array literal.
 /// The apply pass passes the text to `fno config set`, whose coercion reads
 /// the array form first (setup_run `proposal_token`).
@@ -1313,7 +1262,7 @@ fn toml_array(values: &[String]) -> String {
 }
 
 /// The working-style interview: how the person works, asked once the
-/// machine probing is done. Four asks, all pick-based - the pure flow has
+/// machine probing is done. Two asks, both pick-based - the pure flow has
 /// no free-text prompter method, and the review-lane ask must only offer
 /// names the validated writer resolves anyway. Under a preset that does
 /// not stop here, the safe defaults apply without a prompt: the first
@@ -1325,12 +1274,19 @@ fn screen_interview(state: &mut State, pr: &mut dyn Prompter, stops: bool) -> Ou
     // safe answer.
     let auto_lane = picked.first().cloned().unwrap_or_default();
     let lanes: Vec<String> = if picked.is_empty() {
-        HARNESS_LIST.iter().map(|h| h.name.to_string()).collect()
+        let found = state.detect.harnesses.iter();
+        found.map(|f| f.name.to_string()).collect()
     } else {
         picked
     };
     let lane = if !stops {
         auto_lane
+    } else if lanes.is_empty() {
+        pr.note(
+            "interview",
+            "This machine has no harness, so setup sets no default lane. Install one, then run `fno config setup run` again.",
+        );
+        String::new()
     } else {
         let opts: Vec<&str> = lanes.iter().map(|s| s.as_str()).collect();
         let prompt = "Which harness lane should spawned agents default to?";
@@ -1365,38 +1321,6 @@ fn screen_interview(state: &mut State, pr: &mut dyn Prompter, stops: bool) -> Ou
     state
         .answers
         .insert("interview-review", Answer::Picked(review_names));
-
-    let favorite_names = match interview_ticks(
-        state,
-        pr,
-        stops,
-        "Which of the shipped skills are your favorites?",
-        &FAVORITE_SKILL_OPTIONS,
-        "interview-favorites",
-    ) {
-        Flow::Answered(v) => v,
-        Flow::Back => return Outcome::Back,
-        Flow::Cancel => return Outcome::Cancel,
-    };
-    state
-        .answers
-        .insert("interview-favorites", Answer::Picked(favorite_names));
-
-    let loop_names = match interview_ticks(
-        state,
-        pr,
-        stops,
-        "Which skills should the target loop reach for by name?",
-        &LOOP_SKILL_OPTIONS,
-        "interview-loop",
-    ) {
-        Flow::Answered(v) => v,
-        Flow::Back => return Outcome::Back,
-        Flow::Cancel => return Outcome::Cancel,
-    };
-    state
-        .answers
-        .insert("interview-loop", Answer::Picked(loop_names));
 
     Outcome::Forward
 }
@@ -1884,24 +1808,6 @@ pub fn pending(state: &State) -> Vec<Proposal> {
                 toml_array(&[REVIEW_BOT_LOGIN.to_string()]),
                 "the review bot this run required",
             ));
-        }
-    }
-    for (key, answer_key, reason) in [
-        (
-            "user.favorite_skills",
-            "interview-favorites",
-            "the skills this run marked as favorites",
-        ),
-        (
-            "target.loop_skills",
-            "interview-loop",
-            "the skills this run expects the target loop to reach for",
-        ),
-    ] {
-        if let Some(Answer::Picked(picked)) = state.answers.get(answer_key) {
-            if !picked.is_empty() {
-                rows.push(interview_row(key, toml_array(picked), reason));
-            }
         }
     }
     if let Some(Answer::Picked(picked)) = state.answers.get("services") {
