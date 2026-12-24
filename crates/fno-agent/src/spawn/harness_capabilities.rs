@@ -161,7 +161,7 @@ const FEATURE_KEYS: [&str; 11] = [
 /// The four states a feature claim may DECLARE. `native` means a wired lane
 /// exists TODAY: the harness's own surface where it exposes one, otherwise a
 /// lane fno hosts itself - opencode ships no attach command and `fno agent
-/// attach` still lands, through the daemon-kept portal. Exposure and
+/// session attach` still lands, through the daemon-kept portal. Exposure and
 /// reachability are different answers, and conflating them is the defect
 /// this dimension exists to delete. `capable` is the load-bearing third
 /// state: real on the harness, and fno has NO wired arm for it - the
@@ -497,7 +497,7 @@ pub struct HarnessCapabilities {
     /// audit-only fact.
     #[serde(default)]
     pub hooks: BTreeMap<String, HookJob>,
-    /// The pane-to-thread lifecycle move (`fno agent resume <name>
+    /// The pane-to-thread lifecycle move (`fno agent session resume <name>
     /// --substrate thread`), one stanza per harness. ABSENT reads
     /// `unsupported` at the accessor with a named refusal - absence is the
     /// default-off, never a guess - so only rows that measured a conversion

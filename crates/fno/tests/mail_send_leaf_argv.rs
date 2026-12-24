@@ -1,4 +1,4 @@
-//! `fno agent mail send <id> <body>` execs the sibling leaf with the send
+//! `fno mail send <id> <body>` execs the sibling leaf with the send
 //! word intact. The classifier hands `Role::MailSend` the tail WITHOUT the
 //! command, so the exec prefix must re-add it: dropping it made an 8-hex or
 //! UUID target read as the leaf's command ("unknown command <id>", exit 2) while
@@ -87,7 +87,7 @@ impl Drop for LeafStub {
 #[test]
 fn hex_target_reaches_leaf_with_send_intact() {
     let s = LeafStub::new("hex");
-    let (argv, stderr) = s.leaf_argv(&["agents", "mail", "send", "abcdef12", "probe"]);
+    let (argv, stderr) = s.leaf_argv(&["mail", "send", "abcdef12", "probe"]);
     assert_eq!(
         argv,
         vec!["mail", "send", "abcdef12", "probe"],
@@ -95,7 +95,7 @@ fn hex_target_reaches_leaf_with_send_intact() {
     );
 }
 /// The machine-mail door (`fno backlog note` notify, events push) execs the
-/// front with a flag-led send: `agents mail send --from-name <sender> --
+/// front with a flag-led send: `mail send --from-name <sender> --
 /// <recipient> <body>`. The flag-led target claims the native leg, so the
 /// reconstruction must still open with the send pair; dropping it made the
 /// leaf read `--from-name` as the command.
@@ -103,7 +103,6 @@ fn hex_target_reaches_leaf_with_send_intact() {
 fn flag_led_machine_mail_send_reconstructs_the_send_pair() {
     let s = LeafStub::new("flagled");
     let (argv, stderr) = s.leaf_argv(&[
-        "agents",
         "mail",
         "send",
         "--from-name",

@@ -948,7 +948,7 @@ async fn codex_thread_lane_refuses_a_live_holder_before_the_driver_starts() {
                 error.message
             );
             assert!(
-                error.message.contains("fno agent rm t"),
+                error.message.contains("fno agent session rm t"),
                 "{}",
                 error.message
             );

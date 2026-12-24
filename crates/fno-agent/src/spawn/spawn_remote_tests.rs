@@ -18,7 +18,7 @@ fn spawn_relay_plans_its_shapes() {
     assert!(!plan.same_host);
     assert_eq!(plan.host, "mbp3");
     let line = crate::mail_remote::ssh_argv(&plan.host, &plan.words).join(" ");
-    assert!(line.contains("'agents' 'spawn'"));
+    assert!(line.contains("'agent' 'spawn'"));
     assert!(line.contains("'--name' 'quinlan'"));
     assert!(
         !line.contains("'quinlan@mbp3'"),

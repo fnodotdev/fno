@@ -2086,7 +2086,7 @@ pub(crate) fn visual_tap_clears_pr<P: GateReads>(
             .any(|text| text_names_head(text, head))
 }
 
-/// One `fno backlog decisions ... --json` read; None when the read fails.
+/// One `fno inbox decisions ... --json` read; None when the read fails.
 fn decisions_payload<P: GateReads>(probes: &P, cwd: &Path, args: &[&str]) -> Option<Value> {
     let args: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
     let Some((Some(0), out, _)) = probes.fno_read(cwd, &args).ok() else {
@@ -2100,7 +2100,7 @@ fn role_decisions_payload<P: GateReads>(probes: &P, cwd: &Path, node: &str) -> O
         probes,
         cwd,
         &[
-            "backlog",
+            "inbox",
             "decisions",
             node,
             "--lane",
@@ -2178,7 +2178,7 @@ fn law_decline_texts<P: GateReads>(probes: &P, cwd: &Path, pr: u64) -> Vec<Strin
         probes,
         cwd,
         &[
-            "backlog",
+            "inbox",
             "decisions",
             "--lane",
             "law",
@@ -2263,7 +2263,7 @@ fn law_approval_texts<P: GateReads>(probes: &P, cwd: &Path, pr: u64) -> Vec<Stri
         probes,
         cwd,
         &[
-            "backlog",
+            "inbox",
             "decisions",
             "--lane",
             "law",

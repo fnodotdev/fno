@@ -246,7 +246,7 @@ pub const KNOWN_ARMS: &[ArmSpec] = &[
         scheduler: SCHED_DAEMON,
         upstream: None,
         arm_key: None,
-        reader: Some("fno agent loops table"),
+        reader: Some("fno agent loop control table"),
     },
     ArmSpec {
         arm: "lead_settle",
@@ -358,7 +358,7 @@ pub const KNOWN_ARMS: &[ArmSpec] = &[
         scheduler: SCHED_DAEMON,
         upstream: None,
         arm_key: Some("telemetry.otlp.enabled"),
-        reader: Some("fno agent feed --otlp"),
+        reader: Some("fno agent fleet feed --otlp"),
     },
     ArmSpec {
         arm: "eval_events",
@@ -586,7 +586,7 @@ fn journal_rows(journals: &[PathBuf], types: &[&str], since_unix: u64) -> Vec<Va
     // The raw-tail fallback (no store, or a 0-byte store stub with no tables)
     // hands back every line the journal holds. A line cannot carry one of
     // `types` unless its bytes contain the quoted slug, so only candidates
-    // reach the parser: `fno agent status` paid a full 532 KB parse of the
+    // reach the parser: `fno agent session status` paid a full 532 KB parse of the
     // live global journal twice per read when its store stub has no tables,
     // and the parse-drop churn cost half a second under memory pressure.
     let needles: Vec<String> = types.iter().map(|t| format!("\"{t}\"")).collect();

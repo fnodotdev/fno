@@ -8,11 +8,11 @@ config	live	-	configuration
 do	live	-	the delivery pipeline
 doctor	live	-	health checks, tests, lint, update
 inbox	live	-	what waits on a human
-mail	live	-	agent mail: send, read and reply (the agents mail commands)
+mail	live	-	agent mail: send, read and reply
 mux	live	-	the terminal multiplexer
-restart	live	-	restart the fleet daemon (d-da008537)
+restart	live	-	restart the fleet daemon
 uninstall	live	-	remove fno
-update	live	-	update fno (a sync_command leg)
+update	live	-	update fno
 version	live	-	the installed versions
 whoami	live	-	this session's operating stack
 annotate	retired	backlog note	-
@@ -27,7 +27,7 @@ codemap	retired	-	codegraph answers code-map questions now
 context	retired	whoami context	-
 cost	retired	whoami cost	-
 decide	retired	inbox decide	-
-decide list	retired	backlog decisions	-
+decide list	retired	inbox decisions	-
 decide reindex	retired	backlog decide-reindex	-
 decide retract	retired	backlog decide-retract	-
 delivery	retired	do delivery	-
@@ -40,7 +40,7 @@ lead	retired	agent hq	-
 lead board	retired	inbox board	-
 lint	retired	doctor lint	-
 loops	retired	agent loop control	-
-mcp	retired	agent mail admin mcp	-
+mcp	retired	mail admin mcp	-
 notify	retired	inbox notify	-
 observer	retired	doctor observer	-
 outstanding	retired	inbox outstanding	-

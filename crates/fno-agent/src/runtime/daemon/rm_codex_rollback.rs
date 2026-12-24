@@ -73,7 +73,7 @@ impl CodexIndexCapture {
         } {
             eprintln!(
                 "fno-agent: codex index rollback failed for {}: {error}; \
-                 the session record may need `fno agent adopt` or a manual re-add",
+                 the session record may need `fno agent registry adopt` or a manual re-add",
                 index.display()
             );
         }

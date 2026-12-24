@@ -597,7 +597,7 @@ pub fn pi_wire(
             }
             Err(_) => Outcome::Failed("unreadable install receipt".into()),
         },
-        Err(e) => Outcome::Failed(format!("{e}; run `fno doctor update --rust`")),
+        Err(e) => Outcome::Failed(format!("{e}; run `fno update --rust`")),
     }
 }
 
@@ -651,8 +651,7 @@ fn agy_wire(agents: &Path, paths: [String; 3], home: &Path, run: Run) -> Outcome
     .unwrap_or(false);
     if !probe_ok {
         return Outcome::Failed(
-            "the fno-agent binary does not answer --hooks-status; run `fno doctor update --rust`"
-                .into(),
+            "the fno-agent binary does not answer --hooks-status; run `fno update --rust`".into(),
         );
     }
     let mut argv = vec![
@@ -784,23 +783,19 @@ pub fn run() -> i32 {
             "claude" => claude_wire(&home, want, &real_run),
             "gemini" => gemini_wire(claude_tree(&home).as_deref(), &real_run),
             "codex" if !agents_ok => {
-                Outcome::Failed("the fno-agent binary is missing; run `fno doctor update`".into())
+                Outcome::Failed("the fno-agent binary is missing; run `fno update`".into())
             }
             "codex" => codex_wire(&agents, &codex_run),
             "opencode" => {
                 if agents_ok {
                     opencode_wire(&agents, claude_tree(&home).as_deref(), &real_run)
                 } else {
-                    Outcome::Failed(
-                        "the fno-agent binary is missing; run `fno doctor update`".into(),
-                    )
+                    Outcome::Failed("the fno-agent binary is missing; run `fno update`".into())
                 }
             }
             "pi" | "omp" => {
                 if !agents_ok {
-                    Outcome::Failed(
-                        "the fno-agent binary is missing; run `fno doctor update`".into(),
-                    )
+                    Outcome::Failed("the fno-agent binary is missing; run `fno update`".into())
                 } else {
                     let src = pi_extension_src();
                     pi_wire(
@@ -814,16 +809,14 @@ pub fn run() -> i32 {
             }
             "footnote" if home_missing => no_home(),
             "footnote" if !agents_ok => {
-                Outcome::Failed("the fno-agent binary is missing; run `fno doctor update`".into())
+                Outcome::Failed("the fno-agent binary is missing; run `fno update`".into())
             }
             "footnote" => footnote_wire(&agents, &real_run),
             _ => {
                 if home_missing {
                     no_home()
                 } else if !agents_ok {
-                    Outcome::Failed(
-                        "the fno-agent binary is missing; run `fno doctor update`".into(),
-                    )
+                    Outcome::Failed("the fno-agent binary is missing; run `fno update`".into())
                 } else {
                     agy_wire(&agents, agy_paths(), &home, &real_run)
                 }

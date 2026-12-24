@@ -179,7 +179,7 @@ fn a_delivery_without_an_asker_names_the_lead_escalation_lane() {
     let line = deliver_answer("q-d1", "ship?", "", None, "d-abc1", "yes", None);
     assert_eq!(
         line,
-        "outstanding: q-d1 answered; no asker on record (lead escalation), nobody to wake. Decision d-abc1; recover it via: fno backlog decisions"
+        "outstanding: q-d1 answered; no asker on record (lead escalation), nobody to wake. Decision d-abc1; recover it via: fno inbox decisions"
     );
 }
 

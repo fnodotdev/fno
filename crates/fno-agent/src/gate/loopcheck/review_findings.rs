@@ -195,6 +195,73 @@ pub(super) fn review_journal_text(
     )
 }
 
+/// [`review_journal_text`] cut to one PR, for scans that keep only the
+/// attestations at its head or on its branch and the review invocations. Two
+/// copies of one attestation share their head, so the project rows at a kept
+/// global row's head stay too and the dedup answers the same.
+pub(super) fn pr_review_journal_text(
+    events_path: &Path,
+    global_events_path: &Path,
+    repo_slug: &str,
+    head_branch: &str,
+    head_sha: &str,
+) -> String {
+    // JSON escapes none of these bytes, so a line that carries the value
+    // carries its text.
+    let plain = |text: &str| {
+        !text.is_empty()
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
+    };
+    if !plain(head_branch) || !plain(head_sha) {
+        return review_journal_text(events_path, global_events_path, repo_slug);
+    }
+    let project =
+        crate::event_store::journal_text(events_path, &["review_attestation", "review_invocation"]);
+    let global = if repo_slug.is_empty() {
+        String::new()
+    } else {
+        crate::event_store::repo_attestation_text(global_events_path, repo_slug)
+    };
+    let (project, global, primary) = cut_to_pr(
+        &project,
+        &global,
+        primary_attestation_text(repo_slug),
+        head_branch,
+        head_sha,
+    );
+    merge_attestation_text(&project, &global, primary, repo_slug)
+}
+
+/// The three sources of [`pr_review_journal_text`], each cut to the PR.
+fn cut_to_pr(
+    project: &str,
+    global: &str,
+    primary: Option<String>,
+    head_branch: &str,
+    head_sha: &str,
+) -> (String, String, Option<String>) {
+    let names = |line: &str| line.contains(head_sha) || line.contains(head_branch);
+    let kept = |text: &str, keep: &dyn Fn(&str) -> bool| {
+        text.lines()
+            .filter(|line| keep(line))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let global = kept(global, &names);
+    let heads: std::collections::BTreeSet<String> = global
+        .lines()
+        .filter_map(|line| crate::event_store::extract_identity(line).head_sha)
+        .collect();
+    let project = kept(project, &|line| {
+        names(line)
+            || line.contains("review_invocation")
+            || heads.iter().any(|head| line.contains(head.as_str()))
+    });
+    (project, global, primary.map(|text| kept(&text, &names)))
+}
+
 /// The remote half of [`review_journal_text`], isolated so the pure merge
 /// stays unit-testable: `configured()` answers None on an unshared store
 /// and under test, and a failed pull degrades to no primary rows.

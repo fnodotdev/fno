@@ -5,7 +5,7 @@ The plugin installs from the filtered stage of your checkout: git-tracked files 
 
 ## Plugin Install
 
-`fno config plugin install codex` is the dev channel. It converges Codex onto your local checkout in one step. The checkout is the one `fno doctor update` pinned, else the current folder. `--source <dir>` names another one, for example a feature worktree for local plugin work.
+`fno config plugin install codex` is the dev channel. It converges Codex onto your local checkout in one step. The checkout is the one `fno update` pinned, else the current folder. `--source <dir>` names another one, for example a feature worktree for local plugin work.
 
 ```bash
 fno config plugin install codex
@@ -108,7 +108,7 @@ A Claude session that started on the Codex cache keeps loading it. Claude Code w
 
 Every 5 minutes the daemon compares the installed bundle and its trust rows with what it last saw. If they changed, it asks the running Codex whether it still trusts the hooks. A refusal that still stands on the next pass sends one mail to the head lead from `fno/codex-trust`. The daemon never refreshes the trust itself, because that approves a change nobody read. If Codex does not answer, it asks again on the next pass.
 
-The install and `fno doctor update` refresh trust after every stage. If Codex still refuses a hook, `fno config plugin install codex` and the update both exit 1 and print `codex hook trust FAILED`. Plain `fno doctor` counts the refused hooks too.
+The install and `fno update` refresh trust after every stage. If Codex still refuses a hook, `fno config plugin install codex` and the update both exit 1 and print `codex hook trust FAILED`. Plain `fno doctor` counts the refused hooks too.
 
 Codex may report `loading hooks from both ... hooks.json and ... config.toml` when the
 legacy `$CODEX_HOME/hooks.json` and preferred TOML layer both contain SessionStart hooks.
@@ -234,7 +234,7 @@ Claude lifecycle event in `hooks/hooks.json`; `WorktreeCreate`, `CwdChanged`,
 In a Codex task, `CODEX_THREAD_ID` is the durable session identity. footnote prefers it
 when creating target manifests, node claims, graph provenance, and follow-on dispatch
 context. The shared SessionStart wrapper also registers that thread for addressable
-`fno agent mail` delivery. If Codex does not provide it, the shared harness resolver falls
+`fno mail` delivery. If Codex does not provide it, the shared harness resolver falls
 back to the other supported session markers and finally the existing generated
 target-session id.
 

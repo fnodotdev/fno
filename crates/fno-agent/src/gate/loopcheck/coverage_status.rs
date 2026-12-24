@@ -140,7 +140,7 @@ pub(super) fn scoped_waiver_subject(repo_slug: &str, pr_number: i64, head: &str)
 }
 
 /// Three-state current-law verdict for one subject, read through the one
-/// canonical CLI query (`fno backlog decisions <subject> --lane law --state
+/// canonical CLI query (`fno inbox decisions <subject> --lane law --state
 /// live --json`). The verdict is derived from the row list, never trusted
 /// from `current_law.status`: the rows are filtered to `operator` authority
 /// BEFORE the count, because a waiver asserts a person at a terminal read
@@ -162,7 +162,7 @@ pub(super) fn current_law_status(fno_bin: &str, cwd: &Path, subject: &str) -> La
     // The cached in-process read answers the exact argv the CLI would take
     // in process; the bounded spawn stays for a shape the cache declines.
     let args: Vec<String> = [
-        "backlog",
+        "inbox",
         "decisions",
         subject,
         "--lane",
@@ -192,7 +192,7 @@ pub(super) fn current_law_status(fno_bin: &str, cwd: &Path, subject: &str) -> La
     match run_bounded(
         fno_bin.as_ref(),
         &[
-            "backlog",
+            "inbox",
             "decisions",
             subject,
             "--lane",
@@ -241,7 +241,7 @@ fn law_status_from_stdout(stdout: &[u8]) -> LawStatus {
     }
 }
 
-/// The `operator`-authority rows of one `fno backlog decisions --json`
+/// The `operator`-authority rows of one `fno inbox decisions --json`
 /// payload, or `None` when the payload carries no `decisions` array (a shape
 /// the CLI never emits: a failed instrument). The waiver reader's trust
 /// boundary: only a person at a terminal carries `operator` authority, and a

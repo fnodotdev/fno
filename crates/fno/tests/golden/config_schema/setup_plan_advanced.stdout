@@ -340,7 +340,7 @@
       "tier": "advanced",
       "question": "",
       "default_source": "",
-      "doc": "Canonical-sync incantation run via `bash -lc` after a merge (e.g. `git fetch origin main && git merge --ff-only origin/main && fno doctor update && fno agent session restart`). Unset = off."
+      "doc": "Canonical-sync incantation run via `bash -lc` after a merge (e.g. `git fetch origin main && git merge --ff-only origin/main && fno update && fno restart`). Unset = off."
     },
     {
       "path": "post_merge.sync_paths",

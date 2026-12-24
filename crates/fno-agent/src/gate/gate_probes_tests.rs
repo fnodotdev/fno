@@ -38,6 +38,20 @@ fn facts_parse_from_the_status_projection() {
     // guessing.
     let old = serde_json::json!({"number": 9, "headRefOid": "h"});
     assert!(facts_from_pulls(&old, None).is_err());
+    let rest = |body: Value| {
+        let raw = json!({"number": 9, "state": "open", "html_url": "https://github.com/o/r/pull/9",
+            "body": body, "auto_merge": {"merge_method": "squash"},
+            "head": {"sha": "abc", "ref": "feature/x"}, "base": {"ref": "main"}});
+        crate::authorized_merge::facts_from_rest(&raw).unwrap()
+    };
+    let raw = rest(json!("Fixes"));
+    assert_eq!(
+        (raw.number, raw.head_sha.as_str(), raw.head_ref.as_str()),
+        (9, "abc", "feature/x")
+    );
+    assert_eq!((raw.state.as_str(), raw.armed), ("OPEN", true));
+    assert_eq!(rest(Value::Null).body.as_deref(), Some(""));
+    assert!(crate::authorized_merge::facts_from_rest(&old).is_none());
 }
 
 fn facts_with_base(f: &PrFacts, base: &str) -> PrFacts {
@@ -473,10 +487,34 @@ fn a_hold_declared_on_an_ancestor_survives_the_narrowed_read() {
                 json!({"parent": "x-00aa", "pr_number": 9,
                        "pr_url": "https://github.com/o/r/pull/9"}),
             ),
+            node(
+                "x-00cc",
+                json!({"status": "done", "tags": ["main-repair"],
+                       "completed_at": "2026-10-01T00:00:00+00:00"}),
+            ),
+            // No title: the typed table cannot hold it, so it is kept raw.
+            json!({"id": "x-00dd", "cwd": "/repo", "project": "fno", "status": "done"}),
         ],
     )
     .unwrap();
+    let links = |id: &str| crate::backlog::node_pr_links(&graph, id).unwrap();
+    let url = "https://github.com/o/r/pull/9".to_string();
+    assert_eq!(links("x-00bb"), Some(vec![(9, Some(url))]));
+    assert_eq!(links("x-00cc"), Some(Vec::new()));
+    assert_eq!(links("x-00ee"), None);
+    let whole = crate::gc_sweep::graph_snapshot::whole_reads();
     let light = crate::authorized_merge::node_projection(&graph).unwrap();
+    assert_eq!(
+        crate::gc_sweep::graph_snapshot::whole_reads(),
+        whole,
+        "the binding fields never load node bodies"
+    );
+    let fields = ["id", "cwd", "project", "tags", "status"].map(str::to_string);
+    let mut full = crate::graph_store::read_rows(&graph).unwrap();
+    for row in &mut full {
+        crate::backlog::keep_fields(row, &fields);
+    }
+    assert_eq!(*light, full, "the light read answers what the full rows do");
     let out = dispatch_hold_narrowed(Path::new("/repo"), &facts(9), &graph, &light, false);
     assert!(
         matches!(&out, ProbeOutcome::Refused(why) if why.contains("dispatch-hold:x-00aa")),
@@ -519,6 +557,10 @@ fn only_a_preview_reuses_a_fetched_base_and_a_local_head() {
         merge_result_verdict(dir.path(), &facts(9), reads, &run);
         fetches.take()
     };
+    assert!(
+        asked(RefReads::Held).is_empty(),
+        "a warm-up fetches nothing"
+    );
     assert_eq!(asked(RefReads::Reuse), ["base"], "the head is local");
     assert!(asked(RefReads::Reuse).is_empty(), "the base is fresh");
     assert_eq!(
@@ -527,5 +569,50 @@ fn only_a_preview_reuses_a_fetched_base_and_a_local_head() {
         "a merge asks again"
     );
     head_code.set(128);
+    assert!(asked(RefReads::Held).is_empty(), "nor a missing head");
     assert_eq!(asked(RefReads::Reuse), ["head"], "the head is not here");
+}
+
+#[test]
+fn a_preview_remembers_a_settled_merge_answer_for_the_same_inputs_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let memo = dir.path().join("merge-result-9.json");
+    // Two askers at once make one run: the second waits and reads the memo.
+    let ran = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                let (verdict, _) = remembered_merge(&memo, "b0 h0 s", || {
+                    // Another name is free while this one is held.
+                    drop(one_reader("another answer"));
+                    std::thread::sleep(Duration::from_millis(50));
+                    ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    ("ok".into(), "clean".into())
+                });
+                assert_eq!(verdict, "ok");
+            });
+        }
+    });
+    assert_eq!(ran.into_inner(), 1);
+    let runs = std::cell::Cell::new(0);
+    let because = |inputs: &str, verdict: &str, why: &str| {
+        remembered_merge(&memo, inputs, || {
+            runs.set(runs.get() + 1);
+            (verdict.to_string(), why.to_string())
+        })
+        .0
+    };
+    let ask = |inputs: &str, verdict: &str| because(inputs, verdict, "why");
+    assert_eq!(ask("b1 h1 s", "unknown"), "unknown");
+    assert_eq!(ask("b1 h1 s", "red"), "red", "an unknown is asked again");
+    assert_eq!(ask("b1 h1 s", "ok"), "red", "the same inputs answer alike");
+    assert_eq!(runs.get(), 2);
+    assert_eq!(ask("b2 h1 s", "ok"), "ok", "a moved base asks again");
+    assert_eq!(runs.get(), 3);
+    because(
+        "b3 h1 s",
+        "unknown",
+        "python-static: no Python files under /t",
+    );
+    assert_eq!(ask("b3 h1 s", "ok"), "unknown", "a fact about the tree");
 }

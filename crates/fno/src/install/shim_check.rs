@@ -28,7 +28,7 @@ pub struct Roots {
     pub temp_root: PathBuf,
     /// The uv tools copy of the fno venv bin.
     pub uv_bin: PathBuf,
-    /// `fno doctor update` lands the Rust binaries here.
+    /// `fno update` lands the Rust binaries here.
     pub cargo_bin: PathBuf,
 }
 

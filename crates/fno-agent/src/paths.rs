@@ -427,7 +427,7 @@ impl AgentsHome {
 
     /// Directory of per-session keep marks (one JSON file per harness
     /// session id, written temp-plus-rename). The user sets and clears the
-    /// mark with `fno agent reap --keep` / `--unkeep`; every reaper reads
+    /// mark with `fno agent registry reap --keep` / `--unkeep`; every reaper reads
     /// it as a named keep reason. `keep_mark.rs` owns the format.
     pub fn keep_dir(&self) -> PathBuf {
         self.root.join("keep")
@@ -1246,7 +1246,7 @@ fn space_dir_from_root(root: PathBuf, cwd: &Path) -> Option<PathBuf> {
     Some(root.join(space_slug(&space_root_for(cwd))))
 }
 
-/// The checkout `fno doctor update` builds from, reused from one update to the
+/// The checkout `fno update` builds from, reused from one update to the
 /// next. The root is the updater's own chain, which reads no config.
 pub fn last_green_dir() -> PathBuf {
     std::env::var_os("FNO_STATE_DIR")

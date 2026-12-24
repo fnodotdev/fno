@@ -5,7 +5,7 @@
 //! names the new pane, carries the new pid, and reads live in the same
 //! step its pane starts. Before this door a restored codex lead came back
 //! with its context while its row stayed orphaned on the dead pane, so
-//! mail, pane send, and `fno agent resume` all refused it.
+//! mail, pane send, and `fno agent session resume` all refused it.
 //!
 //! The caller owns the second-writer decision (its resume walk refuses a
 //! live pane before spawning); this command only joins the row.

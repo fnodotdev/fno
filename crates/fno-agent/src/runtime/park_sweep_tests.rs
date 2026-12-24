@@ -240,7 +240,7 @@ fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
     );
     let mut mails: Vec<(String, String)> = Vec::new();
     let mut runner = |argv: &[String], _: &str| {
-        mails.push((argv[8].clone(), argv[9].clone()));
+        mails.push((argv[7].clone(), argv[8].clone()));
         (0, "msg-1 accepted-new-turn".to_string(), String::new())
     };
     let now_ms = now.timestamp_millis() + 1_000;
@@ -419,7 +419,7 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
             asks.push(after("--node").unwrap_or_default());
             return (0, "q-aa11".to_string(), String::new());
         }
-        mails.extend(argv.get(8).cloned().zip(argv.get(9).cloned()));
+        mails.extend(argv.get(7).cloned().zip(argv.get(8).cloned()));
         (0, "msg-1 accepted-new-turn".to_string(), String::new())
     };
     run_pass_with(&home, now_ms, &mut runner).unwrap();

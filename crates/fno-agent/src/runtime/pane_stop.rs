@@ -2,7 +2,7 @@
 //!
 //! Three stop answerers decided "this pane worker stopped" and none asked
 //! the process: the reap asked a roster or a worker socket that never held
-//! the pane, and `fno agent rm` killed the row's STORED pane id and read a
+//! the pane, and `fno agent session rm` killed the row's STORED pane id and read a
 //! missing pane as absent - while a server that re-adopts a keeper re-mints
 //! pane ids, so the stored id is not an address for a process. One helper
 //! answers the question the same way for every caller: verify the row's
@@ -104,7 +104,7 @@ pub(crate) fn requires_pane_stop(e: &RegistryEntry) -> bool {
                 && e.harness_session_id.as_deref().is_none_or(str::is_empty)))
 }
 
-/// The one pane-stop body, shared by the reap and `fno agent rm`. Resolves
+/// The one pane-stop body, shared by the reap and `fno agent session rm`. Resolves
 /// the process to end once, then requires both its death and removal of
 /// any pane still hosting that child.
 pub(crate) fn stop_pane_process_confirmed_with(
@@ -545,7 +545,7 @@ pub(crate) enum LsofRead {
 }
 
 /// The one pane-stop precheck, shared by the real stop, the reap dry run,
-/// `fno agent rm`, and the merge trigger. A map of [`resolve_stop_target`],
+/// `fno agent session rm`, and the merge trigger. A map of [`resolve_stop_target`],
 /// so a dry run can never answer differently from the real stop.
 pub(crate) fn precheck_pane_stop_with(e: &RegistryEntry, seams: &PaneStopSeams) -> PanePrecheck {
     match resolve_stop_target(e, seams) {

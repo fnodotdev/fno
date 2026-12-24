@@ -16,7 +16,7 @@ without a UUID. It is a pure read over Claude Code's own on-disk registry
 (Locked Decision 3), host-local because PID liveness is per-machine (Locked
 Decision 8).
 
-- **Engine:** `cli/src/fno/agents/discover.py`.
+- **Engine:** `crates/fno-agent/src/runtime/discovered_sessions.rs`.
   - Strict `^\d+\.json$` filename guard + explicit `.sync-conflict-*` skip, so
     a 7000-entry directory of iCloud conflict files and `<uuid>-*.md`
     transcripts is never parsed (bounded to a readdir + ~N stat/parse).
@@ -44,7 +44,7 @@ rendered surface. The list render reads the lane from
 
 ### US2: send by handle
 
-`fno agent mail send <handle> <msg>` accepts a discovered handle (alias or hex
+`fno mail send <handle> <msg>` accepts a discovered handle (alias or hex
 short-id), not just a registered agent name. On the unknown-agent path only,
 `discover.resolve_or_suggest` maps the handle to its session's project and the
 send rides the EXISTING `--to-project` durable bus (Locked Decision 2:
@@ -69,7 +69,7 @@ on it, so P2 needs no new substrate.
   loc-ratchet glob) shells out fail-open to `fno agent nudge-peek`;
   `loopcheck.rs` only wraps its two block-message returns (+6 LOC, the budgeted
   exception).
-- `cli/src/fno/agents/nudge.py` finds the oldest unread for the project
+- `cli/src/fno/agents/nudge.py` finds the oldest unread for the project <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
   and records it in a per-session nudged-id set (pruned to the current unread
   set) so it surfaces exactly once (AC3-FR). It never acks the bus cursor — the
   durable copy stays for the drain / human. A reply (`in_reply_to`) is

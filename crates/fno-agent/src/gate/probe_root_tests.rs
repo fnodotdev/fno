@@ -180,7 +180,7 @@ fn probe_lists_in_one_scope_share_a_clean_tree_until_a_reset_fails() {
     commit_file(&dir, "stray.md", "stray");
     drop(first);
 
-    commit_file(&seed, "merged.md", "landed since");
+    commit_file(&seed, "later.md", "landed since");
     git(&seed, &["push", "-q", "origin", "main"]);
     let second = resolve(&canonical);
     assert_eq!(second.path(), dir.as_path(), "one tree for both lists");
@@ -190,8 +190,8 @@ fn probe_lists_in_one_scope_share_a_clean_tree_until_a_reset_fails() {
     );
     assert!(!dir.join("built").exists() && !dir.join("stray.md").exists());
     assert!(
-        dir.join("merged.md").exists(),
-        "each list reads origin as it is"
+        !dir.join("later.md").exists(),
+        "one fetch, before the first list, serves the scope"
     );
     git(&canonical, &["cat-file", "-e", "left:stray.md"]);
 
@@ -205,4 +205,6 @@ fn probe_lists_in_one_scope_share_a_clean_tree_until_a_reset_fails() {
     assert!(last.exists());
     drop(scope);
     assert!(!last.exists(), "the scope removes its tree");
+    let next = resolve(&canonical);
+    assert!(next.path().join("later.md").exists(), "a new run fetches");
 }

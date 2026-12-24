@@ -90,7 +90,7 @@ fn an_exit14_failed_live_leg_wake_maps_to_the_durable_hold_counting_one_queue() 
     let mut calls: Vec<Vec<String>> = Vec::new();
     let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
         calls.push(argv.to_vec());
-        if argv.get(2).is_some_and(|step| step == "mail") {
+        if argv.get(1).is_some_and(|step| step == "mail") {
             (14, stdout.clone(), String::new())
         } else {
             panic!("busy durable hold must not run a resume");
@@ -109,7 +109,7 @@ fn an_exit14_failed_live_leg_wake_maps_to_the_durable_hold_counting_one_queue() 
     let mut calls: Vec<Vec<String>> = Vec::new();
     let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
         calls.push(argv.to_vec());
-        if argv.get(2).is_some_and(|step| step == "mail") {
+        if argv.get(1).is_some_and(|step| step == "mail") {
             (14, stdout.clone(), String::new())
         } else {
             (
@@ -154,7 +154,7 @@ fn a_held_send_reads_durable_and_the_queued_copy_never_requeues() {
     let mut calls: Vec<Vec<String>> = Vec::new();
     let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
         calls.push(argv.to_vec());
-        if argv.get(2).is_some_and(|step| step == "mail") {
+        if argv.get(1).is_some_and(|step| step == "mail") {
             (0, stdout.clone(), String::new())
         } else {
             (
@@ -173,7 +173,7 @@ fn a_held_send_reads_durable_and_the_queued_copy_never_requeues() {
 
     // The idle arm: the same held stdout, the resume wakes the session.
     let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
-        if argv.get(2).is_some_and(|step| step == "mail") {
+        if argv.get(1).is_some_and(|step| step == "mail") {
             (0, stdout.clone(), String::new())
         } else {
             (0, String::new(), String::new())
@@ -201,7 +201,7 @@ fn a_refused_mail_falls_back_to_the_resume() {
         let mut calls: Vec<Vec<String>> = Vec::new();
         let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
             calls.push(argv.to_vec());
-            if argv[2] == "mail" {
+            if argv[1] == "mail" {
                 (code, stdout.into(), String::new())
             } else {
                 (0, String::new(), String::new())
@@ -524,7 +524,7 @@ fn a_refused_mail_falls_back_to_the_resume() {
     let mut replay_mails: Vec<Vec<String>> = Vec::new();
     let woke = {
         let replay_runner: crate::burn_watch::Runner = &mut |argv: &[String], _: &str| {
-            if argv.len() > 2 && argv[2] == "mail" {
+            if argv.len() > 2 && argv[1] == "mail" {
                 replay_mails.push(argv.to_vec());
             }
             (0, "msg-1 accepted-new-turn".to_string(), String::new())
@@ -533,7 +533,7 @@ fn a_refused_mail_falls_back_to_the_resume() {
         crate::watch_expiry::run_pass_with(&home, replay_runner).unwrap();
         replay_mails
             .iter()
-            .map(|argv| argv[8].clone())
+            .map(|argv| argv[7].clone())
             .collect::<Vec<String>>()
     };
     assert!(
@@ -1142,7 +1142,7 @@ fn a_resumed_wake_carries_one_header_the_store_backs() {
     let _root = crate::paths::DeclaredRoot::declare("wake-header");
     let mut turns: Vec<String> = Vec::new();
     let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
-        if argv.get(2).is_some_and(|step| step == "mail") {
+        if argv.get(1).is_some_and(|step| step == "mail") {
             return (1, String::new(), "refused".into());
         }
         let turn = resume_turn(argv);
@@ -1173,7 +1173,7 @@ fn a_resumed_wake_carries_one_header_the_store_backs() {
     );
     let headed = turns.first().cloned().unwrap_or_default();
     let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
-        if argv.get(2).is_some_and(|step| step == "mail") {
+        if argv.get(1).is_some_and(|step| step == "mail") {
             return (1, String::new(), "refused".into());
         }
         turns.push(resume_turn(argv));
@@ -1203,7 +1203,7 @@ fn a_resume_after_a_queued_send_carries_the_queued_id() {
     let _root = crate::paths::DeclaredRoot::declare("wake-queued-id");
     let mut turns: Vec<String> = Vec::new();
     let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
-        if argv.get(2).is_some_and(|step| step == "mail") {
+        if argv.get(1).is_some_and(|step| step == "mail") {
             return (
                 1,
                 "{\"msg_id\":\"fmail-0123456789ab\",\"status\":\"not-confirmed\"}".into(),
@@ -1399,4 +1399,18 @@ fn a_session_is_judged_on_every_node_it_holds() {
     assert_eq!(d, Decision::StandDown);
     let (d, _) = pass(5.0, &facts, Some(&state));
     assert!(matches!(d, Decision::Wake(_)), "{d:?}");
+
+    // An empty checkout is a missing first edit, until the node has a PR.
+    let (work, cwd) = current_work(&checkouts).unwrap();
+    let mut empty = |argv: &[String], _: &str| {
+        let out = match argv.get(1).map(String::as_str) {
+            Some("rev-parse") => "origin/main",
+            Some("rev-list") => "0",
+            _ => "",
+        };
+        (0, out.to_string(), String::new())
+    };
+    let mut overdue = |pr| first_edit_overdue(work, pr, "s-1", "claude", cwd, 20, &mut empty, 2000);
+    assert!(overdue(None).is_some_and(|note| note.contains("node x-work")));
+    assert_eq!(overdue(Some(1696)), None);
 }

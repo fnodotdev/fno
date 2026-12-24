@@ -550,7 +550,6 @@ pub(crate) fn digest_text(payload: &Value, limit: usize) -> String {
 pub(crate) fn send_machine_report(to: &str, body: &str) -> (bool, String) {
     let mut command = std::process::Command::new(crate::scrape::fno_bin());
     command.args([
-        "agent",
         "mail",
         "send",
         "--origin",

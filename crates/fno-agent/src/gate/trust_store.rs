@@ -461,7 +461,7 @@ pub fn ruling_refusal(authority: Option<&str>) -> Option<String> {
     match TrustStore::open() {
         Err(TrustError::Bounded(_)) => Some(
             "a sandboxed worker cannot record a user ruling. Mail your lead the user's \
-             exact words: fno agent mail send <lead> \"<words>\" --from-self"
+             exact words: fno mail send <lead> \"<words>\" --from-self"
                 .to_string(),
         ),
         _ => None,

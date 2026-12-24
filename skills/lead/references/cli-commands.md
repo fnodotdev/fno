@@ -102,7 +102,7 @@ Driven directly, the claude-native commands key on the SHORT ID: `claude rm <sho
 
 The `fno agent` commands resolve the name to the short id for you. Reach for those.
 
-`fno agent session rm` talks to the Rust daemon, and a wedged daemon takes the command down with it. The old in-process escape (`python -c "... rm_agent ..."`) is gone: rm has no Python implementation. The remedy is the daemon restart command, `fno agent session restart`: it SIGTERMs the stale daemon and lazy-starts a fresh one, and PTY workers survive the restart. Re-run the rm on the fresh daemon.
+`fno agent session rm` talks to the Rust daemon, and a wedged daemon takes the command down with it. The old in-process escape (`python -c "... rm_agent ..."`) is gone: rm has no Python implementation. The remedy is the daemon restart command, `fno restart`: it SIGTERMs the stale daemon and lazy-starts a fresh one, and PTY workers survive the restart. Re-run the rm on the fresh daemon.
 
 `fno agent session list` reads every transcript to derive per-row state. On a fleet of dozens it has taken over 120 seconds. Budget for that before you block a lead on the read.
 
@@ -124,9 +124,9 @@ A mux pane relaunch still drops the value, as does every non-Claude harness. The
 
 On the one path that forwards it, the warning `timed out after 3.0s, falling back to registry-only view` is noise. The roster probe times out, the command falls back to the registry view, and the message still lands.
 
-Everywhere else, resume first and deliver the instruction with `fno agent mail send <handle>`, then confirm it in the transcript.
+Everywhere else, resume first and deliver the instruction with `fno mail send <handle>`, then confirm it in the transcript.
 
-`fno agent mail send` can hang for minutes. A send that has not returned is pending, not failed.
+`fno mail send` can hang for minutes. A send that has not returned is pending, not failed.
 
 ## Blueprint retask
 
@@ -144,18 +144,18 @@ Autonomous dispatch runs this transaction first. `fno backlog advance` (the lane
 
 A receipt reading `queued (durable)` is NOT delivery. Verify by transcript content (`fno agent session peek <handle>`), never by a roster field.
 
-Answer a message with `fno agent mail reply --to <msg-id>`. It threads the reply and resolves the sender itself. Never re-type a handle.
+Answer a message with `fno mail reply --to <msg-id>`. It threads the reply and resolves the sender itself. Never re-type a handle.
 
 | Receipt reads | What it means |
 |---|---|
 | `accepted-new-turn` / `accepted-steer` | The recipient's turn record holds the envelope id. It does not prove it was acted on. |
-| `parked` / `injected` | The bytes reached the recipient; no turn took them yet. `fno agent mail admin sent` shows when that changes. |
+| `parked` / `injected` | The bytes reached the recipient; no turn took them yet. `fno mail admin sent` shows when that changes. |
 | `queued (durable)` | Can sit undrained. No receipt is no coordination. |
 | `[bus-only]` | Drains by design at the recipient's turn boundary. The receipt IS coordination. |
 
 ## Mail style
 
-Every `fno agent mail send` runs the six-rule style gate first.
+Every `fno mail send` runs the six-rule style gate first.
 
 It blocks modals (`should` `would` `might` `could` lowercase `may`), contractions, and semicolons.
 
@@ -176,7 +176,7 @@ Draft to a file and run `fno doctor lint style --stdin < file` before sending. T
 
 A ruling that conditions a merge needs more than a note. A note reaches the worker. Only the hold reaches the merge gate. A hold set before dispatch never refuses the worker's start. `fno do target start` and `fno do target init` print the hold and proceed. Every merge door refuses until the hold lifts. `fno backlog next` and automatic dispatch skip a held node, so dispatch it by name. Set it through the authorized-merge payload field: `printf '{"op":"hold-set","node":"<id>","reason":"<condition>","release_when":"<proof>","set_by":"<role>"}' | fno agent internal pr authorized-merge`. The worker or the role lifts it with `printf '{"op":"hold-release","node":"<id>","evidence":"<proof>"}' | fno agent internal pr authorized-merge`.
 
-From the backlog surface, `fno backlog move release-hold <id> --evidence <decision-id> --why "<text>"` runs the same release and posts a thread row naming who lifted the hold. The gate receipts that refuse an already-held node cite this release payload verbatim, so the refusal text is the command. The read twin is `printf '{"op":"hold-verdict","node":"<id>"}' | fno agent internal pr authorized-merge`, which lifts nothing.
+From the backlog surface, `fno backlog release-hold <id> --evidence <decision-id> --why "<text>"` runs the same release and posts a thread row naming who lifted the hold. The gate receipts that refuse an already-held node cite this release payload verbatim, so the refusal text is the command. The read twin is `printf '{"op":"hold-verdict","node":"<id>"}' | fno agent internal pr authorized-merge`, which lifts nothing.
 
 Read decision D3173 before setting any hold (the ruling and its surfaces: [pr-status-verdict.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/pr-status-verdict.md)). Queued CI never reads ready:false: pending checks are a warning, never a blocker. A hold set to block a merge on still-running checks contradicts the ruling. A hold states a real condition with a `release_when` proof.
 
@@ -188,7 +188,7 @@ When an incident fix has a PR, claim it so an outage cannot duplicate the work. 
 
 A hand-run `pytest` bypasses admission and is not gated. This does not kill running work. Mail remains open so the stop can be announced. `fno agent audit incident status` prints the state and generation.
 
-A quiet window is not a halt. When the user asks you not to interrupt them, run `/fno:dnd` (codex: `$fno:dnd`) on your own session. It arms `fno agent mail admin hold --for <minutes>` and holds only your inbound mail. The halts and `fno agent loop control pause-all` stop fleet work, which is not what they asked for.
+A quiet window is not a halt. When the user asks you not to interrupt them, run `/fno:dnd` (codex: `$fno:dnd`) on your own session. It arms `fno mail admin hold --for <minutes>` and holds only your inbound mail. The halts and `fno agent loop control pause-all` stop fleet work, which is not what they asked for.
 
 ## Backlog
 

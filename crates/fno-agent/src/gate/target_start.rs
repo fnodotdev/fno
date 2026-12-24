@@ -411,7 +411,7 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
     let ambient_harness = crate::claims::resolve_identity().1;
     let mut ensure_cmd = Command::new("fno");
     ensure_cmd
-        .args(["agents", "workspace", "worktree", "ensure", "--repo"])
+        .args(["agent", "workspace", "worktree", "ensure", "--repo"])
         .arg(&repo_root)
         .args(["--name", &name]);
     if let Some(harness) = ambient_harness.filter(|h| !h.is_empty()) {
@@ -1619,7 +1619,7 @@ fn bind_worktree(
         if occupancy != "available" {
             let remedy = if occupancy == "unknown" {
                 " No automatic path re-marks this worktree available; a human must \
-                 clear it (fno agent watchdog for the fleet sweep, fno agent \
+                 clear it (fno agent fleet watchdog for the fleet sweep, fno agent \
                  workspace worktree cleanup for merged leftovers) and retry."
             } else {
                 ""

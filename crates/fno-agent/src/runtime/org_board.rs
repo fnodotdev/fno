@@ -13,7 +13,7 @@
 //! queue's ready selection (the same `backlog_ready::select` the command
 //! serves). The claims merge is a directory scan. `needs` folds in-process
 //! over the same sources `fno
-//! agents needs` reads. Two source reads stay subprocesses: `gh pr list` (a
+//! agent fleet needs` reads. Two source reads stay subprocesses: `gh pr list` (a
 //! real network boundary) and `fno inbox outstanding` (measured 2026-09-04:
 //! 1.12s wall at load 52, far under its 10s bar - the plan's change 2 keeps it
 //! and records the measurement). Undispatched reuses the native observer over
@@ -119,9 +119,9 @@ pub(crate) const SRC_PR_NODES: &str = "gh pr list --state open --json number,tit
 pub(crate) const SRC_PR_GATE: &str =
     "fno do pr status <n> (ready + ready_blockers per mergeable candidate)";
 pub(crate) const SRC_QUESTIONS: &str = "fno inbox outstanding --json";
-pub(crate) const SRC_NEEDS: &str = "fno agent needs --json";
+pub(crate) const SRC_NEEDS: &str = "fno agent fleet needs --json";
 pub(crate) const SRC_DISTRESS: &str =
-    "~/.fno/events.jsonl (blocked rows) + bus/messages.jsonl + fno agent distress-verdicts";
+    "~/.fno/events.jsonl (blocked rows) + bus/messages.jsonl + fno agent loop distress verdicts";
 pub(crate) const SRC_STRANDED: &str = "git worktree list --porcelain (per repo) + per-tree probe";
 
 fn worked_node_ids(read: &SourceRead) -> HashSet<String> {

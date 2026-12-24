@@ -4,7 +4,7 @@
 //! crate: the probe resolves the handle, reads the tail through per-file
 //! cursors, and decodes the answer through the same [`parse_truth_payload`]
 //! the wire always used, so the Rust list emitter reports the identical
-//! reading the `fno agent truth` command renders. No child process
+//! reading the `fno agent fleet truth` command renders. No child process
 //! starts on this path.
 //!
 //! Moved out of `claude_ask` because it answers a different question. That file

@@ -63,7 +63,7 @@ fi
 if [[ "${1:-}" == "agents" && "${2:-}" == "claim" && "${3:-}" == "release" ]]; then
     key="$4"; rm -f "$FAKE_CLAIMS/$(_slug "$key")"; exit 0
 fi
-if [[ "${1:-}" == "do" && "${2:-}" == "loops" && "${3:-}" == "status" ]]; then echo "not paused"; exit 0; fi
+if [[ "$*" == "agents loop control status" ]]; then echo "not paused"; exit 0; fi
 if [[ "${1:-}" == "loops" && "${2:-}" == "status" ]]; then echo "deprecated loops root reached" >&2; exit 2; fi
 exit 0
 FAKE
@@ -106,7 +106,7 @@ rm -f "$CANON/.fno/.eval-sweep-stamp"
 eval_sweep_maybe_fire "$WT"
 [[ -f "$CANON/.fno/.eval-sweep-stamp" ]] || fail "canonical stamp not created from worktree fire"
 [[ ! -f "$WT/.fno/.eval-sweep-stamp" ]] || fail "stamp wrongly created in worktree-local .fno"
-grep -q '^do loops status$' "$FNO_CALL_LOG" || fail "pause probe did not use canonical do loops status"
+grep -q '^agents loop control status$' "$FNO_CALL_LOG" || fail "pause probe did not use fno agent loop control status"
 pass "US1: fire from worktree stamps the canonical .fno"
 
 # Second fire within the window: throttle short-circuits before any claim call.
@@ -122,7 +122,7 @@ rm -f "$CANON/.fno/.eval-sweep-stamp"
 : > "$CANON/.fno-evals-tree"
 : > "$FNO_CALL_LOG"
 eval_sweep_maybe_fire "$CANON"
-! grep -qE 'loops status|claim acquire' "$FNO_CALL_LOG" || fail "eval sandbox fired: $(cat "$FNO_CALL_LOG")"
+! grep -qE 'loop control status|claim acquire' "$FNO_CALL_LOG" || fail "eval sandbox fired: $(cat "$FNO_CALL_LOG")"
 [[ ! -f "$CANON/.fno/.eval-sweep-stamp" ]] || fail "eval sandbox stamped"
 rm -f "$CANON/.fno-evals-tree"
 pass "US1: eval sandbox root skips the fire"
@@ -216,7 +216,7 @@ EVAL_SWEEP_LOG_MAX_BYTES=1048576
 PAUSE_LOG="$WORK/pause/eval-sweep.log"
 cat > "$FAKEBIN/fno-status" <<'STATUS'
 #!/usr/bin/env bash
-[[ "$1 $2 $3" == "do loops status" ]] || exit 0
+[[ "$*" == "agent loop control status" ]] || exit 0
 [[ -n "${FAKE_STATUS_ERR:-}" ]] && echo "$FAKE_STATUS_ERR" >&2
 [[ -n "${FAKE_STATUS_OUT:-}" ]] && echo "$FAKE_STATUS_OUT"
 exit "${FAKE_STATUS_RC:-0}"

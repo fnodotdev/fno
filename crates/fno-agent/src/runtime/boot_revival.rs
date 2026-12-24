@@ -8,7 +8,7 @@
 //! cursor-agent) never rides that listing - it never lists their jobs - and
 //! comes back through its own keeper revival on the contract's resume form.
 //! A worker whose node is done or superseded stays stopped.
-//! A worker an `fno agent stop` or `claude stop` stopped on purpose (an
+//! A worker an `fno agent session stop` or `claude stop` stopped on purpose (an
 //! Exited row still carrying its stop record) stays stopped on any node.
 //! Leads go first. A revival re-seats a row that already held a seat, so it
 //! never asks the spawn gate. One receipt row per worker lands in
@@ -264,7 +264,7 @@ pub(crate) fn reseat_resumed_row(home: &AgentsHome, row_name: &str) {
         return;
     };
     if let Err(reason) = reseat_one_name(home, &registry.entries, row_name, "agents") {
-        eprintln!("fno agent resume: {reason}");
+        eprintln!("fno agent session resume: {reason}");
     }
 }
 
@@ -276,7 +276,7 @@ pub(crate) fn reseat_registered_row(home: &AgentsHome, row_name: &str) {
         return;
     };
     if let Err(reason) = reseat_one_name(home, &registry.entries, row_name, "agents") {
-        eprintln!("fno agent register: {reason}");
+        eprintln!("fno agent registry register: {reason}");
     }
 }
 
@@ -824,7 +824,7 @@ pub(crate) fn plan(
         if !crate::state::is_non_terminal(e.status) && !exited_after_boot {
             continue;
         }
-        // A stop someone ran through `fno agent stop` or `claude stop`
+        // A stop someone ran through `fno agent session stop` or `claude stop`
         // still stands on the row: the worker was put down on purpose, so a
         // daemon restart or a reboot must not bring it back. A resume clears
         // the record, which is the one way back.

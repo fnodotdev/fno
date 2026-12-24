@@ -1,5 +1,5 @@
 //! Is a newer published fno release available for this install? The
-//! update modal's release answer. `fno doctor update --check` reads the
+//! update modal's release answer. `fno update --check` reads the
 //! source checkout only, so on a wheel, binary or Homebrew install it can only
 //! degrade. This module asks the newest GitHub release (or Homebrew) instead,
 //! and names the one command that upgrades the install.

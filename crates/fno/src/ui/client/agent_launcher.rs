@@ -3069,7 +3069,7 @@ async fn probe_project_facts(
         ];
         let policy_argv = [
             fno,
-            "agents",
+            "agent",
             "workspace",
             "worktree",
             "policy",

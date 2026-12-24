@@ -532,27 +532,81 @@ pub(crate) enum RefReads {
     /// A preview. The base may be up to [`BASE_FRESH`] old, and a head commit
     /// already in the repo is not fetched again.
     Reuse,
+    /// The refs as they stand, with no fetch. It only warms the preview's
+    /// memo while a fetch runs beside it, and its answer decides nothing.
+    Held,
 }
 
-/// How long one base fetch serves the previews of this process. A pass over
-/// the open PRs asks for the same base once per PR, seconds apart.
+/// How long one base fetch serves previews. A pass over the open PRs asks for
+/// the same base once per PR, seconds apart, and so do the status reads of
+/// every worker on the repo, which share its refs: a stamp file carries the
+/// window between processes.
 const BASE_FRESH: Duration = Duration::from_secs(120);
+
+/// The answers some thread is reading now, by name.
+static READING: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+static READ: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Held by the one thread that reads the answer named by its key.
+pub(crate) struct OneReader(String);
+
+impl Drop for OneReader {
+    fn drop(&mut self) {
+        READING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+        READ.notify_all();
+    }
+}
+
+/// Wait until no other thread reads `key`, then hold it. A second asker finds
+/// the answer stored, so it looks there again before it reads.
+#[must_use]
+pub(crate) fn one_reader(key: &str) -> OneReader {
+    let mut reading = READING.lock().unwrap_or_else(|e| e.into_inner());
+    while reading.contains(key) {
+        reading = READ.wait(reading).unwrap_or_else(|e| e.into_inner());
+    }
+    reading.insert(key.to_string());
+    OneReader(key.to_string())
+}
+
+fn younger_than(path: &Path, max: Duration) -> bool {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < max))
+}
 
 fn fetch_base(cwd: &Path, base: &str, reads: RefReads, run: RunProbe) -> bool {
     type Fetched = std::collections::BTreeMap<(PathBuf, String), Instant>;
     static FETCHED: std::sync::Mutex<Fetched> = std::sync::Mutex::new(Fetched::new());
     let repo = crate::paths::canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    let stamp = crate::agents_config::pr_status_cache_dir(&repo).map(|dir| {
+        let id = blake3::hash(format!("{}\n{base}", repo.display()).as_bytes()).to_hex();
+        dir.join(format!("base-fetch-{}", &id[..16]))
+    });
     let key = (repo, base.to_string());
     let fetched = || FETCHED.lock().unwrap_or_else(|e| e.into_inner());
+    // Two fetches of one ref race for its lock file and the loser fails, so a
+    // preview waits for the fetch in flight and then finds it young.
+    let _one = (reads == RefReads::Reuse).then(|| one_reader(&format!("{key:?}")));
     if reads == RefReads::Reuse
-        && fetched()
+        && (fetched()
             .get(&key)
             .is_some_and(|at| at.elapsed() < BASE_FRESH)
+            || stamp
+                .as_deref()
+                .is_some_and(|stamp| younger_than(stamp, BASE_FRESH)))
     {
         return true;
     }
     let ok = fetch_ref(cwd, base, run);
     if ok {
+        if let Some(stamp) = stamp {
+            std::fs::write(stamp, b"").ok();
+        }
         fetched().insert(key, Instant::now());
     }
     ok
@@ -593,7 +647,7 @@ pub(crate) fn merge_result_verdict(
             "merge-result probe could not read the PR base/head".into(),
         );
     }
-    if !fetch_base(cwd, base, reads, run) {
+    if reads != RefReads::Held && !fetch_base(cwd, base, reads, run) {
         return (
             "unknown".into(),
             format!("could not fetch base branch '{base}'"),
@@ -619,6 +673,9 @@ pub(crate) fn merge_result_verdict(
     // Exit 1 is "not an ancestor", which git says only after it resolved both
     // commits. A missing head exits 128, so 1 proves the head is already here.
     let head_is_local = ancestor == Some(1);
+    if reads == RefReads::Held && !head_is_local {
+        return ("unknown".into(), "the PR head is not in this repo".into());
+    }
     if reads == RefReads::Live || !head_is_local {
         let spec = format!("refs/pull/{}/head:refs/fno/merge-result/head", facts.number);
         let fetched = run(
@@ -654,17 +711,81 @@ pub(crate) fn merge_result_verdict(
             "could not resolve the canonical repo root for the merge-result script".into(),
         );
     };
-    run_merge_script(&top, &format!("origin/{base}"), head_oid, cwd)
+    let base_rev = format!("origin/{base}");
+    if reads == RefReads::Live {
+        return run_merge_script(&top, &base_rev, head_oid, cwd);
+    }
+    let memo = crate::agents_config::pr_status_cache_dir(cwd)
+        .map(|dir| dir.join(format!("merge-result-{}.json", facts.number)));
+    let script = std::fs::read(merge_script(&top)).unwrap_or_default();
+    let base_oid = rev(cwd, &base_rev, run);
+    match memo {
+        Some(memo) if !base_oid.is_empty() && !script.is_empty() => {
+            let script = blake3::hash(&script).to_hex();
+            // The script gets the commit the memo names: a fetch beside it can
+            // move the ref between the two reads.
+            remembered_merge(&memo, &format!("{base_oid} {head_oid} {script}"), || {
+                run_merge_script(&top, &base_oid, head_oid, cwd)
+            })
+        }
+        _ => run_merge_script(&top, &base_rev, head_oid, cwd),
+    }
+}
+
+/// One preview's merge-result answer and the inputs it holds for.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct MergeMemo {
+    inputs: String,
+    verdict: String,
+    reason: String,
+}
+
+/// How long a preview reuses an answer: the lint tools can change under it.
+const MERGE_MEMO_MAX: Duration = Duration::from_secs(3_600);
+
+/// The answer for `inputs`, from `memo` when it holds one. The script's answer
+/// is a pure read of two commits, and a status read repeats it each minute
+/// while neither moves. An `unknown` is a fault and is not kept, except the
+/// one that states a fact about the tree: it holds no Python to check.
+fn remembered_merge(
+    memo: &Path,
+    inputs: &str,
+    merge: impl FnOnce() -> (String, String),
+) -> (String, String) {
+    let _one = one_reader(inputs);
+    let fresh = younger_than(memo, MERGE_MEMO_MAX);
+    let held = std::fs::read(memo)
+        .ok()
+        .filter(|_| fresh)
+        .and_then(|bytes| serde_json::from_slice::<MergeMemo>(&bytes).ok())
+        .filter(|held| held.inputs == inputs);
+    if let Some(held) = held {
+        return (held.verdict, held.reason);
+    }
+    let (verdict, reason) = merge();
+    if verdict != "unknown" || reason.contains("python-static: no Python files") {
+        let row = MergeMemo {
+            inputs: inputs.to_string(),
+            verdict: verdict.clone(),
+            reason: reason.clone(),
+        };
+        let staged = memo.with_extension(format!("{}.tmp", std::process::id()));
+        if serde_json::to_vec(&row).is_ok_and(|row| std::fs::write(&staged, row).is_ok()) {
+            std::fs::rename(&staged, memo).ok();
+        }
+    }
+    (verdict, reason)
+}
+
+fn merge_script(top: &str) -> PathBuf {
+    Path::new(top).join("scripts/ci/check-merge-result.sh")
 }
 
 /// The static step: the repo's own `check-merge-result.sh` (merge-tree +
 /// repo-wide ruff + mypy on the merged tree), bounded at the command's 180s and
 /// resolved against the canonical checkout's `cli/` the way the command does.
 fn run_merge_script(top: &str, base_rev: &str, head_oid: &str, cwd: &Path) -> (String, String) {
-    let script = PathBuf::from(top)
-        .join("scripts")
-        .join("ci")
-        .join("check-merge-result.sh");
+    let script = merge_script(top);
     let on_path = |tool: &str| {
         std::env::var_os("PATH")
             .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(tool).is_file()))

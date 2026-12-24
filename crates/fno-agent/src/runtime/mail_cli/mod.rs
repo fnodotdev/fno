@@ -109,7 +109,7 @@ sender-recipient pair over {} minutes. A reply from the recipient resets it.",
 }
 
 const SEND_HELP: &str = "\
-Usage: fno agent mail send [OPTIONS] [session-id] [message]
+Usage: fno mail send [OPTIONS] [session-id] [message]
 
   Send a message to a registered agent or a project.
 
@@ -157,7 +157,7 @@ Options:
                            its sender stays visible. A payload starting /fno:
                            or $fno: is an fno command, and the lane rewrites
                            the marker to the form of the receiving harness. A
-                           showing prompt is answered with `fno agent ask`.
+                           showing prompt is answered with `fno mail ask`.
                            Never queues durable. An actor OTHER than the model
                            must supply the trigger; self-injection is barred
                            unless --to-self. Mechanics and the reviewer-off-
@@ -188,7 +188,7 @@ Options:
 ";
 
 const REPLY_HELP: &str = "\
-Usage: fno agent mail reply --to MSG_ID [OPTIONS] [BODY]
+Usage: fno mail reply --to MSG_ID [OPTIONS] [BODY]
 
   Reply to a message, routed by the answered message's lane.
 
@@ -207,7 +207,7 @@ Options:
 ";
 
 const BACKFILL_HELP: &str = "\
-Usage: fno agent mail backfill [--all | --since T --until T] [--apply]
+Usage: fno mail admin backfill [--all | --since T --until T] [--apply]
                                [--root DIR]... [--live PATH]
 
   Rebuild past cross-session mail: scan Claude Code transcripts for

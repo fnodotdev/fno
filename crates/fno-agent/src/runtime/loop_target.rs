@@ -337,15 +337,15 @@ fn lead_wake_clause(reason: Option<&str>, address: Option<&str>) -> String {
         Some("mail") => match address {
             Some(address) => format!(
                 " You were woken by undrained bus mail addressed to \
-                 {address}: run `fno agent mail unread --name {address}` and \
+                 {address}: run `fno mail unread --name {address}` and \
                  drain it BEFORE your first board read, then advance that \
-                 cursor with `fno agent mail ack <id> --name {address}` - an \
+                 cursor with `fno mail ack <id> --name {address}` - an \
                  unacked row re-wakes this scope on the next tick. The waking \
                  message is not a board row and no board read will surface it."
             ),
             None => " You were woken by undrained bus mail addressed to this \
                  scope: run `fno whoami` to recover your registry name, then \
-                 `fno agent mail unread --name <that name>` and drain it \
+                 `fno mail unread --name <that name>` and drain it \
                  BEFORE your first board read. The waking message is not a \
                  board row and no board read will surface it."
                 .to_string(),

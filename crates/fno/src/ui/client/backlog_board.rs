@@ -269,7 +269,7 @@ pub(crate) enum BoardInputKind {
     /// The `/` find filter.
     Find,
     /// The `c` comment text: the user's ask on the target node, posted
-    /// through `fno backlog note comment ... --author user`.
+    /// through `fno backlog comment ... --author user`.
     Comment,
 }
 
@@ -2108,7 +2108,6 @@ fn input_commit(view: &mut View) {
             };
             let args: Vec<String> = vec![
                 "backlog".into(),
-                "note".into(),
                 "comment".into(),
                 id,
                 text,
@@ -2122,7 +2121,7 @@ fn input_commit(view: &mut View) {
 
 /// `c` from the details pane (or the board): open the comment input on
 /// the target node. The composer for the user's ask; posting is the
-/// Enter submit, through `fno backlog note comment ... --author user`.
+/// Enter submit, through `fno backlog comment ... --author user`.
 pub(crate) fn begin_comment(view: &mut View) {
     let Some(b) = view.backlog_board.as_mut() else {
         return;

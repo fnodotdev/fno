@@ -114,7 +114,7 @@ pub fn print_status_human(result: &Value, arms: &[crate::tick_ledger::ArmStatus]
         println!("  {}", arm.line);
     }
     // The readout teaches its own detail command (the loops table).
-    println!("  loop detail: fno agent loops table");
+    println!("  loop detail: fno agent loop control table");
     if let Some(stuck) = result.get("stuck_work") {
         for line in crate::stuck_work::render_lines(stuck) {
             println!("{line}");

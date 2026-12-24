@@ -2,7 +2,7 @@
 //!
 //! A mod is one panel a host draws. It declares exactly one render path: a
 //! `run` argv (a command mod, which runs the pack's own program), a `feed`
-//! (an `fno` read argv whose JSON rows `fno config plugins open` draws as
+//! (an `fno` read argv whose JSON rows `fno config plugin open` draws as
 //! a table, so no pack program runs), `native` (the id of a view the host
 //! already paints), or `view` (a pack-relative path to a JSON file of
 //! blocks the desktop app draws; nothing runs). A layout is a whole-window

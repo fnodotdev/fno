@@ -81,7 +81,7 @@ impl ApprovalKind {
     }
 }
 
-/// The answers `fno agent ask --answer` takes.
+/// The answers `fno mail ask --answer` takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
     AllowOnce,

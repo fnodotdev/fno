@@ -853,7 +853,7 @@ fn run_codex(
 
 /// Spawn `codex exec --json -C <cwd> ...` and parse the JSONL stream.
 /// `agent_self` is the name of this agent (injected into spawn env for nested
-/// `fno agent ask` attribution).
+/// `fno mail ask` attribution).
 pub fn codex_create(
     cwd: &Path,
     prompt: &str,
@@ -1277,7 +1277,7 @@ pub fn dispatch_codex_once(
         // Python: f"... teardown failed for {name!r} ..." -> py_repr.
         format!(
             "fno agent spawn: warning: teardown failed for {} (codex/{}): {}. Peer leaked -- \
-             the exchange finished, so nothing is lost; clean up the dead row via 'fno agent rm {}'\n",
+             the exchange finished, so nothing is lost; clean up the dead row via 'fno agent session rm {}'\n",
             py_repr(name),
             session_or_short_id,
             e,
@@ -1549,7 +1549,7 @@ fn dispatch_resume(
                 format!(
                     "registry entry {:?} has no codex_session_id; cannot follow up. \
                      Recover the id from the harness if it can still name the session; \
-                     'fno agent rm {}' drops the row and its route bindings, so run it to \
+                     'fno agent session rm {}' drops the row and its route bindings, so run it to \
                      recreate, not to clear this refusal.",
                     name, name
                 ),
@@ -1563,7 +1563,7 @@ fn dispatch_resume(
         _ => {
             return AskOutcome::err(
                 format!(
-                    "registry entry {:?} has empty log_path; run 'fno agent rm {}' and recreate.",
+                    "registry entry {:?} has empty log_path; run 'fno agent session rm {}' and recreate.",
                     name, name
                 ),
                 11,
@@ -1576,7 +1576,7 @@ fn dispatch_resume(
             return AskOutcome::err(
                 format!(
                     "registry entry {:?} has empty cwd; codex sessions are cwd-pinned. \
-                     Run 'fno agent rm {}' and recreate.",
+                     Run 'fno agent session rm {}' and recreate.",
                     name, name
                 ),
                 11,
@@ -1684,7 +1684,7 @@ fn dispatch_resume(
                 ],
             );
             let msg = format!(
-                "{} (see {} for details). If the session was lost, run 'fno agent rm {}' then re-ask.",
+                "{} (see {} for details). If the session was lost, run 'fno agent session rm {}' then re-ask.",
                 e, log_path.display(), name
             );
             return AskOutcome::err(msg, exit_code);

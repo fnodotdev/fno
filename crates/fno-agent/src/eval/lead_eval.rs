@@ -388,7 +388,9 @@ fn fold_transcript(
                     if entry.target.contains("fno do pr merge") {
                         fold.merges.push(json!({"ts": ts, "command": entry.target}));
                     }
-                    if entry.target.contains("agents spawn") && entry.target.contains("--name") {
+                    if crate::launch_record::names_fno_spawn(&entry.target)
+                        && entry.target.contains("--name")
+                    {
                         fold.spawns.push(json!({"ts": ts, "command": entry.target}));
                     }
                     if ["org checkin", "org term", "org done", "--team", "--promote"]

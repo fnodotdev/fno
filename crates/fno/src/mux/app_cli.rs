@@ -56,7 +56,7 @@ fn missing_binary() -> i32 {
     eprintln!(
         "fno mux app: the fno-app binary was not found (a runnable $FNO_APP_BIN, \
          beside the front door, or PATH; `shot` also takes --bin). fno-app ships on its own \
-         fno-app-v* release line, not with `fno doctor update`; a local build needs an explicit go."
+         fno-app-v* release line, not with `fno update`; a local build needs an explicit go."
     );
     127
 }
@@ -687,7 +687,7 @@ fn seed_fleet(root: &Path, front: &Path, node_id: &str) -> bool {
         root,
         front,
         "adopt",
-        &["agent", "adopt", DEMO_CHAT_SESSION],
+        &["agent", "registry", "adopt", DEMO_CHAT_SESSION],
         &[],
     );
     // The seat name comes from the register door's own canonical_handle,

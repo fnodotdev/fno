@@ -56,7 +56,7 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(30);
 /// The resume argv's own bound. The parked revive waits inside the command
 /// (roster polls plus content confirms) before the respawn returns, so the
 /// 30 s budget would cut it short by construction; 180 s is the bound
-/// `fno agent watchdog` gives the same command.
+/// `fno agent fleet watchdog` gives the same command.
 const RESUME_RUN_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// A mail send's bound. A send can try two live rungs (the socket inject,
@@ -68,12 +68,10 @@ const MAIL_SEND_RUN_TIMEOUT: Duration =
 
 /// The bound for one daemon subprocess, by command.
 pub(crate) fn run_timeout(argv: &[String]) -> Duration {
-    match (
-        argv.get(2).map(String::as_str),
-        argv.get(3).map(String::as_str),
-    ) {
-        (Some("resume"), _) | (Some("session"), Some("resume")) => RESUME_RUN_TIMEOUT,
-        (Some("mail"), Some("send")) => MAIL_SEND_RUN_TIMEOUT,
+    let words: Vec<&str> = argv.iter().skip(1).map(String::as_str).collect();
+    match words.as_slice() {
+        ["agent", "session", "resume", ..] => RESUME_RUN_TIMEOUT,
+        ["mail", "send", ..] => MAIL_SEND_RUN_TIMEOUT,
         _ => RUN_TIMEOUT,
     }
 }
@@ -833,22 +831,25 @@ fn no_edits_yet(cwd: &str, base: &str, runner: Runner) -> Option<bool> {
 
 /// The first-edit deadline: a worker whose own execute row opened at least
 /// `minutes` ago and whose checkout still holds no work. The node's earliest
-/// execute start would fire at once for a fresh worker on a resumed node.
+/// execute start would fire at once for a fresh worker on a resumed node. A
+/// node with a PR has its first edit, and the checkout read here need not be
+/// the one the PR came from.
 /// Returns the note naming the gate the arm can read without a transcript.
 fn first_edit_overdue(
-    node: &str,
+    scoped: &ScopedSession,
+    pr_number: Option<u64>,
     sid: &str,
     harness: &str,
     cwd: &str,
-    started_at: Option<i64>,
     minutes: i64,
     runner: Runner,
     now_epoch: i64,
 ) -> Option<String> {
-    if minutes <= 0 {
+    if minutes <= 0 || pr_number.is_some() {
         return None;
     }
-    let age_min = (now_epoch - started_at?) / 60;
+    let node = &scoped.node;
+    let age_min = (now_epoch - scoped.started_at?) / 60;
     if age_min < minutes {
         return None;
     }
@@ -877,7 +878,7 @@ fn first_edit_overdue(
     Some(format!(
         "{SENDER_LINE} Stuck: node {node}, session {sid} on {harness} has made no edit \
          {age_min}m after its execute phase opened (no commit past {base}, clean tree in \
-         {cwd}). Gate it is on: {gate}. Read it with `fno agent logs {sid}`. The deadline \
+         {cwd}). Gate it is on: {gate}. Read it with `fno agent session logs {sid}`. The deadline \
          is {minutes}m; this note is sent once per worker."
     ))
 }
@@ -897,7 +898,6 @@ fn note_owner(
     let delivered = owner.is_some_and(|lead_scope| {
         let argv = vec![
             "fno".to_string(),
-            "agents".to_string(),
             "mail".to_string(),
             "send".to_string(),
             "--from-name".to_string(),
@@ -964,7 +964,7 @@ fn wake_text(node: &str, reason: &str) -> String {
 fn escalation_text(node: &str, sid: &str, reason: &str, attempts: u32) -> String {
     format!(
         "burn-watch: burning worker on {node}, session {sid}: {reason} across \
-         {attempts} wakes. Resume it with `fno agent resume {sid}`, stop it, or \
+         {attempts} wakes. Resume it with `fno agent session resume {sid}`, stop it, or \
          requeue the node; the fleet task closes itself when progress lands."
     )
 }
@@ -1278,7 +1278,6 @@ pub(crate) fn wake_with_text(
     }
     let mail_argv = vec![
         "fno".to_string(),
-        "agents".to_string(),
         "mail".to_string(),
         "send".to_string(),
         "--from-name".to_string(),
@@ -1328,7 +1327,8 @@ pub(crate) fn wake_with_text(
     }
     let mut resume_argv = vec![
         "fno".to_string(),
-        "agents".to_string(),
+        "agent".to_string(),
+        "session".to_string(),
         "resume".to_string(),
         sid.to_string(),
         "--message".to_string(),
@@ -1814,7 +1814,7 @@ fn run_pass(
                     &key,
                     cwd,
                     &escalation_text(node, sid, &reason, next.attempts),
-                    Some(&format!("fno agent resume {sid}")),
+                    Some(&format!("fno agent session resume {sid}")),
                     Some(node),
                 ) {
                     eprintln!("burn-watch: task refused: {e}");
@@ -1890,11 +1890,11 @@ fn run_pass(
         if !next.first_edit_noted {
             let harness = entry.harness.as_deref().unwrap_or("unknown");
             if let Some(text) = first_edit_overdue(
-                node,
+                scoped,
+                facts.get(node).and_then(|facts| facts.pr_number),
                 sid,
                 harness,
                 cwd,
-                scoped.started_at,
                 thresholds.first_edit_minutes,
                 runner,
                 now_epoch,
@@ -1914,7 +1914,7 @@ fn run_pass(
                     cwd,
                     node,
                     &format!("no first edit on {node}"),
-                    &format!("fno agent logs {sid}"),
+                    &format!("fno agent session logs {sid}"),
                 );
                 next.first_edit_noted = true;
                 notes += 1;

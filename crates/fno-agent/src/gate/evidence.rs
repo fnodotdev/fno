@@ -286,7 +286,7 @@ pub fn known_decision_ids() -> Result<HashSet<String>, String> {
 fn unknown_id_failure(id: &str) -> String {
     format!(
         "{id}: no ruling on this machine carries this id. Check it with \
-         fno backlog decisions {id}, cite the live ruling, or write the id \
+         fno inbox decisions {id}, cite the live ruling, or write the id \
          as {} (capitals) when it is an example",
         id.to_uppercase()
     )
@@ -843,7 +843,7 @@ mod tests {
         assert_eq!(failures.len(), 1, "{failures:?}");
         assert!(failures[0].contains("d-deadbeef"), "{}", failures[0]);
         assert!(
-            failures[0].contains("fno backlog decisions d-deadbeef"),
+            failures[0].contains("fno inbox decisions d-deadbeef"),
             "{}",
             failures[0]
         );
