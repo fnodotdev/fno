@@ -107,13 +107,27 @@ import sqlite3, sys
 path, table = sys.argv[1], sys.argv[2]
 try:
     conn = sqlite3.connect(path)
-    n = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-    print(n)
+    # The backlog schema migrates lazily on first graph write; a case
+    # that never touches the graph (install, mux, a bare join) can leave
+    # a file at this path with no nodes/claims tables at all. Ask
+    # sqlite_master first: a table that was never migrated in holds a
+    # true zero, never masking a real row, since any actual row would
+    # have required the schema to exist first.
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+    ).fetchone()
+    if exists is None:
+        print(0)
+    else:
+        n = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        print(n)
 except Exception as e:
-    # Never 0 for a real query failure: a missing db is already handled
-    # above by its own literal 0, so an exception here is the database
-    # existing but the read failing (bad schema, locked file). Printing a
-    # fake 0 would make a before/after count comparison pass by accident.
+    # Never 0 for any other failure: a missing db is already handled
+    # above by its own literal 0, and a missing table by sqlite_master
+    # above. An exception here is the database existing but the read
+    # failing for some other reason (locked file, corrupt file).
+    # Printing a fake 0 would make a before/after count comparison pass
+    # by accident.
     print(f"ERR:{e}")
 PY
 }

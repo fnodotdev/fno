@@ -1,3 +1,4 @@
+use super::super::correction_gate::{correction_law, CORRECTION_SUBJECT};
 use super::goal_arbitration::StopDecisionEvent;
 use super::*;
 
