@@ -16,7 +16,7 @@ This is a **router**, not a monolith. It parses the first argument as a mode, an
 
 Parse the first argument token:
 
-- **no argument** -> infer `create` only for a plain open, create, or submit request. Print `running create (inferred from the request)`. Anything else, including a bare `ship pr`, prints the menu and stops with a non-zero result (dispatch nothing, open no PR). Never infer `check` or `merged`:
+- **no argument** -> infer `create` only for a plain open, create, or submit request. Print `running create (inferred from the request)`. Anything else, including a bare `ship pr`, prints the menu instead. It stops with a non-zero result and dispatches nothing. Never infer `check` or `merged`:
 
   ```
   ship pr needs a mode. valid modes:
@@ -27,7 +27,7 @@ Parse the first argument token:
 
 - **`create`** -> mode is `create`. Print `running create (inline PR creation)`. The remaining tokens are create arguments. Go to "Step 2".
 - **`check`** -> mode is `check`. Print `running check (poll for review)`. The remaining tokens are check's arguments (`[PR#]`). Go to "Step 3".
-- **`merged`** -> mode is `merged`. Print `running merged (post-merge ritual)`. The remaining tokens are merged's arguments (`[PR#] [autonomous]`); pass them through - a dispatched run appends `autonomous` so the ritual takes every no-prompt branch. Go to "Step 4".
+- **`merged`** -> mode is `merged`. Print `running merged (post-merge ritual)`. The remaining tokens are merged's arguments (`[PR#] [autonomous]`). Pass them through. A dispatched run appends `autonomous` so the ritual takes every no-prompt branch. Go to "Step 4".
 - **`merge`** -> ambiguous: one word off `merged`, and on the opposite side of the merge event. Do NOT guess. Print and stop with a non-zero result:
 
   ```
@@ -129,6 +129,17 @@ Report both receipts verbatim. An unset bot identity skips the mirror. The round
 A `Docs:` line naming a paired fno-web PR means that PR merges through the door too. Run `fno do pr merge <n>` in the fno-web checkout. Never `gh pr merge` and never a hand-rolled jq read. A commit status row carries its result in `state` and has no `conclusion` key, so a jq read of `conclusion` reports a failed status green.
 
 ## Step 3: check mode (poll for external review)
+
+### 3a. Read the receipt first
+
+Run `fno do pr status <PR#>` and read `next_action`: head, approval, checks, hold and the one next action, on one payload. Two cases load [check.md](check.md) in full instead of acting here. `next_action` names `skills/ship/references/check.md`: the unknown-blocker exception, where the command found no verdict. Or the receipt does not parse as JSON. Either case runs check.md's canonical review-polling flow. Every other case acts on `next_action` directly, in this context, with no further file load:
+
+- `next_action` is `fno do pr merge <N>` -> run it.
+- `next_action` starts with `held: ` -> report the named reason and stop. Nothing runs until it clears.
+- `next_action` starts with `fix: ` -> make that one named fix. Then re-run `fno do pr status` to confirm it cleared.
+- `next_action` starts with `none: ` -> report it. The PR is already terminal.
+
+### 3b. The full flow (exception only)
 
 Load [check.md](check.md) and execute it in full, in this context. That body is the canonical review-polling flow. Determine the configured reviewers. Wait for review, fetch inline comments, parse priority badges, implement the findings, push fixes, and reply to each reviewer in-thread. It runs in the router's own main context (no subagent) and reaches no other skill at runtime.
 
