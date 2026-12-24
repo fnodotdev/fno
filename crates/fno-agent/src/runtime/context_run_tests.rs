@@ -37,6 +37,16 @@ impl Fixture {
     }
 
     fn run(&self, group_name: &str, payload: Value, producer_bound_ms: u64) -> CoreOutput {
+        self.run_bounded(group_name, payload, producer_bound_ms, None)
+    }
+
+    fn run_bounded(
+        &self,
+        group_name: &str,
+        payload: Value,
+        producer_bound_ms: u64,
+        group_deadline_ms: Option<u64>,
+    ) -> CoreOutput {
         run_core(&CoreInput {
             group_name,
             plugin_root: self.dir.path(),
@@ -46,6 +56,7 @@ impl Fixture {
             native_cmd: Some(self.native_cmd(json!([]))),
             host_dir: self.dir.path(),
             role: crate::owner_ladder::Role::User,
+            group_deadline: group_deadline_ms.map(Duration::from_millis),
         })
     }
 
@@ -168,6 +179,50 @@ fn an_exiting_producer_is_unreadable_but_others_deliver_and_exit_is_zero() {
         .expect("errors")
         .iter()
         .any(|e| e.as_str().unwrap_or("").contains("fails: hook exited 3")));
+}
+
+#[test]
+fn a_group_deadline_still_delivers_a_finished_producer_beside_a_slow_one() {
+    // The live SessionStart group's own regression: a bounded group wait
+    // must not make an already-finished producer's output (here standing in
+    // for a mail drain that already advanced its own read cursor) wait on
+    // a sibling that is merely slow, not hung - the sibling is well inside
+    // its own producer_bound, so it is never killed, only left unread.
+    let fx = Fixture::new(
+        "g",
+        echo_group(json!([
+            {"id": "mail_drain", "argv": ["${PLUGIN_ROOT}/hooks/mail-drain.sh"]},
+            {"id": "slow", "argv": ["${PLUGIN_ROOT}/hooks/slow.sh"]}
+        ])),
+        &[
+            ("mail-drain.sh", "#!/bin/sh\nprintf 'one unread message'"),
+            ("slow.sh", "#!/bin/sh\nsleep 1\nprintf 'late'"),
+        ],
+    );
+    let started = Instant::now();
+    let out = fx.run_bounded(
+        "g",
+        json!({"session_id": "s1"}),
+        5000, // well above the group deadline: slow.sh is never killed
+        Some(200),
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(900),
+        "the group deadline did not bound the wait: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        out.stdout.contains("one unread message"),
+        "the finished producer's output was dropped: {:?}",
+        out.stdout
+    );
+    assert!(
+        !out.stdout.contains("late"),
+        "the slow producer should not have finished in time"
+    );
+    let row = producer_row(&fx.manifest(&out), "slow");
+    assert_eq!(row["status"], "unreadable");
+    assert_eq!(row["error"], "still running past the group's bounded wait");
 }
 
 #[test]

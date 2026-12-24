@@ -21,7 +21,7 @@ pub(super) fn legs() -> Vec<Leg> {
             using_fno_leg,
         ),
         Leg::new("context-run", 50, context_run_leg),
-        Leg::new("context-run-live", 5, context_run_live_leg),
+        Leg::new("context-run-live", 8, context_run_live_leg),
         Leg::new(
             "daemon-liveness-session-start",
             super::CLAUDE_DEFAULT_SECS,
@@ -589,11 +589,20 @@ fn suffixed(path: &Path, suffix: &str) -> PathBuf {
 /// `[group]`, default `claude-session-start-live`. Every producer of this
 /// group runs synchronously, every single invocation, never cached: each
 /// one answers only for the calling session (mail drain, whoami, model
-/// attestation, the lead/target post-compact reinject), so a cached answer
-/// would be a stale session's identity replayed as this one's. These
-/// producers are deliberately small, so a live run of just this subset
-/// still fits the ~2s SessionStart budget that forced the sibling group's
-/// cache in the first place.
+/// attestation, spawn-seed, outstanding, operator-capture-nudge, the
+/// lead/target post-compact reinject), so a cached answer would be a stale
+/// session's identity replayed as this one's.
+///
+/// A per-producer bound well under the group deadline, and a group
+/// deadline well under this leg's own timeout, matters beyond speed: on a
+/// straggler, `context-run`'s own aggregate wait would otherwise hold back
+/// every OTHER producer's already-finished answer too - including one with
+/// a real side effect already committed, like a mail drain that already
+/// advanced its own read cursor before this leg's timeout drops the whole
+/// answer. See `context_run.rs::run_core`'s `group_deadline`.
+const LIVE_PRODUCER_BOUND_SECS: &str = "2";
+const LIVE_GROUP_DEADLINE_SECS: &str = "3";
+
 fn context_run_live_leg(args: &[String]) -> i32 {
     let group = args
         .first()
@@ -603,17 +612,36 @@ fn context_run_live_leg(args: &[String]) -> i32 {
         return 0;
     };
     let root = super::plugin_root();
-    run_sync(&bin, group, &root, &raw);
+    run_sync_bounded(
+        &bin,
+        group,
+        &root,
+        &raw,
+        &[
+            "--producer-bound-secs",
+            LIVE_PRODUCER_BOUND_SECS,
+            "--group-deadline-secs",
+            LIVE_GROUP_DEADLINE_SECS,
+        ],
+    );
     0
 }
 
 /// The no-cache pass: the runner's own answer, its producers kept out of
 /// the session's join.
 fn run_sync(bin: &Path, group: &str, root: &Path, raw: &str) {
+    run_sync_bounded(bin, group, root, raw, &[]);
+}
+
+/// `run_sync`, with extra CLI args appended (the live leg's tighter
+/// `--producer-bound-secs`/`--group-deadline-secs`; empty for every other
+/// caller, which keeps today's unbounded-wait, 45s-per-producer behavior).
+fn run_sync_bounded(bin: &Path, group: &str, root: &Path, raw: &str, extra_args: &[&str]) {
     use std::os::unix::process::ExitStatusExt;
     let mut cmd = Command::new(bin);
     cmd.args(["context-run", "--group", group, "--plugin-root"])
         .arg(root)
+        .args(extra_args)
         .env("FNO_HOOK_CONTEXT", "1")
         .env("FNO_RUN_GROUP", group);
     let Some(out) = super::bounded(cmd, Some(raw), 45) else {

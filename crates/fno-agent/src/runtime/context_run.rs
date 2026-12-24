@@ -17,7 +17,7 @@ use std::io::{Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
@@ -78,6 +78,17 @@ struct CoreInput<'a> {
     /// The session's role, resolved by the caller from the payload session
     /// id. run_core never reads the ambient home for it, so tests inject.
     role: crate::owner_ladder::Role,
+    /// `None` (every existing caller): wait for every producer, as before.
+    /// `Some(d)`: wait at most `d` total for the whole group, then answer
+    /// with whichever producers already filled their slot. A straggler's
+    /// thread keeps running (bounded by its own `producer_bound`) with
+    /// nobody reading the result - the same tolerance the hook front
+    /// already extends to a leg that outruns its own timeout. Without this,
+    /// one slow producer holds back every other producer's already-finished
+    /// output (even one with a real side effect already committed, like a
+    /// mail drain that already advanced its read cursor) until its own
+    /// `producer_bound`, which can run well past a caller's own deadline.
+    group_deadline: Option<Duration>,
 }
 
 pub fn run_context_run(args: &[String]) -> i32 {
@@ -105,20 +116,31 @@ pub fn run_context_run(args: &[String]) -> i32 {
     }
     let mut group_name: Option<&str> = None;
     let mut plugin_root: Option<&str> = None;
+    let mut producer_bound_secs: Option<u64> = None;
+    let mut group_deadline_secs: Option<u64> = None;
     let mut rest = args.iter();
     while let Some(tok) = rest.next() {
         match tok.as_str() {
             "--group" => group_name = rest.next().map(String::as_str),
             "--plugin-root" => plugin_root = rest.next().map(String::as_str),
+            // Both override the live group's own tighter defaults below;
+            // every other caller leaves them unset and keeps today's
+            // behavior exactly (45s per producer, an unbounded group wait).
+            "--producer-bound-secs" => {
+                producer_bound_secs = rest.next().and_then(|v| v.parse().ok())
+            }
+            "--group-deadline-secs" => {
+                group_deadline_secs = rest.next().and_then(|v| v.parse().ok())
+            }
             other => {
                 eprintln!("context-run: unknown argument `{other}`");
-                eprintln!("usage: fno-agent context-run --group <name> --plugin-root <dir>");
+                eprintln!("usage: fno-agent context-run --group <name> --plugin-root <dir> [--producer-bound-secs <n>] [--group-deadline-secs <n>]");
                 return 2;
             }
         }
     }
     let (Some(group_name), Some(plugin_root)) = (group_name, plugin_root) else {
-        eprintln!("usage: fno-agent context-run --group <name> --plugin-root <dir>");
+        eprintln!("usage: fno-agent context-run --group <name> --plugin-root <dir> [--producer-bound-secs <n>] [--group-deadline-secs <n>]");
         return 2;
     };
 
@@ -144,9 +166,13 @@ pub fn run_context_run(args: &[String]) -> i32 {
         group_name,
         plugin_root: Path::new(plugin_root),
         payload,
-        producer_bound: Duration::from_secs(PRODUCER_BOUND_SECONDS),
+        producer_bound: producer_bound_secs.map_or(
+            Duration::from_secs(PRODUCER_BOUND_SECONDS),
+            Duration::from_secs,
+        ),
         native_bound: native_bound(),
         native_cmd: None,
+        group_deadline: group_deadline_secs.map(Duration::from_secs),
         host_dir: &host_dir,
         role,
     };
@@ -612,6 +638,7 @@ fn run_core(input: &CoreInput) -> CoreOutput {
         .map(|_| Arc::new(std::sync::Mutex::new(None)))
         .collect();
     let mut handles = Vec::new();
+    let (done_tx, done_rx) = mpsc::channel::<()>();
     for (index, producer) in selected.iter().enumerate() {
         let payload_bytes = input.payload.clone();
         let bound = input.producer_bound;
@@ -619,14 +646,34 @@ fn run_core(input: &CoreInput) -> CoreOutput {
         let plugin_root = input.plugin_root.to_path_buf();
         let slot = Arc::clone(&slots[index]);
         let role_word = role.word().to_string();
+        let done_tx = done_tx.clone();
         handles.push(std::thread::spawn(move || {
             let out = run_producer(&producer, &payload_bytes, bound, &plugin_root, &role_word);
             *slot.lock().expect("producer result lock") = Some(out);
+            let _ = done_tx.send(());
         }));
     }
+    drop(done_tx);
     let native = fetch_native_manifest(input, &group.harness, &entry_state);
-    for handle in handles {
-        let _ = handle.join();
+    match input.group_deadline {
+        None => {
+            for handle in handles {
+                let _ = handle.join();
+            }
+        }
+        Some(deadline) => {
+            // Wait for every producer, but no longer than `deadline` in
+            // total: a straggler's slot stays `None` below and its thread
+            // is left running rather than awaited - the next section reads
+            // whatever each slot already holds, never blocking on it.
+            let started = Instant::now();
+            for _ in 0..handles.len() {
+                let left = deadline.saturating_sub(started.elapsed());
+                if done_rx.recv_timeout(left).is_err() {
+                    break;
+                }
+            }
+        }
     }
 
     let mut manifest: Vec<Value> = Vec::new();
@@ -648,7 +695,11 @@ fn run_core(input: &CoreInput) -> CoreOutput {
             .take()
             .unwrap_or_else(|| ProducerOut {
                 status: "unreadable".to_string(),
-                error: Some("runner lost the producer result".to_string()),
+                error: Some(if input.group_deadline.is_some() {
+                    "still running past the group's bounded wait".to_string()
+                } else {
+                    "runner lost the producer result".to_string()
+                }),
                 context: String::new(),
                 message: String::new(),
             });

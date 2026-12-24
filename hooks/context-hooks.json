@@ -15,8 +15,6 @@
         {"id": "reconcile-session-start", "argv": ["${PLUGIN_ROOT}/hooks/reconcile-session-start.sh"], "warning": true},
         {"id": "eval-sweep-session-start", "argv": ["${PLUGIN_ROOT}/hooks/eval-sweep-session-start.sh"]},
         {"id": "groom-self-heal-session-start", "argv": ["${PLUGIN_ROOT}/hooks/groom-self-heal-session-start.sh"]},
-        {"id": "outstanding-session-start", "argv": ["${PLUGIN_ROOT}/hooks/outstanding-session-start.sh"]},
-        {"id": "operator-capture-nudge", "argv": ["${PLUGIN_ROOT}/hooks/operator-capture-nudge.sh"], "audience": ["lead", "user"]},
         {"id": "inject-announce", "argv": ["${PLUGIN_ROOT}/hooks/inject-announce.sh", "start"]}
       ]
     },
@@ -28,6 +26,8 @@
         {"id": "register-session-start", "argv": ["${PLUGIN_ROOT}/hooks/register-session-start.sh"]},
         {"id": "inject-mail-drain-session-start", "argv": ["${PLUGIN_ROOT}/hooks/inject-mail-drain-session-start.sh"]},
         {"id": "attest-model", "argv": ["${PLUGIN_ROOT}/hooks/attest-model.sh"]},
+        {"id": "outstanding-session-start", "argv": ["${PLUGIN_ROOT}/hooks/outstanding-session-start.sh"]},
+        {"id": "operator-capture-nudge", "argv": ["${PLUGIN_ROOT}/hooks/operator-capture-nudge.sh"], "audience": ["lead", "user"]},
         {"id": "spawn-seed-provenance-session-start", "argv": ["${PLUGIN_ROOT}/hooks/spawn-seed-provenance-session-start.sh"]},
         {"id": "target-postcompact-reinject", "argv": ["${PLUGIN_ROOT}/hooks/target-postcompact-reinject.sh"], "sources": ["compact"]},
         {"id": "lead-postcompact-reinject", "argv": ["${PLUGIN_ROOT}/hooks/lead-postcompact-reinject.sh"], "sources": ["compact"]}

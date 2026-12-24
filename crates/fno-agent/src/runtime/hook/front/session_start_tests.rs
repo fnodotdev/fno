@@ -217,19 +217,3 @@ fn bootstrap_reason_names_a_foreign_manager_or_lost_dns_and_is_silent_when_healt
     assert_eq!(bootstrap_reason("Aqua\n", dns_ok), None);
     assert_eq!(bootstrap_reason("", dns_ok), None);
 }
-
-#[test]
-fn cwd_key_is_stable_and_ignores_nothing_but_the_cwd() {
-    let here = std::env::current_dir().unwrap();
-    let parent = here.parent().unwrap();
-    assert_eq!(
-        cwd_key(&here),
-        cwd_key(&here),
-        "the same cwd must hash the same way twice"
-    );
-    assert_ne!(
-        cwd_key(&here),
-        cwd_key(parent),
-        "two different directories must not collide on one cache key"
-    );
-}
