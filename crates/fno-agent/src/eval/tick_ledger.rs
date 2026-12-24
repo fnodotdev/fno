@@ -1703,6 +1703,7 @@ const FAILURE_SKIPS: &[&str] = &[
     "sweep_failed",
     "notify_failed",
     "registry_unreadable",
+    "install_hold_unreadable",
 ];
 
 /// The bounded selection a timed-out read reports; the arm_watch heal lane

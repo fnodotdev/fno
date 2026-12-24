@@ -6,6 +6,7 @@
 
 use serde_json::{json, Map, Value};
 
+use crate::backlog::install_hold;
 use crate::decision_trace::{actor_kind_from_authority, emit_span_to, new_span_id, Trace};
 use crate::law_match::{
     all_decision_rows, attended_terminal, evidence_repo_root, is_retraction_row, now_iso,
@@ -117,7 +118,7 @@ impl DecideIdentity {
     }
 }
 
-fn ambient_role_covers(handle: &str, subject: &str) -> bool {
+pub(crate) fn ambient_role_covers(handle: &str, subject: &str) -> bool {
     let registry = crate::paths::AgentsHome::from_env().registry_json();
     let Ok(teams) = crate::territory::live_teams(&registry) else {
         return false;
@@ -1022,6 +1023,11 @@ decision index. Run `fno backlog decide-reindex` before retrying."
         if resolved == "chat_attested" && target_authority == "operator" {
             return decide_authority_refusal(&provenance.decided_by);
         }
+        let lead_or_user = || matches!(resolved, "role" | "operator");
+        if let Some(message) = install_hold::retire_refusal(&newest, lead_or_user) {
+            eprintln!("decide: refused. {message}. Nothing was recorded.");
+            return 3;
+        }
     }
     if let Some(message) = crate::law_reach::decide_near_refusal(
         &subject,
@@ -1057,6 +1063,14 @@ decision index. Run `fno backlog decide-reindex` before retrying."
             None
         }
     };
+    if let Some(message) = install_hold::record_refusal(
+        &subject,
+        provenance.authority_source.as_deref(),
+        expiry_ref.as_ref(),
+    ) {
+        eprintln!("decide: refused. {message}. Nothing was recorded.");
+        return 3;
+    }
     // An answer carries its question's scope and why: the asker already
     // chose the audience and named the goal. Explicit flags override, and
     // the receipt names the carry.
