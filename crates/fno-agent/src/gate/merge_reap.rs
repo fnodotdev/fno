@@ -785,6 +785,9 @@ fn run_request(
             seams.mux_member,
             &mut receipts,
             seams.transcripts,
+            // Merge-reap retires on a different basis (every node done and
+            // merged), never gc_decide's idle window; no rule to name.
+            None,
         ) {
             Ok(crate::gc_sweep::StagedRetirement::Retired) => {
                 to_retire.insert(

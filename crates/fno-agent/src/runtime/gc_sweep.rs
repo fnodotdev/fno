@@ -38,7 +38,8 @@ use crate::events::EventEmitter;
 #[path = "graph_snapshot.rs"]
 pub(crate) mod graph_snapshot;
 use crate::gc::{
-    gc_decide, row_handle, row_label, tree_action, GcAction, GcRow, KeepReason, TreeAction,
+    gc_decide, retire_rule, row_handle, row_label, tree_action, GcAction, GcRow, KeepReason,
+    TreeAction,
 };
 use crate::graph_store::{self, WorkState};
 use crate::node_route;
@@ -2347,6 +2348,12 @@ pub(crate) fn run_with_release(
         // ends say, so only a quiet row pays the head and tail reads.
         let quiet = !matches!(age, Some(a) if a <= grace_secs);
         let reported_done = quiet && crate::reap_evidence::reported_done(e, now.max(0) as u64);
+        // One parse of the tail serves both questions below; calling
+        // `tail_done`/`waiting_on_user` separately here would read and parse
+        // the same transcript tail twice.
+        let tail = quiet
+            .then(|| crate::reap_evidence::tail_finding(hits.as_deref(), e.harness_name()))
+            .flatten();
         let row = GcRow {
             origin: e.origin.clone(),
             teamed: false,
@@ -2360,8 +2367,13 @@ pub(crate) fn run_with_release(
             fno_skill: quiet
                 .then(|| crate::reap_evidence::fno_skill(hits.as_deref()))
                 .flatten(),
-            tail_done: reported_done
-                || (quiet && crate::reap_evidence::tail_done(hits.as_deref(), e.harness_name())),
+            tail_done: reported_done || tail.as_ref().is_some_and(|t| t.word == "done"),
+            // Read from the transcript only, never OR'd with `reported_done`:
+            // the whole point is to catch a self-report that disagrees with
+            // the row's own tail.
+            waiting_on_user: tail
+                .as_ref()
+                .is_some_and(crate::reap_evidence::finding_waits_on_user),
             live_claim: claims_by_session
                 .get(sid.to_ascii_lowercase().as_str())
                 .cloned(),
@@ -2774,6 +2786,7 @@ pub(crate) fn run_with_release(
             mux_member,
             &mut receipts,
             store_matches,
+            Some(retire_rule(&row, grace_secs)),
         ) {
             Ok(staged) => staged,
             Err(refusal) => {
@@ -3025,6 +3038,39 @@ pub(crate) fn run_with_release(
     summary
 }
 
+/// The obligation re-check used by [`stage_session_retirement`]: an open do
+/// row naming this session that opened since the decision means fresh work
+/// was assigned, and stopping the session would kill it while the commit
+/// gate "holds" a corpse. The re-read runs in BOTH modes - a rehearsal that
+/// skips it promises retirements the real run refuses on the very row the
+/// obligation names. An unreadable read is its own refusal, never a silent
+/// no-obligation. A session-shaped release (terminal harness state, a live
+/// newer peer, a parked node, a recorded merge) has finished its own story
+/// on this node, so it skips the re-check: holding the row here would
+/// re-hold every released row one gate later, on the very obligation the
+/// release just resolved.
+fn check_no_fresh_obligation(
+    home: &AgentsHome,
+    e: &state::RegistryEntry,
+    session_released: bool,
+    idle_hour_past: bool,
+) -> Result<(), RetireRefusal> {
+    if session_released {
+        return Ok(());
+    }
+    let sid = e
+        .harness_session_id
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let graph = read_session_obligations(home, &sid).ok_or(RetireRefusal::GraphUnreadable)?;
+    if let Some(node) = obligation(&graph, &sid, idle_hour_past) {
+        return Err(RetireRefusal::GraphObligation(node));
+    }
+    Ok(())
+}
+
 /// The SESSION half of one retirement, shared by the scheduled sweep and the
 /// merge trigger so exactly one sequence exists: build and PERSIST the
 /// resumable receipt first, then confirm the stop, then apply the native
@@ -3060,43 +3106,17 @@ pub(crate) fn stage_session_retirement(
     mux_member: &dyn Fn(&state::RegistryEntry) -> crate::daemon::CascadeOutcome,
     receipts: &mut std::collections::BTreeMap<String, ReapReceipt>,
     store_matches: &dyn Fn(&state::RegistryEntry) -> Option<Vec<std::path::PathBuf>>,
+    // Which `gc::retire_rule` named this row, when the caller already holds
+    // a `gc_decide` verdict for it (the idle sweep). `None` for a door that
+    // retires on a different basis entirely (merge-reap, a test seam).
+    retire_rule: Option<String>,
 ) -> Result<StagedRetirement, RetireRefusal> {
     let ledger = ledger_rows
         .and_then(|rows| ledger_entry_in(rows, e.harness_session_id.as_deref().unwrap_or("")));
-    // The obligation re-check runs HERE, before any effect: an open do row
-    // naming this session that opened since the decision means fresh work
-    // was assigned, and stopping the session would kill it while the commit
-    // gate "holds" a corpse. Each staged row reads the store for its own
-    // session only, never a snapshot. The commit-level re-check remains as
-    // the second belt for the effects-to-registry-drop span, where holding
-    // is harmless.
-    // the re-check yields to a session-shaped release - a session
-    // released by terminal harness state, a live newer peer, a parked node,
-    // or a recorded merge has finished its own story on this node. Its open
-    // do row is the stale record of exactly the work that moved on (to the
-    // peer, to the merge, to the park), and the settle or reconcile owns
-    // closing it. Holding the row here would re-hold every released row one
-    // gate later, on the very obligation the release just resolved. The
-    // grace and freshness gates still protect a genuinely live session.
-    if !session_released {
-        // the re-read runs in BOTH modes - a rehearsal that skips it
-        // promises retirements the real run refuses on the very row the
-        // obligation names. An unreadable read is its own refusal, never a
-        // silent no-obligation.
-        let sid = e
-            .harness_session_id
-            .as_deref()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        let graph = match read_session_obligations(home, &sid) {
-            Some(graph) => graph,
-            None => return Err(RetireRefusal::GraphUnreadable),
-        };
-        if let Some(node) = obligation(&graph, &sid, idle_hour_past) {
-            return Err(RetireRefusal::GraphObligation(node));
-        }
-    }
+    // Each staged row reads the store for its own session only, never a
+    // snapshot. The commit-level re-check remains as the second belt for
+    // the effects-to-registry-drop span, where holding is harmless.
+    check_no_fresh_obligation(home, e, session_released, idle_hour_past)?;
     // The record precedes the effects: a receipt that cannot be built or
     // persisted refuses BEFORE the harness is touched, so no effect ever
     // fires without its recovery record already on disk (AC3-EDGE).
@@ -3105,6 +3125,7 @@ pub(crate) fn stage_session_retirement(
             Ok(receipt) => receipt,
             Err(reason) => return Err(RetireRefusal::NoReceipt(reason)),
         };
+    receipt.retire_rule = retire_rule;
     if mode == RetireMode::DryRun {
         // the rehearsal never fires an effect, and it does not
         // report a row as retiring while a mutation-only gate stands
