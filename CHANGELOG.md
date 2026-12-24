@@ -44,45 +44,45 @@ The public repository restarts the version line at 0.0.x. The private-repository
 
 ### Pull requests and CI (about 8 PRs)
 
-- `fno do pr status` answers from its cache in about 0.15 seconds. Before, it took about 1.5. A full read of a PR with 59 checks went from 21 seconds to under 9, on a busy Mac (#1698, #1721).
-- Fixed: a PR could read as green before all its CI runs had started (#1676).
-- Fixed: the check that merges a PR with main in advance answered `unknown` on every PR that was behind main, so it stopped no bad merge (#1714).
+- `fno do pr status` answers from its cache in about 0.15 seconds. Before, it took about 1.5. On a busy Mac, a full read of a PR with 59 checks went from 21 seconds to under 9 (#1698, #1721).
+- Fixed: a PR sometimes read as green before all its CI runs had started (#1676).
+- Fixed: fno tests how a PR merges with main. For a PR behind main, that test answered `unknown` and stopped nothing (#1714).
 - After a daemon restart, fno no longer reads every open green PR again (#1704).
 
 ### Codex (about 5 PRs)
 
-- A worker with limited permissions resumes, takes mail and keeps working after an update of fno or a change to Codex's config (#1697, #1718).
+- A worker with limited permissions now keeps working after an update of fno. It resumes and takes mail as before (#1697, #1718).
 - When Codex restarts its server, an open worker pane comes back by itself, with the text you had typed (#1707).
 - A worker with limited permissions can no longer change repository settings (#1667).
 
 ### Questions, mail and leads (about 10 PRs)
 
-- A worker that is blocked asks its lead. It no longer puts a card on your list that you cannot act on (#1691). A card about a hold closes when you lift the hold (#1696).
+- A worker that is blocked asks its lead. It no longer puts a card on your list that you cannot act on (#1691). After you lift a hold, the card about it closes (#1696).
 - A worker that waits on your answer no longer sends reminders to its lead (#1720). A worker that resumes under a new session id still gets its wake-up (#1713).
 - fno stops mailing a session that is gone. One had 248 copies of the same two questions (#1670, #1701).
-- A lead's check-in names everything that is missing in one message, and looks at all of its own work before it offers work from outside (#1699, #1703).
+- A lead's check-in names everything that is missing in one message. It offers outside work only after the lead's own work has an answer (#1699, #1703).
 
 ### Agents and sessions (about 7 PRs)
 
-- `fno agent session resume --route` moves a session to another model, or brings it back on its old one. Before, a failed move could leave it stopped (#1690).
+- `fno agent session resume --route` moves a session to another model, or brings it back on its old one. Before, a failed move sometimes left it stopped (#1690).
 - A new worker that takes over unfinished work now owns it fully, so its own finish checks apply (#1717).
 - fno no longer pushes unfinished work from an idle worktree. It keeps a local copy in Git, under `refs/fno/salvage/` (#1694).
-- The watchdog no longer wakes a session that waits on a person, and it can now finish a restart that it starts (#1680, #1715).
+- The watchdog no longer wakes a session that waits on a person. It now finishes the restarts that it starts (#1680, #1715).
 - This machine no longer shows as offline on the fleet map while it is up (#1675).
 
 ### Install, update and uninstall (about 6 PRs)
 
 - `fno uninstall` now also removes Claude's copy of the plugin, fno's cache folder, and a background agent on macOS. CI runs a full install, uninstall and reinstall on clean Linux and macOS machines (#1716).
 - A lead or you can hold all automatic updates on a machine. Your own `fno update` shows the hold and still runs (#1722).
-- An update installs the plugin from the same build as the binary. Before, new scripts could run beside an old binary and fail (#1681).
+- An update installs the plugin from the same build as the binary. Before, new scripts sometimes ran beside an old binary and failed (#1681).
 - Stable releases publish written notes, and will not start without them (#1711).
 
 ### Less work in the background (about 15 PRs)
 
 - The worktree cleanup gets through its whole list. On one Mac with 599 worktrees it had not finished since 5 December (#1671, #1719).
-- The size limit on Rust build folders works again, also with cargo 1.100, and never removes a folder that a build is using. One run removes at most 24 GB (#1677, #1683, #1692).
+- The size limit on Rust build folders works again, also with cargo 1.100. It keeps a folder that a build is using. One run removes at most 24 GB (#1677, #1683, #1692).
 - The daemon keeps fewer copies of rules, questions and check-ins in memory (#1685, #1687). A backlog pass that changes nothing writes nothing (#1705).
-- `fno doctor` shows when a daemon job last finished. Before, it called jobs late that were on time (#1688).
+- `fno doctor` shows the last finished pass of each daemon job. Before, it called jobs late that were on time (#1688).
 
 ### Before you update
 
