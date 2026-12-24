@@ -565,8 +565,8 @@ mod tests {
     fn a_long_version_never_overflows_the_footer_row() {
         let fin = visual_rows(FINAL, "10.100.100-beta.7+x", CtColor::Reset);
         let width: usize = fin[8].iter().map(|s| s.text.chars().count()).sum();
-        // The clamp floor keeps six version chars; the fixed parts around it
-        // are 42 cells, so 48 is the widest the footer can ever run.
-        assert_eq!(width, 48);
+        // The fixed parts leave room for part of the version, so a long one
+        // is cut where the row reaches the art width.
+        assert_eq!(width, ART_CELLS as usize);
     }
 }
