@@ -2,7 +2,7 @@
 //! this file routes the row's draft to the owning lead and the keys to
 //! whichever of the two takes them.
 
-use gpui::{div, prelude::*, px, rgb, Context, Div};
+use gpui::{div, prelude::*, rgb, Context, Div};
 
 use super::chat::composer::Draft;
 use super::hq_page::{self, Act};

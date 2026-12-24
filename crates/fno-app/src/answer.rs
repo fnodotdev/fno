@@ -11,10 +11,9 @@ use gpui::{
 };
 
 use super::chat::composer::Draft;
-use super::hq_page::Page;
 use super::keys::Key;
 use super::ui::{self, Role};
-use super::window::{Action, AnswerState, MainView, Root};
+use super::window::{Action, AnswerState, Root};
 use fno::needs_overlay::{AnswerPick, QuestionItem, QuestionOption};
 
 /// The sheet panel's width.
@@ -66,12 +65,7 @@ pub(super) fn takes_keys(root: &Root) -> bool {
     let Some(sheet) = root.answer.as_ref() else {
         return false;
     };
-    let on_screen = || {
-        root.main == MainView::Orchestration
-            && root.hq.page == Page::Work
-            && root.board.questions().iter().any(|q| q.item.id == sheet.id)
-    };
-    !sheet.inline || (sheet.typing && on_screen())
+    !sheet.inline || (sheet.typing && super::hq_page::shows_question(root, &sheet.id))
 }
 
 /// The sheet over a dimmed window. The body reads the board's open list; a
@@ -387,6 +381,8 @@ pub(super) fn key(root: &mut Root, key: &Key, cx: &mut Context<Root>) -> bool {
         // The question stays on the page, so escape only leaves its field.
         "escape" if sheet.inline => sheet.typing = false,
         "escape" => action = Some(Action::CloseAnswer),
+        // The page's rows move on these, and a move would drop the words.
+        "up" | "down" if sheet.inline => {}
         "enter" if !shift && !cmd && !key.ctrl => action = Some(Action::SubmitAnswer),
         "backspace" => sheet.draft.backspace(),
         "delete" => sheet.draft.delete(),

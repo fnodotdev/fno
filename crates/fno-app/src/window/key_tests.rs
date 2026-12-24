@@ -139,6 +139,26 @@ fn a_question_on_the_work_page_takes_keys_only_in_its_field(cx: &mut TestAppCont
         assert_eq!(root.answer.as_ref().unwrap().draft.text(), "no");
         assert_eq!(root.board_draft.text(), "hix");
     });
+
+    // The arrows move the page's rows, but never out from under typed words.
+    cx.update(|_, cx| root.update(cx, |root, _| root.board_draft = Default::default()));
+    act(cx, Act::TypeAnswer);
+    cx.simulate_keystrokes("down up");
+    cx.update(|_, cx| {
+        let sheet = root.read(cx).answer.as_ref().unwrap();
+        assert_eq!((sheet.id.as_str(), sheet.draft.text()), ("q-0", "no"));
+    });
+
+    // Back at the list in one pane, the question is off screen: it gets no key.
+    cx.simulate_resize(size(px(760.0), px(700.0)));
+    cx.run_until_parked();
+    act(cx, Act::CloseItem);
+    cx.simulate_keystrokes("y");
+    cx.update(|_, cx| {
+        let root = root.read(cx);
+        assert_eq!(root.answer.as_ref().unwrap().draft.text(), "no");
+        assert_eq!(root.board_draft.text(), "y");
+    });
 }
 
 #[gpui::test]

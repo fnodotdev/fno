@@ -526,9 +526,11 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_with_link(
+        let root = Self::new_with_link(
             session, main, pinned, folds, group_by, left_w, metrics, None, window, cx,
-        )
+        );
+        root.hq.allow_count();
+        root
     }
 
     /// The shot path's constructor: `prewarmed` hands a link already
@@ -4861,7 +4863,6 @@ pub(super) fn root_for_shot(
         root.sent_size = (0, 0);
         // The toast would cover the detail HQ opens at the right.
         root.toast_on_first_read = mode != MainView::Orchestration;
-        root.hq.hold_count();
         if let Some(count) = agents {
             root.sample_fleet(count);
         }

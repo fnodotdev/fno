@@ -252,16 +252,29 @@ impl Palette {
         }
     }
 
-    /// The palette for text laid on a glow of `tint` that covers `peak` of the
-    /// ground at its brightest: every text level reads 4.5:1 there.
-    pub fn on_glow(&self, tint: u32, peak: f32) -> Palette {
-        let ground = mix(self.bg, tint, peak);
-        // The ink itself can fall short on a glow of its own color; then the
-        // far end of the scale carries the text.
-        let end = [self.fg, 0xffffff, 0x000000]
+    /// The color that reads 4.5:1 on a glow and on the bare ground beside it:
+    /// a name runs past the edge of its glow. The ink can fall short on a glow
+    /// of its own color; then the far end of the scale carries the text.
+    fn glow_end(&self, ground: u32) -> Option<u32> {
+        [self.fg, 0xffffff, 0x000000]
             .into_iter()
-            .find(|c| contrast(*c, ground) >= 4.5)
-            .unwrap_or(self.fg);
+            .find(|c| contrast(*c, ground) >= 4.5 && contrast(*c, self.bg) >= 4.5)
+    }
+
+    /// How much of the ground a glow of `tint` may cover: `peak`, or less
+    /// under a theme where no text would read on that much.
+    pub fn glow_peak(&self, tint: u32, peak: f32) -> f32 {
+        (0..20)
+            .map(|i| peak * (1.0 - i as f32 * 0.05))
+            .find(|peak| self.glow_end(mix(self.bg, tint, *peak)).is_some())
+            .unwrap_or(0.0)
+    }
+
+    /// The palette for text laid on a glow of `tint`, painted at
+    /// [`Palette::glow_peak`]: every text level reads 4.5:1 there.
+    pub fn on_glow(&self, tint: u32, peak: f32) -> Palette {
+        let ground = mix(self.bg, tint, self.glow_peak(tint, peak));
+        let end = self.glow_end(ground).unwrap_or(self.fg);
         let lift = |c: u32| mix_to_contrast(c, end, ground, 4.5);
         Palette {
             fg: lift(self.fg),
@@ -400,13 +413,6 @@ mod tests {
                 c >= 1.2,
                 "{name}: the needs fill steps only {c:.2}:1 off the ground"
             );
-            for (tint, peak) in [(p.fg, 0.34), (p.ok, 0.50)] {
-                let (on, ground) = (p.on_glow(tint, peak), mix(p.bg, tint, peak));
-                for (label, c) in [("fg", on.fg), ("muted", on.muted), ("faint", on.faint)] {
-                    let c = contrast(c, ground);
-                    assert!(c >= 4.5, "{name}: {label} on a glow is {c:.2}:1");
-                }
-            }
             for s in surfaces {
                 let muted_c = contrast(p.muted, s);
                 assert!(muted_c >= 4.5, "{name}: muted on {s:06x} is {muted_c:.2}:1");
@@ -425,6 +431,26 @@ mod tests {
             assert!(step >= 2.0, "{name}: fg over muted is only {step:.2}x");
             assert!(contrast(p.accent, p.bg) >= 3.0, "{name}");
             assert_eq!(p.accent, p.fg, "{name}");
+        }
+    }
+
+    /// A name on the HQ map starts on a glow and runs past its edge, so its
+    /// text reads on both grounds, in every theme the user can pick.
+    #[test]
+    fn text_on_a_glow_reads_past_its_edge_too() {
+        for name in fno::ui::theme::THEME_NAMES {
+            let p = Palette::from_theme(&Theme::from_name(name).0);
+            for (tint, peak) in [(p.fg, 0.34), (p.ok, 0.50)] {
+                let on = p.on_glow(tint, peak);
+                let shown = p.glow_peak(tint, peak);
+                assert!(shown >= peak * 0.8, "{name}: the glow fades to {shown:.2}");
+                for ground in [mix(p.bg, tint, shown), p.bg] {
+                    for (label, c) in [("fg", on.fg), ("muted", on.muted), ("faint", on.faint)] {
+                        let c = contrast(c, ground);
+                        assert!(c >= 4.5, "{name}: {label} on {ground:06x} is {c:.2}:1");
+                    }
+                }
+            }
         }
     }
 

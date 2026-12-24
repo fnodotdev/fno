@@ -358,10 +358,11 @@ impl Paint {
                     HubKind::Machine(_) => (hub.r * 3.0, HUB_GLOW * 0.45),
                     HubKind::Epic => continue,
                 };
-                glow(window, at(hub.at), radius, p.fg, peak);
+                glow(window, at(hub.at), radius, p.fg, p.glow_peak(p.fg, peak));
             }
+            let writing = p.glow_peak(p.ok, WRITING_GLOW);
             for dot in scene.dots.iter().filter(|d| d.state == "writing") {
-                glow(window, at(dot.at), dot.r * 3.0, p.ok, WRITING_GLOW);
+                glow(window, at(dot.at), dot.r * 3.0, p.ok, writing);
             }
         });
         window.paint_layer(|window| {

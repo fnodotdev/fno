@@ -170,7 +170,6 @@ impl Label {
 pub(crate) struct Scene {
     pub(crate) origin: Pt,
     pub(crate) w: f32,
-    pub(crate) h: f32,
     pub(crate) dots: Vec<Dot>,
     pub(crate) hubs: Vec<Hub>,
     pub(crate) links: Vec<Link>,
@@ -254,7 +253,6 @@ pub(super) fn clustered(
 ) -> Scene {
     let mut scene = Scene {
         w: f.w,
-        h: f.h,
         ..Scene::default()
     };
     if groups.is_empty() {

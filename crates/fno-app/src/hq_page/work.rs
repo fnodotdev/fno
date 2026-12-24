@@ -126,6 +126,10 @@ fn current(root: &Root) -> Option<Item> {
     items.get(root.hq.item_at.min(last)).cloned()
 }
 
+pub(super) fn shows_question(root: &Root, id: &str) -> bool {
+    matches!(current(root), Some(Item::Question(open)) if open == id)
+}
+
 /// Open one item on the Work page. A node the list does not hold opens the
 /// agent that works it, or the question about it.
 pub(super) fn open(root: &mut Root, item: Item) {

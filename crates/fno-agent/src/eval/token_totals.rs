@@ -94,7 +94,7 @@ pub fn lower_this_thread() {
 pub fn advance(budget: Duration, stop: &AtomicBool) -> Result<TokenTotals, TotalsError> {
     let home = crate::paths::AgentsHome::from_env_opt().ok_or(TotalsError::NoHome)?;
     let store = home.root().join("intel").join("token-totals.json");
-    let mut found = claude_files(&crate::claude_drive::claude_projects_dir());
+    let mut found = claude_files(&crate::backlog::session_cli::claude_transcript_roots());
     let codex = crate::codex_store::codex_sessions(None, 0);
     found.extend(codex.into_iter().map(|f| Found {
         path: f.path,
@@ -234,10 +234,10 @@ fn count(path: &Path) -> std::io::Result<Vec<Cell>> {
 /// Every claude transcript below `projects`: a project's own files, and the
 /// ones in a session's `subagents` folder. A project folder can be a link to
 /// another one, so each resolves first and is walked once.
-fn claude_files(projects: &Path) -> Vec<Found> {
+fn claude_files(roots: &[PathBuf]) -> Vec<Found> {
     let mut walked = HashSet::new();
     let mut out = Vec::new();
-    for project in entries(projects) {
+    for project in roots.iter().flat_map(|root| entries(root)) {
         let Ok(project) = std::fs::canonicalize(project) else {
             continue;
         };
@@ -420,13 +420,17 @@ mod tests {
     }
 
     #[test]
-    fn subagent_files_count_and_a_linked_project_counts_once() {
+    fn every_root_and_subagent_file_counts_and_a_linked_project_counts_once() {
         let dir = tempfile::tempdir().unwrap();
         let projects = dir.path().join("projects");
         written(&projects, "real/s1.jsonl", &[]);
         written(&projects, "real/s1/subagents/a.jsonl", &[]);
         written(&projects, "real/s1/tool-results/b.jsonl", &[]);
         std::os::unix::fs::symlink(projects.join("real"), projects.join("link")).unwrap();
-        assert_eq!(claude_files(&projects).len(), 2);
+        // An isolated account's root holds its own project and a linked one.
+        let account = dir.path().join("account/projects");
+        written(&account, "own/s2.jsonl", &[]);
+        std::os::unix::fs::symlink(projects.join("real"), account.join("link")).unwrap();
+        assert_eq!(claude_files(&[projects, account]).len(), 3);
     }
 }

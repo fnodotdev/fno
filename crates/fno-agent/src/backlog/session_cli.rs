@@ -177,7 +177,7 @@ pub(crate) fn observe_model(harness: &str, session_id: &str) -> Value {
 /// then each configured isolated account's. A pinned
 /// `FNO_CLAUDE_PROJECTS_DIR` is the only root, so a fixture never picks up an
 /// ambient sibling.
-fn claude_transcript_roots() -> Vec<PathBuf> {
+pub(crate) fn claude_transcript_roots() -> Vec<PathBuf> {
     let mut roots = crate::claude_drive::claude_projects_dirs();
     if std::env::var_os(crate::claude_drive::PROJECTS_DIR_ENV).is_none() {
         roots.extend(

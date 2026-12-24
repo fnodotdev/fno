@@ -42,20 +42,32 @@ pub struct CountGate {
 struct GateState {
     on_screen: bool,
     active: bool,
+    allowed: bool,
     closed: bool,
+}
+
+impl GateState {
+    fn open(&self) -> bool {
+        self.on_screen && self.active && self.allowed && !self.closed
+    }
 }
 
 impl CountGate {
     fn set(&self, change: impl FnOnce(&mut GateState)) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         change(&mut state);
-        let open = state.on_screen && state.active && !state.closed;
-        self.stop.store(!open, Ordering::Relaxed);
+        self.stop.store(!state.open(), Ordering::Relaxed);
         self.changed.notify_all();
     }
 
     pub fn set_on_screen(&self, on: bool) {
         self.set(|s| s.on_screen = on);
+    }
+
+    /// The count may read this user's transcripts at all. Off until told, so
+    /// a shot's window starts no read.
+    pub fn allow(&self) {
+        self.set(|s| s.allowed = true);
     }
 
     /// End the count for good.
@@ -78,7 +90,7 @@ impl CountGate {
                 return false;
             }
             let left = from.saturating_duration_since(Instant::now());
-            let open = state.on_screen && state.active;
+            let open = state.open();
             if open && left.is_zero() {
                 return true;
             }
@@ -362,6 +374,8 @@ mod tests {
         gate.set_on_screen(true);
         assert!(stopped(), "an inactive window counts nothing");
         gate.set(|s| s.active = true);
+        assert!(stopped(), "a shot is never allowed to count");
+        gate.allow();
         assert!(!stopped() && gate.wait(Instant::now()));
         gate.set_on_screen(false);
         assert!(stopped(), "leaving HQ stops the count at the next file");

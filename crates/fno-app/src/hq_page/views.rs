@@ -106,7 +106,6 @@ impl Tracks {
 pub(crate) fn subway(agents: &[MapAgent], hosts: &[String], f: &Frame) -> Scene {
     let mut scene = Scene {
         w: f.w,
-        h: f.h,
         ..Scene::default()
     };
     if agents.is_empty() {

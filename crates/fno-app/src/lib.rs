@@ -368,6 +368,9 @@ pub fn run(opts: Options) -> i32 {
             settings: shot.settings,
             hosts: shot.hosts,
             update: shot.update,
+            size: shot.size,
+            hq: shot.hq,
+            agents: shot.agents,
             keys: shot.keys,
         });
     }

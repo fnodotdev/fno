@@ -105,9 +105,10 @@ impl State {
         self.gate.clone()
     }
 
-    /// A shot counts no tokens: its world must not read the user's files.
-    pub(crate) fn hold_count(&self) {
-        self.gate.close();
+    /// Let the token count read the user's transcripts. A shot never calls
+    /// this: its world must not read the user's files.
+    pub(crate) fn allow_count(&self) {
+        self.gate.allow();
     }
 
     /// A view is about to show. HQ always opens on the map.
@@ -158,6 +159,13 @@ pub(crate) fn act(root: &mut Root, act: Act, cx: &mut Context<Root>) {
             }
         }
     }
+}
+
+/// True while the Work page has question `id` open on screen.
+pub(crate) fn shows_question(root: &Root, id: &str) -> bool {
+    root.main == MainView::Orchestration
+        && root.hq.page == Page::Work
+        && work::shows_question(root, id)
 }
 
 /// The keys a page takes while the message row is empty. True when taken.
