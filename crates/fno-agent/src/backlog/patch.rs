@@ -653,8 +653,13 @@ fn apply_sets(
             _ => None,
         };
         if let Some(bare_field) = bare_field {
+            let reason = if field == "audience" {
+                " 'why=<reason for the audience change>'"
+            } else {
+                ""
+            };
             return Err(PatchRefusal::refused(format!(
-                "refused: {field} uses a bare field. Omit --set and run\nfno backlog update {id} '{bare_field}=<text>'"
+                "refused: {field} uses a bare field. Omit --set and run\nfno backlog update {id} '{bare_field}=<text>'{reason}"
             )));
         }
         let policy = policy_for(field).ok_or_else(|| {
