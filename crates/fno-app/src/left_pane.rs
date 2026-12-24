@@ -266,25 +266,17 @@ pub(super) fn workspace_detail(s: &SquadMeta) -> String {
 /// cmd-1 picks the first.
 pub(super) fn agent_actions(root: &Root) -> Vec<Action> {
     let now = fno::app_api::digest_overlay::now_secs();
-    rows(
-        &root.layout,
-        &root.board,
-        now,
-        &root.folds,
-        root.group_by,
-        None,
-        None,
-    )
-    .into_iter()
-    .filter_map(|r| match r {
-        Row::Item {
-            card: Some(_),
-            action,
-            ..
-        } => action,
-        _ => None,
-    })
-    .collect()
+    window_rows(root, now)
+        .into_iter()
+        .filter_map(|r| match r {
+            Row::Item {
+                card: Some(_),
+                action,
+                ..
+            } => action,
+            _ => None,
+        })
+        .collect()
 }
 
 /// One shell pane's sidebar row: the pane label and its cwd, `$HOME` cut to
@@ -382,6 +374,7 @@ fn last_result_note(a: &AgentRow) -> Option<Row> {
 /// row click hands both back to the user. `folds` is the persisted set of
 /// fold keys (workspace cwds, or names when the cwd is empty); absence means
 /// open, so every workspace opens by default.
+#[allow(clippy::too_many_arguments)]
 pub fn rows(
     layout: &Layout,
     board: &Board,
@@ -390,6 +383,7 @@ pub fn rows(
     group_by: GroupBy,
     streamed: Option<&str>,
     launched: Option<(&str, &str)>,
+    watched_host: Option<&str>,
 ) -> Vec<Row> {
     let mut agents = fno::app_api::client::agent_sort::sideline_order(&layout.agents, now_secs);
     // A pinned agent leads its group; the sort is stable, so the sideline
@@ -421,7 +415,17 @@ pub fn rows(
         .collect();
     if group_by != GroupBy::Workspaces {
         push_grouped(
-            &mut out, layout, board, &agents, &used, group_by, folds, now_secs, streamed, launched,
+            &mut out,
+            layout,
+            board,
+            &agents,
+            &used,
+            group_by,
+            folds,
+            now_secs,
+            streamed,
+            launched,
+            watched_host,
         );
     } else {
         push_workspaces(
@@ -429,8 +433,10 @@ pub fn rows(
         );
     }
 
-    push_questions(&mut out, board);
-    push_machines(&mut out, board);
+    if watched_host.is_none() {
+        push_questions(&mut out, board);
+        push_machines(&mut out, board);
+    }
     out
 }
 
@@ -596,8 +602,11 @@ fn push_grouped(
     now_secs: u64,
     streamed: Option<&str>,
     launched: Option<(&str, &str)>,
+    watched_host: Option<&str>,
 ) {
-    let local = local_machine_name(board);
+    let local = watched_host
+        .map(str::to_owned)
+        .unwrap_or_else(|| local_machine_name(board));
     let band_of = |a: &AgentRow| -> String {
         match group_by {
             GroupBy::State => match agent_lattice_state(a) {
@@ -606,7 +615,9 @@ fn push_grouped(
                 LatticeState::Idle | LatticeState::Exited => "Done",
             }
             .to_string(),
-            GroupBy::Machine => machine_of(board, a),
+            GroupBy::Machine => watched_host
+                .map(str::to_owned)
+                .unwrap_or_else(|| machine_of(board, a)),
             GroupBy::Workspaces => String::new(),
         }
     };
@@ -620,7 +631,7 @@ fn push_grouped(
             None => bands.push((key, vec![a])),
         }
     }
-    if group_by == GroupBy::Machine {
+    if group_by == GroupBy::Machine && watched_host.is_none() {
         for name in idle_machines(board, &bands) {
             bands.push((name, Vec::new()));
         }
@@ -1598,6 +1609,40 @@ pub(super) fn confirm_sheet(root: &Root, cx: &mut Context<Root>) -> Div {
 }
 
 /// `adv` is one SF Mono advance at the body size.
+pub(super) fn window_rows(root: &Root, now_secs: u64) -> Vec<Row> {
+    let shown = match root.main {
+        MainView::Chat => root.chat.key.as_ref().map(|k| k.session_id.as_str()),
+        _ => None,
+    };
+    let launched = root
+        .launch
+        .show
+        .as_deref()
+        .zip(root.launch.show_task.as_deref());
+    let mut rows = rows(
+        &root.layout,
+        &root.board,
+        now_secs,
+        &root.folds,
+        root.group_by,
+        shown,
+        launched,
+        root.watching_host(),
+    );
+    if root.watching_host().is_some() {
+        for row in &mut rows {
+            if let Row::Item {
+                mark: Mark::Current(label),
+                ..
+            } = row
+            {
+                *label = "watched host";
+            }
+        }
+    }
+    rows
+}
+
 pub(super) fn render(
     root: &Root,
     now_secs: u64,
@@ -1617,24 +1662,7 @@ pub(super) fn render(
         .min_h_0()
         .overflow_y_scroll()
         .pb_2();
-    let shown = match root.main {
-        MainView::Chat => root.chat.key.as_ref().map(|k| k.session_id.as_str()),
-        _ => None,
-    };
-    let launched = root
-        .launch
-        .show
-        .as_deref()
-        .zip(root.launch.show_task.as_deref());
-    let rows = rows(
-        &root.layout,
-        &root.board,
-        now_secs,
-        &root.folds,
-        root.group_by,
-        shown,
-        launched,
-    );
+    let rows = window_rows(root, now_secs);
     let max_name = rows
         .iter()
         .filter_map(|r| match r {
@@ -1716,7 +1744,7 @@ pub(super) fn render(
         .border_color(rgb(p.border))
         .font_family(ui::MONO)
         .child(pane)
-        .child(super::left_footer::render(&p))
+        .child(super::left_footer::render(&p, root.watching_host()))
 }
 
 #[cfg(test)]
@@ -1823,6 +1851,7 @@ mod tests {
             GroupBy::Workspaces,
             None,
             None,
+            None,
         );
         // The section header leads with the plus, the squadless agent lands
         // in the Elsewhere group under its open header.
@@ -1876,6 +1905,7 @@ mod tests {
             100,
             &no_folds(),
             GroupBy::Workspaces,
+            None,
             None,
             None,
         );
@@ -1953,6 +1983,7 @@ mod tests {
             GroupBy::Workspaces,
             None,
             None,
+            None,
         );
         assert!(matches!(
             out.get(2),
@@ -1979,6 +2010,7 @@ mod tests {
             GroupBy::Workspaces,
             None,
             None,
+            None,
         );
         assert!(matches!(
             open_rows.get(1),
@@ -1998,6 +2030,7 @@ mod tests {
             100,
             &folds,
             GroupBy::Workspaces,
+            None,
             None,
             None,
         );
@@ -2020,6 +2053,7 @@ mod tests {
             100,
             &no_folds(),
             GroupBy::Workspaces,
+            None,
             None,
             None,
         );
@@ -2052,6 +2086,7 @@ mod tests {
             GroupBy::Workspaces,
             None,
             None,
+            None,
         );
         let qrow = rows.iter().find_map(|r| match r {
             Row::Item { label, action, .. } if label.starts_with("Questions") => {
@@ -2076,6 +2111,7 @@ mod tests {
             GroupBy::Workspaces,
             None,
             None,
+            None,
         );
         assert!(fresh.iter().any(|r| matches!(r, Row::Item { label, detail, .. } if label == "Questions" && detail == "reading…")));
         let mut failed = Board::default();
@@ -2093,6 +2129,7 @@ mod tests {
             100,
             &no_folds(),
             GroupBy::Workspaces,
+            None,
             None,
             None,
         );
@@ -2121,6 +2158,7 @@ mod tests {
             100,
             &no_folds(),
             GroupBy::Workspaces,
+            None,
             None,
             None,
         );
@@ -2194,6 +2232,7 @@ mod tests {
             GroupBy::Workspaces,
             None,
             Some(("t-land-the-fix", "land the checkout fix")),
+            None,
         );
         let mark = |name: &str, rows: &[Row]| {
             rows.iter().find_map(|r| match r {
@@ -2216,6 +2255,7 @@ mod tests {
             100,
             &no_folds(),
             GroupBy::Workspaces,
+            None,
             None,
             None,
         );
@@ -2243,6 +2283,7 @@ mod tests {
             100 + 7200,
             &no_folds(),
             GroupBy::Workspaces,
+            None,
             None,
             None,
         );
@@ -2313,6 +2354,7 @@ mod tests {
             GroupBy::State,
             None,
             None,
+            None,
         );
         let bands: Vec<&str> = rows
             .iter()
@@ -2339,6 +2381,7 @@ mod tests {
             100,
             &folds,
             GroupBy::State,
+            None,
             None,
             None,
         );
@@ -2389,6 +2432,7 @@ mod tests {
             100,
             &no_folds(),
             GroupBy::Machine,
+            None,
             None,
             None,
         );
@@ -2534,6 +2578,7 @@ mod tests {
             100,
             &no_folds(),
             GroupBy::Machine,
+            None,
             None,
             None,
         );

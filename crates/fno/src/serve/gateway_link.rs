@@ -199,14 +199,64 @@ impl<S: AsyncRead + AsyncWrite + Unpin> GatewayLink<S> {
         claim: &[u8],
         hello: &GatewayOpen,
     ) -> Result<Self, LinkError> {
-        let ws = WsStream::connect(stream, uri).await?;
-        let mut ch = channel::initiate(ws, device, gateway_public, claim).await?;
-        ch.send(&serde_json::to_vec(hello)?).await?;
-        let verdict: GatewayVerdict = serde_json::from_slice(&ch.recv().await?)?;
+        Self::open_with_code(stream, uri, device, gateway_public, claim, hello, |_| {}).await
+    }
+
+    pub async fn open_with_code(
+        stream: S,
+        uri: &str,
+        device: &Keypair,
+        gateway_public: &[u8; KEY_LEN],
+        claim: &[u8],
+        hello: &GatewayOpen,
+        on_code: impl FnOnce(&str),
+    ) -> Result<Self, LinkError> {
+        let ws = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            WsStream::connect(stream, uri),
+        )
+        .await
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "gateway upgrade exceeded 10 seconds",
+            )
+        })??;
+        let mut ch = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            channel::initiate(ws, device, gateway_public, claim),
+        )
+        .await
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "gateway Noise handshake exceeded 10 seconds",
+            )
+        })??;
+        if ch.pending() {
+            on_code(ch.pairing_code());
+        }
+        ch.send(&serde_json::to_vec(hello)?)
+            .await
+            .map_err(|error| pending_error(ch.pending(), error))?;
+        let bound = if ch.pending() {
+            std::time::Duration::from_secs(600)
+        } else {
+            std::time::Duration::from_secs(10)
+        };
+        let body = tokio::time::timeout(bound, ch.recv())
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "gateway verdict timed out"))?;
+        let body = body.map_err(|error| pending_error(ch.pending(), error))?;
+        let verdict: GatewayVerdict = serde_json::from_slice(&body)?;
         match verdict {
             GatewayVerdict::Accepted { .. } => Ok(Self { ch }),
             GatewayVerdict::Refused { reason } => Err(LinkError::Refused(reason)),
         }
+    }
+
+    pub fn into_split(self) -> (channel::Receiver<WsStream<S>>, channel::Sender<WsStream<S>>) {
+        self.ch.into_split()
     }
 
     /// Send one write on an Act session and read its typed receipt.
@@ -220,6 +270,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> GatewayLink<S> {
     pub async fn call(&mut self, body: &[u8]) -> Result<Vec<u8>, ChannelError> {
         self.ch.send(body).await?;
         self.ch.recv().await
+    }
+}
+
+fn pending_error(pending: bool, error: ChannelError) -> ChannelError {
+    let disconnected = matches!(&error, ChannelError::Io(error) if matches!(error.kind(),
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset |
+        io::ErrorKind::ConnectionAborted | io::ErrorKind::BrokenPipe));
+    if pending && disconnected {
+        ChannelError::Refused("The other Mac refused the pairing, or it expired".into())
+    } else {
+        error
     }
 }
 

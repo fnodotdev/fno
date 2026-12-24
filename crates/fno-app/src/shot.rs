@@ -1047,6 +1047,59 @@ impl crate::window::Root {
         cx: &mut gpui::Context<Self>,
     ) {
         match ui {
+            crate::UiShot::RemoteHosts
+            | crate::UiShot::RemoteCode
+            | crate::UiShot::RemoteChat
+            | crate::UiShot::RemoteTerminal
+            | crate::UiShot::RemoteOldServer
+            | crate::UiShot::RemoteReconnect => {
+                self.board = fno::app_api::web_hq::Board::default();
+                self.target = crate::link::Target::Remote {
+                    host: fno::app_api::gateway_dial::PairedHost {
+                        name: "demo-host".into(),
+                        host: "demo-host".into(),
+                        port: 443,
+                        path: "/gateway".into(),
+                        gateway_public: [0; 32],
+                        device_private: [0; 32],
+                        session: "demo".into(),
+                        paired_at: 0,
+                    },
+                    session: "demo".into(),
+                };
+                self.main = if ui == crate::UiShot::RemoteTerminal {
+                    crate::MainView::Terminal
+                } else {
+                    crate::MainView::Chat
+                };
+                match ui {
+                    crate::UiShot::RemoteHosts | crate::UiShot::RemoteCode => {
+                        self.open_hosts(cx);
+                        if ui == crate::UiShot::RemoteCode {
+                            if let Some(state) = self.hosts.as_mut() {
+                                state.pairing = true;
+                                state.code = Some("123456".into());
+                                state.note = None;
+                            }
+                        }
+                    }
+                    crate::UiShot::RemoteOldServer => {
+                        self.closed = Some(
+                            crate::link::ServerTooOld {
+                                session: "demo-host".into(),
+                                found: Some(130),
+                                need: 131,
+                            }
+                            .to_string(),
+                        )
+                    }
+                    crate::UiShot::RemoteReconnect => {
+                        self.closed = Some("demo-host disconnected. Reconnecting…".into());
+                        self._retry = Some(gpui::Task::ready(()));
+                    }
+                    _ => {}
+                }
+            }
             crate::UiShot::RowMenu | crate::UiShot::RowMenuNode => {
                 // The row with a session id offers the full menu.
                 let name = self
