@@ -219,6 +219,12 @@ jobs:
           bash tests/smoke/fno_sh_smoke.sh "$tgz"
           rm -f "$tgz.sha256"
 
+      - name: uninstall and reinstall smoke (this tarball)
+        if: matrix.target.name == 'macos-arm64' || matrix.target.name == 'linux-x64'
+        env:
+          UNINSTALL_SMOKE_TARBALL: ${{ github.workspace }}/fno-agent-${{ matrix.target.name }}.tar.gz
+        run: bash tests/smoke/channel_matrix_smoke.sh uninstall-reinstall
+
       - name: brew-channel smoke (the formula installs this tarball)
         if: matrix.target.name == 'macos-arm64'
         shell: bash

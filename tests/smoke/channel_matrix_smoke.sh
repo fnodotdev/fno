@@ -814,8 +814,13 @@ if not hit:
 }
 
 # --- uninstall and reinstall -------------------------------------------------
+# With UNINSTALL_SMOKE_TARBALL set, that build stands in for the stable one.
 install_stable() {
-  run_capture sh -c 'curl -fsSL -H x-fno-probe:1 https://fno.sh | sh'
+  if [ -n "${UNINSTALL_SMOKE_TARBALL:-}" ]; then
+    run_capture env FNO_INSTALL_TARBALL="$UNINSTALL_SMOKE_TARBALL" sh "$REPO_ROOT/scripts/install/fno.sh"
+  else
+    run_capture sh -c 'curl -fsSL -H x-fno-probe:1 https://fno.sh | sh'
+  fi
   if [ "$RC" -ne 0 ]; then
     miss "$1" "curl | sh rc=$RC: $(printf '%s' "$OUT" | tail -2 | tr '\n' ' ')"
     return 1
@@ -883,14 +888,29 @@ uninstall_and_check() {
     miss "$1-exit" "rc=$RC"
   fi
   hash -r
-  left="$(find "$HOME" -path "$HOME/.fno" -prune -o \( -iname '*fno*' -o -iname '*footnote*' \) -print -prune
+  if [ ! -e "$HOME/.claude/plugins/cache/fno" ]; then
+    pass "$1-plugin-files" "claude's copy of the plugin is gone"
+  else
+    miss "$1-plugin-files" "$HOME/.claude/plugins/cache/fno is left"
+  fi
+  if [ ! -e "$HOME/.cache/fno" ] && [ ! -e "$HOME/Library/Caches/fno" ]; then
+    pass "$1-cache" "the cache folder is gone"
+  else
+    miss "$1-cache" "left: $(find "$HOME/.cache/fno" "$HOME/Library/Caches/fno" -maxdepth 1 2>/dev/null | tr '\n' ' ')"
+  fi
+  if [ "$(uname -s)" != Darwin ] || ! launchctl list | grep -q 'sh\.fno'; then
+    pass "$1-launchd" "no launchd agent is loaded"
+  else
+    miss "$1-launchd" "loaded: $(launchctl list | grep 'sh\.fno' | tr '\n' ' ')"
+  fi
+  # The logs folder is state: uninstall names it as kept.
+  left="$(find "$HOME" \( -path "$HOME/.fno" -o -path "$HOME/.local/state/fno" -o -path "$HOME/.claude/plugins/cache" -o -path "$HOME/.cache/fno" -o -path "$HOME/Library/Caches/fno" \) -prune -o \( -iname '*fno*' -o -iname '*footnote*' \) -print -prune
     find "$HOME/.fno/install/bin" -type f 2>/dev/null
     command -v fno fno-agent
     grep -liE 'fno|footnote' "$HOME"/.claude/settings.json "$HOME"/.claude/plugins/installed_plugins.json \
-      "$HOME"/.claude/plugins/known_marketplaces.json 2>/dev/null
-    [ "$(uname -s)" != Darwin ] || launchctl list | grep 'sh\.fno')"
+      "$HOME"/.claude/plugins/known_marketplaces.json 2>/dev/null)"
   if [ -z "$left" ]; then
-    pass "$1-files" "nothing named fno outside the state folder"
+    pass "$1-files" "nothing else named fno outside the state folder"
   else
     miss "$1-files" "left behind: $(printf '%s' "$left" | tr '\n' ' ')"
   fi
@@ -922,8 +942,9 @@ row_uninstall_reinstall() {
   install_stable "install" || return 0
   stable="$(version_field crates_rev)"
   plugin="$(plugin_version)"
-  if [ -n "$plugin" ] && [ "$plugin" = "$(version_field package)" ]; then
-    pass "plugin" "fno@fno $plugin matches the CLI"
+  # An unreleased build has no plugin release of its own to match.
+  if [ -n "$plugin" ] && { [ -n "${UNINSTALL_SMOKE_TARBALL:-}" ] || [ "$plugin" = "$(version_field package)" ]; }; then
+    pass "plugin" "fno@fno $plugin, CLI $(version_field package)"
   else
     miss "plugin" "fno@fno '$plugin', CLI '$(version_field package)'"
   fi
@@ -952,6 +973,21 @@ row_uninstall_reinstall() {
     else
       miss "launchd-up" "$(tail -2 "$BASE/groom.log" "$BASE/upkeep.log" | tr '\n' ' ')"
     fi
+    if [ -n "${UNINSTALL_SMOKE_TARBALL:-}" ]; then
+      # Builds up to 0.0.22 put this plist under the agents home.
+      mkdir -p "$HOME/.fno/agents/Library/LaunchAgents"
+      if mv "$HOME/Library/LaunchAgents/sh.fno.law-upkeep.plist" "$HOME/.fno/agents/Library/LaunchAgents/"; then
+        pass "launchd-place" "the plist was in the user's LaunchAgents"
+      else
+        miss "launchd-place" "the plist is not in the user's LaunchAgents"
+      fi
+    fi
+    run_capture fno uninstall --dry-run
+    if printf '%s' "$OUT" | grep -q 'launchd agent sh.fno.groom' && printf '%s' "$OUT" | grep -q 'launchd agent sh.fno.law-upkeep'; then
+      pass "launchd-listed" "the dry run lists both agents"
+    else
+      miss "launchd-listed" "$(printf '%s' "$OUT" | grep launchd | tr '\n' ' ')"
+    fi
   fi
 
   uninstall_and_check "uninstall"
@@ -962,6 +998,7 @@ row_uninstall_reinstall() {
     miss "reinstall-versions" "CLI $(version_field crates_rev), was $stable; plugin '$(plugin_version)', was '$plugin'"
   fi
   read_item "item-kept" "$first" "written by the first install"
+  [ -z "${UNINSTALL_SMOKE_TARBALL:-}" ] || return 0
 
   local plat rev base_url="https://github.com/fnodotdev/fno/releases/download/bin-cache"
   plat="$(bash -c "source '$REPO_ROOT/scripts/release/plugin-version.sh' && plugin_tarball_platform \"\$(uname -s)\" \"\$(uname -m)\"")"
