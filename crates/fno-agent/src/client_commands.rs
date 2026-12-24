@@ -2179,6 +2179,11 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
     {
         return code;
     }
+    if let Some(code) =
+        crate::resume_gate::stopped_refusal_for_entry(entry, &name, from_name.as_deref())
+    {
+        return code;
+    }
 
     // Scheduler wakes refuse a retired lead before they get here, so this
     // resume is a request to bring the session back.
@@ -2276,6 +2281,7 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
             &row_name,
             &identity,
             home,
+            from_name.is_none(),
         );
         if let Some(code) = route {
             return code;

@@ -471,7 +471,7 @@ jobs:
               fi
             fi
           fi
-          if printf '%s\n' "$files" | grep -qE '^crates/fno-app/|^crates/fno/Cargo\.(toml|lock)$|^crates/fno/src/(ui/(client|lattice|plugins_feed|digest_overlay|transcript_tail|text_style|needs_overlay|backlog_view|tree|theme|link)|serve/(app_api|web_hq|chat_events)|backlog/backlog_model|mux/mux_cli/pane_submit)(\.rs|/)|^crates/fno/src/mux/proto/|^crates/fno-proto/'; then
+          if printf '%s\n' "$files" | grep -qE '^crates/fno-app/|^crates/fno/Cargo\.(toml|lock)$|^crates/fno/src/(ui/(client|lattice|plugins_feed|digest_overlay|transcript_tail|text_style|needs_overlay|backlog_view|tree|theme|link)|serve/(app_api|web_hq|chat_events|gateway_link|gateway_dial)|backlog/backlog_model|mux/mux_cli/pane_submit)(\.rs|/)|^crates/fno/src/mux/proto/|^crates/fno-proto/'; then
             echo "check=1" >> "$GITHUB_ENV"
             echo "the desktop surface changed: checking"
           else

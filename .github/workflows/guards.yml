@@ -451,6 +451,18 @@ jobs:
         timeout-minutes: 5
         run: bash tests/ci/test_oos_tracked.sh
 
+      # A report, never a size gate: the job summary shows base and head bytes
+      # of the skill text each task route loads.
+      - name: Skill text by task route (self-test, then report)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          bash scripts/ci/report-skill-routes.sh --self-test
+          bash scripts/ci/report-skill-routes.sh --base "origin/$BASE_REF" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: PR-create out-of-scope tracking contract
         if: ${{ !cancelled() }}
         timeout-minutes: 5
@@ -885,6 +897,13 @@ jobs:
           PR_BASE_REF: ${{ github.base_ref || 'main' }}
           SKILL_EVALS_BASE_SHA: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: bash scripts/ci/check-skill-has-evals.sh
+
+      # The runner of the skill cases refuses a paid lane. The stub run proves
+      # each refusal and starts no worker.
+      - name: Skill cases run only on our own network (self-test)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash scripts/ops/run-skill-cases.sh --self-test
 
       # The growth-studio pack declares its scenarios in plugin.yaml, and pack
       # verification only checks that each command is runnable - it never

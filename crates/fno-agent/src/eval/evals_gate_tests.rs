@@ -1,6 +1,7 @@
 // Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
 #![allow(clippy::disallowed_methods)]
 use super::*;
+use crate::evals::runner::{slot_taken_line, SLOT_QUEUED};
 use crate::gate_probes::Run;
 use serde_json::json;
 use std::cell::RefCell;
@@ -411,6 +412,33 @@ fn a_crate_head_runs_only_the_tasks_covering_it_and_an_uncovered_one_posts_nothi
         .map(|t| t.id.as_str())
         .collect();
     assert!(building.is_empty(), "move to a CI test: {building:?}");
+}
+
+// The skill cases run only by hand, on a named lane. Every automatic run reads
+// `evals/bank` through `discover_bank`, and a PR run starts on a gated path.
+#[test]
+fn the_skill_cases_are_proved_and_no_automatic_run_reaches_them() {
+    use crate::evals::{bank::discover_bank, failure_types};
+    const BANK: &str = "evals/fixtures/metrics/skill-cases/bank";
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let bank = repo.join(BANK);
+    let cases = discover_bank(&bank).unwrap();
+    assert_eq!(cases.len(), 12);
+    let catalog = failure_types::Catalog::load(&bank).unwrap();
+    let failures: Vec<String> = failure_types::prove(&catalog, &cases, &bank)
+        .into_values()
+        .flat_map(|proof| proof.failures)
+        .collect();
+    assert!(failures.is_empty(), "{failures:?}");
+
+    let live = discover_bank(&repo.join("evals/bank")).unwrap();
+    for case in &cases {
+        // Only a golden runs in the sealed tree, which drops its answers.
+        assert!(case.golden.is_some(), "{} is not sealed", case.id);
+        assert!(live.iter().all(|t| t.id != case.id), "{}", case.id);
+        let file = format!("{BANK}/{}.yaml", case.id);
+        assert!(!touches_gated_path(&[file.as_str()]), "{file}");
+    }
 }
 
 #[test]
@@ -843,6 +871,43 @@ fn no_result_by_the_limit_kills_the_run_and_red_names_the_clearing_command() {
     assert!(w.kills.borrow().is_empty());
     let post = w.posts.borrow().last().cloned().unwrap();
     assert!(post.contains("state=success"), "{post}");
+
+    // Behind another run: no limit runs, and nothing reads red.
+    let w = World::new("skills/x/SKILL.md\n");
+    w.with_baseline();
+    let now = Utc::now()
+        .date_naive()
+        .and_hms_opt(1, 0, 0)
+        .unwrap()
+        .and_utc();
+    w.tick(true, now);
+    let after = |s: i64| now + chrono::Duration::seconds(s);
+    let queued = format!("{SLOT_QUEUED} 88; queuing\n");
+    let log = |text: &str| std::fs::write(dir_of(&w).join(HEAD_LOG), text).unwrap();
+    log(&queued);
+    w.tick(true, after(2 * HEAD_LIMIT_S));
+    assert!(w.kills.borrow().is_empty());
+    assert!(!w.posts.borrow().iter().any(|p| p.contains("state=failure")));
+    // It ends there: not run, so it goes again.
+    w.tick(false, after(2 * HEAD_LIMIT_S));
+    let posts = w.posts.borrow().clone();
+    assert!(!posts.iter().any(|p| p.contains("state=failure")));
+    assert!(posts
+        .iter()
+        .any(|p| p.contains("state=pending") && p.contains("not run")));
+    assert_eq!(w.spawns.borrow().len(), 2);
+    // The next run waits too, and its limit starts when it has the slot.
+    let taken = 3 * HEAD_LIMIT_S;
+    log(&format!(
+        "{queued}{}\n",
+        slot_taken_line(after(taken).timestamp())
+    ));
+    w.tick(true, after(taken + HEAD_LIMIT_S));
+    assert!(w.kills.borrow().is_empty());
+    w.tick(true, after(taken + HEAD_LIMIT_S + 1));
+    assert_eq!(*w.kills.borrow(), [4242]);
+    let post = w.posts.borrow().last().cloned().unwrap();
+    assert!(post.contains("state=failure") && post.contains("20-minute limit"));
 }
 
 #[test]

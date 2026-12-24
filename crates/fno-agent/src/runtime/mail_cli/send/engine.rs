@@ -2,7 +2,7 @@
 use super::lanes::*;
 use super::resolve::*;
 use super::*;
-use crate::codex_inject::PaneClient;
+use crate::codex_inject::{PaneClient, NOT_REOPENED, NO_PROFILE};
 use crate::harness::{AsHarness, Harness};
 use crate::mail_receipt::PANE_STOPPED;
 use crate::pid::Pid;
@@ -360,8 +360,62 @@ pub(super) fn mail_inject_codex(
         }
         return DeliveryState::failed(BUS_ONLY_POLICY);
     }
-    let argv = inject_argv("codex", thread_id, origin, None, None, false);
-    run_mail_inject_child(argv, wrapped, 60.0, reasons)
+    let mut unread = Vec::new();
+    send_or_reopen(
+        reasons.unwrap_or(&mut unread),
+        |reasons| {
+            let argv = inject_argv("codex", thread_id, origin, None, None, false);
+            run_mail_inject_child(argv, wrapped, 60.0, Some(reasons))
+        },
+        || reopen_thread(thread_id),
+    )
+}
+
+/// Why the daemon did not open a thread again.
+enum Closed {
+    /// It hosts no such thread: a pane, or a session without a row.
+    NotHosted,
+    Refused(String),
+}
+
+fn reopen_thread(session_id: &str) -> Result<(), Closed> {
+    match daemon_answer("agent.reopen_thread", json!({"session_id": session_id})) {
+        Ok(_) => Ok(()),
+        Err((crate::protocol::ErrorCode::AgentNotFound, _)) => Err(Closed::NotHosted),
+        Err((_, why)) => Err(Closed::Refused(why)),
+    }
+}
+
+/// Send to a codex thread. If it has its profile no longer, have the daemon
+/// open it again with its recorded limits, once, and send once more. The first
+/// send started no turn then, and a reopen starts none, so one mail makes at
+/// most one turn.
+fn send_or_reopen(
+    reasons: &mut Vec<String>,
+    mut send: impl FnMut(&mut Vec<String>) -> DeliveryState,
+    reopen: impl FnOnce() -> Result<(), Closed>,
+) -> DeliveryState {
+    let lost = |state: &DeliveryState| matches!(state, DeliveryState::Failed { reason } if reason.contains(NO_PROFILE));
+    let before = reasons.len();
+    let first = send(reasons);
+    if !lost(&first) {
+        return first;
+    }
+    let (state, why) = match reopen() {
+        Err(Closed::NotHosted) => return first,
+        Err(Closed::Refused(why)) => (first, why),
+        Ok(()) => {
+            reasons.truncate(before);
+            let second = send(reasons);
+            if !lost(&second) {
+                return second;
+            }
+            (second, "its profile was gone again".to_string())
+        }
+    };
+    eprintln!("the thread was not opened again: {why}");
+    reasons.push(NOT_REOPENED.to_string());
+    state
 }
 
 /// The keeper socket lane; the hosted harness
@@ -527,16 +581,28 @@ pub(super) fn wake_rung(
 /// supervisor socket, exactly one attempt, `None` on any transport error.
 /// A down daemon demotes the lane to the durable floor, never errors.
 pub(super) fn daemon_rpc(method: &str, params: Value) -> Option<Value> {
+    daemon_answer(method, params).ok()
+}
+
+/// [`daemon_rpc`] with the daemon's own words when it refuses.
+fn daemon_answer(
+    method: &str,
+    params: Value,
+) -> Result<Value, (crate::protocol::ErrorCode, String)> {
     let home = AgentsHome::from_env();
     let request = crate::protocol::Request::new(1, method, params);
-    crate::runtime::sync_future::run(async move {
-        let response = crate::client::call_if_running(&home, &request).await.ok()?;
-        match response.payload {
-            crate::protocol::ResponsePayload::Ok(value) => Some(value),
-            _ => None,
-        }
-    })
-    .flatten()
+    let failed = |why: String| Err((crate::protocol::ErrorCode::Internal, why));
+    let answer = crate::runtime::sync_future::run(async move {
+        crate::client::call_if_running(&home, &request).await
+    });
+    match answer {
+        None => failed("the call to the fno daemon could not run".to_string()),
+        Some(Err(error)) => failed(format!("the fno daemon did not answer: {error}")),
+        Some(Ok(response)) => match response.payload {
+            crate::protocol::ResponsePayload::Ok(value) => Ok(value),
+            crate::protocol::ResponsePayload::Err(error) => Err((error.code, error.message)),
+        },
+    }
 }
 
 pub(super) fn switchboard_identity(entry: &Value) -> Value {
@@ -788,6 +854,13 @@ fn registered_family1_probe(row: &Value) -> Option<crate::truth_probe::TruthProb
     crate::truth_probe::family1_truth_probe(&session_id)
 }
 
+/// A session that takes a turn however long it was quiet: a claude session
+/// without a pane, and a codex thread, which codex keeps on disk.
+fn wakes_when_quiet(row: &Value) -> bool {
+    is_codex_thread_entry(row)
+        || (str_field(row, "harness").as_harness() == Harness::Claude && row.get("mux").is_none())
+}
+
 /// One fire-and-forget live attempt over the row's
 /// ref. The caller stages the body row and writes the durable fallback when
 /// this returns false. `turn` arrives already enveloped.
@@ -999,9 +1072,14 @@ impl Lane for PaneLane<'_> {
         if let Some(sid) = &sid {
             let started = row.pointer("/pid_start_time").and_then(Value::as_u64);
             let client = crate::codex_inject::pane_client(sid, started);
-            if client == PaneClient::Silent {
-                reason_out.push(NO_SERVER_ANSWER.to_string());
-                return DeliveryState::failed(NO_SERVER_ANSWER);
+            let refused = match client {
+                PaneClient::Silent => Some(NO_SERVER_ANSWER),
+                PaneClient::NoProfile => Some(NO_PROFILE),
+                _ => None,
+            };
+            if let Some(why) = refused {
+                reason_out.push(why.to_string());
+                return DeliveryState::failed(why);
             }
             let mark = match client {
                 PaneClient::Stopped => PANE_STOPPED,
@@ -1057,32 +1135,11 @@ impl Lane for CodexThreadLane<'_> {
     }
 
     fn deliver(&self, turn: &TurnText, _t: &Target, reason_out: &mut Vec<String>) -> DeliveryState {
-        let wrapped = &turn.render(self.newline_rule());
-        let LiveCtx {
-            row,
-            from_name,
-            sender_entry,
-            ..
-        } = self.0;
-        let delivered = switchboard_exchange(
-            &str_field(row, "name"),
-            from_name,
-            wrapped,
-            None,
-            switchboard_identity(row),
-            sender_entry.map(switchboard_identity),
-        );
-        if delivered == Some(true) {
-            // The switchboard answers on hand-off and reads no turn record.
-            return DeliveryState::Injected;
-        }
-        reason_out.push("codex-thread-switchboard-miss".to_string());
-        // A thread row with no switchboard seat is still loaded in the
-        // app-server: turn/start reaches it, and the rollout confirms it.
-        if let Some(sid) = opt_str_field(row, "harness_session_id") {
-            return mail_inject_codex(&sid, wrapped, Some(reason_out), None);
-        }
-        DeliveryState::failed("codex-thread-switchboard-miss")
+        let Some(sid) = opt_str_field(self.0.row, "harness_session_id") else {
+            return DeliveryState::failed("codex-thread-has-no-session");
+        };
+        let wrapped = turn.render(self.newline_rule());
+        mail_inject_codex(&sid, &wrapped, Some(reason_out), None)
     }
 }
 
@@ -1321,6 +1378,19 @@ pub(super) fn queue_durable_fallback(
     }
 }
 
+/// A codex worker that someone stopped while its mail was on the way stays
+/// stopped.
+pub(super) fn stamp_row(row: &mut Value, delivery: &str) {
+    let stopped = serde_json::from_value::<crate::state::RegistryEntry>(row.clone())
+        .is_ok_and(|row| crate::daemon::is_codex_thread_entry(&row) && row.is_stopped_on_purpose());
+    if let Some(obj) = row.as_object_mut() {
+        obj.insert("last_message_at".to_string(), json!(utc_now_iso()));
+        if delivery == "hosted" && !stopped {
+            obj.insert("status".to_string(), json!("live"));
+        }
+    }
+}
+
 /// Python `_stamp_after_delivery`: bump last_message_at (and status for a
 /// hosted send) after delivery. Best-effort: a failure here cannot make the
 /// send retryable, but it must stay visible on stderr.
@@ -1349,12 +1419,7 @@ pub(super) fn stamp_after_delivery(name: &str, delivery: &str, expected_identity
                     );
                     continue;
                 }
-                if let Some(obj) = row.as_object_mut() {
-                    obj.insert("last_message_at".to_string(), json!(utc_now_iso()));
-                    if delivery == "hosted" {
-                        obj.insert("status".to_string(), json!("live"));
-                    }
-                }
+                stamp_row(row, delivery);
             }
         }
         if !hit || identity_changed {
@@ -1732,10 +1797,9 @@ pub(super) fn dispatch_send_locked(
             .and_then(|p| p.reachability.as_deref())
             != Some("unreachable");
     let durable_owner = classify_durable_owner(owner_live, !owner_live);
-    let family1_attemptable = family1_live
-        || family1_state == "unknown"
-        || (str_field(&existing, "harness").as_harness() == Harness::Claude
-            && existing.get("mux").is_none());
+    let paused = crate::resume_gate::pause_holds_notice(&AgentsHome::from_env(), &existing, origin);
+    let family1_attemptable =
+        !paused && (family1_live || family1_state == "unknown" || wakes_when_quiet(&existing));
 
     let mut live_attempted = false;
 
@@ -1746,6 +1810,9 @@ pub(super) fn dispatch_send_locked(
     // A vetoed live lane names the reading; bus-only outranks it below.
     let mut live_miss_reason: Option<String> =
         (!family1_attemptable).then(|| format!("transcript-{family1_state}"));
+    if paused {
+        live_miss_reason = Some(crate::mail_receipt::LOOPS_PAUSED.to_string());
+    }
     let mut live_reasons: Vec<String> = Vec::new();
     let _bus_only = delivery_policy_refusal(opt_str_field(&existing, "name").as_deref(), None)
         == Some(BUS_ONLY_POLICY.to_string());
@@ -2261,6 +2328,10 @@ pub(super) fn project_id_from_settings_text(text: &str) -> Option<String> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "codex_reopen_tests.rs"]
+mod codex_reopen_tests;
 
 #[cfg(test)]
 #[path = "wake_rung_tests.rs"]

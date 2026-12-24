@@ -704,6 +704,42 @@ fn journal_present(journal: &Path) -> bool {
             .unwrap_or(false)
 }
 
+/// The door's `flags` list, or none when it is empty.
+fn door_flags(parsed: &Value) -> Option<Vec<String>> {
+    parsed
+        .get("flags")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            // Same refusal as parse_flags_json: one non-string
+            // refuses the payload rather than dropping it.
+            let mut flags = Vec::with_capacity(items.len());
+            for item in items {
+                flags.push(item.as_str()?.to_string());
+            }
+            Some(flags)
+        })
+        .filter(|f: &Vec<String>| !f.is_empty())
+}
+
+/// The rounds of the chain and why no new one can start, with no hold taken.
+fn budget_answer(
+    cwd: &Path,
+    branch: &str,
+    head: &str,
+    flags: Option<&[String]>,
+) -> (i32, String, String) {
+    if branch.is_empty() || head.is_empty() || !review_journals_present(cwd) {
+        let why = "review-hold: the rounds cannot be read\n";
+        return (1, String::new(), why.into());
+    }
+    let mut answer = chain_answer(cwd, branch, head);
+    if let Some(fields) = answer.as_object_mut() {
+        let refusal = review_invocation_refusal(cwd, branch, head, flags);
+        fields.insert("refusal".into(), json!(refusal));
+    }
+    (0, format!("{answer}\n"), String::new())
+}
+
 /// One JSON request on stdin, one JSON answer on stdout: the shape
 /// `command_call(["claim", "review-hold"], {...})` expects. The answer carries
 /// the action result; nonzero exits surface through the raised CommandUnavailable
@@ -730,10 +766,12 @@ fn run_stdin_door() -> (i32, String, String) {
     };
     let action = parsed.get("action").and_then(Value::as_str).unwrap_or("");
     let cwd = PathBuf::from(parsed.get("cwd").and_then(Value::as_str).unwrap_or("."));
+    let branch = parsed.get("branch").and_then(Value::as_str).unwrap_or("");
+    let head = parsed.get("head").and_then(Value::as_str).unwrap_or("");
+    let flags = door_flags(&parsed);
     match action {
+        "budget" => budget_answer(&cwd, branch, head, flags.as_deref()),
         "acquire" => {
-            let branch = parsed.get("branch").and_then(Value::as_str).unwrap_or("");
-            let head = parsed.get("head").and_then(Value::as_str).unwrap_or("");
             let holder = parsed.get("holder").and_then(Value::as_str).unwrap_or("");
             let command = parsed.get("verb").and_then(Value::as_str).unwrap_or(""); // verb-wording: allow (door payload key)
             if branch.is_empty() || holder.is_empty() {
@@ -743,19 +781,6 @@ fn run_stdin_door() -> (i32, String, String) {
                     "review-hold acquire needs --branch and --holder\n".into(),
                 );
             }
-            let flags: Option<Vec<String>> = parsed
-                .get("flags")
-                .and_then(Value::as_array)
-                .and_then(|items| {
-                    // Same refusal as parse_flags_json: one non-string
-                    // refuses the payload rather than dropping it.
-                    let mut flags = Vec::with_capacity(items.len());
-                    for item in items {
-                        flags.push(item.as_str()?.to_string());
-                    }
-                    Some(flags)
-                })
-                .filter(|f: &Vec<String>| !f.is_empty());
             let refusal = review_invocation_refusal(&cwd, branch, head, flags.as_deref());
             if !refusal.is_empty() {
                 return (

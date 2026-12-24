@@ -959,7 +959,11 @@ pub fn parse_expiry(spec: &str, subject: &str) -> Result<Value, SpecError> {
         ("node", "") if !subject.trim().is_empty() => {
             Ok(json!({"kind": "node", "node_id": subject.trim()}))
         }
-        ("node", id) if !id.is_empty() => Ok(json!({"kind": "node", "node_id": id})),
+        // Closure compares exact ids, so a display number resolves here.
+        ("node", id) if !id.is_empty() => {
+            let id = crate::numbers::resolve_node(id).unwrap_or_else(|| id.to_string());
+            Ok(json!({"kind": "node", "node_id": id}))
+        }
         ("pr", "") => pr_expiry_ref(Some(subject)).ok_or_else(|| {
             SpecError(format!(
                 "--expiry pr: the subject {subject:?} names no <owner>/<repo>#<n> PR"
@@ -1027,13 +1031,28 @@ pub enum Expiry {
     Pr { repository: String, number: i64 },
 }
 
+impl Expiry {
+    /// The one reader of a stored `expiry_ref`: every kind `parse_expiry`
+    /// writes, with its fields checked. `None` is a malformed ref.
+    pub fn read(r: &Value) -> Option<Self> {
+        let expiry = <Self as serde::Deserialize>::deserialize(r).ok()?;
+        let sound = match &expiry {
+            Self::Never => true,
+            Self::Date { at } => chrono::DateTime::parse_from_rfc3339(at).is_ok(),
+            Self::Node { node_id } => !node_id.trim().is_empty(),
+            Self::Pr { repository, number } => !repository.trim().is_empty() && *number > 0,
+        };
+        sound.then_some(expiry)
+    }
+}
+
 /// The lifecycle of an expiry that needs no graph: `never` is live, and a
 /// passed `date` is expired. `None` for the node and PR kinds.
 pub fn timed_lifecycle(
     expiry: &Value,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Option<(&'static str, Option<String>)> {
-    match <Expiry as serde::Deserialize>::deserialize(expiry).ok()? {
+    match Expiry::read(expiry)? {
         Expiry::Never => Some(("live", None)),
         Expiry::Date { at } => {
             let at = chrono::DateTime::parse_from_rfc3339(&at).ok()?;
@@ -1050,8 +1069,8 @@ pub fn timed_lifecycle(
 /// The node id a row's expiry names by exact id, stated or defaulted.
 fn expiry_node_id(row: &Value, seq_prefix: Option<&str>) -> Option<String> {
     if let Some(expiry) = row.get("expiry_ref").filter(|r| r.is_object()) {
-        return match <Expiry as serde::Deserialize>::deserialize(expiry) {
-            Ok(Expiry::Node { node_id }) => Some(node_id),
+        return match Expiry::read(expiry) {
+            Some(Expiry::Node { node_id }) => Some(node_id),
             _ => None,
         };
     }

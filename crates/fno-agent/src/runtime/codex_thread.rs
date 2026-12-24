@@ -157,6 +157,12 @@ pub enum ThreadDriverError {
     Timeout,
     #[error("codex app-server protocol: {0}")]
     Protocol(String),
+    #[error(
+        "{}: its sandbox setting was changed, so no turn started. `fno mail ask` opens the thread \
+         again with its recorded limits",
+        crate::codex_inject::NO_PROFILE
+    )]
+    NoProfile,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -949,6 +955,9 @@ pub struct CodexThread {
     state_dirs: Vec<String>,
     /// The bounded profile is active, so turns carry no policy of their own.
     fenced: bool,
+    /// The thread had the bounded profile and has it no longer, so it takes no
+    /// turn from fno.
+    lost_profile: bool,
     /// The sandbox posture the server resolved for this thread, echoed back on
     /// every per-turn override so the grant widens the roots and changes
     /// nothing else. `None` when the thread is not `workspaceWrite`.
@@ -1212,6 +1221,7 @@ impl CodexThread {
             effort: None,
             state_dirs: Vec::new(),
             fenced: false,
+            lost_profile: false,
             requested: CodexPosture::bounded(),
             resolved_sandbox: None,
             resolved_sandbox_type: None,
@@ -1325,30 +1335,39 @@ impl CodexThread {
         self.seed_images = images;
     }
 
-    /// Another client can take the profile off the thread, or have the server
-    /// load it again. The turns after that carry the older policy, which bounds
-    /// the thread as before.
+    /// Another client can give the thread another setting, or the server can
+    /// drop it. No turn starts here after that.
     fn note_limits(&mut self, frame: &Value) {
         if self.fenced && crate::codex_profile::profile_ended(frame, &self.thread_id) {
             self.fenced = false;
+            self.lost_profile = true;
         }
+    }
+
+    /// The thread's row says that it ran under the profile. When the server
+    /// holds it without the profile now, it takes no turn.
+    pub(crate) fn had_profile(&mut self) {
+        self.lost_profile = !self.fenced;
     }
 
     /// What a turn's policy is built from. A fenced thread names nothing, so
     /// its turns carry no policy: one would replace the profile.
-    fn turn_grant(&self) -> (&[String], Option<&Value>) {
-        if self.fenced {
+    fn turn_grant(&self) -> Result<(&[String], Option<&Value>), ThreadDriverError> {
+        if self.lost_profile {
+            return Err(ThreadDriverError::NoProfile);
+        }
+        Ok(if self.fenced {
             (&[], None)
         } else {
             (&self.state_dirs, self.resolved_sandbox.as_ref())
-        }
+        })
     }
 
     pub async fn drive_turn(&mut self, text: &str) -> Result<TurnResult, ThreadDriverError> {
         let request_id = self.next_id;
         self.next_id += 1;
         let images = std::mem::take(&mut self.seed_images);
-        let (turn_roots, resolved) = self.turn_grant();
+        let (turn_roots, resolved) = self.turn_grant()?;
         let request = turn_start_request_json_full(
             request_id,
             &self.thread_id,
@@ -1381,7 +1400,7 @@ impl CodexThread {
         let request_id = self.next_id;
         self.next_id += 1;
         let images = std::mem::take(&mut self.seed_images);
-        let (turn_roots, resolved) = self.turn_grant();
+        let (turn_roots, resolved) = self.turn_grant()?;
         let request = turn_start_request_json_full(
             request_id,
             &self.thread_id,
@@ -1402,6 +1421,7 @@ impl CodexThread {
         expected_turn_id: &str,
         text: &str,
     ) -> Result<u64, ThreadDriverError> {
+        self.turn_grant()?;
         let id = self.next_id;
         self.next_id += 1;
         self.write_frame(&turn_steer_request_json(
@@ -1888,11 +1908,12 @@ impl CodexThread {
     /// Where the CURRENT turn's sandboxPolicy comes from: `resolved` when the
     /// server reported a posture the turn echoes, `requested` when the server
     /// named no sandbox and the row's own request is replayed instead, and
-    /// `profile` when the bounded profile rules and the turn sends none. Named
-    /// so a record can tell them apart.
+    /// `profile` when the bounded profile rules and the turn sends none. It
+    /// stays `profile` for a thread that lost it, which takes no turn. Named so
+    /// a record can tell them apart.
     pub fn turn_policy_source(&self) -> &'static str {
-        if self.fenced {
-            "profile"
+        if self.fenced || self.lost_profile {
+            crate::codex_profile::IN_ROW
         } else if self.resolved_sandbox.is_some() {
             "resolved"
         } else {
@@ -1971,6 +1992,7 @@ impl CodexThread {
         approvals: Option<ApprovalLane>,
     ) -> CodexThreadActor {
         let pid = self.pid();
+        let fenced = self.fenced;
         let (cmd_tx, cmd_rx) = mpsc::channel(THREAD_CHANNEL_CAP);
         let (frame_tx, frame_rx) = mpsc::channel(THREAD_CHANNEL_CAP);
         let shared = Arc::new(ActorShared {
@@ -1993,6 +2015,7 @@ impl CodexThread {
         CodexThreadActor {
             tx: cmd_tx,
             pid,
+            fenced,
             shared,
         }
     }
@@ -2004,6 +2027,7 @@ impl CodexThread {
 pub struct CodexThreadActor {
     tx: mpsc::Sender<ThreadCommand>,
     pid: Option<u32>,
+    fenced: bool,
     shared: Arc<ActorShared>,
 }
 
@@ -2044,14 +2068,10 @@ impl From<TurnResult> for TurnReceipt {
 }
 
 pub enum ThreadCommand {
-    /// Drive (or steer into) a turn; `reply` resolves at completion and the
-    /// optional `accept` resolves at ACCEPTANCE (the turn/start ack when idle,
-    /// the steer ack when driving) - the protocol's own delivery receipt, for
-    /// callers like the switchboard that must not wait out a whole turn.
+    /// Drive (or steer into) a turn; `reply` resolves at completion.
     Submit {
         body: String,
         reply: oneshot::Sender<Result<TurnReceipt, String>>,
-        accept: Option<oneshot::Sender<Result<String, String>>>,
     },
     /// Interrupt the in-flight turn and report its terminal state.
     Interrupt {
@@ -2077,7 +2097,6 @@ pub enum ThreadCommand {
 }
 
 type SubmitReplyTx = oneshot::Sender<Result<TurnReceipt, String>>;
-type AcceptTx = oneshot::Sender<Result<String, String>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InterruptOutcome {
@@ -2112,23 +2131,11 @@ impl CodexThreadActor {
         &self,
         body: String,
     ) -> Result<oneshot::Receiver<Result<TurnReceipt, String>>, String> {
-        self.submit_with_accept(body, None).await
-    }
-
-    /// [`CodexThreadActor::submit`] with an acceptance channel: `accept`
-    /// resolves Ok(turn_id) the moment the actor accepts the body (start or
-    /// steer ack) and Err if the turn is refused.
-    pub async fn submit_with_accept(
-        &self,
-        body: String,
-        accept: Option<AcceptTx>,
-    ) -> Result<oneshot::Receiver<Result<TurnReceipt, String>>, String> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(ThreadCommand::Submit {
                 body,
                 reply: reply_tx,
-                accept,
             })
             .await
             .map_err(|_| "codex thread actor is gone".to_string())?;
@@ -2164,6 +2171,11 @@ impl CodexThreadActor {
             .await
             .map_err(|_| "codex thread actor is gone".to_string())
             .and_then(|inner| inner)
+    }
+
+    /// The server loaded the thread under the bounded profile for this actor.
+    pub(crate) fn had_profile_at_load(&self) -> bool {
+        self.fenced
     }
 
     /// The actor ended, so its connection is closed and no command reaches it.
@@ -2204,6 +2216,7 @@ impl CodexThreadActor {
         Self {
             tx,
             pid: None,
+            fenced: false,
             shared: Arc::new(ActorShared {
                 turn_id: std::sync::Mutex::new(None),
             }),
@@ -2331,6 +2344,12 @@ async fn actor_task(
                         return;
                     }
                     Some(cmd) => ctx.handle_command(cmd, &mut frames).await,
+                }
+                // The next command resumes the thread and asks the server
+                // again whether it has the profile.
+                if ctx.driver.lost_profile && ctx.driving.is_none() {
+                    ctx.fail_waiters("codex thread has no current profile");
+                    return;
                 }
             }
             frame = frames.recv() => {
@@ -2463,7 +2482,7 @@ impl ActorCtx {
         let (reply, _discard) = oneshot::channel();
         self.start_turn(
             "The previous turn ended on a backend error. Continue the assigned work from the last completed step; preserve existing changes.".into(),
-            reply, None, frames,
+            reply, frames,
         ).await;
         if let Some(driving) = self.driving.as_mut() {
             driving.waiters = previous.waiters;
@@ -2561,11 +2580,7 @@ impl ActorCtx {
 
     async fn handle_command(&mut self, cmd: ThreadCommand, frames: &mut mpsc::Receiver<Value>) {
         match cmd {
-            ThreadCommand::Submit {
-                body,
-                reply,
-                accept,
-            } => self.handle_submit(body, reply, accept, frames).await,
+            ThreadCommand::Submit { body, reply } => self.handle_submit(body, reply, frames).await,
             ThreadCommand::Interrupt { ack } => {
                 let outcome = self.handle_interrupt(frames).await;
                 let _ = ack.send(outcome);
@@ -2706,14 +2721,13 @@ impl ActorCtx {
         &mut self,
         body: String,
         reply: SubmitReplyTx,
-        accept: Option<AcceptTx>,
         frames: &mut mpsc::Receiver<Value>,
     ) {
         let driving_turn = self.driving.as_ref().map(|driving| driving.turn_id.clone());
         match driving_turn {
             // Idle: drive a fresh turn. The reply resolves when the completion
             // routes in the main loop.
-            None => self.start_turn(body, reply, accept, frames).await,
+            None => self.start_turn(body, reply, frames).await,
             Some(expected) => {
                 // Driving: steer into the in-flight turn instead of queueing
                 // behind it. The steer ack returns in milliseconds; the
@@ -2744,12 +2758,9 @@ impl ActorCtx {
                             .filter(|driving| driving.turn_id == expected);
                         match still_driving {
                             Some(driving) => {
-                                if let Some(accept) = accept {
-                                    let _ = accept.send(Ok(expected));
-                                }
                                 driving.waiters.push(reply);
                             }
-                            None => self.start_turn(body, reply, accept, frames).await,
+                            None => self.start_turn(body, reply, frames).await,
                         }
                     }
                     Err(_) => {
@@ -2776,7 +2787,7 @@ impl ActorCtx {
                                 }
                             }
                         }
-                        self.start_turn(body, reply, accept, frames).await;
+                        self.start_turn(body, reply, frames).await;
                     }
                 }
             }
@@ -2787,7 +2798,6 @@ impl ActorCtx {
         &mut self,
         body: String,
         reply: SubmitReplyTx,
-        accept: Option<AcceptTx>,
         frames: &mut mpsc::Receiver<Value>,
     ) {
         // A notice that is here already counts for this turn.
@@ -2804,9 +2814,6 @@ impl ActorCtx {
             .and_then(|value| parse_turn_start_response_value(&value).map_err(|e| e.to_string()))
         {
             Ok(turn_id) => {
-                if let Some(accept) = accept {
-                    let _ = accept.send(Ok(turn_id.clone()));
-                }
                 self.driver.note_turn_started(&turn_id);
                 self.shared.set_turn_id(Some(turn_id.clone()));
                 self.driving = Some(Driving {
@@ -2827,9 +2834,6 @@ impl ActorCtx {
                     for waiter in previous.waiters {
                         let _ = waiter.send(Err(error.clone()));
                     }
-                }
-                if let Some(accept) = accept {
-                    let _ = accept.send(Err(error.clone()));
                 }
                 let _ = reply.send(Err(error));
             }

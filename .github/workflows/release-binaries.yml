@@ -217,6 +217,7 @@ jobs:
           tgz="fno-agent-${{ matrix.target.name }}.tar.gz"
           if command -v sha256sum >/dev/null 2>&1; then sha256sum "$tgz" > "$tgz.sha256"; else shasum -a 256 "$tgz" > "$tgz.sha256"; fi
           bash tests/smoke/fno_sh_smoke.sh "$tgz"
+          UNINSTALL_SMOKE_TARBALL="$PWD/$tgz" bash tests/smoke/channel_matrix_smoke.sh uninstall-reinstall
           rm -f "$tgz.sha256"
 
       - name: brew-channel smoke (the formula installs this tarball)

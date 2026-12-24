@@ -5,6 +5,7 @@
 //! (`list_decisions`) and the open-question fold (`read_open_questions`) and
 //! works only on rows handed to it.
 
+use crate::backlog::install_hold;
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::decision_index;
 use serde::{Deserialize, Serialize};
@@ -2071,7 +2072,7 @@ fn no_conflict_refusal(subject: &str, scope: &str, missing_store: bool) -> Strin
 /// graph anchor, no JSONL, no journal side-store. Absence proves the
 /// subject carries no live law; a present-but-unreadable store proves
 /// nothing and skips the gate.
-fn decision_store_absent() -> bool {
+pub(crate) fn decision_store_absent() -> bool {
     let jsonl = decision_index::default_state_path("decisions.jsonl");
     !(crate::backlog::database_path(&crate::graph_get::default_graph_path()).exists()
         || jsonl.exists()
@@ -2175,6 +2176,10 @@ fn record_door_preflight(args: &[String], stdin_text: &str) -> Result<(RecordDoo
 /// sweep. `authority` is the RESOLVED caller lane (chat_attested | operator).
 pub(crate) fn record_door_write(door: RecordDoor, decision: String, caller: &Caller) -> i32 {
     let authority = caller.authority.as_str();
+    // This door states no end, and an install hold needs one.
+    if let Some(message) = install_hold::record_refusal(&door.subject, Some(authority), None) {
+        return door_refuse(&message);
+    }
     let graduation =
         match graduation_or_guidance(door.graduation.as_deref(), door.graduation_ref.as_deref()) {
             Ok(g) => g,
@@ -2380,6 +2385,9 @@ pub(crate) fn record_door_write(door: RecordDoor, decision: String, caller: &Cal
                  decision index. Run `fno backlog decide-reindex` before retrying."
             ));
         };
+        if let Some(message) = install_hold::retire_refusal(&row, || authority == "operator") {
+            return door_refuse(&message);
+        }
         if decision_index::is_law(&row) && authority != "operator" && authority != "chat_attested" {
             return door_refuse(&format!(
                 "agent {decided_by} cannot record under superuser authority"
@@ -2810,6 +2818,13 @@ fn run_retract_labeled(label: &str, usage: &str, argv: &[String], law_only: bool
         Ok(t) => t,
         Err(message) => return door_refuse(&message),
     };
+    let lead_or_user = || {
+        caller.authority == "operator"
+            || crate::decide_door::ambient_role_covers(&caller.decided_by, install_hold::SUBJECT)
+    };
+    if let Some(message) = install_hold::retire_refusal(&target, lead_or_user) {
+        return door_refuse(&message);
+    }
     if let Err(message) = chat_quote_gate(&target, &caller.authority, &door.quote) {
         return door_refuse(&message);
     }

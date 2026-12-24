@@ -2517,6 +2517,21 @@ impl crate::pr_status_facts::GhProbe for RunGhProbe<'_> {
         let (ok, stdout) = self.0.run_gh(cwd, args)?;
         Ok((ok, stdout, String::new()))
     }
+
+    fn run_gh_batch(
+        &self,
+        cwd: &Path,
+        calls: &[Vec<String>],
+    ) -> Vec<crate::pr_status_facts::GhReply> {
+        // The status transport's batch: a refused token is not asked again, and
+        // the reads stop when both refuse.
+        let _step = step_timer::step("gh batch");
+        crate::pr_status_facts::GhProbe::run_gh_batch(
+            &crate::pr_status_facts::RealGhProbe,
+            cwd,
+            calls,
+        )
+    }
 }
 
 /// The merge-result probe over real git. The merge passes `Live`; only the

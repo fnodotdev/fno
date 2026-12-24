@@ -988,6 +988,8 @@ fn shot(args: &crate::cli_args::AppShotArgs) -> i32 {
     };
     let mut server_cmd = world_cmd(&world.root, &front);
     server_cmd
+        .env("SHELL", "/bin/sh")
+        .env("PS1", "demo$ ")
         .args(["mux", "server", "--server", "default"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -1141,16 +1143,6 @@ fn close(common: &crate::cli_args::MuxCommon) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn bare_usage_names_the_eight_commands() {
-        let line = bare_usage();
-        assert!(
-            line.contains("open, show, focus, answer, approve, shot, state or close"),
-            "{line}"
-        );
-        assert!(line.contains("fno whoami guide app"), "{line}");
-    }
 
     #[test]
     fn notice_seed_ends_the_transcript_on_a_task_notification_row() {

@@ -2,8 +2,7 @@ use super::*;
 
 /// The whole start path with the profile in force: the start asks for it, the
 /// turn sends no policy that would replace it, and a repo whose git does not
-/// answer starts nothing. When another client takes the profile off the
-/// thread, the next turn bounds it again.
+/// answer starts nothing. A thread that has the profile no longer takes no turn.
 #[tokio::test(flavor = "current_thread")]
 async fn a_bounded_thread_runs_under_the_profile_or_does_not_start() {
     let _guard = crate::path_test_guard();
@@ -33,16 +32,22 @@ echo open slash_tmp; echo asked
         .await
         .expect("thread starts");
     thread.drive_turn("go").await.expect("turn");
-    thread.drive_turn("on").await.expect("second turn");
+    let refused_turn = thread.drive_turn("on").await;
+    assert!(matches!(refused_turn, Err(ThreadDriverError::NoProfile)));
+    assert_eq!(thread.turn_policy_source(), "profile", "the row keeps it");
     // The same through the actor, which drives a real worker.
     let other = CodexThread::start(repo.path(), None, &bounded, None).await;
     let actor = other
         .expect("another thread")
         .into_actor(Arc::new(|_| {}), Arc::new(|_| {}));
-    for text in ["go", "on"] {
-        let turn = actor.submit(text.to_string()).await.expect("a turn");
-        turn.await.expect("an answer").expect("a completed turn");
-    }
+    let turn = actor.submit("go".to_string()).await.expect("a turn");
+    turn.await.expect("an answer").expect("a completed turn");
+    let turn = actor.submit("on".to_string()).await.expect("a command");
+    let why = turn.await.expect("an answer").expect_err("no turn");
+    assert!(
+        why.contains("`fno mail ask` opens the thread again"),
+        "{why}"
+    );
     std::fs::write(repo.path().join(".git/HEAD"), "broken").unwrap();
     let refused = CodexThread::start(repo.path(), None, &bounded, None).await;
     let line = |cwd: &Path| crate::codex_profile::older_setting_note(cwd).unwrap_or_default();
@@ -69,8 +74,7 @@ echo open slash_tmp; echo asked
     let kinds: Vec<_> = turns
         .map(|turn| turn.pointer("/params/sandboxPolicy/type"))
         .collect();
-    let older = json!("workspaceWrite");
-    assert_eq!(kinds, [None, Some(&older), None, Some(&older)]);
+    assert_eq!(kinds, [None, None], "no turn carries the older policy");
     assert!(refused.is_err());
     assert!(unanswered.contains("git gave no answer"), "{unanswered}");
     assert!(no_repo.contains("is not in a git repo"), "{no_repo}");

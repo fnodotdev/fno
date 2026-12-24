@@ -257,13 +257,13 @@ fno uninstall --yes        # no question; needed when stdin is not a terminal
 It removes each item through its own uninstall command, in this order:
 
 1. The launchd agents (`~/Library/LaunchAgents/sh.fno.*.plist`), plus any autocorrect agents or crontab block an old install left.
-2. The Claude Code and Codex plugins, their `fno` or older `footnote` marketplaces, and the OpenCode plugin files.
+2. The Claude Code and Codex plugins, their `fno` or older `footnote` marketplaces, Claude Code's leftover copy of the plugin, and the OpenCode plugin files.
 3. The hooks fno added to `~/.claude/settings.json`, `~/.gemini/settings.json` and `~/.codex/config.toml`. Your own hooks stay.
 4. The `uv` tool, the Homebrew formula and the bootstrap cache. When the install script installed `uv` itself, `uv` is listed too.
-5. The daemon and the mux sessions, which it stops.
+5. The daemon and the mux sessions, which it stops. Then fno's own files in its cache folder (`~/Library/Caches/fno`, or `~/.cache/fno` on Linux). A file there that fno did not write stays, and the leftover list names it.
 6. The `cargo` binaries, `fno` last.
 
-`~/.fno` stays. `--purge` deletes it too, after you type `purge`. It holds your backlog and any worktrees under `~/.fno/worktrees`, so commit or push that work first. The run ends with a list of anything named fno that is still on `PATH`, in `LaunchAgents`, in a plugin cache or running. Exit 0 means that list is empty. It also names each `~/.local/bin` PATH line in your shell profiles by file and line. Other `uv` tools share that line, so uninstall never removes it, and it does not change the exit.
+`~/.fno` stays, and so do the logs in `~/.local/state/fno`. `--purge` deletes it too, after you type `purge`. It holds your backlog and any worktrees under `~/.fno/worktrees`, so commit or push that work first. The run ends with a list of anything named fno that is still on `PATH`, in `LaunchAgents`, in a plugin cache or running. Exit 0 means that list is empty. It also names each `~/.local/bin` PATH line in your shell profiles by file and line. Other `uv` tools share that line, so uninstall never removes it, and it does not change the exit.
 
 ## Next
 

@@ -38,6 +38,9 @@ const LIVE_LANE_REASONS: [&str; 7] = [
 /// message goes to its thread.
 pub(crate) const PANE_STOPPED: &str = "pane-screen-stopped";
 
+/// A pause holds the recipient, so an automatic notice waits.
+pub(crate) const LOOPS_PAUSED: &str = "loops-paused";
+
 pub(crate) fn is_live_lane_failure(reason: Option<&str>) -> bool {
     let Some(reason) = reason else {
         return false;
@@ -135,6 +138,27 @@ pub(crate) fn json_line_with_hold_pass(
     v.to_string()
 }
 
+/// Why mail waits, and what a person does about it.
+fn why_it_waits(reason: &str, target: &str) -> Option<String> {
+    use crate::codex_inject::{NOT_REOPENED, NO_PROFILE, STOPPED};
+    let has = |token: &str| reason.split(';').any(|part| part == token);
+    if has(LOOPS_PAUSED) {
+        Some("a pause holds the recipient, so an automatic notice starts no turn".to_string())
+    } else if has(STOPPED) {
+        Some(format!(
+            "the worker was stopped, so mail starts no turn there. `fno mail ask {target} \"...\"` opens it again"
+        ))
+    } else if has(NOT_REOPENED) {
+        Some(format!(
+            "fno could not open the thread again with its recorded limits, so no turn started. Fix the cause that the send printed, then run `fno mail ask {target} \"...\"`"
+        ))
+    } else if reason.contains(NO_PROFILE) {
+        Some("its sandbox setting was changed; a person must answer in the pane".to_string())
+    } else {
+        None
+    }
+}
+
 pub(crate) fn demotion(
     msg_id: &str,
     reason: Option<&str>,
@@ -158,6 +182,9 @@ pub(crate) fn demotion(
         }
     };
     let mut status = format!("queued (durable) [{token}]");
+    if let Some(why) = why_it_waits(&token, target.unwrap_or("<name>")) {
+        status.push_str(&format!(": {why}"));
+    }
     status.push_str(&window_clause(ttl_hours));
     if let Some(p) = project {
         status.push_str(&format!(" [project {p}]"));
@@ -245,6 +272,9 @@ pub(crate) fn held_for_turn(msg_id: &str, target: &str) -> String {
 /// refusal never will. Names the recovery ladder including the resend.
 pub(crate) fn failed_live_leg(msg_id: &str, target: &str, reason: Option<&str>) -> String {
     let why = reason.unwrap_or("no reason recorded");
+    if let Some(waits) = why_it_waits(why, target) {
+        return format!("{msg_id} queued, not landed: {waits}");
+    }
     format!(
         "{msg_id} FAILED on the live leg ({why}) - nothing was injected and nothing will wake this recipient; the durable copy sits unclaimed\n  recover, in this order:\n    fno agent session peek {target}          # confirm nothing landed\n    fno agent session attach {target}        # drive it yourself (claude)\n    fno mail admin withdraw {msg_id} # retract the durable copy FIRST\n    fno mail send {target} '<body>'  # then re-send"
     )
@@ -303,6 +333,9 @@ pub(crate) fn warn_deferred(
     reason: Option<&str>,
     head: Option<&str>,
 ) -> String {
+    if let Some(waits) = reason.and_then(|reason| why_it_waits(reason, target)) {
+        return format!("mail: queued for {target}: {waits}");
+    }
     let arm_text = match arm {
         "project" => PROJECT_ARM,
         "lock" => LOCK_ARM,

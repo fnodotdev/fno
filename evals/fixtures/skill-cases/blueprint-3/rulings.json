@@ -1,0 +1,4 @@
+[
+  {"decision_id": "D9002", "state": "live", "subject": "x-demo", "text": "Keep a deleted draft for 30 days, not 14."},
+  {"decision_id": "D9001", "state": "live", "subject": "x-demo", "text": "Drafts travel over the existing sync channel. Open no second one."}
+]

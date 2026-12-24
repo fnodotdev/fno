@@ -188,7 +188,7 @@ pub enum MuxCmd {
         #[command(subcommand)]
         op: WorkspaceOp,
     },
-    /// `mux app open|show|focus|answer|shot|state|close ...`: drive the fno-app
+    /// `mux app open|show|focus|answer|approve|shot|state|close ...`: drive the fno-app
     /// desktop app from scripts and agents. A bare `mux app` refuses with
     /// usage; the full guide prints at `fno whoami guide app`.
     App {
@@ -497,7 +497,7 @@ pub struct AppShotArgs {
     /// the row menu (`row-menu-node` gives the agent a node first), the
     /// in-tab rename field, the scrolled-back pill, or the demo row's
     /// read-only PR sheet
-    #[arg(long, value_parser = ["row-menu", "row-menu-node", "tab-rename", "scrolled", "pr-sheet"])]
+    #[arg(long, value_parser = ["row-menu", "row-menu-node", "tab-rename", "scrolled", "pr-sheet", "remote-hosts", "remote-code", "remote-chat", "remote-terminal", "remote-old-server", "remote-reconnect"])]
     pub ui: Option<String>,
     /// Settings sheet the frame opens before the capture: its panel,
     /// filter, page, machines list, the add flow, or the refused add row

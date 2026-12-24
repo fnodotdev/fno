@@ -142,13 +142,15 @@ pub fn settle_headed(code: i32) {
 /// Deliver a resume wake to a codex thread row over the app-server daemon
 ///. Exit 0 is a positive receipt: the daemon accepted the turn. An
 /// `Err` maps to exit 16 carrying the reason token (`no-daemon`, `io-error`),
-/// never an exec that may have done nothing under a captured stdin.
+/// never an exec that may have done nothing under a captured stdin. A turn that
+/// went out with no answer is possibly running, so it counts as accepted.
 pub(crate) fn run_codex_thread_delivery(
     name: &str,
     session_id: &str,
     message: Option<&str>,
     cwd: &str,
     home: &AgentsHome,
+    by_person: bool,
 ) -> i32 {
     let text = message.unwrap_or(RESUME_WAKE_MESSAGE).to_string();
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -165,8 +167,24 @@ pub(crate) fn run_codex_thread_delivery(
     let result = runtime.block_on(async {
         crate::codex_inject::deliver_via_codex_daemon(&session_id, &text).await
     });
+    use crate::codex_inject::{ReviewStartError, TURN_UNACKED};
+    let outcome = match &result {
+        Ok(()) => format!("delivered to {name} over the codex daemon"),
+        Err(_) => format!("the turn went to {name}, and codex did not answer. Do not resend it"),
+    };
     match result {
-        Ok(()) => {
+        Ok(()) | Err(ReviewStartError::Reason(TURN_UNACKED)) => {
+            let opened = crate::state::update_registry(&home.registry_json(), |registry| {
+                match registry.find_by_session_mut("codex", &session_id) {
+                    // Someone stopped the worker while this wake was on its way.
+                    Some(row) if row.is_stopped_on_purpose() && !by_person => {}
+                    Some(row) => row.mark_opened(),
+                    None => {}
+                }
+            });
+            if let Err(error) = opened {
+                eprintln!("fno agent session resume: the row still reads stopped: {error}");
+            }
             append_agents_event(
                 &trace_events_path(home),
                 "agent_resumed",
@@ -177,11 +195,17 @@ pub(crate) fn run_codex_thread_delivery(
                     ("cwd", Value::String(cwd.to_string())),
                 ],
             );
-            eprintln!("delivered to {name} over the codex daemon");
+            eprintln!("{outcome}");
             0
         }
         Err(reason) => {
             eprintln!("fno agent session resume: not delivered: {reason}");
+            if matches!(
+                reason,
+                crate::codex_inject::ReviewStartError::Reason(crate::codex_inject::NO_PROFILE)
+            ) {
+                eprintln!("The sandbox setting of the thread was changed. `fno mail ask {name} \"...\"` opens it again with its recorded limits.");
+            }
             if matches!(
                 reason,
                 crate::codex_inject::ReviewStartError::Reason("permission-denied")
@@ -262,6 +286,7 @@ pub(crate) fn codex_resume_route(
     loaded: &dyn Fn() -> Result<Vec<String>, &'static str>,
     io: &dyn ViewportIo,
     ensure_daemon: &dyn Fn() -> bool,
+    by_person: bool,
 ) -> Option<i32> {
     if entry
         .get("harness")
@@ -276,9 +301,9 @@ pub(crate) fn codex_resume_route(
     // reboot the daemon is down too, so a failed delivery gets one ensure +
     // retry before the caller's failure stands.
     if entry.get("substrate").and_then(Value::as_str) == Some("thread") {
-        let mut code = run_codex_thread_delivery(name, session_id, message, cwd, home);
+        let mut code = run_codex_thread_delivery(name, session_id, message, cwd, home, by_person);
         if code != 0 && ensure_daemon() {
-            code = run_codex_thread_delivery(name, session_id, message, cwd, home);
+            code = run_codex_thread_delivery(name, session_id, message, cwd, home, by_person);
         }
         return Some(code);
     }
@@ -313,6 +338,7 @@ pub(crate) fn codex_resume_route(
                 io,
                 probe,
                 loaded,
+                by_person,
             ));
         }
     }
@@ -338,8 +364,9 @@ fn wake_loaded_thread(
     io: &dyn ViewportIo,
     probe: &dyn Fn(&str, u64) -> PaneProbe,
     loaded: &dyn Fn() -> Result<Vec<String>, &'static str>,
+    by_person: bool,
 ) -> i32 {
-    let code = run_codex_thread_delivery(name, session_id, message, cwd, home);
+    let code = run_codex_thread_delivery(name, session_id, message, cwd, home, by_person);
     if code != 0 {
         return code;
     }
@@ -446,6 +473,7 @@ fn wake_loaded_thread(
 /// The production wake route: the real pane probe, the real loaded-thread
 /// read, the real mux shell-out. The seams in [`codex_resume_route`] stay for
 /// tests.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn codex_resume_wake_route(
     name: &str,
     entry: &Value,
@@ -455,6 +483,7 @@ pub(crate) fn codex_resume_wake_route(
     row_name: &str,
     identity: &[String],
     home: &AgentsHome,
+    by_person: bool,
 ) -> Option<i32> {
     let loaded = || {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -486,6 +515,7 @@ pub(crate) fn codex_resume_wake_route(
         &loaded,
         &ShellViewportIo,
         &ensure_daemon,
+        by_person,
     )
 }
 

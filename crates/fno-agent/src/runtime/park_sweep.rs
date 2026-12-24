@@ -75,7 +75,7 @@ pub(crate) struct Park {
 
 impl Park {
     /// Whether `id` names this session, now or before it resumed.
-    fn is(&self, id: &str) -> bool {
+    pub(crate) fn is(&self, id: &str) -> bool {
         self.session_id == id || self.former.iter().any(|old| old == id)
     }
 }
@@ -108,6 +108,29 @@ struct RowData {
     answer: Option<String>,
     duplicate_of: Option<String>,
     watch_event_id: Option<String>,
+    subject: Option<String>,
+    class: Option<String>,
+    blocks: Option<Vec<String>>,
+    options: Option<Vec<serde_json::Value>>,
+    rung: Option<serde_json::Value>,
+}
+
+impl RowData {
+    /// Whether this question is the user's to answer, and not a lead's.
+    fn is_for_the_user(&self) -> bool {
+        crate::question_ladder::rung_is_user(self.rung.as_ref())
+            && !crate::question_ladder::is_machine_blocker(
+                self.subject.as_deref(),
+                self.class.as_deref().unwrap_or(""),
+                self.options.as_ref().is_some_and(|all| !all.is_empty()),
+            )
+    }
+
+    /// The nodes a question is about: its own, and the ones it blocks.
+    fn nodes(&self) -> Vec<String> {
+        let blocks = self.blocks.iter().flatten();
+        blocks.chain(&self.node).cloned().collect()
+    }
 }
 
 fn rows(journal: &Path, query: &EventQuery) -> Result<Vec<(String, i64, Row)>, SweepError> {
@@ -120,6 +143,14 @@ fn rows(journal: &Path, query: &EventQuery) -> Result<Vec<(String, i64, Row)>, S
             Some((crate::watch_expiry::event_id(&stored), ts_ms, row))
         })
         .collect())
+}
+
+/// The user's own questions in a snapshot text, one row a line.
+fn users_questions(text: &str) -> impl Iterator<Item = RowData> + '_ {
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Row>(line).ok())
+        .map(|row| row.data)
+        .filter(RowData::is_for_the_user)
 }
 
 fn since(types: &[&str], since_ms: i64) -> EventQuery {
@@ -310,6 +341,18 @@ struct Facts {
     holder: HolderBeat,
     interval: i64,
     asked_by_itself: bool,
+    /// What the user was asked about the park's node.
+    user: UserAsk,
+}
+
+/// Where the user's own questions about one node stand.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum UserAsk {
+    #[default]
+    Never,
+    Open,
+    /// When the last of them closed.
+    Closed(i64),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -334,7 +377,12 @@ fn step(park: &Park, facts: &Facts, now_ms: i64) -> Step {
         // to climb to.
         let waits_on_a_lead =
             matches!(park.on.as_str(), "lead" | "freeze") && !park.node.is_empty();
-        if !waits_on_a_lead || facts.raised || !two_beats_missed(park, facts, now_ms) {
+        if !waits_on_a_lead
+            || facts.raised
+            // The wait is the user's, so a lead has no order to give.
+            || facts.user == UserAsk::Open
+            || !two_beats_missed(park, facts, now_ms)
+        {
             return Step::Hold;
         }
         // Only the user lifts a freeze, so no lead is told to.
@@ -368,9 +416,14 @@ fn step(park: &Park, facts: &Facts, now_ms: i64) -> Step {
 }
 
 /// A lead that is gone has missed its beats already. No lead ends a freeze, so
-/// a park on one waits both beats whoever leads its node.
+/// a park on one waits both beats whoever leads its node. The user's answer
+/// gives the lead something to act on, so its beats count from there.
 fn two_beats_missed(park: &Park, facts: &Facts, now_ms: i64) -> bool {
-    let arrived = park.ts_ms / 1000;
+    let since = match facts.user {
+        UserAsk::Closed(at_ms) => park.ts_ms.max(at_ms),
+        UserAsk::Never | UserAsk::Open => park.ts_ms,
+    };
+    let arrived = since / 1000;
     let holder = match park.on.as_str() {
         "freeze" => HolderBeat::Live(None),
         _ => facts.holder,
@@ -406,6 +459,10 @@ struct Records {
     closed: HashMap<String, Close>,
     asked: HashSet<String>,
     askers: HashMap<String, String>,
+    /// The nodes the user has a question open on.
+    user_waits: HashSet<String>,
+    /// The user's questions a close can end, each with the nodes it names.
+    user_asks: HashMap<String, Vec<String>>,
     /// Landed pushes: branch, sha, pusher, stamp.
     pushes: Vec<(String, String, Option<String>, i64)>,
     /// Receipts by park: wake stamps, and the question a raise opened.
@@ -425,6 +482,8 @@ impl Records {
             closed: HashMap::new(),
             asked: HashSet::new(),
             askers: HashMap::new(),
+            user_waits: HashSet::new(),
+            user_asks: HashMap::new(),
             pushes: Vec::new(),
             wakes: HashMap::new(),
             raises: HashMap::new(),
@@ -433,12 +492,18 @@ impl Records {
             beats: RefCell::default(),
         };
         let index = crate::provider_cap::questions_path(home);
+        // A question can wait on the user for months, so the open ones have no
+        // age bound. The snapshot keeps them and reads only the new rows.
+        let journals = std::slice::from_ref(&index);
+        for ask in users_questions(&crate::needs::open_questions_raw(journals)) {
+            records.user_waits.extend(ask.nodes());
+        }
         let questions = rows(
             &index,
             &since(&["operator_question", CLOSED_EVENT], now_ms - WINDOW_MS),
         )?;
-        for (_, ts_ms, row) in questions {
-            let Some(id) = row.data.question_id else {
+        for (_, ts_ms, mut row) in questions {
+            let Some(id) = row.data.question_id.take() else {
                 continue;
             };
             match row.kind.as_str() {
@@ -452,11 +517,33 @@ impl Records {
                 }
                 "operator_question" => {
                     records.asked.insert(id.clone());
+                    // A row that climbs is written again, so the newest one
+                    // says whose the question is.
+                    if row.data.is_for_the_user() {
+                        records.user_asks.insert(id.clone(), row.data.nodes());
+                    } else {
+                        records.user_asks.remove(&id);
+                    }
                     if let Some(asker) = row.data.session_id {
                         records.askers.insert(id, asker);
                     }
                 }
                 _ => {}
+            }
+        }
+        // A question older than the window can close after a park began. Its
+        // lead gets the same two beats, so the snapshot names its nodes.
+        let late: HashSet<String> = records
+            .closed
+            .iter()
+            .filter(|(id, close)| close.at_ms > oldest && !records.asked.contains(*id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if !late.is_empty() {
+            for ask in users_questions(&crate::needs::question_journals_raw(journals)) {
+                if let Some(id) = ask.question_id.as_ref().filter(|id| late.contains(*id)) {
+                    records.user_asks.insert(id.clone(), ask.nodes());
+                }
             }
         }
         let types = [WAKE_EVENT, crate::gate::ci_cadence::PUSH_EVENT];
@@ -527,6 +614,19 @@ impl Records {
             },
             at_ms: Some(close.at_ms),
         })
+    }
+
+    fn user_ask(&self, node: &str) -> UserAsk {
+        if self.user_waits.contains(node) {
+            return UserAsk::Open;
+        }
+        self.user_asks
+            .iter()
+            .filter(|(_, nodes)| nodes.iter().any(|held| held == node))
+            .filter_map(|(id, _)| self.closed.get(id))
+            .map(|close| close.at_ms)
+            .max()
+            .map_or(UserAsk::Never, UserAsk::Closed)
     }
 
     /// Whether a question was opened about this park.
@@ -637,6 +737,7 @@ impl Records {
             holder,
             interval: crate::lead_verdict_inputs::checkin_interval_secs(Path::new(&park.cwd)),
             asked_by_itself: self.askers.get(&park.on).is_some_and(|id| park.is(id)),
+            user: self.user_ask(&park.node),
         }
     }
 }
@@ -745,6 +846,9 @@ fn run_pass_with(
             settle(&park.event_id);
             continue;
         }
+        if park.on == "lead" && matches!(next, Step::Tell | Step::Raise) && user_holds(home, park) {
+            continue;
+        }
         let sent = match next {
             Step::Hold => continue,
             Step::NoRow => raise_no_row(park, &mut *runner),
@@ -772,6 +876,21 @@ fn run_pass_with(
         }
     }
     first_error.map_or(Ok(()), Err)
+}
+
+/// Whether a hold that only the user releases stops this park's node or PR. A
+/// hold whose setter no record names is not one, so its lead still hears.
+fn user_holds(home: &AgentsHome, park: &Park) -> bool {
+    use crate::pr_admission::{live_hold, HoldSetter};
+    let graph = crate::graph_get::default_graph_path();
+    let repo = park.repo.as_deref();
+    let on_pr = |pr| {
+        crate::merge_freeze::holds_pr(home, pr, repo)
+            || repo
+                .and_then(|slug| live_hold(Path::new(&park.cwd), slug, pr))
+                .is_some_and(|hold| hold.setter == HoldSetter::User)
+    };
+    crate::question_intake::holds_set_by_user(&park.node, &graph) || park.pr.is_some_and(on_pr)
 }
 
 /// Close each card about a hold of the user's that is over. The user can lift

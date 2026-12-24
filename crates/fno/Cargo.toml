@@ -83,6 +83,8 @@ app = [
     "dep:jsonc-parser",
     "dep:tokio",
     "dep:tokio-tungstenite",
+    "dep:tokio-rustls",
+    "dep:socket2",
     "dep:futures-util",
 ]
 # `fno mux serve --web` and the attention API: the read-only HTTP + WebSocket bridge.
@@ -162,6 +164,8 @@ magic-wormhole = { version = "0.7.7", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"], optional = true }
 # The remote gateway's WebSocket frames, on the listener and on the client.
 # fno-agent already builds this version into every `app` build.
+socket2 = { version = "0.6", optional = true, features = ["all"] }
+tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["ring"] }
 tokio-tungstenite = { version = "0.29", optional = true }
 # The shared event store: the native front door routes `fno doctor event`
 # onto this library; the runtime binary links the same types.

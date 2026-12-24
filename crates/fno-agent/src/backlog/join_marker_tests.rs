@@ -193,14 +193,7 @@ fn session_join_gates_the_preamble() {
     };
     let t1 = boundary(1_000);
 
-    // AC4: an unjoined session reads due only while NO session on the
-    // machine has joined (the fresh-install window); one joined marker
-    // anywhere closes it. All three asserts read only: the window must
-    // not stamp, so AC3's joined flow below stamps fresh at its own
-    // first call.
-    assert!(preamble_due(root, "codex", sid, Some(&t1), false));
-    assert!(preamble_due(root, "codex", sid, Some(&t1), false));
-    write_marker(root, "claude", "s-window-closer", "command").unwrap();
+    // AC4: an unjoined session is never due, on a fresh machine too.
     assert!(!preamble_due(root, "codex", sid, Some(&t1), false));
 
     // AC3: joined, taught once, due once more after a newer boundary.
@@ -223,19 +216,20 @@ fn session_join_gates_the_preamble() {
 }
 
 #[test]
-fn fresh_install_reads_due_until_any_join() {
+fn fresh_machine_stays_quiet_and_claims_one_install_line() {
     let _root = crate::paths::DeclaredRoot::declare("fresh-window");
     let _env = EnvClear::new(&[HOOK_CONTEXT_ENV, "FNO_AGENT_SELF"]);
     let home = AgentsHome::from_env();
     let root = home.root();
 
-    // No sessions tree at all: the install window is open and an
-    // unjoined session reads due.
-    assert!(!any_joined(root));
-    assert!(preamble_due(root, "claude", "fresh-1", None, false));
+    assert!(!preamble_due(root, "claude", "fresh-1", None, false));
+    assert!(!quiet_hook(root), "a call outside a hook is never quieted");
+    std::env::set_var(HOOK_CONTEXT_ENV, "1");
+    assert!(quiet_hook(root));
+    assert!(claim_install_line(root));
+    assert!(!claim_install_line(root));
 
-    // A joined marker for ANY harness closes the window for everyone.
+    // A joined marker for ANY harness ends the quiet for everyone.
     write_marker(root, "codex", "first-join", "command").unwrap();
-    assert!(any_joined(root));
-    assert!(!preamble_due(root, "claude", "fresh-2", None, false));
+    assert!(!quiet_hook(root));
 }
