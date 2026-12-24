@@ -388,6 +388,23 @@ fn stop_leg_from_events(
     }
 }
 
+/// The ambient session marker for `harness`: the canonical env var first,
+/// the legacy name second, the exact table and order `identity_markers`
+/// keeps for every other identity walk. A caller passing `--session`
+/// explicitly never reaches this; it is the bare-env-var fallback an
+/// unwrapped Stop hook or a direct `loop readiness` call relies on. A
+/// hand-rolled match here previously read `CLAUDE_SESSION_ID`, the legacy
+/// name, and never the canonical `CLAUDE_CODE_SESSION_ID` a live Claude
+/// Code session actually exports: a background job with no `--session`
+/// resolved to an empty session and failed the stop leg under its own id.
+fn ambient_session_marker(harness: &str) -> Option<String> {
+    crate::identity_markers::HARNESS_SESSION_MARKERS
+        .iter()
+        .chain(crate::identity_markers::LEGACY_HARNESS_SESSION_MARKERS)
+        .filter(|(_, family)| family.eq_ignore_ascii_case(harness))
+        .find_map(|(var, _)| std::env::var(var).ok().filter(|v| !v.trim().is_empty()))
+}
+
 fn stop_leg(harness: &str, session: &str, cwd: &Path) -> ReadinessLeg {
     if session.trim().is_empty() {
         return ReadinessLeg::unreadable("exact harness session id is unavailable");
@@ -449,12 +466,7 @@ pub fn run(args: &[String]) -> i32 {
         flag(args, "--session")
             .filter(|session| !session.trim().is_empty())
             .or_else(|| std::env::var("FNO_HARNESS_SESSION_ID").ok())
-            .or_else(|| match harness.as_str() {
-                "codex" => std::env::var("CODEX_THREAD_ID").ok(),
-                "claude" => std::env::var("CLAUDE_SESSION_ID").ok(),
-                "gemini" => std::env::var("GEMINI_SESSION_ID").ok(),
-                _ => None,
-            })
+            .or_else(|| ambient_session_marker(&harness))
             .unwrap_or_default()
     };
     let owner = flag(args, "--continuation-owner")
