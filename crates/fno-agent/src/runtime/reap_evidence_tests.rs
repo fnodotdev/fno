@@ -62,6 +62,8 @@ fn a_pending_question_reads_waiting_on_user_never_done() {
     let asked = transcript("asked", &[TARGET, PLAIN, QUESTION]);
     let prose_wait = transcript("prose-wait", &[TARGET, PLAIN, PROSE_WAIT]);
     let done = transcript("asked-done", &[TARGET, QUESTION, PROMISE]);
+    let waits_on_lead = transcript("watching-person", &[TARGET, PLAIN, WATCHING_PERSON]);
+    let watches_ci = transcript("watching-ci", &[TARGET, PLAIN, WATCHING_CI]);
     let one = |p: &PathBuf| Some(vec![p.clone()]);
 
     assert!(waiting_on_user(one(&asked).as_deref(), "claude"));
@@ -78,17 +80,10 @@ fn a_pending_question_reads_waiting_on_user_never_done() {
 
     assert!(!waiting_on_user(Some(&[]), "claude"));
     assert!(!waiting_on_user(None, "claude"));
-}
 
-#[test]
-fn a_watching_tag_waits_on_user_only_when_its_reason_is_a_person() {
-    let waits_on_lead = transcript("watching-person", &[TARGET, PLAIN, WATCHING_PERSON]);
-    let watches_ci = transcript("watching-ci", &[TARGET, PLAIN, WATCHING_CI]);
-    let one = |p: &PathBuf| Some(vec![p.clone()]);
-
+    // A `<watching>` tag waits on user only when its reason names a person.
     assert!(waiting_on_user(one(&waits_on_lead).as_deref(), "claude"));
     assert!(!tail_done(one(&waits_on_lead).as_deref(), "claude"));
-
     // An async-check watcher (ci/review/merge_slot/outside_hold) re-invokes
     // the row on its own; it is not a wait on a person.
     assert!(!waiting_on_user(one(&watches_ci).as_deref(), "claude"));
