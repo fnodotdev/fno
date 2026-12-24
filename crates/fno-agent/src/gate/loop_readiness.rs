@@ -8,7 +8,7 @@
 use crate::harness::{AsHarness, Harness};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -410,11 +410,33 @@ fn ambient_session_marker(harness: &str) -> Option<String> {
     .filter(|v| !v.trim().is_empty())
 }
 
+/// The project directory the session's own registry row names, read by
+/// `(harness, harness_session_id)`. `None` when no row holds this exact
+/// session or the registry is unreadable.
+fn registry_cwd(harness: &str, session: &str) -> Option<PathBuf> {
+    let home = crate::paths::AgentsHome::from_env_opt()?;
+    let registry = crate::state::load_registry(&home.registry_json()).ok()?;
+    registry
+        .entries
+        .iter()
+        .find(|e| {
+            e.harness.as_deref() == Some(harness)
+                && e.harness_session_id.as_deref() == Some(session)
+        })
+        .map(|e| PathBuf::from(e.cwd.as_str()))
+}
+
 fn stop_leg(harness: &str, session: &str, cwd: &Path) -> ReadinessLeg {
     if session.trim().is_empty() {
         return ReadinessLeg::unreadable("exact harness session id is unavailable");
     }
-    let path = crate::paths::events_path(cwd);
+    // A cross-project role (an L0 lead scope spans projects) can run `fno
+    // agent hq init` from any directory, so the caller's own cwd is not
+    // necessarily where the SessionStart hook wrote this exact session's
+    // context_snapshot. Read the project the session's own registry row
+    // names first; fall back to the invocation cwd when no row holds it.
+    let read_cwd = registry_cwd(harness, session).unwrap_or_else(|| cwd.to_path_buf());
+    let path = crate::paths::events_path(&read_cwd);
     let query = crate::event_store::EventQuery::of_types(READINESS_EVENT_TYPES);
     let events = match crate::event_store::journal_text_checked(&path, &query) {
         Ok(events) => events,
@@ -423,7 +445,20 @@ fn stop_leg(harness: &str, session: &str, cwd: &Path) -> ReadinessLeg {
         }
     };
     let lineage = predecessor_ids(harness, session);
-    stop_leg_from_events(&events, harness, session, &lineage)
+    let leg = stop_leg_from_events(&events, harness, session, &lineage);
+    if leg.state != LegState::Blocked || read_cwd.as_path() == cwd {
+        return leg;
+    }
+    // Name both folders: the invocation cwd and the project this exact
+    // session's own registry row points at, so a human sees where the read
+    // actually landed, not only the directory the command happened to run
+    // from.
+    let reason = leg.reason.unwrap_or_default();
+    ReadinessLeg::blocked(format!(
+        "{reason} (read from {}; invoked from {})",
+        read_cwd.display(),
+        cwd.display()
+    ))
 }
 
 /// The predecessor ids the registry row holding this session records. Empty
