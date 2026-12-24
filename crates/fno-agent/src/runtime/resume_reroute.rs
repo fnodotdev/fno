@@ -97,6 +97,8 @@ struct Move {
     /// The launch that puts the session back. `None` only for a session that
     /// was not running and whose old route no longer launches.
     back: Option<ReentryPlan>,
+    /// Whether a respawn of the saved job is the old launch.
+    replays_old: bool,
 }
 
 /// The session's saved claude job.
@@ -232,6 +234,7 @@ fn prepare(
         }
     };
     crate::retired_lead::clear(home, &session_id);
+    let replays_old = replays_route_of(&row, &session_id, saved.as_deref());
     let step = Move {
         name: row.name.clone(),
         route: ask.route.to_string(),
@@ -241,6 +244,7 @@ fn prepare(
         now,
         to,
         back,
+        replays_old,
     };
     Ok((step, message))
 }
@@ -431,17 +435,11 @@ fn way_back(
     old: Option<&ReentryPlan>,
     saved: Option<&[String]>,
 ) -> Option<ReentryPlan> {
-    use crate::relaunch_flags::{flag_value, same_route_file, with_saved_flags};
-    let recorded = row
-        .route_settings_path
-        .as_deref()
-        .filter(|path| !path.is_empty());
-    let own = saved.filter(|flags| match flag_value(flags, "--settings") {
-        Some(file) => {
-            let usable = file.trim_start().starts_with('{') || Path::new(file).is_file();
-            usable && recorded.is_none_or(|route| same_route_file(file, route))
-        }
-        None => recorded.is_none(),
+    use crate::relaunch_flags::{flag_value, with_saved_flags};
+    let own = saved.filter(|flags| {
+        flag_value(flags, "--settings")
+            .is_none_or(|file| file.trim_start().starts_with('{') || Path::new(file).is_file())
+            && replays_route_of(row, &to.session_id, saved)
     });
     if let Some(flags) = own {
         let launch = [
@@ -465,6 +463,23 @@ fn way_back(
         plan.argv = with_saved_flags(plan.argv, flags, false);
     }
     Some(plan)
+}
+
+/// Whether the job's saved launch still carries the row's route. An earlier
+/// failed move can leave a job that replays its new route. On a row without a
+/// recorded route that job is known by its file, which only a re-route writes.
+fn replays_route_of(row: &RegistryEntry, session_id: &str, saved: Option<&[String]>) -> bool {
+    let recorded = row
+        .route_settings_path
+        .as_deref()
+        .filter(|path| !path.is_empty());
+    let file = saved.and_then(|flags| crate::relaunch_flags::flag_value(flags, "--settings"));
+    match (recorded, file) {
+        (Some(route), Some(file)) => crate::relaunch_flags::same_route_file(file, route),
+        (Some(_), None) => false,
+        (None, None) => true,
+        (None, Some(file)) => !file.contains(&format!("/session-{session_id}-")),
+    }
 }
 
 /// Stop, remove, write the row, launch, look. Each failure has its way back.
@@ -527,8 +542,8 @@ fn bring_back(home: &AgentsHome, step: &Move, why: &StepError, old: OldJob) -> i
     // A listing that cannot be read is no proof that the job is off it.
     let listed = step.job.listing(&step.session_id) != JobListing::Unlisted;
     let back = match old {
-        OldJob::Kept if is_up(step) => true,
-        OldJob::Kept if listed => {
+        OldJob::Kept if step.replays_old && is_up(step) => true,
+        OldJob::Kept if step.replays_old && listed => {
             let mut plan = step.to.clone();
             plan.mechanism = "respawn".into();
             plan.argv = ["claude", "respawn", &step.job.short]
@@ -538,8 +553,9 @@ fn bring_back(home: &AgentsHome, step: &Move, why: &StepError, old: OldJob) -> i
         }
         _ => {
             if listed {
-                // The failed launch left a job. Its saved flags are the new
-                // route's, and a resume beside it would start a copy.
+                // A failed launch, this one or an earlier one, left a job. Its
+                // saved flags are the new route's, and a resume beside it would
+                // start a copy.
                 if let Err(e) = step.job.act("stop") {
                     eprintln!("fno agent resume: stop of the failed launch: {e}");
                 }

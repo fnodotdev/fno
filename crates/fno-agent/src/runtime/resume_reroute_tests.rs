@@ -286,6 +286,38 @@ fn a_failed_launch_that_stays_listed_gets_no_second_launch_beside_it() {
     }
 }
 
+/// A job that an earlier failed move left behind replays that move's route. It
+/// is no way back, with or without a recorded route on the row.
+#[test]
+fn a_leftover_job_of_an_earlier_move_is_never_respawned_as_the_old_route() {
+    for recorded in [true, false] {
+        let stage = Stage::new();
+        let path = |name: &str| stage.dir.path().join(name);
+        let left = path(&format!("routes/session-{SID}-00.json"));
+        std::fs::copy(path("routes/00.json"), &left).unwrap();
+        let state = json!({"respawnFlags": ["--settings", left]}).to_string();
+        std::fs::write(path(".claude/jobs").join(SHORT).join("state.json"), state).unwrap();
+        std::fs::write(path("stub/state"), "stopped").unwrap();
+        std::fs::write(path("stub/kept"), "").unwrap();
+        if !recorded {
+            let mut fields = stage.row();
+            fields.route_settings_path = None;
+            let registry = stage.home.registry_json();
+            crate::route_recovery::write_fields(&registry, SID, &fields).unwrap();
+        }
+        let before = stage.row();
+        let code = stage.reroute("zai/glm-5.3-flash[1m]", "");
+        assert_eq!(code, LEFT_STOPPED_EXIT, "recorded: {recorded}");
+        assert_eq!(stage.row(), before);
+        let want = [
+            format!("rm {SHORT}"),
+            format!("stop {SHORT}"),
+            format!("rm {SHORT}"),
+        ];
+        assert_eq!(stage.calls(), want, "recorded: {recorded}");
+    }
+}
+
 #[test]
 fn a_way_back_that_fails_says_the_session_is_down_and_keeps_the_old_row() {
     let stage = Stage::new();
