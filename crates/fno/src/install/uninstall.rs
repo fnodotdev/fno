@@ -454,14 +454,25 @@ struct PluginManifest {
     name: String,
 }
 
-/// True when every version in a plugin cache folder is the fno plugin.
+/// True when every version in a plugin cache folder is the fno plugin. A
+/// version is a folder: Finder leaves a `.DS_Store` file beside them.
 fn is_fno_plugin(dir: &Path) -> bool {
-    let versions = names_in(dir);
+    let mut versions = names_in(dir);
+    versions.retain(|name| dir.join(name).is_dir());
     !versions.is_empty()
         && versions.iter().all(|version| {
             let manifest = dir.join(version).join(".claude-plugin/plugin.json");
             serde_json::from_str::<PluginManifest>(&read(&manifest)).is_ok_and(|m| m.name == "fno")
         })
+}
+
+/// Remove a folder that holds nothing, or only Finder's own `.DS_Store`.
+/// Anything else keeps it, and the leftover list names it.
+fn remove_if_empty(dir: &Path) {
+    if names_in(dir) == [".DS_Store"] {
+        let _ = std::fs::remove_file(dir.join(".DS_Store"));
+    }
+    let _ = std::fs::remove_dir(dir);
 }
 
 fn remove_plugin_cache(base: &Path, id: &str, list: &Path, dir: &Path) -> std::io::Result<()> {
@@ -480,7 +491,7 @@ fn remove_plugin_cache(base: &Path, id: &str, list: &Path, dir: &Path) -> std::i
     std::fs::remove_dir_all(dir)?;
     // The marketplace's folder goes only when no other plugin is in it.
     if let Some(parent) = dir.parent() {
-        let _ = std::fs::remove_dir(parent);
+        remove_if_empty(parent);
     }
     Ok(())
 }
@@ -497,8 +508,7 @@ fn remove_cache(base: &Path, dir: &Path) -> std::io::Result<()> {
             std::fs::remove_file(&path)?;
         }
     }
-    // Fails when something else is in the folder; the leftover list names it.
-    let _ = std::fs::remove_dir(dir);
+    remove_if_empty(dir);
     Ok(())
 }
 
@@ -1434,6 +1444,10 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), dir.join("context/link")).unwrap();
         remove_cache(home.path(), &dir).unwrap();
         assert_eq!(names_in(&dir), ["notes.txt"]);
+        std::fs::rename(dir.join("notes.txt"), dir.join(".DS_Store")).unwrap();
+        remove_cache(home.path(), &dir).unwrap();
+        assert!(!dir.exists());
+        std::fs::create_dir_all(&dir).unwrap();
 
         // A link at a name fno owns, and a link above the folder, both refuse.
         std::os::unix::fs::symlink(outside.path(), dir.join("pages")).unwrap();
@@ -1452,6 +1466,7 @@ mod tests {
         let version = market.join("fno/1.0.0/.claude-plugin");
         std::fs::create_dir_all(&version).unwrap();
         std::fs::create_dir_all(market.join("buddy")).unwrap();
+        std::fs::write(market.join("fno/.DS_Store"), "").unwrap();
         let remove = || remove_plugin_cache(base, "fno@fno", &list, &market.join("fno"));
 
         std::fs::write(version.join("plugin.json"), r#"{"name":"other"}"#).unwrap();
@@ -1462,6 +1477,10 @@ mod tests {
         std::fs::write(&list, "{}").unwrap();
         remove().unwrap();
         assert_eq!(names_in(&market), ["buddy"]);
+        std::fs::remove_dir(market.join("buddy")).unwrap();
+        std::fs::write(market.join(".DS_Store"), "").unwrap();
+        remove_if_empty(&market);
+        assert!(!market.exists());
     }
 
     #[test]
