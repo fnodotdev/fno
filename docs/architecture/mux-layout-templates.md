@@ -125,10 +125,7 @@ fno mux layout graft --at current --spec path/to/stack.toml [--focus] [--json]
 The graft replaces that anchor's leaf with the spec's subtree while preserving the enclosing tab.
 A named template compiles into the same typed tree as an arbitrary spec (`template_to_tree`), so the macro form and the file form share one representation.
 
-A third form names a pack's own declared layout instead of a template or a spec file.
-`fno mux layout graft --at current --layout fno-panels/review-desk` grafts by `<pack>/<id>` alone.
-It cannot combine with `--template`, `--slot` or `--spec`.
-See [mods-and-layouts.md](mods-and-layouts.md#apply-a-layout-by-name) for the pack-declaration side.
+A third form, `--layout <pack>/<id>`, names a pack's own declared layout instead of a template or a spec file, as in `fno mux layout graft --at current --layout fno-panels/review-desk`. It cannot combine with `--template`, `--slot` or `--spec`. See [mods-and-layouts.md](mods-and-layouts.md#apply-a-layout-by-name) for the pack-declaration side.
 
 ### The typed schema
 
