@@ -485,7 +485,7 @@ fn scoped_delta_refusal(a: &Args) -> Option<i32> {
 /// `## Unknowns` heading, up to the next `#` or `##` heading. A `###`
 /// subheading stays inside the section. A plan with no such section has none,
 /// so plans written before the section existed pass.
-fn open_unknowns(plan: &str) -> Vec<String> {
+pub(crate) fn open_unknowns(plan: &str) -> Vec<String> {
     let mut inside = false;
     let mut open = Vec::new();
     for line in plan.lines() {
