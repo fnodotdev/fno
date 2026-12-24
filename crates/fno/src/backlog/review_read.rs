@@ -814,4 +814,17 @@ mod tests {
     fn receipt_file_names_carry_head_and_a_safe_session() {
         assert_eq!(receipt_file("h", "a/b c"), "h-a_b_c.json");
     }
+
+    #[test]
+    fn find_receipt_reads_back_exactly_what_was_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = receipt();
+        std::fs::write(
+            tmp.path().join(receipt_file(&r.head, &r.session)),
+            serde_json::to_string(&r).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(find_receipt(tmp.path(), &r.head, &r.session), Some(r));
+        assert_eq!(find_receipt(tmp.path(), "nope", "s1"), None);
+    }
 }
