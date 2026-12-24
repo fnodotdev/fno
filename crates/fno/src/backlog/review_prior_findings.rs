@@ -53,9 +53,22 @@ fn branch_finding_keys(
     }
     crate::event_store::import_all(journal)?;
     let conn = crate::event_store::open_read(&store)?;
-    let mut stmt =
-        conn.prepare("SELECT line FROM events WHERE type IN ('review_attestation', '') AND reject_reason IS NULL ORDER BY seq")?;
-    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    // The same SQL-level branch pre-filter review_prior_head.rs uses, so a
+    // journal holding many branches' rounds never pays to parse every one
+    // of them as JSON just to find this branch's: the Rust loop below still
+    // re-checks branch itself, so a stale or shaped-oddly field never
+    // leaks a wrong match past this filter.
+    let mut stmt = conn.prepare(
+        "SELECT line FROM events WHERE seq IN (SELECT seq FROM events WHERE type IN ('review_attestation', '') AND reject_reason IS NULL \
+         AND CASE WHEN json_type(line, '$.branch') IS NOT NULL THEN \
+             json_type(line, '$.branch') != 'text' OR json_extract(line, '$.branch') = ?1 \
+           WHEN json_type(line, '$.data.branch') IS NOT NULL THEN \
+             json_type(line, '$.data.branch') != 'text' OR json_extract(line, '$.data.branch') = ?1 \
+           WHEN json_type(line, '$.payload.branch') IS NOT NULL THEN \
+             json_type(line, '$.payload.branch') != 'text' OR json_extract(line, '$.payload.branch') = ?1 \
+           ELSE 0 END) ORDER BY seq",
+    )?;
+    let rows = stmt.query_map([branch], |row| row.get::<_, String>(0))?;
     let mut keys = BTreeSet::new();
     for line in rows {
         let line = line?;
