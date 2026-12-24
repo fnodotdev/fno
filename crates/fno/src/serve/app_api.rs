@@ -97,3 +97,7 @@ pub mod web_hq {
 pub mod claude_feed {
     pub use crate::ui::claude_feed::*;
 }
+
+pub mod harness_plugins {
+    pub use crate::ui::harness_plugins::*;
+}

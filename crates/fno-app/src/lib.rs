@@ -293,6 +293,8 @@ fn widened_path(path: &str, home: &str) -> String {
     let wanted = [
         format!("{home}/.local/bin"),
         format!("{home}/.fno/install/bin"),
+        format!("{home}/.bun/bin"),
+        format!("{home}/.opencode/bin"),
         "/opt/homebrew/bin".to_string(),
         "/usr/local/bin".to_string(),
     ];
@@ -425,7 +427,7 @@ mod path_tests {
         let path = widened_path("/usr/bin:/bin", "/Users/u");
         assert_eq!(
             path,
-            "/usr/bin:/bin:/Users/u/.local/bin:/Users/u/.fno/install/bin:/opt/homebrew/bin:/usr/local/bin"
+            "/usr/bin:/bin:/Users/u/.local/bin:/Users/u/.fno/install/bin:/Users/u/.bun/bin:/Users/u/.opencode/bin:/opt/homebrew/bin:/usr/local/bin"
         );
         assert_eq!(widened_path(&path, "/Users/u"), path);
     }
