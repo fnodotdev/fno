@@ -164,7 +164,7 @@ fn parse(args: &[String], is_ref: impl Fn(&str) -> bool) -> Result<Request, Stop
         return refused(format!("refused: '{odd}' is no flag of the review lane"));
     }
     let target = match (parsed.pr_number, parsed.target) {
-        // Peer, research and declare read their own words.
+        // Peer, research and declare get no facts, so no target either.
         _ if matches!(mode, Mode::Peer | Mode::Research | Mode::Declare) => Target::Here,
         (Some(pr), _) => Target::Pr(pr),
         (None, None) => Target::Here,
@@ -330,6 +330,10 @@ fn gather(request: &Request) -> Result<Facts, Stop> {
         "the working tree",
     )? > 0;
     let checkout = here()?;
+    // Git answers a mistyped path with no files, just like an unchanged one.
+    if all_files == 0 && !uncommitted && !checkout.join(path).exists() {
+        return Err(Stop::Unknown(format!("no file or folder is at '{path}'")));
+    }
     let sized: Option<LevelAnswer> = (request.mode == Mode::Lane && request.level.is_none())
         .then(|| ask(&["review-level"], &serde_json::json!({})))
         .flatten();
@@ -360,6 +364,12 @@ fn answer(
     gather: impl FnOnce(&Request) -> Result<Facts, Stop>,
 ) -> Result<String, Stop> {
     let request = parse(args, is_ref)?;
+    if let (Mode::Peer | Mode::Research | Mode::Declare, Some((announce, next))) =
+        (request.mode, request.mode.fixed())
+    {
+        // These read their own words, so no range here is known to be theirs.
+        return Ok(format!("{announce}\nnext: {next}\n"));
+    }
     let facts = gather(&request)?;
     Ok(report(&request, &facts))
 }
@@ -454,6 +464,7 @@ mod tests {
             ("", ok(&facts(2, SPENT)), Ok(vec!["2 of 2 used, 0 left", "next: stop. review refused"])),
             ("--verify-fixes", ok(&facts(2, "")), Ok(vec!["0 left", "next: open references/single-lane.md"])),
             ("prove-it feature/x", ok(&facts(2, SPENT)), Ok(vec!["running prove-it", "target: branch feature/x", "next: open references/prove-it.md"])),
+            ("peer 1727", Err(Stop::Unknown("no facts are read".into())), Ok(vec!["running peer review (cross-model)\nnext: open references/peer.md"])),
             ("docs/a.md", ok(&facts(0, "")), Ok(vec!["target: path docs/a.md"])),
             ("", no_base, unknown),
             ("ultra 5", ok(&empty), refused("refused: ultra is billed")),
