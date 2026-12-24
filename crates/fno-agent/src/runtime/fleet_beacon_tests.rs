@@ -77,6 +77,7 @@ fn a_small_beat_keeps_the_machine_fresh_and_its_session_facts_attached() {
     let primary = test_primary::start();
     let mut a = machine("mac-a", "mbp", 1000);
     a.display_name = Some("desk".into());
+    a.login = Some("jn".into());
     let mut w1 = session("mac-a", "w1", "aaaa1111", None);
     w1.route = Some("zai".into());
     w1.model = Some("opus".into());
@@ -99,7 +100,18 @@ fn a_small_beat_keeps_the_machine_fresh_and_its_session_facts_attached() {
     let row = fleet.machines.first().unwrap();
     assert_eq!((row.beat_at, row.sessions_read_at), (1480, Some(1000)));
     assert_eq!(row.display_name.as_deref(), Some("desk"));
+    assert_eq!(row.login.as_deref(), Some("jn"));
     assert_eq!(fleet.sessions, vec![w1]);
+    // The relay asks for one host. The newest row of that name answers, so a
+    // machine whose daemon files no login never gets the login of an old row.
+    let login = |host: &str| login_of(&primary.remote, host);
+    assert_eq!(login("MBP.local").as_deref(), Some("jn"));
+    assert_eq!(login("elsewhere"), None);
+    primary
+        .remote
+        .script("INSERT INTO fleet_machine (machine_id, host, owner, role, beat_at, takes_work) VALUES ('mac-z', 'mbp', 'zed', 'worker', 1490, 1);")
+        .unwrap();
+    assert_eq!(login("mbp"), None);
     let stale = primary
         .remote
         .execute("SELECT beat_at FROM fleet_turn WHERE name = 'gone'", &[])

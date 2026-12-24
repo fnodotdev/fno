@@ -1,4 +1,5 @@
-//! The front-door join: the first `fno` command a session runs joins it to fno.
+//! The front-door join: the first `fno` work command a session runs joins it
+//! to fno. A call that only looks at fno or maintains the install never does.
 //!
 //! The joined path costs one stat of the marker that
 //! `crates/fno-agent/src/backlog/join_marker.rs` writes at
@@ -8,10 +9,56 @@
 //! carry `FNO_HOOK_CONTEXT=1`, so a hook's own fno call never joins.
 
 use crate::identity_markers::HARNESS_SESSION_MARKERS;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const JOIN_BOUND: Duration = Duration::from_secs(2);
+
+// Set for a look-only command's process tree: `update` and `doctor` shell
+// further `fno` calls, and those must not join the session either.
+pub use fno_agent::join_marker::NO_JOIN_ENV;
+
+/// Flags whose value is free text: a help spelling right after one is data.
+const TEXT_FLAGS: &[&str] = &["--body", "--message", "--details", "--why", "--evidence"];
+
+/// A help page, a version read, a bare group menu, or install upkeep. Words
+/// after a `--` fence belong to another program and are not read.
+pub fn only_looks(args: &[OsString]) -> bool {
+    let words: Vec<&str> = args
+        .iter()
+        .map(|a| a.to_str().unwrap_or(""))
+        .take_while(|a| *a != "--")
+        .collect();
+    let Some(first) = words.first() else {
+        return true;
+    };
+    // Bare menus and help words the front door's group help does not claim.
+    let menu = matches!(
+        words.as_slice(),
+        ["backlog" | "inbox" | "mux"]
+            | ["mux", "pane" | "workspace" | "thread" | "tab" | "app"]
+            | ["mux", "pane", "keeper"]
+            | ["backlog", "triage" | "session" | "capture" | "task"]
+            | ["do", "pr" | "think" | "ci" | "docs" | "runbook"]
+            | ["agents", "mail", "help"]
+            | [_, "help"]
+            | [_, "help", _]
+            | ["mux", _, "help"]
+    );
+    menu || matches!(
+        *first,
+        "help" | "version" | "update" | "uninstall" | "doctor" | "config" | "setup"
+    ) || words.starts_with(&["do", "wizard"])
+        || words.iter().enumerate().any(|(i, w)| {
+            matches!(*w, "--help" | "-h" | "--version" | "-V")
+                && !i
+                    .checked_sub(1)
+                    .and_then(|p| words.get(p))
+                    .is_some_and(|prev| TEXT_FLAGS.contains(prev))
+        })
+        || crate::group_help::classify(args).is_some()
+}
 
 /// The session this call would join, or `None` when it must not join: a hook
 /// call, a spawned worker, no ambient identity, two disagreeing codex ids, or
@@ -42,7 +89,14 @@ pub fn marker_path(harness: &str, sid: &str) -> PathBuf {
 }
 
 /// Join this session when it has not joined yet. Never fails the command.
-pub fn join_if_needed() {
+pub fn join_if_needed(args: &[OsString]) {
+    if only_looks(args) {
+        std::env::set_var(NO_JOIN_ENV, "1");
+        return;
+    }
+    if std::env::var_os(NO_JOIN_ENV).is_some() {
+        return;
+    }
     let Some((harness, sid)) = join_candidate(&|k| std::env::var(k).ok()) else {
         return;
     };
@@ -108,5 +162,57 @@ mod tests {
         assert_eq!(join_candidate(&pi), Some(("pi", "pi-1".to_string())));
         let walk = env_of(&[("CLAUDE_CODE_SESSION_ID", "../x")]);
         assert_eq!(join_candidate(&walk), None);
+    }
+
+    #[test]
+    fn looking_at_fno_never_joins() {
+        let argv =
+            |words: &[&str]| only_looks(&words.iter().map(OsString::from).collect::<Vec<_>>());
+        let looks = |line: &str| argv(&line.split_whitespace().collect::<Vec<_>>());
+        for line in [
+            "",
+            "--help",
+            "-h",
+            "--version",
+            "-V",
+            "help mail",
+            "mail --help",
+            "agent --help",
+            "mail send --help",
+            "mail send -h",
+            "backlog --help",
+            "mux --help",
+            "whoami --help",
+            "backlog -h",
+            "backlog",
+            "inbox",
+            "mux",
+            "mux help",
+            "agents mail help",
+            "do ci",
+            "mux workspace",
+            "do pr",
+            "backlog triage",
+            "update",
+            "uninstall",
+            "doctor lint style",
+            "config get auto_merge",
+            "setup",
+            "do wizard",
+        ] {
+            assert!(looks(line), "{line:?} must not join");
+        }
+        for line in [
+            "backlog find why",
+            "backlog find help",
+            "do pr status 41",
+            "mail send a hi",
+            "agent spawn x -- --help",
+        ] {
+            assert!(!looks(line), "{line:?} must join");
+        }
+        // Help-like text in a message body is data.
+        assert!(!argv(&["mail", "send", "a", "run fno --help"]));
+        assert!(!argv(&["mail", "reply", "--body", "--help"]));
     }
 }

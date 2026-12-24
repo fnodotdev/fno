@@ -18,6 +18,18 @@ It does not reimplement worktree mechanics; it sequences pieces that already exi
 3. **Init the session from the worktree** via `fno do target init`. It writes the immutable manifest into the worktree's space slice and claims the node exactly once. `start` re-uses that one-call claim rather than claiming separately.
 4. **Print a receipt:** `worktree=<path>  base=origin/main behind=<n>  node=claimed`. The base field carries a MEASURED distance. `start` fetches the remote branch first. `rev-list --count HEAD..origin/main` reads the LOCAL ref, and a stale ref answers 0 for a branch dozens of commits behind. When the fetch or the count fails, the field says `behind=unmeasured:<why>`. Never a silent zero. The whole receipt is whitespace-separated `key=value` tokens. So `<why>` is one hyphenated slug, never a parenthetical. `behind=unmeasured (fetch timed out)` splits into three tokens carrying no key.
 
+## What is owed, and what is next
+
+Init prints an orientation report. A start that reuses a manifest prints the same report: the caller's own claim, a successor and a child rebind. Its last lines tell the session what to do.
+
+- `tests:` follows the repo. Some repos refuse a local cargo run: the cargo config uses the fno wrapper, or `build.agent_freeze` is set. There the line says that CI runs the cargo tests.
+- `plan:` names the bound plan and its status, as `fno do plan rung` reads it. A plan that reads `idea` or `design` owes a ready plan first.
+- `rules:` appears only in a tree that holds a live session on the node.
+- `owed:` lists what is still open. That can be Step 0, a ready plan, premise verdicts or open unknowns. It ends with the PR, its green CI and its review. The plan gaps come from the functions that `fno do pr create` refuses on. The line reads no network, so an open PR shows as its number.
+- `next:` names one action. A fact that cannot be read prints `unknown` with the command that reads it.
+
+A refused start prints `owed: unknown until a start succeeds` on stderr. Its `next:` is the step the refusal names, or the instruction to follow the refusal. `fno do target status` prints the report again at any time.
+
 ## Idempotency
 
 - Run from **inside a valid (linked) worktree** → it prints `already isolated at <path>; nothing created` and never nests a worktree inside a worktree. Then it binds the session to this tree instead of returning empty-handed. A foreign live claim parks. The caller's own claim reports `node=already-claimed`. A dead predecessor's claim is re-acquired. A tree with no manifest falls through to init against the existing tree. That is how a session that lost its manifest gets its claim back with one command. Nothing is created in any branch.

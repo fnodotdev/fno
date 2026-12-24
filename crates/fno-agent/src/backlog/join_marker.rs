@@ -20,6 +20,10 @@ use crate::paths::AgentsHome;
 
 pub const HOOK_CONTEXT_ENV: &str = "FNO_HOOK_CONTEXT";
 
+/// A look-only fno command sets it for the calls it starts. A long-lived host
+/// clears it, or every session it later starts would never join.
+pub const NO_JOIN_ENV: &str = "FNO_NO_JOIN";
+
 /// A session id is a path segment here: reject anything that could walk out
 /// of the sessions tree.
 fn segment_ok(s: &str) -> bool {
@@ -149,6 +153,27 @@ fn any_joined(root: &Path) -> bool {
     })
 }
 
+/// A harness hook on a machine where nobody has joined: fno text stays out of
+/// the session. Only the install line passes.
+pub fn quiet_hook(root: &Path) -> bool {
+    env_set(HOOK_CONTEXT_ENV) && !env_set("FNO_AGENT_SELF") && !any_joined(root)
+}
+
+/// [`quiet_hook`] for this process. The env read comes first: outside a hook
+/// no agents home is resolved.
+pub fn quiet_here() -> bool {
+    env_set(HOOK_CONTEXT_ENV) && quiet_hook(AgentsHome::from_env().root())
+}
+
+/// Claim the one "fno is installed" line. True once per machine, and never
+/// after a join.
+pub fn claim_install_line(root: &Path) -> bool {
+    !env_set("FNO_AGENT_SELF")
+        && !any_joined(root)
+        && std::fs::create_dir_all(root).is_ok()
+        && std::fs::File::create_new(root.join("install-line-shown")).is_ok()
+}
+
 /// Whether the using-fno preamble is due: only for a joined session (a
 /// spawned worker counts as joined), then once and again after each
 /// compaction boundary. `record` stamps it taught.
@@ -160,11 +185,7 @@ pub fn preamble_due(
     record: bool,
 ) -> bool {
     if !is_joined(root, harness, session_id) && !env_set("FNO_AGENT_SELF") {
-        // A fresh install has no joined session anywhere: the install itself
-        // is the pointing-at-fno, so the preamble reads due without waiting
-        // for a /fno: prompt to trip the join. The first join on the machine
-        // closes the window and opt-in resumes.
-        return !any_joined(root);
+        return false;
     }
     crate::mail_teach::lesson_due_at(
         root,

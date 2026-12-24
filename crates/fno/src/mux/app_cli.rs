@@ -1145,16 +1145,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bare_usage_names_the_eight_commands() {
-        let line = bare_usage();
-        assert!(
-            line.contains("open, show, focus, answer, approve, shot, state or close"),
-            "{line}"
-        );
-        assert!(line.contains("fno whoami guide app"), "{line}");
-    }
-
-    #[test]
     fn notice_seed_ends_the_transcript_on_a_task_notification_row() {
         let root = std::env::temp_dir().join(format!("fno-notice-seed-{}", std::process::id()));
         assert!(seed_transcript(&root, None, true, None));

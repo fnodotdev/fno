@@ -98,6 +98,7 @@ fn live_thread_identity_survives_store_gc_and_sideline_facts() {
         planner: false,
         fno_skill: Some(true),
         tail_done: false,
+        waiting_on_user: false,
         live_claim: None,
         open_pr: None,
         peer_drives_pr: false,

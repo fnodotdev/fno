@@ -4037,18 +4037,11 @@ mod component_refresh_contracts {
     /// anything.
     fn stub_front_door(bin_dir: &Path, rev: &str) {
         std::fs::create_dir_all(bin_dir).expect("bin dir");
-        let stub = bin_dir.join("fno");
-        std::fs::write(
-            &stub,
-            format!("#!/bin/sh\necho '{{\"git_rev\":\"{rev}\"}}'\n"),
-        )
-        .expect("stub write");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755))
-                .expect("stub chmod");
-        }
+        crate::write_exec_stub(
+            bin_dir,
+            "fno",
+            &format!("#!/bin/sh\necho '{{\"git_rev\":\"{rev}\"}}'\n"),
+        );
     }
 
     /// One repo at a detached checkout of its OLDER commit: HEAD (the

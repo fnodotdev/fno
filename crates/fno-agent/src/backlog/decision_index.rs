@@ -864,6 +864,14 @@ pub fn is_pr_door_subject(subject: &str) -> bool {
     PR_DOOR_PREFIXES.iter().any(|p| s.starts_with(p))
 }
 
+/// Whether the subject names a role grant (`role-grant:<scope>`). Like a PR
+/// door subject, this is a machine contract naming who currently holds a
+/// scope, never a policy law, so the record door's no-conflict gate exempts
+/// it too: the first grant over a free scope has nothing to conflict with.
+pub fn is_role_grant_subject(subject: &str) -> bool {
+    subject.trim().starts_with("role-grant:")
+}
+
 /// The repository-scoped PR a subject names, door prefix and head pin cut
 /// first. A bare PR number never proves closure.
 pub fn pr_expiry_ref(subject: Option<&str>) -> Option<Value> {
@@ -1031,13 +1039,28 @@ pub enum Expiry {
     Pr { repository: String, number: i64 },
 }
 
+impl Expiry {
+    /// The one reader of a stored `expiry_ref`: every kind `parse_expiry`
+    /// writes, with its fields checked. `None` is a malformed ref.
+    pub fn read(r: &Value) -> Option<Self> {
+        let expiry = <Self as serde::Deserialize>::deserialize(r).ok()?;
+        let sound = match &expiry {
+            Self::Never => true,
+            Self::Date { at } => chrono::DateTime::parse_from_rfc3339(at).is_ok(),
+            Self::Node { node_id } => !node_id.trim().is_empty(),
+            Self::Pr { repository, number } => !repository.trim().is_empty() && *number > 0,
+        };
+        sound.then_some(expiry)
+    }
+}
+
 /// The lifecycle of an expiry that needs no graph: `never` is live, and a
 /// passed `date` is expired. `None` for the node and PR kinds.
 pub fn timed_lifecycle(
     expiry: &Value,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Option<(&'static str, Option<String>)> {
-    match <Expiry as serde::Deserialize>::deserialize(expiry).ok()? {
+    match Expiry::read(expiry)? {
         Expiry::Never => Some(("live", None)),
         Expiry::Date { at } => {
             let at = chrono::DateTime::parse_from_rfc3339(&at).ok()?;
@@ -1054,8 +1077,8 @@ pub fn timed_lifecycle(
 /// The node id a row's expiry names by exact id, stated or defaulted.
 fn expiry_node_id(row: &Value, seq_prefix: Option<&str>) -> Option<String> {
     if let Some(expiry) = row.get("expiry_ref").filter(|r| r.is_object()) {
-        return match <Expiry as serde::Deserialize>::deserialize(expiry) {
-            Ok(Expiry::Node { node_id }) => Some(node_id),
+        return match Expiry::read(expiry) {
+            Some(Expiry::Node { node_id }) => Some(node_id),
             _ => None,
         };
     }
