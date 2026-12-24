@@ -25,4 +25,9 @@ From the Mods page: select "Review desk" under fno-panels, and press "Add beside
 
 ## Maintainers: re-shoot the preview
 
-The shipped preview is a placeholder mockup, not a real shot. `mux-demo-snapshot.sh`'s `--mod-pane` only covers a single mod's own preview today. Shooting a grafted two-pane layout needs that script extended first. Until then this file's own picture stands in.
+The preview shows invented rows in a throwaway demo root, grafted for real with `--layout fno-panels/review-desk`. Re-shoot it with a branch-built fno:
+
+```
+scripts/ops/mux-demo-snapshot.sh --format png --mod-pane review-desk --size 200x44 --out plugins/fno-panels/layouts/review-desk/preview.png
+sips --cropToHeightWidth 740 2900 --cropOffset 755 470 plugins/fno-panels/layouts/review-desk/preview.png
+```
