@@ -225,7 +225,13 @@ fi
 
 # A size S node takes the short path, and its size stays out of the manifest.
 # Init turns size S into no_external, and the stop gate then skips outside
-# reviews.
+# reviews. The init helper calls both binaries by name, and CI has neither on
+# PATH, so this case names the build under test.
+source "$REPO_ROOT/hooks/lib/agents-bin.sh"
+AGENT="${FNO_AGENT_BIN:-$(fno_agent_bin "$REPO_ROOT")}"
+printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$FNO" > "$TMP/bin/fno"
+printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$AGENT" > "$TMP/bin/fno-agent"
+chmod +x "$TMP/bin/fno" "$TMP/bin/fno-agent"
 filed="$("$FNO" backlog idea "a small edit to one named file" --audience internal \
     --why "a short task" --done-means "work.txt holds the new line" --size S \
     --description "Add one line to work.txt." --difficulty low --separate \
