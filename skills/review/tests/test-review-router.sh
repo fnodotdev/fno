@@ -12,6 +12,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 ROUTER="$REPO_ROOT/skills/review/SKILL.md"
 LANE="$REPO_ROOT/skills/review/references/single-lane.md"
+BYHAND="$REPO_ROOT/skills/review/references/start-by-hand.md"
 
 PASS=0
 FAIL=0
@@ -38,19 +39,19 @@ else
 fi
 
 echo "== AC2-ERR: the retired token refuses and names the replacement"
-if has "$ROUTER" 'refused: sigma is retired; the default review lane replaced it'; then
+if has "$BYHAND" 'refused: sigma is retired; the default review lane replaced it'; then
   pass "sigma refusal names the default lane as the replacement"
 else
   fail "sigma refusal does not name the replacement"
 fi
-if has "$ROUTER" 'run /fno:review [level] [<target>]'; then
+if has "$BYHAND" 'run /fno:review [level] [<target>]'; then
   pass "the refusal carries a runnable replacement command"
 else
   fail "the refusal carries no runnable replacement"
 fi
 
 echo "== AC2-EDGE: ultra is refused with the standing-rule reason"
-if has "$ROUTER" 'refused: ultra is billed separately and no fno surface issues it; use max'; then
+if has "$BYHAND" 'refused: ultra is billed separately and no fno surface issues it; use max'; then
   pass "ultra refusal states the standing-rule reason"
 else
   fail "ultra refusal missing or unexplained"
@@ -86,16 +87,31 @@ else
 fi
 
 echo "== target tokens outrank the mode vocabulary (branch/path args resolve)"
-if has "$ROUTER" 'git rev-parse --verify --quiet'; then
+if has "$BYHAND" 'git rev-parse --verify --quiet'; then
   pass "a resolvable ref is classified as a target before the unknown-mode refusal"
 else
   fail "branch targets hit the unknown-mode refusal"
 fi
-if has "$ROUTER" 'never a mode'; then
+if has "$BYHAND" 'never a mode'; then
   pass "the number/ref/path exclusion from the refusal is stated"
 else
   fail "target-vs-mode exclusion missing"
 fi
+
+echo "== the entry starts with the command, and each rare path has a trigger to a file"
+if has "$ROUTER" 'fno do review read --resolve <the arguments you were given>'; then
+  pass "the entry starts with the resolve command"
+else
+  fail "the entry lost the resolve command"
+fi
+for ref in $(grep -oE 'references/[a-z-]+\.md' "$ROUTER" | sort -u); do
+  if [ -f "$REPO_ROOT/skills/review/$ref" ]; then pass "opens: $ref"; else fail "names a missing file: $ref"; fi
+done
+for ref in "$REPO_ROOT"/skills/review/references/*.md; do
+  name="$(basename "$ref")"
+  [ "$name" = report-template.md ] && continue
+  if has "$ROUTER" "references/$name"; then pass "has a trigger: $name"; else fail "no trigger opens $name"; fi
+done
 
 echo "== the retired references are gone and cannot be loaded"
 for gone in references/sigma.md references/agent-selection.md; do
