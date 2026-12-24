@@ -832,8 +832,8 @@ async fn mail_turn_ignores_sender_grant() {
 /// A turn that carries a policy replaces the bounded profile, so mail to a
 /// thread that has the profile carries none. Its definition goes with a resume
 /// of that thread only: any other thread would load under it too. Without a
-/// definition the thread stays unloaded, and the sender reads why. When another
-/// client took the profile off the thread, its older policy bounds it again.
+/// definition the thread stays unloaded, and the sender reads why. A thread that
+/// has the profile no longer gets no turn at all.
 #[tokio::test]
 async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_definition() {
     let _env = crate::claims::test_env_lock()
@@ -853,6 +853,7 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
         cold_thread: true,
         ..crate::codex_fake_daemon::Behavior::quick()
     });
+    let revived = std::cell::RefCell::new(Vec::new());
     let save = |thread: &str, profile: serde_json::Value| {
         let socket = codex_app_server_socket_path();
         let home = socket.ancestors().nth(2).unwrap();
@@ -864,11 +865,23 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
                 "network_access": true, "exclude_slash_tmp": true},
             "active_permission_profile": profile,
         }});
+        let mut lines = format!("{context}\n");
+        // What codex saved after that turn, with no turn since.
+        for profile in revived.borrow().iter() {
+            let saved = json!({"type": "event_msg", "payload": {
+                "type": "thread_settings_applied",
+                "thread_settings": {"active_permission_profile": profile},
+            }});
+            lines.push_str(&format!("{saved}\n"));
+        }
         let name = format!("rollout-2026-12-23T03-19-27-{thread}.jsonl");
-        std::fs::write(sessions.join(name), format!("{context}\n")).unwrap();
+        std::fs::write(sessions.join(name), lines).unwrap();
     };
-    save("thread-fenced", json!({"id": "fno-bounded-1"}));
-    save("thread-plain", serde_json::Value::Null);
+    let (ours, none) = (json!({"id": "fno-bounded-1"}), serde_json::Value::Null);
+    save("thread-plain", none.clone());
+    // A thread of an older fno that the daemon revived with the profile.
+    revived.replace(vec![none.clone(), ours.clone()]);
+    save("thread-fenced", none.clone());
 
     let bin = tempfile::tempdir().unwrap();
     crate::write_exec_stub(bin.path(), "codex", "#!/bin/sh\nexit 1\n");
@@ -935,12 +948,44 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
         }
         .with_thread_sandbox(json!({"type": "dangerFullAccess"})),
     );
-    save("thread-fenced", json!({"id": "fno-bounded-1"}));
-    let sent = deliver_via_codex_daemon("thread-fenced", "hello").await;
+    // The server says that the profile is gone, or codex saved another setting.
+    save("thread-fenced", none.clone());
+    let refused = deliver_via_codex_daemon("thread-fenced", "hello").await;
+    assert_eq!(refused, Err(ReviewStartError::Reason(NO_PROFILE)));
+    revived.replace(vec![ours.clone(), none.clone()]);
+    for turn in [&none, &ours] {
+        save("thread-fenced", turn.clone());
+        let refused = deliver_via_codex_daemon("thread-fenced", "hello").await;
+        assert_eq!(refused, Err(ReviewStartError::Reason(NO_PROFILE)));
+        let pane = ask_pane_client("thread-fenced", None).await;
+        assert_eq!(pane, PaneClient::NoProfile);
+    }
+    assert!(daemon.first_params("turn/start").is_none());
+    let receipt =
+        crate::mail_receipt::demotion("m", Some(NO_PROFILE), 0.0, None, None, None, None, None);
+    assert!(receipt.contains("a person must answer in the pane"));
+    assert!(thread_waits(NO_PROFILE));
+    // Only the row remembers it after a turn with another setting.
+    let row = |had_profile| ThreadRecord {
+        name: "t".to_string(),
+        full_access: false,
+        granted_roots: Vec::new(),
+        typed_roots: Vec::new(),
+        had_profile,
+    };
+    revived.replace(Vec::new());
+    save("thread-plain", none.clone());
+    let plain = last_rollout_turn("thread-plain").await;
+    assert!(plain.lost_profile(Some(&row(true))));
+    assert!(!plain.lost_profile(Some(&row(false))) && !plain.lost_profile(None));
+    // A thread that never had the profile keeps its older policy.
+    let sent = deliver_via_codex_daemon("thread-plain", "hello").await;
     assert!(sent.is_ok(), "{sent:?}");
     let turn = daemon.first_params("turn/start").expect("turn ran");
     let policy = turn.pointer("/sandboxPolicy/type");
     assert_eq!(policy, Some(&json!("workspaceWrite")), "{turn}");
+    revived.replace(vec![ours]);
+    save("thread-fenced", none);
 
     // The server holds the thread now. A pane client from long before the
     // server's start is still stopped, and a server that is gone says nothing.
@@ -967,6 +1012,51 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
     std::fs::remove_file(&socket).unwrap();
     let pane = ask_pane_client("thread-fenced", Some(10)).await;
     assert_eq!(pane, PaneClient::Silent);
+}
+
+/// A pane that started with no message has the profile in its row and no turn.
+/// The server says whether the thread still has it, and the older policy never
+/// goes along.
+#[tokio::test]
+async fn a_thread_with_no_turn_gets_mail_only_under_its_profile() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::path_test_guard();
+    let home = tempfile::tempdir().unwrap();
+    let registry = crate::paths::AgentsHome::at(home.path()).registry_json();
+    crate::state::update_registry(&registry, |registry| {
+        registry.entries.push(crate::state::RegistryEntry {
+            name: "t-new".to_string(),
+            cwd: "/repo".to_string(),
+            harness: Some("codex".to_string()),
+            harness_session_id: Some("thread-new".to_string()),
+            turn_policy_source: Some("profile".to_string()),
+            ..Default::default()
+        });
+    })
+    .unwrap();
+    let _agents_home =
+        crate::claims::EnvVarGuard::set("FNO_AGENT_HOME", home.path().to_str().unwrap());
+    let refused = Err(ReviewStartError::Reason(NO_PROFILE));
+    for (profile, sent, pane) in [
+        ("fno-bounded-1", Ok(()), PaneClient::Unsure),
+        (":workspace", refused, PaneClient::NoProfile),
+    ] {
+        let daemon =
+            crate::codex_fake_daemon::FakeDaemon::start(crate::codex_fake_daemon::Behavior {
+                thread_id: "thread-new".to_string(),
+                unsaved: Some(profile),
+                ..crate::codex_fake_daemon::Behavior::quick()
+            });
+        assert_eq!(ask_pane_client("thread-new", None).await, pane);
+        assert_eq!(deliver_via_codex_daemon("thread-new", "hello").await, sent);
+        let name = daemon.first_params("thread/name/set").expect("a name");
+        assert_eq!(name.get("name"), Some(&json!("t-new")));
+        let turn = daemon.first_params("turn/start");
+        assert_eq!(turn.is_some(), sent.is_ok());
+        assert!(turn.is_none_or(|turn| turn.get("sandboxPolicy").is_none()));
+    }
 }
 
 /// A newest `turn_context` whose policy is unreadable stops the rollout
