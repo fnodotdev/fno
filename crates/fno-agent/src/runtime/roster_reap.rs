@@ -690,8 +690,12 @@ pub(crate) fn run_with_scope_workers(
         } else {
             "unmarked"
         };
+        // An open execute row on an unfinished node makes the session a
+        // worker, never a planner whose finished plan retires it.
         if let WorkState::Open { .. } = &verdict.work {
-            if strong_source {
+            if strong_source
+                && !crate::gc_sweep::executing_unfinished(graph, &sid.to_ascii_lowercase())
+            {
                 if let Some(signals) = crate::planning_lane::signals(graph, sid, &entry.name) {
                     if !signals.assignments.is_empty() {
                         if let Some((planning_node, planning_status)) =

@@ -87,6 +87,10 @@ pub struct GcRow {
     pub live_claim: Option<String>,
     /// The `(node, pr)` THIS session drives and the PR still reads open.
     pub open_pr: Option<(String, u64)>,
+    /// The node this session holds an open execute row on, whose record
+    /// names no PR, where the read for an open PR on the session's branch
+    /// answered nothing. Unread is not evidence the PR is gone.
+    pub open_pr_unread: Option<String>,
     /// A live newer peer drives the same PR, so this row's open-PR keep does
     /// not apply.
     pub peer_drives_pr: bool,
@@ -225,6 +229,9 @@ pub enum KeepReason {
     /// The transcript tail is a pending question to the user, read straight
     /// from the row's own transcript rather than trusted from a self-report.
     WaitingOnUser,
+    /// K3 unread: the branch read for the PR an unrecorded node's worker
+    /// drives answered nothing.
+    OpenPrUnread { node: String },
 }
 
 impl KeepReason {
@@ -238,6 +245,9 @@ impl KeepReason {
             KeepReason::Teamed => "teamed",
             KeepReason::Brainstorm => "brainstorm: no fno skill in the transcript",
             KeepReason::WaitingOnUser => "waiting on user: pending question in the transcript tail",
+            KeepReason::OpenPrUnread { .. } => {
+                "open pr unread: the branch PR read answered nothing"
+            }
         }
     }
 }
@@ -275,6 +285,12 @@ pub fn gc_decide(row: &GcRow, grace_secs: i64) -> (GcAction, Option<KeepReason>)
         if !row.peer_drives_pr && row.paused.is_none() {
             let (node, pr) = (node.clone(), *pr);
             return (GcAction::Keep, Some(KeepReason::OpenPr { node, pr }));
+        }
+    }
+    if let Some(node) = &row.open_pr_unread {
+        if row.paused.is_none() {
+            let node = node.clone();
+            return (GcAction::Keep, Some(KeepReason::OpenPrUnread { node }));
         }
     }
     // A recorded exit past the guard retires whatever the transcript says:
@@ -2381,6 +2397,7 @@ mod tests {
             waiting_on_user: false,
             live_claim: None,
             open_pr: None,
+            open_pr_unread: None,
             peer_drives_pr: false,
             paused: None,
             eval_finished: false,

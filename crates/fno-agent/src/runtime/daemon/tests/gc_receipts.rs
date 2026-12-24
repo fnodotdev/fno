@@ -116,6 +116,7 @@ pub(super) fn graph_read(
         delivery_merged_refs: std::collections::HashMap::default(),
         do_nodes: std::collections::HashMap::default(),
         pr_reads: std::collections::HashMap::default(),
+        branch_prs: std::collections::HashMap::default(),
     })
 }
 
