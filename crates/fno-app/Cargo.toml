@@ -78,4 +78,5 @@ gpui = { version = "=0.3.0", features = ["test-support"] }
 [profile.release]
 strip = "symbols"
 lto = "fat"
+opt-level = "s"
 debug = "line-tables-only"
