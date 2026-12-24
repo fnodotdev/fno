@@ -4964,26 +4964,8 @@ pub(super) fn root_for_shot(
                 root.chat.draft.replace_selection(&text);
             }
         }
-        if let (Some(mail), Some(key)) = (mail, root.chat.key.clone()) {
-            let state = match mail {
-                crate::MailShot::Sending => MailState::Sending,
-                crate::MailShot::Sent => MailState::Sent("mailed the lead".into()),
-                crate::MailShot::Pasted => {
-                    MailState::Pasted("no lead on this machine — sent (pasted)".into())
-                }
-                crate::MailShot::Refused => MailState::Refused(format!(
-                    "no lead on this machine — {}",
-                    Root::PANE_SEND_REFUSAL
-                )),
-            };
-            root.chat_mail.insert(
-                key,
-                PendingMail {
-                    state,
-                    text: String::new(),
-                    harness: String::new(),
-                },
-            );
+        if let Some(mail) = mail {
+            root.seed_shot_mail(mail);
         }
         root.shot_holds_question_toast = !diff;
         if diff {

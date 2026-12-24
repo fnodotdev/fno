@@ -203,6 +203,33 @@ impl Root {
         cx.notify();
     }
 
+    /// `--shot-mail`: seed the shown chat's send state for a demo frame.
+    /// A no-op with no chat key (nothing shown to key the entry on).
+    pub(super) fn seed_shot_mail(&mut self, mail: crate::MailShot) {
+        let Some(key) = self.chat.key.clone() else {
+            return;
+        };
+        let state = match mail {
+            crate::MailShot::Sending => MailState::Sending,
+            crate::MailShot::Sent => MailState::Sent("mailed the lead".into()),
+            crate::MailShot::Pasted => {
+                MailState::Pasted("no lead on this machine — sent (pasted)".into())
+            }
+            crate::MailShot::Refused => MailState::Refused(format!(
+                "no lead on this machine — {}",
+                Self::PANE_SEND_REFUSAL
+            )),
+        };
+        self.chat_mail.insert(
+            key,
+            PendingMail {
+                state,
+                text: String::new(),
+                harness: String::new(),
+            },
+        );
+    }
+
     pub(super) fn attach_chat_path(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
         if !path.is_file() {
             self.say("Choose a file to attach".into(), cx);
