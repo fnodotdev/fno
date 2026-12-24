@@ -87,16 +87,74 @@ def minutes(dirs: list) -> float:
     return round(statistics.median(spans), 1)
 
 
+def outcomes(rows: list) -> dict:
+    """Graded and excluded trials by how they ended. A timeout the grader still passed is a pass."""
+    out = {"passed": 0, "passed_after_timeout": 0, "wrong_answer": 0, "timed_out": 0, "agent_error": 0, "excluded": 0}
+    for r in rows:
+        timeout = bool(r["exception"] and "Timeout" in r["exception"])
+        if r["excluded"]:
+            out["excluded"] += 1
+        elif r["passed"]:
+            out["passed"] += 1
+            out["passed_after_timeout"] += timeout
+        elif timeout:
+            out["timed_out"] += 1
+        elif r["exception"]:
+            out["agent_error"] += 1
+        else:
+            out["wrong_answer"] += 1
+    return out
+
+
+def jsonl(path: Path):
+    for line in path.read_text(errors="ignore").splitlines():
+        try:
+            yield json.loads(line)
+        except ValueError:
+            continue
+
+
+def capped_replies(arm: str, trial: Path) -> int | None:
+    """Replies of one trial that stopped at the output cap. None when the arm's log does not say."""
+    agent = trial / "agent"
+    if arm.startswith("footnote"):
+        files = list(agent.glob("footnote/sessions/**/*.jsonl")) or list(agent.glob("footnote-transcript.jsonl"))
+        if not files:
+            return None
+        return sum(r.get("type") == "model_response" and (r.get("data") or {}).get("stop_reason") == "max_tokens"
+                   for f in files for r in jsonl(f))
+    if arm == "opencode":
+        log = agent / "opencode.txt"
+        if not log.is_file():
+            return None
+        return sum(r.get("type") == "step_finish" and (r.get("part") or {}).get("reason") == "length"
+                   for r in jsonl(log))
+    if arm == "claude-code":
+        files = list(agent.glob("sessions/projects/**/*.jsonl"))
+        if not files:
+            return None
+        # One reply spans several lines, one per content block, under one message id.
+        return len({(r.get("message") or {}).get("id") for f in files for r in jsonl(f)
+                    if (r.get("message") or {}).get("stop_reason") == "max_tokens"})
+    return None
+
+
 def thinking() -> int:
     arm = "footnote-think"
     dirs = trial_dirs(arm, "retried")
     rows = [s.trial_row(arm, d) for d in dirs]
     mine = {r["task"]: r for r in rows if not r["excluded"]}
     out = {"arm": s.summary(rows), "median_trial_minutes": minutes(dirs), "paired": {}}
+    out["outcomes"], out["capped_replies"] = {arm: outcomes(rows)}, {}
     for other in [*ARMS, "footnote"]:
-        theirs = {r["task"]: r for r in (s.trial_row(other, d) for d in trial_dirs(other, "final"))
-                  if not r["excluded"]}
-        out["paired"][f"{arm} vs {other}"] = bootstrap(mine, theirs)
+        theirs_rows = [s.trial_row(other, d) for d in trial_dirs(other, "final")]
+        out["outcomes"][other] = outcomes(theirs_rows)
+        out["paired"][f"{arm} vs {other}"] = bootstrap(mine, {r["task"]: r for r in theirs_rows if not r["excluded"]})
+    for name in (arm, "opencode", "claude-code", "footnote"):
+        counts = [capped_replies(name, d) for d in trial_dirs(name, "final" if name != arm else "retried")]
+        seen = [c for c in counts if c is not None]
+        out["capped_replies"][name] = {"replies": sum(seen), "trials_with_one": sum(c > 0 for c in seen),
+                                       "trials_without_log": len(counts) - len(seen)}
     out["timeouts"] = [{"task": r["task"], "load_max": r["load_max"], "excluded": r["excluded"]}
                        for r in rows if r["exception"] and "Timeout" in r["exception"]]
     out["rate_limit_message"] = sorted(r["task"] for r, d in zip(rows, dirs) if s.has_1302(d))
