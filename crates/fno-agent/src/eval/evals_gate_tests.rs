@@ -435,9 +435,9 @@ fn the_skill_cases_are_proved_and_no_automatic_run_reaches_them() {
         // Only a golden runs in the sealed tree, which drops its answers.
         assert!(case.golden.is_some(), "{} is not sealed", case.id);
         assert!(live.iter().all(|t| t.id != case.id), "{}", case.id);
+        let file = format!("{BANK}/{}.yaml", case.id);
+        assert!(!touches_gated_path(&[file.as_str()]), "{file}");
     }
-    let file = format!("{BANK}/{}.yaml", cases[0].id);
-    assert!(!touches_gated_path(&[file.as_str()]));
 }
 
 #[test]
