@@ -36,7 +36,7 @@ fn a_leg_refuses_without_becoming_false_health() {
 }
 
 #[test]
-fn ambient_session_marker_prefers_the_canonical_claude_var_over_the_legacy_one() {
+fn ambient_session_marker_prefers_canonical_then_legacy_then_nothing() {
     let _env = crate::claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -44,31 +44,23 @@ fn ambient_session_marker_prefers_the_canonical_claude_var_over_the_legacy_one()
     let _canon = crate::claims::EnvVarGuard::set("CLAUDE_CODE_SESSION_ID", "canon-sid");
     assert_eq!(
         ambient_session_marker("claude").as_deref(),
-        Some("canon-sid")
+        Some("canon-sid"),
+        "the canonical var must win over the legacy one"
     );
-}
 
-#[test]
-fn ambient_session_marker_falls_back_to_the_legacy_claude_var() {
-    let _env = crate::claims::test_env_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
     let _canon = crate::claims::EnvVarGuard::unset("CLAUDE_CODE_SESSION_ID");
-    let _legacy = crate::claims::EnvVarGuard::set("CLAUDE_SESSION_ID", "legacy-sid");
     assert_eq!(
         ambient_session_marker("claude").as_deref(),
-        Some("legacy-sid")
+        Some("legacy-sid"),
+        "the legacy var must still resolve once the canonical one is unset"
     );
-}
 
-#[test]
-fn ambient_session_marker_reads_nothing_for_an_unset_harness() {
-    let _env = crate::claims::test_env_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _canon = crate::claims::EnvVarGuard::unset("CLAUDE_CODE_SESSION_ID");
     let _legacy = crate::claims::EnvVarGuard::unset("CLAUDE_SESSION_ID");
-    assert_eq!(ambient_session_marker("claude"), None);
+    assert_eq!(
+        ambient_session_marker("claude"),
+        None,
+        "neither var set must resolve nothing, not a stale value"
+    );
 }
 
 #[test]
