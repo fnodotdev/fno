@@ -1,6 +1,7 @@
 //! The SessionStart legs: the using-fno preamble, the context producers'
-//! cached pass, the daemon liveness heal, the claude supervisor bootstrap
-//! check, and the unread auto-memory retire pass.
+//! cached pass and its uncached, per-session sibling, the daemon liveness
+//! heal, the claude supervisor bootstrap check, and the unread auto-memory
+//! retire pass.
 
 use super::{Leg, Payload};
 use crate::hook::emit_line;
@@ -20,6 +21,7 @@ pub(super) fn legs() -> Vec<Leg> {
             using_fno_leg,
         ),
         Leg::new("context-run", 50, context_run_leg),
+        Leg::new("context-run-live", 8, context_run_live_leg),
         Leg::new(
             "daemon-liveness-session-start",
             super::CLAUDE_DEFAULT_SECS,
@@ -492,10 +494,16 @@ fn prime_plugin_root_pointer(root: &Path, home: &Path, codex_home: &Path) {
 // ---------------------------------------------------------------------------
 // context-run: one runner for every fno context producer (the groups live in
 // hooks/context-hooks.json). Law D1839 pins the SessionStart budget near 2 s,
-// but a full pass measures tens of seconds on a loaded machine, so the leg is
-// stale-while-revalidate: it answers at once from the project's cached pass
-// and refreshes that cache in a detached pass for the next session (D1838:
-// background work never sits on the foreground path).
+// but a full pass measures tens of seconds on a loaded machine, so this leg
+// is stale-while-revalidate: it answers at once from the project's cached
+// pass and refreshes that cache in a detached pass for the next session
+// (D1838: background work never sits on the foreground path). That sharing
+// is only safe because the cached group (`claude-session-start`) carries no
+// producer whose answer is bound to one session's identity - those producers
+// (mail drain, whoami, model attestation, the lead/target reinject) live in
+// the sibling `*-session-start-live` group below, which never caches: a
+// cache hit here used to replay a DIFFERENT session's answer verbatim,
+// because the group mixed identity-bearing and shared content under one key.
 // ---------------------------------------------------------------------------
 
 /// The detached refresh. The values travel as environment, never
@@ -578,13 +586,62 @@ fn suffixed(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// `[group]`, default `claude-session-start-live`. Every producer of this
+/// group runs synchronously, every single invocation, never cached: each
+/// one answers only for the calling session (mail drain, whoami, model
+/// attestation, spawn-seed, outstanding, operator-capture-nudge, the
+/// lead/target post-compact reinject), so a cached answer would be a stale
+/// session's identity replayed as this one's.
+///
+/// A per-producer bound well under the group deadline, and a group
+/// deadline well under this leg's own timeout, matters beyond speed: on a
+/// straggler, `context-run`'s own aggregate wait would otherwise hold back
+/// every OTHER producer's already-finished answer too - including one with
+/// a real side effect already committed, like a mail drain that already
+/// advanced its own read cursor before this leg's timeout drops the whole
+/// answer. See `context_run.rs::run_core`'s `group_deadline`.
+const LIVE_PRODUCER_BOUND_SECS: &str = "2";
+const LIVE_GROUP_DEADLINE_SECS: &str = "3";
+
+fn context_run_live_leg(args: &[String]) -> i32 {
+    let group = args
+        .first()
+        .map_or("claude-session-start-live", String::as_str);
+    let raw = crate::hook::read_stdin();
+    let Some(bin) = super::fno_agent_bin() else {
+        return 0;
+    };
+    let root = super::plugin_root();
+    run_sync_bounded(
+        &bin,
+        group,
+        &root,
+        &raw,
+        &[
+            "--producer-bound-secs",
+            LIVE_PRODUCER_BOUND_SECS,
+            "--group-deadline-secs",
+            LIVE_GROUP_DEADLINE_SECS,
+        ],
+    );
+    0
+}
+
 /// The no-cache pass: the runner's own answer, its producers kept out of
 /// the session's join.
 fn run_sync(bin: &Path, group: &str, root: &Path, raw: &str) {
+    run_sync_bounded(bin, group, root, raw, &[]);
+}
+
+/// `run_sync`, with extra CLI args appended (the live leg's tighter
+/// `--producer-bound-secs`/`--group-deadline-secs`; empty for every other
+/// caller, which keeps today's unbounded-wait, 45s-per-producer behavior).
+fn run_sync_bounded(bin: &Path, group: &str, root: &Path, raw: &str, extra_args: &[&str]) {
     use std::os::unix::process::ExitStatusExt;
     let mut cmd = Command::new(bin);
     cmd.args(["context-run", "--group", group, "--plugin-root"])
         .arg(root)
+        .args(extra_args)
         .env("FNO_HOOK_CONTEXT", "1")
         .env("FNO_RUN_GROUP", group);
     let Some(out) = super::bounded(cmd, Some(raw), 45) else {
@@ -635,7 +692,10 @@ fn context_cache_dir(env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
 }
 
 /// The per-project cache key: the first 16 hex of the sha256 of
-/// `pwd -P` and its newline, as the shell pass keyed it.
+/// `pwd -P` and its newline, as the shell pass keyed it. Safe to share
+/// across every session at this cwd only because the group it keys
+/// (`claude-session-start`) carries no identity-bearing producer - see
+/// `context_run_live_leg` for the ones that do.
 fn cwd_key(cwd: &Path) -> String {
     let real = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let mut line = real.as_os_str().as_bytes().to_vec();
