@@ -94,6 +94,12 @@ pub fn open(
             for batch in tail {
                 let msg = match batch {
                     Ok(events) => Msg::Events(events),
+                    // This refusal is already the sentence a reader needs.
+                    Err(ChatReadError::Refused(why))
+                        if why == fno::app_api::chat_events::NO_AGY_TRANSCRIPT =>
+                    {
+                        Msg::Failed(why)
+                    }
                     Err(e) => Msg::Failed(e.to_string()),
                 };
                 let failed = matches!(msg, Msg::Failed(_));
@@ -329,14 +335,17 @@ impl Chat {
 }
 
 /// The harness prefix names the key outright (`claude`, `codex`,
-/// `opencode`, `pi`, `omp`). A bare id takes the harness of the transcript that carries
+/// `opencode`, `pi`, `omp`, `agy`). A bare id takes the harness of the transcript that carries
 /// it; opencode sessions live in the store rather than the transcript tree,
 /// so an unfound id stays claude and the server's NotFound names the truth.
 /// `newest` alone stays the newest claude transcript, the shape the probe
 /// and demo flows have always used.
 pub fn resolve_key(which: &str) -> Option<SessionKey> {
     if let Some((harness, rest)) = which.split_once(':') {
-        if matches!(harness, "claude" | "codex" | "opencode" | "pi" | "omp") {
+        if matches!(
+            harness,
+            "claude" | "codex" | "opencode" | "pi" | "omp" | "agy"
+        ) {
             let session_id = match rest {
                 "newest" => newest_for(harness)?,
                 id => id.to_string(),
@@ -373,6 +382,7 @@ fn newest_for(harness: &str) -> Option<String> {
         "claude" => fno::app_api::transcript_tail::newest_transcript("claude"),
         "codex" | "pi" | "omp" => fno::app_api::transcript_tail::newest_transcript(harness),
         "opencode" => fno::app_api::chat_events::newest_session_id(),
+        "agy" => fno::app_api::chat_events::newest_agy_session_id(),
         _ => None,
     }
 }
@@ -432,6 +442,7 @@ mod tests {
         let key = resolve_key("pi:0192f3a0-0000-7000-8000-000000000001").unwrap();
         assert_eq!(key.harness, "pi");
         assert_eq!(resolve_key("omp:x").unwrap().harness, "omp");
+        assert_eq!(resolve_key("agy:x").unwrap().harness, "agy");
     }
 
     #[test]
@@ -440,8 +451,8 @@ mod tests {
         // keeps the claude default and the server's NotFound names the truth.
         let key = resolve_key("00000000-0000-4000-8000-000000000000").unwrap();
         assert_eq!(key.harness, "claude");
-        let key = resolve_key("agy:ses_x").unwrap();
+        let key = resolve_key("unknown:ses_x").unwrap();
         assert_eq!(key.harness, "claude");
-        assert_eq!(key.session_id, "agy:ses_x");
+        assert_eq!(key.session_id, "unknown:ses_x");
     }
 }

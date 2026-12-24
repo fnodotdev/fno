@@ -874,7 +874,40 @@ fn seed_transcript(
         eprintln!("fno mux app shot: the transcript seed failed to write: {e}");
         return false;
     }
-    chat_harness.is_none_or(|harness| seed_pi_family(root, harness))
+    chat_harness.is_none_or(|harness| match harness {
+        "agy" => seed_agy(root),
+        _ => seed_pi_family(root, harness),
+    })
+}
+
+/// An agy conversation in the world's own HOME: a message, thinking, a
+/// reply, one tool that works and one that fails.
+fn seed_agy(root: &Path) -> bool {
+    let dir = root
+        .join(".gemini/antigravity-cli/brain")
+        .join(DEMO_PI_SESSION)
+        .join(".system_generated/logs");
+    let rows = concat!(
+        r#"{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-11-24T10:00:00Z","content":"<USER_REQUEST>\nReview the demo notes and the changelog.\n</USER_REQUEST>"}"#,
+        "\n",
+        r#"{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-24T10:00:02Z","thinking":"Read both files before drawing a conclusion.","content":"I will read the notes and the changelog.","tool_calls":[{"name":"view_file","args":{"AbsolutePath":"/shot/notes.txt"}},{"name":"view_file","args":{"AbsolutePath":"/shot/CHANGELOG.md"}}]}"#,
+        "\n",
+        r#"{"step_index":2,"type":"VIEW_FILE","status":"DONE","created_at":"2026-11-24T10:00:03Z","content":"The demo notes are ready for review."}"#,
+        "\n",
+        r#"{"step_index":3,"type":"ERROR_MESSAGE","status":"DONE","created_at":"2026-11-24T10:00:03Z","content":"File not found: /shot/CHANGELOG.md"}"#,
+        "\n",
+        r#"{"step_index":4,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-24T10:00:05Z","content":"The notes are ready. There is **no changelog** yet, so add one before release."}"#,
+        "\n",
+    );
+    match std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(dir.join("transcript_full.jsonl"), rows))
+    {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("fno mux app shot: the agy transcript seed failed: {e}");
+            false
+        }
+    }
 }
 
 /// A pi or omp session file in the world's own HOME, where the server's

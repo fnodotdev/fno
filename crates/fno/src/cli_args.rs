@@ -489,9 +489,9 @@ pub struct AppShotArgs {
     /// folds to one caret line
     #[arg(long)]
     pub notice: bool,
-    /// Show a seeded pi or oh-my-pi session in the chat instead of the
+    /// Show a seeded pi, oh-my-pi or agy session in the chat instead of the
     /// claude one
-    #[arg(long, value_parser = ["pi", "omp"])]
+    #[arg(long, value_parser = ["pi", "omp", "agy"])]
     pub chat_harness: Option<String>,
     /// Open one overlay through its real code path before the capture:
     /// the row menu (`row-menu-node` gives the agent a node first), the

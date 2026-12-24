@@ -74,6 +74,23 @@ Some rows emit nothing, because they are session facts, not chat:
 
 Claude writes one assistant content block per row, so Claude needs no streamed-versus-complete de-dup. Codex does repeat items, so the Codex reader takes content from `response_item` only.
 
+## Antigravity CLI (agy)
+
+`serve/chat_events/agy.rs` reads `~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs/transcript_full.jsonl`. It never reads `transcript.jsonl`, which cuts long content. The session key is `agy:<conversation>`. In the app, `agy:newest` picks the conversation whose transcript was created last. A conversation with a `presence/<id>.lock` wins over one without, which keeps a sub-agent from being picked.
+
+| Event | agy step |
+|---|---|
+| user message | `USER_INPUT`, the text inside `<USER_REQUEST>` |
+| thinking, assistant text, tool call | `PLANNER_RESPONSE` `thinking`, `content`, `tool_calls` |
+| tool result | the next N steps after N calls, paired by position. `ERROR_MESSAGE` or a nonzero `exit_code` failed |
+| error | `ERROR_MESSAGE` with no call waiting, shown as a failed turn |
+| sub-agent report | `SYSTEM_MESSAGE`, a meta message |
+| compaction | `CHECKPOINT` numbered 1 or higher |
+
+`CONVERSATION_HISTORY` and `CHECKPOINT 0` emit nothing. Any other step with no call waiting is `unknown`. A conversation with no transcript file is refused with one sentence that says so.
+
+The step shape is checked against OpenHarness's fixture, recorded on agy 1.1.14. It is not checked against a current agy.
+
 ## Check it on live sessions
 
 ```
@@ -86,4 +103,4 @@ Each prints `chat_events=<n> unknown=<m>` and a count per kind. A nonzero `unkno
 
 ## Not covered
 
-Pi, agy and footnote-harness sessions get an unsupported-harness error. The WebSocket route for phone and web is [The app route](#the-app-route).
+Footnote-harness sessions get an unsupported-harness error. The WebSocket route for phone and web is [The app route](#the-app-route).

@@ -182,7 +182,7 @@ fn event_frame(session: &SessionKey, events: &[ChatEvent]) -> String {
 fn error_frame(error: &ChatReadError) -> String {
     let kind = match error {
         ChatReadError::UnsupportedHarness(_) => "unsupported_harness",
-        ChatReadError::NotFound { .. } => "not_found",
+        ChatReadError::NotFound { .. } | ChatReadError::NoAgyTranscript => "not_found",
         _ => "io",
     };
     json!({"v": 1, "error": {"kind": kind, "message": error.to_string()}}).to_string()
@@ -281,7 +281,9 @@ mod tests {
         let tail = all.len() as u64 - 2;
         assert_eq!(seqs(tail), vec![tail, tail + 1]);
 
-        let refused = SessionReader::open(&key("agy"), &roots, 0).err().unwrap();
+        let refused = SessionReader::open(&key("unknown-harness"), &roots, 0)
+            .err()
+            .unwrap();
         let frame: Value = serde_json::from_str(&error_frame(&refused)).unwrap();
         assert_eq!(frame["error"]["kind"], "unsupported_harness");
     }
