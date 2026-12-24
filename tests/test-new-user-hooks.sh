@@ -7,6 +7,8 @@
 #        once, and no other hook text
 #   AC2  join trigger: a prompt naming /fno: lands the preamble on the same
 #        turn and writes the session's joined marker
+#   AC3  Claude and Codex: one welcome per session across resume, and one more
+#        after a compaction
 
 set -uo pipefail
 
@@ -65,5 +67,29 @@ OUT4="$(printf '%s\n' "$PAYLOAD_JOIN" | CLAUDE_CODE_SESSION_ID=fresh-2 bash "$RE
 [[ "$OUT4" == *"footnote-enabled"* ]] || fail "AC2: the join prompt did not land the preamble"
 [[ -e "$FNO_AGENT_HOME/sessions/claude/fresh-2/joined" ]] || fail "AC2: the joined marker was not written"
 pass "AC2: the join prompt lands the preamble and writes the marker"
+
+# --- AC3: one welcome per session across resume, one more per compaction -------
+welcome_cycle() { # harness sigil
+    local harness="$1" sigil="$2" sid="cycle-$1" who compact_event
+    if [[ "$harness" == codex ]]; then
+        who=(env -u CLAUDE_PLUGIN_ROOT CODEX_PLUGIN_ROOT="$REPO_ROOT" CODEX_THREAD_ID="$sid")
+        compact_event=PostCompact
+    else
+        who=(env CLAUDE_CODE_SESSION_ID="$sid")
+        compact_event=SessionStart
+    fi
+    local base='"session_id":"'"$sid"'","transcript_path":"'"$T1"'"'
+    start() { printf '{%s,"source":"%s"}\n' "$base" "$1" | "${who[@]}" bash "$REPO_ROOT/hooks/session-start-using-fno.sh" "${2:-SessionStart}"; }
+    ask() { printf '{%s,"prompt":"%smail","hook_event_name":"UserPromptSubmit"}\n' "$base" "$sigil" | "${who[@]}" bash "$REPO_ROOT/hooks/session-join-prompt.sh"; }
+
+    [[ "$(ask)" == *"footnote-enabled"* ]] || fail "AC3 $harness: the first fno prompt did not welcome"
+    [[ "$(ask)" != *"footnote-enabled"* ]] || fail "AC3 $harness: a follow-up welcomed again"
+    [[ "$(start startup)" == "{}" && "$(start resume)" == "{}" ]] || fail "AC3 $harness: resume welcomed again"
+    [[ "$(start compact "$compact_event")" == *"footnote-enabled"* ]] || fail "AC3 $harness: no welcome after compaction"
+    [[ "$(start resume)" == "{}" ]] || fail "AC3 $harness: resume after compaction welcomed again"
+    pass "AC3: $harness welcomes once per session, and once more after a compaction"
+}
+welcome_cycle claude /fno:
+welcome_cycle codex '$fno:'
 
 echo "all new-user hook tests passed"
