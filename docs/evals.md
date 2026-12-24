@@ -53,6 +53,17 @@ tags: [cli, greenfield]
 
 Success criteria must be **mechanical** (develop-tests discipline): a task with no runnable `grade` is invalid at load time, and an all-trivial grade (`command: true`) warns. A **grade-only** task (no `prompt`) skips the worker step and grades the fixture directly - the honest model for a CI-flake regression task where there is no agent work, only a flake to measure.
 
+## Skill cases
+
+Twelve cases test whether a worker follows the Blueprint, Lead and Review skills on hard input. They are internal regression tests, not an independent score. Each prompt names the skill in the tree under test. The cases live in `evals/fixtures/metrics/skill-cases/bank/`, the labelled answers beside them, and the material in `evals/fixtures/skill-cases/`.
+
+No automatic run reaches them. The weekly pass, the change gate and the propose cycle read `evals/bank`, and a PR that edits a skill case starts no gate run. The `golden:` block puts each worker in a sealed tree, and that tree drops the cases and the answers. A Rust test holds both facts and proves every grader.
+
+- **Prove the graders, free.** Run `fno doctor evals report --check-metrics --bank evals/fixtures/metrics/skill-cases/bank`.
+- **Run the cases.** Run `bash scripts/ops/run-skill-cases.sh --route <provider>/<model>`. Never run the bank with a bare `fno doctor evals run`. With no `--lane`, that command starts Claude and costs money. The runner writes a private lane that no other process reads, so normal work never lands on that model. It asks the spawn's own resolver for the worker's address. It refuses one that is not on our network. One case runs first, and the rest starts only after the named model answered it. Exit 3 means not run, or that the answers do not count. Exit 4 means a partial run, which is no baseline. A run holds the machine's one eval slot, so gate runs wait for it. The case limits add up to 165 minutes at 3 repeats and 4 workers.
+- **Name a new case with a number.** The worker sees the case id in its folder path. It sees the material path in its prompt. A name that describes the trap gives the answer away. The comment at the top of each case says what it tests.
+- **Compare two texts.** Add `--variant v1 --ref <branch>` for the new text. Then run `fno doctor evals report --compare <old cohort> --to <new cohort> --bank evals/fixtures/metrics/skill-cases/bank`.
+
 ## The review-score set (scoring the reviewer)
 
 Tagged `review-score`, the set scores the review lane against stored incidents. Each incident entry replays a merge that turned main red or was reverted. Each clean control is a merged PR that passed the merge gate and was never reverted. When a blocking finding names the known bug site, the incident grade passes. That is recall. A blocking finding on a clean control is a false finding. Run the set with `fno doctor evals run --tag review-score`. The fold command reads per-task rows from the eval-history journal. One entry is a declared reconstruction of a founding incident whose repository is private. Its meta reads `reconstructed: true`. Real incidents on this public repository vendor verbatim. The entry contract and the add-an-incident recipe live in `evals/fixtures/review-incidents/README.md`.

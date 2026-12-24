@@ -508,6 +508,7 @@ fn status_web(session: &str, socket: &Path) -> i32 {
     if !tcp_answers(bind, port) {
         println!("  note:    port {port} is not answering (bridge may be mid-start or wedged)");
     }
+    crate::remote::phone_link::status();
     // Sibling sessions: the measured pain was TWO bridges nobody could find.
     // One line each for the other sessions this server's socket dir records.
     let dir = socket.parent().map(|p| p.to_path_buf());
@@ -1273,7 +1274,7 @@ async fn trace_model(
 /// Every served page refuses to be framed (so a leaked URL cannot be laid
 /// under another site's click) and sends no referrer (so the token in its
 /// URL never leaves in a link click).
-fn html_response(body: String) -> Response {
+pub(super) fn html_response(body: String) -> Response {
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),

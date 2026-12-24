@@ -1008,17 +1008,34 @@ mod tests {
     /// Enough to prove the dead-socket route execs instead of spawning a
     /// resident keeper; the lane's serving half is proven in graph_keeper's
     /// own suite.
+    ///
+    /// A child /bin/sh writes the bytes, never this process: a write fd held
+    /// here is copied into any sibling test thread's fork, and the exec then
+    /// fails with ETXTBSY until that child execs.
     fn stub_worker(dir: &Path, name: &str, body: &str) -> PathBuf {
-        // A child writes the bytes. A write fd held here is copied into the
-        // child of any sibling test that forks, and the exec of the script then
-        // fails with ETXTBSY.
+        use std::io::Write;
         let script = dir.join(name);
-        let written = std::process::Command::new("/bin/sh")
-            .args(["-c", "printf %s \"$2\" >\"$1\" && chmod 755 \"$1\"", "sh"])
+        let mut child = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"cat > "$1.tmp.$$" && chmod 755 "$1.tmp.$$" && mv -f "$1.tmp.$$" "$1""#,
+                "sh",
+            ])
             .arg(&script)
-            .arg(format!("#!/bin/sh\ncat >\"$0.in\"\n{body}\n"))
-            .status();
-        assert!(written.unwrap().success(), "could not write {name}");
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("#!/bin/sh\ncat >\"$0.in\"\n{body}\n").as_bytes());
+        assert!(
+            child.wait().unwrap().success(),
+            "could not write {}",
+            script.display()
+        );
         script
     }
 

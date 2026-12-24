@@ -19,10 +19,15 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: app macos-universal
+  # One job per architecture: a fat-LTO build of one target takes about half an
+  # hour uncached, so both in one job do not fit.
+  slice:
+    name: app ${{ matrix.target }}
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 90
+    strategy:
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -32,19 +37,60 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin, x86_64-apple-darwin
+          targets: ${{ matrix.target }}
 
-      # Two release builds, then one universal binary. The lipo output lands
-      # on the plain-target path the assemble step reads, so the bundle,
-      # sign, notarize and package steps stay arch-blind.
-      - name: Build fno-app (arm64 and x86_64)
+      - name: Build fno-app (${{ matrix.target }})
+        run: bash crates/fno-app/ci/release.sh ${{ matrix.target }}
+
+      - name: Upload app symbols and build measurements
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-symbols-${{ matrix.target }}
+          path: app-release-report
+          if-no-files-found: error
+
+      # Measured 20,894,816 bytes with strip and fat LTO; about 5% headroom.
+      - name: Enforce the Intel binary budget
+        if: matrix.target == 'x86_64-apple-darwin'
         run: |
-          cargo build --release --manifest-path crates/fno-app/Cargo.toml --bin fno-app --target aarch64-apple-darwin
-          cargo build --release --manifest-path crates/fno-app/Cargo.toml --bin fno-app --target x86_64-apple-darwin
+          awk -F'\t' 'NR == 2 { print $2 " bytes"; ok = $2 > 0 && $2 <= 22000000 } END { exit !ok }' \
+            app-release-report/x86_64-apple-darwin.tsv
+
+      - name: Upload the slice
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-slice-${{ matrix.target }}
+          path: crates/fno-app/target/${{ matrix.target }}/release/fno-app
+          retention-days: 7
+          if-no-files-found: error
+
+  build:
+    name: app macos-universal
+    needs: slice
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download the slices
+        uses: actions/download-artifact@v4
+        with:
+          pattern: app-slice-*
+          path: slices
+
+      # The lipo output lands on the plain-target path the assemble step reads,
+      # so the bundle, sign, notarize and package steps stay arch-blind.
+      - name: Join the slices into one universal binary
+        run: |
+          mkdir -p crates/fno-app/target/release
           lipo -create \
-            crates/fno-app/target/aarch64-apple-darwin/release/fno-app \
-            crates/fno-app/target/x86_64-apple-darwin/release/fno-app \
+            slices/app-slice-aarch64-apple-darwin/fno-app \
+            slices/app-slice-x86_64-apple-darwin/fno-app \
             -output crates/fno-app/target/release/fno-app
+          chmod +x crates/fno-app/target/release/fno-app
 
       - name: Assemble fno-app.app
         shell: bash

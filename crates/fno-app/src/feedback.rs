@@ -75,6 +75,9 @@ impl Root {
     /// taken it. Focus moving in between changes nothing. The draft leaves
     /// the composer only after the pane resolved, so a refused send keeps it.
     pub(super) fn submit_chat(&mut self, cx: &mut Context<Self>) {
+        if self.refuse_remote_action(cx) {
+            return;
+        }
         if self.chat.closed.is_some() {
             return;
         }
