@@ -23,7 +23,7 @@ It does not reimplement worktree mechanics; it sequences pieces that already exi
 Init prints an orientation report. A start that reuses a manifest prints the same report: the caller's own claim, a successor and a child rebind. Its last lines tell the session what to do.
 
 - `tests:` follows the repo. When the cargo config routes rustc through the fno wrapper, or `build.agent_freeze` is set, the line says that CI runs the cargo tests.
-- `plan:` names the bound plan and the `status:` of its frontmatter.
+- `plan:` names the bound plan and its status, as `fno do plan rung` reads it. A plan that reads `idea` or `design` owes a ready plan first.
 - `rules:` appears only in a tree that holds a live session on the node.
 - `owed:` lists what is still open: Step 0, a ready plan, premise verdicts, open unknowns, and the PR with green CI and a review. The plan gaps come from the functions that `fno do pr create` refuses on. The line reads no network, so an open PR shows as its number.
 - `next:` names one action. A fact that cannot be read prints `unknown` with the command that reads it.

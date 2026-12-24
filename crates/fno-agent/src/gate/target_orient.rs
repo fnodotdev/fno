@@ -446,7 +446,12 @@ fn path_token_re() -> &'static Regex {
 enum PlanRead {
     Absent,
     Unreadable(String),
-    Bound { path: String, text: String },
+    Bound {
+        path: String,
+        text: String,
+        /// The one classifier's answer, never a second read of the frontmatter.
+        rung: &'static str,
+    },
 }
 
 fn read_plan(bound: Result<Option<String>, Unread>) -> PlanRead {
@@ -459,31 +464,24 @@ fn read_plan(bound: Result<Option<String>, Unread>) -> PlanRead {
     };
     let file_part = path.split('#').next().unwrap_or(&path);
     match std::fs::read_to_string(file_part) {
-        Ok(text) => PlanRead::Bound { path, text },
+        Ok(text) => PlanRead::Bound {
+            rung: crate::backlog_ready::plan_rung(
+                &serde_json::json!({ "plan_path": path, "cwd": "." }),
+            ),
+            path,
+            text,
+        },
         Err(exc) => PlanRead::Unreadable(exc.to_string()),
     }
 }
 
-/// The `status:` of the plan's frontmatter.
-fn plan_status(text: &str) -> Option<&str> {
-    let mut lines = text.lines();
-    if lines.next()?.trim_end() != "---" {
-        return None;
-    }
-    lines
-        .take_while(|l| l.trim_end() != "---")
-        .find_map(|l| l.strip_prefix("status:"))
-        .map(|v| v.trim().trim_matches(['"', '\'']))
-        .filter(|v| !v.is_empty())
-}
-
 fn plan_line(plan: &PlanRead, project_root: &Path) -> String {
-    let (path, text) = match plan {
+    let (path, text, rung) = match plan {
         PlanRead::Absent => return "none (no plan bound)".to_string(),
         PlanRead::Unreadable(why) => return format!("unknown (plan unreadable: {why})"),
-        PlanRead::Bound { path, text } => (path, text),
+        PlanRead::Bound { path, text, rung } => (path, text, rung),
     };
-    let head = format!("{path} (status: {})", plan_status(text).unwrap_or("none"));
+    let head = format!("{path} (status: {rung})");
     let mut seen: Vec<String> = Vec::new();
     for cap in path_token_re().captures_iter(text) {
         let token = cap[1].to_string();
@@ -1217,7 +1215,7 @@ fn owed_and_next(start: &Start) -> (String, String) {
             owed.push("unknown plan gaps | resolve: open the bound plan".into());
             plan_step = Some("find the bound plan, because it could not be read".into());
         }
-        PlanRead::Bound { path, text } => {
+        PlanRead::Bound { path, text, rung } => {
             let open = crate::pr_create::open_unknowns(text).len();
             if crate::pr_create::premises_missing(text) {
                 owed.push("premise verdicts".into());
@@ -1230,7 +1228,7 @@ fn owed_and_next(start: &Start) -> (String, String) {
                 owed.push(format!("{open} open unknowns in the plan"));
                 plan_step = plan_step.or(Some("settle the open unknowns in the plan".into()));
             }
-            if plan_status(text) == Some("design") {
+            if matches!(*rung, "idea" | "design") {
                 owed.push("a ready plan".into());
                 plan_step = Some(format!("run the fno:blueprint skill on {path}"));
             }

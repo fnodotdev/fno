@@ -10,10 +10,11 @@ fn row(status: &str, pr: Option<i64>) -> RowRead {
     }))
 }
 
-fn plan(status: &str, body: &str) -> PlanRead {
+fn plan(rung: &'static str, body: &str) -> PlanRead {
     PlanRead::Bound {
         path: "plans/a.md".into(),
-        text: format!("---\nstatus: {status}\ncreated: 2026-12-24\n---\n# Plan\n{body}"),
+        text: format!("---\ncreated: 2026-12-24\n---\n# Plan\n{body}"),
+        rung,
     }
 }
 
