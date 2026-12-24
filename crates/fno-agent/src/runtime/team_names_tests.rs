@@ -319,11 +319,11 @@ fn the_checkin_naming_and_theme_flows() {
         let tmp = tempfile::TempDir::new().unwrap();
         let store = store_path(tmp.path());
         let registry = registry_path(tmp.path());
-        let check_in = |name: Option<&str>| {
+        let check_in = || {
             apply_team_naming(
                 &store,
                 &registry,
-                name,
+                None,
                 None,
                 Some("fleet ops"),
                 Some(2),
@@ -344,7 +344,7 @@ fn the_checkin_naming_and_theme_flows() {
                 team_row("valentina", "x-bbbb", 2, "sess-v"),
             ]),
         );
-        let err = check_in(None).unwrap_err();
+        let err = check_in().unwrap_err();
         assert!(
             err.contains("sess-v") && err.contains("--name gus") && !err.contains("redraw"),
             "{err}"
@@ -355,7 +355,7 @@ fn the_checkin_naming_and_theme_flows() {
             tmp.path(),
             json!([team_row("lead-b", "x-aaaa", 2, "sess-b")]),
         );
-        check_in(None).unwrap();
+        check_in().unwrap();
         assert_eq!(theme_for(&store, "x-aaaa").as_deref(), Some("fleet ops"));
     }
 
