@@ -426,11 +426,55 @@ fn the_bare_app_refusal_names_every_word_and_a_guide_that_answers() {
         assert!(refusal.contains(word), "the refusal lacks {word}");
         assert!(text.contains(word), "the guide lacks {word}");
     }
+}
 
-    // The words after `whoami` reach its render: a flag and a leaf.
-    let json = run(bin, &["whoami", "--json"]);
-    let parsed: Result<serde_json::Value, _> = serde_json::from_slice(&json.stdout);
-    assert!(parsed.is_ok_and(|v| v.is_object()));
-    let status = run(bin, &["whoami", "status", "--help"]);
-    assert!(String::from_utf8_lossy(&status.stdout).starts_with("Usage: fno whoami status"));
+/// Every session start names these four. The words after `whoami` must reach
+/// its render through the front door, which runs itself again on the way.
+#[test]
+fn whoami_guide_status_and_json_reach_their_render() {
+    let bin = env!("CARGO_BIN_EXE_fno");
+    let out = |args: &[&str]| {
+        let out = run(bin, args);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "fno {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    // The whole guide, its topic index, and no turn receipt after them.
+    let guide = out(&["whoami", "guide"]);
+    let (body, index) = guide
+        .split_once("\nTopics: fno whoami guide <topic>\n")
+        .expect("the topic index");
+    let topics: Vec<&str> = index
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert_eq!(topics.len(), body.matches("\n## ").count(), "{index}");
+    assert!(topics.contains(&"mail"), "{index}");
+    // One topic is one section of it.
+    let mail = out(&["whoami", "guide", "mail"]);
+    assert!(mail.starts_with("## Mail\n"), "{mail}");
+    assert_eq!(mail.matches("\n## ").count(), 0);
+    assert!(body.contains(mail.trim_end()));
+
+    // Only status carries the events tail, with the flag on either side.
+    for (args, is_status) in [
+        (&["whoami", "--json"][..], false),
+        (&["-J", "whoami"][..], false),
+        (&["whoami", "status", "--json"][..], true),
+        (&["-J", "whoami", "status"][..], true),
+    ] {
+        let json: serde_json::Value = serde_json::from_str(&out(args)).expect("a JSON object");
+        assert!(json.pointer("/project_root").is_some(), "{args:?}");
+        assert_eq!(
+            json.pointer("/events_tail").is_some(),
+            is_status,
+            "{args:?}"
+        );
+    }
+    assert!(out(&["whoami", "status", "--help"]).starts_with("Usage: fno whoami status"));
 }
