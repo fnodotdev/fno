@@ -252,20 +252,45 @@ where
             plan_file = Path::new(cwd).join(plan_file);
         }
     }
-    let text = match std::fs::read_to_string(&plan_file) {
-        Ok(t) => t,
-        // Fail closed: an unreadable plan cannot prove its promises, and the
-        // old skip read as a clean pass on the daemon close path.
-        Err(e) => {
-            return PromiseVerdict {
-                outcome: PromiseOutcome::Unmet,
-                reason: Some(format!(
-                    "{node_id}: promise gate cannot read plan {plan_clean} ({e}); \
-                     the plan's promises are unverified. Restore the plan or close \
-                     with --force --reason."
-                )),
-                warning: None,
-            };
+    // The literal path first (through a plan directory's `00-INDEX.md`
+    // entry point too), else the same name in this machine's own plans
+    // folder - the one lookup `merge_architect`'s architect gate shares
+    // (a node bound on another machine names a path only that machine
+    // has, but every plan lands under one `plans/` folder).
+    let text = match crate::plans_path::read_plan_entry(&plan_file) {
+        Some((t, _)) => t,
+        None => {
+            let anchor = cwd.map(Path::new).unwrap_or_else(|| Path::new("."));
+            match crate::plans_path::resolve_plan_fallback(plan_path, &plan_file, anchor) {
+                Some((t, used)) => {
+                    eprintln!(
+                        "fno backlog done: {node_id}'s bound plan unreadable at {}; using \
+                         {} found by name in the project's plans folder",
+                        plan_file.display(),
+                        used.display()
+                    );
+                    t
+                }
+                // Fail closed: an unreadable plan cannot prove its promises,
+                // and the old skip read as a clean pass on the daemon close
+                // path.
+                None => {
+                    return PromiseVerdict {
+                        outcome: PromiseOutcome::Unmet,
+                        reason: Some(format!(
+                            "{node_id}: promise gate cannot read plan {plan_clean}, and \
+                             the project's plans folder has no {} by that name; the \
+                             plan's promises are unverified. Restore the plan or close \
+                             with --force --reason.",
+                            Path::new(plan_clean)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                        )),
+                        warning: None,
+                    };
+                }
+            }
         }
     };
 

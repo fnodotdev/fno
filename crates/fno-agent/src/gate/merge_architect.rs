@@ -152,55 +152,40 @@ fn record_path(cwd: &Path, repo: &str, pr: u64, head: &str, plan_sha: &str) -> P
         .join(format!("{}.json", blake3::hash(key.as_bytes()).to_hex()))
 }
 
-/// Plan file names too generic to trust alone: a real plan uses one of
-/// these inside a dedicated subfolder (the multi-plan `00-INDEX.md`
-/// convention, or an older `<topic>/plan.md` layout), so matching the bare
-/// name by itself risks silently judging against an unrelated plan that
-/// happens to share it. The subfolder-qualified candidate below still
-/// finds these; only the bare-name fallback skips them.
-const GENERIC_PLAN_NAMES: &[&str] = &["plan.md", "00-index.md", "index.md", "readme.md"];
-
 /// The bound plan's text and the file it actually came from: the literal
-/// recorded path if readable (its `#anchor` stripped, matching every other
-/// `plan_path` reader), else the same name inside this project's own plans
-/// folder - first qualified by its parent folder name (a folder-shaped
-/// plan's `<topic>/plan.md` shape), then the bare name alone when that name
-/// is not one of [`GENERIC_PLAN_NAMES`]. A node bound on another machine
-/// names a path only that machine has, but every plan lands under one
-/// `plans/` folder, so the name (and a folder-shaped plan's parent) is the
-/// portable part. `None` when nothing above holds a readable file. The one
-/// lookup both of this file's plan readers share.
+/// recorded path if readable (through [`crate::plans_path::read_plan_entry`],
+/// its `#anchor` stripped first), else [`crate::plans_path::resolve_plan_fallback`]'s
+/// same-name match inside this project's own plans folder. A node bound on
+/// another machine names a path only that machine has, but every plan
+/// lands under one `plans/` folder, so the name (and a folder-shaped
+/// plan's parent) is the portable part. `None` when nothing holds a
+/// readable file. The one lookup both of this file's plan readers share -
+/// and the one `fno backlog done`'s promise gate shares too
+/// (`backlog::promise`).
 fn resolve_plan_file(raw: &str, root: &Path) -> Option<(String, PathBuf)> {
-    let raw = raw.split('#').next().unwrap_or(raw);
-    let literal = root.join(raw);
-    if let Ok(text) = std::fs::read_to_string(&literal) {
-        return Some((text, literal));
+    let bare = raw.split('#').next().unwrap_or(raw);
+    let literal = root.join(bare);
+    if let Some(found) = crate::plans_path::read_plan_entry(&literal) {
+        return Some(found);
     }
-    let path = Path::new(raw);
-    let name = path.file_name()?;
-    let plans_dir = crate::plans_path::plans_content_dir(root)?;
-    if let Some(parent_name) = path.parent().and_then(Path::file_name) {
-        let nested = plans_dir.join(parent_name).join(name);
-        if nested != literal {
-            if let Ok(text) = std::fs::read_to_string(&nested) {
-                return Some((text, nested));
-            }
-        }
-    }
-    let lname = name.to_string_lossy();
-    if GENERIC_PLAN_NAMES
-        .iter()
-        .any(|g| lname.eq_ignore_ascii_case(g))
-    {
-        return None;
-    }
-    let local = plans_dir.join(name);
-    if local == literal {
-        return None;
-    }
-    std::fs::read_to_string(&local)
-        .ok()
-        .map(|text| (text, local))
+    crate::plans_path::resolve_plan_fallback(raw, &literal, root)
+}
+
+/// The text `gather`'s plan read emits when [`resolve_plan_file`] finds
+/// nothing: the one producer of [`PLAN_UNAVAILABLE`]-prefixed text, so a
+/// test that proves `warning_blocker`'s classification proves it against
+/// the real function `gather` calls, never a hand-typed guess at its words.
+fn plan_unavailable(raw: &str, root: &Path) -> String {
+    let bare = raw.split('#').next().unwrap_or(raw);
+    format!(
+        "{PLAN_UNAVAILABLE}: {} is unreadable, and the project's plans \
+         folder has no {} by that name",
+        root.join(bare).display(),
+        Path::new(bare)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    )
 }
 
 /// The bound plan body's blake3, read through the same lookup `gather`
@@ -435,17 +420,8 @@ fn gather<P: Probes>(
     // Display only: resolve_plan_file strips the same anchor itself before
     // either lookup, so this must match what it actually tried.
     let bare = path.split('#').next().unwrap_or(path);
-    let (plan, used) = resolve_plan_file(path, &root).ok_or_else(|| {
-        format!(
-            "{PLAN_UNAVAILABLE}: {} is unreadable, and the project's plans \
-             folder has no {} by that name",
-            root.join(bare).display(),
-            Path::new(bare)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        )
-    })?;
+    let (plan, used) =
+        resolve_plan_file(path, &root).ok_or_else(|| plan_unavailable(path, &root))?;
     if used != root.join(bare) {
         eprintln!(
             "merge architect: bound plan unreadable at {}; judging against {} \

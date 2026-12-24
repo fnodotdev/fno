@@ -83,6 +83,31 @@ fn plan_promise_gate_reads_or_fails_closed() {
     assert!(reason.contains("Malformed frontmatter"), "{reason}");
 }
 
+#[test]
+fn the_promise_gate_finds_a_dangling_plan_by_name_in_the_project_plans_folder() {
+    // The same fault, and the same remedy, as the merge gate's architect
+    // reader: a node's bound plan_path names a path only the writing
+    // machine has, but every plan lands under one `plans/` folder.
+    let dir = tempfile::tempdir().unwrap();
+    let plans = dir.path().join("plans");
+    std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+    std::fs::create_dir_all(&plans).unwrap();
+    std::fs::write(
+        dir.path().join(".claude/settings.local.json"),
+        serde_json::to_vec(&serde_json::json!({"plansDirectory": plans.to_string_lossy()}))
+            .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(plans.join("x-ac99.md"), "---\ntitle: t\n---\nbody\n").unwrap();
+    let node = serde_json::json!({
+        "id": "ab-1234abcd",
+        "status": "in_progress",
+        "plan_path": "/Users/other-machine/.fno/spaces/foo/plans/x-ac99.md",
+    });
+    let v = resolve_promise_evidence(&node, dir.path().to_str(), &[], None);
+    assert!(v.satisfied(), "{:?}", v.reason);
+}
+
 fn verdict(outcome: PromiseOutcome) -> PromiseVerdict {
     PromiseVerdict {
         outcome,

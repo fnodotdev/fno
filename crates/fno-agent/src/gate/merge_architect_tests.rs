@@ -421,6 +421,37 @@ fn a_plan_absent_everywhere_holds_the_merge_unless_a_head_grant_clears_it() {
 }
 
 #[test]
+fn plan_sha_at_reads_a_plan_directorys_00_index_entry_point() {
+    let (dir, _plans) = plans_fixture();
+    let plan_dir = dir.path().join("multi-wave-plan");
+    std::fs::create_dir_all(&plan_dir).unwrap();
+    let body = "## Acceptance Criteria\n**AC1-HP:** A folder-shaped multi-wave plan.\n";
+    std::fs::write(plan_dir.join("00-INDEX.md"), body).unwrap();
+    // target_init::resolve_plan_pointer binds a plan directory itself, not
+    // its 00-INDEX.md file.
+    let node = json!({"plan_path": "multi-wave-plan"});
+    assert_eq!(
+        plan_sha_at(dir.path(), &node),
+        blake3::hash(body.as_bytes()).to_hex().to_string(),
+        "a plan directory's literal path must read through its 00-INDEX.md entry point"
+    );
+}
+
+#[test]
+fn a_plan_absent_everywhere_produces_the_real_text_gather_would_emit() {
+    let (dir, _plans) = plans_fixture();
+    let raw = "/Users/other-machine/.fno/spaces/foo/plans/gone.md";
+    assert!(resolve_plan_file(raw, dir.path()).is_none());
+    // The same function gather() calls to build its error, not a
+    // hand-typed guess at its words: this proves warning_blocker actually
+    // classifies what gather would really produce.
+    let text = plan_unavailable(raw, dir.path());
+    let blocker = warning_blocker(text, || false);
+    assert_eq!(blocker.code, "architect_plan_missing");
+    assert!(holds(&blocker));
+}
+
+#[test]
 #[ignore = "manual calibration uses live PR evidence and twelve bounded model judgments"]
 fn live_calibration() {
     std::env::var_os("FNO_BIN").expect("declare the installed fno front door for live calibration");
