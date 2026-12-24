@@ -88,7 +88,7 @@ const HINTS: [&str; 3] = ["? for shortcuts", "← for agents", " to view"];
 /// `›`. codex draws a rule above and below it, or only shades it when it knows
 /// the colors of the terminal. Then a hint under it is the one thing to cut: an
 /// unknown one stays in the text, and nothing that a person typed gets lost.
-fn composer_rows<'a>(screen: &'a str) -> Option<Vec<&'a str>> {
+fn composer_rows(screen: &str) -> Option<Vec<&str>> {
     let rows: Vec<&str> = screen.lines().map(str::trim_end).collect();
     let start = rows.iter().rposition(|row| row.starts_with('›'))?;
     let is_rule = |row: &&str| row.starts_with("───");
