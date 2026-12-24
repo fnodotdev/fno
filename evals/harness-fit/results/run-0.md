@@ -164,6 +164,9 @@ This is Amendment 19's `footnote-think` arm: the same 89 tasks, with thinking on
 - Setting: `glm-5.3-flash` on the z.ai Anthropic endpoint, `thinking: adaptive`, no effort field, output cap 32,000.
 - Run: 2026-12-24, 12:13Z to 18:44Z, 6 h 31 min, 4 trials at once. No setting changed during the run.
 - Smokes before it: opencode 1.19.6 reached the endpoint and was graded. The footnote smoke showed thinking, 4 tool calls and a graded result.
+- Build: the footnote source at that sha, in an amd64 `rust:1-bookworm` container with `musl-tools`. The command was `cargo install --locked --path <source> --target x86_64-unknown-linux-musl`.
+- Workspace: the binary sits at `$WS/bin/linux-amd64-0ef7ca7/footnote`. Copy `run/footnote_agent.py` into `$WS`. `setup-imac.sh` does neither step.
+- Order: `launch.py smoke footnote-think`, then `loadguard.sh harness-fit-run0-footnote-think`, then `launch.py full footnote-think`.
 
 | Arm | Trials | Graded | Passed | Rate | 95% interval | Excluded (1302) | Median trial minutes |
 |---|---|---|---|---|---|---|---|
@@ -212,7 +215,8 @@ Footnote with thinking on minus the other arm, in points, over the tasks both gr
 | footnote (thinking off) | 89 | 9 | 12 | -3.4 | -13.5 to +6.7 |
 
 - The opencode interval does not hold zero. The other four do.
-- Turning thinking on did not raise footnote's pass count: 44 against 47, inside noise. Wrong answers fell from 27 to 14, and failed timeouts rose from 15 to 30.
+- The thinking-on arm passed 44 and the thinking-off arm 47, inside noise. The binary and the date changed too, so thinking is not the only cause.
+- Wrong answers fell from 27 to 14, and failed timeouts rose from 15 to 30.
 
 ### Tokens, dollars and time
 
@@ -220,6 +224,7 @@ Footnote with thinking on minus the other arm, in points, over the tasks both gr
 |---|---|---|---|---|---|---|
 | footnote (thinking on) | 60,906,993 | 54,019,008 | 4,353,127 | 4.83 | 0.110 | 0 |
 
+- Tokens and dollars are a floor. A reply still in flight at a timeout records no usage.
 - Recorded dollars per pass: footnote off 0.040 (a floor), pi 0.043, opencode 0.046, terminus-2 0.053, claude-code 0.074.
 - Median agent time was 15.0 minutes. Median trial minutes of the recorded arms: footnote off 4.1, pi 7.5, opencode 10.2, claude-code 13.7, terminus-2 15.5.
 - The run stayed under its 10 USD ceiling. The smokes and the effort probe added cents.

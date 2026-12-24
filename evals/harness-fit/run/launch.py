@@ -221,7 +221,11 @@ def run(mode: str, arm: str, k: int = 1) -> int:
             return 3
     if mode == "full" and arm == "footnote-think":
         limit = manifest["amendment_19"]["ceiling_usd"]
-        projected = job_cost(RUNS / f"harness-fit-smoke2-{arm}" / "result.json", prices) * TASKS
+        smoke = RUNS / f"harness-fit-smoke2-{arm}" / "result.json"
+        if not smoke.exists():
+            print(f"STOP: no smoke result; run smoke {arm} first")
+            return 3
+        projected = job_cost(smoke, prices) * TASKS
         print(f"run ceiling check: smoke cost times {TASKS} is {projected:.2f} vs {limit:.2f}")
         if projected >= limit:
             print(f"STOP: {arm} not started")
