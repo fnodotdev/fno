@@ -318,12 +318,12 @@ fn tracked_wrap(addition: &str) -> String {
 /// already-taught session pays no extra read. `compacted` forces due the
 /// way the stub's own `preamble_due_now` does: opencode, pi and agy
 /// transcripts carry no boundary shape the stamp could read otherwise.
-/// Stamps taught only when the choice has settled AND delivered (On, or Off
-/// with a governed session), never on Unreadable. Either an unsettled Off or
-/// an unresolved Unreadable leaves the stamp alone, so a session that starts
-/// untracked and later turns governed or tracked, or whose broken config
-/// gets fixed mid-session, still gets the section then, instead of finding
-/// the stamp already spent on a state that has since moved on.
+/// Stamps taught on anything but an undelivered Off: an Off that delivered
+/// nothing leaves the stamp alone, so a session that starts untracked and
+/// later turns governed still gets the section then, instead of finding the
+/// stamp already spent on nothing. Unreadable DOES stamp even though
+/// nothing settled, to bound the cost of a repeated read from this same
+/// leg on every UserPromptSubmit, not only SessionStart.
 fn tracked_section(
     root: &Path,
     harness: &str,
@@ -360,15 +360,20 @@ fn tracked_section(
     let governed = crate::backlog::tracking::governed(home.root(), harness, sid, &cwd);
     let guide = std::fs::read_to_string(root.join(crate::whoami::GUIDE_REL)).unwrap_or_default();
     let addition = tracked_addition(&choice, governed, &guide);
-    // Stamp only on a SETTLED choice that actually delivered: On always
-    // qualifies, Off qualifies only when governed delivered it. Unreadable
-    // never stamps, governed or not - the read itself is unresolved, and a
-    // stamp here would block the correct delivery once the config is fixed,
-    // the same failure class finding 1 named for Off.
+    // Stamp on anything but an undelivered Off: On and Unreadable always
+    // stamp, Off only when governed delivered it. An undelivered Off must
+    // not stamp - a later governed escalation needs this read to run again
+    // (finding 1). Unreadable DOES stamp even though nothing settled: this
+    // leg is reachable from every UserPromptSubmit in a joined session, not
+    // only SessionStart, so leaving it due would re-run chosen()/governed()
+    // (a possible SQLite open) and re-inject the warning, or the whole
+    // section when governed, on every single prompt for the rest of the
+    // session. The cost of that outweighs catching a same-session fix of a
+    // broken config file; either way the next compaction re-arms it.
     let settled_delivery = match choice {
         crate::backlog::tracking::Choice::On => true,
         crate::backlog::tracking::Choice::Off => governed,
-        crate::backlog::tracking::Choice::Unreadable(_) => false,
+        crate::backlog::tracking::Choice::Unreadable(_) => true,
     };
     if settled_delivery {
         crate::mail_teach::lesson_due_at(
