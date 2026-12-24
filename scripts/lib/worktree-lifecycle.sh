@@ -31,6 +31,13 @@ if [[ -f "${_WT_LIFECYCLE_DIR}/git-common-dir.sh" ]]; then
 else
     fno_git_common_dir() { :; }
 fi
+if [[ -f "${_WT_LIFECYCLE_DIR}/own-git.sh" ]]; then
+    # shellcheck source=/dev/null
+    source "${_WT_LIFECYCLE_DIR}/own-git.sh"
+else
+    # Plain git's status reports a nested repository by itself.
+    fno_nested_repos() { :; }
+fi
 if [[ -f "${_WT_LIFECYCLE_DIR}/worktree-reapable.sh" ]]; then
     # shellcheck source=/dev/null
     source "${_WT_LIFECYCLE_DIR}/worktree-reapable.sh"
@@ -43,7 +50,7 @@ else
         # A git that ERRORS also blocks here; an empty porcelain from a failed
         # command is not a clean tree.
         local out rc=0 reason=dirty
-        out="$(git -C "${1:-}" status --porcelain 2>/dev/null)" || rc=$?
+        out="$(git -C "${1:-}" status --porcelain 2>/dev/null && fno_nested_repos "${1:-}" 2>/dev/null)" || rc=$?
         if [[ "$rc" -eq 0 && -z "$out" ]]; then
             WT_REAPABLE_LINE="reapable=yes reason=clean recoverable_deletions=0"
             return 0
