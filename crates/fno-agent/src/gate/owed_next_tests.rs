@@ -1,5 +1,6 @@
 use super::{
-    owed_and_next, plan_line, refused_lines, tests_line, NodeRow, PlanRead, RowRead, Start, Unread,
+    names_a_file, owed_and_next, path_line, plan_line, refused_lines, tests_line, NodeRow,
+    PlanRead, RowRead, Start, Unread,
 };
 
 fn row(status: &str, pr: Option<i64>) -> RowRead {
@@ -106,6 +107,10 @@ fn each_start_says_what_is_owed_and_one_next_action() {
             held,
             advisory: false,
             stale,
+            special_mode: false,
+            sized_up: false,
+            takeover: false,
+            names_a_file: false,
         };
         let got = owed_and_next(&start);
         assert!(got.0.contains(owed), "{name}: owed {:?}", got.0);
@@ -141,4 +146,122 @@ fn the_tests_line_follows_the_cargo_wrapper_and_the_plan_line_names_the_plan() {
         line,
         "plans/a.md (status: ready); 1 paths: 0 present, 1 stale-reference"
     );
+}
+
+/// The short path needs every fact. Each row breaks one, and the receipt names
+/// it. A row that cannot be read is a reason too.
+#[test]
+fn only_a_small_and_fully_specified_node_takes_the_short_path() {
+    let node = |edit: fn(&mut NodeRow)| -> RowRead {
+        let mut row = NodeRow {
+            status: Some("in_progress".into()),
+            size: Some("S".into()),
+            difficulty: Some("low".into()),
+            done_means: Some("the command prints the count".into()),
+            ..NodeRow::default()
+        };
+        edit(&mut row);
+        Ok(Some(row))
+    };
+    let same = || node(|_| ());
+    let ready = || plan("ready", "## Premises\n- a\n");
+    let start = |row: &RowRead, plan: &PlanRead, edit: fn(&mut Start)| {
+        let mut start = Start {
+            node: Some("x-aaaa"),
+            row,
+            plan,
+            held: true,
+            advisory: false,
+            stale: false,
+            special_mode: false,
+            sized_up: false,
+            takeover: false,
+            names_a_file: true,
+        };
+        edit(&mut start);
+        (path_line(&start), owed_and_next(&start).1)
+    };
+
+    assert!(start(&same(), &ready(), |_| ()).0.starts_with("small: "));
+    let (path, next) = start(&same(), &PlanRead::Absent, |_| ());
+    assert!(path.contains("references/small-path.md"), "{path}");
+    assert!(next.contains("fno backlog note x-aaaa"), "{next}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let waves = dir.path().join("waves.md");
+    let text = "---\ncreated: 2026-12-24\n---\n## Premises\n- a\n## Execution Strategy\n\
+```yaml\nexecution_mode: sequential\nwaves:\n  - wave: 1\n    tasks: ['1.1']\n  - wave: 2\n    \
+tasks: ['2.1']\ntasks:\n  - id: '1.1'\n    title: a\n  - id: '2.1'\n    title: b\n```\n";
+    std::fs::write(&waves, text).unwrap();
+    assert_eq!(crate::wave::declared_wave_count(&waves), Some(2));
+    let two_waves = PlanRead::Bound {
+        path: waves.to_string_lossy().into_owned(),
+        text: text.into(),
+        rung: "ready",
+    };
+
+    let unread: RowRead = Err(Unread("locked".into()));
+    let rows: Vec<(&str, RowRead, PlanRead)> = vec![
+        ("could not be read", unread, ready()),
+        ("size is not S", node(|r| r.size = None), ready()),
+        (
+            "size is not S",
+            node(|r| r.size = Some("M".into())),
+            ready(),
+        ),
+        (
+            "difficulty is high",
+            node(|r| r.difficulty = Some("high".into())),
+            ready(),
+        ),
+        ("PR #7", node(|r| r.pr_number = Some(7)), ready()),
+        (
+            "no acceptance criteria",
+            node(|r| r.done_means = Some(" ".into())),
+            ready(),
+        ),
+        (
+            "plan could not be read",
+            same(),
+            PlanRead::Unreadable("gone".into()),
+        ),
+        ("plan is not ready", same(), plan("design", "")),
+        ("more than one wave", same(), two_waves),
+        (
+            "waves could not be read",
+            same(),
+            plan("ready", "## Execution Strategy\n```yaml\nwaves: [\n```\n"),
+        ),
+        (
+            "open unknowns",
+            same(),
+            plan("ready", "## Unknowns\n- [ ] one\n"),
+        ),
+    ];
+    for (reason, row, plan) in &rows {
+        let (path, _) = start(row, plan, |_| ());
+        assert!(path.starts_with("full, because "), "{reason}: {path}");
+        assert!(path.contains(reason), "{reason}: {path}");
+    }
+    let edits: [(&str, fn(&mut Start)); 6] = [
+        ("does not hold", |s| s.held = false),
+        ("sized above S", |s| s.sized_up = true),
+        ("run mode", |s| s.special_mode = true),
+        ("blocker landed", |s| s.stale = true),
+        ("another session", |s| s.takeover = true),
+        ("no file", |s| s.names_a_file = false),
+    ];
+    for (reason, edit) in edits {
+        // With no plan, the full path sends the session to the full reference.
+        let (path, next) = start(&same(), &PlanRead::Absent, edit);
+        assert!(path.starts_with("full, because "), "{reason}: {path}");
+        assert!(path.contains(reason), "{reason}: {path}");
+        assert!(!next.contains("backlog note"), "{reason}: {next}");
+    }
+
+    std::fs::create_dir(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/a.rs"), "").unwrap();
+    assert!(names_a_file("Fix src/a.rs:12, e.g. the loop.", dir.path()));
+    assert!(names_a_file("edit `src/a.rs`.", dir.path()));
+    assert!(!names_a_file("edit src/gone.rs or v0.0.23", dir.path()));
 }

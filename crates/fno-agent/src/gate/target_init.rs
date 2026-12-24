@@ -712,7 +712,10 @@ pub(crate) fn git_toplevel(cwd: &Path) -> Option<PathBuf> {
 /// non-fatal, exactly like the Python twin it replaces.
 fn print_orientation_report(cwd: &Path) {
     let root = repo_root_of(cwd).unwrap_or_else(|| cwd.to_path_buf());
-    println!("{}", crate::target_orient::report(&root));
+    println!(
+        "{}",
+        crate::target_orient::report(&root, crate::target_orient::Entry::Own)
+    );
 }
 
 /// The started-row journal: one ledger row per successful init, so a

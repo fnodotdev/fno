@@ -9,6 +9,7 @@
 # References marked "on <word>" count only through when:.
 Bound plan, start	skills/target/SKILL.md phase:start
 Bound plan, all phases	skills/target/SKILL.md phase:* skip:docs
+Small node, all phases	skills/target/SKILL.md skills/target/references/small-path.md
 Stale plan, all phases	skills/target/SKILL.md phase:* skip:docs when:STALE
 New idea	skills/blueprint/SKILL.md skills/blueprint/references/blueprint-gates.md skills/blueprint/references/quick-template.md skills/blueprint/references/answerer-enumeration.md skills/blueprint/references/product-lenses.md skills/blueprint/references/discovery-gate.md
 Review	skills/review/SKILL.md skills/review/references/single-lane.md
