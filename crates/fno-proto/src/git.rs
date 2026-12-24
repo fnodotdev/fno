@@ -1,16 +1,18 @@
 //! The one way fno starts git. Every crate that runs git takes its command from
 //! here, so all of them read a repository under the same settings.
 
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The settings travel in the environment, so an argument list stays as its
 /// caller wrote it. git older than 2.31 does not read them there.
-const SETTINGS: [(&str, &str); 3] = [
+const SETTINGS: [(&str, &str); 4] = [
     ("core.fsmonitor", "false"),
     ("safe.bareRepository", "explicit"),
     ("diff.ignoreSubmodules", "dirty"),
+    ("fetch.recurseSubmodules", "false"),
 ];
 
 /// The variables that name a repository in place of the working directory.
@@ -97,21 +99,102 @@ fn tool(
 
 /// Give `command`, which works on the repository at `dir`, the settings.
 fn settle(command: &mut Command, dir: &Path, env: &dyn Fn(&str) -> Option<OsString>) {
+    let shared = SETTINGS.map(|(key, value)| (OsString::from(key), value));
+    // A tree can name a value for one nested repository, and that one wins over
+    // the shared setting. So each of them gets the shared value by its name.
+    let named = nested_names(dir, env).into_iter().map(|name| {
+        let mut key = OsString::from("submodule.");
+        key.push(name);
+        key.push(".ignore");
+        (key, "dirty")
+    });
     // A worker's environment can hold settings of its own, so these come after.
-    let held: usize = env("GIT_CONFIG_COUNT")
+    let mut count: usize = env("GIT_CONFIG_COUNT")
         .and_then(|count| count.to_str()?.trim().parse().ok())
         .unwrap_or(0);
-    for (n, (key, value)) in SETTINGS.iter().enumerate() {
-        command.env(format!("GIT_CONFIG_KEY_{}", held + n), key);
-        command.env(format!("GIT_CONFIG_VALUE_{}", held + n), value);
+    for (key, value) in shared.into_iter().chain(named) {
+        command.env(format!("GIT_CONFIG_KEY_{count}"), key);
+        command.env(format!("GIT_CONFIG_VALUE_{count}"), value);
+        count += 1;
     }
-    command.env("GIT_CONFIG_COUNT", (held + SETTINGS.len()).to_string());
+    command.env("GIT_CONFIG_COUNT", count.to_string());
     if env("GIT_DIR").is_none() {
         let home = env("HOME").map(PathBuf::from);
         if let Some(root) = bare_root(dir, home.as_deref()) {
             command.env("GIT_DIR", root);
         }
     }
+}
+
+/// The names under which the tree at `dir` describes nested repositories. Most
+/// trees have none, and then this reads their index and starts nothing.
+fn nested_names(dir: &Path, env: &dyn Fn(&str) -> Option<OsString>) -> BTreeSet<OsString> {
+    let mut names = BTreeSet::new();
+    let top = dir.canonicalize().ok().and_then(|dir| {
+        let top = dir.ancestors().find(|dir| dir.join(".git").exists());
+        top.map(Path::to_path_buf)
+    });
+    let top = top.unwrap_or_else(|| dir.to_path_buf());
+    let git_dir = env("GIT_DIR").map(|git_dir| dir.join(git_dir));
+    let index = env("GIT_INDEX_FILE")
+        .map(|index| dir.join(index))
+        .or_else(|| Some(git_dir.or_else(|| git_dir_of(&top))?.join("index")));
+    let Some(index) = index else {
+        return names;
+    };
+    if !lists_a_repository(&index) {
+        return names;
+    }
+    let file = top.join(".gitmodules").into_os_string();
+    for source in [
+        ["--file".into(), file],
+        ["--blob".into(), ":.gitmodules".into()],
+        ["--blob".into(), "HEAD:.gitmodules".into()],
+    ] {
+        let read = Command::new("git")
+            .arg("-C")
+            .arg(&top)
+            .arg("config")
+            .args(source)
+            .args(["-z", "--name-only", "--get-regexp", r"^submodule\."])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|child| child.wait_with_output());
+        let keys = read.map(|out| out.stdout).unwrap_or_default();
+        names.extend(keys.split(|byte| *byte == 0).filter_map(|key| {
+            let key = key.strip_prefix(b"submodule.")?;
+            let end = key.iter().rposition(|byte| *byte == b'.')?;
+            Some(as_path(key.get(..end)?).into_os_string())
+        }));
+    }
+    names
+}
+
+/// Whether the index file can list a nested repository. It looks for the mode
+/// of one, so a yes can be wrong and a no is not. git can keep the entries in a
+/// second file beside the index, and that answers yes too.
+fn lists_a_repository(index: &Path) -> bool {
+    let entries = std::fs::read(index).unwrap_or_default();
+    if entries.windows(4).any(|mode| mode == [0, 0, 0xE0, 0]) {
+        return true;
+    }
+    let beside = index.parent().and_then(|folder| folder.read_dir().ok());
+    beside.into_iter().flatten().flatten().any(|file| {
+        let name = file.file_name();
+        name.as_encoded_bytes().starts_with(b"sharedindex.")
+    })
+}
+
+/// The git directory that `folder` has or points to.
+fn git_dir_of(folder: &Path) -> Option<PathBuf> {
+    let git = folder.join(".git");
+    if git.is_dir() {
+        return Some(git);
+    }
+    let text = std::fs::read_to_string(git).ok()?;
+    Some(folder.join(text.strip_prefix("gitdir:")?.trim()))
 }
 
 /// The bare repository that `dir` is in, which git reads under these settings
@@ -127,7 +210,12 @@ fn bare_root(dir: &Path, home: Option<&Path>) -> Option<PathBuf> {
             break;
         }
         if folder.join(".git").exists() {
-            return None;
+            // A folder can hold its bare repository and a `.git` file that
+            // points to it. That is the same repository and not another tree.
+            let points_to = git_dir_of(folder).and_then(|dir| dir.canonicalize().ok());
+            if root.is_none() || points_to != root {
+                return None;
+            }
         }
         if root.is_none() && is_bare_layout(folder) {
             root = Some(folder.to_path_buf());
@@ -282,6 +370,7 @@ mod tests {
             "main.git/inside",
             "beside",
             "folder",
+            "folder/.bare",
             "home/own.git",
         ] {
             let dir = scratch.0.join(folder);
