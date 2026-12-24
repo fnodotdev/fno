@@ -870,13 +870,8 @@ pub(crate) fn r_blueprint(
         skips.push(json!({ "id": null, "reason": reason }));
     }
     // A drained scope names adjacent work instead of a bare no-change beat:
-    // nothing to start, route or build here that the lead has not answered. An
-    // unread queue can hold planned work, so it is never a drained scope.
-    if let Err(error) = &undispatched_read {
-        skips.push(json!({"id": null, "reason": format!("no outside offer: {error}")}));
-    }
-    let drained = undispatched_read.is_ok()
-        && candidates.iter().all(|id| answered("/blueprint", id))
+    // nothing to start, route or build here that the lead has not answered.
+    let all_answered = candidates.iter().all(|id| answered("/blueprint", id))
         && target_ready
             .iter()
             .chain(&plan_ready)
@@ -884,6 +879,11 @@ pub(crate) fn r_blueprint(
         && seat_leads
             .iter()
             .all(|s| outside.answered.contains(&seat_command(&s.scope)));
+    // An unread queue can hold planned work, so it is never a drained scope.
+    if let (true, Err(error)) = (all_answered, &undispatched_read) {
+        skips.push(json!({"id": null, "reason": format!("no outside offer: {error}")}));
+    }
+    let drained = all_answered && undispatched_read.is_ok();
     let offers = if drained {
         let room = ceiling.saturating_sub(running);
         adjacent_offers(scope, entries, outside, &queued, floor, OFFER_LINES, room)
