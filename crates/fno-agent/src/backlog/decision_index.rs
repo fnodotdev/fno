@@ -1372,6 +1372,9 @@ mod tests {
             None,
             "a missing store is never read as no ruling"
         );
+        // A new store imports the journal beside it, so this one stands alone.
+        let seeded = tempfile::tempdir().expect("tempdir");
+        let graph = seeded.path().join("graph.json");
         crate::graph_store::seed_rows(&graph, &[]).expect("seeds the db leg");
         assert_eq!(store_names(&graph, &path, "topic-a"), Some(true));
         assert_eq!(store_names(&graph, &path, "topic-z"), Some(false));
