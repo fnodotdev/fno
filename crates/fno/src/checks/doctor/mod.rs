@@ -320,23 +320,19 @@ pub fn classify(args: &[OsString]) -> Option<Claim> {
                     return None;
                 }
                 let mut argv = vec![OsString::from("context-run"), OsString::from("--audit")];
-                let mut i = 1;
-                while i < args.len() {
-                    match args[i].to_str() {
+                let mut words = args.iter().skip(1);
+                while let Some(word) = words.next() {
+                    match word.to_str() {
                         Some("--context-audit") => {}
-                        Some("--json") | Some("-J") => argv.push(args[i].clone()),
-                        // --source and --context-budget take a value; the
-                        // audit parser reads only the space-separated form.
-                        Some("--source") | Some("--context-budget") => {
-                            argv.push(args[i].clone());
-                            if let Some(v) = args.get(i + 1) {
-                                argv.push(v.clone());
-                            }
-                            i += 1;
+                        Some("--json" | "-J" | "--delivered") => argv.push(word.clone()),
+                        // These take a value; the audit parser reads only
+                        // the space-separated form.
+                        Some("--source" | "--context-budget" | "--days" | "--until") => {
+                            argv.push(word.clone());
+                            argv.extend(words.next().cloned());
                         }
                         _ => return None,
                     }
-                    i += 1;
                 }
                 return Some(Claim::AgentsExec("fno doctor --context-audit", argv));
             }
@@ -1171,14 +1167,13 @@ mod tests {
     /// A fall-through is the front door usage refusal, exit 2.
     #[test]
     fn context_audit_is_claimed_natively() {
-        let argv: Vec<std::ffi::OsString> = ["doctor", "--context-audit", "--json"]
-            .iter()
-            .map(std::ffi::OsString::from)
-            .collect();
-        assert!(
-            super::classify(&argv).is_some(),
-            "a fall-through exits 2: the front door refuses an unclaimed argv"
-        );
+        let delivered = ["doctor", "--context-audit", "--delivered", "--days", "7"];
+        for words in [&["doctor", "--context-audit", "--json"][..], &delivered] {
+            let Some(super::Claim::AgentsExec(_, argv)) = super::classify(&os(words)) else {
+                panic!("a fall-through exits 2: the front door refuses an unclaimed argv");
+            };
+            assert!(argv.iter().skip(2).eq(os(words).iter().skip(2)));
+        }
     }
 
     /// The evals leaf claims natively now (the Python forwarder died with

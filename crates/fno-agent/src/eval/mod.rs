@@ -5,6 +5,7 @@ pub mod blueprint_judge;
 pub mod census;
 pub mod census_reads;
 pub mod context_audit;
+pub mod context_delivered;
 pub mod correction_detect;
 pub mod correction_fold;
 pub mod correction_meter;
