@@ -464,7 +464,7 @@ fn a_disabled_row_repairs_through_the_add_with_no_refresh() {
         "market_ok held, so no remove ran for the repair: {:?}",
         fake.live_calls()
     );
-    let reg = &fake.homes[&fake.live];
+    let reg = fake.homes.get(&fake.live).unwrap();
     let row = reg
         .plugins
         .iter()
