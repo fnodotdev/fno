@@ -111,7 +111,7 @@ pub(super) async fn ensure_codex_thread_handle(
         entry.sandbox_posture.as_deref(),
     );
     let config = carry.config;
-    let driver = crate::codex_thread::CodexThread::resume_with_state_dirs(
+    let mut driver = crate::codex_thread::CodexThread::resume_with_state_dirs(
         cwd,
         &session_id,
         entry.model.as_deref(),
@@ -123,6 +123,9 @@ pub(super) async fn ensure_codex_thread_handle(
     )
     .await
     .map_err(|error| format!("codex thread '{}' resume refused: {error}", entry.name))?;
+    if bounded && entry.turn_policy_source.as_deref() == Some(crate::codex_profile::IN_ROW) {
+        driver.had_profile();
+    }
     // The event narrows to its true meaning: a row that CARRIED nothing to
     // restore. A row with recorded roots got them re-applied (state_dirs
     // above), and a full-access thread needs no grant, so neither fires.

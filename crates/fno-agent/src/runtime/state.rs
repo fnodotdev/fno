@@ -1405,7 +1405,9 @@ pub struct RegistryEntry {
     /// Where the current turn's sandboxPolicy came from (schema v35):
     /// `resolved` when it echoes the server-reported posture, `requested`
     /// when the server named no sandbox and the row's recorded request was
-    /// replayed instead. Stamped at spawn, refreshed by the resume
+    /// replayed instead. `profile` when the worker runs under the bounded codex
+    /// profile, or did before: mail reads it to refuse a worker that lost the
+    /// profile. Stamped at spawn, refreshed by the resume
     /// write-back. `None` on rows that predate the column; readers show
     /// `unknown`, never a posture name and never a permission claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
