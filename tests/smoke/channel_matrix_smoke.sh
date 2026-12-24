@@ -88,7 +88,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # Fresh HOME, pristine SHELL (uv's profile edit refuses without one), no
 # inherited XDG/FNO state. Runner tool locations are captured while the full
 # PATH is still live; rows re-add only their own prerequisites.
-BASE="$(mktemp -d)"
+# Under /tmp: the macOS default temp path is too long for a unix socket.
+BASE="$(mktemp -d /tmp/row.XXXXXX)"
 BASE="$(cd "$BASE" && pwd -P)"
 trap 'rm -rf "$BASE"' EXIT
 mkdir -p "$BASE/home" "$BASE/work"
@@ -865,8 +866,9 @@ mux_up() { [ -S "$HOME/.fno/mux/smoke.sock" ]; }
 daemon_up() { pgrep -f "agent internal runtime daemon --home $HOME/"; }
 
 # Every file outside the state folder with its checksum, plus the binaries.
+# Homebrew fills its own cache when uninstall asks it about a formula.
 home_listing() {
-  (cd "$HOME" && find . -path ./.fno -prune -o -type f -exec cksum {} + && find .fno/install/bin | sort)
+  (cd "$HOME" && find . \( -path ./.fno -o -path ./Library/Caches/Homebrew \) -prune -o -type f -exec cksum {} + && find .fno/install/bin | sort)
 }
 
 # uninstall_and_check <check prefix>: uninstall, then look for leftovers with
@@ -881,7 +883,7 @@ uninstall_and_check() {
     miss "$1-exit" "rc=$RC"
   fi
   hash -r
-  left="$(find "$HOME" -path "$HOME/.fno" -prune -o \( -iname '*fno*' -o -iname '*footnote*' \) -print
+  left="$(find "$HOME" -path "$HOME/.fno" -prune -o \( -iname '*fno*' -o -iname '*footnote*' \) -print -prune
     find "$HOME/.fno/install/bin" -type f 2>/dev/null
     command -v fno fno-agent
     grep -liE 'fno|footnote' "$HOME"/.claude/settings.json "$HOME"/.claude/plugins/installed_plugins.json \
@@ -943,11 +945,12 @@ row_uninstall_reinstall() {
   if wait_until mux_up; then pass "mux-up" "a mux server is live"; else miss "mux-up" "$(tail -3 "$BASE/mux.log" | tr '\n' ' ')"; fi
   if wait_until daemon_up; then pass "daemon-up" "the daemon is live"; else miss "daemon-up" "$(tail -3 "$BASE/daemon.log" | tr '\n' ' ')"; fi
   if [ "$(uname -s)" = Darwin ]; then
-    run_capture fno inbox decisions upkeep install
-    if printf '%s' "$OUT" | grep -q '"installed"'; then
-      pass "launchd-up" "a launchd agent is loaded"
+    fno backlog groom --install-agent >"$BASE/groom.log" 2>&1
+    fno inbox decisions upkeep install >"$BASE/upkeep.log" 2>&1
+    if launchctl list | grep -q 'sh\.fno\.groom' && launchctl list | grep -q 'sh\.fno\.law-upkeep'; then
+      pass "launchd-up" "two launchd agents are loaded"
     else
-      miss "launchd-up" "rc=$RC out: $(printf '%s' "$OUT" | tail -2 | tr '\n' ' ')"
+      miss "launchd-up" "$(tail -2 "$BASE/groom.log" "$BASE/upkeep.log" | tr '\n' ' ')"
     fi
   fi
 
