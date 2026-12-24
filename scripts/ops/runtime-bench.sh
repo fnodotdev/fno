@@ -11,7 +11,7 @@
 # launchctl, the network, and every read or write in the real home.
 #
 # Run: bash scripts/ops/runtime-bench.sh --bin-dir <dir with fno and fno-agent>
-#          [--runs 10] [--window 3] [--settle 15] [--out FILE]
+#          [--runs 10] [--window 3] [--settle 15] [--out FILE] [--build-flags TEXT]
 #      bash scripts/ops/runtime-bench.sh --self-test --bin-dir <dir>
 # The fresh state matters: a daemon that ran for days holds more memory.
 # Exit: 0 measured, 1 a step failed or a process stayed, 2 usage or a refusal.
@@ -227,7 +227,7 @@ sandboxed() {
   mkdir -p "$ROOT/pair" "$ROOT/home" "$ROOT/tmp" "$ROOT/source"
   cp "$SELF" "$ROOT/bench.sh"
   local name
-  for name in fno fno-agent fno-agent-daemon fno-agent-worker; do
+  for name in fno fno-agent; do
     [[ ! -e "$BIN_DIR/$name" ]] || cp -cL "$BIN_DIR/$name" "$ROOT/pair/$name"
   done
   if [[ "$1" == measure ]] && git -C "$REPO" cat-file -e "$REV^{commit}" 2>/dev/null; then
