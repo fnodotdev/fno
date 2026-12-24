@@ -22,7 +22,7 @@ jobs:
           fetch-depth: 0
       - name: Probe
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           api="repos/${GITHUB_REPOSITORY}/git"
           made="${RUNNER_TEMP}/made"; : > "$made"
           log="${RUNNER_TEMP}/log"
