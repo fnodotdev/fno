@@ -91,7 +91,6 @@ fn claude_session() -> Session {
     )
 }
 
-#[test]
 fn a_claude_session_counts_each_part_once_per_compaction() {
     let session = claude_session();
     assert_eq!(session.compactions, 1);
@@ -122,7 +121,6 @@ fn a_claude_session_counts_each_part_once_per_compaction() {
     assert!(repeats > chars(SECRET));
 }
 
-#[test]
 fn a_codex_session_reads_its_own_shapes() {
     let item = |payload: Value| json!({"type": "response_item", "payload": payload});
     let open = |id: &str, file: &str| {
@@ -169,7 +167,6 @@ fn a_codex_session_reads_its_own_shapes() {
     assert_eq!(session.prompt_inform, None, "Codex does not name the event");
 }
 
-#[test]
 fn records_outside_the_window_are_not_counted_but_are_remembered() {
     let at = |stamp: &str| {
         let mut hook = prompt_hook();
@@ -192,7 +189,6 @@ fn records_outside_the_window_are_not_counted_but_are_remembered() {
     );
 }
 
-#[test]
 fn the_report_says_unknown_and_never_prints_a_message() {
     let store = Store {
         sessions: vec![claude_session()],
@@ -238,7 +234,6 @@ fn the_report_says_unknown_and_never_prints_a_message() {
     );
 }
 
-#[test]
 fn a_bad_flag_or_value_is_refused() {
     let args = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
     let ok = parse(&args(&[
@@ -258,4 +253,14 @@ fn a_bad_flag_or_value_is_refused() {
     ] {
         assert!(parse(&args(bad)).is_none(), "{bad:?}");
     }
+}
+
+/// The contracts share one fixture family. Each check names its own.
+#[test]
+fn delivered_text_is_counted_and_never_printed() {
+    a_claude_session_counts_each_part_once_per_compaction();
+    a_codex_session_reads_its_own_shapes();
+    records_outside_the_window_are_not_counted_but_are_remembered();
+    the_report_says_unknown_and_never_prints_a_message();
+    a_bad_flag_or_value_is_refused();
 }
