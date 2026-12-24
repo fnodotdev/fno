@@ -127,3 +127,35 @@ fn partial_passes_go_on_where_the_last_one_stopped_and_forget_no_dirty_tree() {
     assert!(clean.findings.is_empty() && clean.complete);
     assert!(task(&clean).is_empty());
 }
+
+#[test]
+fn a_slow_owner_probe_stops_at_the_deadline_and_the_unprobed_read_unknown() {
+    use std::time::{Duration, Instant};
+    let started = Instant::now();
+    let deadline = started + Duration::from_millis(120);
+    let mut skipped = 0usize;
+    let verdicts: Vec<&str> = (0..10)
+        .map(|_| {
+            let probes =
+                super::collect::probe_in_time(Instant::now() < deadline, &mut skipped, || {
+                    std::thread::sleep(Duration::from_millis(50));
+                    Vec::new()
+                });
+            owner_set_verdict(&probes, true)
+        })
+        .collect();
+    // A sleep never undershoots, so at most three probes start before the
+    // deadline. Without the check the ten probes take 500 ms.
+    let spent = started.elapsed();
+    assert!(spent < Duration::from_millis(320), "{spent:?}");
+    assert!(skipped >= 7, "{skipped} skipped");
+    let probed = verdicts.len() - skipped;
+    assert!(
+        verdicts.iter().take(probed).all(|v| *v == GONE),
+        "{verdicts:?}"
+    );
+    assert!(
+        verdicts.iter().skip(probed).all(|v| *v == OWNER_UNKNOWN),
+        "{verdicts:?}"
+    );
+}
