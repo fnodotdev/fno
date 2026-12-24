@@ -146,7 +146,7 @@ fn run_one(event: Event, name: &str, rest: &[String], raw: &str) -> i32 {
     let (code, out) = super::captured(raw, || (leg.run)(rest));
     // A Stop block is a gate, not context: it passes even on a quiet machine.
     let gate = event == Event::Stop && name != "operator-capture-nudge";
-    if !out.is_empty() && (gate || speaks_when_quiet(name) || !quiet()) {
+    if !out.is_empty() && (gate || speaks_when_quiet(name) || !crate::join_marker::quiet_here()) {
         print!("{out}");
     }
     code
@@ -156,10 +156,6 @@ fn run_one(event: Event, name: &str, rest: &[String], raw: &str) -> i32 {
 /// can join a session or print the install line.
 fn speaks_when_quiet(leg: &str) -> bool {
     matches!(leg, "session-start-using-fno" | "session-join-prompt")
-}
-
-fn quiet() -> bool {
-    crate::join_marker::quiet_hook(crate::paths::AgentsHome::from_env().root())
 }
 
 /// Every leg of `event` on its own thread under its timeout, merged.
@@ -205,7 +201,7 @@ fn run_legs(event: Event, legs: Vec<Leg>, raw: &str) -> Value {
     }
     // Every leg still ran for its side effects. Read after the legs, so a
     // prompt that joins on this turn is already heard.
-    if event != Event::Stop && quiet() {
+    if event != Event::Stop && crate::join_marker::quiet_here() {
         answers.retain(|(name, _)| speaks_when_quiet(name));
     }
     let outs: Vec<String> = answers.into_iter().map(|(_, out)| out).collect();

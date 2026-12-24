@@ -13,7 +13,7 @@ for file in "$USING_FNO" "$MAIL_SKILL"; do
   grep -Fq "Keep technical terms" "$file"
 done
 
-# The hook injects only for a joined session, or on a fresh install where no session has joined yet.
+# The hook injects only for a joined session.
 HOME_DIR="$(mktemp -d)"
 trap 'rm -rf "$HOME_DIR"' EXIT
 export FNO_AGENT_HOME="$HOME_DIR/agents" FNO_HOME="$HOME_DIR/fno"

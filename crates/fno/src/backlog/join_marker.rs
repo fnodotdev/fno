@@ -33,15 +33,27 @@ pub fn only_looks(args: &[OsString]) -> bool {
     let Some(first) = words.first() else {
         return true;
     };
-    matches!(
+    // Bare menus and help words the front door's group help does not claim.
+    let menu = matches!(
+        words.as_slice(),
+        ["backlog" | "inbox" | "mux"]
+            | ["mux", "pane"]
+            | ["backlog", "triage" | "session"]
+            | ["do", "pr" | "think"]
+            | [_, "help"]
+            | [_, "help", _]
+            | ["mux", _, "help"]
+    );
+    menu || matches!(
         *first,
         "help" | "version" | "update" | "uninstall" | "doctor" | "config" | "setup"
     ) || words.starts_with(&["do", "wizard"])
-        // These two bare menus are answered past the front door's group help.
-        || matches!(words.as_slice(), ["backlog"] | ["inbox"])
         || words.iter().enumerate().any(|(i, w)| {
             matches!(*w, "--help" | "-h" | "--version" | "-V")
-                && !(i > 0 && TEXT_FLAGS.contains(&words[i - 1]))
+                && !i
+                    .checked_sub(1)
+                    .and_then(|p| words.get(p))
+                    .is_some_and(|prev| TEXT_FLAGS.contains(prev))
         })
         || crate::group_help::classify(args).is_some()
 }
@@ -51,10 +63,7 @@ pub fn only_looks(args: &[OsString]) -> bool {
 /// an id that is not one path segment.
 pub fn join_candidate(env: &dyn Fn(&str) -> Option<String>) -> Option<(&'static str, String)> {
     let set = |k: &str| env(k).filter(|v| !v.is_empty());
-    if ["FNO_HOOK_CONTEXT", "FNO_AGENT_SELF", NO_JOIN_ENV]
-        .iter()
-        .any(|k| set(k).is_some())
-    {
+    if set("FNO_HOOK_CONTEXT").is_some() || set("FNO_AGENT_SELF").is_some() {
         return None;
     }
     if let (Some(a), Some(b)) = (set("CODEX_THREAD_ID"), set("CODEX_SESSION_ID")) {
@@ -81,6 +90,9 @@ pub fn marker_path(harness: &str, sid: &str) -> PathBuf {
 pub fn join_if_needed(args: &[OsString]) {
     if only_looks(args) {
         std::env::set_var(NO_JOIN_ENV, "1");
+        return;
+    }
+    if std::env::var_os(NO_JOIN_ENV).is_some() {
         return;
     }
     let Some((harness, sid)) = join_candidate(&|k| std::env::var(k).ok()) else {
@@ -172,6 +184,11 @@ mod tests {
             "backlog -h",
             "backlog",
             "inbox",
+            "mux",
+            "mux help",
+            "mail help",
+            "do pr",
+            "backlog triage",
             "update",
             "uninstall",
             "doctor lint style",
@@ -183,6 +200,7 @@ mod tests {
         }
         for line in [
             "backlog find why",
+            "backlog find help",
             "do pr status 41",
             "mail send a hi",
             "agent spawn x -- --help",

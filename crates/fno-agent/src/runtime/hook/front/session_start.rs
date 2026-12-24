@@ -52,11 +52,11 @@ fn now_epoch() -> i64 {
 
 // ---------------------------------------------------------------------------
 // session-start-using-fno: the using-fno stub as context, for a session that
-// joined fno only. A session joins at its first fno skill or command
+// joined fno only. A session joins at its first fno skill or work command
 // (crates/fno-agent/src/backlog/join_marker.rs). An unjoined session gets no
-// preamble once any session on the machine has joined; before that, the
-// install itself is the opt-in. A joined one gets it once, and again after
-// each compaction.
+// preamble. On a machine where nobody has joined, the person is shown one
+// install line. A joined session gets the preamble once, and again after each
+// compaction.
 // ---------------------------------------------------------------------------
 
 /// `[EVENT] [join] [trigger]`: EVENT is the hookEventName to answer with
@@ -115,7 +115,9 @@ pub(super) fn using_fno(event: &str, join: bool, trigger: &str, raw: &str) -> i3
     if !due {
         // The detached context pass replays this leg and drops its answer, so
         // it must not spend the once-only line.
-        let start = !join && !compacted && event == "SessionStart";
+        // Only these two harnesses show a systemMessage to the person.
+        let shows = matches!(harness.as_str(), "claude" | "codex");
+        let start = shows && !join && !compacted && event == "SessionStart";
         if start && env_nonempty("FNO_RUN_GROUP").is_none() && install_line_due() {
             emit_line(&serde_json::json!({"systemMessage": install_line(&harness)}).to_string());
             return 0;

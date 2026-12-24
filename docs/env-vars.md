@@ -213,6 +213,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_NODE_CLAIM_HOLDER` | rs | unclear: crates/fno-agent/src/backlog/session_cli.rs:370 |
 | `FNO_NOTIFY_SIGNALS` | rs | unclear: crates/fno-agent/src/runtime/operator_notice.rs:82 |
 | `FNO_NO_CANONICAL_CONFIG` | rs | unclear: crates/fno/src/ui/digest_overlay.rs:992 |
+| `FNO_NO_JOIN` | rs | A look-only fno command sets it, so the fno calls it starts never join the session. A mux pane clears it. |
 | `FNO_NO_OPEN` | rs | unclear: crates/fno-agent/src/backlog/projections.rs:949 |
 | `FNO_NUDGE_DISABLED` | rs | unclear: crates/fno-agent/src/runtime/nudge.rs:32 |
 | `FNO_OBSERVER_GH_CAP` | rs | crates/fno-agent/src/runtime/observer/mod.rs `gh_cap` |

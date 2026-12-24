@@ -155,6 +155,12 @@ pub fn quiet_hook(root: &Path) -> bool {
     env_set(HOOK_CONTEXT_ENV) && !env_set("FNO_AGENT_SELF") && !any_joined(root)
 }
 
+/// [`quiet_hook`] for this process. The env read comes first: outside a hook
+/// no agents home is resolved.
+pub fn quiet_here() -> bool {
+    env_set(HOOK_CONTEXT_ENV) && quiet_hook(AgentsHome::from_env().root())
+}
+
 /// Claim the one "fno is installed" line. True once per machine, and never
 /// after a join.
 pub fn claim_install_line(root: &Path) -> bool {

@@ -43,6 +43,8 @@ pub fn run(event: &str) -> i32 {
                 crate::hook::emit_block(&refusal.render())
             }
         }
+        // A block still refuses on a quiet machine. Context does not speak.
+        Rendered::Context(_) if crate::join_marker::quiet_here() => crate::hook::emit_allow(),
         Rendered::Context(out) => {
             crate::hook::emit_line(&out.to_string());
             0
