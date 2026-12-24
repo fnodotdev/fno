@@ -20,59 +20,6 @@ fn key(harness: &str) -> SessionKey {
 }
 
 #[test]
-fn agy_history_stream_is_scoped_and_replays_after_append() {
-    let dir = tempfile::tempdir().unwrap();
-    let history = dir.path().join("history.jsonl");
-    let row = |id: &str, text: &str| {
-        serde_json::json!({"conversationId": id, "display": text, "timestamp": 1785000000123_i64})
-            .to_string()
-    };
-    std::fs::write(
-        &history,
-        format!("{}\n{}\n", row("other", "foreign"), row(ID, "hello")),
-    )
-    .unwrap();
-    let roots = roots(dir.path());
-    let mut reader = SessionReader::open(&key("agy"), &roots, 0).unwrap();
-    let first = reader.poll().unwrap();
-    assert_eq!(first.len(), 2);
-    assert!(matches!(&first[0].body, ChatBody::Unknown { name, .. } if name == "agy_history_only"));
-    assert!(matches!(&first[1].body, ChatBody::UserMessage { parts, .. }
-        if parts == &[ContentPart::Text { text: "hello".into() }]));
-    assert_eq!(first[1].at_ms, Some(1785000000123));
-    assert!(reader.poll().unwrap().is_empty());
-    let mut file = std::fs::OpenOptions::new()
-        .append(true)
-        .open(&history)
-        .unwrap();
-    write!(file, "{}", row(ID, "next")).unwrap();
-    assert!(reader.poll().unwrap().is_empty());
-    writeln!(file).unwrap();
-    let next = reader.poll().unwrap();
-    assert_eq!(next.len(), 1);
-    assert_eq!(next[0].seq, 2);
-    assert_eq!(
-        SessionReader::open(&key("agy"), &roots, 2)
-            .unwrap()
-            .poll()
-            .unwrap(),
-        next
-    );
-    let mut missing = key("agy");
-    missing.session_id = "absent".into();
-    assert!(matches!(
-        SessionReader::open(&missing, &roots, 0),
-        Err(ChatReadError::NotFound { .. })
-    ));
-    missing = key("agy");
-    missing.subagent = Some("child".into());
-    assert!(matches!(
-        SessionReader::open(&missing, &roots, 0),
-        Err(ChatReadError::NotFound { .. })
-    ));
-}
-
-#[test]
 fn footnote_record_stream_maps_content_once_and_reconnects() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
@@ -217,4 +164,13 @@ fn footnote_record_stream_maps_content_once_and_reconnects() {
     assert!(
         matches!(&malformed[..], [ChatEvent { body: ChatBody::Unknown { name, .. }, .. }] if name == "user_input")
     );
+}
+
+#[test]
+fn agy_refuses_chat_with_the_missing_reply_reason() {
+    let error = SessionReader::open(&key("agy"), &ChatRoots::default(), 0)
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("unsupported"));
+    assert!(error.to_string().contains("assistant replies"));
 }

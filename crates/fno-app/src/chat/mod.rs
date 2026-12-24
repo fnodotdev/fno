@@ -329,7 +329,7 @@ impl Chat {
 }
 
 /// The harness prefix names the key outright (`claude`, `codex`,
-/// `opencode`, `pi`, `omp`, `agy`, `footnote`, `fnh`). A bare id takes the harness of the transcript that carries
+/// `opencode`, `pi`, `omp`, `footnote`, `fnh`). A bare id takes the harness of the transcript that carries
 /// it; opencode sessions live in the store rather than the transcript tree,
 /// so an unfound id stays claude and the server's NotFound names the truth.
 /// `newest` alone stays the newest claude transcript, the shape the probe
@@ -346,7 +346,7 @@ pub fn resolve_key(which: &str) -> Option<SessionKey> {
                 harness
             };
             let session_id = match rest {
-                "newest" => newest_for(harness)?,
+                "newest" if harness != "agy" => newest_for(harness)?,
                 id => id.to_string(),
             };
             return Some(SessionKey {
@@ -379,7 +379,7 @@ pub fn resolve_key(which: &str) -> Option<SessionKey> {
 fn newest_for(harness: &str) -> Option<String> {
     match harness {
         "claude" => fno::app_api::transcript_tail::newest_transcript("claude"),
-        "codex" | "pi" | "omp" | "agy" | "footnote" => {
+        "codex" | "pi" | "omp" | "footnote" => {
             fno::app_api::transcript_tail::newest_transcript(harness)
         }
         "opencode" => fno::app_api::chat_events::newest_session_id(),
@@ -442,7 +442,7 @@ mod tests {
         let key = resolve_key("pi:0192f3a0-0000-7000-8000-000000000001").unwrap();
         assert_eq!(key.harness, "pi");
         assert_eq!(resolve_key("omp:x").unwrap().harness, "omp");
-        for harness in ["agy", "footnote", "fnh"] {
+        for harness in ["footnote", "fnh"] {
             let key = resolve_key(&format!("{harness}:session")).unwrap();
             assert_eq!(
                 key.harness,

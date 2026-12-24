@@ -464,10 +464,6 @@ impl Conversation {
                 outcome: TurnOutcome::Error { message },
                 ..
             } => Item::Line(format!("turn failed: {message}")),
-            ChatBody::Unknown {
-                name,
-                raw: serde_json::Value::String(text),
-            } if name == "agy_history_only" => Item::Line(text),
             ChatBody::Unknown { name, raw } => Item::Line(format!("{name}: {raw}")),
         };
         self.items.push(item);
@@ -505,16 +501,6 @@ mod tests {
     #![allow(clippy::indexing_slicing)]
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn agy_history_notice_is_a_plain_muted_line() {
-        let mut conv = Conversation::default();
-        let text = "Only your messages are shown. fno cannot read agy's replies yet.";
-        let event = json!({"seq": 0, "source": {"type": "line", "offset": 0},
-            "body": {"kind": "unknown", "name": "agy_history_only", "raw": text}});
-        conv.push(serde_json::from_value(event).unwrap());
-        assert_eq!(conv.items, vec![Item::Line(text.into())]);
-    }
 
     #[test]
     fn a_meta_user_row_folds_as_a_notice() {

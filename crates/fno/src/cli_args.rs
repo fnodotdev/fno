@@ -489,9 +489,9 @@ pub struct AppShotArgs {
     /// folds to one caret line
     #[arg(long)]
     pub notice: bool,
-    /// Show a seeded pi, oh-my-pi, agy or footnote session instead of the
+    /// Show a seeded pi, oh-my-pi or footnote session instead of the
     /// claude one
-    #[arg(long, value_parser = ["pi", "omp", "agy", "footnote"])]
+    #[arg(long, value_parser = ["pi", "omp", "footnote"])]
     pub chat_harness: Option<String>,
     /// Open one overlay through its real code path before the capture:
     /// the row menu (`row-menu-node` gives the agent a node first), the
@@ -1517,7 +1517,7 @@ mod tests {
             }) => assert!(matches!(op, AppOp::Shot(_))),
             other => panic!("typed app shot expected, got {other:?}"),
         }
-        for harness in ["agy", "footnote"] {
+        for harness in ["footnote"] {
             let r = classify(&os(&[
                 "mux",
                 "app",

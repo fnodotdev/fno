@@ -880,26 +880,6 @@ fn seed_transcript(
 fn seed_chat_harness(root: &Path, harness: &str) -> bool {
     use serde_json::json;
     let (dir, filename, rows) = match harness {
-        "agy" => {
-            let rows = [
-                "Which files need review?",
-                "Please check the missing file too.",
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(index, text)| {
-                json!({"conversationId": DEMO_PI_SESSION, "display": text,
-                        "timestamp": 1794096000000_i64 + index as i64 * 1000})
-                .to_string()
-                    + "\n"
-            })
-            .collect::<String>();
-            (
-                root.join(".gemini/antigravity-cli"),
-                "history.jsonl".to_string(),
-                rows,
-            )
-        }
         "footnote" => {
             let records = [
                 (
@@ -1233,13 +1213,10 @@ mod tests {
         use crate::chat_events::{ChatRoots, SessionReader};
         use crate::proto::chat_event::{ChatBody, SessionKey};
         let dir = tempfile::tempdir().unwrap();
-        for harness in ["agy", "footnote"] {
+        for harness in ["footnote"] {
             assert!(seed_transcript(dir.path(), None, false, Some(harness)));
             let roots = ChatRoots {
-                transcripts: vec![
-                    dir.path().join(".gemini/antigravity-cli"),
-                    dir.path().join(".fno/sessions"),
-                ],
+                transcripts: vec![dir.path().join(".fno/sessions")],
                 opencode_stores: Vec::new(),
             };
             let key = SessionKey {
@@ -1252,36 +1229,27 @@ mod tests {
                 .poll()
                 .unwrap();
             let bodies: Vec<_> = events.into_iter().map(|event| event.body).collect();
-            if harness == "agy" {
-                assert_eq!(
-                    bodies
-                        .iter()
-                        .filter(|body| matches!(body, ChatBody::UserMessage { .. }))
-                        .count(),
-                    2
-                );
-            } else {
-                assert!(bodies
+
+            assert!(bodies
+                .iter()
+                .any(|body| matches!(body, ChatBody::UserMessage { .. })));
+            assert!(bodies
+                .iter()
+                .any(|body| matches!(body, ChatBody::TextDelta { .. })));
+            assert!(bodies
+                .iter()
+                .any(|body| matches!(body, ChatBody::ThinkingDelta { .. })));
+            assert_eq!(
+                bodies
                     .iter()
-                    .any(|body| matches!(body, ChatBody::UserMessage { .. })));
-                assert!(bodies
-                    .iter()
-                    .any(|body| matches!(body, ChatBody::TextDelta { .. })));
-                assert!(bodies
-                    .iter()
-                    .any(|body| matches!(body, ChatBody::ThinkingDelta { .. })));
-                assert_eq!(
-                    bodies
-                        .iter()
-                        .filter(|body| matches!(body, ChatBody::ToolCalled { .. }))
-                        .count(),
-                    2
-                );
-                for expected in [true, false] {
-                    assert!(bodies.iter().any(
-                        |body| matches!(body, ChatBody::ToolFinished { ok, .. } if *ok == expected)
-                    ));
-                }
+                    .filter(|body| matches!(body, ChatBody::ToolCalled { .. }))
+                    .count(),
+                2
+            );
+            for expected in [true, false] {
+                assert!(bodies.iter().any(
+                    |body| matches!(body, ChatBody::ToolFinished { ok, .. } if *ok == expected)
+                ));
             }
         }
     }
