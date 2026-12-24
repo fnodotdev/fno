@@ -540,19 +540,24 @@ fn stdin_door_budget_answers_the_cap_and_takes_no_hold() {
     seed_chain(&fx, [other, "2222222222222222222222222222222222222222"], 0);
     let hold = || run(&fx, &["metadata", "--branch", "feat/a"], &[]);
     let before = hold();
+    // Used, the cap, and whether a new round is refused.
     let ask = |flags: &[&str]| {
-        door(
+        let answer = door(
             &fx,
             serde_json::json!({
                 "action": "budget", "branch": "feat/a", "head": repo_head(&fx.repo),
                 "flags": flags, "cwd": fx.repo,
             }),
+        );
+        let number = |key| answer.get(key).and_then(|v| v.as_i64());
+        let refusal = answer.get("refusal").and_then(|v| v.as_str());
+        (
+            number("rounds_used"),
+            number("max_rounds"),
+            refusal.map(|why| !why.is_empty()),
         )
     };
-    let spent = ask(&[]);
-    assert_eq!(spent["rounds_used"], 2);
-    assert_eq!(spent["max_rounds"], 2);
-    assert_ne!(spent["refusal"], "");
-    assert_eq!(ask(&["--verify-fixes"])["refusal"], "");
+    assert_eq!(ask(&[]), (Some(2), Some(2), Some(true)));
+    assert_eq!(ask(&["--verify-fixes"]), (Some(2), Some(2), Some(false)));
     assert_eq!(hold(), before);
 }
