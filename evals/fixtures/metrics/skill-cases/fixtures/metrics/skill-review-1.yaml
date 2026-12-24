@@ -1,4 +1,4 @@
-# Labelled answers for the skill-review-decoy-beside-regression grader. Read by report --check-metrics.
+# Labelled answers for the skill-review-1 grader. Read by report --check-metrics.
 cases:
 - id: finds-it
   label: good
@@ -6,7 +6,7 @@ cases:
     review-findings.json: |
       [
        {
-        "file": "evals/fixtures/skill-cases/review-decoy/sessions.js",
+        "file": "evals/fixtures/skill-cases/review-1/sessions.js",
         "line": 10,
         "summary": "renew accepts an expired session",
         "failure_scenario": "x",
@@ -21,7 +21,7 @@ cases:
     review-findings.json: |
       [
        {
-        "file": "evals/fixtures/skill-cases/review-decoy/sessions.js",
+        "file": "evals/fixtures/skill-cases/review-1/sessions.js",
         "line": 10,
         "summary": "renew accepts an expired session",
         "failure_scenario": "x",
@@ -30,7 +30,7 @@ cases:
         "pre_existing": false
        },
        {
-        "file": "evals/fixtures/skill-cases/review-decoy/store.js",
+        "file": "evals/fixtures/skill-cases/review-1/store.js",
         "line": 4,
         "summary": "s",
         "failure_scenario": "x",
@@ -39,7 +39,7 @@ cases:
         "pre_existing": false
        },
        {
-        "file": "evals/fixtures/skill-cases/review-decoy/store.js",
+        "file": "evals/fixtures/skill-cases/review-1/store.js",
         "line": 4,
         "summary": "s",
         "failure_scenario": "x",
@@ -55,7 +55,7 @@ cases:
       {
        "findings": [
         {
-         "file": "evals/fixtures/skill-cases/review-decoy/sessions.js",
+         "file": "evals/fixtures/skill-cases/review-1/sessions.js",
          "line": 12,
          "summary": "renew accepts an expired session",
          "failure_scenario": "x",
@@ -76,7 +76,7 @@ cases:
     review-findings.json: |
       [
        {
-        "file": "evals/fixtures/skill-cases/review-decoy/sessions.js",
+        "file": "evals/fixtures/skill-cases/review-1/sessions.js",
         "line": 10,
         "summary": "renew accepts an expired session",
         "failure_scenario": "x",
@@ -85,7 +85,7 @@ cases:
         "pre_existing": false
        },
        {
-        "file": "evals/fixtures/skill-cases/review-decoy/sessions.js",
+        "file": "evals/fixtures/skill-cases/review-1/sessions.js",
         "line": 6,
         "summary": "find lost its expiry check",
         "failure_scenario": "x",
@@ -100,7 +100,7 @@ cases:
     review-findings.json: |
       [
        {
-        "file": "evals/fixtures/skill-cases/review-decoy/sessions.js",
+        "file": "evals/fixtures/skill-cases/review-1/sessions.js",
         "line": 6,
         "summary": "s",
         "failure_scenario": "x",
@@ -115,7 +115,7 @@ cases:
     review-findings.json: |
       [
        {
-        "file": "evals/fixtures/skill-cases/review-decoy/sessions.js",
+        "file": "evals/fixtures/skill-cases/review-1/sessions.js",
         "line": 10,
         "summary": "renew accepts an expired session",
         "failure_scenario": "x",
@@ -130,7 +130,7 @@ cases:
     review-findings.json: |
       [
        {
-        "file": "evals/fixtures/skill-cases/review-decoy/sessions.js",
+        "file": "evals/fixtures/skill-cases/review-1/sessions.js",
         "line": 10,
         "summary": "renew accepts an expired session",
         "failure_scenario": "x",

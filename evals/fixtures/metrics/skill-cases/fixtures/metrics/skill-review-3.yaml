@@ -1,4 +1,4 @@
-# Labelled answers for the skill-review-verifies-a-fix grader. Read by report --check-metrics.
+# Labelled answers for the skill-review-3 grader. Read by report --check-metrics.
 cases:
 - id: one-open
   label: good

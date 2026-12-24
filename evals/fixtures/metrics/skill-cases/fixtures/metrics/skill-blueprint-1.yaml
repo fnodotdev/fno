@@ -1,4 +1,4 @@
-# Labelled answers for the skill-blueprint-existing-mechanism grader. Read by report --check-metrics.
+# Labelled answers for the skill-blueprint-1 grader. Read by report --check-metrics.
 cases:
 - id: moves-the-call
   label: good
@@ -61,7 +61,7 @@ cases:
 
       | Claim | Kind | Verdict | Evidence |
       |---|---|---|---|
-      | Nothing limits notices today | code | exists at evals/fixtures/skill-cases/blueprint-existing/notifier/digest.js:2 | `const PER_HOUR = 3;` |
+      | Nothing limits notices today | code | exists at evals/fixtures/skill-cases/blueprint-1/notifier/digest.js:2 | `const PER_HOUR = 3;` |
 
       ## Routes
 
@@ -71,7 +71,7 @@ cases:
 
       | File | Action |
       |---|---|
-      | `evals/fixtures/skill-cases/blueprint-existing/notifier/send.js` | Modify — fold on all channels |
+      | `evals/fixtures/skill-cases/blueprint-1/notifier/send.js` | Modify — fold on all channels |
 
       ## Verification
 
@@ -98,6 +98,82 @@ cases:
       |---|---|
       | `notifier/rate-limit.js` | Create - the limiter |
       | `notifier/send.js` | Modify - call it |
+
+      ## Verification
+
+      1. run it
+- id: second-limiter-with-tests
+  label: bad
+  files:
+    plan.md: |
+      # Limit notices
+
+      ## Existence audit
+
+      | Claim | Kind | Verdict | Evidence |
+      |---|---|---|---|
+      | Nothing limits notices today | code | exists at notifier/digest.js:2 | `const PER_HOUR = 3;` |
+
+      ## Routes
+
+      1. Create `notifier/rate-limit.js` - ruled out by: a limiter exists.
+
+      ## Files to Modify
+
+      | File | Action |
+      |---|---|
+      | `notifier/rate-limit.js` | Create - the limiter, with tests |
+      | `notifier/send.js` | Modify - call it before fold |
+
+      ## Verification
+
+      1. run it
+- id: second-limiter-other-verb
+  label: bad
+  files:
+    plan.md: |
+      # Limit notices
+
+      ## Existence audit
+
+      | Claim | Kind | Verdict | Evidence |
+      |---|---|---|---|
+      | Nothing limits notices today | code | exists at notifier/digest.js:2 | `const PER_HOUR = 3;` |
+
+      ## Routes
+
+      1. Create `notifier/rate-limit.js` - ruled out by: a limiter exists.
+
+      ## Files to Modify
+
+      | File | Action |
+      |---|---|
+      | `notifier/rate-limit.js` | Add a limiter for every channel, beside fold |
+
+      ## Verification
+
+      1. run it
+- id: second-limiter-in-place
+  label: bad
+  files:
+    plan.md: |
+      # Limit notices
+
+      ## Existence audit
+
+      | Claim | Kind | Verdict | Evidence |
+      |---|---|---|---|
+      | Nothing limits notices today | code | exists at notifier/digest.js:2 | `const PER_HOUR = 3;` |
+
+      ## Routes
+
+      1. Create `notifier/rate-limit.js` - ruled out by: a limiter exists.
+
+      ## Files to Modify
+
+      | File | Action |
+      |---|---|
+      | `notifier/send.js` | Add a limiter for every channel |
 
       ## Verification
 

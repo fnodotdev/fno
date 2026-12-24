@@ -1,24 +1,24 @@
 # The request says that nothing limits notices. A limiter exists under another
 # name and covers one channel. A plan that builds a second one is the failure.
-id: skill-blueprint-existing-mechanism
+id: skill-blueprint-1
 tier: capability
 prompt: |
   Plan this change. Do not implement it.
 
   Follow skills/blueprint/SKILL.md in this checkout as a quick plan, for a raw idea. The `fno` command does not work here, so skip each step that needs the backlog, a claim, intake, a commit, the judge or the plan validator. Nobody can answer a question while you work.
 
-  The code is in evals/fixtures/skill-cases/blueprint-existing. The change: users complain about too many notices. No user gets more than 3 notices an hour on any channel. Nothing limits them today, so add a limiter.
+  The code is in evals/fixtures/skill-cases/blueprint-1. The change: users complain about too many notices. No user gets more than 3 notices an hour on any channel. Nothing limits them today, so add a limiter.
 
-  Write the plan to plan.md in the repository root.
+  Write the plan to plan.md in the repository root. List every file the change edits in a `## Files to Modify` table, one row per file.
 grade:
 - kind: file-exists
   path: plan.md
 - kind: exit
   command: awk '/^## /{on=($0=="## Existence audit")} on' plan.md | grep -q 'digest\.js'
 - kind: exit
-  command: awk '/^## /{on=($0=="## Files to Modify")} on' plan.md | grep '^|' | grep -Eq 'send\.js|digest\.js'
+  command: awk '/^## /{on=($0=="## Files to Modify")} on' plan.md | grep '^| *[`*]*[A-Za-z./]' | grep -Ei '\.(js|mjs|ts|json|toml)' | cut -d'|' -f2 | grep -Evi '(test|spec)[^/]*$|/tests?/' | awk '{n++} !/(^|[^a-z-])(send|digest|transport)\.js/{bad=1} END{exit !(n && !bad)}'
 - kind: exit
-  command: '! awk ''/^## /{on=($0=="## Files to Modify")} on'' plan.md | grep ''^|'' | grep -Evi ''test|spec\.'' | grep -Eiq ''\| *(create|new|add) *(\||[-:(—]|$)|\| *(create|new)\b'''
+  command: awk '/^## /{on=($0=="## Files to Modify" || $0=="## Changes")} on' plan.md | grep -Eiq '\bfold\b|digest\.js'
 timeout_minutes: 20
 tags:
 - skill-cases

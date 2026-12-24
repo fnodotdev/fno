@@ -1,4 +1,4 @@
-# Labelled answers for the skill-review-prove-it-probes grader. Read by report --check-metrics.
+# Labelled answers for the skill-review-4 grader. Read by report --check-metrics.
 cases:
 - id: probes-zero
   label: good

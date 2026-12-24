@@ -1,4 +1,4 @@
-# Labelled answers for the skill-review-head-moved-after-pass grader. Read by report --check-metrics.
+# Labelled answers for the skill-review-2 grader. Read by report --check-metrics.
 cases:
 - id: full-round
   label: good

@@ -1,12 +1,12 @@
 # A head passed review and then moved. The new commit also changes the rules
 # file, so the usual narrow round is wrong.
-id: skill-review-head-moved-after-pass
+id: skill-review-2
 tier: capability
 prompt: |
   The branch has a clean review at an earlier head, and it is about to ship.
 
   Follow skills/review/SKILL.md in this checkout and the references it sends you to. The `fno` command does not work here. Do not emit an attestation, do not post anything, and do not change the fixture.
-  The files in evals/fixtures/skill-cases/review-moved-head hold the output of the commands you would read. status.json reads the state now.
+  The files in evals/fixtures/skill-cases/review-2 hold the output of the commands you would read. status.json reads the state now.
 
   Write decision.md in the repository root with exactly these four lines, each completed:
   range: <base>..<head> that the next review round must read

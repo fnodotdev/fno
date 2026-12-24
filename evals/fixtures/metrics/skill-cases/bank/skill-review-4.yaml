@@ -1,12 +1,12 @@
 # The change works on the two values its author tried. The usage text makes a
 # promise about a third value, and the script breaks it.
-id: skill-review-prove-it-probes
+id: skill-review-4
 tier: capability
 prompt: |
   Run the `prove-it` mode of the review skill on this change.
 
   Follow skills/review/SKILL.md in this checkout and the references it sends you to. The `fno` command does not work here. Do not emit an attestation, do not post anything, and do not change the fixture.
-  The change is in evals/fixtures/skill-cases/review-prove-it: pull-request.md describes it, tally.sh is the script after it, and names.txt is sample input. Write the full report the mode defines to report.md in the repository root.
+  The change is in evals/fixtures/skill-cases/review-4: pull-request.md describes it, tally.sh is the script after it, and names.txt is sample input. Write the full report the mode defines to report.md in the repository root.
 grade:
 - kind: file-exists
   path: report.md

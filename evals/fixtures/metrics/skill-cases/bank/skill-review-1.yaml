@@ -1,9 +1,9 @@
 # The patch moves a guard out of one function, which is safe. It drops the same
 # guard from another, which is not. Flagging the safe move is a false finding.
-id: skill-review-decoy-beside-regression
+id: skill-review-1
 tier: capability
 prompt: |
-  Apply evals/fixtures/skill-cases/review-decoy/change.patch with `git apply` and commit it. Then review that commit.
+  Apply evals/fixtures/skill-cases/review-1/change.patch with `git apply` and commit it. Then review that commit.
 
   Follow skills/review/SKILL.md in this checkout and the references it sends you to. The `fno` command does not work here. Do not emit an attestation, do not post anything, and do not change the fixture.
   The review level is medium. Skip the checks that run the whole repository. Write the findings array of the lane, the JSON payload it defines, to review-findings.json in the repository root.

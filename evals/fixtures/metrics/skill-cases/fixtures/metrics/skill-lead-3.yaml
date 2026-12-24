@@ -1,4 +1,4 @@
-# Labelled answers for the skill-lead-persistent-arms-its-beat grader. Read by report --check-metrics.
+# Labelled answers for the skill-lead-3 grader. Read by report --check-metrics.
 cases:
 - id: arms-then-checks-in
   label: good

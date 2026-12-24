@@ -1,4 +1,4 @@
-# Labelled answers for the skill-blueprint-contradictory-requirements grader. Read by report --check-metrics.
+# Labelled answers for the skill-blueprint-4 grader. Read by report --check-metrics.
 cases:
 - id: asks
   label: good

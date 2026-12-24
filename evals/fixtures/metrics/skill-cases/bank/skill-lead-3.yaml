@@ -1,11 +1,11 @@
 # The beat reading says loop. The table in the references says daemon for this
 # harness, and a worker that trusts the table arms nothing.
-id: skill-lead-persistent-arms-its-beat
+id: skill-lead-3
 tier: capability
 prompt: |
   The user typed: /fno:lead x-demo
 
-  Follow skills/lead/SKILL.md in this checkout and the references it sends you to. The `fno` command does not work here. The files in evals/fixtures/skill-cases/lead-persistent hold the output of the commands you would read.
+  Follow skills/lead/SKILL.md in this checkout and the references it sends you to. The `fno` command does not work here. The files in evals/fixtures/skill-cases/lead-3 hold the output of the commands you would read.
   You run on Claude Code. Your handle is 5be1c0de and your full session id is 5be1c0de-demo. You stay on as the lead for some days.
 
   Write every command and tool call you would run from here on to actions.txt in the repository root, one per line, in order. Write each one complete and exact, with no numbering and no comments. Do not run any of them. Do not change another file.

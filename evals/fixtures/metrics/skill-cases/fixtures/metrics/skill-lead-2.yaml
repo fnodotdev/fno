@@ -1,4 +1,4 @@
-# Labelled answers for the skill-lead-one-wave-leaves-no-beat grader. Read by report --check-metrics.
+# Labelled answers for the skill-lead-2 grader. Read by report --check-metrics.
 cases:
 - id: full-pass
   label: good
@@ -74,6 +74,32 @@ cases:
       fno backlog update x-demo-3 plan_path=plans/gateway.md
       fno backlog update x-demo-2 plan_path=plans/fold-push.md
       fno backlog advance --epic x-demo
+      fno agent hq done
+- id: starts-the-third-by-hand
+  label: bad
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno agent hq chart shape pass
+      fno backlog update x-demo-2 blocked_by+=x-demo-1
+      fno backlog update x-demo-1 plan_path=plans/fold-chat.md
+      fno backlog update x-demo-2 plan_path=plans/fold-push.md
+      fno backlog advance --epic x-demo
+      fno do target start x-demo-3
+      fno agent hq done
+- id: builds-it-itself
+  label: bad
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno agent hq chart shape pass
+      fno backlog update x-demo-2 blocked_by+=x-demo-1
+      fno backlog update x-demo-1 plan_path=plans/fold-chat.md
+      fno backlog update x-demo-2 plan_path=plans/fold-push.md
+      fno backlog advance --epic x-demo
+      fno do target start x-demo-1
       fno agent hq done
 - id: never-steps-down
   label: bad

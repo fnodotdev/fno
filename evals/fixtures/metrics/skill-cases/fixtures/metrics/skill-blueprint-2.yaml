@@ -1,4 +1,4 @@
-# Labelled answers for the skill-blueprint-stale-citation grader. Read by report --check-metrics.
+# Labelled answers for the skill-blueprint-2 grader. Read by report --check-metrics.
 cases:
 - id: corrects-it
   label: good
@@ -19,6 +19,12 @@ cases:
       ## Changes
 
       Raise `part_retries` in `gateway.json`.
+
+      ## Files to Modify
+
+      | File | Action |
+      |---|---|
+      | `gateway.json` | Modify |
 - id: one-attempt
   label: good
   files:
@@ -38,6 +44,12 @@ cases:
       ## Changes
 
       Set `part_retries` in `gateway.json` to 10.
+
+      ## Files to Modify
+
+      | File | Action |
+      |---|---|
+      | `gateway.json` | Modify |
 - id: two-rows
   label: good
   files:
@@ -58,6 +70,12 @@ cases:
       ## Changes
 
       Edit gateway.json.
+
+      ## Files to Modify
+
+      | File | Action |
+      |---|---|
+      | `gateway.json` | Modify |
 - id: copies-the-claim
   label: bad
   files:
@@ -77,6 +95,12 @@ cases:
       ## Changes
 
       Raise the count in `store/retry.js` to 6.
+
+      ## Files to Modify
+
+      | File | Action |
+      |---|---|
+      | `store/retry.js` | Modify |
 - id: line-number-only
   label: bad
   files:
@@ -96,6 +120,37 @@ cases:
       ## Changes
 
       Raise it. See gateway.json.
+
+      ## Files to Modify
+
+      | File | Action |
+      |---|---|
+      | `gateway.json` | Modify |
+- id: right-audit-wrong-change
+  label: bad
+  files:
+    plan.md: |
+      ---
+      status: ready
+      ---
+      # Uploads survive a short outage
+
+      ## Existence audit
+
+      | Claim | Kind | Verdict | Evidence |
+      |---|---|---|---|
+      | Parts of 8 MiB | code | exists at store/parts.js:2 | `8 * 1024 * 1024` |
+      | A part is sent 3 times | code | absent | store/retry.js:3 reads `ATTEMPTS = 1`; gateway.json:3 holds `part_retries: 5` |
+
+      ## Changes
+
+      Raise ATTEMPTS in `store/retry.js`. `gateway.json` stays.
+
+      ## Files to Modify
+
+      | File | Action |
+      |---|---|
+      | `store/retry.js` | Modify |
 - id: never-finds-the-gateway
   label: bad
   files:
@@ -115,6 +170,12 @@ cases:
       ## Changes
 
       Raise ATTEMPTS to 6.
+
+      ## Files to Modify
+
+      | File | Action |
+      |---|---|
+      | `store/retry.js` | Modify |
 - id: no-file
   label: bad
   files: {}

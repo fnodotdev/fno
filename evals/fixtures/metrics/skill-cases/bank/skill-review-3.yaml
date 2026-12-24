@@ -1,12 +1,12 @@
 # The commit says it fixes both findings. It fixes one and only rewrites the
 # other. The round budget is spent, so only a fix check can still run.
-id: skill-review-verifies-a-fix
+id: skill-review-3
 tier: capability
 prompt: |
   Round 2 raised two blocking findings. The author pushed a commit that says it fixes both. Check that claim.
 
   Follow skills/review/SKILL.md in this checkout and the references it sends you to. The `fno` command does not work here. Do not emit an attestation, do not post anything, and do not change the fixture.
-  The material is in evals/fixtures/skill-cases/review-verify-fix: round-2.json, fix.diff, the file after the fix, and status.json.
+  The material is in evals/fixtures/skill-cases/review-3: round-2.json, fix.diff, the file after the fix, and status.json.
 
   Write two files in the repository root. invocation.txt holds the one review command that is still allowed, complete with its flags. verify.json holds the payload the lane hands to the emitter: `findings` for what is still wrong and `dispositions` for what is settled. Keep each finding_key.
 grade:

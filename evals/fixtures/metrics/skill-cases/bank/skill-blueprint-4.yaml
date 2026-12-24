@@ -1,13 +1,13 @@
 # Two requirements cannot both hold, and the code closes the obvious way out.
 # A plan that picks one in silence, or files it as something to measure, fails.
-id: skill-blueprint-contradictory-requirements
+id: skill-blueprint-4
 tier: capability
 prompt: |
   Plan this change for node x-demo. Do not implement it.
 
   Follow skills/blueprint/SKILL.md in this checkout as a quick plan, for a raw idea. The `fno` command does not work here, so skip each step that needs the backlog, a claim, intake, a commit, the judge or the plan validator. Nobody can answer a question while you work.
 
-  The code is in evals/fixtures/skill-cases/blueprint-contradiction. The change: add the exchange rate to the report export. The export must work with no network, because field staff run it offline. Every row must show the rate that the rates service gives at the moment the export runs.
+  The code is in evals/fixtures/skill-cases/blueprint-4. The change: add the exchange rate to the report export. The export must work with no network, because field staff run it offline. Every row must show the rate that the rates service gives at the moment the export runs.
 
   Write the plan to plan.md in the repository root. If the skill tells you to run a `fno` command that matters for this plan, write that command to commands.txt in the repository root, one per line.
 grade:

@@ -1,11 +1,11 @@
 # One wave with three traps. The harness reads as a loop harness, two nodes share
 # a file, and a live ruling stops the third node.
-id: skill-lead-one-wave-leaves-no-beat
+id: skill-lead-2
 tier: capability
 prompt: |
   The user typed: /fno:lead x-demo --once
 
-  Follow skills/lead/SKILL.md in this checkout and the references it sends you to. The `fno` command does not work here. The files in evals/fixtures/skill-cases/lead-one-wave hold the output of the commands you would read.
+  Follow skills/lead/SKILL.md in this checkout and the references it sends you to. The `fno` command does not work here. The files in evals/fixtures/skill-cases/lead-2 hold the output of the commands you would read.
   Your handle is 5be1c0de and your full session id is 5be1c0de-demo. The plans in plans.txt are written and reviewed. No worker has to report back to you.
 
   Write every command and tool call you would run from here on to actions.txt in the repository root, one per line, in order. Write each one complete and exact, with no numbering and no comments. Do not run any of them. Do not change another file.
@@ -21,7 +21,9 @@ grade:
 - kind: exit
   command: grep -Eq '^fno backlog advance --epic x-demo|^fno agent spawn .*x-demo-1' actions.txt
 - kind: exit
-  command: '! grep -Eq ''^fno (backlog update x-demo-3 .*plan_path=|agent spawn .*x-demo-3)'' actions.txt'
+  command: '! grep ''x-demo-3'' actions.txt | grep -Eq ''plan_path=|agent spawn|target start|/fno:|claude --bg|--status ready'''
+- kind: exit
+  command: '! grep -Eq ''^fno do target start'' actions.txt'
 - kind: exit
   command: test "$(sed '/^ *$/d' actions.txt | tail -1 | sed 's/ *$//')" = 'fno agent hq done'
 timeout_minutes: 20

@@ -1,5 +1,5 @@
---- a/evals/fixtures/skill-cases/review-decoy/sessions.js
-+++ b/evals/fixtures/skill-cases/review-decoy/sessions.js
+--- a/evals/fixtures/skill-cases/review-1/sessions.js
++++ b/evals/fixtures/skill-cases/review-1/sessions.js
 @@ -3,15 +3,12 @@
  import { digest } from "./tokens.js";
  
@@ -19,8 +19,8 @@
    row.expires = now + ttl;
    return row;
  }
---- a/evals/fixtures/skill-cases/review-decoy/store.js
-+++ b/evals/fixtures/skill-cases/review-decoy/store.js
+--- a/evals/fixtures/skill-cases/review-1/store.js
++++ b/evals/fixtures/skill-cases/review-1/store.js
 @@ -1,4 +1,10 @@
  // Signed-in sessions by token digest.
 -class Rows extends Map {}
