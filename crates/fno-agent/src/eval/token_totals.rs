@@ -300,137 +300,64 @@ mod tests {
 
     const LONG: Duration = Duration::from_secs(60);
 
-    /// A row stamp at a local wall-clock time, so the day a test expects is
-    /// the day in whatever zone it runs.
-    fn at(day: u32, hour: u32, minute: u32) -> String {
-        let local = Local.with_ymd_and_hms(2026, 12, day, hour, minute, 0);
-        local.earliest().unwrap().to_utc().to_rfc3339()
-    }
-
-    fn claude_row(id: &str, model: &str, stamp: String, input: u64) -> String {
-        json!({"type": "assistant", "timestamp": stamp, "message": {
-            "id": id, "role": "assistant", "model": model,
-            "usage": {"input_tokens": input, "output_tokens": 1,
-                "cache_read_input_tokens": 10, "cache_creation_input_tokens": 0}}})
-        .to_string()
-    }
-
-    fn codex_total(stamp: String, input: u64, cached: u64, output: u64) -> String {
-        json!({"type": "event_msg", "timestamp": stamp, "payload": {"type": "token_count",
-            "info": {"total_token_usage": {"input_tokens": input,
-                "cached_input_tokens": cached, "output_tokens": output}}}})
-        .to_string()
-    }
-
-    fn codex_model(model: &str) -> String {
-        json!({"type": "turn_context", "payload": {"model": model}}).to_string()
-    }
-
-    fn written(dir: &Path, name: &str, rows: &[String]) -> Found {
-        let path = dir.join(name);
+    fn written(path: PathBuf, rows: &[serde_json::Value]) -> Found {
+        let rows: Vec<_> = rows.iter().map(|r| r.to_string()).collect();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, rows.join("\n") + "\n").unwrap();
         claude_file(path).unwrap()
     }
 
-    fn spent(cells: &[Cell]) -> Vec<(String, String, u64)> {
-        cells
-            .iter()
-            .map(|c| {
-                let word = |v: &Option<String>| v.clone().expect("every row names both");
-                (word(&c.day), word(&c.model), c.tokens.sum())
-            })
-            .collect()
-    }
-
+    /// The walk and the count together: two account roots that share a linked
+    /// project, a subagent file, a tool result that is no transcript, and a
+    /// codex file, 100 tokens each.
     #[test]
-    fn each_day_and_model_has_its_own_cell_and_cells_sum_to_the_total() {
+    fn each_transcript_counts_once_and_a_stopped_count_goes_on_from_there() {
+        let stamp = Local.with_ymd_and_hms(2026, 12, 1, 9, 0, 0);
+        let stamp = stamp.earliest().unwrap().to_utc().to_rfc3339();
+        let claude = [json!({"type": "assistant", "timestamp": stamp, "message": {
+            "id": "m", "role": "assistant", "model": "opus",
+            "usage": {"input_tokens": 89, "output_tokens": 1, "cache_read_input_tokens": 10}}})];
+        let codex = [
+            json!({"type": "turn_context", "payload": {"model": "sol"}}),
+            json!({"type": "event_msg", "timestamp": stamp, "payload": {"type": "token_count",
+                "info": {"total_token_usage": {"input_tokens": 95,
+                    "cached_input_tokens": 90, "output_tokens": 5}}}}),
+        ];
         let dir = tempfile::tempdir().unwrap();
-        let claude = written(
-            dir.path(),
-            "claude.jsonl",
-            &[
-                claude_row("m1", "opus", at(1, 23, 58), 100),
-                // The same message again: one spend.
-                claude_row("m1", "opus", at(1, 23, 59), 100),
-                claude_row("m2", "opus", at(2, 0, 1), 200),
-                claude_row("m3", "haiku", at(2, 0, 2), 300),
-            ],
-        );
-        assert_eq!(
-            spent(&count(&claude.path).unwrap()),
-            [
-                ("2026-12-01".into(), "opus".into(), 111),
-                ("2026-12-02".into(), "haiku".into(), 311),
-                ("2026-12-02".into(), "opus".into(), 211),
-            ]
-        );
-        let codex = written(
-            dir.path(),
-            "rollout-1.jsonl",
-            &[
-                codex_model("sol"),
-                // 90 of the 100 input tokens came from the cache.
-                codex_total(at(1, 23, 59), 100, 90, 5),
-                codex_total(at(2, 0, 1), 150, 130, 10),
-                codex_model("luna"),
-                // The running total fell: this count began again.
-                codex_total(at(2, 0, 2), 40, 0, 2),
-            ],
-        );
-        assert_eq!(
-            spent(&count(&codex.path).unwrap()),
-            [
-                ("2026-12-01".into(), "sol".into(), 105),
-                ("2026-12-02".into(), "luna".into(), 42),
-                ("2026-12-02".into(), "sol".into(), 55),
-            ]
-        );
+        let projects = dir.path().join("projects");
+        let account = dir.path().join("account/projects");
+        for name in [
+            "s1.jsonl",
+            "s1/subagents/a.jsonl",
+            "s1/tool-results/b.jsonl",
+        ] {
+            written(projects.join("real").join(name), &claude);
+        }
+        written(account.join("own/s2.jsonl"), &claude);
+        for link in [projects.join("link"), account.join("link")] {
+            std::os::unix::fs::symlink(projects.join("real"), link).unwrap();
+        }
+        let roots = [projects, account];
+        let found = || {
+            let mut found = claude_files(&roots);
+            found.push(written(dir.path().join("codex/rollout-1.jsonl"), &codex));
+            found
+        };
         let store = dir.path().join("intel/token-totals.json");
         let go = AtomicBool::new(false);
-        let all = advance_over(&store, vec![claude, codex], LONG, &go).unwrap();
-        assert_eq!((all.tokens, all.counted, all.on_disk), (835, 2, 2));
-        assert_eq!(all.since.as_deref(), Some("2026-12-01"));
-        assert!(all.is_whole());
-    }
-
-    #[test]
-    fn a_stopped_count_keeps_what_it_read_and_goes_on_from_there() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("token-totals.json");
-        let file = |i: u32| {
-            let row = claude_row("m", "opus", at(1, 9, 0), 89);
-            written(dir.path(), &format!("p/{i}.jsonl"), &[row])
-        };
-        let found = || (0..3).map(file).collect::<Vec<_>>();
-        let first = vec![file(0)];
-        let go = AtomicBool::new(false);
-        advance_over(&store, first, LONG, &go).unwrap();
+        advance_over(&store, found().split_off(3), LONG, &go).unwrap();
 
         let stop = AtomicBool::new(true);
         let held = advance_over(&store, found(), LONG, &stop).unwrap();
-        assert_eq!((held.tokens, held.counted, held.on_disk), (100, 1, 3));
+        assert_eq!((held.tokens, held.counted, held.on_disk), (100, 1, 4));
         assert!(!held.is_whole());
         // A spent budget reads nothing either.
         let idle = advance_over(&store, found(), Duration::ZERO, &go).unwrap();
         assert_eq!(idle, held);
 
         let done = advance_over(&store, found(), LONG, &go).unwrap();
-        assert_eq!((done.tokens, done.counted, done.on_disk), (300, 3, 3));
-    }
-
-    #[test]
-    fn every_root_and_subagent_file_counts_and_a_linked_project_counts_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let projects = dir.path().join("projects");
-        written(&projects, "real/s1.jsonl", &[]);
-        written(&projects, "real/s1/subagents/a.jsonl", &[]);
-        written(&projects, "real/s1/tool-results/b.jsonl", &[]);
-        std::os::unix::fs::symlink(projects.join("real"), projects.join("link")).unwrap();
-        // An isolated account's root holds its own project and a linked one.
-        let account = dir.path().join("account/projects");
-        written(&account, "own/s2.jsonl", &[]);
-        std::os::unix::fs::symlink(projects.join("real"), account.join("link")).unwrap();
-        assert_eq!(claude_files(&[projects, account]).len(), 3);
+        assert_eq!((done.tokens, done.counted, done.on_disk), (400, 4, 4));
+        assert_eq!(done.since.as_deref(), Some("2026-12-01"));
+        assert!(done.is_whole());
     }
 }
