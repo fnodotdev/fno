@@ -49,6 +49,9 @@ pub struct ClaudeAgentRow {
     /// A native thread worker has no pane to scrape, so this field is the
     /// only witness that a prompt is up.
     pub waiting_for: Option<String>,
+    /// When the harness started the session (`startedAt`, epoch ms). The
+    /// one clock a finished row keeps once its transcript file is gone.
+    pub started_at_ms: Option<i64>,
 }
 
 impl ClaudeAgentRow {
@@ -62,6 +65,7 @@ impl ClaudeAgentRow {
             account: None,
             pid: None,
             waiting_for: None,
+            started_at_ms: None,
         }
     }
 
@@ -502,6 +506,10 @@ fn agent_row(object: &serde_json::Map<String, Value>) -> Option<ClaudeAgentRow> 
     row.name = text_field(object, &["name"]);
     row.cwd = text_field(object, &["cwd"]);
     row.waiting_for = text_field(object, &["waitingFor", "waiting_for"]);
+    row.started_at_ms = object
+        .get("startedAt")
+        .or_else(|| object.get("started_at"))
+        .and_then(Value::as_i64);
     Some(row)
 }
 

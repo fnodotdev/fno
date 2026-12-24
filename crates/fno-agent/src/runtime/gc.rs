@@ -112,8 +112,8 @@ pub const PLANNING_COMPLETE_STATUSES: [&str; 5] =
     ["done", "ready", "in_progress", "in_review", "shipped"];
 
 /// Statuses that finish a planning assignment with NO marker: a node that
-/// moved to `deferred` or `superseded` has nothing left to plan.
-pub const PLANNING_MOVED_ON_STATUSES: [&str; 2] = ["deferred", "superseded"];
+/// is done, or moved to `deferred` or `superseded`, has nothing left to plan.
+pub const PLANNING_MOVED_ON_STATUSES: [&str; 3] = ["done", "deferred", "superseded"];
 
 /// The idle window for a PLANNER row (law d-aecc0fdc): 20 quiet minutes.
 pub const PLANNING_IDLE_RETIRE_SECS: i64 = 1200;
