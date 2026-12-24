@@ -435,6 +435,45 @@ fn a_refresh_keeps_the_live_cache_in_place_through_the_add() {
     assert_eq!(stranded, 0, "the copy quarantine is cleaned up on success");
 }
 
+/// AC2-HP: the same remove-skip that covers a refresh also covers a
+/// selected-plugin repair with no refresh flag at all - a disabled row
+/// with the right marketplace source still needs only `plugin add`, never
+/// a teardown first.
+#[test]
+fn a_disabled_row_repairs_through_the_add_with_no_refresh() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut fake = Fake::new(tmp.path());
+    let stage = plugin_source(&tmp.path().join("stage"), "0.3.0");
+    converge_with(&mut fake, "dev", Some(&stage), false).unwrap();
+    assert!(version_cache(&fake.live, "0.3.0").is_dir());
+
+    fake.homes
+        .get_mut(&fake.live)
+        .unwrap()
+        .plugins
+        .iter_mut()
+        .find(|row| row["pluginId"] == PLUGIN_ID)
+        .unwrap()["enabled"] = json!(false);
+
+    converge_with(&mut fake, "dev", Some(&stage), false).unwrap();
+    assert!(
+        !fake
+            .live_calls()
+            .iter()
+            .any(|c| c.starts_with("codex plugin remove")),
+        "market_ok held, so no remove ran for the repair: {:?}",
+        fake.live_calls()
+    );
+    let reg = &fake.homes[&fake.live];
+    let row = reg
+        .plugins
+        .iter()
+        .find(|row| row["pluginId"] == PLUGIN_ID)
+        .unwrap();
+    assert_eq!(row["enabled"], json!(true), "the add re-enabled the plugin");
+    assert!(version_cache(&fake.live, "0.3.0").is_dir());
+}
+
 #[test]
 fn a_failed_rollback_is_persisted_and_named_first() {
     let tmp = tempfile::tempdir().unwrap();
