@@ -1165,7 +1165,7 @@ fn relay_client_spawn(
         }
     };
     // A host that takes no worker leaves the spawn to the local gate.
-    let cwd = params.get("cwd").and_then(Value::as_str);
+    let cwd = params.pointer("/cwd").and_then(Value::as_str);
     let t = fno_agent::spawn_place::ready_or_here(target?, pinned.is_some(), cwd)?;
     if substrate == "bg" {
         if let Err(refusal) =
