@@ -28,6 +28,10 @@ struct Fake {
     garbage: Option<String>,
     /// Whether SIGINT was held pending during the last live `plugin add`.
     sigint_held_on_live_add: Option<bool>,
+    /// Whether `cache_dir(live, MARKETPLACE)` already existed, non-empty,
+    /// at the start of each live `plugin add fno@fno`: AC2-HP, the live
+    /// folder stays in place through the call that replaces it.
+    fno_cache_present_at_add: Vec<bool>,
     /// List a plugin freshly added in the live home without its
     /// `marketplaceSource`.
     drop_market_source: bool,
@@ -63,6 +67,7 @@ impl Fake {
             fail: None,
             garbage: None,
             sigint_held_on_live_add: None,
+            fno_cache_present_at_add: Vec::new(),
             drop_market_source: false,
             live: tmp.join("codex-home"),
         }
@@ -78,6 +83,11 @@ impl Fake {
                 libc::sigismember(&mask, libc::SIGINT) == 1
             };
             self.sigint_held_on_live_add = Some(held);
+            if argv.get(3).map(String::as_str) == Some(PLUGIN_ID) {
+                let present = fs::read_dir(cache_dir(home, MARKETPLACE))
+                    .is_ok_and(|mut entries| entries.next().is_some());
+                self.fno_cache_present_at_add.push(present);
+            }
         }
         let joined = argv.join(" ");
         if let Some((target, left)) = &mut self.fail {
@@ -377,6 +387,39 @@ fn a_failed_switch_restores_the_working_install_and_its_bytes() {
         "the quarantined cache is back"
     );
     assert_eq!(inspect_with(&mut fake)["status"], "fresh");
+}
+
+/// AC2-HP: a refresh of the same version never leaves the live `fno`
+/// marketplace cache missing during the `plugin add` that replaces it, and
+/// the quarantine copy it took is gone once the refresh lands.
+#[test]
+fn a_refresh_keeps_the_live_cache_in_place_through_the_add() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut fake = Fake::new(tmp.path());
+    let stage = plugin_source(&tmp.path().join("stage"), "0.3.0");
+    converge_with(&mut fake, "dev", Some(&stage), false).unwrap();
+    assert!(version_cache(&fake.live, "0.3.0").is_dir());
+
+    let done = converge_with(&mut fake, "dev", Some(&stage), true).unwrap();
+    assert_eq!(done.action, "refreshed");
+    // The first add (fresh install) finds no cache yet; the refresh's add
+    // is the one this task guards, and it must find the live folder.
+    assert_eq!(
+        fake.fno_cache_present_at_add,
+        vec![false, true],
+        "the refresh add found the live cache still in place"
+    );
+    assert!(version_cache(&fake.live, "0.3.0").is_dir());
+    let stranded: usize = fs::read_dir(owned_dir(&fake.live))
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with(".fno."))
+        })
+        .count();
+    assert_eq!(stranded, 0, "the copy quarantine is cleaned up on success");
 }
 
 #[test]
