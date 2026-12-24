@@ -2029,8 +2029,13 @@ impl Root {
             if let Some(key) = launch::stream_key(&self.layout.agents, &name) {
                 self.launch.show = None;
                 self.pinned = Some(key.clone());
-                let project = self.chat_project(Some(&key));
-                self.chat.switch(Some(key), &project);
+                // Already-open stays open: a switch here would wipe a chat
+                // send in flight (`mail`/`mail_fallback`) for nothing, the
+                // same already-shown guard `sync_chat` keeps at line 1676.
+                if Some(&key) != self.chat.key.as_ref() {
+                    let project = self.chat_project(Some(&key));
+                    self.chat.switch(Some(key), &project);
+                }
                 self.open_chat(cx);
             }
         }
