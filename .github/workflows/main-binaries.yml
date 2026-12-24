@@ -93,10 +93,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download the tarballs
+      - name: Download the tarballs and their symbols
         uses: actions/download-artifact@v4
         with:
-          pattern: binary-*
+          pattern: "*"
           path: dist
           merge-multiple: true
 
@@ -116,6 +116,11 @@ jobs:
             mv "$f" "$name"
             sha256sum "$name" > "$name.sha256"
           done
+          # The symbols keep a prefix of their own: the skip check and the
+          # latest manifest read every fno-bin-<rev>-*.tar.gz as a platform.
+          for f in fno-symbols-*.tar.gz; do
+            mv "$f" "fno-sym-${REV}-${f#fno-symbols-}"
+          done
           # The pack marker records which packaging built these tarballs;
           # the skip check reads it back by name.
           printf '%s\n' "$PACK" > "fno-bin-${REV}-pack-${PACK}.txt"
@@ -126,7 +131,7 @@ jobs:
               --target "$GITHUB_SHA" --title "bin-cache" \
               --notes "Rolling cache of main-branch binaries for fno update, keyed by crates/ rev. Not a release." || true
           fi
-          gh release upload bin-cache -R "$REPO" --clobber fno-bin-*
+          gh release upload bin-cache -R "$REPO" --clobber fno-bin-* fno-sym-*
           # The latest manifest goes up after the tarballs, so a rev it names
           # is always downloadable. `fno update` reads it through the download
           # URL, which the per-IP REST limit does not meter.
@@ -146,10 +151,10 @@ jobs:
           else
             gh release upload bin-cache -R "$REPO" --clobber fno-bin-latest.txt
           fi
-          # Keep the newest 15 revs (4 tarballs, 4 digests and 1 pack marker
-          # each) plus the latest manifest.
+          # Keep the newest 15 revs (4 tarballs, 4 digests, 4 symbol files and
+          # 1 pack marker each) plus the latest manifest.
           release_id="$(gh api "repos/$REPO/releases/tags/bin-cache" --jq .id)"
           gh api --paginate "repos/$REPO/releases/$release_id/assets?per_page=100" \
-            --jq '.[] | "\(.created_at) \(.id)"' | sort -r | tail -n +137 | while read -r _ id; do
+            --jq '.[] | "\(.created_at) \(.id)"' | sort -r | tail -n +197 | while read -r _ id; do
             gh api -X DELETE "repos/$REPO/releases/assets/$id" || true
           done
