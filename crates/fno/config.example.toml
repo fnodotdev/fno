@@ -109,7 +109,7 @@ tool_boundary_ordinary = false
 [user]
 # What fno calls you. Empty falls back to `git config user.name`.
 name = ""
-# The do-wizard interview records the person's favorite skills here. Record-only today: no runtime reader consumes the list yet.
+# The person's favorite skills. Nothing reads this list yet, and setup does not ask for it.
 favorite_skills = []
 # IANA zone for working_hours, for example America/Los_Angeles. Empty (default) reads the machine's local zone.
 timezone = ""
@@ -343,7 +343,7 @@ artifacts = {}
 [target]
 # Opt-in cleanup of provably-dead duplicate state files.
 dedupe_dead_duplicates = false
-# The do-wizard interview records the skills the person expects the target loop to reach for. Record-only today: no runtime reader consumes the list yet.
+# The skills the person expects the target loop to use. Nothing reads this list yet, and setup does not ask for it.
 loop_skills = []
 
 [target.handoff]
