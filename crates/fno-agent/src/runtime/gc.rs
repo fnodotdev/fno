@@ -2542,6 +2542,14 @@ mod tests {
         let spawn_window = GcRow {
             tail_done: false,
             transcript_age_s: Some(SPAWN_IDLE_RETIRE_SECS + 1),
+            // Open work, not retiring()'s own AllDone: that state clamps
+            // idle_window to DONE_NODE_IDLE_RETIRE_SECS (1800s), which would
+            // test the clamp instead of the plain spawn window this case
+            // names.
+            work: WorkState::Open {
+                node: "N1".into(),
+                status: "in_progress".into(),
+            },
             ..retiring()
         };
         assert_eq!(gc_decide(&spawn_window, GRACE), (GcAction::Retire, None));
