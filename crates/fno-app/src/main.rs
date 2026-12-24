@@ -207,6 +207,15 @@ enum ShotMail {
     Refused,
 }
 
+fn into_mail_shot(m: ShotMail) -> fno_app::MailShot {
+    match m {
+        ShotMail::Sending => fno_app::MailShot::Sending,
+        ShotMail::Sent => fno_app::MailShot::Sent,
+        ShotMail::Pasted => fno_app::MailShot::Pasted,
+        ShotMail::Refused => fno_app::MailShot::Refused,
+    }
+}
+
 /// The --shot-find values.
 #[derive(clap::ValueEnum, Clone)]
 enum ShotFind {
@@ -345,12 +354,7 @@ fn main() {
             draft: args.shot_draft,
             harness: args.shot_harness,
             keys: args.shot_keys,
-            mail: args.shot_mail.map(|m| match m {
-                ShotMail::Sending => fno_app::MailShot::Sending,
-                ShotMail::Sent => fno_app::MailShot::Sent,
-                ShotMail::Pasted => fno_app::MailShot::Pasted,
-                ShotMail::Refused => fno_app::MailShot::Refused,
-            }),
+            mail: args.shot_mail.map(into_mail_shot),
             first_run: args.shot_first_run.map(|f| match f {
                 ShotFirstRun::KeyCard => fno_app::FirstRunShot::KeyCard,
                 ShotFirstRun::NoServer => fno_app::FirstRunShot::NoServer,
