@@ -915,13 +915,8 @@ fn salvage(
     };
     let head = run(&["rev-parse", "HEAD"])?.trim().to_string();
     run(&["read-tree", "HEAD"])?;
-    run(&["add", "--update"])?;
-    let untracked = run(&["ls-files", "--others", "--exclude-standard", "-z"])?;
-    let mut add = vec!["add", "--"];
-    add.extend(untracked.split('\0').filter(|name| !name.is_empty()));
-    if add.len() > 2 {
-        run(&add)?;
-    }
+    let staged = crate::gate::wip_stage::stage(&tree, Some(&index_path))
+        .ok_or_else(|| "git could not stage the unfinished files".to_string())?;
     let tree = run(&["write-tree"])?.trim().to_string();
     let commit = run(&[
         "commit-tree",
@@ -941,7 +936,10 @@ fn salvage(
         "0000000000000000000000000000000000000000",
     ])?;
     Ok(format!(
-        "salvaged {branch} at {commit}; original index and worktree preserved"
+        "salvaged {branch} at {commit}; original index and worktree preserved{}",
+        staged
+            .left_out
+            .map_or(String::new(), |note| format!(". {note}"))
     ))
 }
 

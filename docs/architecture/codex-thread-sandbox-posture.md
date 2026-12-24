@@ -57,7 +57,7 @@ The profile protects the settings of the worker's own repository and the worktre
 
 fno sometimes commits or pushes for a worker that stopped, or repairs a pull request in the background. Your git hooks do not run on those commits and pushes. A pre-push check of your own does not run on them either. CI still checks the pushed commit. Hooks run as before on each commit and push that you or a worker starts, and that includes a worker that a background run dispatches.
 
-The background push never writes the default branch, `main` or `master`. Work that is stranded there goes to `recovered/<node>`.
+fno never pushes the unfinished work of a worker that stopped. The work stays on its branch and under a local `refs/fno/salvage/` ref.
 
 ## Network access
 

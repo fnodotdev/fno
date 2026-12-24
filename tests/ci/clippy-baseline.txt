@@ -9372,7 +9372,6 @@ crates/fno-agent/src/runtime/worktree/status.rs	clippy::indexing_slicing	if args
 crates/fno-agent/src/runtime/worktree/status.rs	clippy::indexing_slicing	match args[i].as_str() {
 crates/fno-agent/src/runtime/worktree/status.rs	clippy::indexing_slicing	repo = PathBuf::from(&args[i + 1]);
 crates/fno-agent/src/runtime/worktree/status.rs	clippy::indexing_slicing	return Some(args[i + 1].clone());
-crates/fno-agent/src/runtime/worktree/stranded.rs	clippy::indexing_slicing	acts[0].clone(),
 crates/fno-agent/src/runtime/worktree/stranded.rs	clippy::indexing_slicing	branch = Some(args[i + 1].clone());
 crates/fno-agent/src/runtime/worktree/stranded.rs	clippy::indexing_slicing	match args[i].as_str() {
 crates/fno-agent/src/runtime/worktree/stranded.rs	clippy::indexing_slicing	path = Some(args[i + 1].clone());
