@@ -366,6 +366,10 @@ fn record_at(path: &Path, now: u64, key: &str, failed: bool, digest: &str, previ
 /// The park verdict: a receipt when the shape's live streak sits at the
 /// threshold, otherwise None. `tracked` names `fno backlog idea` only in a
 /// project that chose tracking; the parking itself does not change.
+/// `judge_pre` now calls `park_entry`/`park_message` directly so the
+/// `tracked` read only runs once a refusal is owed; this wrapper stays for
+/// the existing unit tests below, which exercise it as one call.
+#[cfg(test)]
 fn park_reason(path: &Path, now: u64, key: &str, tracked: bool) -> Option<String> {
     let (count, preview_text) = park_entry(path, now, key)?;
     Some(park_message(count, &preview_text, tracked))

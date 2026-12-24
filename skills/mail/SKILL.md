@@ -15,7 +15,7 @@ allowed-tools: Read
 
 ## Relay compression contract
 
-Every agent-authored mail is a handoff: 80 words or fewer, outcome and next action only. The full contract (what to cut, what stays exact, the `Status:`/`Approval:` forms) is stated ONCE, in `fno whoami guide relay-compression-contract`. A second copy here can drift from the one every tracked session loads. Compress against that statement. Keep technical terms, commands, errors, numbers, and negation exact. This binds `fno mail send`, `fno mail reply`, and `fno mux pane send` alike.
+Every agent-authored mail is a handoff: 80 words or fewer, outcome and next action only. The full contract (what to cut, what stays exact) is stated ONCE, in `fno whoami guide relay-compression-contract`. A second copy here can drift from the one every tracked session loads. Compress against that statement. Keep technical terms, commands, errors, numbers, and negation exact. This binds `fno mail send`, `fno mail reply`, and `fno mux pane send` alike.
 
 **Message background workers and projects from anywhere - even your phone.**
 

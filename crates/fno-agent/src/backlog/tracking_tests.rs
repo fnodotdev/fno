@@ -177,7 +177,7 @@ fn chosen_reads_the_eight_cases_right() {
         let state_dir = tmp("work-map-state");
         let _state_guard =
             crate::claims::EnvVarGuard::set("FNO_STATE_DIR", state_dir.to_str().unwrap());
-        let graph = super::settings::graph_path_at(Some(&no_pr_dir));
+        let graph = crate::backlog::settings::graph_path_at(Some(&no_pr_dir));
         std::fs::create_dir_all(graph.parent().unwrap()).unwrap();
         crate::backlog::graph_store::seed_rows(
             &graph,
