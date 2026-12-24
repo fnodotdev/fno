@@ -15,7 +15,7 @@ Every Claude Code skill invocation re-loads its `SKILL.md` into the prompt. The 
 1. **First-screen rules dilute.** State machine rules and FORBIDDEN markers that fire in the first 30 seconds of execution sit alongside dense reference material that fires only in narrow phases. The LLM spends attention on both equally.
 2. **Cost compounds.** A large skill body loaded by every `/target` invocation is the same input tokens, every time. Cached input is cheap, but it must not grow without limit.
 
-`skills/target/SKILL.md` reached 1746 lines and `skills/megawalk/SKILL.md` reached 803 lines before the 2026-04-29 diet. Both were past the threshold.
+`skills/target/SKILL.md` reached 1746 lines and the since retired megawalk skill reached 803 lines before the 2026-04-29 diet. Both were past the threshold.
 
 ## The pattern
 
@@ -126,7 +126,7 @@ skills/{name}/references/*.md   # LLM-on-demand, per-topic
 skills/{name}/docs/{NAME}.md    # human-facing, narrative
 ```
 
-The `docs/` file is for human readers studying the skill's design - not loaded by the LLM at invocation time. Target's diet did not require this third tier; if it had narrative orphans after the extraction, the next step would be to create `skills/target/docs/TARGET.md`. The orphan check came up clean, so the audience split stayed at two tiers.
+The `docs/` file is for human readers studying the skill's design - not loaded by the LLM at invocation time. Target's diet did not require this third tier; if it had narrative orphans after the extraction, the next step would be to create a `TARGET.md` in a docs folder beside the skill. The orphan check came up clean, so the audience split stayed at two tiers.
 
 When SKILL.md serves LLM + humans + contributors, splitting by audience is the structural fix - renaming or rewriting to fit one audience does not work.
 
@@ -135,7 +135,7 @@ When SKILL.md serves LLM + humans + contributors, splitting by audience is the s
 | Skill | Pre-diet | Post-diet | Reduction | New references |
 |-------|----------|-----------|-----------|----------------|
 | `skills/target/SKILL.md` | 1746 lines | 363 lines | 79% | 13 (phase-transition-guards, phase-invocations, phase-bodies, failure-recovery, pre-promise, init-state, scratchpad-writes, secondary-repo-commit, auto-merge-mechanics, model-fallback, resume, settings, usage-detail) |
-| `skills/megawalk/SKILL.md` | 803 lines | 323 lines | 60% | 6 (argument-parsing, roadmap-generation, adopt-protocol, bare-loop-execution, context-injection, plan-freshness) |
+| megawalk entry (since retired) | 803 lines | 323 lines | 60% | 6 (argument-parsing, roadmap-generation, adopt-protocol, bare-loop-execution, context-injection, plan-freshness) |
 | **Total** | **2549 lines** | **686 lines** | **73%** | **20 new references** |
 
 Behavior parity verified by smoke test (silent-failure-hunter + code-reviewer agents both returned no findings >= 80 confidence).
@@ -152,8 +152,8 @@ Behavior parity verified by smoke test (silent-failure-hunter + code-reviewer ag
 |------|------|
 | `skills/target/SKILL.md` | Lean orchestrator (363 lines). Load-bearing-every-invocation rules only. |
 | `skills/target/references/` | 14 new + 18 pre-existing per-topic detail files. |
-| `skills/megawalk/SKILL.md` | Lean orchestrator (323 lines). HARD-GATE + state machine + design principles + subcommand outlines. |
-| `skills/megawalk/references/` | 6 new + 6 pre-existing per-topic detail files. |
+| megawalk entry (since retired) | Lean orchestrator (323 lines). HARD-GATE + state machine + design principles + subcommand outlines. |
+| megawalk references (since retired) | 6 new + 6 pre-existing per-topic detail files. |
 | `skills/target/references/auto-merge.md` | Auto-merge protocol (owned by target). |
 | `docs/architecture/megawalk-migration.md` | Removed-form migration history (owned by megawalk). |
 | `docs/architecture/skill-body-diet.md` | This document - the pattern itself. |
