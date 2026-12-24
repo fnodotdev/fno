@@ -107,8 +107,9 @@ translate positional words into the equivalent flag:
      to flip the node to `status: ready`. Scoping gates the flip: a
      customer node names its `customer:<persona>` and every node carries
      `done-means` before the move to ready (the blueprint and a target
-     start refuse the same way), so set them with
-     `fno backlog update <id> done_means=...` when the flip is
+     start refuse the same way), so set `audience:`, `why:` and
+     `done_means:` in the plan's frontmatter, or run
+     `fno backlog update <id> done_means=...`, when the flip is
      part of the pass.
 
    If `candidates` is empty AND `ideas` is empty, print "no pending
