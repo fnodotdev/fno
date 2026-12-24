@@ -1058,6 +1058,11 @@
       },
       "title": "Artifacts",
       "type": "object"
+     },
+     "repeat_rules": {
+      "default": false,
+      "title": "Repeat Rules",
+      "type": "boolean"
      }
     },
     "title": "ContextBlock",
@@ -5628,7 +5633,7 @@
    "wizard": "never",
    "question": "Which of the shipped skills are your favorites?",
    "default_source": "",
-   "doc": "The do-wizard interview records the person's favorite skills here. Record-only today: no runtime reader consumes the list yet.",
+   "doc": "The person's favorite skills. Nothing reads this list yet, and setup does not ask for it.",
    "edit": "editor"
   },
   {
@@ -6675,6 +6680,17 @@
    "edit": "editor"
   },
   {
+   "path": "context.repeat_rules",
+   "label": "Repeat rules on every prompt",
+   "type": "bool",
+   "default": false,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Print an inform rule on every prompt and skill call. Off: a rule prints once per session, and again after a compaction, a project switch or a change to its text. Warnings, blocks and unread notices always print.",
+   "edit": "toggle"
+  },
+  {
    "path": "done_probes",
    "label": "Ship-gate checks",
    "type": "list[str]",
@@ -6814,7 +6830,7 @@
    "wizard": "never",
    "question": "Which skills should the target loop reach for by name?",
    "default_source": "",
-   "doc": "The do-wizard interview records the skills the person expects the target loop to reach for. Record-only today: no runtime reader consumes the list yet.",
+   "doc": "The skills the person expects the target loop to use. Nothing reads this list yet, and setup does not ask for it.",
    "edit": "editor"
   },
   {

@@ -343,7 +343,8 @@ fn read_transcript(path: &Path, now: u64) -> Option<Transcript> {
         else {
             continue;
         };
-        let call = invocation(&event).and_then(|(command, args)| Some((phase_of(command)?, args)));
+        let call =
+            invocation(&event, &line).and_then(|(command, args)| Some((phase_of(&command)?, args)));
         events.push((ts, call));
     }
     Some(Transcript {
@@ -356,33 +357,28 @@ fn read_transcript(path: &Path, now: u64) -> Option<Transcript> {
 /// command, a message that opens with the command, or a Skill tool call. Text
 /// that only mentions a command (injected context, a quoted launch line)
 /// invokes nothing.
-fn invocation(event: &Value) -> Option<(&str, String)> {
+fn invocation(event: &Value, raw_line: &str) -> Option<(String, String)> {
     let message = event.get("message");
     match event.get("type").and_then(Value::as_str)? {
         "user" => {
             let text = message?.get("content")?.as_str()?;
-            if let Some((_, rest)) = text.split_once("<command-name>/fno:") {
-                let args = text
-                    .split_once("<command-args>")
-                    .and_then(|(_, tail)| tail.split_once("</command-args>"))
-                    .map_or("", |(args, _)| args);
-                return Some((command_token(rest), args.to_string()));
+            if let Some(call) = crate::runtime::observer::calls_on_line(raw_line)
+                .into_iter()
+                .find(|call| call.name.starts_with("fno:"))
+            {
+                return Some((call.name[4..].to_string(), call.args));
             }
-            leading_command(text).map(split_call)
+            leading_command(text).map(|rest| {
+                let (name, args) = split_call(rest);
+                (name.to_string(), args)
+            })
         }
-        "assistant" => message?
-            .get("content")?
-            .as_array()?
-            .iter()
-            .filter(|item| item.get("type").and_then(Value::as_str) == Some("tool_use"))
-            .filter(|item| item.get("name").and_then(Value::as_str) == Some("Skill"))
-            .find_map(|item| {
-                let command = item
-                    .pointer("/input/skill")?
-                    .as_str()?
-                    .strip_prefix("fno:")?;
-                let args = item.pointer("/input/args").and_then(Value::as_str);
-                Some((command_token(command), args.unwrap_or_default().to_string()))
+        "assistant" => crate::runtime::observer::calls_on_line(raw_line)
+            .into_iter()
+            .find_map(|call| {
+                call.name
+                    .strip_prefix("fno:")
+                    .map(|name| (name.to_string(), call.args))
             }),
         "response_item" => {
             let payload = event.get("payload")?;
@@ -394,7 +390,10 @@ fn invocation(event: &Value) -> Option<(&str, String)> {
                 .as_array()?
                 .iter()
                 .find_map(|c| c.get("text").and_then(Value::as_str))?;
-            leading_command(text).map(split_call)
+            leading_command(text).map(|rest| {
+                let (name, args) = split_call(rest);
+                (name.to_string(), args)
+            })
         }
         _ => None,
     }
@@ -424,7 +423,7 @@ pub(crate) fn bg_fno_invocation_in(path: &std::path::Path) -> bool {
             continue;
         };
         // A mesh join (`fno-me`) and the preamble (`using-fno`) run no work.
-        if let Some((command, _)) = invocation(&event) {
+        if let Some((command, _)) = invocation(&event, &line) {
             if command != "using-fno" && command != "fno-me" {
                 return true;
             }
@@ -445,7 +444,7 @@ pub(crate) fn first_fno_invocation_args(session_id: &str, account: Option<&str>)
         .filter(|line| line.contains("fno:"))
         .find_map(|line| {
             let event = serde_json::from_str::<Value>(&line).ok()?;
-            let (command, args) = invocation(&event)?;
+            let (command, args) = invocation(&event, &line)?;
             (command != "using-fno").then_some(args)
         })
 }

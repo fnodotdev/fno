@@ -455,9 +455,7 @@ fn skill_reference(path: &str) -> Option<String> {
 
 /// The skill a `<command-name>` invocation names.
 fn command_skill(text: &str) -> Option<String> {
-    let (_, tail) = text.split_once("<command-name>")?;
-    let (name, _) = tail.split_once("</command-name>")?;
-    Some(name.trim().trim_start_matches('/').to_string())
+    crate::runtime::observer::typed_command(text).map(|(name, _)| name.to_string())
 }
 
 /// The ruling's session facts from one tool call, per harness shape. Rendered

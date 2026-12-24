@@ -564,6 +564,7 @@ fn pass<R>(
         }
     };
     let sessions_s = started.elapsed().as_secs_f64();
+    eprintln!("progress: session lanes done in {sessions_s:.1}s");
     let report_started = Instant::now();
     let deadline = clock
         .deadline

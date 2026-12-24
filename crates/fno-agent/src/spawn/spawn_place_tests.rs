@@ -148,6 +148,7 @@ fn relay_args_carries_the_name_and_strips_the_caller_geometry() {
 fn pick_ranks_free_then_cpu_and_relays_only_over_local() {
     let mk = |host: &str, free: i64, cpu: Option<f64>| HostPick {
         host: host.to_string(),
+        login: None,
         free,
         cpu,
     };
