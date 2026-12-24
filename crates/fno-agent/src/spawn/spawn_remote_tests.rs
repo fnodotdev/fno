@@ -320,16 +320,16 @@ fn a_host_takes_a_worker_by_its_map_login_or_the_spawn_stays_here() {
         .unwrap_or_else(|e| e.into_inner());
     let fake = FakeSsh::start();
     let here = fake.dir.path().display().to_string();
-    let ask = |cwd: Option<&str>| ready("jn@far", cwd, READY_SECS);
+    let ask = |cwd: Option<&str>| refusal("jn@far", cwd, READY_SECS);
 
     // No fno on the far side, then no such folder, then a clean yes.
-    let why = ask(None).unwrap_err();
+    let why = ask(None).unwrap();
     assert!(why.contains("no fno"), "{why}");
     fake.script("fno", "#!/bin/sh\nexit 7\n");
     let gone = format!("{here}/it's gone");
-    let why = ask(Some(&gone)).unwrap_err();
+    let why = ask(Some(&gone)).unwrap();
     assert!(why.contains(&gone), "{why}");
-    assert_eq!(ask(Some(&here)), Ok(()));
+    assert_eq!(ask(Some(&here)), None);
     assert_eq!(fake.targets(), ["jn@far"; 3]);
 
     // The relay goes to the same target and answers with the far exit code.
@@ -372,7 +372,7 @@ fn a_host_takes_a_worker_by_its_map_login_or_the_spawn_stays_here() {
     // A host that refuses gives the spawn back. A pin is never asked, so its
     // refusal stays the relay's own.
     fake.script("refuse", "");
-    let why = ask(None).unwrap_err();
+    let why = ask(None).unwrap();
     assert!(why.contains("Permission denied (publickey)."), "{why}");
     assert_eq!(ready_or_here(pick.clone(), false, None), None);
     fake.targets();
@@ -383,6 +383,7 @@ fn a_host_takes_a_worker_by_its_map_login_or_the_spawn_stays_here() {
     // A host that takes the connection and then says nothing hits the limit.
     fake.script("hang", "");
     let asked = std::time::Instant::now();
-    assert_eq!(ready("jn@far", None, 1), Err("no answer in 1s".into()));
+    let why = refusal("jn@far", None, 1);
+    assert_eq!(why.as_deref(), Some("no answer in 1s"));
     assert!(asked.elapsed().as_secs() < 20);
 }

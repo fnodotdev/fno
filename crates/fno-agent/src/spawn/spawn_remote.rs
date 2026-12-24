@@ -6,7 +6,7 @@
 //! the local command's refusals stay the only voice. No store lane and no
 //! queue: a spawn is a command execution, not a payload; an unreachable
 //! host fails loudly and the caller retries. A host that placement picked is
-//! asked first ([`ready`]), so a refusal there leaves the spawn free to run on
+//! asked first ([`refusal`]), so a refusal there leaves the spawn free to run on
 //! this machine.
 //!
 //! The sending machine's spawn gate admits the caller before the claim,
@@ -144,7 +144,7 @@ pub fn ssh_target(host: &str, login: Option<&str>) -> String {
     }
 }
 
-/// The far side of [`ready`]: `$1` is the spawn's folder, or empty.
+/// The far side of [`refusal`]: `$1` is the spawn's folder, or empty.
 const READY: &str = "command -v fno >/dev/null || { echo \"no fno on its PATH\" >&2; exit 1; }; \
      [ -z \"$1\" ] || [ -d \"$1\" ] || { echo \"no folder $1 there\" >&2; exit 1; }";
 
@@ -152,32 +152,35 @@ const READY: &str = "command -v fno >/dev/null || { echo \"no fno on its PATH\" 
 /// that accepts it and then says nothing must not hold a spawn.
 pub const READY_SECS: u64 = 8;
 
-/// Whether the target can take the spawn: ssh lets this machine in, `fno` is
-/// there and so is the spawn's folder. It is asked before the hand-over and
-/// starts nothing. After the hand-over ssh's 255 can also mean a link that
-/// dropped with the worker already born, so no later failure may start a
-/// second one here.
-pub fn ready(target: &str, cwd: Option<&str>, secs: u64) -> Result<(), String> {
+/// Why the target cannot take the spawn, or `None` when it can: ssh lets this
+/// machine in, `fno` is there and so is the spawn's folder. It is asked before
+/// the hand-over and starts nothing. After the hand-over ssh's 255 can also
+/// mean a link that dropped with the worker already born, so no later failure
+/// may start a second one here.
+pub fn refusal(target: &str, cwd: Option<&str>, secs: u64) -> Option<String> {
     use std::os::unix::process::ExitStatusExt;
     let words = [cwd.unwrap_or_default().to_string()];
     let argv = crate::mail_remote::ssh_script_argv(target, READY, &words);
     let mut argv = argv.iter();
     let mut cmd = Command::new(argv.next().map_or("ssh", String::as_str));
     cmd.args(argv);
-    let out = crate::bounded_cmd::output_with_timeout_result(cmd, secs)
-        .map_err(|e| format!("ssh: {e}"))?;
+    let out = match crate::bounded_cmd::output_with_timeout_result(cmd, secs) {
+        Ok(out) => out,
+        Err(e) => return Some(format!("ssh: {e}")),
+    };
     if out.status.success() {
-        return Ok(());
+        return None;
     }
     // The bound kills the child, so a signal is the time limit.
     if out.status.signal().is_some() {
-        return Err(format!("no answer in {secs}s"));
+        return Some(format!("no answer in {secs}s"));
     }
     let said = String::from_utf8_lossy(&out.stderr);
-    Err(match said.lines().rev().find(|l| !l.trim().is_empty()) {
-        Some(line) => line.trim().to_string(),
-        None => format!("ssh ended with {}", out.status),
-    })
+    let last = said.lines().rev().find(|l| !l.trim().is_empty());
+    Some(last.map_or_else(
+        || format!("ssh ended with {}", out.status),
+        |line| line.trim().to_string(),
+    ))
 }
 
 /// The relay words that carry a parent session across the ssh hop, empty

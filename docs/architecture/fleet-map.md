@@ -47,7 +47,7 @@ name = "MacBook"
 
 The owner is a person, and the account that runs the daemon can have another name. The beat files that account in `fleet_login`. The JSON shows it as `login`, null for a daemon that predates the table.
 
-A spawn that goes to another machine connects as `login@host`. That holds for `--machine <host>`, for `--name <name>@<host>` and for a host that placement picks. The map's login wins over a `User` line in your ssh config, because the daemon and its `fno` live in that account. The login comes from the shared store, so only a plain account name counts: letters, digits, dot, dash and underscore, with no dash at the start. Without one, ssh gets the bare host and picks the user itself.
+A spawn that goes to another machine connects as `login@host`. That holds for `--machine <host>`, for `--name <name>@<host>` and for a host that placement picks. The map's login wins over a `User` line in your ssh config, because the daemon and its `fno` live in that account. The login comes from the shared store, so only a plain account name counts. It has letters, digits, dots, dashes and underscores, and no dash at the start. Without one, ssh gets the bare host and picks the user itself.
 
 A mail to `<name>@<host>`, a peek and a portal still connect to the bare host.
 

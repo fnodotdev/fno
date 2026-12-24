@@ -278,16 +278,15 @@ pub fn ready_or_here(pick: HostPick, pinned: bool, cwd: Option<&str>) -> Option<
         return Some(pick);
     }
     let target = crate::spawn_remote::ssh_target(&pick.host, pick.login.as_deref());
-    match crate::spawn_remote::ready(&target, cwd, crate::spawn_remote::READY_SECS) {
-        Ok(()) => Some(pick),
-        Err(why) => {
-            eprintln!(
-                "fno agent spawn: {} (least-loaded) takes no worker, so this one starts here: {why}",
-                pick.host
-            );
-            None
-        }
-    }
+    let refusal = crate::spawn_remote::refusal(&target, cwd, crate::spawn_remote::READY_SECS);
+    let Some(why) = refusal else {
+        return Some(pick);
+    };
+    eprintln!(
+        "fno agent spawn: {} (least-loaded) takes no worker, so this one starts here: {why}",
+        pick.host
+    );
+    None
 }
 
 /// Rank the candidates by free slots, then by lower CPU; the caller relays
