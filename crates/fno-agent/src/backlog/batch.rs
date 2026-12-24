@@ -925,9 +925,8 @@ fn check_stale_base(base: &str, cwd: &Path) -> (i32, Option<String>) {
     // The fetch advances the remote-tracking ref, so it takes TWO words
     // (remote + ref), never the `remote/ref` spelling the comparison reads.
     let (remote, refname) = compare.split_once('/').unwrap_or(("origin", base));
-    let fetch = std::process::Command::new("git")
+    let fetch = fno_proto::git::git_in(cwd)
         .args(["fetch", remote, refname, "--quiet"])
-        .current_dir(cwd)
         .output_bounded(crate::bounded_cmd::NET_SECS);
     match fetch {
         Err(_) => {
@@ -947,9 +946,8 @@ fn check_stale_base(base: &str, cwd: &Path) -> (i32, Option<String>) {
         _ => {}
     }
     let run_git = |args: &[&str]| -> Option<std::process::Output> {
-        std::process::Command::new("git")
+        fno_proto::git::git_in(cwd)
             .args(args)
-            .current_dir(cwd)
             .output_bounded(LOCAL_SECS)
             .ok()
     };
@@ -1150,9 +1148,8 @@ fn ship_batch(domain: &str, base: &str, title: Option<&str>, root: &Path) -> Shi
         }
         // The ensure pass creates only a LOCAL branch, so push explicitly
         // before `gh pr create --head` (which does not push).
-        let pushed = std::process::Command::new("git")
+        let pushed = fno_proto::git::git_in(&wt)
             .args(["push", "-u", "origin", &branch])
-            .current_dir(&wt)
             .output_bounded(crate::bounded_cmd::NET_SECS);
         match pushed {
             Ok(p) if p.status.success() => {}

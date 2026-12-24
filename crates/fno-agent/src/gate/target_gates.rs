@@ -1013,9 +1013,8 @@ fn bytes_hex(bytes: &[u8]) -> String {
 // ─────────────────────────────────────────────────────────────────────────────
 
 fn git_out(cwd: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
+    let out = fno_proto::git::git_in(cwd)
         .args(args)
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {

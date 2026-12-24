@@ -252,10 +252,8 @@ fn read_diff_local(node: &NodeRow) -> Option<Vec<String>> {
     // The grep is a cheap pre-filter over the message; the subject match
     // below is the real gate, so a body-only mention never wins. Both calls
     // run through gh_budget::output, the spawn seam the clippy gate pins.
-    let mut log_cmd = std::process::Command::new("git");
+    let mut log_cmd = fno_proto::git::git_at(cwd);
     log_cmd.args([
-        "-C",
-        cwd,
         "log",
         "--all",
         "--fixed-strings",
@@ -271,8 +269,8 @@ fn read_diff_local(node: &NodeRow) -> Option<Vec<String>> {
         .filter_map(|l| l.split_once('\t'))
         .find(|(_, subject)| subject.contains(&pat))
         .map(|(found, _)| found.to_string())?;
-    let mut diff_cmd = std::process::Command::new("git");
-    diff_cmd.args(["-C", cwd, "diff", "--name-only", &format!("{}^", sha), &sha]);
+    let mut diff_cmd = fno_proto::git::git_at(cwd);
+    diff_cmd.args(["diff", "--name-only", &format!("{}^", sha), &sha]);
     let diff = crate::gh_budget::output(diff_cmd).ok()?;
     if !diff.status.success() {
         return None;

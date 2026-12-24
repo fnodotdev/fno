@@ -729,10 +729,8 @@ fn worktree_paths(cwd: &Path) -> Result<Vec<PathBuf>, String> {
 /// failure AND a child killed at the bound (signal death): a merge authority
 /// reader must never read its own kill as a normal git answer.
 fn git_cmd(cwd: &Path, args: &[&str]) -> Option<std::process::Output> {
-    let mut cmd = std::process::Command::new("git");
-    cmd.args(args)
-        .current_dir(cwd)
-        .stdin(std::process::Stdio::null());
+    let mut cmd = fno_proto::git::git_in(cwd);
+    cmd.args(args).stdin(std::process::Stdio::null());
     let out = crate::bounded_cmd::output_with_timeout(cmd, git_budget_s())?;
     (out.status.code().is_some()).then_some(out)
 }

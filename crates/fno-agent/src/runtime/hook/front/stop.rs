@@ -817,10 +817,8 @@ fn canonical_root(d: &Path) -> Option<PathBuf> {
             }
         }
     }
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(d)
-        .args(["worktree", "list", "--porcelain"]);
+    let mut cmd = fno_proto::git::git_at(d);
+    cmd.args(["worktree", "list", "--porcelain"]);
     let listed = stdout_any(super::bounded(cmd, None, 3));
     if let Some(first) = listed
         .lines()
@@ -1647,8 +1645,8 @@ fn posix_cksum(mut input: impl Read) -> Option<(u32, u64)> {
 }
 
 fn git_out(repo_root: &Path, args: &[&str]) -> String {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(repo_root).args(args);
+    let mut cmd = fno_proto::git::git_at(repo_root);
+    cmd.args(args);
     stdout_any(super::bounded(cmd, None, CHILD_SECS))
 }
 

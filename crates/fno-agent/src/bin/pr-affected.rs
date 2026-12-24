@@ -1,5 +1,3 @@
-use std::process::Command;
-
 #[derive(Debug, PartialEq, Eq)]
 struct Selection {
     cargo_agents: bool,
@@ -149,7 +147,7 @@ fn bundle_watch_set_from(text: &str) -> Vec<String> {
 #[allow(clippy::disallowed_methods)]
 fn changed_paths(base: &str, head: &str) -> Option<Vec<String>> {
     let range = format!("{base}...{head}");
-    let output = Command::new("git")
+    let output = fno_proto::git::git_in(".")
         .args(["diff", "--name-only", "--no-renames", &range])
         .output()
         .ok()?;

@@ -118,12 +118,8 @@ mod tests {
 }
 
 fn repo_identity() -> Option<String> {
-    let mut command = Command::new("git");
-    command.current_dir(crate::config_cli::repo_root()).args([
-        "config",
-        "--get",
-        "remote.origin.url",
-    ]);
+    let mut command = fno_proto::git::git_in(crate::config_cli::repo_root());
+    command.args(["config", "--get", "remote.origin.url"]);
     let output =
         crate::config_doctor::bounded_output(&mut command, None, Duration::from_secs(5)).ok()?;
     if !output.status.success() {

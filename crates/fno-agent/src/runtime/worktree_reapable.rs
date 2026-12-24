@@ -21,7 +21,6 @@
 
 use crate::backlog::row_facts::RowFacts;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::SystemTime;
 
 use crate::bounded_cmd::output_with_timeout;
@@ -117,8 +116,8 @@ fn path_of(entry: &str) -> &str {
 }
 
 fn git_out(cwd: &Path, args: &[&str]) -> Option<std::process::Output> {
-    let mut cmd = Command::new("git");
-    cmd.current_dir(cwd).args(args);
+    let mut cmd = fno_proto::git::git_in(cwd);
+    cmd.args(args);
     output_with_timeout(cmd, GIT_TIMEOUT_SECS)
 }
 

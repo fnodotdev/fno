@@ -24,7 +24,6 @@ use crate::gate::effect_gate::{self, EffectRequest};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 pub const EFFECT_CLASS: &str = "local.plugin-install";
 
@@ -161,7 +160,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), InstallErr
 }
 
 fn git(args: &[&str]) -> Result<String, InstallError> {
-    let mut cmd = Command::new("git");
+    let mut cmd = fno_proto::git::git_in(".");
     cmd.args(args).env("GIT_TERMINAL_PROMPT", "0");
     let output = crate::bounded_cmd::output_with_timeout_result(cmd, GIT_SECONDS)
         .map_err(|e| InstallError::Fetch(format!("git: {e}")))?;

@@ -6,7 +6,6 @@
 
 use fno::process_admission::std_output;
 use std::collections::{HashMap, HashSet};
-use std::process::Command as Proc;
 use std::time::{Duration, Instant};
 
 use gpui::{div, prelude::*, px, relative, rgb, Context, Div, ElementId, Stateful, Task};
@@ -239,7 +238,7 @@ pub enum DiffFailed {
 /// branch, working tree included; against HEAD when no remote base reads.
 fn read_changes(cwd: &str) -> Result<Diffstat, DiffFailed> {
     let git = |args: &[&str]| {
-        std_output(Proc::new("git").arg("-C").arg(cwd).args(args))
+        std_output(fno_proto::git::git_at(cwd).args(args))
             .ok()
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -250,13 +249,8 @@ fn read_changes(cwd: &str) -> Result<Diffstat, DiffFailed> {
     let base = git(&["rev-parse", "--abbrev-ref", "origin/HEAD"])
         .and_then(|up| git(&["merge-base", "HEAD", &up]))
         .unwrap_or_else(|| "HEAD".to_string());
-    let out = std_output(
-        Proc::new("git")
-            .arg("-C")
-            .arg(cwd)
-            .args(["diff", "--numstat", &base]),
-    )
-    .map_err(|e| DiffFailed::Git(e.to_string()))?;
+    let out = std_output(fno_proto::git::git_at(cwd).args(["diff", "--numstat", &base]))
+        .map_err(|e| DiffFailed::Git(e.to_string()))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let line = err.lines().next().unwrap_or("git diff failed");
@@ -298,7 +292,7 @@ pub enum DiffLine {
 /// apply: not a repo, or git's first stderr line.
 pub fn read_diff(cwd: &str) -> Result<Vec<FileDiff>, DiffFailed> {
     let git = |args: &[&str]| {
-        std_output(Proc::new("git").arg("-C").arg(cwd).args(args))
+        std_output(fno_proto::git::git_at(cwd).args(args))
             .ok()
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -309,13 +303,8 @@ pub fn read_diff(cwd: &str) -> Result<Vec<FileDiff>, DiffFailed> {
     let base = git(&["rev-parse", "--abbrev-ref", "origin/HEAD"])
         .and_then(|up| git(&["merge-base", "HEAD", &up]))
         .unwrap_or_else(|| "HEAD".to_string());
-    let out = std_output(
-        Proc::new("git")
-            .arg("-C")
-            .arg(cwd)
-            .args(["diff", "-U3", &base]),
-    )
-    .map_err(|e| DiffFailed::Git(e.to_string()))?;
+    let out = std_output(fno_proto::git::git_at(cwd).args(["diff", "-U3", &base]))
+        .map_err(|e| DiffFailed::Git(e.to_string()))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let line = err.lines().next().unwrap_or("git diff failed");

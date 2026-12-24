@@ -219,9 +219,7 @@ fn included_prs(subjects: &[String]) -> Vec<u64> {
 
 fn git_subjects(repo_dir: &Path, base: &str, sha: &str) -> Result<Vec<String>, String> {
     let range = format!("{base}..{sha}");
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(repo_dir)
+    let out = fno_proto::git::git_at(repo_dir)
         .args(["log", "--first-parent", "--format=%s", range.as_str()])
         .output_bounded(LOCAL_SECS)
         .map_err(|e| e.to_string())?;

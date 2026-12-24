@@ -1350,7 +1350,7 @@ pub(crate) fn repo_root() -> PathBuf {
         }
         return path;
     }
-    if let Ok(out) = std::process::Command::new("git")
+    if let Ok(out) = fno_proto::git::git_in(".")
         .args(["rev-parse", "--show-toplevel"])
         .output_bounded(LOCAL_SECS)
     {
@@ -1491,9 +1491,7 @@ fn resolve_lenient(p: &str) -> PathBuf {
 /// the call, so NOT routed through run_git: any failure reads as "not at the
 /// base", which keeps the refusal above fail-closed.
 fn existed_at_base(rel: &str, diff_base: &str, repo: &std::path::Path) -> bool {
-    std::process::Command::new("git")
-        .args(["-C"])
-        .arg(repo)
+    fno_proto::git::git_at(repo)
         .args(["cat-file", "-e", &format!("{diff_base}:{rel}")])
         .output_bounded(LOCAL_SECS)
         .map(|o| o.status.success())

@@ -9,7 +9,6 @@ use serde_json::{json, Value};
 use std::ffi::OsStr;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -86,9 +85,8 @@ pub fn resolve(cwd: &Path, branch: &str) -> Result<PathBuf, String> {
     if let Some(found) = resolve_from_files(cwd, branch) {
         return found.ok_or_else(|| format!("no local worktree on PR branch {branch}"));
     }
-    let output = Command::new("git")
+    let output = fno_proto::git::git_in(cwd)
         .args(["worktree", "list", "--porcelain"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .map_err(|err| format!("git worktree list could not run: {err}"))?;
     if !output.status.success() {

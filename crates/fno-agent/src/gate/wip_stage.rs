@@ -9,7 +9,6 @@ use std::ffi::OsStr;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Real saves hold a few files. These bounds only stop a pile.
 const MAX_FILES: usize = 500;
@@ -170,9 +169,8 @@ fn on_paths<'a>(
 
 /// Nobody is present when a save runs, so no hook runs either.
 fn git(dir: &Path, index: Option<&Path>, args: &[&str]) -> Option<Vec<u8>> {
-    let mut cmd = Command::new("git");
-    cmd.args(["-c", crate::git_paths::NO_HOOKS]);
-    cmd.args(args).current_dir(dir);
+    let mut cmd = fno_proto::git::git_in(dir);
+    cmd.args(["-c", crate::git_paths::NO_HOOKS]).args(args);
     if let Some(index) = index {
         cmd.env("GIT_INDEX_FILE", index);
     }

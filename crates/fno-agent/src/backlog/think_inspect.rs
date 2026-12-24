@@ -1237,7 +1237,7 @@ fn default_repo_root() -> PathBuf {
     if let Some(pin) = std::env::var_os("FNO_REPO_ROOT").filter(|v| !v.is_empty()) {
         return absolute(PathBuf::from(pin));
     }
-    let toplevel = std::process::Command::new("git")
+    let toplevel = fno_proto::git::git_in(".")
         .args(["rev-parse", "--show-toplevel"])
         .output_bounded(LOCAL_SECS)
         .ok()

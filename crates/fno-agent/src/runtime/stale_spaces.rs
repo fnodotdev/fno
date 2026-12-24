@@ -188,9 +188,7 @@ fn registered_worktree_names(repos: &[PathBuf]) -> Option<Vec<String>> {
     let mut names: Vec<String> = Vec::new();
     let mut answered = false;
     for repo in repos {
-        let Ok(out) = std::process::Command::new("git")
-            .arg("-C")
-            .arg(repo)
+        let Ok(out) = fno_proto::git::git_at(repo)
             .args(["worktree", "list", "--porcelain"])
             .output_bounded(LOCAL_SECS)
         else {

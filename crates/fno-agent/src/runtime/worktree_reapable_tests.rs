@@ -6,6 +6,7 @@
 #![allow(clippy::disallowed_methods)]
 use super::*;
 use std::fs;
+use std::process::Command;
 use std::time::Duration;
 
 fn git(cwd: &Path, args: &[&str]) -> String {

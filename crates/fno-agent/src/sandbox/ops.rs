@@ -207,7 +207,7 @@ fn host(b: &Bound, bin: &str, args: &[&str]) -> Res<String> {
 
 /// A git read on the host worktree with external diff and textconv off.
 fn git(b: &Bound, args: &[&str]) -> Res<String> {
-    let mut c = Command::new("git");
+    let mut c = fno_proto::git::git_in(&b.worktree);
     c.args(["-c", "core.hooksPath=/dev/null", "-c", "diff.external="])
         .args(args);
     b.env(&mut c);

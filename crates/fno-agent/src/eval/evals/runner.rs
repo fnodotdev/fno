@@ -329,9 +329,8 @@ fn same_inode(file: &std::fs::File, path: &std::path::Path) -> bool {
 /// The run's checkout ref resolved to a sha; a missing ref grades as a
 /// failure, never a crash.
 fn git_rev(repo_root: &std::path::Path, ref_name: &str) -> Option<String> {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(repo_root)
         .args(["rev-parse", ref_name])
-        .current_dir(repo_root)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if out.status.success() {
@@ -389,11 +388,10 @@ fn make_disposable_worktree(
         .unwrap_or(0);
     let name = format!("{tag}-{pid}-{millis}");
     let path = base.join(name);
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(repo_root)
         .args(["worktree", "add", "--detach"])
         .arg(&path)
         .arg(ref_name)
-        .current_dir(repo_root)
         .output_bounded(LOCAL_SECS)
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
@@ -503,10 +501,9 @@ pub(super) fn extract_ref(
 ) -> Result<(), String> {
     let _git_step = git_step_lock();
     use std::process::{Command, Stdio};
-    let mut archive = Command::new("git")
+    let mut archive = fno_proto::git::git_in(repo_root)
         .args(["archive", "--format=tar", ref_name])
         .args(paths)
-        .current_dir(repo_root)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -717,14 +714,12 @@ fn commit_all(dir: &std::path::Path, message: &str) -> Result<String, String> {
 
 fn remove_worktree(repo_root: &std::path::Path, path: &std::path::Path) {
     let _git_step = git_step_lock();
-    let _ = std::process::Command::new("git")
+    let _ = fno_proto::git::git_in(repo_root)
         .args(["worktree", "remove", "--force"])
         .arg(path)
-        .current_dir(repo_root)
         .output_bounded(LOCAL_SECS);
-    let _ = std::process::Command::new("git")
+    let _ = fno_proto::git::git_in(repo_root)
         .args(["worktree", "prune"])
-        .current_dir(repo_root)
         .output_bounded(LOCAL_SECS);
 }
 
@@ -869,9 +864,8 @@ fn sweep_sealed_trees(base: &std::path::Path) -> usize {
 }
 
 fn sweep_worktrees(repo_root: &std::path::Path) -> usize {
-    let Ok(out) = std::process::Command::new("git")
+    let Ok(out) = fno_proto::git::git_in(repo_root)
         .args(["worktree", "list", "--porcelain"])
-        .current_dir(repo_root)
         .output_bounded(LOCAL_SECS)
     else {
         return 0;
@@ -1083,8 +1077,8 @@ fn spawn_exit_timed_out(code: i32, message: &str) -> bool {
 fn tree_hash(workdir: &std::path::Path) -> Option<String> {
     let _git_step = git_step_lock();
     let git = |args: &[&str], index: Option<&std::path::Path>| {
-        let mut cmd = std::process::Command::new("git");
-        cmd.args(args).current_dir(workdir);
+        let mut cmd = fno_proto::git::git_in(workdir);
+        cmd.args(args);
         if let Some(i) = index {
             cmd.env("GIT_INDEX_FILE", i);
         }
@@ -1500,29 +1494,26 @@ fn prepare_fixture_tree(
     }
     if !prepared {
         let _git_step = git_step_lock();
-        prepared = std::process::Command::new("git")
+        prepared = fno_proto::git::git_in(repo_root)
             .args(["worktree", "add", "--detach"])
             .arg(dir)
             .arg(sha)
-            .current_dir(repo_root)
             .output_bounded(LOCAL_SECS)
             .map(|o| o.status.success())
             .unwrap_or(false);
         if !prepared {
             // Stale registration or junk left at the path: prune and clear,
             // then one retry before giving up to the disposable tree.
-            let _ = std::process::Command::new("git")
+            let _ = fno_proto::git::git_in(repo_root)
                 .args(["worktree", "prune"])
-                .current_dir(repo_root)
                 .output_bounded(LOCAL_SECS)
                 .map(|o| o.status.success())
                 .unwrap_or(false);
             drop(std::fs::remove_dir_all(dir));
-            prepared = std::process::Command::new("git")
+            prepared = fno_proto::git::git_in(repo_root)
                 .args(["worktree", "add", "--detach"])
                 .arg(dir)
                 .arg(sha)
-                .current_dir(repo_root)
                 .output_bounded(LOCAL_SECS)
                 .map(|o| o.status.success())
                 .unwrap_or(false);

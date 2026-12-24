@@ -92,11 +92,8 @@ pub(crate) fn verdict(
 /// refuses.
 fn known_commit(repo: &Path, rev: &str) -> Option<bool> {
     let out = run_admitted(|| {
-        let mut cmd = crate::process_admission::std_command("git");
-        cmd.arg("-C")
-            .arg(repo)
-            .args(["cat-file", "-t", rev])
-            .stdin(Stdio::null());
+        let mut cmd = fno_proto::git::git_at(repo);
+        cmd.args(["cat-file", "-t", rev]).stdin(Stdio::null());
         cmd
     })?;
     let parsed = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -162,10 +159,8 @@ fn run_admitted(build: impl FnOnce() -> std::process::Command) -> Option<std::pr
 /// exit code itself.
 fn git_ancestor(repo: &Path, older: &str, newer: &str) -> Option<bool> {
     let out = run_admitted(|| {
-        let mut cmd = crate::process_admission::std_command("git");
-        cmd.arg("-C")
-            .arg(repo)
-            .args(["merge-base", "--is-ancestor", older, newer])
+        let mut cmd = fno_proto::git::git_at(repo);
+        cmd.args(["merge-base", "--is-ancestor", older, newer])
             .stdin(Stdio::null());
         cmd
     })?;

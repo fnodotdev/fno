@@ -123,9 +123,8 @@ pub fn repo_root() -> PathBuf {
         }
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if let Ok(out) = std::process::Command::new("git")
+    if let Ok(out) = fno_proto::git::git_in(&cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(&cwd)
         .output_bounded(LOCAL_SECS)
     {
         if out.status.success() {
@@ -141,9 +140,8 @@ pub fn repo_root() -> PathBuf {
 /// `fno.paths.resolve_canonical_repo_root`: the main working tree from
 /// `git worktree list`, for project-level config lookup only.
 pub fn canonical_repo_root(worktree: &Path) -> PathBuf {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(worktree)
         .args(["worktree", "list", "--porcelain"])
-        .current_dir(worktree)
         .output_bounded(LOCAL_SECS);
     if let Ok(out) = out {
         if out.status.success() {

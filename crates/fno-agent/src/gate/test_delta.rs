@@ -2,7 +2,6 @@
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 #[derive(Default, Debug, PartialEq, Eq)]
 struct LanguageDelta {
@@ -629,9 +628,8 @@ pub fn census(diff: &str) -> DiffCensus {
 /// Python test files git tracks, for the same-stem owner match. An empty
 /// list is legal: a repo without Python tests maps no Python owners.
 pub fn python_test_files(root: &Path) -> Vec<String> {
-    let output = Command::new("git")
+    let output = fno_proto::git::git_in(root)
         .args(["ls-files", "*.py"])
-        .current_dir(root)
         .output_bounded(LOCAL_SECS);
     match output {
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
