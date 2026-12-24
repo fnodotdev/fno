@@ -62,8 +62,8 @@ fn blocking_rule_resolver_and_line_printer() {
     let repeat_record = build_record(&payload, &allow, &keys).unwrap();
     assert_eq!(repeat_record.blocking, 1);
     assert_eq!(repeat_record.nonblocking, 1);
-    assert!(repeat_record.findings[0].repeat);
-    assert!(!repeat_record.findings[1].repeat);
+    assert!(repeat_record.findings.first().unwrap().repeat);
+    assert!(!repeat_record.findings.get(1).unwrap().repeat);
     assert!(repeat_record.record_json().contains("\"repeat\": true"));
     // The same payload with no prior keys counts both: no silent exemption.
     let fresh_record = build_record(&payload, &allow, &HashSet::new()).unwrap();

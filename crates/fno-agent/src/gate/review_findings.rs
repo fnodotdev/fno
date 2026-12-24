@@ -550,6 +550,17 @@ fn extend_categories(mut out: Vec<String>, configured: Option<&toml::Value>) -> 
 
 // --- The record builder ----------------------------------------------------
 
+/// Mark every record whose `key()` already appears in `repeat_keys`: the
+/// one place `build_record` sets `repeat`, so an earlier head's finding
+/// never needs its own second trip through the blocking rule.
+fn mark_repeats(records: &mut [FindingRecord], repeat_keys: &HashSet<String>) {
+    for record in records {
+        if repeat_keys.contains(&record.key()) {
+            record.repeat = true;
+        }
+    }
+}
+
 /// One findings payload into the bounded record. Refusals carry the exact
 /// Python sentence: a refusal, never an empty record. `repeat_keys` is the
 /// set of `finding_key`s an earlier head of this branch already raised
@@ -655,11 +666,7 @@ fn build_record(
         }
         records.push(record);
     }
-    for record in &mut records {
-        if repeat_keys.contains(&record.key()) {
-            record.repeat = true;
-        }
-    }
+    mark_repeats(&mut records, repeat_keys);
     let blocking = records.iter().filter(|r| r.blocking(allow)).count();
     let nonblocking = records.len() - blocking;
     let findings: Vec<Primitive> = records
