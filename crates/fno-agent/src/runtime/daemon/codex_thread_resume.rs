@@ -70,13 +70,8 @@ async fn resume_recorded(
     session_id: &str,
     cwd: PathBuf,
     posture: &crate::codex_posture::CodexPosture,
-) -> Result<crate::codex_thread::CodexThread, String> {
-    let carry = crate::codex_thread::parse_harness_args(&entry.harness_args).map_err(|reason| {
-        format!(
-            "codex thread '{}' stored harness_args refuse to re-parse: {reason}",
-            entry.name
-        )
-    })?;
+    carry: &crate::codex_thread::HarnessCarry,
+) -> Result<crate::codex_thread::CodexThread, crate::codex_thread::ThreadDriverError> {
     let mut driver = crate::codex_thread::CodexThread::resume_with_state_dirs(
         cwd,
         session_id,
@@ -87,8 +82,7 @@ async fn resume_recorded(
         &carry.add_dirs,
         Some(&carry.config),
     )
-    .await
-    .map_err(|error| format!("codex thread '{}' resume refused: {error}", entry.name))?;
+    .await?;
     let bounded = !crate::codex_posture::entry_posture_is_full_access(entry);
     if bounded && entry.turn_policy_source.as_deref() == Some(crate::codex_profile::IN_ROW) {
         driver.had_profile();
@@ -124,6 +118,12 @@ pub(super) async fn ensure_codex_thread_handle(
     // `codex_threads` is the map every other codex ask, stop and retask goes
     // through. Holding it across that await let one slow connect stall every
     // other codex thread on the machine, including the recovery loop.
+    let carry = crate::codex_thread::parse_harness_args(&entry.harness_args).map_err(|reason| {
+        format!(
+            "codex thread '{}' stored harness_args refuse to re-parse: {reason}",
+            entry.name
+        )
+    })?;
     let bounded = !crate::codex_posture::entry_posture_is_full_access(entry);
     // AC3-EDGE: read the spawn-time record BEFORE the resume runs, so the
     // write-back after it can never overwrite the only durable copy of the
@@ -137,7 +137,9 @@ pub(super) async fn ensure_codex_thread_handle(
         entry.requested_permission_mode.as_deref(),
         entry.sandbox_posture.as_deref(),
     );
-    let driver = resume_recorded(entry, &session_id, cwd, &posture).await?;
+    let driver = resume_recorded(entry, &session_id, cwd, &posture, &carry)
+        .await
+        .map_err(|error| format!("codex thread '{}' resume refused: {error}", entry.name))?;
     // The event narrows to its true meaning: a row that CARRIED nothing to
     // restore. A row with recorded roots got them re-applied (state_dirs
     // above), and a full-access thread needs no grant, so neither fires.
