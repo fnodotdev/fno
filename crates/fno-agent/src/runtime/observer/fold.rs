@@ -642,12 +642,12 @@ impl InvocationFold {
             crate::rules_source::node_in_text(args.description.as_deref().unwrap_or(""))
                 .or_else(|| crate::rules_source::node_in_text(args.prompt.as_deref().unwrap_or("")))
         };
-        let Some(name) = name.filter(|name| !name.is_empty()) else {
+        let Some(name) = name.filter(|name| !name.is_empty()).map(str::to_owned) else {
             return;
         };
         self.rows.push(Invocation {
             kind,
-            name: name.to_string(),
+            name,
             session: self.session(),
             node: node.or_else(|| self.command_node.clone()),
             start: timestamp.clone(),
