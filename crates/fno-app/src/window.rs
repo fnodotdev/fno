@@ -1060,7 +1060,7 @@ impl Root {
                 ],
             ),
             UpdateCard::Installed { version, notes } => (
-                format!("Updated to fno-app {version}"),
+                format!("Updated to F[no] {version}"),
                 ui::cut(notes.trim(), 400),
                 vec![ui::button(
                     "update-dismiss",

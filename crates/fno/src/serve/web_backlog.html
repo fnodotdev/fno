@@ -19,7 +19,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy"
       content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>fno backlog</title>
+<title>F[no] backlog</title>
 <style>
 /* fno-house */
 html, body { height: 100%; }
@@ -2051,7 +2051,7 @@ function laneKeyOf(card, lanesBy, parents, byId) {
     if (want.kind !== "target" && want.kind !== "blueprint") {
       return refuse("launch must be target or blueprint");
     }
-    if (!writable) return refuse("this board cannot start sessions from here; open it from fno on that machine");
+    if (!writable) return refuse("this board cannot start sessions from here; open it from F[no] on that machine");
     if (want.machine !== null) {
       const here = String(document.body.dataset.machine || "").toLowerCase();
       const named = want.machine.toLowerCase();

@@ -260,7 +260,7 @@
     "type": "object"
    },
    "ActiveBacklogConfig": {
-    "description": "Active backlog dispatcher settings (nested under 'config.active_backlog').\n\nThe opt-in for the always-on backlog drain daemon (node): when\nenabled for a project, the per-user supervisor daemon continuously claims\nready backlog nodes for that project and dispatches them one at a time\nthrough the existing megawalk loop primitive, sleeping between drains with\nan event nudge for low latency.\n\nDefault OFF (footnote convention): a disabled block is byte-for-byte\ntoday's behavior. The fail-safe posture mirrors ``config.auto_continue`` /\n``config.target.blast``: a malformed block degrades to disabled rather than\nraising out of the whole settings load, a bad scalar field is dropped to its\ndefault (never raised), and an invalid ``interval`` (zero, negative, or\nunparseable) disables the feature rather than spinning a 0-sleep hot loop\n(Boundaries).\n\nFields\n------\nenabled:\n    ``True`` to drain every project, or a per-project map\n    ``{<project>: bool}`` to scope the daemon to specific projects.\n    Default ``False``. A scalar typo fails safe to disabled; in a map, only\n    a clear affirmative (``true``/``yes``/``on``/``1``) enables a project.\ninterval:\n    Poll-floor cadence as a duration string (``\"5m\"``, ``\"30s\"``, ``\"2h\"``,\n    ``\"1d\"``) or a bare integer (seconds). Default ``\"5m\"``. The poll floor\n    is the correctness guarantee; the event nudge is a latency optimization\n    layered on top.\nfailure_limit:\n    Consecutive dispatch failures before a node is parked (the circuit\n    breaker). Default 3. Reset to zero only on a successful close.\nmax_concurrent:\n    GLOBAL ceiling on concurrent converge runs (``backlog advance --epic``)\n    across every mission, never per mission. Default 1 (serial).\nmission: IGNORED (missions are per-epic graph state, never config; ``fno config doctor`` warns when it is set; the live axis is ``fno backlog advance --epic <id>`` / ``--stop``).",
+    "description": "Active backlog dispatcher settings (nested under 'config.active_backlog').\n\nThe opt-in for the always-on backlog drain daemon (node): when\nenabled for a project, the per-user supervisor daemon continuously claims\nready backlog nodes for that project and dispatches them one at a time\nthrough the existing megawalk loop primitive, sleeping between drains with\nan event nudge for low latency.\n\nDefault OFF (F[no] convention): a disabled block is byte-for-byte\ntoday's behavior. The fail-safe posture mirrors ``config.auto_continue`` /\n``config.target.blast``: a malformed block degrades to disabled rather than\nraising out of the whole settings load, a bad scalar field is dropped to its\ndefault (never raised), and an invalid ``interval`` (zero, negative, or\nunparseable) disables the feature rather than spinning a 0-sleep hot loop\n(Boundaries).\n\nFields\n------\nenabled:\n    ``True`` to drain every project, or a per-project map\n    ``{<project>: bool}`` to scope the daemon to specific projects.\n    Default ``False``. A scalar typo fails safe to disabled; in a map, only\n    a clear affirmative (``true``/``yes``/``on``/``1``) enables a project.\ninterval:\n    Poll-floor cadence as a duration string (``\"5m\"``, ``\"30s\"``, ``\"2h\"``,\n    ``\"1d\"``) or a bare integer (seconds). Default ``\"5m\"``. The poll floor\n    is the correctness guarantee; the event nudge is a latency optimization\n    layered on top.\nfailure_limit:\n    Consecutive dispatch failures before a node is parked (the circuit\n    breaker). Default 3. Reset to zero only on a successful close.\nmax_concurrent:\n    GLOBAL ceiling on concurrent converge runs (``backlog advance --epic``)\n    across every mission, never per mission. Default 1 (serial).\nmission: IGNORED (missions are per-epic graph state, never config; ``fno config doctor`` warns when it is set; the live axis is ``fno backlog advance --epic <id>`` / ``--stop``).",
     "properties": {
      "enabled": {
       "anyOf": [
@@ -828,7 +828,7 @@
     "type": "object"
    },
    "BatchBlock": {
-    "description": "Batch-lane settings (nested under 'config.batch').\n\nThe auto-target runner can coalesce N same-domain ready nodes onto one\nbranch and open ONE PR per batch instead of one-per-node, cutting GitHub\nActions runs ~N\u00d7 (the cost driver is PR *volume*, not bad merges).\n\nDefault OFF (footnote opt-in convention): with `enabled=false` the selection\npath is byte-for-byte today's one-PR-per-node behavior. A malformed\n`enabled` fails safe to disabled (mirrors config.auto_merge / cross_model) \u2014\nfalse-enabled is the dangerous direction because a bad batch could pool\nunrelated work into one PR.\n\nKnobs:\n  enabled   - whole-feature opt-in.\n  max_nodes - nodes per batch before it closes (domain boundary + size/p0\n              can close it sooner). Non-positive/malformed \u2192 default 3.\n  max_loc   - optional cumulative-diff LOC ceiling (None = off).",
+    "description": "Batch-lane settings (nested under 'config.batch').\n\nThe auto-target runner can coalesce N same-domain ready nodes onto one\nbranch and open ONE PR per batch instead of one-per-node, cutting GitHub\nActions runs ~N\u00d7 (the cost driver is PR *volume*, not bad merges).\n\nDefault OFF (F[no] opt-in convention): with `enabled=false` the selection\npath is byte-for-byte today's one-PR-per-node behavior. A malformed\n`enabled` fails safe to disabled (mirrors config.auto_merge / cross_model) \u2014\nfalse-enabled is the dangerous direction because a bad batch could pool\nunrelated work into one PR.\n\nKnobs:\n  enabled   - whole-feature opt-in.\n  max_nodes - nodes per batch before it closes (domain boundary + size/p0\n              can close it sooner). Non-positive/malformed \u2192 default 3.\n  max_loc   - optional cumulative-diff LOC ceiling (None = off).",
     "properties": {
      "enabled": {
       "default": false,
@@ -857,7 +857,7 @@
     "type": "object"
    },
    "BlastConfig": {
-    "description": "Blast-radius router settings (nested under 'config.target.blast').\n\nA deterministic blast read at `/target` init modulates the size profile\nBEFORE the immutable manifest is written: a high-blast surface can only\nraise ceremony (a non-overridable floor at `M`), and low-blast work is\ndowngraded to the fast path only when the operator did not pin a size.\n\nDefault OFF (footnote convention): disabled is byte-for-byte today's\nbehavior. A malformed block fails safe to disabled, mirroring\n`config.auto_merge` / `config.auto_continue`; a single bad glob in\n`high_blast_globs` is skipped, not raised (the classifier owns that).\n\nKnobs:\n  enabled          - whole-feature opt-in.\n  downgrade        - when False, only the high-blast floor applies\n                     (safety-only mode; no token-saving downgrades).\n  reuse_loc_manifest - legacy key spelling; include the packaged\n                     control-plane scope in the map.\n  high_blast_globs - per-project extension of the general default list.",
+    "description": "Blast-radius router settings (nested under 'config.target.blast').\n\nA deterministic blast read at `/target` init modulates the size profile\nBEFORE the immutable manifest is written: a high-blast surface can only\nraise ceremony (a non-overridable floor at `M`), and low-blast work is\ndowngraded to the fast path only when the operator did not pin a size.\n\nDefault OFF (F[no] convention): disabled is byte-for-byte today's\nbehavior. A malformed block fails safe to disabled, mirroring\n`config.auto_merge` / `config.auto_continue`; a single bad glob in\n`high_blast_globs` is skipped, not raised (the classifier owns that).\n\nKnobs:\n  enabled          - whole-feature opt-in.\n  downgrade        - when False, only the high-blast floor applies\n                     (safety-only mode; no token-saving downgrades).\n  reuse_loc_manifest - legacy key spelling; include the packaged\n                     control-plane scope in the map.\n  high_blast_globs - per-project extension of the general default list.",
     "properties": {
      "enabled": {
       "default": false,
@@ -2049,7 +2049,7 @@
     "type": "object"
    },
    "ModelProviderLimits": {
-    "description": "Capacity of a local server: concurrent requests it holds and the lane cap fno spends.",
+    "description": "Capacity of a local server: concurrent requests it holds and the lane cap F[no] spends.",
     "properties": {
      "max_concurrent": {
       "anyOf": [
@@ -2471,7 +2471,7 @@
     "type": "object"
    },
    "ParallelBlock": {
-    "description": "Parallel-mode dispatch settings (nested under 'config.parallel').\n\nParallel mode (epic) runs up to ``max_lanes`` independent bg\nworktree lanes concurrently, one per distinct backlog domain, to compress\nwall-clock time. The cap is the sole cost-bound lever (design Locked\nDecision #3): it trades CI minutes for throughput, never the reverse.\n\n``max_lanes`` is deliberately SHARED config, NOT in the per-worktree\n``config.local.toml`` override allowlist (:data:`WORKTREE_LOCAL_KEYS`,\nLocked Decision #10): a per-lane cap is meaningless - every lane must see\none global ceiling or the cap does not bound anything. The allowlist is an\nexact-match frozenset of ``{project.id}`` (narrowed it to this sole\nkey), so this key is excluded by construction; do NOT add\n``config.parallel.max_lanes`` to it.\n\nFields\n------\nmax_lanes:\n    Max concurrent lanes. ``0`` disables parallel (sequential); ``1`` is\n    today's single-lane path; ``>=2`` opts into parallelism. Default ``1``\n    (footnote convention: a new feature is OFF until the operator turns it\n    up; the wiring that consumes this lands in later groups). Negative\n    values fail safe to the default rather than raising.",
+    "description": "Parallel-mode dispatch settings (nested under 'config.parallel').\n\nParallel mode (epic) runs up to ``max_lanes`` independent bg\nworktree lanes concurrently, one per distinct backlog domain, to compress\nwall-clock time. The cap is the sole cost-bound lever (design Locked\nDecision #3): it trades CI minutes for throughput, never the reverse.\n\n``max_lanes`` is deliberately SHARED config, NOT in the per-worktree\n``config.local.toml`` override allowlist (:data:`WORKTREE_LOCAL_KEYS`,\nLocked Decision #10): a per-lane cap is meaningless - every lane must see\none global ceiling or the cap does not bound anything. The allowlist is an\nexact-match frozenset of ``{project.id}`` (narrowed it to this sole\nkey), so this key is excluded by construction; do NOT add\n``config.parallel.max_lanes`` to it.\n\nFields\n------\nmax_lanes:\n    Max concurrent lanes. ``0`` disables parallel (sequential); ``1`` is\n    today's single-lane path; ``>=2`` opts into parallelism. Default ``1``\n    (F[no] convention: a new feature is OFF until the operator turns it\n    up; the wiring that consumes this lands in later groups). Negative\n    values fail safe to the default rather than raising.",
     "properties": {
      "max_lanes": {
       "default": 1,
@@ -2939,7 +2939,7 @@
     "type": "object"
    },
    "ProviderBudget": {
-    "description": "What ONE account at a model provider tolerates, in every dimension.\n\nThe fleet already had a per-provider record: `agents.provider_limits.<provider>` (then `max_lanes`),\na bare integer capping concurrent spawned workers. It carried one dimension\nwhile the account is spent on two - a worker also fans out subagents inside\nits own session, and a shared-quota account was spent eight subagents deep\non one review that returned nothing.\n\n`subagents` is that second dimension, and it is consumed by ROUTE\nRESOLUTION rather than by a guard: a native subagent is a harness-internal\nTask call fno never observes, so a spawn-path guard is decorative for\nexactly the case that cost the account. The capability resolver that once\nread this budget to refuse a panel reviewer is gone (the native\n`review-level capability` door replaced it); a worker cannot fan out a\npanel it was never handed.\n\n`None` on either field means unbounded in that dimension, which is what an\nunlisted provider gets: today's behavior for every dedicated account.\n`lanes = 0` is not unset: it closes the lane, so the gate refuses every spawn.",
+    "description": "What ONE account at a model provider tolerates, in every dimension.\n\nThe fleet already had a per-provider record: `agents.provider_limits.<provider>` (then `max_lanes`),\na bare integer capping concurrent spawned workers. It carried one dimension\nwhile the account is spent on two - a worker also fans out subagents inside\nits own session, and a shared-quota account was spent eight subagents deep\non one review that returned nothing.\n\n`subagents` is that second dimension, and it is consumed by ROUTE\nRESOLUTION rather than by a guard: a native subagent is a harness-internal\nTask call F[no] never observes, so a spawn-path guard is decorative for\nexactly the case that cost the account. The capability resolver that once\nread this budget to refuse a panel reviewer is gone (the native\n`review-level capability` door replaced it); a worker cannot fan out a\npanel it was never handed.\n\n`None` on either field means unbounded in that dimension, which is what an\nunlisted provider gets: today's behavior for every dedicated account.\n`lanes = 0` is not unset: it closes the lane, so the gate refuses every spawn.",
     "properties": {
      "lanes": {
       "anyOf": [
@@ -3021,7 +3021,7 @@
     "type": "object"
    },
    "ReapBlock": {
-    "description": "Scope of the roster-side sweep (nested under 'config.agents.reap').\n\n``roster_scope`` names which claude rows the sweep may retire:\n``off`` retires nothing, ``provenanced`` (the default) only rows whose\nprovenance resolves to fno and whose work is done, ``all`` widens to\nrows fno itself spawned (sessions or registry provenance) with open\nwork. One rule no value can cross: a row that resolves to no fno node\nis never retirable at any value, including ``all`` - an operator's\nhand-started session is safe by construction, not by default value.",
+    "description": "Scope of the roster-side sweep (nested under 'config.agents.reap').\n\n``roster_scope`` names which claude rows the sweep may retire:\n``off`` retires nothing, ``provenanced`` (the default) only rows whose\nprovenance resolves to F[no] and whose work is done, ``all`` widens to\nrows F[no] itself spawned (sessions or registry provenance) with open\nwork. One rule no value can cross: a row that resolves to no F[no] node\nis never retirable at any value, including ``all`` - an operator's\nhand-started session is safe by construction, not by default value.",
     "properties": {
      "roster_scope": {
       "default": "provenanced",
@@ -3045,7 +3045,7 @@
     "type": "object"
    },
    "RecoveryBlock": {
-    "description": "Bg-session recovery sweep settings (nested under 'config.recovery').\n\nControls the Layer-2 sweep that rides the ``pr_watch`` launchd\ntick over footnote-launched bg sessions. Two actions survive the\nremoval of the held socket nudge: provider failover on a swap-class death\n(rate-limit / quota / auth / 5xx; respawns a fresh ``claude --bg``), and\nclose-surfacing for a session whose mission finished but whose process\nstill lingers. It only runs when ``pr_watch`` is installed (it shares that\ncadence) AND ``enabled`` here is true; even then it is a no-op unless an\nidle-stale footnote bg session exists.\n\nFields\n------\nenabled:\n    True to run the recovery sweep each pr_watch tick (default True; the\n    target audience for pr_watch is exactly bg-session operators). Set\n    false to keep pr_watch's PR polling without the recovery sweep.\nidle_threshold_seconds:\n    How old family-1 transcript activity may be before recovery acts on a\n    session (default 900 = 15 min). Keep it above the longest expected\n    single-tool runtime: a long build legitimately produces no turn.\nmax_nudges:\n    Per-session cap on held-by-design surfaces before the sweep gives up\n    and emits ``recovery_capped`` (default 3). Close notifications are\n    once-only, tracked separately.\nwatchdog:\n    The fleet watchdog lane, as a nested block. See\n    :mod:`fno.config._watchdog`.",
+    "description": "Bg-session recovery sweep settings (nested under 'config.recovery').\n\nControls the Layer-2 sweep that rides the ``pr_watch`` launchd\ntick over F[no]-launched bg sessions. Two actions survive the\nremoval of the held socket nudge: provider failover on a swap-class death\n(rate-limit / quota / auth / 5xx; respawns a fresh ``claude --bg``), and\nclose-surfacing for a session whose mission finished but whose process\nstill lingers. It only runs when ``pr_watch`` is installed (it shares that\ncadence) AND ``enabled`` here is true; even then it is a no-op unless an\nidle-stale F[no] bg session exists.\n\nFields\n------\nenabled:\n    True to run the recovery sweep each pr_watch tick (default True; the\n    target audience for pr_watch is exactly bg-session operators). Set\n    false to keep pr_watch's PR polling without the recovery sweep.\nidle_threshold_seconds:\n    How old family-1 transcript activity may be before recovery acts on a\n    session (default 900 = 15 min). Keep it above the longest expected\n    single-tool runtime: a long build legitimately produces no turn.\nmax_nudges:\n    Per-session cap on held-by-design surfaces before the sweep gives up\n    and emits ``recovery_capped`` (default 3). Close notifications are\n    once-only, tracked separately.\nwatchdog:\n    The fleet watchdog lane, as a nested block. See\n    :mod:`fno.config._watchdog`.",
     "properties": {
      "enabled": {
       "default": true,
@@ -3193,7 +3193,7 @@
     "type": "object"
    },
    "ResourceMeterBlock": {
-    "description": "The whole-machine resource meter (config.resource_meter).\n\nSame four parts as ``config.health_monitor``: an enable, thresholds, a\nnotification routing block, and a history block. ``enabled`` defaults to\nFALSE - the feature needs the ``macmon`` binary on PATH, which fno core\ndoes not depend on, and a meter that silently renders nothing on a machine\nwithout it must not be on by default. This is a plain feature toggle by\noperator ruling: no adapter interface, no plugin registry, no\ndiscriminator.",
+    "description": "The whole-machine resource meter (config.resource_meter).\n\nSame four parts as ``config.health_monitor``: an enable, thresholds, a\nnotification routing block, and a history block. ``enabled`` defaults to\nFALSE - the feature needs the ``macmon`` binary on PATH, which F[no] core\ndoes not depend on, and a meter that silently renders nothing on a machine\nwithout it must not be on by default. This is a plain feature toggle by\noperator ruling: no adapter interface, no plugin registry, no\ndiscriminator.",
     "properties": {
      "enabled": {
       "default": false,
@@ -5243,7 +5243,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "default",
-   "doc": "Where fno keeps its databases, mail and history. Move it to put all fno state on another disk.",
+   "doc": "Where F[no] keeps its databases, mail and history. Move it to put all F[no] state on another disk.",
    "edit": "editor"
   },
   {
@@ -5617,7 +5617,7 @@
    "wizard": "always",
    "question": "What should fno call you?",
    "default_source": "git-user-name",
-   "doc": "What fno calls you. Empty falls back to `git config user.name`.",
+   "doc": "What F[no] calls you. Empty falls back to `git config user.name`.",
    "edit": "editor"
   },
   {
@@ -5672,7 +5672,7 @@
    "wizard": "never",
    "question": "",
    "default_source": "default",
-   "doc": "Ride fno's allow rules with each spawn (user ruling D3653): every Claude Code spawn composes a settings file whose permissions.allow carries fno's must-enable command rows, so a worker never waits on a classifier prompt for fno's own commands. On by default. A value that is missing or mistyped reads as on; only an explicit false turns the ride-along off. Claude Code still applies deny and ask rules first, so a rule here never grants past your own settings.",
+   "doc": "Ride F[no]'s allow rules with each spawn (user ruling D3653): every Claude Code spawn composes a settings file whose permissions.allow carries F[no]'s must-enable command rows, so a worker never waits on a classifier prompt for F[no]'s own commands. On by default. A value that is missing or mistyped reads as on; only an explicit false turns the ride-along off. Claude Code still applies deny and ask rules first, so a rule here never grants past your own settings.",
    "edit": "toggle"
   },
   {
@@ -6429,7 +6429,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "",
-   "doc": "Project-registered reviewers, as [review.reviewer_registry.<name>] tables with the built-in descriptor fields (kind, requires, invocation, asserts). Unioned with footnote's own reviewers so config.review.reviewers may name one; built-ins win a name collision. asserts=invocation is the honest rung for a harness skill: it proves the skill ran at the reviewed commit and claims nothing about its verdict.",
+   "doc": "Project-registered reviewers, as [review.reviewer_registry.<name>] tables with the built-in descriptor fields (kind, requires, invocation, asserts). Unioned with F[no]'s own reviewers so config.review.reviewers may name one; built-ins win a name collision. asserts=invocation is the honest rung for a harness skill: it proves the skill ran at the reviewed commit and claims nothing about its verdict.",
    "edit": "editor"
   },
   {
@@ -6473,7 +6473,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "",
-   "doc": "When true (default), a non-author human GitHub APPROVED review satisfies coverage on its own - the one producer a stranger's GitHub project emits with no footnote machinery. The approver's login must differ from the PR author's (GitHub refuses an author's approval server-side; the gate asserts it, and an unreadable PR author excludes fail-closed). Set false to keep today's recorded-but-never-counted behavior. Limit: GitHub's refusal is per identity, not per human - a second account with its own token can still self-approve.",
+   "doc": "When true (default), a non-author human GitHub APPROVED review satisfies coverage on its own - the one producer a stranger's GitHub project emits with no F[no] machinery. The approver's login must differ from the PR author's (GitHub refuses an author's approval server-side; the gate asserts it, and an unreadable PR author excludes fail-closed). Set false to keep today's recorded-but-never-counted behavior. Limit: GitHub's refusal is per identity, not per human - a second account with its own token can still self-approve.",
    "edit": "toggle"
   },
   {
@@ -6960,7 +6960,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "default",
-   "doc": "Age at which an fno child that init inherited is reaped (default 5400). Three times `do pr wait --timeout 30m`, the longest detached child allowed to be running. The sweep also needs parent pid 1 and a pid no registry row names live.",
+   "doc": "Age at which an F[no] child that init inherited is reaped (default 5400). Three times `do pr wait --timeout 30m`, the longest detached child allowed to be running. The sweep also needs parent pid 1 and a pid no registry row names live.",
    "edit": "editor"
   },
   {
@@ -7092,7 +7092,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "default",
-   "doc": "Per-scope answers for lead spawns, keyed by the first --promote value with the key default answering every scope. Each entry may set model and harness. A --promote or --hand-off spawn that names no explicit --model resolves its model in order: agents.leads.<scope>, then agents.leads.default, then the predecessor's registry row, then the launched harness's packaged lead_model. The harness resolves from the same table the same way before the model read. Plain spawns never read this table, and a spawn whose command line carries --model or --harness skips the pin. Config values here ride verbatim: the table is the user's own roster, not fno's, so neither value is checked at load time and a typo surfaces when the spawn launches.",
+   "doc": "Per-scope answers for lead spawns, keyed by the first --promote value with the key default answering every scope. Each entry may set model and harness. A --promote or --hand-off spawn that names no explicit --model resolves its model in order: agents.leads.<scope>, then agents.leads.default, then the predecessor's registry row, then the launched harness's packaged lead_model. The harness resolves from the same table the same way before the model read. Plain spawns never read this table, and a spawn whose command line carries --model or --harness skips the pin. Config values here ride verbatim: the table is the user's own roster, not F[no]'s, so neither value is checked at load time and a typo surfaces when the spawn launches.",
    "edit": "editor"
   },
   {
@@ -7136,7 +7136,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "default",
-   "doc": "Auto-join every hand-started session to the roster at SessionStart (default false: a session joins at its first fno skill or command, or via /fno-me). Spawned workers register regardless.",
+   "doc": "Auto-join every hand-started session to the roster at SessionStart (default false: a session joins at its first F[no] skill or command, or via /fno-me). Spawned workers register regardless.",
    "edit": "toggle"
   },
   {
@@ -7213,7 +7213,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "default",
-   "doc": "Which rows the roster sweep may retire: off retires nothing and reads roster=off on the tick, provenanced (the default) only rows whose provenance resolves to fno and whose work is done, all widens to rows fno itself spawned (sessions or registry provenance) with open work. The daemon's retire arm runs the sweep after the registry sweep, so off stops the scheduled pass; the manual command keeps its own default. An unowned session retires only on an ownership marker: a sessions[] row fno wrote, a reap receipt an earlier retirement staged for the same session, or a claimed launch record naming the launcher session (the record native_bg_mint reads as origin: spawn). A present value that cannot be honored degrades in place to the default and is named by fno config doctor.",
+   "doc": "Which rows the roster sweep may retire: off retires nothing and reads roster=off on the tick, provenanced (the default) only rows whose provenance resolves to F[no] and whose work is done, all widens to rows F[no] itself spawned (sessions or registry provenance) with open work. The daemon's retire arm runs the sweep after the registry sweep, so off stops the scheduled pass; the manual command keeps its own default. An unowned session retires only on an ownership marker: a sessions[] row F[no] wrote, a reap receipt an earlier retirement staged for the same session, or a claimed launch record naming the launcher session (the record native_bg_mint reads as origin: spawn). A present value that cannot be honored degrades in place to the default and is named by fno config doctor.",
    "edit": "editor"
   },
   {
@@ -7323,7 +7323,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "default",
-   "doc": "Backstop cap on concurrent live worker processes (fno registry + claude roster union); spawn queues at cap (default 3). Sized from RAM, because every live row holds RAM whether or not it works: floor((RAM_GB - 4 GB OS reserve - your desktop apps) / 1 GB per worker). The 1 GB planning figure is generous on purpose (a build or a test suite bursts past the measured 430 MB a quiet worker holds); the CPU axis (max_fleet_cpu_share) binds first on any machine with real headroom, so raise this instead of tuning it.",
+   "doc": "Backstop cap on concurrent live worker processes (F[no] registry + claude roster union); spawn queues at cap (default 3). Sized from RAM, because every live row holds RAM whether or not it works: floor((RAM_GB - 4 GB OS reserve - your desktop apps) / 1 GB per worker). The 1 GB planning figure is generous on purpose (a build or a test suite bursts past the measured 430 MB a quiet worker holds); the CPU axis (max_fleet_cpu_share) binds first on any machine with real headroom, so raise this instead of tuning it.",
    "edit": "editor"
   },
   {
@@ -7663,7 +7663,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "default",
-   "doc": "Dispatch commands from outside fno, as [dispatch.command_registry.<name>] tables with the descriptor fields (invocation, invocations, requires, takes_node_id, asserts, session_phase). Unioned with the allowed_commands allowlist at resolve; a key naming an allowlisted command is dropped, so a project cannot redefine a shipped one. invocation is the worker's exact spelling and is rendered verbatim (never fno-namespaced); invocations maps harness to spelling and doubles as the harness allowlist, so a dispatch to any other harness refuses. requires=skill probes the harness skill roots at resolve and refuses naming them; asserts records what a completion proves (pr | doc | invocation); session_phase names the sessions-row phase stamped for the worker (a --node dispatch of a registry command without one is refused).",
+   "doc": "Dispatch commands from outside F[no], as [dispatch.command_registry.<name>] tables with the descriptor fields (invocation, invocations, requires, takes_node_id, asserts, session_phase). Unioned with the allowed_commands allowlist at resolve; a key naming an allowlisted command is dropped, so a project cannot redefine a shipped one. invocation is the worker's exact spelling and is rendered verbatim (never fno-namespaced); invocations maps harness to spelling and doubles as the harness allowlist, so a dispatch to any other harness refuses. requires=skill probes the harness skill roots at resolve and refuses naming them; asserts records what a completion proves (pr | doc | invocation); session_phase names the sessions-row phase stamped for the worker (a --node dispatch of a registry command without one is refused).",
    "edit": "editor"
   },
   {
@@ -8774,7 +8774,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "",
-   "doc": "Whole-machine resource meter (needs macmon on PATH, Apple Silicon only; brew install macmon). Off by default because fno core does not depend on the binary.",
+   "doc": "Whole-machine resource meter (needs macmon on PATH, Apple Silicon only; brew install macmon). Off by default because F[no] core does not depend on the binary.",
    "edit": "toggle"
   },
   {
@@ -9211,7 +9211,7 @@
    "wizard": "advanced",
    "question": "Which key set should the mux use: the built-in table (default), tmux, or zellij?",
    "default_source": "default",
-   "doc": "Named key set for the mux: tmux (moves z to zoom pane, o to next pane and l to last tab; the displaced actions go to u, Q and _) | zellij (Zellij's pane-mode letters under the prefix: r splits right, d splits down, detach moves to Q). Unset keeps the built-in table, so z, o and l keep their fno meanings. Rows in mux.keys win over the preset. A prefix mux and Zellij's modal one differ, so the preset maps letters, not modes: docs/mux-keys.md lists what does not map.",
+   "doc": "Named key set for the mux: tmux (moves z to zoom pane, o to next pane and l to last tab; the displaced actions go to u, Q and _) | zellij (Zellij's pane-mode letters under the prefix: r splits right, d splits down, detach moves to Q). Unset keeps the built-in table, so z, o and l keep their F[no] meanings. Rows in mux.keys win over the preset. A prefix mux and Zellij's modal one differ, so the preset maps letters, not modes: docs/mux-keys.md lists what does not map.",
    "edit": "editor"
   },
   {
@@ -10062,7 +10062,7 @@
    "wizard": "never",
    "question": "",
    "default_source": "",
-   "doc": "Settings schema version; managed by fno, not hand-set.",
+   "doc": "Settings schema version; managed by F[no], not hand-set.",
    "edit": "editor"
   },
   {

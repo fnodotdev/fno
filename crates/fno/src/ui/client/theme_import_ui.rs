@@ -247,7 +247,7 @@ pub(super) fn rows(state: &ThemeImportUi, cwd: &Path) -> (Vec<PopupRow>, Vec<Aux
             actions.push(AuxAction::SettingsBack);
             rows.push(field.row("theme file"));
             inert_entry(&mut rows, "type a path or drop a file here");
-            inert_entry(&mut rows, "fno theme files and Ghostty theme files");
+            inert_entry(&mut rows, "F[no] theme files and Ghostty theme files");
             if local_picker().is_some() {
                 selectable(
                     &mut rows,

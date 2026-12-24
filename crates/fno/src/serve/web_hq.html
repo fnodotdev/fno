@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy"
       content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>fno hq</title>
+<title>F[no] hq</title>
 <style>
 /* fno-house */
 /* The HQ page in the house style: monochrome ink on the theme tokens,
@@ -58,7 +58,7 @@ body[data-density="compact"] .wrap{gap:6px;padding-top:6px}body[data-density="co
 </style>
 </head>
 <body>
-<header class="controls bar"><span class="mark">Ｆ<b>[no]</b> hq</span><span id="age">fno fleet · reading</span>
+<header class="controls bar"><span class="mark">Ｆ<b>[no]</b> hq</span><span id="age">F[no] fleet · reading</span>
   <span class="lbl">state</span><div class="counts" id="counts"></div>
   <span class="lbl">view</span><div class="seg" role="tablist" aria-label="View"><button role="tab" id="tab-synapse" data-fno="tab" aria-selected="true">synapse</button><button role="tab" id="tab-table" data-fno="tab" aria-selected="false">table</button><button role="tab" id="tab-decisions" data-fno="tab" aria-selected="false">decisions</button></div></header>
 <div class="wrap">
@@ -143,7 +143,7 @@ function header(model) {
   };
   for (const s of ORDER) add(all.filter((x) => x.status === s).length, s, s);
   add(q ? q.length : "?", "questions");
-  document.getElementById("age").textContent = "fno fleet · " + (model.age_s == null ? "not read" : "read " + ago(model.age_s) + " ago") + " · " + all.length + " sessions";
+  document.getElementById("age").textContent = "F[no] fleet · " + (model.age_s == null ? "not read" : "read " + ago(model.age_s) + " ago") + " · " + all.length + " sessions";
 }
 
 function banners(model) {

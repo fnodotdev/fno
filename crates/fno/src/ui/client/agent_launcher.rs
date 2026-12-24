@@ -92,7 +92,7 @@ impl HarnessChoice {
 
     fn reason(&self) -> String {
         if !self.native {
-            format!("{}: no native fno spawn", self.name)
+            format!("{}: no native F[no] spawn", self.name)
         } else if !self.installed {
             format!("{}: not installed", self.name)
         } else {
@@ -1551,14 +1551,14 @@ async fn submit(
     {
         l.phase = Phase::Refused {
             request_id,
-            reason: "the connected mux server does not support provider pins or extra launch flags; reconnect to a server running current fno".to_string(),
+            reason: "the connected mux server does not support provider pins or extra launch flags; reconnect to a server running current F[no]".to_string(),
         };
         return Ok(());
     }
     if request.host.is_some() && !crate::mux_rows::wire_at_least(&view.session, 122) {
         l.phase = Phase::Refused {
             request_id,
-            reason: "the mux server does not support remote launches; reconnect to current fno"
+            reason: "the mux server does not support remote launches; reconnect to current F[no]"
                 .into(),
         };
         return Ok(());
@@ -1570,14 +1570,14 @@ async fn submit(
     {
         l.phase = Phase::Refused {
             request_id,
-            reason: "the connected mux server does not support this placement; reconnect to a server running current fno".to_string(),
+            reason: "the connected mux server does not support this placement; reconnect to a server running current F[no]".to_string(),
         };
         return Ok(());
     }
     if request.worktree && !crate::mux_rows::wire_at_least(&view.session, LAUNCH_WORKTREE_PROTO) {
         l.phase = Phase::Refused {
             request_id,
-            reason: "the connected mux server does not support worktree launches; reconnect to a server running current fno".to_string(),
+            reason: "the connected mux server does not support worktree launches; reconnect to a server running current F[no]".to_string(),
         };
         return Ok(());
     }
@@ -4004,7 +4004,7 @@ pub(crate) fn picker_rows(
             // the dashes. Each entry spells `--flag <value>` when the flag
             // takes one; the picker's type-to-filter narrows in place.
             sets::push_rows(l, &mut rows, &mut actions);
-            rows.push(PopupRow::Header("fno spawn options".to_string()));
+            rows.push(PopupRow::Header("F[no] spawn options".to_string()));
             actions.push(None);
             push_entry(
                 &mut rows,
@@ -4797,7 +4797,7 @@ pub(crate) fn first_sentence(reason: &str) -> String {
             return "process limit: machine runaway brake on; run it in a terminal or wait for the all-clear".into();
         }
         if reason.contains("count=unknown") || reason.contains("not measuring") {
-            return "process limit: fno cannot read the machine's load (count=unknown); wait a beat or run it in a terminal".into();
+            return "process limit: F[no] cannot read the machine's load (count=unknown); wait a beat or run it in a terminal".into();
         }
         return "process limit reached; wait for load to drop or run it in a terminal".into();
     }

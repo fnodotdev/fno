@@ -386,7 +386,7 @@ fn fold_paths(rows: Vec<SettingRow>) -> Vec<SettingRow> {
         label: "Paths".into(),
         value: String::new(),
         display: format!("{count} · {summary}"),
-        detail: "Where fno keeps each kind of file. Enter expands the list.".into(),
+        detail: "Where F[no] keeps each kind of file. Enter expands the list.".into(),
         mode: RowMode::Group { rows: group },
     });
     rest

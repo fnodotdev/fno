@@ -182,14 +182,13 @@ fn footer_segs(version: &str, dim: CtColor) -> Vec<Seg> {
     // stays near the art width. The longer tagline leaves less room, so the
     // floor keeps a full semver core ("0.10.0") on the tightest fit and only
     // the widest footers may wrap on a minimum terminal.
-    const FIXED: usize = "footnote".len() + 3 + "fno ".len() + 3 + "say F[no] to mostly done".len();
+    const FIXED: usize = "F[no]".len() + 3 + 3 + "say F[no] to mostly done".len();
     let budget = (ART_CELLS as usize).saturating_sub(FIXED).max(6);
     let version: String = version.chars().take(budget).collect();
     // Words in the text color, connectors and version in overlay1.
-    let parts: [(&str, Option<CtColor>); 6] = [
-        ("footnote", None),
+    let parts: [(&str, Option<CtColor>); 5] = [
+        ("F[no]", None),
         (" · ", Some(dim)),
-        ("fno ", Some(dim)),
         (&version, Some(dim)),
         (" · ", Some(dim)),
         ("say F[no] to mostly done", None),
