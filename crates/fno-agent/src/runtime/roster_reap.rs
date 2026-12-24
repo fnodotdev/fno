@@ -594,8 +594,12 @@ pub(crate) fn run_with_scope_workers(
                 .get(&held)
                 .is_some_and(|(_, _, open)| *open > 0);
             if !unsettled
-                || crate::additional_prs::settle_node_extras(home, &held, &mut extra_read, !dry_run)
-                    .is_err()
+                || !crate::additional_prs::settle_node_extras(
+                    home,
+                    &held,
+                    &mut extra_read,
+                    !dry_run,
+                )
             {
                 break;
             }

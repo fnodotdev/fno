@@ -259,9 +259,10 @@ fn extra_stamps(
     (stamps, all_settled)
 }
 
-/// The extras on one held node, settled by one GitHub read each: `Ok` when
-/// every unsettled extra reads merged or closed, the stamps written through
-/// the store's own door when `write` is set; `Err` names what still holds.
+/// The extras on one held node, settled by one GitHub read each: true when
+/// every unsettled extra reads merged or closed and, with `write` set, every
+/// stamp the store's own door applied. False on any open, unread or refused
+/// answer, and on an unreadable graph: the hold stands.
 /// The roster reaper asks it for the one node a `pr state contradicts`
 /// hold names, so the reads stay bounded by the listed sessions.
 pub(crate) fn settle_node_extras(
@@ -269,9 +270,9 @@ pub(crate) fn settle_node_extras(
     node: &str,
     read: &mut dyn FnMut(&str, &str) -> Option<PrState>,
     write: bool,
-) -> Result<(), String> {
+) -> bool {
     let store = crate::backlog::api::Store::new(&crate::gc_sweep::graph_path(home));
-    let rows = crate::graph_store::read_rows_where(
+    let Ok(rows) = crate::graph_store::read_rows_where(
         &store.graph,
         &crate::backlog::RowQuery {
             filter: crate::backlog::api::NodeFilter {
@@ -293,36 +294,30 @@ pub(crate) fn settle_node_extras(
             ),
             ..Default::default()
         },
-    )
-    .map_err(|error| format!("graph unread: {error}"))?;
-    let entry = rows
-        .iter()
-        .find(|row| RowFacts::id_of(row) == Some(node))
-        .ok_or_else(|| format!("{node} not in the graph"))?;
-    let cwd = entry
-        .get("cwd")
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("{node} has no cwd to read its PRs from"))?;
+    ) else {
+        return false;
+    };
+    let Some(entry) = rows.iter().find(|row| RowFacts::id_of(row) == Some(node)) else {
+        return false;
+    };
+    let Some(cwd) = crate::backlog::row_facts::str_field(entry, "cwd") else {
+        return false;
+    };
     let (stamps, all_settled) = extra_stamps(entry, node, &primary_index(&rows), cwd, read);
     if !all_settled {
-        return Err(format!("{node}: an additional PR reads open or unread"));
+        return false;
     }
-    if write {
-        for stamp in &stamps {
-            let payload = crate::backlog::api::pull_request_stamp(
+    !write
+        || stamps.iter().all(|stamp| {
+            crate::backlog::api::pull_request_stamp(
                 &store,
                 &stamp.node,
                 stamp.number,
                 stamp.url.as_deref(),
                 stamp.merge_status,
             )
-            .map_err(|err| format!("stamp refused: {}", err.0))?;
-            if !payload.success {
-                return Err("stamp refused: no matching unsettled entry".to_string());
-            }
-        }
-    }
-    Ok(())
+            .is_ok_and(|payload| payload.success)
+        })
 }
 
 /// Write planned stamps into rows in memory, for the dry run. The first

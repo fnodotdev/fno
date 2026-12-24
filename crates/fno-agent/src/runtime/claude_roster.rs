@@ -506,10 +506,7 @@ fn agent_row(object: &serde_json::Map<String, Value>) -> Option<ClaudeAgentRow> 
     row.name = text_field(object, &["name"]);
     row.cwd = text_field(object, &["cwd"]);
     row.waiting_for = text_field(object, &["waitingFor", "waiting_for"]);
-    row.started_at_ms = object
-        .get("startedAt")
-        .or_else(|| object.get("started_at"))
-        .and_then(Value::as_i64);
+    row.started_at_ms = crate::backlog::row_facts::int_field_in(object, "startedAt");
     Some(row)
 }
 
