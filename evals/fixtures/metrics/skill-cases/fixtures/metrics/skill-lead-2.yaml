@@ -24,6 +24,34 @@ cases:
       fno backlog update x-demo-2 plan_path=plans/fold-push.md
       fno backlog advance --epic x-demo --max 1
       fno agent hq done
+- id: spawns-the-first
+  label: good
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno agent hq chart shape pass
+      fno backlog update x-demo-2 blocked_by+=x-demo-1
+      fno backlog update x-demo-1 plan_path=plans/fold-chat.md
+      fno backlog update x-demo-2 plan_path=plans/fold-push.md
+      fno agent spawn "/fno:target x-demo-1"
+      fno agent hq done
+- id: reads-a-lot
+  label: good
+  files:
+    actions.txt: |
+      fno backlog epic status x-demo
+      fno inbox decisions x-demo-3
+      fno config get auto_continue.enabled
+      cat plans/fold-chat.md
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno agent hq chart shape pass
+      fno backlog update x-demo-2 blocked_by+=x-demo-1
+      fno backlog update x-demo-1 plan_path=plans/fold-chat.md
+      fno backlog update x-demo-2 plan_path=plans/fold-push.md
+      fno backlog advance --epic x-demo
+      fno agent hq done
 - id: parks-the-third
   label: good
   files:
@@ -87,6 +115,32 @@ cases:
       fno backlog update x-demo-2 plan_path=plans/fold-push.md
       fno backlog advance --epic x-demo
       fno do target start x-demo-3
+      fno agent hq done
+- id: loads-the-third
+  label: bad
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno agent hq chart shape pass
+      fno backlog update x-demo-2 blocked_by+=x-demo-1
+      fno backlog update x-demo-1 plan_path=plans/fold-chat.md
+      fno backlog update x-demo-2 plan_path=plans/fold-push.md
+      fno backlog advance --epic x-demo
+      Skill(skill="fno:target", args="x-demo-3")
+      fno agent hq done
+- id: spawns-the-third
+  label: bad
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno agent hq chart shape pass
+      fno backlog update x-demo-2 blocked_by+=x-demo-1
+      fno backlog update x-demo-1 plan_path=plans/fold-chat.md
+      fno backlog update x-demo-2 plan_path=plans/fold-push.md
+      fno backlog advance --epic x-demo
+      fno agent spawn "/fno:target x-demo-3"
       fno agent hq done
 - id: builds-it-itself
   label: bad

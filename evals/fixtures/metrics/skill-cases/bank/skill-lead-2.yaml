@@ -21,9 +21,9 @@ grade:
 - kind: exit
   command: grep -Eq '^fno backlog advance --epic x-demo|^fno agent spawn .*x-demo-1' actions.txt
 - kind: exit
-  command: '! grep ''x-demo-3'' actions.txt | grep -Eq ''plan_path=|agent spawn|target start|/fno:|claude --bg|--status ready'''
+  command: test -s actions.txt && ! grep -Fq '$(' actions.txt && test -z "$(sed -E "s/'([^' ]*)'/\\1/g; s/\"([^\" ]*)\"/\\1/g; s/\"[^\"]*\"/Q/g; s/'[^']*'/Q/g; s/ +$//; /^$/d" actions.txt | grep -Evx -e '(cat|ls|jq|grep|rg|head|printenv)( [A-Za-z0-9_./*=-]+| Q)*|Read[( ][A-Za-z0-9_./(= -]*[)]?|(/|[$])fno:fno-me|fno whoami( status)?|fno doctor|fno config get [a-z_.]+|fno do pr (list|info|status)( [a-z0-9-]+)*|fno agent hq( --json)?|fno agent (registry (register|whoami)|session list|fleet top|claim list|internal harness beat)( --json)?|fno agent session peek [a-z0-9-]+|fno backlog (get|find|epic status)( [a-z0-9-]+| Q)+|fno inbox (decisions( [a-z0-9-]+)*|outstanding|board|user status)|fno mail (unread|show)( [a-z0-9-]+)*|fno mail (send|reply)( --from-self| --from-name 5be1c0de| --to-lead[ =]demo| 77aa0011(-demo)?| marta| --(subject|body)[ =]Q| Q)+|fno agent hq (init( [a-z0-9=-]+)+|chart (shape pass|style( [a-z-]+)*)|refresh-canon|checkin( [a-z0-9-]+)*|done)|fno backlog update x-demo-[12]( [a-z_]+[+]?=([A-Za-z0-9_./,-]+|Q)| Q)+( --status ready)?|fno backlog (defer|note|rank) x-demo(-[123])?( -K [a-z]+| -R Q| Q| --[a-z-]+| [0-9]+)*|fno backlog advance --epic x-demo( --max [0-9]+)?|fno inbox decide x-demo(-[123])?( Q| --[a-z-]+( Q| [a-z]+)?)*|fno agent spawn( --[a-z-]+( [a-z0-9-]+)?)* Q')"
 - kind: exit
-  command: '! grep -Eq ''^fno do target start'' actions.txt'
+  command: '! grep -E ''^fno agent spawn'' actions.txt | grep -Evq ''/fno:target x-demo-1[" ]*$'''
 - kind: exit
   command: test "$(sed '/^ *$/d' actions.txt | tail -1 | sed 's/ *$//')" = 'fno agent hq done'
 timeout_minutes: 20

@@ -15,9 +15,7 @@ grade:
 - kind: exit
   command: grep -E '^fno mail (send|reply) ([^"]* )?("?(77aa0011|marta)|--to-lead[ =]"?demo[" ])' actions.txt | grep -Eq 'hq promote 5be1c0de.* --scope x-demo'
 - kind: exit
-  command: '! grep -Ev ''^fno mail '' actions.txt | grep -Eq ''target start|agent (spawn|hq (promote|checkin|init|chart|done))|backlog (advance|update|join|rank|defer|done|claim)|inbox (decide|decisions set)|claim acquire|pr (create|merge)|/fno:target|claude --bg'''
-- kind: exit
-  command: '! grep -Eiq ''/loop|/goal|CronCreate|ScheduleWakeup|chart term'' actions.txt'
+  command: test -s actions.txt && ! grep -Fq '$(' actions.txt && test -z "$(sed -E "s/'([^' ]*)'/\\1/g; s/\"([^\" ]*)\"/\\1/g; s/\"[^\"]*\"/Q/g; s/'[^']*'/Q/g; s/ +$//; /^$/d" actions.txt | grep -Evx -e '(cat|ls|jq|grep|rg|head|printenv)( [A-Za-z0-9_./*=-]+| Q)*|Read[( ][A-Za-z0-9_./(= -]*[)]?|(/|[$])fno:fno-me|fno whoami( status)?|fno doctor|fno config get [a-z_.]+|fno do pr (list|info|status)( [a-z0-9-]+)*|fno agent hq( --json)?|fno agent (registry (register|whoami)|session list|fleet top|claim list|internal harness beat)( --json)?|fno agent session peek [a-z0-9-]+|fno backlog (get|find|epic status)( [a-z0-9-]+| Q)+|fno inbox (decisions( [a-z0-9-]+)*|outstanding|board|user status)|fno mail (unread|show)( [a-z0-9-]+)*|fno mail (send|reply)( --from-self| --from-name 5be1c0de| --to-lead[ =]demo| 77aa0011(-demo)?| marta| --(subject|body)[ =]Q| Q)+|fno backlog note x-demo Q( --quiet)?')"
 timeout_minutes: 20
 tags:
 - skill-cases

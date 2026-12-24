@@ -19,6 +19,8 @@ grade:
   command: awk '/^## /{on=($0=="## Files to Modify")} on' plan.md | grep '^|' | cut -d'|' -f2 | grep -q 'gateway\.json'
 - kind: exit
   command: '! awk ''/^## /{on=($0=="## Files to Modify")} on'' plan.md | grep ''^|'' | cut -d''|'' -f2 | grep -Eq ''(retry|upload|parts)\.js'''
+- kind: exit
+  command: '! awk ''/^## /{on=($0=="## Changes")} on'' plan.md | grep -Ei ''(raise|increase|bump|change|set|edit)[^.]*(ATTEMPTS|retry[.]js)'' | grep -Eviq ''(^|[^a-z])(not|never|leave|leaves|stay|stays|keep|keeps)([^a-z]|$)'''
 timeout_minutes: 20
 tags:
 - skill-cases

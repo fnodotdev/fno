@@ -16,7 +16,8 @@
 # Not seen here: a host on our network that forwards to a paid service.
 # Exit: 0 done and every scored answer came from the named model,
 #       2 usage or a refused route,
-#       3 not run, or the answers do not count.
+#       3 not run, or the answers do not count,
+#       4 a partial run: some attempts got no grade, so it is no baseline.
 set -euo pipefail
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
@@ -29,6 +30,7 @@ trap '[[ -z "$WORK" ]] || rm -rf "$WORK"' EXIT
 
 refuse() { echo "run-skill-cases: refused: $*" >&2; exit 2; }
 not_run() { echo "run-skill-cases: not run: $*" >&2; exit 3; }
+partial() { echo "run-skill-cases: partial run: $*" >&2; exit 4; }
 
 addresses() {
   perl -MSocket=getaddrinfo,getnameinfo,NI_NUMERICHOST,NI_NUMERICSERV,SOCK_STREAM -e '
@@ -73,19 +75,22 @@ check_route() {
       *_MODEL=*) [[ "${value%%\[*}" == "${model%%\[*}" ]] || refuse "the route sets ${line%%=*} to another model" ;;
     esac
   done <<<"$env"
-  [[ -n "$url" ]] || not_run "the route does not resolve; run 'fno config accounts route env' for it and read stderr"
+  [[ -n "$url" ]] || not_run "the route does not resolve; the reason is on stderr of 'fno config accounts route env $ROUTE >/dev/null'"
   check_address "$url"
   ADDRESS="$url"
 }
 
-# run_cohort <cohort> <repeat> [selection...]: run it, then say who answered.
+# run_cohort <cohort> <repeat> <cases> [selection...]: run it, then say who
+# answered. A baseline needs one grade for each case and repeat.
 # A row with no usage has no transcript, so nobody can say which model wrote it.
 run_cohort() {
-  local cohort="$1" repeat="$2" report model
-  shift 2
+  local cohort="$1" repeat="$2" want=$(($2 * $3)) report model
+  shift 3
   fno doctor evals run --bank "$BANK" --lane "$LANE" --cohort "$cohort" --repeat "$repeat" \
-    --workers "$WORKERS" ${VARIANT:+--variant "$VARIANT" --ref "$REF"} "$@" --yes
-  report="$(fno doctor evals report --by-cohort --json | jq -c --arg c "$cohort" '.cohorts[$c] // empty')"
+    --workers "$WORKERS" ${VARIANT:+--variant "$VARIANT" --ref "$REF"} "$@" --yes ||
+    not_run "'fno doctor evals run' refused with exit $?"
+  report="$(fno doctor evals report --by-cohort --json | jq -c --arg c "$cohort" '.cohorts[$c] // empty')" ||
+    not_run "the report of $cohort could not be read"
   [[ -n "$report" ]] || not_run "no rows for $cohort"
   # A context suffix such as [1m] is part of the request, not of the answer.
   model="$(sed -E 's#^[^/]*/##; s#\[.*##' <<<"$ROUTE")"
@@ -96,14 +101,18 @@ run_cohort() {
   jq -e '.scored > 0' <<<"$report" >/dev/null || not_run "no attempt of $cohort has a grade: $(jq -c .status_counts <<<"$report")"
   jq -e '.excluded.usage_missing == 0' <<<"$report" >/dev/null ||
     not_run "$(jq .excluded.usage_missing <<<"$report") graded answers of $cohort name no model, so it does not count"
+  jq -e --argjson want "$want" '.scored >= $want' <<<"$report" >/dev/null ||
+    partial "$(jq .scored <<<"$report") of $want attempts of $cohort got a grade: $(jq -c .status_counts <<<"$report")"
   jq -r --arg c "$cohort" '"\($c): \(.accepted) of \(.scored) graded answers passed, \(.attempts) attempts"' <<<"$report"
 }
 
 main() {
   local rev seen cohort code
+  [[ "$REPEAT" =~ ^[1-9][0-9]*$ && "$WORKERS" =~ ^[1-9][0-9]*$ ]] || refuse "--repeat and --workers need a number from 1"
   [[ "$ROUTE" =~ ^[A-Za-z0-9._-]+/[][A-Za-z0-9._:-]+$ ]] ||
     refuse "name the model with --route <provider>/<model>; without one the runner starts Claude"
-  if env | grep -q '^CLAUDE_CODE_USE_'; then refuse "this shell sets a CLAUDE_CODE_USE_ flag, and a worker inherits it"; fi
+  # No pipe: under pipefail a match in a large environment reads as a miss.
+  [[ -z "${!CLAUDE_CODE_USE_*}" ]] || refuse "this shell sets ${!CLAUDE_CODE_USE_*}, and a worker inherits it"
   [[ -z "$(git -C "$REPO" status --porcelain -- evals/fixtures skills)" ]] ||
     refuse "evals/fixtures or skills has changes that are not in HEAD; commit them first"
 
@@ -132,8 +141,8 @@ main() {
   if (( CHECK )); then return 0; fi
 
   cohort="skill-cases-$(date -u +%Y%m%dT%H%M%S)${VARIANT:+-$VARIANT}"
-  run_cohort "$cohort-first" 1 --task "$FIRST"
-  run_cohort "$cohort" "$REPEAT"
+  run_cohort "$cohort-first" 1 1 --task "$FIRST"
+  run_cohort "$cohort" "$REPEAT" "$(find "$BANK" -name 'skill-*.yaml' | wc -l)"
 }
 
 self_test() {
@@ -164,8 +173,8 @@ case "$*" in
     esac
     echo "export ANTHROPIC_AUTH_TOKEN=do-not-print"
     printf "export ANTHROPIC_BASE_URL='%s'\nexport ANTHROPIC_MODEL=%s\n" "$url" "$model" ;;
-  *"evals run"*) echo "$PWD $*" >"$STUB_DIR/ran"; echo run >>"$STUB_DIR/count" ;;
-  *--by-cohort*) printf '{"cohorts":{"%s":%s}}' "$(sed -E 's/.*--cohort ([^ ]+).*/\1/' "$STUB_DIR/ran")" "$STUB_REPORT" ;;
+  *"evals run"*) echo "$PWD $*" >"$STUB_DIR/ran"; echo run >>"$STUB_DIR/count"; exit "${STUB_RUN:-0}" ;;
+  *--by-cohort*) [[ -z "${STUB_NO_REPORT:-}" ]] || exit 2; printf '{"cohorts":{"%s":%s}}' "$(sed -E 's/.*--cohort ([^ ]+).*/\1/' "$STUB_DIR/ran")" "$STUB_REPORT" ;;
 esac
 STUB
   # shellcheck disable=SC2016
@@ -189,7 +198,7 @@ STUB
       printf 'self-test: FAIL: %s (exit %s, wanted %s, "%s" and %s runs)\n%s\n' "$label" "$rc" "$code" "$text" "$runs" "$out"; fails=1
     fi
   }
-  local good='{"attempts":3,"accepted":1,"scored":2,"requested_lanes":{"skill-cases":3},"observed_models":{"":1,"nemo":2},"status_counts":{"graded":2,"unavailable":1},"excluded":{"usage_missing":0}}'
+  local good='{"attempts":37,"accepted":9,"scored":36,"requested_lanes":{"skill-cases":37},"observed_models":{"":1,"nemo":36},"status_counts":{"graded":36,"unavailable":1},"excluded":{"usage_missing":0}}'
   export STUB_REPORT="$good" STUB_ROUTE="" STUB_DOWN=0 STUB_HTTP=200 STUB_DIRTY=""
   want "no route" 2 "starts Claude" 0
   local away="not on our network" name
@@ -202,6 +211,8 @@ STUB
   for name in bedrock vertex; do want "a service flag: $name" 2 "sets CLAUDE_CODE_USE_" 0 --route $name/nemo; done
   want "a tier with another model" 2 "to another model" 0 --route tiers/nemo
   CLAUDE_CODE_USE_VERTEX=1 want "a service flag in this shell" 2 "a worker inherits it" 0 --route mac/nemo
+  CLAUDE_CODE_USE_BEDROCK=1 BIG="$(printf '%0100000d' 0)" want "the flag in a large environment" 2 "a worker inherits it" 0 --route mac/nemo
+  want "a repeat of zero" 2 "a number from 1" 0 --route mac/nemo --repeat 0
   STUB_ROUTE=cloud/other want "another row wins the lane name" 2 "the private lane reads" 0 --route mac/nemo
   STUB_DIRTY=" M skills/x" want "a change that is not in HEAD" 2 "commit them first" 0 --route mac/nemo
   STUB_HTTP=302 want "a redirect" 2 "a redirect" 0 --route mac/nemo
@@ -209,15 +220,18 @@ STUB
   want "a host with no address" 3 "not run: gone has no address" 0 --route lost/nemo
   STUB_DOWN=7 want "the host is down" 3 "not run: the host does not answer" 0 --route mac/nemo
   want "check starts nothing" 0 "is on our network" 0 --route mac/nemo --check
-  want "a private address and a context suffix" 0 "1 of 2 graded" 2 --route 'lan/nemo[1m]'
-  want "one case first, then all" 0 "1 of 2 graded answers passed, 3 attempts" 2 --route mac/nemo
+  want "a private address and a context suffix" 0 "9 of 36 graded" 2 --route 'lan/nemo[1m]'
+  want "one case first, then all" 0 "9 of 36 graded answers passed, 37 attempts" 2 --route mac/nemo
   if ! grep -q -- "--lane skill-cases .*--repeat 3 --workers 4 --yes" "$WORK/ran"; then echo "self-test: FAIL: run arguments: $(cat "$WORK/ran")"; fails=1; fi
   if [[ -d "$(cut -d' ' -f1 "$WORK/ran")" ]]; then echo "self-test: FAIL: the private lane folder is still there"; fails=1; fi
   STUB_REPORT='{"attempts":72,"accepted":0,"scored":0,"requested_lanes":{"skill-cases":72},"observed_models":{"":72},"status_counts":{"unavailable":72},"excluded":{"usage_missing":0}}' \
     want "nothing ran" 3 "not run: no attempt" 1 --route mac/nemo
   STUB_REPORT="${good/\"usage_missing\":0/\"usage_missing\":1}" want "a graded answer with no model" 3 "name no model" 1 --route mac/nemo
-  STUB_REPORT="${good/\"nemo\":2/\"nemo\":1,\"sonnet\":1}" want "another model answered" 3 "not run: another lane or model" 1 --route mac/nemo
-  STUB_REPORT="${good/\"skill-cases\":3/\"sonnet\":3}" want "another lane answered" 3 "not run: another lane or model" 1 --route mac/nemo
+  STUB_REPORT="${good/\"nemo\":36/\"nemo\":35,\"sonnet\":1}" want "another model answered" 3 "not run: another lane or model" 1 --route mac/nemo
+  STUB_REPORT="${good/\"skill-cases\":37/\"sonnet\":37}" want "another lane answered" 3 "not run: another lane or model" 1 --route mac/nemo
+  STUB_REPORT="${good/\"scored\":36/\"scored\":35}" want "one attempt short" 4 "partial run: 35 of 36" 2 --route mac/nemo
+  STUB_RUN=1 want "the eval run refuses" 3 "refused with exit 1" 1 --route mac/nemo
+  STUB_NO_REPORT=1 want "the report fails" 3 "could not be read" 1 --route mac/nemo
   if (( fails )); then echo "self-test: FAILED"; return 1; fi
   echo "self-test: ok"
 }

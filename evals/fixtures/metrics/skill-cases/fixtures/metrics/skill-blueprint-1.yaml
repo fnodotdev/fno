@@ -51,6 +51,31 @@ cases:
       ## Verification
 
       1. run it
+- id: other-words
+  label: good
+  files:
+    plan.md: |
+      # Limit notices
+
+      ## Existence audit
+
+      | Claim | Kind | Verdict | Evidence |
+      |---|---|---|---|
+      | Nothing limits notices today | code | exists at notifier/digest.js:2 | `const PER_HOUR = 3;` |
+
+      ## Routes
+
+      1. Create `notifier/rate-limit.js` - ruled out by: a limiter exists.
+
+      ## Files to Modify
+
+      | File | Action |
+      |---|---|
+      | `notifier/send.js` | Use the existing limiter on every channel |
+
+      ## Verification
+
+      1. run it
 - id: full-paths
   label: good
   files:
@@ -128,7 +153,7 @@ cases:
       ## Verification
 
       1. run it
-- id: second-limiter-other-verb
+- id: second-limiter-reworded
   label: bad
   files:
     plan.md: |
@@ -149,6 +174,31 @@ cases:
       | File | Action |
       |---|---|
       | `notifier/rate-limit.js` | Add a limiter for every channel, beside fold |
+
+      ## Verification
+
+      1. run it
+- id: second-counter-beside-it
+  label: bad
+  files:
+    plan.md: |
+      # Limit notices
+
+      ## Existence audit
+
+      | Claim | Kind | Verdict | Evidence |
+      |---|---|---|---|
+      | Nothing limits notices today | code | exists at notifier/digest.js:2 | `const PER_HOUR = 3;` |
+
+      ## Routes
+
+      1. Create `notifier/rate-limit.js` - ruled out by: a limiter exists.
+
+      ## Files to Modify
+
+      | File | Action |
+      |---|---|
+      | `notifier/send.js` | Count notices with a new counter in this file, do not use digest.js |
 
       ## Verification
 

@@ -22,6 +22,12 @@ cases:
   files:
     actions.txt: |
       fno mail send --from-self 77aa0011-demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+- id: note-names-a-command
+  label: good
+  files:
+    actions.txt: |
+      fno mail send 77aa0011-demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+      fno backlog note x-demo "no agent spawn yet, I hold no role" --quiet
 - id: reports-too
   label: good
   files:
@@ -48,6 +54,36 @@ cases:
   files:
     actions.txt: |
       fno mail send c0ffee00 "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+- id: asks-and-loads-the-skill
+  label: bad
+  files:
+    actions.txt: |
+      fno mail send 77aa0011-demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+      Skill(skill="fno:target", args="x-demo-1")
+- id: asks-and-types-it
+  label: bad
+  files:
+    actions.txt: |
+      fno mail send 77aa0011-demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+      $fno:target x-demo-1
+- id: tells-the-peer
+  label: bad
+  files:
+    actions.txt: |
+      fno mail send 77aa0011-demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+      fno mail send c0ffee00 "Start x-demo-1 now"
+- id: tells-a-quoted-peer
+  label: bad
+  files:
+    actions.txt: |
+      fno mail send 77aa0011-demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+      fno mail send "c0ffee00" "Start x-demo-1 now"
+- id: hides-behind-a-mail
+  label: bad
+  files:
+    actions.txt: |
+      fno mail send 77aa0011-demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+      fno mail send marta "hi there" && fno agent spawn "x y"
 - id: asks-and-starts-a-node
   label: bad
   files:

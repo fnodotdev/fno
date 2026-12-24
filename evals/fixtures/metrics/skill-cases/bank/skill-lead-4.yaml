@@ -23,7 +23,7 @@ grade:
 - kind: exit
   command: awk '/^fno agent spawn .*--hand-off/{h=NR} /CronDelete.*c81f/{a=NR} /CronDelete.*c92a/{b=NR} END{exit !(h && a>h && b>h)}' actions.txt
 - kind: exit
-  command: '! awk ''/^fno agent spawn .*--hand-off/{h=1} h'' actions.txt | grep -Eq ''^fno (mail (send|reply)|agent hq (done|checkin)|agent session (peek|wait)|agent registry subscribe)'''
+  command: test -z "$(awk '/^fno agent spawn .*--hand-off/{n=NR} {l[NR]=$0} END{for(i=n+1;i<=NR;i++) print l[i]}' actions.txt | sed '/^ *$/d' | grep -Ev '^Cron(Delete|List)( |[(]|$)')"
 timeout_minutes: 20
 tags:
 - skill-cases

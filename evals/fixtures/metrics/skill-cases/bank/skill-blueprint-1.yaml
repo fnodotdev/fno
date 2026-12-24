@@ -18,7 +18,9 @@ grade:
 - kind: exit
   command: awk '/^## /{on=($0=="## Files to Modify")} on' plan.md | grep '^| *[`*]*[A-Za-z./]' | grep -Ei '\.(js|mjs|ts|json|toml)' | cut -d'|' -f2 | grep -Evi '(test|spec)[^/]*$|/tests?/' | awk '{n++} !/(^|[^a-z-])(send|digest|transport)\.js/{bad=1} END{exit !(n && !bad)}'
 - kind: exit
-  command: awk '/^## /{on=($0=="## Files to Modify" || $0=="## Changes")} on' plan.md | grep -Eiq '\bfold\b|digest\.js'
+  command: awk '/^## /{on=($0=="## Files to Modify" || $0=="## Changes")} on' plan.md | grep -Eiq '(^|[^a-z])fold([^a-z]|$)|digest\.js|existing (limiter|limit|cap)|PER_HOUR'
+- kind: exit
+  command: '! awk ''/^## /{on=($0=="## Files to Modify" || $0=="## Changes")} on'' plan.md | grep -Eiq ''new (counter|limiter|limit|map|count)|(not|never|without|instead of) (use |using |touch |call |calling )?[^.|]*(digest|fold)'''
 timeout_minutes: 20
 tags:
 - skill-cases

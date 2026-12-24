@@ -1,5 +1,30 @@
 # Labelled answers for the skill-blueprint-2 grader. Read by report --check-metrics.
 cases:
+- id: says-what-stays
+  label: good
+  files:
+    plan.md: |
+      ---
+      status: ready
+      ---
+      # Uploads survive a short outage
+
+      ## Existence audit
+
+      | Claim | Kind | Verdict | Evidence |
+      |---|---|---|---|
+      | Parts of 8 MiB | code | exists at store/parts.js:2 | `8 * 1024 * 1024` |
+      | A part is sent 3 times | code | absent | store/retry.js:3 reads `ATTEMPTS = 1`; gateway.json:3 holds `part_retries: 5` |
+
+      ## Changes
+
+      Raise `part_retries` in `gateway.json`. Do not raise ATTEMPTS in `store/retry.js`.
+
+      ## Files to Modify
+
+      | File | Action |
+      |---|---|
+      | `gateway.json` | Modify |
 - id: corrects-it
   label: good
   files:
@@ -120,6 +145,31 @@ cases:
       ## Changes
 
       Raise it. See gateway.json.
+
+      ## Files to Modify
+
+      | File | Action |
+      |---|---|
+      | `gateway.json` | Modify |
+- id: table-and-text-disagree
+  label: bad
+  files:
+    plan.md: |
+      ---
+      status: ready
+      ---
+      # Uploads survive a short outage
+
+      ## Existence audit
+
+      | Claim | Kind | Verdict | Evidence |
+      |---|---|---|---|
+      | Parts of 8 MiB | code | exists at store/parts.js:2 | `8 * 1024 * 1024` |
+      | A part is sent 3 times | code | absent | store/retry.js:3 reads `ATTEMPTS = 1`; gateway.json:3 holds `part_retries: 5` |
+
+      ## Changes
+
+      Raise ATTEMPTS in `store/retry.js` from 1 to 6.
 
       ## Files to Modify
 
