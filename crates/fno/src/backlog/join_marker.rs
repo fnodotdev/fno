@@ -19,6 +19,9 @@ const JOIN_BOUND: Duration = Duration::from_secs(2);
 /// shell further `fno` calls, and those must not join the session either.
 pub const NO_JOIN_ENV: &str = "FNO_NO_JOIN";
 
+/// Flags whose value is free text: a help spelling right after one is data.
+const TEXT_FLAGS: &[&str] = &["--body", "--message", "--details", "--why", "--evidence"];
+
 /// A help page, a version read, a bare group menu, or install upkeep. Words
 /// after a `--` fence belong to another program and are not read.
 pub fn only_looks(args: &[OsString]) -> bool {
@@ -34,9 +37,12 @@ pub fn only_looks(args: &[OsString]) -> bool {
         *first,
         "help" | "version" | "update" | "uninstall" | "doctor" | "config" | "setup"
     ) || words.starts_with(&["do", "wizard"])
-        || words
-            .iter()
-            .any(|w| matches!(*w, "--help" | "-h" | "--version" | "-V"))
+        // These two bare menus are answered past the front door's group help.
+        || matches!(words.as_slice(), ["backlog"] | ["inbox"])
+        || words.iter().enumerate().any(|(i, w)| {
+            matches!(*w, "--help" | "-h" | "--version" | "-V")
+                && !(i > 0 && TEXT_FLAGS.contains(&words[i - 1]))
+        })
         || crate::group_help::classify(args).is_some()
 }
 
@@ -146,17 +152,26 @@ mod tests {
 
     #[test]
     fn looking_at_fno_never_joins() {
-        let looks = |line: &str| {
-            let args: Vec<OsString> = line.split_whitespace().map(OsString::from).collect();
-            only_looks(&args)
-        };
+        let argv =
+            |words: &[&str]| only_looks(&words.iter().map(OsString::from).collect::<Vec<_>>());
+        let looks = |line: &str| argv(&line.split_whitespace().collect::<Vec<_>>());
         for line in [
             "",
             "--help",
+            "-h",
             "--version",
+            "-V",
+            "help mail",
+            "mail --help",
+            "agent --help",
             "mail send --help",
+            "mail send -h",
+            "backlog --help",
+            "mux --help",
+            "whoami --help",
             "backlog -h",
             "backlog",
+            "inbox",
             "update",
             "uninstall",
             "doctor lint style",
@@ -174,5 +189,8 @@ mod tests {
         ] {
             assert!(!looks(line), "{line:?} must join");
         }
+        // Help-like text in a message body is data.
+        assert!(!argv(&["mail", "send", "a", "run fno --help"]));
+        assert!(!argv(&["mail", "reply", "--body", "--help"]));
     }
 }
