@@ -2062,9 +2062,8 @@ pub(crate) fn skill_version_history(
     if !repo_root.join(&rel).exists() {
         return Vec::new();
     }
-    let Ok(out) = std::process::Command::new("git")
+    let Ok(out) = fno_proto::git::git_in(repo_root)
         .args(["log", "--follow", "--format=%h %aI", "--", &rel])
-        .current_dir(repo_root)
         .output_bounded(LOCAL_SECS)
     else {
         return Vec::new();

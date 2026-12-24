@@ -39,7 +39,6 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::evals_macro::canonical_json as canon;
 
@@ -150,7 +149,7 @@ fn flatten(prefix: &str, value: &Value, out: &mut BTreeMap<String, String>) {
 }
 
 fn git_root() -> Option<PathBuf> {
-    let out = Command::new("git")
+    let out = fno_proto::git::git_in(".")
         .args(["rev-parse", "--show-toplevel"])
         .output_bounded(LOCAL_SECS)
         .ok()?;

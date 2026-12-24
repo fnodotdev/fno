@@ -27,9 +27,7 @@ pub struct Selection {
 }
 
 fn git(root: &Path, args: &[&str]) -> (i32, String) {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let out = fno_proto::git::git_at(root)
         .args(args)
         .output_bounded(LOCAL_SECS);
     match out {

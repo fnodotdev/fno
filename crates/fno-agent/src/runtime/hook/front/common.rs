@@ -98,10 +98,8 @@ pub(crate) fn plugin_root() -> PathBuf {
 
 /// `git rev-parse --show-toplevel` of `dir`, or `dir` itself.
 pub(crate) fn repo_root(dir: &Path) -> PathBuf {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(dir)
-        .args(["rev-parse", "--show-toplevel"]);
+    let mut cmd = fno_proto::git::git_at(dir);
+    cmd.args(["rev-parse", "--show-toplevel"]);
     crate::bounded_cmd::output_with_timeout(cmd, 3)
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())

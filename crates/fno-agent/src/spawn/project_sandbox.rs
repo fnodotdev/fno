@@ -342,8 +342,7 @@ fn run_first_fleet(manifest: &Manifest) -> i32 {
         let Some((program, rest)) = words.split_first() else {
             continue;
         };
-        let mut cmd = Command::new(program);
-        cmd.args(rest).current_dir(&demo);
+        let mut cmd = fno_proto::git::tool_in(program, rest, &demo);
         apply_env(&mut cmd, manifest);
         if !step_succeeds(&mut cmd, words.get(1).is_some_and(|w| w == "mail")) {
             eprintln!(

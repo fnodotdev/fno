@@ -937,9 +937,8 @@ pub(crate) fn git_origin_url(cwd: &Path) -> Option<String> {
     if let Some(url) = crate::paths::configured_origin_url(cwd) {
         return Some(url);
     }
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(cwd)
         .args(["remote", "get-url", "origin"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
@@ -1116,9 +1115,8 @@ fn worktree_probe(
 ) -> (Option<&'static str>, String, Value) {
     let mut reading =
         json!({"probed": false, "path": null, "dirty": null, "head": null, "note": ""});
-    let Ok(listed) = std::process::Command::new("git")
+    let Ok(listed) = fno_proto::git::git_in(cwd)
         .args(["worktree", "list", "--porcelain"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
     else {
         reading["note"] = json!("git worktree list could not run");
@@ -1161,14 +1159,8 @@ fn worktree_probe(
             reading[key.as_str()] = value.clone();
         }
     }
-    let Ok(status) = std::process::Command::new("git")
-        .args([
-            "-C",
-            &matched.path,
-            "status",
-            "--porcelain",
-            "--untracked-files=no",
-        ])
+    let Ok(status) = fno_proto::git::git_at(&matched.path)
+        .args(["status", "--porcelain", "--untracked-files=no"])
         .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
     else {
@@ -1238,15 +1230,8 @@ fn worktree_probe(
 /// `Err` with git's first stderr line, which the probe reports as a probe
 /// failure.
 fn local_head_is_ancestor(path: &str, local_head: &str, pr_head: &str) -> Result<bool, String> {
-    let out = std::process::Command::new("git")
-        .args([
-            "-C",
-            path,
-            "merge-base",
-            "--is-ancestor",
-            local_head,
-            pr_head,
-        ])
+    let out = fno_proto::git::git_at(path)
+        .args(["merge-base", "--is-ancestor", local_head, pr_head])
         .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("git merge-base could not run: {e}"))?;
     match out.status.code() {

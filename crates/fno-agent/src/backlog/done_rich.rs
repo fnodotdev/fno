@@ -216,7 +216,7 @@ pub(super) fn warm_parent_promises(
 }
 
 fn current_branch() -> Option<String> {
-    let out = Command::new("git")
+    let out = fno_proto::git::git_in(".")
         .args(["branch", "--show-current"])
         .output_bounded(LOCAL_SECS)
         .ok()?;

@@ -13,8 +13,8 @@ pub(crate) struct Heads {
 }
 
 fn git_with_input(repo: &Path, args: &[&str], input: &str) -> Option<String> {
-    let mut cmd = std::process::Command::new("git");
-    cmd.args(args).current_dir(repo);
+    let mut cmd = fno_proto::git::git_in(repo);
+    cmd.args(args);
     let out = output_with_timeout_stdin(cmd, LOCAL_SECS, input).ok()?;
     out.status
         .success()

@@ -3,6 +3,7 @@
 use super::*;
 use serde_json::json;
 use std::fs;
+use std::process::Command;
 
 // Real git fixtures: the whole point is ancestry evidence, so every AC
 // test builds a tiny clone + worktree with actual refs.

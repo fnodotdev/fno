@@ -4,7 +4,7 @@
 //! read through here. No paint and no mux types.
 
 use crate::pr_diff::{self, DiffFile, FileStatus, RowKind};
-use crate::process_admission::{output_bounded, std_command, std_spawn};
+use crate::process_admission::{output_bounded, std_spawn};
 use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -117,15 +117,8 @@ pub struct Committed {
 /// A git command in `dir`. It sheds the repository overrides a hook exports,
 /// so the directory alone names the repository.
 fn git(dir: &Path, args: &[&str]) -> Command {
-    let mut command = std_command("git");
-    command
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE");
+    let mut command = fno_proto::git::git_only_at(dir);
+    command.args(args).env("GIT_TERMINAL_PROMPT", "0");
     command
 }
 

@@ -178,9 +178,7 @@ pub fn authority_granted(raw: &Option<BTreeMap<String, String>>) -> bool {
 // ── git helpers (self-contained so orient never imports target_init) ─────────
 
 fn git_out(cwd: &Path, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(cwd)
+    let out = fno_proto::git::git_at(cwd)
         .args(args)
         .output_bounded(LOCAL_SECS)
         .ok()?;

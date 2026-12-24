@@ -12,7 +12,6 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use crate::bounded_cmd::output_with_timeout;
@@ -32,15 +31,9 @@ const LEFTOVER_AGE: Duration = Duration::from_secs(300);
 /// Run git in `dir`. An inherited `GIT_DIR` would win over `-C` and move that
 /// repo's HEAD, so none of its kind gets through.
 fn git_ok<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> bool {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .env_remove("GIT_COMMON_DIR");
+    let mut cmd = fno_proto::git::git_only_at(dir);
+    cmd.args(args)
+        .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
     output_with_timeout(cmd, GIT_SECS).is_some_and(|o| o.status.success())
 }
 

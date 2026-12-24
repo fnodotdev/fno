@@ -21,7 +21,6 @@ use crate::pr_status::{map_mergeable, map_pr_state, rest_reason, RestReason};
 use crate::pr_status_facts::{GhProbe, RealGhProbe};
 use serde_json::{json, Value};
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 /// Per-spawn bound for the fallback read, the stop gate's own read bound.
@@ -160,9 +159,8 @@ fn resolve_pr(pr: Option<u64>, cwd: &Path, slug: &str) -> Result<Option<u64>, Re
     if let Some(pr) = pr {
         return Ok(Some(pr));
     }
-    let branch = Command::new("git")
+    let branch = fno_proto::git::git_in(cwd)
         .args(["branch", "--show-current"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .map_err(|e| RestReason::new(format!("git branch read failed: {e}"), ""))?;
     if !branch.status.success() {
@@ -420,9 +418,8 @@ fn remote_urls(cwd: &Path) -> Vec<String> {
     ["origin", "upstream"]
         .iter()
         .filter_map(|remote| {
-            Command::new("git")
+            fno_proto::git::git_in(cwd)
                 .args(["remote", "get-url", remote])
-                .current_dir(cwd)
                 .output_bounded(LOCAL_SECS)
                 .ok()
                 .filter(|out| out.status.success())
@@ -437,9 +434,8 @@ fn remote_urls(cwd: &Path) -> Vec<String> {
 fn git_head_sha(cwd: &Path, pr: u64, urls: &[String]) -> Option<String> {
     let want = format!("refs/pull/{pr}/head");
     for url in urls {
-        let Some(out) = Command::new("git")
+        let Some(out) = fno_proto::git::git_in(cwd)
             .args(["ls-remote", url, &want])
-            .current_dir(cwd)
             .output_bounded(NET_SECS)
             .ok()
         else {
@@ -473,9 +469,8 @@ fn git_files(
         "no origin or upstream remote, so the git leg cannot read the PR ref".to_string()
     })?;
     let spec = format!("refs/pull/{pr}/head");
-    let fetch = Command::new("git")
+    let fetch = fno_proto::git::git_in(cwd)
         .args(["fetch", "--no-tags", url, &spec])
-        .current_dir(cwd)
         .output_bounded(NET_SECS)
         .map_err(|e| format!("git fetch failed to spawn: {e}"))?;
     if !fetch.status.success() {
@@ -488,9 +483,8 @@ fn git_files(
         .and_then(|name| local_base(cwd, name))
         .or_else(|| local_base(cwd, "main"))
         .ok_or_else(|| "no local origin/<base> or origin/main to diff against".to_string())?;
-    let diff = Command::new("git")
+    let diff = fno_proto::git::git_in(cwd)
         .args(["diff", "--name-only", &format!("{base}...FETCH_HEAD")])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("git diff failed to spawn: {e}"))?;
     if !diff.status.success() {
@@ -513,9 +507,8 @@ fn git_files(
 /// `origin/<name>` when the checkout tracks that branch locally.
 fn local_base(cwd: &Path, name: &str) -> Option<String> {
     let candidate = format!("origin/{name}");
-    let out = Command::new("git")
+    let out = fno_proto::git::git_in(cwd)
         .args(["rev-parse", "--verify", "--quiet", &candidate])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if out.status.success() && !out.stdout.is_empty() {

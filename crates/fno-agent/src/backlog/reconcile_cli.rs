@@ -918,7 +918,7 @@ fn scan_scope(
 /// The checkout the sweep runs in (git toplevel of the cwd), for the
 /// cwd-inside-repo gate.
 fn checkout_root() -> Option<String> {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(".")
         .args(["rev-parse", "--show-toplevel"])
         .output_bounded(LOCAL_SECS)
         .ok()?;

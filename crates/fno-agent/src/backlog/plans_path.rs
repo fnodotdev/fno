@@ -529,14 +529,8 @@ fn git_remote_slug(root: &Path) -> Option<String> {
 }
 
 fn read_git_remote_slug(root: &Path) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .args([
-            "-C",
-            &root.to_string_lossy(),
-            "config",
-            "--get",
-            "remote.origin.url",
-        ])
+    let out = fno_proto::git::git_at(root)
+        .args(["config", "--get", "remote.origin.url"])
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {

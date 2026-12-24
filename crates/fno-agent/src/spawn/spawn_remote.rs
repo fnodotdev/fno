@@ -193,6 +193,18 @@ fn parent_edge_args(session: Option<&str>) -> Vec<String> {
     }
 }
 
+/// `plan_words` (`["agent", "spawn", ...]`) with the parent edge spliced
+/// right after `agent spawn`, ahead of every word the caller typed: a
+/// spawn-owned flag (`--spawned-by` included) after the positional prompt
+/// refuses on the far side (the 2026-11-09 spawn-argv ruling), and the
+/// prompt rides at the tail of `plan_words` verbatim. Pure, so the splice
+/// position is testable without an ssh hop.
+fn relay_words(plan_words: &[String], session: Option<&str>) -> Vec<String> {
+    let mut words = plan_words.to_vec();
+    words.splice(2..2, parent_edge_args(session));
+    words
+}
+
 /// Binary-direct entry from `fno-agent spawn-remote <tail...>`, where the
 /// tail is the spawn argv after the command word. This road skips the
 /// client's placement relay, so a thread's placement refuses before the hop:
@@ -209,6 +221,7 @@ pub fn run_direct(args: &[String]) -> i32 {
     }
     let local_host = crate::name_ledger::local_bus_host();
     let mut login = None;
+    let mut cross_host: Option<String> = None;
     if let Ok(plan) = spawn_plan(args, &local_host) {
         if !plan.same_host {
             if let Some(flag) = thread_placement_flag(args) {
@@ -220,9 +233,47 @@ pub fn run_direct(args: &[String]) -> i32 {
                 return 2;
             }
             login = crate::spawn_place::map_login(&plan.host);
+            cross_host = Some(plan.host.clone());
         }
     }
-    run(args, login.as_deref())
+    let code = run(args, login.as_deref());
+    // The claim's own door (this entry) is the only caller that still holds
+    // the caller-typed `--name <n>@<host>` value: `run` and the client's
+    // relay both rewrite or strip it before this point. A successful relay
+    // means the worker, if any, now lives on that host, where this
+    // machine's registry and roster can never prove its first turn, so the
+    // watch closes quietly here rather than stalling at the 4-minute
+    // deadline (crates/fno-agent/src/spawn/spawn_watch.rs).
+    if code == 0 {
+        if let Some(host) = cross_host {
+            if let Some(raw_name) = raw_name_flag(args) {
+                let home = crate::paths::AgentsHome::from_env();
+                let caller = crate::spawn_promote::caller_session_id(&home);
+                crate::spawn_watch::settle_relayed(&home, caller.as_deref(), &raw_name, &host);
+            }
+        }
+    }
+    code
+}
+
+/// The caller-typed `--name` value, space or `=` spelling, pre-fence: the
+/// exact text the PreToolUse hook's launch record stored (it never strips
+/// the `@host` half), so a post-relay settle can match the record by the
+/// same key the hook wrote.
+fn raw_name_flag(args: &[String]) -> Option<String> {
+    let mut it = args.iter();
+    while let Some(word) = it.next() {
+        if word == "--" {
+            return None;
+        }
+        if word == "--name" {
+            return it.next().cloned();
+        }
+        if let Some(v) = word.strip_prefix("--name=") {
+            return Some(v.to_string());
+        }
+    }
+    None
 }
 
 /// The first caller-side placement flag of a spawn tail that is not a pane.
@@ -299,8 +350,7 @@ pub fn run(args: &[String], login: Option<&str>) -> i32 {
     // spawner's session id across as an explicit argument instead; a local
     // forward keeps the inherited environment and needs no flag.
     let (session, _harness, _cwd) = crate::claims::ambient_parent_edge();
-    let mut words = plan.words.clone();
-    words.extend(parent_edge_args(session.as_deref()));
+    let words = relay_words(&plan.words, session.as_deref());
     let target = ssh_target(&plan.host, login);
     let argv = crate::mail_remote::ssh_argv(&target, &words);
     let mut cmd = Command::new(&argv[0]);

@@ -471,11 +471,7 @@ pub fn run_base_lineage_command(argv: &[String]) -> i32 {
         return 127;
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let run = |args: &[&str], dir: &Path| {
-        let mut cmd = Command::new(args[0]);
-        cmd.args(&args[1..]).current_dir(dir);
-        run_probe(cmd)
-    };
+    let run = |args: &[&str], dir: &Path| run_probe(fno_proto::git::argv_in(args, dir));
     let base_ref = run(&["git", "remote", "get-url", "origin"], &cwd)
         .filter(|r| r.ok)
         .and_then(|r| parse_origin_slug(r.stdout.trim()))

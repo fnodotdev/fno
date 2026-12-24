@@ -675,6 +675,13 @@ jobs:
           bash scripts/ci/check-control-sock-writers.sh --self-test
           bash scripts/ci/check-control-sock-writers.sh
 
+      - name: one constructor for git
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          bash scripts/ci/check-git-constructor.sh --self-test
+          bash scripts/ci/check-git-constructor.sh
+
       - name: dispatch-observability test journals stay hermetic
         if: ${{ !cancelled() }}
         timeout-minutes: 5

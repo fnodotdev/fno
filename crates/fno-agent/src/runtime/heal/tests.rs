@@ -127,9 +127,16 @@ echo '[]'
     )
 }
 
+/// An empty repository at `dir`: the read of its index runs the real git.
+fn real_repo(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    assert!(crate::git_test_helpers::git_init(dir));
+}
+
 /// A stub `git` recording every invocation. `dirty` decides what
 /// `status --porcelain` answers.
 fn stub_git(dir: &Path, branch: &str, dirty: bool) -> std::path::PathBuf {
+    real_repo(dir);
     let porcelain = if dirty { "echo ' M src/x.rs'" } else { ":" };
     write_exec(
         dir,
@@ -186,6 +193,7 @@ exit 0
 /// A stub `git` whose `commit` always fails, standing for a rejecting
 /// pre-commit hook or a signing failure.
 fn stub_git_commit_fails(dir: &Path, branch: &str) -> std::path::PathBuf {
+    real_repo(dir);
     write_exec(
         dir,
         "git",
@@ -316,6 +324,16 @@ fn remedy_rows() {
     assert_eq!(run_heal(&args_for(d, &["--apply"])), EXIT_CWD_REFUSAL);
     assert_eq!(log_of(d, "cargo.log"), "");
 
+    // A clean status is no answer when the index itself cannot be read.
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    stub_gh(d, false);
+    stub_git(d, "feature/x", false);
+    stub_cargo(d);
+    std::fs::write(d.join(".git/index"), "not an index").unwrap();
+    assert_eq!(run_heal(&args_for(d, &["--apply"])), EXIT_CWD_REFUSAL);
+    assert_eq!(log_of(d, "cargo.log"), "");
+
     let tmp = tempfile::tempdir().unwrap();
     let d = tmp.path();
     stub_gh(d, false);
@@ -408,6 +426,7 @@ fn remedy_rows() {
 /// answers run_one's branch/porcelain/commit/push questions inside it.
 fn stub_git_drive(dir: &Path) -> std::path::PathBuf {
     let wt = dir.join("wt");
+    real_repo(&wt);
     let wt = wt.to_string_lossy().into_owned();
     write_exec(
         dir,

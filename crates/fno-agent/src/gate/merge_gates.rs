@@ -460,12 +460,9 @@ fn pr_url_names_this_repo(url: &str, slug: &str) -> bool {
 /// unresolvable. One shell so the run-row leg and the graph leg of the
 /// merge-gate scoping cannot disagree about which remote answered.
 fn origin_slug(cwd: &Path) -> String {
-    use std::process::Command;
-
     let asked = || {
-        Command::new("git")
+        fno_proto::git::git_in(cwd)
             .args(["config", "--get", "remote.origin.url"])
-            .current_dir(cwd)
             .output_bounded(LOCAL_SECS)
             .ok()
             .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())

@@ -315,6 +315,7 @@ fn hold_rows() {
         mux_member: &|_entry| crate::daemon::CascadeOutcome::NotApplicable,
         take_tree: &|_wt, _root| true,
         tree_busy: &|_wt| Ok(false),
+        second_repo: &|_wt| Ok(false),
     };
     let (acted, held) = run_request(
         &home,
@@ -359,6 +360,7 @@ fn hold_rows() {
         mux_member: &|_entry| crate::daemon::CascadeOutcome::NotApplicable,
         take_tree: &|_wt, _root| true,
         tree_busy: &|_wt| Ok(false),
+        second_repo: &|_wt| Ok(false),
     };
     let (acted, held) = run_request(
         &home,
@@ -401,6 +403,7 @@ fn hold_rows() {
         mux_member: &|_entry| crate::daemon::CascadeOutcome::NotApplicable,
         take_tree: &|_wt, _root| true,
         tree_busy: &|_wt| Ok(false),
+        second_repo: &|_wt| Ok(false),
     };
     let (acted, held) = run_request(
         &home,
@@ -421,6 +424,74 @@ fn hold_rows() {
         "the hold must name the open additional PR: {events}"
     );
     std::fs::remove_dir_all(home.root().parent().unwrap()).ok();
+
+    // A second repository in the tree holds it, tracked or not, and so does a
+    // git that gives no answer. Ordinary files and an ignored copy do not.
+    use crate::git_test_helpers::{git_init, git_run};
+    let id = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+    for (case, inner, tracked, hold) in [
+        ("listed", "inner", true, Some("tree-held:nested-repo")),
+        ("untracked", "inner", false, Some("tree-held:nested-repo")),
+        ("ignored", "build/inner", false, None),
+        ("no-git", "", false, Some("tree-held:git-unreadable")),
+    ] {
+        let home = temp_home(&format!("second-repo-{case}"));
+        let emitter = EventEmitter::new(home.events_jsonl(), "daemon");
+        write_registry(&home, &[]);
+        let tree = home.root().parent().unwrap().join("tree");
+        std::fs::create_dir_all(tree.join("work")).unwrap();
+        std::fs::write(tree.join("work/new.txt"), "x").unwrap();
+        std::fs::write(tree.join(".gitignore"), "/build/\n").unwrap();
+        if case == "no-git" {
+            std::fs::write(tree.join(".git"), "gitdir: gone\n").unwrap();
+        } else {
+            let repo = tree.join(inner);
+            std::fs::create_dir_all(&repo).unwrap();
+            assert!(git_init(&tree) && git_init(&repo));
+            let commit = ["commit", "-q", "--allow-empty", "-m", "inner"];
+            let made = git_run(&[&id[..], &commit].concat(), &repo).unwrap();
+            assert!(made.status.success());
+            if tracked {
+                assert!(git_run(&["add", inner], &tree).unwrap().status.success());
+            }
+        }
+        let taken = std::cell::Cell::new(false);
+        let seams = RequestSeams {
+            transcripts: &|_| None,
+            finished: &|_entry| true,
+            stop: &|_entry| Ok("abc123".to_string()),
+            surface_removal: &|_entry| crate::daemon::CascadeOutcome::Removed,
+            mux_member: &|_entry| crate::daemon::CascadeOutcome::NotApplicable,
+            take_tree: &|_wt, _root| {
+                taken.set(true);
+                true
+            },
+            tree_busy: &|_wt| Ok(false),
+            second_repo: &holds_second_repo,
+        };
+        let (_, held) = run_request(
+            &home,
+            &emitter,
+            &settled_request(tree.to_str().unwrap()),
+            "/repo",
+            merged_states().as_ref(),
+            None,
+            1_000_000,
+            &seams,
+            None,
+        );
+        assert_eq!(
+            (held, taken.get()),
+            (hold.is_some(), hold.is_none()),
+            "{case}"
+        );
+        let events = crate::events::committed_journal_text(&home.events_jsonl());
+        assert!(
+            events.contains(hold.unwrap_or("worktree_removed")),
+            "{case}: {events}"
+        );
+        std::fs::remove_dir_all(home.root().parent().unwrap()).ok();
+    }
 
     let home = temp_home("grace-anchor");
     // The request was WRITTEN 30 minutes ago, but merged_at is 12 minutes
@@ -597,6 +668,7 @@ fn pass_rows() {
         mux_member: &|_entry| crate::daemon::CascadeOutcome::NotApplicable,
         take_tree: &|_wt, _root| true,
         tree_busy: &|_wt| Ok(false),
+        second_repo: &|_wt| Ok(false),
     };
     let before = state::load_registry(&home.registry_json())
         .unwrap()
@@ -656,6 +728,7 @@ fn pass_rows() {
         mux_member: &|_entry| crate::daemon::CascadeOutcome::NotApplicable,
         take_tree: &|_wt, _root| true,
         tree_busy: &|_wt| Ok(false),
+        second_repo: &|_wt| Ok(false),
     };
     let (acted_a, held_a) = run_request(
         &home,
@@ -718,6 +791,7 @@ fn pass_rows() {
         mux_member: &|_entry| crate::daemon::CascadeOutcome::NotApplicable,
         take_tree: &|_wt, _root| true,
         tree_busy: &|_wt| Ok(false),
+        second_repo: &|_wt| Ok(false),
     };
     let (acted, held) = run_request(
         &home,
@@ -766,6 +840,7 @@ fn pass_rows() {
         mux_member: &|_entry| crate::daemon::CascadeOutcome::NotApplicable,
         take_tree: &|_wt, _root| true,
         tree_busy: &|_wt| Ok(false),
+        second_repo: &|_wt| Ok(false),
     };
     let (acted, held) = run_request(
         &home,

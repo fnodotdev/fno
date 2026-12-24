@@ -158,7 +158,8 @@ impl<'a> ObjectStore<'a> {
     /// Git with no config but ours. The store's HEAD names a branch that is
     /// never made, so no version of git reads attributes from a tree.
     fn git(&self, objects: Option<&Path>) -> Command {
-        let mut command = Command::new("git");
+        // The store is fno's own, so nothing here needs the common settings.
+        let mut command = fno_proto::git::git_in(".");
         command.env_clear();
         for key in [
             "HOME",

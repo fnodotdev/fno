@@ -94,7 +94,7 @@ struct Identity {
 }
 
 pub(super) fn git_bytes(args: &[&str]) -> Option<Vec<u8>> {
-    let mut command = Command::new("git");
+    let mut command = fno_proto::git::git_in(".");
     command.args(args);
     let out =
         crate::config_doctor::bounded_output(&mut command, None, Duration::from_secs(120)).ok()?;

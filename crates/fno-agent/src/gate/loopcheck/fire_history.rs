@@ -20,14 +20,10 @@ pub(super) fn make_fingerprint(
 /// Observe edits without writing Git's index or including ignored runtime journals.
 pub(super) fn working_tree_digest(git_bin: &str, cwd: &Path) -> Option<String> {
     use std::os::unix::ffi::OsStrExt;
-    use std::process::Command;
 
     let read = |args: &[&str]| {
-        let mut command = Command::new(git_bin);
-        command
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .current_dir(cwd)
-            .args(args);
+        let mut command = fno_proto::git::tool_in(git_bin, args, cwd);
+        command.env("GIT_OPTIONAL_LOCKS", "0");
         let output = crate::bounded_cmd::output_with_timeout(command, 5)?;
         output.status.success().then_some(output.stdout)
     };

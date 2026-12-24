@@ -509,9 +509,8 @@ pub(crate) fn plugin_rel_path(rel: &str, cwd: &Path) -> PathBuf {
     let hint = |key: &str| -> Option<String> { std::env::var(key).ok().filter(|v| !v.is_empty()) };
     let plugin_hint = hint("CLAUDE_PLUGIN_ROOT").or_else(|| hint("CODEX_PLUGIN_ROOT"));
     let toplevel = || -> Option<String> {
-        let out = std::process::Command::new("git")
+        let out = fno_proto::git::git_in(cwd)
             .args(["rev-parse", "--show-toplevel"])
-            .current_dir(cwd)
             .output_bounded(LOCAL_SECS)
             .ok()?;
         if !out.status.success() {
@@ -531,11 +530,11 @@ pub(crate) fn plugin_rel_path(rel: &str, cwd: &Path) -> PathBuf {
 
 fn resolve_init_script() -> PathBuf {
     let toplevel = || -> Option<String> {
-        let out = std::process::Command::new("git")
-            .args(["rev-parse", "--show-toplevel"])
-            .current_dir(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
-            .output_bounded(LOCAL_SECS)
-            .ok()?;
+        let out =
+            fno_proto::git::git_in(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+                .args(["rev-parse", "--show-toplevel"])
+                .output_bounded(LOCAL_SECS)
+                .ok()?;
         if !out.status.success() {
             return None;
         }
@@ -691,9 +690,8 @@ fn substrate_marks_unattended() -> bool {
 /// git cannot answer, which degrades the path normalization to its logical
 /// fallback instead of failing the run.
 pub(crate) fn git_toplevel(cwd: &Path) -> Option<PathBuf> {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
@@ -1080,9 +1078,8 @@ fn plan_entry_point(resolved: &Path) -> Option<PathBuf> {
 
 /// The repo root of `cwd` (git), or None.
 fn repo_root_of(cwd: &Path) -> Option<PathBuf> {
-    let out = Command::new("git")
+    let out = fno_proto::git::git_in(cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
