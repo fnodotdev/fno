@@ -228,7 +228,7 @@ Footnote with thinking on minus the other arm, in points, over the tasks both gr
 
 - Date: the four recorded arms ran from 2026-10-02 to 2026-10-05. This run is 12 weeks later, and z.ai's served model can differ.
 - Load: the 5-minute load had a median of 19.1 and a peak of 49.1. It passed 16 in 244 of 389 samples. The recorded arms ran at or under 16.
-- Load guard: the load passed 40 in 7 samples, 5 in a row at most, so no trial was ever held.
+- Load guard: 7 samples passed 40, at most 5 in a row. No trial was held.
 - Client versions: footnote moved from `aba6b8c` to `0ef7ca7`. The recorded opencode was 1.18.34, and today's smoke installed 1.19.6.
 - Thinking: this arm sent no effort, as opencode did. Claude Code sent `high`. Thinking off sent none.
 
