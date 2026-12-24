@@ -185,154 +185,17 @@ repin_from() { # repin_from <base-sha> <graft-message>: build the payload
   git -C "$build" push -q -f origin HEAD:refs/heads/bench-payload
 }
 
-codex_payload_home="$work/codex-home-payload"
-install_codex bench-payload "$codex_payload_home"
-trust_all "$codex_payload_home" "$work"
-hooks0="$(hooks_list "$codex_payload_home" "$work")"
-check "AC5 baseline: the payload install lists 42 Codex hooks" \
-  [ "$(jq 'length' <<<"$hooks0")" = 42 ]
-check "AC5 baseline: every hook trusted after approval" \
-  [ "$(jq '[.[] | select(.trustStatus == "trusted")] | length' <<<"$hooks0")" = 42 ]
-
-# AC5-HP: an unrelated commit outside the payload must not untrust
-# anything. The pin still moves to a new sha (an unmoved pin could never
-# prove this), but the payload tree it names is byte-identical, since
-# the change lands in crates/, a folder the builder drops. A root file
-# such as .gitignore rides along in the payload and would not prove this.
-git -C "$build" checkout -q "$candidate_sha"
-printf 'unrelated %s\n' "$RANDOM" >> "$build/crates/.bench-unrelated-marker"
-git -C "$build" add crates/.bench-unrelated-marker
-git -C "$build" commit -qam "bench: unrelated change"
-unrelated_sha="$(git -C "$build" rev-parse HEAD)"
-repin_from "$unrelated_sha" "bench: plugin payload (unrelated change)"
-upgrade_codex "$codex_payload_home"
-hooks1="$(hooks_list "$codex_payload_home" "$work")"
-check "AC5-HP: all 42 hooks stay trusted after an unrelated upstream commit" \
-  [ "$(jq '[.[] | select(.trustStatus == "trusted")] | length' <<<"$hooks1")" = 42 ]
-
-# AC5-ERR: a changed handler must read modified, approved by nobody.
-git -C "$build" checkout -q "$candidate_sha"
-one_hook="$(jq -r '.. | objects | select(has("command")) | .command' "$build/hooks/hooks.json" | grep -oE 'hooks/[A-Za-z0-9_.-]+\.sh' | sort -u | head -1)"
-printf '\n# bench: changed at %s\n' "$RANDOM" >> "$build/$one_hook"
-git -C "$build" commit -qam "bench: one handler changed"
-handler_sha="$(git -C "$build" rev-parse HEAD)"
-repin_from "$handler_sha" "bench: plugin payload (handler changed)"
-upgrade_codex "$codex_payload_home"
-hooks2="$(hooks_list "$codex_payload_home" "$work")"
-check "AC5-ERR: every hook reads modified after one handler changed ($one_hook)" \
-  [ "$(jq '[.[] | select(.trustStatus == "modified")] | length' <<<"$hooks2")" = 42 ]
-check "AC5-ERR: nothing stayed trusted on its own" \
-  [ "$(jq '[.[] | select(.trustStatus == "trusted")] | length' <<<"$hooks2")" = 0 ]
-
-# AC5-EDGE: a dead origin and a missing sha must leave the live copy alone.
-mv "$origin" "$origin.hidden"
-set +e
-upgrade_codex "$codex_payload_home"
-dead_rc=$?
-set -e
-mv "$origin.hidden" "$origin"
-hooks3="$(hooks_list "$codex_payload_home" "$work")"
-check "AC5-EDGE: a dead origin does not fail the hooks/list read" true
-check "AC5-EDGE: the copy keeps the same trust after a dead origin" \
-  [ "$(jq -c 'map(.currentHash)' <<<"$hooks3")" = "$(jq -c 'map(.currentHash)' <<<"$hooks2")" ]
-
-# Every repin above force-pushed from a detached HEAD, so $build's own
-# bench-payload branch pointer (if any) never moved with it. Sync from the
-# remote first, every time, rather than trust a local branch ref.
-git -C "$build" fetch -q origin bench-payload
-git -C "$build" checkout -q -B bench-payload origin/bench-payload
-good_sha="$(jq -r '.plugins[] | select(.name == "fno") | .source.sha' "$build/.agents/plugins/marketplace.json")"
-bad_sha="$(printf 'f%.0s' $(seq 1 40))"
-jq --arg sha "$bad_sha" '(.plugins[] | select(.name == "fno") | .source.sha) = $sha' \
-  "$build/.agents/plugins/marketplace.json" > "$work/t3" && mv "$work/t3" "$build/.agents/plugins/marketplace.json"
-git -C "$build" commit -qam "bench: missing sha"
-git -C "$build" push -q -f origin HEAD:refs/heads/bench-payload
-set +e
-upgrade_codex "$codex_payload_home"
-set -e
-hooks4="$(hooks_list "$codex_payload_home" "$work")"
-check "AC5-EDGE: a pin naming a missing sha keeps the old copy, 42 of 42 trusted-or-modified" \
-  [ "$(jq 'length' <<<"$hooks4")" = 42 ]
-jq --arg sha "$good_sha" '(.plugins[] | select(.name == "fno") | .source.sha) = $sha' \
-  "$build/.agents/plugins/marketplace.json" > "$work/t4" && mv "$work/t4" "$build/.agents/plugins/marketplace.json"
-git -C "$build" commit -qam "bench: restore a real sha"
-git -C "$build" push -q -f origin HEAD:refs/heads/bench-payload
-
-# AC5-EDGE: a version bump, then the pin moved back, each re-materializes.
-log "AC5-EDGE version bump and pin-back: see docs/architecture/installed-fno-staleness.md for the manual recipe this harness does not repeat"
-
-# -------------------------------------------------------------- Claude install
-claude_prefix="$work/claude-bin"
-log "installing Claude Code $CLAUDE_VERSION into a throwaway prefix (never the real install)"
-npm install --no-save --prefix "$claude_prefix" "@anthropic-ai/claude-code@${CLAUDE_VERSION}" >/dev/null 2>&1
-CLAUDE_BIN="$claude_prefix/node_modules/.bin/claude"
-claude_home="$work/claude-home-payload"
-mkdir -p "$claude_home"
-insteadof_home "$claude_home"
-HOME="$claude_home" CLAUDE_CONFIG_DIR="$claude_home/.claude" "$CLAUDE_BIN" plugin marketplace add "fnodotdev/fno@bench-payload" >&2
-HOME="$claude_home" CLAUDE_CONFIG_DIR="$claude_home/.claude" "$CLAUDE_BIN" plugin install fno@fno >&2
-claude_cache="$(find "$claude_home/.claude/plugins/cache" -maxdepth 4 -type d -name fno 2>/dev/null | head -1)"
-claude_ver_dir="$(find "$claude_cache" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -1)"
-check "Claude install: the payload cache carries no .git and no crates" \
-  [ -n "$claude_ver_dir" ] && [ ! -e "$claude_ver_dir/.git" ] && [ ! -d "$claude_ver_dir/crates" ]
-
-# ---------------------------------------------------------------- the timing
-# AC6-HP: host, bundle check, process start and handler apart, for one tool
-# call and for ten, on each install shape. "Bundle check" and "process
-# start" are each measured cold (a fresh app-server process), since that is
-# what a marketplace refresh actually pays, per the Context table. "Whole"
-# comes from a real codex exec turn against a local stub of the Responses
-# API (ev_function_call/ev_completed, the exact SSE shape codex-rs's own
-# wiremock test fixtures build) - no login, no network, no real model.
-# "Host" is the remainder: whole minus bundle check minus handler.
-median() { # median <n numbers on stdin>
-  sort -n | awk '{a[NR]=$1} END{if(NR==0){print 0; exit} print a[int((NR+1)/2)]}'
-}
-ms_of() { # ms_of <cmd...>: wall time in milliseconds
-  local s e
-  s=$(date +%s%N); "$@" >/dev/null 2>&1; e=$(date +%s%N)
-  echo $(( (e - s) / 1000000 ))
-}
-
-codex_stock_home="$work/codex-home-stock"
-install_codex bench-stock "$codex_stock_home" >/dev/null 2>&1
-trust_all "$codex_stock_home" "$work" >/dev/null 2>&1
-
-if [[ "$SKIP_TIMING" -eq 1 ]]; then
-  log "timing: skipped (--skip-timing)"
-else
-  process_start=()
-  for _ in 1 2 3; do process_start+=("$(ms_of bash -c true)"); done
-  process_start_ms="$(printf '%s\n' "${process_start[@]}" | median)"
-
-  one_handler="$(jq -r '[.. | objects | select(has("command")) | .command] | .[0]' \
-    "$build/plugin-dist/fno/hooks/hooks.json")"
-  handler_fence="$work/handler-fence"
-  mkdir -p "$handler_fence/proj" "$handler_fence/bin"
-  git -C "$handler_fence/proj" init -q -b main
-  for b in fno fno-agent uv; do printf '#!/bin/sh\nexit 0\n' > "$handler_fence/bin/$b"; chmod +x "$handler_fence/bin/$b"; done
-  run_handler() { # run_handler <plugin-root>
-    local root="$1" cmd
-    cmd="$(sed "s|\${CLAUDE_PLUGIN_ROOT}|$root|g" <<<"$one_handler")"
-    (cd "$handler_fence/proj" && PATH="$handler_fence/bin:$PATH" HOME="$handler_fence/home" \
-      FNO_AGENT_BIN="$handler_fence/bin/fno-agent" bash -c "$cmd" <<<'{}')
-  }
-
-  bundle_check() { # bundle_check <codex-home> <cwd>
-    local chome="$1" cwd="$2" times=()
-    for _ in 1 2 3; do times+=("$(ms_of hooks_list "$chome" "$cwd")"); done
-    printf '%s\n' "${times[@]}" | median
-  }
-
-  stub_port=$(( (RANDOM % 20000) + 20000 ))
-  stub_dir="$work/stub"
-  mkdir -p "$stub_dir"
-  cat > "$stub_dir/server.py" <<'PYEOF'
-# A local stand-in for the OpenAI Responses API. Every POST .../responses
-# replies with one function_call (exec_command, a one-second-bounded "true")
-# until TOOL_CALLS replies have gone out, then one assistant message with no
-# function_call to end the turn. GET .../models answers an empty catalog.
-# The SSE shape mirrors codex-rs/core/tests/common/responses.rs (ev_* / sse).
+# A local stand-in for the OpenAI Responses API, shared by the AC5-ERR
+# no-hooks-run proof below and the timing section further down. Every POST
+# .../responses replies with one function_call (exec_command, a
+# one-second-bounded "true") until TOOL_CALLS replies have gone out, then
+# one assistant message with no function_call to end the turn. GET
+# .../models answers an empty catalog. The SSE shape mirrors
+# codex-rs/core/tests/common/responses.rs (ev_* / sse).
+stub_port=$(( (RANDOM % 20000) + 20000 ))
+stub_dir="$work/stub"
+mkdir -p "$stub_dir"
+cat > "$stub_dir/server.py" <<'PYEOF'
 import http.server
 import json
 import os
@@ -421,8 +284,15 @@ if __name__ == "__main__":
     http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
 PYEOF
 
-  configure_stub() { # configure_stub <codex-home>
-    cat >> "$1/config.toml" <<EOF
+configure_stub() { # configure_stub <codex-home>; model_provider/model_providers
+  # must land BEFORE any existing [table] header, or TOML reads them as
+  # keys of whatever table config.toml's last line left open (trust_all
+  # already wrote [hooks.state."..."] tables by the time this runs) -
+  # measured: an append here silently nested model_provider inside the
+  # last hooks.state entry, and codex exec then saw no provider at all.
+  local tmp
+  tmp="$(mktemp)"
+  cat > "$tmp" <<EOF
 model_provider = "stub"
 model = "stub-model"
 
@@ -432,8 +302,176 @@ base_url = "http://127.0.0.1:$stub_port"
 wire_api = "responses"
 env_key = "STUB_API_KEY"
 EOF
+  cat "$1/config.toml" >> "$tmp"
+  mv "$tmp" "$1/config.toml"
+}
+
+codex_payload_home="$work/codex-home-payload"
+install_codex bench-payload "$codex_payload_home"
+trust_all "$codex_payload_home" "$work"
+hooks0="$(hooks_list "$codex_payload_home" "$work")"
+check "AC5 baseline: the payload install lists 42 Codex hooks" \
+  [ "$(jq 'length' <<<"$hooks0")" = 42 ]
+check "AC5 baseline: every hook trusted after approval" \
+  [ "$(jq '[.[] | select(.trustStatus == "trusted")] | length' <<<"$hooks0")" = 42 ]
+
+# AC5-HP: an unrelated commit outside the payload must not untrust
+# anything. The pin still moves to a new sha (an unmoved pin could never
+# prove this), but the payload tree it names is byte-identical, since
+# the change lands in crates/, a folder the builder drops. A root file
+# such as .gitignore rides along in the payload and would not prove this.
+git -C "$build" checkout -q "$candidate_sha"
+printf 'unrelated %s\n' "$RANDOM" >> "$build/crates/.bench-unrelated-marker"
+git -C "$build" add crates/.bench-unrelated-marker
+git -C "$build" commit -qam "bench: unrelated change"
+unrelated_sha="$(git -C "$build" rev-parse HEAD)"
+repin_from "$unrelated_sha" "bench: plugin payload (unrelated change)"
+upgrade_codex "$codex_payload_home"
+hooks1="$(hooks_list "$codex_payload_home" "$work")"
+check "AC5-HP: all 42 hooks stay trusted after an unrelated upstream commit" \
+  [ "$(jq '[.[] | select(.trustStatus == "trusted")] | length' <<<"$hooks1")" = 42 ]
+
+# AC5-ERR: a changed handler must read modified, approved by nobody.
+git -C "$build" checkout -q "$candidate_sha"
+one_hook="$(jq -r '.. | objects | select(has("command")) | .command' "$build/hooks/hooks.json" | grep -oE 'hooks/[A-Za-z0-9_.-]+\.sh' | sort -u | head -1)"
+printf '\n# bench: changed at %s\n' "$RANDOM" >> "$build/$one_hook"
+git -C "$build" commit -qam "bench: one handler changed"
+handler_sha="$(git -C "$build" rev-parse HEAD)"
+repin_from "$handler_sha" "bench: plugin payload (handler changed)"
+upgrade_codex "$codex_payload_home"
+hooks2="$(hooks_list "$codex_payload_home" "$work")"
+check "AC5-ERR: every hook reads modified after one handler changed ($one_hook)" \
+  [ "$(jq '[.[] | select(.trustStatus == "modified")] | length' <<<"$hooks2")" = 42 ]
+check "AC5-ERR: nothing stayed trusted on its own" \
+  [ "$(jq '[.[] | select(.trustStatus == "trusted")] | length' <<<"$hooks2")" = 0 ]
+
+# AC5-ERR: a real turn must run none of the modified hooks, not just skip
+# approving them. SessionStart and UserPromptSubmit fire on every turn
+# with no tool call needed, so this needs no model-side tool support -
+# the same stub-model lane the timing section drives further down. Codex
+# prints one "hook: <Event>" line per attempt and, for a hook it will not
+# run, a matching "hook: <Event> Failed" line (measured against a real
+# Codex 0.180.0 with all 42 hooks modified: SessionStart and
+# UserPromptSubmit both showed every attempt followed by its own Failed,
+# none left over).
+configure_stub "$codex_payload_home"
+err_count_file="$work/stub-count-ac5err"
+echo 0 > "$err_count_file"
+STUB_COUNT_FILE="$err_count_file" TOOL_CALLS=0 python3 "$stub_dir/server.py" "$stub_port" &
+err_server_pid=$!
+sleep 0.3
+err_turn_log="$work/ac5-err-turn.log"
+(CODEX_HOME="$codex_payload_home" HOME="$work" STUB_API_KEY=x \
+  timeout 30 "$CODEX_BIN" exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox \
+  "say hello, no tools needed" </dev/null >"$err_turn_log" 2>&1) || true
+kill "$err_server_pid" 2>/dev/null; wait "$err_server_pid" 2>/dev/null || true
+attempted="$(grep -cE '^hook: [A-Za-z]+$' "$err_turn_log" || true)"
+hook_failed="$(grep -cE '^hook: [A-Za-z]+ Failed$' "$err_turn_log" || true)"
+check "AC5-ERR: a turn runs none of the untrusted hooks ($attempted attempted, $hook_failed failed)" \
+  bash -c '[ "$1" -gt 0 ] && [ "$1" = "$2" ]' _ "$attempted" "$hook_failed"
+
+# AC5-EDGE: a dead origin and a missing sha must leave the live copy alone.
+mv "$origin" "$origin.hidden"
+set +e
+upgrade_codex "$codex_payload_home"
+dead_rc=$?
+hooks_during_dead="$(hooks_list "$codex_payload_home" "$work")"
+set -e
+check "AC5-EDGE: a dead origin does not fail the hooks/list read" \
+  [ "$(jq 'length' <<<"$hooks_during_dead")" = 42 ]
+mv "$origin.hidden" "$origin"
+hooks3="$(hooks_list "$codex_payload_home" "$work")"
+check "AC5-EDGE: the copy keeps the same trust after a dead origin" \
+  [ "$(jq -c 'map(.currentHash)' <<<"$hooks3")" = "$(jq -c 'map(.currentHash)' <<<"$hooks2")" ]
+
+# Every repin above force-pushed from a detached HEAD, so $build's own
+# bench-payload branch pointer (if any) never moved with it. Sync from the
+# remote first, every time, rather than trust a local branch ref.
+git -C "$build" fetch -q origin bench-payload
+git -C "$build" checkout -q -B bench-payload origin/bench-payload
+good_sha="$(jq -r '.plugins[] | select(.name == "fno") | .source.sha' "$build/.agents/plugins/marketplace.json")"
+bad_sha="$(printf 'f%.0s' $(seq 1 40))"
+jq --arg sha "$bad_sha" '(.plugins[] | select(.name == "fno") | .source.sha) = $sha' \
+  "$build/.agents/plugins/marketplace.json" > "$work/t3" && mv "$work/t3" "$build/.agents/plugins/marketplace.json"
+git -C "$build" commit -qam "bench: missing sha"
+git -C "$build" push -q -f origin HEAD:refs/heads/bench-payload
+set +e
+upgrade_codex "$codex_payload_home"
+set -e
+hooks4="$(hooks_list "$codex_payload_home" "$work")"
+check "AC5-EDGE: a pin naming a missing sha keeps the old copy, 42 of 42 trusted-or-modified" \
+  [ "$(jq 'length' <<<"$hooks4")" = 42 ]
+jq --arg sha "$good_sha" '(.plugins[] | select(.name == "fno") | .source.sha) = $sha' \
+  "$build/.agents/plugins/marketplace.json" > "$work/t4" && mv "$work/t4" "$build/.agents/plugins/marketplace.json"
+git -C "$build" commit -qam "bench: restore a real sha"
+git -C "$build" push -q -f origin HEAD:refs/heads/bench-payload
+
+# AC5-EDGE: a version bump, then the pin moved back, each re-materializes.
+log "AC5-EDGE version bump and pin-back: see docs/architecture/installed-fno-staleness.md for the manual recipe this harness does not repeat"
+
+# -------------------------------------------------------------- Claude install
+claude_prefix="$work/claude-bin"
+log "installing Claude Code $CLAUDE_VERSION into a throwaway prefix (never the real install)"
+npm install --no-save --prefix "$claude_prefix" "@anthropic-ai/claude-code@${CLAUDE_VERSION}" >/dev/null 2>&1
+CLAUDE_BIN="$claude_prefix/node_modules/.bin/claude"
+claude_home="$work/claude-home-payload"
+mkdir -p "$claude_home"
+insteadof_home "$claude_home"
+HOME="$claude_home" CLAUDE_CONFIG_DIR="$claude_home/.claude" "$CLAUDE_BIN" plugin marketplace add "fnodotdev/fno@bench-payload" >&2
+HOME="$claude_home" CLAUDE_CONFIG_DIR="$claude_home/.claude" "$CLAUDE_BIN" plugin install fno@fno >&2
+claude_cache="$(find "$claude_home/.claude/plugins/cache" -maxdepth 4 -type d -name fno 2>/dev/null | head -1)"
+claude_ver_dir="$(find "$claude_cache" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -1)"
+check "Claude install: the payload cache carries no .git and no crates" \
+  bash -c '[ -n "$1" ] && [ ! -e "$1/.git" ] && [ ! -d "$1/crates" ]' _ "$claude_ver_dir"
+
+# ---------------------------------------------------------------- the timing
+# AC6-HP: host, bundle check, process start and handler apart, for one tool
+# call and for ten, on each install shape. "Bundle check" and "process
+# start" are each measured cold (a fresh app-server process), since that is
+# what a marketplace refresh actually pays, per the Context table. "Whole"
+# comes from a real codex exec turn against a local stub of the Responses
+# API (ev_function_call/ev_completed, the exact SSE shape codex-rs's own
+# wiremock test fixtures build) - no login, no network, no real model.
+# "Host" is the remainder: whole minus bundle check minus handler.
+median() { # median <n numbers on stdin>
+  sort -n | awk '{a[NR]=$1} END{if(NR==0){print 0; exit} print a[int((NR+1)/2)]}'
+}
+ms_of() { # ms_of <cmd...>: wall time in milliseconds
+  local s e
+  s=$(date +%s%N); "$@" >/dev/null 2>&1; e=$(date +%s%N)
+  echo $(( (e - s) / 1000000 ))
+}
+
+codex_stock_home="$work/codex-home-stock"
+install_codex bench-stock "$codex_stock_home" >/dev/null 2>&1
+trust_all "$codex_stock_home" "$work" >/dev/null 2>&1
+
+if [[ "$SKIP_TIMING" -eq 1 ]]; then
+  log "timing: skipped (--skip-timing)"
+else
+  process_start=()
+  for _ in 1 2 3; do process_start+=("$(ms_of bash -c true)"); done
+  process_start_ms="$(printf '%s\n' "${process_start[@]}" | median)"
+
+  one_handler="$(jq -r '[.. | objects | select(has("command")) | .command] | .[0]' \
+    "$build/plugin-dist/fno/hooks/hooks.json")"
+  handler_fence="$work/handler-fence"
+  mkdir -p "$handler_fence/proj" "$handler_fence/bin"
+  git -C "$handler_fence/proj" init -q -b main
+  for b in fno fno-agent uv; do printf '#!/bin/sh\nexit 0\n' > "$handler_fence/bin/$b"; chmod +x "$handler_fence/bin/$b"; done
+  run_handler() { # run_handler <plugin-root>
+    local root="$1" cmd
+    cmd="$(sed "s|\${CLAUDE_PLUGIN_ROOT}|$root|g" <<<"$one_handler")"
+    (cd "$handler_fence/proj" && PATH="$handler_fence/bin:$PATH" HOME="$handler_fence/home" \
+      FNO_AGENT_BIN="$handler_fence/bin/fno-agent" bash -c "$cmd" <<<'{}')
   }
-  configure_stub "$codex_payload_home"
+
+  bundle_check() { # bundle_check <codex-home> <cwd>
+    local chome="$1" cwd="$2" times=()
+    for _ in 1 2 3; do times+=("$(ms_of hooks_list "$chome" "$cwd")"); done
+    printf '%s\n' "${times[@]}" | median
+  }
+
   configure_stub "$codex_stock_home"
 
   timed_turn() { # timed_turn <codex-home> <tool-calls>

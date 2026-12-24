@@ -1651,8 +1651,13 @@ pub fn converge(r: Runner, home: &Path, req: &Request) -> Result<Converged, Conv
         let mut removals = footnote_plugins.clone();
         removals.sort_by_key(|p| p.plugin_id == PLUGIN_ID);
         for plugin in removals {
-            let keep =
-                plugin.plugin_id == PLUGIN_ID && !(req.refresh || !selected_ok || !market_ok);
+            // When the marketplace source is already right, `codex plugin
+            // add` alone replaces an installed copy in place (two renames,
+            // measured), so skipping the remove here keeps the live folder
+            // continuously present through a refresh or a selected-plugin
+            // repair. Only a wrong marketplace source needs the plugin torn
+            // down with it.
+            let keep = plugin.plugin_id == PLUGIN_ID && market_ok;
             if keep {
                 continue;
             }

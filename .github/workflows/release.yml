@@ -624,10 +624,28 @@ jobs:
           # config check. See scripts/release/gemini-plugin-tarball.sh.
           bash scripts/release/gemini-plugin-tarball.sh "${TARGET}" dist
           # Every candidate ships a downloadable plugin payload with a hash.
-          # For stable, TARGET already carries plugin-dist/fno/ (the stamp
-          # step built it); the builder still runs on the whole tree, so the
-          # asset is self-consistent with what the catalogs will pin.
-          bash scripts/release/build-plugin-payload.sh "${TARGET}" --out dist
+          # For stable, TARGET's stamp commit already carries the built
+          # payload under plugin-dist/fno/. Re-running the builder on the
+          # whole TARGET tree would filter nothing new to drop there and
+          # ship the payload nested inside itself. Package that subtree
+          # directly, and prove two independent git reads of it agree.
+          if git cat-file -e "${TARGET}:plugin-dist/fno/.codex-plugin/plugin.json" 2>/dev/null; then
+            payload_tree="$(git rev-parse "${TARGET}:plugin-dist/fno")"
+            check_tree="$(git ls-tree "${TARGET}" plugin-dist/fno | awk '{print $3}')"
+            if [[ "$payload_tree" != "$check_tree" ]]; then
+              echo "::error::plugin-dist/fno tree mismatch: rev-parse ${payload_tree} vs ls-tree ${check_tree}" >&2
+              exit 1
+            fi
+            git archive --format=tar --mtime='1970-01-02 00:00:00 +0000' "$payload_tree" |
+              gzip -n > dist/fno-plugin.tar.gz
+            (cd dist && sha256sum fno-plugin.tar.gz > fno-plugin.tar.gz.sha256)
+            jq -n --arg revision "${TARGET}" --arg payload_tree "$payload_tree" \
+              '{revision: $revision, payload_tree: $payload_tree}' > dist/fno-plugin.json
+          else
+            # Nightly / rc: TARGET is the raw candidate, with no payload
+            # built into it yet.
+            bash scripts/release/build-plugin-payload.sh "${TARGET}" --out dist
+          fi
           echo "publishing:"
           ls -1 dist
 
@@ -889,6 +907,36 @@ jobs:
           set -euo pipefail
           bash tests/release/plugin-install-proof.sh --candidate "$VERSION" --repo "$REPO"
           grep -o '"on_binary": 1' .fno/tmp/plugin-install-proof/*/result.json | tail -1
+
+  plugin-payload-harness:
+    name: "real install proof: the hook trust lifecycle survives a refresh"
+    # A real throwaway Codex and Claude install from a local GitHub
+    # stand-in (never the real repo, never a real install): trust survives
+    # an unrelated upstream commit and refuses a changed handler. Advisory
+    # only - continue-on-error, and nothing below needs this job, so a red
+    # run here never holds the stable promotion. The sequencing law's gate
+    # is plugin-install-proof above.
+    needs: [resolve, publish]
+    if: needs.resolve.outputs.skip != 'true' && needs.resolve.outputs.channel == 'rc' && inputs.dry_run != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Pin proof ref
+        env:
+          REF: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git fetch origin "$REF"
+          git checkout --detach FETCH_HEAD
+
+      - name: Run the real-install harness (advisory)
+        run: bash tests/release/plugin-payload-harness.sh --skip-timing
 
   remind-stable:
     name: remind when a candidate waits on promotion

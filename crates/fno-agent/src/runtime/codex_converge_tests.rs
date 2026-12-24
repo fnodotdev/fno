@@ -189,6 +189,13 @@ impl Fake {
             ["codex", "plugin", "marketplace", "upgrade", ..] => ran(0, json!({}), ""),
             ["codex", "plugin", "remove", id, "--json"] => {
                 reg.plugins.retain(|row| row["pluginId"] != *id);
+                // Real Codex 0.180.0 deletes the live cache folder on
+                // remove; a fake that only dropped the registry row hid
+                // the bug where a refresh's remove+add left a gap with
+                // no folder in it at all.
+                if let Some((_, market_name)) = id.split_once('@') {
+                    let _ = fs::remove_dir_all(cache_dir(home, market_name));
+                }
                 ran(0, json!({}), "")
             }
             ["codex", "plugin", "add", id, "--json"] => {

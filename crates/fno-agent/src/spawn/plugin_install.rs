@@ -4424,7 +4424,10 @@ mod tests {
         );
         let hook = source.join("hooks/runtime.sh");
         fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        fs::write(&hook, "cat ${PLUGIN_ROOT}/cli/path\n").unwrap();
+        // cli/scripts is dropped, cli/src ships: cli alone is no longer a
+        // dropped tree (task 1.1), so the read this guard must catch now
+        // names cli/scripts, not bare cli.
+        fs::write(&hook, "cat ${PLUGIN_ROOT}/cli/scripts/path\n").unwrap();
         assert!(codex_runtime_read_guard(&source).is_err());
         for path in ["cli-extra", "cli_extra", "cli2"] {
             fs::write(&hook, format!("cat ${{PLUGIN_ROOT}}/{path}\n")).unwrap();
