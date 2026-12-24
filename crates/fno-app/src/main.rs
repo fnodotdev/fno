@@ -263,28 +263,33 @@ enum ShotSettings {
     Updates,
 }
 
+/// `fno-app version`: the crate version and the revision it was built from.
+fn print_version(json: bool) {
+    #[derive(serde::Deserialize)]
+    struct Stamp {
+        crates_rev: String,
+        dirty: bool,
+    }
+    let v = version_json();
+    if json {
+        println!("{v}");
+        return;
+    }
+    let line = match serde_json::from_value::<Stamp>(v) {
+        Ok(s) => {
+            let dirty = if s.dirty { "-dirty" } else { "" };
+            let rev = s.crates_rev.get(..12).unwrap_or(&s.crates_rev);
+            format!("{rev}{dirty}")
+        }
+        Err(_) => "unknown".to_string(),
+    };
+    println!("fno-app {} ({line})", env!("CARGO_PKG_VERSION"));
+}
+
 fn main() {
     let args = Args::parse();
     if let Some(Command::Version { json }) = &args.command {
-        let v = version_json();
-        if *json {
-            println!("{v}");
-        } else {
-            #[derive(serde::Deserialize)]
-            struct Stamp {
-                crates_rev: String,
-                dirty: bool,
-            }
-            let line = match serde_json::from_value::<Stamp>(v) {
-                Ok(s) => {
-                    let dirty = if s.dirty { "-dirty" } else { "" };
-                    let rev = s.crates_rev.get(..12).unwrap_or(&s.crates_rev);
-                    format!("{rev}{dirty}")
-                }
-                Err(_) => "unknown".to_string(),
-            };
-            println!("fno-app {} ({line})", env!("CARGO_PKG_VERSION"));
-        }
+        print_version(*json);
         return;
     }
     if args.shot_host_icon_computer {
