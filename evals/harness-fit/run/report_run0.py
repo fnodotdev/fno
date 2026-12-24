@@ -7,6 +7,9 @@
                            attempt setaside_run0.py moved to aside-amendment-12/
   report_run0.py retried   every Amendment 12 retry standing, as the job directories hold them
 
+  report_run0.py thinking  the footnote-think arm (Amendment 19) against the final rows of the
+                           four recorded arms and the thinking-off footnote arm
+
 With HARNESS_FIT_LEGACY_1302=1, `first` and `retried` reproduce the tables published
 before Amendment 13, which read any "1302" substring as a rate limit.
 
@@ -15,6 +18,7 @@ Prints JSON. The per-arm summary is score_run0's. Pairs are bootstrapped over ta
 """
 import json
 import random
+import statistics
 import sys
 from pathlib import Path
 
@@ -74,6 +78,33 @@ def per_pass(rows: list, extra_usd: float = 0.0) -> float | None:
     return round(usd / k, 4) if k else None
 
 
+def minutes(dirs: list) -> float:
+    """Median wall minutes of a trial, from its own start and finish."""
+    spans = []
+    for d in dirs:
+        r = json.loads((d / "result.json").read_text())
+        spans.append((s.loadlog.ts(r["finished_at"]) - s.loadlog.ts(r["started_at"])) / 60)
+    return round(statistics.median(spans), 1)
+
+
+def thinking() -> int:
+    arm = "footnote-think"
+    dirs = trial_dirs(arm, "retried")
+    rows = [s.trial_row(arm, d) for d in dirs]
+    mine = {r["task"]: r for r in rows if not r["excluded"]}
+    out = {"arm": s.summary(rows), "median_trial_minutes": minutes(dirs), "paired": {}}
+    for other in [*ARMS, "footnote"]:
+        theirs = {r["task"]: r for r in (s.trial_row(other, d) for d in trial_dirs(other, "final"))
+                  if not r["excluded"]}
+        out["paired"][f"{arm} vs {other}"] = bootstrap(mine, theirs)
+    out["timeouts"] = [{"task": r["task"], "load_max": r["load_max"], "excluded": r["excluded"]}
+                       for r in rows if r["exception"] and "Timeout" in r["exception"]]
+    out["rate_limit_message"] = sorted(r["task"] for r, d in zip(rows, dirs) if s.has_1302(d))
+    json.dump(out, sys.stdout, indent=1)
+    print()
+    return 0
+
+
 def main(mode: str) -> int:
     rows = {arm: [s.trial_row(arm, d) for d in trial_dirs(arm, mode)] for arm in ARMS}
     graded = {arm: {r["task"]: r for r in rs if not r["excluded"]} for arm, rs in rows.items()}
@@ -119,6 +150,8 @@ def main(mode: str) -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["thinking"]:
+        raise SystemExit(thinking())
     if sys.argv[1:] not in (["final"], ["first"], ["retried"]):
         print(__doc__)
         raise SystemExit(2)
