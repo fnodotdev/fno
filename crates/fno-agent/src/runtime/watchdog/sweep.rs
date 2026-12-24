@@ -3,11 +3,10 @@
 use super::tail::{facts_from_entries, sweep_listing, tail_entries, TAIL_RECORDS};
 use super::{
     branch_commit_count, unknown_provider_report, verdicts, ClaimView, Seams, TailFacts, Verdict,
-    LEAVE, SILENCE, TERMINAL_STATES,
+    LEAVE, TERMINAL_STATES,
 };
 use crate::backlog::worked::{self, FleetRow};
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
-use crate::harness::Harness;
 use crate::paths::AgentsHome;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -82,19 +81,11 @@ pub(crate) fn claim_view(node: &str) -> Result<ClaimView, String> {
     }
 }
 
-fn graph_index() -> Result<BTreeMap<String, Value>, String> {
+pub(super) fn graph_index() -> Result<crate::graph_store::RowsById, String> {
     let home = AgentsHome::from_env();
-    let rows = crate::gc_sweep::read_graph_rows(&home)
-        .ok_or_else(|| "graph unreadable (no rows answered)".to_string())?;
-    let mut index = BTreeMap::new();
-    for row in rows.iter() {
-        if let Some(id) = row.get("id").and_then(Value::as_str) {
-            if !id.is_empty() {
-                index.insert(id.to_string(), row.clone());
-            }
-        }
-    }
-    Ok(index)
+    crate::gc_sweep::read_graph_rows(&home)
+        .map(crate::graph_store::RowsById::new)
+        .ok_or_else(|| "graph unreadable (no rows answered)".to_string())
 }
 
 /// Current PR state through the routed reader in the row's own checkout; None
@@ -144,7 +135,6 @@ fn classify(
     entries: &BTreeMap<String, Option<Vec<Value>>>,
     now_s: f64,
     provider_outages: Option<&Value>,
-    silence_after_s: Option<f64>,
     warnings: &mut Vec<String>,
 ) -> Vec<Verdict> {
     let graph = graph_index();
@@ -185,7 +175,7 @@ fn classify(
         pr_state_for: &pr_state_for,
         commit_count: &commit_count,
     };
-    verdicts(rows, &seams, now_s, provider_outages, silence_after_s)
+    verdicts(rows, &seams, now_s, provider_outages)
 }
 
 /// Build the real seams and classify the whole fleet once. Rows stay index-aligned
@@ -193,34 +183,36 @@ fn classify(
 /// classifies nothing: callers must not write the sweep file or advance the mail
 /// gate on it. `provider_outages` reuses a tick's measurement.
 pub(crate) fn run_sweep(now_s: f64, provider_outages: Option<Value>) -> (Value, Vec<FleetRow>) {
-    let (rows, mut warnings) = fleet_rows();
+    let (rows, warnings) = fleet_rows();
     let entries = read_entries(&rows);
     let provider_outages = match provider_outages {
         Some(report) => report,
         None => super::outage::measure_provider_outages(&rows, now_s, &entries),
     };
+    let payload = sweep_over(&rows, &entries, warnings, now_s, &provider_outages);
+    (payload, rows)
+}
+
+/// [`run_sweep`] over a roster and transcripts the caller already read.
+pub(crate) fn sweep_over(
+    rows: &[FleetRow],
+    entries: &BTreeMap<String, Option<Vec<Value>>>,
+    mut warnings: Vec<String>,
+    now_s: f64,
+    provider_outages: &Value,
+) -> Value {
     if rows.is_empty() {
         warnings.push(ROSTER_REFUSAL.to_string());
-        return (
-            json!({
-                "generated_at": utc_stamp(now_s),
-                "verdicts": [],
-                "counts": {},
-                "warnings": warnings,
-                "refused": ROSTER_REFUSAL,
-                "provider_outages": provider_outages,
-            }),
-            rows,
-        );
+        return json!({
+            "generated_at": utc_stamp(now_s),
+            "verdicts": [],
+            "counts": {},
+            "warnings": warnings,
+            "refused": ROSTER_REFUSAL,
+            "provider_outages": provider_outages,
+        });
     }
-    let vs = classify(
-        &rows,
-        &entries,
-        now_s,
-        Some(&provider_outages),
-        None,
-        &mut warnings,
-    );
+    let vs = classify(rows, entries, now_s, Some(provider_outages), &mut warnings);
     let mut counts = Map::new();
     for v in &vs {
         let next = counts.get(&v.verdict).and_then(Value::as_i64).unwrap_or(0) + 1;
@@ -230,17 +222,14 @@ pub(crate) fn run_sweep(now_s: f64, provider_outages: Option<Value>) -> (Value, 
         .iter()
         .filter(|r| TERMINAL_STATES.contains(&r.state.as_str()))
         .count();
-    (
-        json!({
-            "generated_at": utc_stamp(now_s),
-            "verdicts": serde_json::to_value(&vs).unwrap_or_else(|_| json!([])),
-            "counts": counts,
-            "terminal_harness_rows": terminal,
-            "warnings": warnings,
-            "provider_outages": provider_outages,
-        }),
-        rows,
-    )
+    json!({
+        "generated_at": utc_stamp(now_s),
+        "verdicts": serde_json::to_value(&vs).unwrap_or_else(|_| json!([])),
+        "counts": counts,
+        "terminal_harness_rows": terminal,
+        "warnings": warnings,
+        "provider_outages": provider_outages,
+    })
 }
 
 /// Decode the payload's verdict rows.
@@ -264,129 +253,6 @@ pub(crate) fn payload_verdicts(payload: &Value) -> Vec<Verdict> {
         });
     }
     out
-}
-
-/// The silence lane's row set: the registry, not `claude agents --json`.
-fn silence_rows(roots: &[PathBuf]) -> Vec<FleetRow> {
-    let Ok(registry) = crate::state::load_registry(&AgentsHome::from_env().registry_json()) else {
-        return Vec::new();
-    };
-    let root_strs: Vec<String> = roots
-        .iter()
-        .map(|r| {
-            std::fs::canonicalize(r)
-                .unwrap_or_else(|_| r.clone())
-                .display()
-                .to_string()
-        })
-        .collect();
-    let mut out = Vec::new();
-    for e in &registry.entries {
-        let live = crate::spawn_gate::status_is_liveish(&e.status)
-            && e.harness.as_deref().map(Harness::parse) != Some(Harness::Codex);
-        let spawn = e.origin.as_deref() == Some("spawn") && e.role_level.is_none();
-        let node = e.node.clone().filter(|n| !n.is_empty());
-        let scope = if e.project_root.is_empty() {
-            e.cwd.clone()
-        } else {
-            e.project_root.clone()
-        };
-        let (true, true, Some(node), false) = (live, spawn, node, scope.is_empty()) else {
-            continue;
-        };
-        let Ok(resolved) = std::fs::canonicalize(&scope) else {
-            continue;
-        };
-        let resolved = resolved.display().to_string();
-        let in_scope = root_strs
-            .iter()
-            .any(|r| resolved == *r || resolved.starts_with(&format!("{r}/")));
-        if !in_scope {
-            continue;
-        }
-        let row_id = e
-            .harness_session_id
-            .clone()
-            .filter(|s| !s.is_empty())
-            .or_else(|| (!e.short_id.is_empty()).then(|| e.short_id.clone()))
-            .unwrap_or_else(|| e.name.clone());
-        out.push(FleetRow {
-            row_id,
-            name: e.name.clone(),
-            state: e.status.as_str().to_string(),
-            node: Some(node),
-            cwd: e.cwd.clone(),
-            agent: e
-                .harness
-                .clone()
-                .filter(|h| !h.is_empty())
-                .unwrap_or_else(|| "claude".to_string()),
-            stopped_at: None,
-            pid: None,
-            pid_start_time: None,
-            mux: None,
-            substrate: None,
-        });
-    }
-    out
-}
-
-/// The silence lane's classify step, with the age gate armed.
-pub(crate) fn silence_verdicts(roots: &[PathBuf], now_s: f64) -> Vec<(Verdict, FleetRow)> {
-    let after =
-        crate::agents_config::config_lookup(&cwd(), &["recovery", "idle_threshold_seconds"])
-            .and_then(|v| v.as_integer().map(|i| i as f64).or_else(|| v.as_float()))
-            .unwrap_or(900.0);
-    let rows = silence_rows(roots);
-    if rows.is_empty() {
-        return Vec::new();
-    }
-    let registry = crate::state::load_registry(&AgentsHome::from_env().registry_json())
-        .ok()
-        .map(|r| r.entries);
-    let stores = crate::session_truth::Stores::ambient();
-    let transcript_for = |row_id: &str| -> Option<TailFacts> {
-        let row = rows.iter().find(|r| r.row_id == row_id)?;
-        let payload = crate::session_truth::resolve_payload(
-            registry.as_deref(),
-            &row.name,
-            now_s,
-            &stores,
-            crate::session_truth::cursor::global(),
-        );
-        let epoch = payload
-            .get("last_activity_age_s")
-            .and_then(Value::as_f64)
-            .map(|age| now_s - age);
-        Some(TailFacts {
-            last_event_epoch: epoch,
-            ..TailFacts::default()
-        })
-    };
-    let claim_for = |node: &str| claim_view(node);
-    let graph = graph_index();
-    let node_state_for = |node: &str| -> Result<Option<Value>, String> {
-        match &graph {
-            Ok(index) => Ok(index.get(node).cloned()),
-            Err(detail) => Err(detail.clone()),
-        }
-    };
-    let worktree_check = |cwd: &str| worked::is_linked_worktree(cwd);
-    let pr_state_for = |_cwd: &str, _n: i64| -> Option<String> { None };
-    let commit_count = |cwd: &str| branch_commit_count(cwd);
-    let seams = Seams {
-        transcript_for: &transcript_for,
-        claim_for: &claim_for,
-        node_state_for: &node_state_for,
-        worktree_check: &worktree_check,
-        pr_state_for: &pr_state_for,
-        commit_count: &commit_count,
-    };
-    verdicts(&rows, &seams, now_s, None, Some(after))
-        .into_iter()
-        .zip(rows.iter().cloned())
-        .filter(|(v, _)| v.verdict == SILENCE)
-        .collect()
 }
 
 pub(crate) fn sweep_path() -> PathBuf {
@@ -420,6 +286,13 @@ pub(crate) fn last_unfinished_signature() -> String {
 }
 pub(crate) fn last_unfinished_events_signature() -> String {
     sweep_field("unfinished_events_signature")
+}
+/// The dirty trees with no owner that the last pass knew.
+pub(crate) fn last_seen_dirty() -> Vec<super::unfinished::Finding> {
+    read_sweep(&sweep_path())
+        .get_mut("unfinished_seen_dirty")
+        .and_then(|seen| serde_json::from_value(seen.take()).ok())
+        .unwrap_or_default()
 }
 pub(crate) fn last_recovery_events_signature() -> String {
     sweep_field("recovery_events_signature")
@@ -524,6 +397,11 @@ pub(crate) fn write_sweep_file(source: &str, now_s: f64, write: SweepWrite) {
                     json!(unfinished.get(key).and_then(Value::as_str).unwrap_or("")),
                 );
             }
+            for key in ["found", "unread_trees", "seen_dirty"] {
+                if let Some(value) = unfinished.get(key) {
+                    payload.insert(format!("unfinished_{key}"), value.clone());
+                }
+            }
         }
         None => {
             for key in [
@@ -531,6 +409,9 @@ pub(crate) fn write_sweep_file(source: &str, now_s: f64, write: SweepWrite) {
                 "unfinished_work_complete",
                 "unfinished_signature",
                 "unfinished_events_signature",
+                "unfinished_found",
+                "unfinished_unread_trees",
+                "unfinished_seen_dirty",
             ] {
                 if let Some(value) = previous.get(key) {
                     payload.insert(key.to_string(), value.clone());
@@ -669,7 +550,6 @@ pub(crate) fn digest_text(payload: &Value, limit: usize) -> String {
 pub(crate) fn send_machine_report(to: &str, body: &str) -> (bool, String) {
     let mut command = std::process::Command::new(crate::scrape::fno_bin());
     command.args([
-        "agents",
         "mail",
         "send",
         "--origin",

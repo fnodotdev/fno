@@ -176,7 +176,7 @@ state; the events log is for observability and forensics.
 
 The mux workspace store (`squads.json`) uses the exact worker identity pair `(harness, harness_session_id)` for non-Claude members. `attach_id` is a display or legacy Claude roster identity, not a cross-harness binding key, and a short session-id prefix is never sufficient for restore.
 
-The agents lifecycle store at `~/.fno/agents/events.jsonl` owns `agent_spawned` receipts. The repository-local `.fno/events.jsonl` is a project event journal and is not a spawn-receipt source. Persistent thread receipts emit `substrate: thread`; `bg` remains an input alias during the compatibility window, while pane receipts continue to emit `substrate: pane`.
+The agents lifecycle store at `~/.fno/agents/events.jsonl` owns `agent_spawned` receipts. The project event journal in the repo's space is not a spawn-receipt source. Persistent thread receipts emit `substrate: thread`. `bg` remains an input alias during the compatibility window. Pane receipts continue to emit `substrate: pane`.
 
 ### The registry is keyed by identity. Harness facts are served, never stored
 
@@ -381,7 +381,7 @@ A pid, a transcript age or a note is evidence, never liveness. A dead pid inside
 
 After a node reads Uncovered for 30 minutes, the arm files one `node-liveness` fleet task for it. The task names the command that clears it. The default restart posture is balanced auto. On that first filing, the arm also resumes the node's own registry worker in place. It uses the door that boot revival uses. Uncommitted work in the worktree survives. The arm never restarts a worker for a claim from another machine. It never resumes a row that a stop through fno still holds down. The task closes on the first sweep where the node reads Live or Waiting, or reaches a terminal rung.
 
-`fno agent status --liveness --nodes [--json]` reads the verdict the arm serves at `<agents home>/node-liveness.json` and probes nothing. If every node is covered, it exits 0. If a node is Uncovered past the grace window with no young recovery task, it exits 1. If the verdict is missing or older than 15 minutes, it exits 2.
+`fno agent session status --liveness --nodes [--json]` reads the verdict the arm serves at `<agents home>/node-liveness.json` and probes nothing. If every node is covered, it exits 0. If a node is Uncovered past the grace window with no young recovery task, it exits 1. If the verdict is missing or older than 15 minutes, it exits 2.
 
 ## Operator runbook
 
@@ -489,7 +489,7 @@ not folklore, and records why the limb cannot be made fully addressable.
 ### The two primitives
 
 A **citizen** is what `fno agent spawn` produces: a row in the fno agent
-registry, discoverable by `fno agent session peek`, addressable by `fno agent mail`,
+registry, discoverable by `fno agent session peek`, addressable by `fno mail`,
 holding its own `node:` claim, surviving its spawner's death, and
 handoff-able to a successor lead.
 Its transcript sits beside its peers at the project root as
@@ -529,7 +529,7 @@ orphans anything that must outlive its parent.
 
 The honest ceiling for a limb is **read-only visibility**, not
 addressability.
-A subagent has no input stream of its own: `fno agent mail send` injects as
+A subagent has no input stream of its own: `fno mail send` injects as
 user-shaped text into a session's input, and a limb has no input to inject
 into.
 Inventing a second delivery path for subagent mail would be exactly the

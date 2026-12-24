@@ -359,8 +359,8 @@ fn starve_rows() {
 #[test]
 fn journal_rows() {
     let dir = temp_dir();
-    let project = dir.join("events.jsonl");
-    let journal = Journal::new_raw(project.clone(), dir.join("global.jsonl"));
+    let (project, global) = (dir.join("events.jsonl"), dir.join("global.jsonl"));
+    let journal = Journal::new_raw(project.clone(), global.clone());
     emit_tick(
         &journal,
         "active_backlog",
@@ -371,7 +371,11 @@ fn journal_rows() {
         300,
     );
 
-    let text = crate::events::committed_journal_text(&project);
+    assert!(
+        !crate::event_store::store_path(&project).exists(),
+        "no arms readout reads a project journal"
+    );
+    let text = crate::events::committed_journal_text(&global);
     let lines: Vec<Value> = text
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
@@ -809,7 +813,7 @@ fn explain_rows() {
     assert_eq!(ab.cause.as_deref(), Some("stale_daemon"));
     assert!(ab.stale);
     assert!(ab.line.contains("STALE"), "line: {}", ab.line);
-    assert!(ab.line.contains("fno agent restart"), "line: {}", ab.line);
+    assert!(ab.line.contains("fno restart"), "line: {}", ab.line);
 
     let mut rows = read_arms(&[journal], now);
     explain(
@@ -933,7 +937,7 @@ fn explain_rows() {
     let reap = rows.iter().find(|r| r.arm == "reap").unwrap();
     assert_eq!(reap.producer_evidence, ProducerEvidence::Observed);
     assert_eq!(reap.cause.as_deref(), Some("daemon_down"));
-    assert!(reap.line.contains("STALE"), "line: {}", reap.line);
+    assert!(reap.line.contains("UNKNOWN"), "line: {}", reap.line);
     // A launchd arm names its overdue tick tier, not the daemon:
     // pr_watch_merge is itself stale, so the stamps are tier-wide overdue.
     let kw = rows.iter().find(|r| r.arm == "lead_wake").unwrap();
@@ -1555,7 +1559,7 @@ fn arm_row<'a>(rows: &'a [ArmStatus], name: &str) -> &'a ArmStatus {
 /// The store reduction must fold to the exact verdicts the raw-text fold
 /// produces: same newest, same newest-ok, same tie winner, same starved
 /// mark, same retry set. This is the contract that lets `fno agent
-/// status` answer from the store index instead of parsing seven days of
+/// session status` answer from the store index instead of parsing seven days of
 /// tick rows.
 #[test]
 fn store_reduced_fold_matches_raw_journal_fold() {

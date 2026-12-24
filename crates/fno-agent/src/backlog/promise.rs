@@ -10,7 +10,6 @@
 //! first merge of a split closes nothing. `--force --reason` is the
 //! operator override.
 
-use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -62,38 +61,13 @@ fn ok_verdict(warning: Option<String>) -> PromiseVerdict {
     }
 }
 
-/// The canonical root whose `.fno/carveouts.jsonl` owns the node's work:
-/// the canonical (main) working tree from `git worktree list`, else the cwd
-/// itself. Never raises. The _carveout_ledger_root twin.
+/// The main checkout whose `.fno/carveouts.jsonl` owns the node's work, else
+/// the cwd itself.
 fn carveout_ledger_root(cwd: Option<&str>) -> PathBuf {
-    let Some(cwd) = cwd else {
+    let Some(cwd) = cwd.map(Path::new) else {
         return PathBuf::from(".");
     };
-    let out = std::process::Command::new("git")
-        .args(["worktree", "list", "--porcelain"])
-        .current_dir(cwd)
-        .output_bounded(LOCAL_SECS);
-    if let Ok(out) = out {
-        let text = String::from_utf8_lossy(&out.stdout);
-        for block in text.split("\n\n") {
-            let mut path: Option<String> = None;
-            let mut bare = false;
-            for line in block.lines() {
-                if let Some(p) = line.strip_prefix("worktree ") {
-                    path = Some(p.to_string());
-                }
-                if line.trim() == "bare" {
-                    bare = true;
-                }
-            }
-            if let Some(p) = path {
-                if !bare && Path::new(&p).join(".git").exists() {
-                    return PathBuf::from(p);
-                }
-            }
-        }
-    }
-    PathBuf::from(cwd)
+    crate::paths::canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf())
 }
 
 /// Unharvested `deferred` carve-outs on the node's project ledger. A missing

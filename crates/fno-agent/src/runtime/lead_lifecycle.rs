@@ -226,7 +226,7 @@ fn warn_unpromoted_row(scope: &str, cwd: &std::path::Path) {
     if row.role_level.is_some() && !held.is_empty() && territory(held) == territory(scope) {
         return;
     }
-    let consequence = "`fno agent lead done` will refuse, `fno agent lead manifest-path` will \
+    let consequence = "`fno agent hq done` will refuse, `fno agent hq chart manifest-path` will \
                        exit non-zero without printing a path so the stop hook leaves \
                        LEAD_STATE_FILE unset, and the post-compact lead brief will never arrive.";
     let Some(level) = row.role_level else {

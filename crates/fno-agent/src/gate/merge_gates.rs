@@ -462,12 +462,16 @@ fn pr_url_names_this_repo(url: &str, slug: &str) -> bool {
 fn origin_slug(cwd: &Path) -> String {
     use std::process::Command;
 
-    let origin = Command::new("git")
-        .args(["config", "--get", "remote.origin.url"])
-        .current_dir(cwd)
-        .output_bounded(LOCAL_SECS)
-        .ok()
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    let asked = || {
+        Command::new("git")
+            .args(["config", "--get", "remote.origin.url"])
+            .current_dir(cwd)
+            .output_bounded(LOCAL_SECS)
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let origin = crate::paths::configured_origin_url(cwd)
+        .or_else(asked)
         .unwrap_or_default();
     // The pr_url names `owner/repo` inside its path; the remote url names the
     // same pair in ssh, https, and .git-suffixed spellings. Compare the
@@ -1824,13 +1828,14 @@ fn approving_pages(root: &Path, pr: u64) -> Vec<(String, String)> {
             crate::lead_answers::read_question_pages(dir)
                 .unwrap_or_default()
                 .into_iter()
+                // Before the parse: the folder holds every page ever asked.
+                .filter(|(_stem, text)| page_names_pr(text, pr))
                 .filter_map(|(_stem, text)| {
                     let (front, _) = crate::attention_file::parse_page(&text)?;
                     let stamped_ok = stamp_allows(&front.project, stamp);
                     (front.status == "answered"
                         && stamped_ok
-                        && front.answer.as_deref().is_some_and(answer_approves)
-                        && page_names_pr(&text, pr))
+                        && front.answer.as_deref().is_some_and(answer_approves))
                     .then_some((front.question_id, text))
                 })
         })
@@ -1910,13 +1915,13 @@ fn declining_pages(root: &Path, pr: u64) -> Vec<String> {
                 .unwrap_or_default()
                 .into_iter()
                 .map(|(_stem, text)| text)
+                .filter(|text| page_names_pr(text, pr))
                 .filter_map(|text| {
                     let (front, _) = crate::attention_file::parse_page(&text)?;
                     let stamped_ok = stamp_allows(&front.project, stamp);
                     (front.status == "answered"
                         && stamped_ok
-                        && front.answer.as_deref().is_some_and(|a| !answer_approves(a))
-                        && page_names_pr(&text, pr))
+                        && front.answer.as_deref().is_some_and(|a| !answer_approves(a)))
                     .then_some(text)
                 })
         })
@@ -2082,7 +2087,7 @@ pub(crate) fn visual_tap_clears_pr<P: GateReads>(
             .any(|text| text_names_head(text, head))
 }
 
-/// One `fno backlog decisions ... --json` read; None when the read fails.
+/// One `fno inbox decisions ... --json` read; None when the read fails.
 fn decisions_payload<P: GateReads>(probes: &P, cwd: &Path, args: &[&str]) -> Option<Value> {
     let args: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
     let Some((Some(0), out, _)) = probes.fno_read(cwd, &args).ok() else {
@@ -2096,7 +2101,7 @@ fn role_decisions_payload<P: GateReads>(probes: &P, cwd: &Path, node: &str) -> O
         probes,
         cwd,
         &[
-            "backlog",
+            "inbox",
             "decisions",
             node,
             "--lane",
@@ -2174,7 +2179,7 @@ fn law_decline_texts<P: GateReads>(probes: &P, cwd: &Path, pr: u64) -> Vec<Strin
         probes,
         cwd,
         &[
-            "backlog",
+            "inbox",
             "decisions",
             "--lane",
             "law",
@@ -2259,7 +2264,7 @@ fn law_approval_texts<P: GateReads>(probes: &P, cwd: &Path, pr: u64) -> Vec<Stri
         probes,
         cwd,
         &[
-            "backlog",
+            "inbox",
             "decisions",
             "--lane",
             "law",

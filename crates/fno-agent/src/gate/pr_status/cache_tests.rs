@@ -53,7 +53,14 @@ fn a_held_miss_lock_answers_unsettled_instead_of_panicking() {
         "a refresh caller proceeds to its own live read without the lock"
     );
 
+    assert_eq!(busy_tries(&dir, "Owner--Repo", 42, false), None);
     seed_row(&dir, key, "aaaaaaaa1111");
+    assert_eq!(
+        busy_tries(&dir, "Owner--Repo", 42, false),
+        Some(1),
+        "a cached row answers a busy lock at once"
+    );
+    assert_eq!(busy_tries(&dir, "Owner--Repo", 42, true), None);
     let (code, stdout, stderr) = miss_lock(&dir, key, "Owner--Repo", 42, false, Some(1))
         .expect_err("a held lock answers instead of locking");
     assert_eq!(code, 3);

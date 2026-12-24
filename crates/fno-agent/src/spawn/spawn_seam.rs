@@ -179,10 +179,12 @@ pub fn admit_spawn(args: Vec<String>) -> Result<SpawnAdmitted, i32> {
         return Err(2);
     }
 
+    refuse_codex_without_github_login(&argv)?;
+    let argv = home_codex_target(argv, &here, print)?;
     let cwd = spawn_cwd(&argv, &here);
     export_worker_dirs(&cwd);
+    note_codex_limits(&argv, &cwd);
     refuse_codex_unreachable_tools(&argv, &cwd)?;
-    refuse_codex_without_github_login(&argv)?;
     pin_worktree_policy(&argv, &here);
     // The harness inference reads the live environment, which loses the markers
     // below, so the inferred harness rides the argv first.
@@ -493,12 +495,17 @@ fn refuse_codex_without_github_login(args: &[String]) -> Result<(), i32> {
     }
 }
 
-/// A codex code spawn that will run under a bounded sandbox. A bypass
-/// posture, a promoted spawn and the headless lane run with full access, so
-/// neither the git grant nor the probe applies to them.
+/// A codex code spawn that will run under a bounded sandbox.
 fn is_bounded_codex_code_spawn(args: &[String]) -> bool {
+    is_bounded_codex_spawn(args) && is_codex_code_payload(args)
+}
+
+/// A codex spawn that will run under a bounded sandbox. A bypass posture, a
+/// promoted spawn runs with full access. The headless lane reads its posture
+/// later, from config, and its argv builder prints the line itself.
+fn is_bounded_codex_spawn(args: &[String]) -> bool {
     let tail = &args[1..];
-    if spawn_harness(args).as_harness() != Harness::Codex || !is_codex_code_payload(args) {
+    if spawn_harness(args).as_harness() != Harness::Codex {
         return false;
     }
     if has_flag(
@@ -544,6 +551,89 @@ fn refuse_codex_without_git_grant(args: &[String], here: &Path) -> Result<(), i3
     Err(2)
 }
 
+/// Give a bounded codex pane its node's worktree before it starts, because its
+/// sandbox cannot add one. The thread lane does the same in the daemon.
+fn home_codex_target(args: Vec<String>, here: &Path, print: bool) -> Result<Vec<String>, i32> {
+    if print || !is_pane_to_home(&args) || !crate::codex_profile::supported() {
+        return Ok(args);
+    }
+    let tail = args.get(1..).unwrap_or_default();
+    let node = flag_value(tail, &["--node"]);
+    let seed = gate_seed(&args).unwrap_or_default();
+    let cwd = spawn_cwd(&args, here);
+    // A node of another repo gets its folder later, from its own row.
+    if !node.as_deref().is_some_and(|node| is_node_of(node, &cwd)) {
+        return Ok(args);
+    }
+    let home = crate::launch_workdir::target_workdir(&cwd, node.as_deref(), &seed, "codex")
+        .map_err(|reason| {
+            eprintln!("fno agent spawn: {reason}");
+            2
+        })?;
+    Ok(if home == cwd {
+        args
+    } else {
+        with_cwd(args, &home)
+    })
+}
+
+/// A bounded codex pane on this machine whose caller did not ask to stay.
+fn is_pane_to_home(args: &[String]) -> bool {
+    let tail = args.get(1..).unwrap_or_default();
+    flag_value(tail, &["--as"]).as_deref() == Some("pane")
+        && flag_value(tail, &["--machine"]).is_none()
+        && !has_flag(tail, "", &["--here", "--in-place"])
+        && is_bounded_codex_spawn(args)
+}
+
+/// Whether the node's own checkout is the repo that `cwd` is in.
+fn is_node_of(node: &str, cwd: &Path) -> bool {
+    crate::spawn_compose::graph_row_for(node)
+        .and_then(|row| crate::backlog::settings::node_row_checkout(&row))
+        .is_some_and(|checkout| is_same_repo(Path::new(&checkout), cwd))
+}
+
+fn is_same_repo(one: &Path, other: &Path) -> bool {
+    let repo = crate::paths::canonical_repo_root(one);
+    repo.is_some() && repo == crate::paths::canonical_repo_root(other)
+}
+
+/// `args` with its `--cwd` set to `cwd`, whatever spelling it had.
+fn with_cwd(args: Vec<String>, cwd: &Path) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len() + 2);
+    let mut tokens = args.into_iter();
+    out.extend(tokens.next());
+    out.extend(["--cwd".to_string(), cwd.to_string_lossy().into_owned()]);
+    while let Some(token) = tokens.next() {
+        match token.as_str() {
+            "--cwd" | "-c" => drop(tokens.next()),
+            _ if token.starts_with("--cwd=") => {}
+            "--" => {
+                out.push(token);
+                out.extend(tokens.by_ref());
+            }
+            _ => out.push(token),
+        }
+    }
+    out
+}
+
+/// Say what a bounded codex worker can or cannot do in this folder, when it
+/// differs from the normal case.
+fn note_codex_limits(args: &[String], cwd: &Path) {
+    if !is_bounded_codex_spawn(args) {
+        return;
+    }
+    let older = crate::codex_profile::older_setting_note(cwd);
+    let limits = match older {
+        Some(_) => Vec::new(),
+        None => crate::codex_profile::repo_notes(cwd),
+    };
+    for note in older.into_iter().chain(limits) {
+        eprintln!("sandbox-probe: {note}");
+    }
+}
+
 /// A bounded codex code spawn whose sandbox blocks a tool it needs refuses
 /// before any row. An unjudged sandbox launches with a named caveat.
 fn refuse_codex_unreachable_tools(args: &[String], cwd: &Path) -> Result<(), i32> {
@@ -552,6 +642,14 @@ fn refuse_codex_unreachable_tools(args: &[String], cwd: &Path) -> Result<(), i32
     }
     let mode = flag_value(&args[1..], &["--permission-mode"]);
     let probe = crate::sandbox_probe::probe_codex_sandbox(cwd, mode.as_deref(), &[]);
+    if probe.verdict == crate::sandbox_probe::VERDICT_OPEN {
+        eprintln!(
+            "sandbox-probe: the bounded codex sandbox is open ({}); no worker launched. Update \
+             codex, or dispatch unsandboxed with --yolo",
+            probe.note
+        );
+        return Err(EXIT_SANDBOX_UNREACHABLE);
+    }
     if probe.verdict == "unknown" {
         eprintln!(
             "sandbox-probe: could not judge the codex sandbox ({}); launching unprobed",
@@ -616,7 +714,14 @@ const PROTECTED_STATE: &[&str] = &[
 
 /// The same for the agents home. A worker that replaces the socket answers
 /// for the daemon.
-const PROTECTED_AGENTS: &[&str] = &["fleet-stop.json", "remote", "supervisor.sock"];
+const PROTECTED_AGENTS: &[&str] = &[
+    "fleet-stop.json",
+    "machine_key.pk8",
+    "machine_pins.json",
+    "remote",
+    "supervisor.sock",
+    "user_cert.txt",
+];
 
 /// The state roots and agents homes one worker's grants are cut from.
 struct WorkerState {
@@ -783,6 +888,16 @@ pub(crate) fn narrow_state_roots(roots: Vec<String>) -> Vec<String> {
         Some(state) => WorkerState::of(vec![state]).narrow(roots),
         None => roots,
     }
+}
+
+/// The state roots a worker in `cwd` has grants in.
+pub(crate) fn worker_state_roots(cwd: &Path) -> Vec<PathBuf> {
+    WorkerState::at(cwd).states
+}
+
+/// [`narrow_state_roots`] for the state roots of a worker in `cwd`.
+pub(crate) fn narrow_roots_at(cwd: &Path, roots: &[String]) -> Vec<String> {
+    WorkerState::at(cwd).narrow(roots.to_vec())
 }
 
 /// The agents journal files, for the harness lanes that take a file grant.

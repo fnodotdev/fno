@@ -650,6 +650,44 @@ pub(crate) fn read_pr<P: GhProbe>(
         .collect();
     rollup.extend(scan.rows);
 
+    // GitHub lists a run before it mints its first job, so a read in that
+    // window holds only the rows already finished and would answer green
+    // while the ci-required run has yet to start. A run still going with no
+    // check run of its own reads pending until its jobs appear.
+    let linked: BTreeSet<String> = scan
+        .check_runs
+        .iter()
+        .filter_map(|cr| {
+            actions_run_re
+                .captures(s_str(cr, "details_url"))
+                .and_then(|c| c.get(1))
+                .map(|m| m.as_str().to_string())
+        })
+        .collect();
+    for run in &scan.listing {
+        let rv: de::RunTail = parse(run);
+        let (Some(id), Some(name)) = (rv.id, rv.name) else {
+            continue;
+        };
+        let id = id.to_string();
+        let status = s_str(run, "status");
+        if status.is_empty()
+            || status == "completed"
+            || linked.contains(&id)
+            || dynamic_runs.contains(&id)
+        {
+            continue;
+        }
+        rollup.push(json!({
+            "name": format!("{name} (no job yet)"),
+            "status": status.to_uppercase(),
+            "conclusion": "",
+            "startedAt": s_str(run, "created_at"),
+            "detailsUrl": s_str(run, "html_url"),
+            "workflow": name,
+        }));
+    }
+
     // Legacy StatusContexts: a separate check class, so a failed read is
     // always loud - green CheckRuns do not prove an unread context is green.
     let status_payload = reply_json(probe, cwd, &status_path, status_reply)?;
@@ -1363,7 +1401,10 @@ pub(crate) fn status_payload<P: GhProbe>(
         // run beside it: a cold read is a chain of one-second spawns, and the
         // chain is the cost.
         let inherited = crate::runtime::arm_pass::Pass::capture();
-        let (reviews_input, (coverage, lane, hold_state, activity)) = std::thread::scope(|scope| {
+        let (reviews_input, (coverage, lane, hold_state), activity) = std::thread::scope(|scope| {
+            let activity = scope.spawn(crate::runtime::arm_pass::inherit_work(|| {
+                reviews::review_activity(cwd, branch, &head_sha)
+            }));
             let local = scope.spawn(|| {
                 let _pass = inherited
                     .clone()
@@ -1374,8 +1415,7 @@ pub(crate) fn status_payload<P: GhProbe>(
                 // material; a degraded path (no slug, no cache dir) probes here.
                 let hold_state =
                     hold_probe.or_else(|| Some(seams::hold_verdict(cwd, pr, Some(&pr_json))));
-                let activity = reviews::review_activity(cwd, branch, &head_sha);
-                (coverage, lane, hold_state, activity)
+                (coverage, lane, hold_state)
             });
             let reviews_input = reviews::optional_reviews(probe, cwd, pr, slug);
             let local = local.join().unwrap_or_else(|_| {
@@ -1383,10 +1423,13 @@ pub(crate) fn status_payload<P: GhProbe>(
                     reviews::coverage_unknown(),
                     true,
                     Some(seams::HoldVerdict::Unreadable),
-                    Value::Null,
                 )
             });
-            (reviews_input, local)
+            // A null activity reads as a probed clear, so a panic goes on.
+            let activity = activity
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            (reviews_input, local, activity)
         });
         let hold = match hold_state.as_ref() {
             Some(seams::HoldVerdict::Held(reason)) => json!(reason),
@@ -1569,11 +1612,26 @@ pub(crate) fn status_payload<P: GhProbe>(
             json!(format!("{blocker}: {detail}"))
         };
     }
-    let mut receipt = if foreign_checkout {
-        json!({"outcome": "blocked", "blockers": [{"code": "foreign_checkout", "class": "unknown", "detail": format!("local gates not asked: checkout {:?}, PR repo {slug}", cache::git_slug(cwd))}]})
-    } else {
-        crate::authorized_merge::preview_receipt_payload(&receipt_ask)
-    };
+    // The grant's execution state waits on nothing the preview answers, and
+    // it reads the manifest of every worktree, so it runs beside it.
+    let (mut receipt, merge_execution) = std::thread::scope(|scope| {
+        let execution = (!is_terminal && !foreign_checkout).then(|| {
+            scope.spawn(crate::runtime::arm_pass::inherit_work(|| {
+                seams::merge_execution(cwd, pr)
+            }))
+        });
+        let receipt = if foreign_checkout {
+            json!({"outcome": "blocked", "blockers": [{"code": "foreign_checkout", "class": "unknown", "detail": format!("local gates not asked: checkout {:?}, PR repo {slug}", cache::git_slug(cwd))}]})
+        } else {
+            crate::authorized_merge::preview_receipt_payload(&receipt_ask)
+        };
+        let execution = execution.map_or(Value::Null, |execution| {
+            execution
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        });
+        (receipt, execution)
+    });
     let rv = parse::<de::ReceiptTail>(&receipt);
     if !rv.blockers.as_ref().map(Value::is_array).unwrap_or(false) {
         receipt["blockers"] = json!([{
@@ -1645,11 +1703,7 @@ pub(crate) fn status_payload<P: GhProbe>(
         } else {
             seams::merge_authority(cwd)
         },
-        merge_execution: if is_terminal || foreign_checkout {
-            Value::Null
-        } else {
-            seams::merge_execution(cwd, pr)
-        },
+        merge_execution,
         failures,
         review_lane: lane,
         platform_incident,

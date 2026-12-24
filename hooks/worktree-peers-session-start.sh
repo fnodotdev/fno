@@ -103,8 +103,8 @@ case "$record_status" in
 esac
 fi
 
-# Stranded-worktree residual report. Recovery is automatic - the
-# pr-watch tick leg pushes and files every STRANDED row unattended - so this
+# Stranded-worktree residual report. The pr-watch tick leg keeps every
+# STRANDED head under a local ref and pushes nothing, unattended, so this
 # prints only what automation refused to touch on its own: UNKNOWN rows
 # (fail-open, never acted on) and ABANDONED rows (deletion is the one
 # destructive act and stays with a human; `fno agent workspace worktree cleanup --merged`

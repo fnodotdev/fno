@@ -72,7 +72,7 @@ impl Writer {
 /// One reaped row's recovery record. Built from the registry row
 /// itself - the fields present on every row - plus the harness-DECLARED
 /// interactive resume form read from the capability table (the same single
-/// source `fno agent history` renders), and enriched from the ledger entry
+/// source `fno agent fleet history` renders), and enriched from the ledger entry
 /// when one exists. Written durably BEFORE the retain drops the row, so a
 /// reaped row stays recoverable even when its ledger entry does not exist and
 /// never will (leads, blueprint and rescue sessions never open a PR, so no
@@ -102,7 +102,7 @@ pub struct ReapReceipt {
     #[serde(default)]
     pub removed_by: String,
     /// `unattended` for a sweep nobody asked for, `session` for a call a
-    /// session made. `fno agent rm` is reachable from both, so the writer
+    /// session made. `fno agent session rm` is reachable from both, so the writer
     /// name alone cannot separate them. Empty on pre-stamp receipts.
     #[serde(default)]
     pub removal_trigger: String,
@@ -325,7 +325,7 @@ fn claude_resume_recipe(
             let route = format!("{provider}/{model}");
             [
                 "fno",
-                "agents",
+                "agent",
                 "spawn",
                 RESUME_MESSAGE,
                 "--name",

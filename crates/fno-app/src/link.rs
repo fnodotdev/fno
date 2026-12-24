@@ -124,7 +124,7 @@ impl std::fmt::Display for ServerTooOld {
         );
         write!(
             f,
-            "\nServer {found}; app needs v{} or newer. Restart with `fno agent restart --mux`.",
+            "\nServer {found}; app needs v{} or newer. Restart with `fno restart --mux`.",
             self.need
         )
     }
@@ -703,7 +703,7 @@ mod server_wire_tests {
             text.contains(&format!("v{MIN_SERVER_PROTO} or newer")),
             "{text}"
         );
-        assert!(text.contains("fno agent restart --mux"), "{text}");
+        assert!(text.contains("fno restart --mux"), "{text}");
     }
 
     #[test]

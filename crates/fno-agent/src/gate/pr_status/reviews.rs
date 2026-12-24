@@ -459,7 +459,11 @@ fn latest_coverage_row(cwd: &Path, inputs: &ReviewInputs, pr: u64) -> (Option<Va
     let pr_digits = pr.to_string();
     let aliases = crate::backlog::pr_link::repo_alias_map(Some(cwd));
     let scan = |journal: &Path, repo_scope: Option<&str>| -> (Option<Value>, String) {
-        let text = crate::event_store::journal_text(journal, &["review_coverage"]);
+        let query = crate::event_store::EventQuery {
+            pr_number: i64::try_from(pr).ok(),
+            ..crate::event_store::EventQuery::of_types(&["review_coverage"])
+        };
+        let text = crate::event_store::journal_text_matching(journal, &query);
         let mut latest: Option<Value> = None;
         let mut latest_ts = String::new();
         for line in text.lines() {
@@ -547,7 +551,11 @@ fn uncovered_row_overtaken(data: &Value, row_ts: &str, inputs: &ReviewInputs, he
     }
     let row_at = crate::event_store::parse_rfc3339_ms(row_ts);
     let later = |journal: &Path, repo_scope: Option<&str>| -> bool {
-        let text = crate::event_store::journal_text(journal, &["review_attestation"]);
+        let query = crate::event_store::EventQuery {
+            head_sha: Some(head.to_string()),
+            ..crate::event_store::EventQuery::of_types(&["review_attestation"])
+        };
+        let text = crate::event_store::journal_text_matching(journal, &query);
         for line in text.lines() {
             let Ok(ev) = serde_json::from_str::<Value>(line) else {
                 continue;
@@ -926,6 +934,9 @@ pub(crate) fn payload_read(cwd: &Path, pr: u64, head: Option<&str>) -> Option<bo
 const PAYLOAD_MEMO: &str = super::memo::PAYLOAD_CODE;
 
 pub(crate) fn git_origin_url(cwd: &Path) -> Option<String> {
+    if let Some(url) = crate::paths::configured_origin_url(cwd) {
+        return Some(url);
+    }
     let out = std::process::Command::new("git")
         .args(["remote", "get-url", "origin"])
         .current_dir(cwd)

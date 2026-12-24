@@ -3,7 +3,7 @@
 //!
 //! Rust-side `fno doctor` staleness now keys on a rev baked INTO the binary
 //! instead of the external `~/.fno/installed-rust-rev` marker (which was
-//! written only by `fno doctor update`, so a bare `cargo install` or dirty dev build
+//! written only by `fno update`, so a bare `cargo install` or dirty dev build
 //! was misjudged). `FNO_AGENT_CRATES_REV` is the crates/ subtree rev the
 //! verdict compares against the source's crates/ subtree rev ;
 //! `FNO_AGENT_GIT_REV` is the full HEAD identity. Both surface

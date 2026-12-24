@@ -252,7 +252,7 @@ pub async fn codex_daemon_upgrade_transaction() -> UpgradeOutcome {
         return UpgradeOutcome::Held {
             kind: HoldKind::OutsideDesktop,
             reason: format!(
-                "this shell runs in the launchd {manager} session, and a server started here has no GitHub login; run `fno agent restart` in a terminal on this Mac's desktop"
+                "this shell runs in the launchd {manager} session, and a server started here has no GitHub login; run `fno restart` in a terminal on this Mac's desktop"
             ),
             installed: before.installed_version.clone(),
             live: before.live_version.clone(),
@@ -453,6 +453,9 @@ const VENDOR_SWAP_SECS: u64 = 420;
 /// The new server answers `initialize` before it has loaded its saved threads
 /// back. Measured on codex 0.180.0: none listed at once, all within 9 s.
 const THREAD_RECOVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The longest one swap takes, from the vendor command to the last thread.
+pub(crate) const SWAP_LIMIT_SECS: u64 = VENDOR_SWAP_SECS + THREAD_RECOVERY.as_secs();
 
 /// The one provider setting `bootstrap` overwrites instead of keeping.
 #[derive(Default, serde::Deserialize)]

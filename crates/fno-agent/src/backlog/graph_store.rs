@@ -1232,6 +1232,32 @@ pub(crate) fn index_by_id(entries: &[Value]) -> std::collections::HashMap<&str, 
         .collect()
 }
 
+/// The shared rows with an id-to-position map: a daemon sweep keeps this
+/// for its whole run without copying a row. A row with an empty id is not
+/// indexed; a repeated id answers its last row, as a collected map would.
+#[derive(Clone)]
+pub(crate) struct RowsById {
+    rows: std::sync::Arc<Vec<Value>>,
+    at: HashMap<String, usize>,
+}
+
+impl RowsById {
+    pub(crate) fn new(rows: std::sync::Arc<Vec<Value>>) -> Self {
+        let at = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| RowFacts::id_of(e).map(|id| (id, i)))
+            .filter(|(id, _)| !id.is_empty())
+            .map(|(id, i)| (id.to_string(), i))
+            .collect();
+        Self { rows, at }
+    }
+
+    pub(crate) fn get(&self, id: &str) -> Option<&Value> {
+        self.at.get(id).and_then(|&i| self.rows.get(i))
+    }
+}
+
 /// Overlay read-time dependency readiness onto `status`/`blocked_reason`
 /// (store._apply_readiness_overlay).
 pub fn apply_readiness_overlay(entries: &mut [Value]) {
@@ -1892,6 +1918,73 @@ pub fn recompute_statuses_with_plan_rungs(
     entries: &mut [Value],
     plan_rungs: Option<&BTreeMap<String, String>>,
 ) {
+    recompute_statuses_within(entries, plan_rungs, None);
+}
+
+/// Whether the plan file alone decides this row's status: a plan is bound and
+/// no completion, supersession, deferral, lock, open execute row or PR
+/// outranks it.
+pub(crate) fn plan_settles(entry: &Value) -> bool {
+    RowFacts::of(entry).is_some_and(|facts| {
+        facts.plan_path().as_str().is_some_and(|p| !p.is_empty())
+            && !facts.completed_at().is_set()
+            && !facts.superseded_by().is_set()
+            && !facts.deferred_at().is_set()
+            && !facts.locked_by().is_set()
+            && !facts.pr_number().is_set()
+            && !facts
+                .session_rows()
+                .any(|row| is_open_phase_facts(&row, "execute"))
+    })
+}
+
+/// The plan rungs a recompute over `entries` can read. A plan opens only when
+/// [`plan_settles`] says it decides, plus the one row `always` names: a write
+/// can add or clear the fact that outranks its own plan.
+pub(crate) fn plan_rungs(
+    entries: &[Value],
+    within: Option<&std::collections::HashSet<String>>,
+    always: Option<&str>,
+) -> BTreeMap<String, String> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let id = RowFacts::id_of(entry)?;
+            let wanted = within.is_none_or(|ids| ids.contains(id));
+            (always == Some(id) || (wanted && plan_settles(entry))).then(|| {
+                (
+                    id.to_string(),
+                    crate::backlog_ready::plan_rung(entry).to_string(),
+                )
+            })
+        })
+        .collect()
+}
+
+/// The status a leaf row reads now. The stored word answers unless only the
+/// plan decides, and then the plan file does: a plan can move with no graph
+/// write. A plan that does not read here proves nothing, so the stored word
+/// stands. It opens a file, so ask it last, for a row about to be used. A
+/// container's status is its children's, so the caller rules those out first.
+pub(crate) fn live_status(entry: &Value) -> Option<&str> {
+    let stored = RowFacts::of(entry)?.status().as_str();
+    if matches!(stored, Some("idea" | "design" | "ready")) && plan_settles(entry) {
+        let rung = crate::backlog_ready::plan_rung(entry);
+        if rung != "unreadable" {
+            return Some(rung_to_graph_status(rung));
+        }
+    }
+    stored
+}
+
+/// [`recompute_statuses_with_plan_rungs`] for the rows `within` names. The
+/// rest are context: their stored statuses feed the rollup and never change.
+pub(crate) fn recompute_statuses_within(
+    entries: &mut [Value],
+    plan_rungs: Option<&BTreeMap<String, String>>,
+    within: Option<&std::collections::HashSet<String>>,
+) {
+    let derives = |id: &str| within.is_none_or(|ids| ids.contains(id));
     normalize_lock_fields(entries);
 
     let valid_ids: std::collections::HashSet<String> = entries
@@ -1934,7 +2027,7 @@ pub fn recompute_statuses_with_plan_rungs(
         .collect();
 
     for e in entries.iter_mut() {
-        if RowFacts::id_of(e).is_none() {
+        if !RowFacts::id_of(e).is_some_and(derives) {
             continue;
         }
         // Never persist a stale readiness detail; clear the ownership defect
@@ -2104,6 +2197,9 @@ pub fn recompute_statuses_with_plan_rungs(
     parents.sort_by(|a, b| b.1.cmp(&a.1));
 
     for (pid, _) in parents {
+        if !derives(&pid) {
+            continue;
+        }
         let Some(&pidx) = id_index.get(&pid) else {
             continue;
         };
@@ -2883,8 +2979,10 @@ fn locked_mutate_flavored(
 /// rows all come from one read transaction.
 pub struct MutateSnapshot {
     pub rows: Vec<Value>,
-    raw: Vec<Value>,
-    row_versions: std::collections::BTreeMap<String, i64>,
+    pub(crate) raw: Vec<Value>,
+    pub(crate) row_versions: std::collections::BTreeMap<String, i64>,
+    /// Set when `rows` holds only what the write can change and its context.
+    pub(crate) scope: Option<crate::backlog::write_scope::WriteScope>,
 }
 
 /// Read the stamp and the rows a [`locked_mutate_snapshot`] call publishes
@@ -2897,6 +2995,7 @@ pub fn read_snapshot(path: &Path) -> Result<(String, MutateSnapshot), StoreError
             rows: read.rows,
             raw: read.raw,
             row_versions: read.row_versions,
+            scope: None,
         },
     ))
 }
@@ -2943,6 +3042,7 @@ struct PreparedMutate {
     /// rebased publish claims. None means every changed id.
     touched_ids: Option<Vec<String>>,
     version: String,
+    scope: Option<crate::backlog::write_scope::WriteScope>,
 }
 
 fn prepare_mutate(
@@ -2967,9 +3067,11 @@ fn prepare_mutate(
     // two reads surfaces as Conflict and the caller retries, the same
     // surface a stale base_version already produced.
     let mut planned: Option<Vec<Value>> = None;
+    let mut scope = None;
     let (row_versions, begin_version, raw) = match snapshot {
         Some(snapshot) => {
             planned = Some(snapshot.rows);
+            scope = snapshot.scope;
             (snapshot.row_versions, base_version.clone(), snapshot.raw)
         }
         None => {
@@ -3003,7 +3105,8 @@ fn prepare_mutate(
         };
         pre_curation.insert(id.clone(), curation_key(e));
     }
-    recompute_statuses_with_plan_rungs(&mut pre, plan_rungs.as_ref());
+    let derive = scope.as_ref().map(|scope| &scope.derive);
+    recompute_statuses_within(&mut pre, plan_rungs.as_ref(), derive);
     // The baseline is the rows as read: the db holds the last publish, so
     // `raw` is that publish. A change normalization alone makes
     // (defaults, settles, ownership stamps, children) must compare unequal
@@ -3055,8 +3158,8 @@ fn prepare_mutate(
     // late join, not the child's older created_at.
     let now_iso = now_isoformat();
     stamp_parent_edges(&raw, &mut entries, &now_iso);
-    recompute_statuses_with_plan_rungs(&mut entries, plan_rungs.as_ref());
-    crate::wave::stamp_waves_declared(&raw, &mut entries);
+    recompute_statuses_within(&mut entries, plan_rungs.as_ref(), derive);
+    crate::wave::stamp_waves_declared(&raw, &mut entries, derive);
 
     // touched_at stamp: a curation-field change vs the pre-image. The
     // pre-image is defaulted, so the compare reads the defaulted view too:
@@ -3116,6 +3219,20 @@ fn prepare_mutate(
         }
     }
 
+    // Context rows go back exactly as planned. Their children and blockers did
+    // not all load, so nothing a pass above changed on them is an answer.
+    if let (Some(derive), Some(planned)) = (derive, &planned) {
+        let before = index_by_id(planned);
+        for e in entries.iter_mut() {
+            let context = RowFacts::id_of(e)
+                .filter(|id| !derive.contains(*id))
+                .and_then(|id| before.get(id).copied());
+            if let Some(row) = context {
+                *e = row.clone();
+            }
+        }
+    }
+
     canonicalize_entries(&mut entries);
 
     // wave 1: the publication-seam prose policy. Every writer goes
@@ -3158,6 +3275,7 @@ fn prepare_mutate(
         changed_ids,
         touched_ids,
         version,
+        scope,
     })
 }
 
@@ -3182,7 +3300,9 @@ fn commit_prepared(
     if prepared.begin_version != prepared.base_version {
         return Err(StoreError::Conflict);
     }
-    let rebase = current != prepared.begin_version;
+    // A scoped write always takes the row-checked path: it holds a few rows,
+    // never the whole list the other path proves itself against.
+    let rebase = prepared.scope.is_some() || current != prepared.begin_version;
     _lock.note_phase("version_recheck", recheck_started);
     // The epic child cap holds at this seam too: every whole-graph writer
     // (update parent=, idea --parent, contain, decompose, the rollup
@@ -3222,6 +3342,7 @@ fn commit_prepared(
                     .unwrap_or(&prepared.changed_ids),
                 &prepared.row_versions,
                 &prepared.version,
+                prepared.scope.as_ref(),
             )
         } else {
             crate::backlog::authoritative_sync_prepared(
@@ -3414,6 +3535,40 @@ pub(crate) fn read_session_node_ids(path: &Path, sid: &str) -> Result<Vec<String
         .and_then(Iterator::collect)
         .map_err(|error| StoreError::Db(error.into()))?;
     Ok(ids)
+}
+
+/// The closure fields of each named node, in the row shape `node_closure`
+/// reads: no other column or side table loads.
+pub(crate) fn read_closure_rows(path: &Path, ids: &[String]) -> Result<Vec<Value>, StoreError> {
+    let connection = crate::backlog::read_connection(path).map_err(StoreError::Db)?;
+    let slots = vec!["?"; ids.len()].join(",");
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT n.id, n.completed_at, n.superseded_by, s.node_id IS NOT NULL, s.verified_at
+             FROM nodes n LEFT JOIN supersessions s ON s.node_id = n.id
+             WHERE n.id IN ({slots})"
+        ))
+        .map_err(|error| StoreError::Db(error.into()))?;
+    let mut rows = statement
+        .query_map(rusqlite::params_from_iter(ids), |row| {
+            let recorded: bool = row.get(3)?;
+            let verified: Option<String> = row.get(4)?;
+            Ok(json!({
+                "id": row.get::<_, String>(0)?,
+                "completed_at": row.get::<_, Option<String>>(1)?,
+                "superseded_by": row.get::<_, Option<String>>(2)?,
+                "supersession": recorded.then(|| json!({ "verified_at": verified })),
+            }))
+        })
+        .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+        .map_err(|error| StoreError::Db(error.into()))?;
+    let raw = crate::backlog::nodes::raw_rows_where(&connection, Some(ids));
+    rows.extend(
+        raw.map_err(StoreError::Db)?
+            .into_iter()
+            .map(|(_, _, row)| row),
+    );
+    Ok(rows)
 }
 
 /// Every distinct folder a node names as its `cwd` or `source_cwd`, read from

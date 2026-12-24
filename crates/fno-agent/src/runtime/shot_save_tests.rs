@@ -124,3 +124,19 @@ fn the_head_comes_from_the_pr_and_a_cwd_on_another_head_refuses() {
         "a node with no PR yet names the shots by the cwd head"
     );
 }
+
+#[test]
+fn the_vault_anchor_is_the_nodes_checkout_not_job_tmp() {
+    let t = std::env::temp_dir().join(format!("shot-save-anchor-{}", std::process::id()));
+    let checkout = t.join("repo");
+    let job_tmp = t.join("jobs").join("tmp");
+    std::fs::create_dir_all(&checkout).unwrap();
+    std::fs::create_dir_all(&job_tmp).unwrap();
+    let node_cwd = checkout.to_string_lossy().into_owned();
+    assert_eq!(vault_anchor(&job_tmp, Some(&node_cwd)), checkout);
+    // A node whose checkout is gone, or that records none, keeps the cwd.
+    let gone = t.join("gone").to_string_lossy().into_owned();
+    assert_eq!(vault_anchor(&job_tmp, Some(&gone)), job_tmp);
+    assert_eq!(vault_anchor(&job_tmp, None), job_tmp);
+    let _ = std::fs::remove_dir_all(&t);
+}

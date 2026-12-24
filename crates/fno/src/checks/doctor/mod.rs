@@ -51,7 +51,7 @@ pub const HELP_TEXT: &str = "\
 fno doctor [leaf] [flags]
 
 Install health and maintenance. Bare `fno doctor` prints the health
-report. Leaves answer here (`fno doctor update`, `fno doctor lint`,
+report. Leaves answer here (`fno update`, `fno doctor lint`,
 `fno doctor event`, ...) or hand to their owning family; `fno --help`
 lists every family.
 ";
@@ -425,10 +425,7 @@ fn usage_error(message: &str) -> i32 {
 fn stall_event_journals() -> Vec<std::path::PathBuf> {
     let mut live: Vec<std::path::PathBuf> = vec![
         report::global_events_path(),
-        match std::env::var_os("FNO_AGENT_HOME") {
-            Some(home) => std::path::PathBuf::from(home).join("events.jsonl"),
-            None => report::home_dir().join(".fno/agents/events.jsonl"),
-        },
+        report::agents_events_path(),
         report::project_events_path(),
     ];
     let mut out: Vec<std::path::PathBuf> = Vec::new();
@@ -751,7 +748,7 @@ fn run_home(args: &[String]) -> i32 {
                 ];
                 fix_code = crate::doctor_update::run_inherit(&bin, &args);
             } else {
-                eprintln!("fno doctor: --codex-hooks --fix needs the installed fno-agent binary; run `fno doctor update`");
+                eprintln!("fno doctor: --codex-hooks --fix needs the installed fno-agent binary; run `fno update`");
                 fix_code = 1;
             }
         }
@@ -948,7 +945,7 @@ fn run_home(args: &[String]) -> i32 {
     }
     if fix {
         // Heal a dead/wedged pr-watch first; the stale --fix path below
-        // execs `fno doctor update` and never returns (doctor.py:4526+).
+        // execs `fno update` and never returns (doctor.py:4526+).
         let pw_verdict = rep
             .value
             .get("pr_watch")
@@ -1039,9 +1036,8 @@ fn run_home(args: &[String]) -> i32 {
                         return 1;
                     }
                     Some(door) => {
-                        echo_stderr("fno doctor: --fix running `fno doctor update`...");
-                        let mut argv =
-                            vec![door.clone(), "doctor".to_string(), "update".to_string()];
+                        echo_stderr("fno doctor: --fix running `fno update`...");
+                        let mut argv = vec![door.clone(), "update".to_string()];
                         if let Some(src) = &source {
                             argv.push("--source".to_string());
                             argv.push(src.clone());

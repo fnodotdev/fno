@@ -150,7 +150,7 @@ fn refused_probe(model: &str) -> crate::truth_probe::TruthProbe {
 #[test]
 fn refused_leg_pays_exactly_one_batch_call_regardless_of_roster_size() {
     // this leg used to spawn one Python interpreter per registry
-    // row on every `fno agent needs`. One batch, one process, 24 rows.
+    // row on every `fno agent fleet needs`. One batch, one process, 24 rows.
     let home = refused_home("batchonce", 24);
     let calls = std::cell::RefCell::new(Vec::new());
 
@@ -231,7 +231,6 @@ fn fold_facts(
             .map(|(n, s)| (n.to_string(), s.to_string()))
             .collect(),
         merged_prs,
-        raw: String::new(),
         ..Default::default()
     }
 }
@@ -518,7 +517,12 @@ fn a_newer_head_supersedes_the_older_open_question_in_its_family() {
 /// so the fixture outlives setup: dropping it restores the env and
 /// deletes the root.
 fn door_setup(tag: &str) -> (tempfile::TempDir, crate::paths::DeclaredRoot, NeedsArgs) {
-    let root = crate::paths::DeclaredRoot::declare(tag);
+    door_setup_in(crate::paths::DeclaredRoot::declare(tag))
+}
+
+fn door_setup_in(
+    root: crate::paths::DeclaredRoot,
+) -> (tempfile::TempDir, crate::paths::DeclaredRoot, NeedsArgs) {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path().join("repo");
     let space = crate::paths::space_dir(&cwd).join("events.jsonl");
@@ -553,7 +557,7 @@ fn door_setup(tag: &str) -> (tempfile::TempDir, crate::paths::DeclaredRoot, Need
 }
 
 #[test]
-fn remote_answer_stamps_the_device_without_minting_law() {
+fn a_paired_device_answer_lands_trusted_and_stamps_the_device() {
     #[derive(serde::Deserialize)]
     struct Envelope<T> {
         data: T,
@@ -567,11 +571,9 @@ fn remote_answer_stamps_the_device_without_minting_law() {
         authority: String,
         superseded: bool,
     }
-    #[derive(serde::Deserialize)]
-    struct Decision {
-        question_id: Option<String>,
-    }
-    let (dir, _root, mut args) = door_setup("needs_remote_answer_");
+    let env = crate::law_match::scope_tests::DoorEnv::new();
+    let root = crate::paths::DeclaredRoot::declare_held("needs_remote_answer_");
+    let (dir, _root, mut args) = door_setup_in(root);
     let cwd = dir.path().join("repo");
     std::fs::create_dir_all(&cwd).unwrap();
     let home = crate::paths::AgentsHome::from_env();
@@ -602,14 +604,10 @@ fn remote_answer_stamps_the_device_without_minting_law() {
     assert_eq!(row.data.device, "paired-phone");
     assert_eq!(row.data.option, 2);
     assert_eq!(row.data.authority, "sink");
-    let decisions = crate::event_store::journal_text(
-        &crate::decision_index::default_state_path("decisions.jsonl"),
-        &["operator_decision"],
+    assert_eq!(
+        trusted_answers(env.0.path()),
+        [("q-door".to_string(), "b".to_string())]
     );
-    assert!(!decisions
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Envelope<Decision>>(line).ok())
-        .any(|row| row.data.question_id.as_deref() == Some("q-door")));
     args.option = Some(1);
     assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 0);
     let raw = crate::event_store::journal_text(
@@ -624,6 +622,173 @@ fn remote_answer_stamps_the_device_without_minting_law() {
     assert!(rows
         .iter()
         .any(|row| row.data.superseded && row.data.option == 1));
+}
+
+/// The question and the text of each answer in the trust store.
+fn trusted_answers(home: &std::path::Path) -> Vec<(String, String)> {
+    let Ok(store) = rusqlite::Connection::open(home.join("trust/trust.db")) else {
+        return Vec::new();
+    };
+    let mut statement = store
+        .prepare(
+            "SELECT json_extract(envelope, '$.data.question_id'),
+                    json_extract(envelope, '$.data.decision') FROM rulings",
+        )
+        .unwrap();
+    let answers = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    answers
+}
+
+/// A phone holds `answer`, not the right to merge. The same three answers on
+/// the board grant, retract and supersede.
+#[test]
+fn a_paired_device_answer_grants_retracts_and_supersedes_nothing() {
+    use crate::question_clear::Caveat;
+    const GRANT: &str = "merge-grant:footnote#2739@a29b38c37b18e737eaf850e8765920498287cabf";
+    for (sink, device) in [("remote", Some("phone")), ("mux", None)] {
+        let env = crate::law_match::scope_tests::DoorEnv::new();
+        let root = crate::paths::DeclaredRoot::declare_held("needs_device_power_");
+        let (dir, _root, mut args) = door_setup_in(root);
+        let cwd = dir.path().join("repo");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let home = crate::paths::AgentsHome::from_env();
+        let index = crate::provider_cap::questions_path(&home);
+        let graph = crate::graph_get::default_graph_path();
+        let store = crate::backlog::api::Store::new(&graph);
+        for (id, subject, text) in [
+            (
+                "d-aaaa1111",
+                "cadence",
+                "Cargo release builds run weekly on the shared linux builder with signed artifacts and pinned toolchains",
+            ),
+            ("d-bbbb2222", "labels", "Every chart names its unit"),
+        ] {
+            let law = serde_json::json!({"ts":"2026-12-01T00:00:00Z","type":"operator_decision","source":"target","data":{"decision_id":id,"subject":subject,"decision":text,"decided_by":"operator","authority_source":"operator"}});
+            crate::backlog::api::decision_record(&store, law).unwrap();
+        }
+        args.sink = Some(sink.into());
+        args.device = device.map(str::to_string);
+        args.option = Some(1);
+        let board = device.is_none();
+        let caveat = (!board).then_some(Caveat::NeedsBoard);
+        // The asker types the node, so a grant subject there grants nothing
+        // to a device either.
+        for (id, extra, text, caveat) in [
+            (
+                "q-near",
+                serde_json::json!({"node": GRANT}),
+                "Cargo release builds run nightly on the shared linux builder with signed artifacts and pinned toolchains",
+                None,
+            ),
+            (
+                "q-merge",
+                serde_json::json!({"subject": GRANT}),
+                "Merge it now",
+                caveat,
+            ),
+            (
+                "q-retract",
+                serde_json::json!({"subject": "law-retract:d-bbbb2222"}),
+                "Retract it",
+                caveat,
+            ),
+        ] {
+            let mut data = serde_json::json!({"question_id":id,"question":"pick one","ask":"pick one","cwd":cwd,"asker":"w1","options":[{"n":1,"text":text},{"n":2,"text":"Hold"}]});
+            data.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let row = serde_json::json!({"ts":"2026-12-22T00:00:00Z","type":"operator_question","source":"test","data":data});
+            crate::event_store::append_envelope(&index, &row.to_string(), None).unwrap();
+            assert_eq!(run_answer(&home, &cwd, &args, id), 0);
+
+            // The daemon replays the answer row to close the question.
+            let result = crate::question_clear::run_clear(&crate::question_clear::ClearRequest {
+                ids: vec![id.into()],
+                answer: Some(text.into()),
+                cap: crate::question_intake::QUESTION_CAP,
+                provenance: serde_json::json!({"decided_by": "operator", "authority_source": "operator"}),
+                closed_by: None,
+                closed_via_succession: None,
+                ground: None,
+                caller: Some(crate::question_clear::ClearCaller::default()),
+                home: Some(home.clone()),
+                proven: false,
+                journal_path: crate::paths::events_path(&cwd),
+                index_path: index.clone(),
+                decisions_path: crate::decision_index::default_state_path("decisions.jsonl"),
+                graph: graph.clone(),
+                repo_root: cwd.clone(),
+            });
+
+            assert_eq!(result.closed.len(), 1, "{sink} {id}: {:?}", result.lines);
+            let told = result.deliveries.first().expect("the asker is told");
+            assert_eq!(told.caveat, caveat, "{sink} {id}: {:?}", result.lines);
+        }
+
+        let (rows, _) = crate::law_match::all_decision_rows().unwrap();
+        let has = |at: &str, want: &str| {
+            rows.iter()
+                .any(|row| row.pointer(at).and_then(|v| v.as_str()) == Some(want))
+        };
+        assert_eq!(has("/subject", GRANT), board, "{sink}: {rows:?}");
+        assert_eq!(
+            has("/target_decision_id", "d-bbbb2222"),
+            board,
+            "{sink}: {rows:?}"
+        );
+        assert_eq!(has("/supersedes", "d-aaaa1111"), board, "{sink}: {rows:?}");
+        assert_eq!(trusted_answers(env.0.path()).len(), 3, "{sink}");
+    }
+}
+
+/// The board proves the user and the command page does not. A process that
+/// may not write `trust/` cannot answer as the board.
+#[cfg(unix)]
+#[test]
+fn the_board_lands_trusted_and_the_command_page_lands_unproven() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = crate::law_match::scope_tests::DoorEnv::new();
+    let root = crate::paths::DeclaredRoot::declare_held("needs_board_answer_");
+    let (dir, _root, mut args) = door_setup_in(root);
+    let cwd = dir.path().join("repo");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let home = crate::paths::AgentsHome::from_env();
+    let index = crate::provider_cap::questions_path(&home);
+    for id in ["q-board", "q-web", "q-worker"] {
+        let row = serde_json::json!({"ts":"2026-12-22T00:00:00Z","type":"operator_question","source":"test","data":{"question_id":id,"question":"pick one","ask":"pick one","cwd":cwd,"asker":"w1","options":[{"n":1,"text":"a"},{"n":2,"text":"b"}]}});
+        crate::event_store::append_envelope(&index, &row.to_string(), None).unwrap();
+    }
+    assert_eq!(run_answer(&home, &cwd, &args, "q-board"), 0);
+    args.sink = Some("command_page".into());
+    args.email = Some("ann@example.com".into());
+    assert_eq!(run_answer(&home, &cwd, &args, "q-web"), 0);
+
+    let trusted = [("q-board".to_string(), "b".to_string())];
+    assert_eq!(trusted_answers(env.0.path()), trusted);
+    let store = crate::backlog::api::Store::new(&crate::graph_get::default_graph_path());
+    let decisions = crate::backlog::api::decisions(&store, None, None).unwrap();
+    let unproven: Vec<_> = decisions
+        .iter()
+        .filter(|row| crate::decision_index::is_unproven(row))
+        .filter_map(|row| row.pointer("/question_id")?.as_str())
+        .collect();
+    assert_eq!(unproven, ["q-web"], "{decisions:?}");
+
+    // SAFETY: geteuid has no preconditions. Root ignores the mode bits.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let lock = env.0.path().join("trust/write.lock");
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
+    args.sink = Some("mux".into());
+    args.email = None;
+    assert_eq!(run_answer(&home, &cwd, &args, "q-worker"), 2);
+    let raw = crate::event_store::journal_text(&index, &["attention_answer"]);
+    assert!(!raw.contains("q-worker"), "{raw}");
 }
 
 #[test]
@@ -880,4 +1045,41 @@ fn shared_questions_match_cold_folds_after_append_close_and_replacement() {
     .unwrap();
     std::fs::write(first, ask("q-tail", "tail-node") + "\n{torn").unwrap();
     check();
+}
+
+#[test]
+fn an_idle_answer_set_drops_out_and_rebuilds_byte_equal() {
+    let _root = crate::paths::DeclaredRoot::declare("idle_answer_set");
+    let tmp = tempfile::tempdir().unwrap();
+    let [shared, mine, other] =
+        ["shared", "mine", "other"].map(|n| tmp.path().join(format!("{n}.jsonl")));
+    for (journal, qid) in [
+        (&shared, "q-shared"),
+        (&mine, "q-mine"),
+        (&other, "q-other"),
+    ] {
+        let ask = json!({"type":"operator_question", "source":"test", "ts":"2026-07-03T02:00:00Z", "data":{"question_id":qid,"blocks":["node"],"question":"choose","subject":"node"}});
+        crate::event_store::append_envelope(journal, &ask.to_string(), None).unwrap();
+    }
+    let set = [shared.clone(), mine.clone()];
+    let next = [shared.clone(), other];
+    let mut caches = QuestionCaches::default();
+    let start = std::time::Instant::now();
+    let first = question_snapshot_in(&mut caches, &set, start);
+    // A second read at the same revisions lends the same text.
+    let lent = question_snapshot_in(&mut caches, &set, start);
+    assert!(std::sync::Arc::ptr_eq(&first.raw, &lent.raw));
+    question_snapshot_in(&mut caches, &next, start + ANSWER_IDLE / 2);
+    assert!(
+        caches.answers.contains_key(set.as_slice()),
+        "inside the window"
+    );
+    // Past the window the unread set drops out, with the journal only it named.
+    question_snapshot_in(&mut caches, &next, start + ANSWER_IDLE);
+    assert!(!caches.answers.contains_key(set.as_slice()));
+    assert!(!caches.journals.contains_key(&mine));
+    assert!(caches.journals.contains_key(&shared));
+    let again = question_snapshot_in(&mut caches, &set, start + ANSWER_IDLE);
+    assert_eq!((&*again.raw, &*again.open), (&*first.raw, &*first.open));
+    assert!(first.raw.contains("q-mine") && first.open.contains("q-shared"));
 }

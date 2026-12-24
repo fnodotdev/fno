@@ -1,4 +1,4 @@
-//! What one `fno agent list` row shows beyond registry storage: the node's PR
+//! What one `fno agent session list` row shows beyond registry storage: the node's PR
 //! and the basis-qualified MODEL and PR cells. A field with a basis shows the
 //! basis beside it; no cell is blanked to avoid misleading.
 

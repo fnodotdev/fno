@@ -924,3 +924,68 @@ fn sweep_reads_deferred_status_once_and_only_for_actionable_rows() {
         1
     );
 }
+
+/// The ask door as far as a help needs it: it files the row it was asked for.
+fn files_the_ask(argv: &[String], _cwd: &str) -> (i32, String, String) {
+    record(argv);
+    let after = |flag: &str| {
+        let at = argv.iter().position(|arg| arg == flag)?;
+        argv.get(at + 1).cloned()
+    };
+    let (Some(file), Some(subject)) = (after("--question-file"), after("--subject")) else {
+        return (1, String::new(), String::new());
+    };
+    let text = std::fs::read_to_string(file).unwrap();
+    let qid = format!("q-aa{}", crate::loopcheck::digest8(&subject));
+    let class = text
+        .contains("class: gate-override")
+        .then_some("gate-override");
+    let row = json!({"ts": crate::loopcheck::now_rfc3339_utc(), "type": "operator_question",
+        "source": "test", "data": {"question_id": qid, "question": text, "subject": subject,
+        "class": class, "node": after("--node")}});
+    let home = crate::paths::AgentsHome::from_env();
+    crate::provider_cap::append_questions_row(&crate::provider_cap::questions_path(&home), &row)
+        .unwrap();
+    (0, qid, String::new())
+}
+
+/// The key of a help with no node is its session and its reason, so the same
+/// help files once however often it is said or climbs, and another reason is
+/// another question. Only a lead sees either.
+#[test]
+fn a_help_with_no_node_files_one_question_per_reason_for_a_lead() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let (_roots, home) = PinnedRoots::under(dir.path());
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", dir.path().to_str().unwrap());
+    let ask = |reason: &str, turn: &str| {
+        let class = HelpClass::Stuck;
+        file_user_question(dir.path(), "s-free", None, class, reason, None, 0, 3, turn)
+    };
+    {
+        let _run = StubbedRun::install(mail_refused_resume_failed);
+        assert!(
+            !ask("the vault is locked", "turn-0"),
+            "a refused ask stays open"
+        );
+    }
+    let _run = StubbedRun::install(files_the_ask);
+    assert!(ask("the vault is locked", "turn-1"));
+    assert!(ask("the vault is locked", "turn-2"));
+    let climbs = json!({"route":"off-session","class":"stuck","to":"lead-gone",
+        "delivery":"queued","ladder":2,"turn":"turn-3","reason":"the vault is locked"});
+    journal_row(&home, &aged_row(7200, "s-free", "", climbs));
+    sweep(&home, dir.path());
+    assert!(journal_text(&home).contains("\"route\":\"climbed\""));
+    assert_eq!(calls_mentioning("blocker:help:s-free:"), 1);
+    assert!(ask("the key expired", "turn-4"));
+    let index = crate::provider_cap::questions_path(&home);
+    let (asked, _) = crate::question_intake::question_rows(&index);
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    for row in asked.values() {
+        assert!(row.pointer("/data/node").unwrap().is_null(), "{row}");
+        assert!(!crate::question_ladder::envelope_on_board(row), "{row}");
+    }
+}

@@ -214,13 +214,13 @@ fn emit_status_stale(view: &de::DoctorReport, src: Option<&Path>, err: bool) {
         }
         emit(
             err,
-            &format!("{msg} Run `fno doctor update` (or `fno doctor --fix`)."),
+            &format!("{msg} Run `fno update` (or `fno doctor --fix`)."),
         );
         return;
     }
     if marker_stale {
         emit(err, &format!(
-            "fno doctor: installed fno is behind {src_label} (installed rev {} != source {}). Run `fno doctor update` (or `fno doctor --fix`).",
+            "fno doctor: installed fno is behind {src_label} (installed rev {} != source {}). Run `fno update` (or `fno doctor --fix`).",
             view.installed_rev.as_deref().unwrap_or("None"),
             view.source_rev.as_deref().unwrap_or("None")
         ));
@@ -230,12 +230,12 @@ fn emit_status_stale(view: &de::DoctorReport, src: Option<&Path>, err: bool) {
     let rs = view.rust_source_rev.as_deref();
     if let (Some(ri), Some(rs)) = (ri, rs) {
         emit(err, &format!(
-            "fno doctor: rust bins STALE (installed {} != source {}). Run fno doctor update (or fno doctor --fix).",
+            "fno doctor: rust bins STALE (installed {} != source {}). Run fno update (or fno doctor --fix).",
             short12(ri), short12(rs)
         ));
         return;
     }
-    emit(err, "fno doctor: rust bins STALE (a deployed component does not match the source build). Run fno doctor update (or fno doctor --fix); the component lines below name which one.");
+    emit(err, "fno doctor: rust bins STALE (a deployed component does not match the source build). Run fno update (or fno doctor --fix); the component lines below name which one.");
 }
 
 fn emit_status_unknown(src: Option<&Path>, err: bool) {
@@ -272,7 +272,7 @@ fn emit_rust_binary(view: &de::DoctorReport, err: bool, cargo_present: bool) {
         let rs = view.rust_source_rev.as_deref().unwrap_or_default();
         let label = bin.unwrap_or("(cargo-installed)");
         emit(err, &format!(
-            "fno doctor: rust fno-agent binary: {label} rust bins STALE (installed {} != source {}). Run fno doctor update (or fno doctor --fix).",
+            "fno doctor: rust fno-agent binary: {label} rust bins STALE (installed {} != source {}). Run fno update (or fno doctor --fix).",
             short12(ri), short12(rs)
         ));
         return;
@@ -299,7 +299,7 @@ fn emit_rust_binary(view: &de::DoctorReport, err: bool, cargo_present: bool) {
     }
     if ri.is_none() {
         emit(err, &format!(
-            "fno doctor: rust fno-agent binary: {label} rust revision unknown (binary does not self-report a crates/ rev; rebuild via fno doctor update)."
+            "fno doctor: rust fno-agent binary: {label} rust revision unknown (binary does not self-report a crates/ rev; rebuild via fno update)."
         ));
         return;
     }
@@ -397,7 +397,7 @@ fn emit_gh_proxy(view: &de::DoctorReport, err: bool) {
         emit(
             err,
             &format!(
-                "fno doctor: gh: fno shim at {} stands in for the real GitHub CLI; fno never replaces gh. Run `fno doctor update` to remove it. fno's wrapper runs by name: `fno-agent gh`.",
+                "fno doctor: gh: fno shim at {} stands in for the real GitHub CLI; fno never replaces gh. Run `fno update` to remove it. fno's wrapper runs by name: `fno-agent gh`.",
                 view.gh_proxy_shim.as_deref().unwrap_or("?")
             ),
         );
@@ -415,7 +415,7 @@ fn emit_mux_front_door(view: &de::DoctorReport, err: bool) {
         ),
         Some("not-installed") => emit(
             err,
-            "fno doctor: mux front door: crates/fno not cargo-installed; bare `fno` will not launch the mux. Run `fno doctor update` (or cargo install --path crates/fno).",
+            "fno doctor: mux front door: crates/fno not cargo-installed; bare `fno` will not launch the mux. Run `fno update` (or cargo install --path crates/fno).",
         ),
         Some("shadowed") => emit(
             err,
@@ -433,7 +433,7 @@ fn emit_stale_servers(view: &de::DoctorReport, err: bool) {
     for _sess in view.mux_server_stale.iter().flatten() {
         emit(
             err,
-            "fno doctor: mux server below the wire compatibility floor; run `fno agent restart` to cut it over (auto-heals pane-less servers; add `--mux` to also end servers with live panes).",
+            "fno doctor: mux server below the wire compatibility floor; run `fno restart` to cut it over (auto-heals pane-less servers; add `--mux` to also end servers with live panes).",
         );
     }
 }
@@ -532,6 +532,37 @@ fn background_band_lines(band: Option<&de::BandSection>) -> Vec<String> {
     lines
 }
 
+/// The cause and its hint, from the end of a row that this reader could not
+/// judge. A daemon that is down gives every one of its rows the same cause.
+fn shared_cause(arm: &de::ArmRow) -> Option<&str> {
+    let unread = ["daemon_down", "daemon_unread", "pass_unread"];
+    let cause = arm
+        .cause
+        .as_deref()
+        .filter(|cause| unread.contains(cause))?;
+    let (_, tail) = arm
+        .line
+        .as_deref()?
+        .rsplit_once(&format!(" cause={cause}"))?;
+    Some(tail.trim())
+}
+
+/// One line for each shared cause, with the number of rows it covers.
+fn unread_arm_lines(arms: &[&de::ArmRow]) -> Vec<String> {
+    let mut causes: std::collections::BTreeMap<(&str, &str), usize> = Default::default();
+    for arm in arms {
+        if let (Some(cause), Some(tail)) = (arm.cause.as_deref(), shared_cause(arm)) {
+            *causes.entry((cause, tail)).or_default() += 1;
+        }
+    }
+    causes
+        .into_iter()
+        .map(|((cause, tail), count)| {
+            format!("fno doctor: {count} control-plane arm(s) read UNKNOWN cause={cause} {tail}")
+        })
+        .collect()
+}
+
 fn emit_control_plane_arms(view: &de::DoctorReport, err: bool) {
     let cpa = view.control_plane_arms.as_ref();
     if let Some(reason) = cpa.and_then(|c| c.unknown_reason.as_deref()) {
@@ -542,7 +573,12 @@ fn emit_control_plane_arms(view: &de::DoctorReport, err: bool) {
             ),
         );
     }
-    for arm in cpa.and_then(|c| c.red.as_deref()).into_iter().flatten() {
+    let red = cpa.and_then(|c| c.red.as_deref()).unwrap_or_default();
+    let (unread, red): (Vec<_>, Vec<_>) = red.iter().partition(|arm| shared_cause(arm).is_some());
+    for line in unread_arm_lines(&unread) {
+        emit(err, &line);
+    }
+    for arm in red {
         if let Some(line) = arm.line.as_deref() {
             emit(err, &format!("fno doctor: control-plane arm {line}"));
         } else if arm.producer_evidence.as_deref() == Some("unobserved") {
@@ -956,7 +992,7 @@ fn emit_launch_agents(view: &de::DoctorReport, err: bool) {
         let remedy = if label == crate::setup_services::pr_watcher_label() {
             "run `fno do pr watch refresh`"
         } else {
-            "re-run `fno doctor update` if the entry point moved"
+            "re-run `fno update` if the entry point moved"
         };
         let exit_code = entry.exit.as_ref();
         let exit_text = exit_code
@@ -993,35 +1029,39 @@ fn emit_silent_switches(view: &de::DoctorReport, err: bool) {
 }
 
 fn emit_silent_finding(f: &de::SilentFinding, err: bool) {
+    for line in silent_finding_lines(f) {
+        emit(err, &line);
+    }
+}
+
+fn silent_finding_lines(f: &de::SilentFinding) -> Vec<String> {
     let sw = f.switch.as_deref().unwrap_or_default();
     let cmd = f.command.as_deref().unwrap_or_default();
     let count = f.count.as_ref().map(Value::to_string).unwrap_or_default();
     let label = f.count_label.as_deref().unwrap_or_default();
-    if f.direction.as_deref() == Some("inaction") {
-        let clause = if count.is_empty() {
-            " (idle)".to_string()
-        } else {
-            format!(" but {count} {label} waiting")
-        };
-        emit(
-            err,
-            &format!(
-                "fno doctor: {sw} is OFF{clause}; nothing is happening. Run `{cmd}` to enable."
-            ),
-        );
-    } else {
-        let clause = if count.is_empty() {
-            String::new()
-        } else {
-            format!(" ({count} {label})")
-        };
-        emit(err, &format!(
-            "fno doctor: {sw} is ARMED{clause}; a green PR can merge unattended. Run `{cmd}` to disarm."
-        ));
-    }
-    if let Some(cause) = f.cause.as_deref() {
-        emit(err, &format!("  cause: {cause}"));
-    }
+    let line = match f.direction.as_deref() {
+        Some("dead") => {
+            format!("fno doctor: {sw} is set and does nothing. Run `{cmd}` to remove it.")
+        }
+        Some("inaction") => {
+            let clause = if count.is_empty() {
+                " (idle)".to_string()
+            } else {
+                format!(" but {count} {label} waiting")
+            };
+            format!("fno doctor: {sw} is OFF{clause}; nothing is happening. Run `{cmd}` to enable.")
+        }
+        _ => {
+            let clause = if count.is_empty() {
+                String::new()
+            } else {
+                format!(" ({count} {label})")
+            };
+            format!("fno doctor: {sw} is ARMED{clause}; a green PR can merge unattended. Run `{cmd}` to disarm.")
+        }
+    };
+    let cause = f.cause.as_deref().map(|cause| format!("  cause: {cause}"));
+    std::iter::once(line).chain(cause).collect()
 }
 
 fn emit_review_gap(view: &de::DoctorReport, err: bool) {
@@ -1246,7 +1286,11 @@ fn emit_codex_foreign(view: &de::DoctorReport, err: bool) {
 
 fn emit_codex_app_server(view: &de::DoctorReport, err: bool) {
     let cas = view.codex_app_server.as_ref();
-    if let Some(line) = cas.and_then(|c| c.login_lost.as_deref()) {
+    for line in cas
+        .into_iter()
+        .flat_map(|c| [c.login_lost.as_deref(), c.sandbox_note.as_deref()])
+        .flatten()
+    {
         emit(err, &format!("fno doctor: {line}"));
     }
     if cas.and_then(|c| c.present) != Some(true) {
@@ -1417,6 +1461,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn arms_that_share_an_unread_cause_print_one_line() {
+        let row = |arm: &str, cause: &str| {
+            let line = format!("{arm} UNKNOWN 5s ago cause={cause} (daemon not running)");
+            de::parse::<de::ArmRow>(&serde_json::json!({"cause": cause, "line": line}))
+        };
+        let down = [row("reap", "daemon_down"), row("evals", "daemon_down")];
+        let lines = unread_arm_lines(&down.iter().collect::<Vec<_>>());
+        assert_eq!(
+            lines,
+            ["fno doctor: 2 control-plane arm(s) read UNKNOWN cause=daemon_down (daemon not running)"]
+        );
+        assert!(shared_cause(&row("scrape", "pass_late")).is_none());
+    }
+
+    #[test]
     fn background_band_lines_name_each_process_and_the_unread_count() {
         let view = de::parse::<de::DoctorReport>(&serde_json::json!({"background_band": {
             "rows": [{"pid": 7, "command": "claude", "kind": "worker",
@@ -1431,5 +1490,20 @@ mod tests {
         assert!(row.contains("Cause: fno lowered it (user answer). Fix: taskpolicy -B -p 7"));
         assert!(unread.contains("2 fleet process(es) could not be read"));
         assert!(background_band_lines(None).is_empty());
+    }
+
+    #[test]
+    fn a_dead_switch_is_never_called_armed() {
+        let dead = de::parse::<de::SilentFinding>(&serde_json::json!({
+            "direction": "dead", "switch": "git config a.b",
+            "command": "git config --unset-all a.b", "cause": "nothing reads it",
+        }));
+        assert_eq!(
+            silent_finding_lines(&dead),
+            [
+                "fno doctor: git config a.b is set and does nothing. Run `git config --unset-all a.b` to remove it.",
+                "  cause: nothing reads it",
+            ]
+        );
     }
 }

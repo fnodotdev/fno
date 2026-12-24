@@ -237,6 +237,8 @@ pub(crate) struct JobIdTail {
 pub(crate) struct CountsTail {
     #[serde(default, deserialize_with = "opt_i64")]
     pub(crate) total: Option<i64>,
+    #[serde(default, deserialize_with = "opt_i64")]
+    pub(crate) unsettled: Option<i64>,
 }
 
 /// The failure-cause scan's answer.

@@ -91,23 +91,37 @@ fn plugin_root_pointer_primes_a_stage_or_checkout_never_a_worktree() {
         }
         root
     };
+    let codex_home = tmp.path().join("codex");
+    let prime = |root: &Path| prime_plugin_root_pointer(root, &home, &codex_home);
     let stage = plugin("stage", None);
     std::fs::create_dir_all(home.join("install")).unwrap();
     std::fs::write(&ptr, "/stale/copy\n").unwrap();
-    prime_plugin_root_pointer(&stage, &home);
+    prime(&stage);
     let want = format!("{}\n", stage.display());
     assert_eq!(std::fs::read_to_string(&ptr).unwrap(), want);
 
-    prime_plugin_root_pointer(&plugin("wt", Some(false)), &home);
+    prime(&plugin("wt", Some(false)));
     assert_eq!(std::fs::read_to_string(&ptr).unwrap(), want);
-    prime_plugin_root_pointer(&tmp.path().join("bare"), &home);
+    prime(&tmp.path().join("bare"));
     assert_eq!(std::fs::read_to_string(&ptr).unwrap(), want);
 
     let canon = plugin("canon", Some(true));
-    prime_plugin_root_pointer(&canon, &home);
+    prime(&canon);
     assert_eq!(
         std::fs::read_to_string(&ptr).unwrap(),
         format!("{}\n", canon.display())
+    );
+
+    let bundle = plugin("codex/plugins/cache/fno/fno/0.3.0", None);
+    std::fs::write(&ptr, &want).unwrap();
+    prime(&bundle);
+    assert_eq!(std::fs::read_to_string(&ptr).unwrap(), want);
+    // With no other live copy it is the only root an env-less reader has.
+    std::fs::write(&ptr, "/stale/copy\n").unwrap();
+    prime(&bundle);
+    assert_eq!(
+        std::fs::read_to_string(&ptr).unwrap(),
+        format!("{}\n", bundle.display())
     );
 }
 

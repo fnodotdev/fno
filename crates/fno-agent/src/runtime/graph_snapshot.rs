@@ -2,8 +2,10 @@
 //! claim writes do not invalidate that source inside its freshness window.
 //! Exact source reads reuse only a full-token match and publish refreshes
 //! back into the same slot for the advisory readers.
-//! Derived projections retain weak source identity, so they cannot keep an
-//! obsolete full graph alive or restart its age.
+//! Derived projections retain weak source identity, so they cannot restart
+//! the source's age. The shared rows slot is the one exception to holding no
+//! source: with no archive rows it holds the source Arc itself, so an
+//! obsolete graph lives until that slot's next read replaces it.
 
 use std::cell::Cell;
 use std::collections::{hash_map::DefaultHasher, HashMap};
@@ -13,6 +15,9 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 const MAX_AGE: Duration = Duration::from_secs(120);
+/// How old a background read of the shared rows can be. A reader that acts
+/// on what it finds reads its rows again from the store first.
+pub(crate) const BACKGROUND_MAX_AGE: Duration = Duration::from_secs(180);
 
 type FileStamp = Option<(SystemTime, u64)>;
 
@@ -130,7 +135,7 @@ impl<T: Clone> Snapshot<T> {
             let slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
             if let Some((held, at, value)) = slot.as_ref() {
                 let valid = if background {
-                    held.graph == token.graph && at.elapsed() < Duration::from_secs(180)
+                    held.graph == token.graph && at.elapsed() < BACKGROUND_MAX_AGE
                 } else {
                     *held == token && at.elapsed() < MAX_AGE
                 };
@@ -217,6 +222,27 @@ pub(crate) fn working_rows(
     snapshot.read_with_age(token(graph, &[]), background(), || read_working_rows(graph))
 }
 
+/// The fields a PR's node binding reads off every node, from their own light
+/// read: a one-shot command has no shared rows to borrow, and a whole-graph
+/// load costs it seconds. The rows carry no claim, so the token carries none.
+pub(crate) fn binding_rows(
+    graph: &Path,
+) -> Result<Arc<Vec<serde_json::Value>>, crate::backlog::StoreDbError> {
+    static ROWS: Snapshot<Arc<Vec<serde_json::Value>>> = Snapshot::new();
+    let token = crate::backlog::api_version(graph)
+        .ok()
+        .map(|version| SnapshotToken {
+            graph: graph.to_path_buf(),
+            version,
+            files: Vec::new(),
+            claims: 0,
+            source: None,
+        });
+    ROWS.read_with_age(token, background(), || {
+        crate::backlog::read_binding_rows(graph).map(Arc::new)
+    })
+}
+
 #[cfg(test)]
 thread_local! {
     static WHOLE_READS: Cell<usize> = const { Cell::new(0) };
@@ -253,16 +279,17 @@ fn read_working_rows(
 pub(crate) fn shared_rows(
     graph: &Path,
     extra: &[PathBuf],
-    read: impl FnOnce() -> Result<Vec<serde_json::Value>, ()>,
+    read: impl FnOnce() -> Result<Arc<Vec<serde_json::Value>>, ()>,
 ) -> Option<Arc<Vec<serde_json::Value>>> {
     static ROWS: Snapshot<Arc<Vec<serde_json::Value>>> = Snapshot::new();
-    // Weak identity invalidates derived caches on source refresh without
-    // retaining the old full graph or extending its freshness window.
+    // Weak identity invalidates this slot on source refresh without
+    // extending the source's freshness window. With no archive rows the slot
+    // holds the source Arc itself, until the next read replaces it.
     let source = working_rows(graph).ok()?;
     ROWS.read_with_age(
         token(graph, extra).map(|t| t.with_source(source)),
         false,
-        || read().map(Arc::new),
+        read,
     )
     .ok()
 }
@@ -369,7 +396,7 @@ mod tests {
             Ok(3)
         );
         if let Some((_, at, _)) = snap.slot.lock().unwrap().as_mut() {
-            *at = Instant::now() - Duration::from_secs(180);
+            *at = Instant::now() - BACKGROUND_MAX_AGE;
         }
         assert_eq!(
             snap.read_with_age(Some(tok(2)), true, || Ok::<_, ()>(4)),

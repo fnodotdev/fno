@@ -1206,7 +1206,7 @@ impl Ritual {
         };
         let prompt = self.judgment_prompt(deferred, files, lines);
         let mut argv: Vec<String> = vec![
-            "agents".to_string(),
+            "agent".to_string(),
             "spawn".to_string(),
             "--once".to_string(),
             "--timeout".to_string(),
@@ -1312,7 +1312,10 @@ Self-end when done; never spawn further work."
             return;
         }
         if !reap_on {
-            let cmds: Vec<String> = rows.iter().map(|n| format!("fno agent rm {n}")).collect();
+            let cmds: Vec<String> = rows
+                .iter()
+                .map(|n| format!("fno agent session rm {n}"))
+                .collect();
             self.step(
                 "reap-rows",
                 OK,
@@ -1330,7 +1333,8 @@ Self-end when done; never spawn further work."
         for name in &rows {
             // The named reason is what makes rm honor a pinned row's keep mark.
             let argv: Vec<String> = vec![
-                "agents".to_string(),
+                "agent".to_string(),
+                "session".to_string(),
                 "rm".to_string(),
                 name.clone(),
                 "--audit-reason".to_string(),
@@ -1355,7 +1359,8 @@ Self-end when done; never spawn further work."
                 .into_iter()
                 .collect();
         let argv: Vec<String> = vec![
-            "agents".to_string(),
+            "agent".to_string(),
+            "session".to_string(),
             "list".to_string(),
             "--json".to_string(),
         ];

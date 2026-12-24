@@ -16,7 +16,7 @@ Historical contradictions are resolved at read time forever - no backfill, no mu
 
 ### 1. Read side: derived `_resolved_cwd`
 
-The inverse lookup is native: project name -> work-map path through `settings.rs` `project_root` (the `fno backlog project-root` command and the settings-read door). Both directions consume the same candidate walk in Rust (`settings.rs` `candidates()`: project-local, `FNO_CONFIG`, global), so forward and inverse cannot drift. It walks both schemas (`work.workspaces.{ws}.projects[]` and legacy flat `work.projects.{name}`), returns the expanded path of the first match, and is a pure map lookup - no `stat()`, no git calls. A mapped-but-nonexistent path fails loudly at launch (`fno agent mail ask --cwd <missing>` errors, surfaced as a `failed` outcome line) rather than silently substituting a possibly-wrong recorded cwd.
+The inverse lookup is native: project name -> work-map path through `settings.rs` `project_root` (the `fno backlog project-root` command and the settings-read door). Both directions consume the same candidate walk in Rust (`settings.rs` `candidates()`: project-local, `FNO_CONFIG`, global), so forward and inverse cannot drift. It walks both schemas (`work.workspaces.{ws}.projects[]` and legacy flat `work.projects.{name}`), returns the expanded path of the first match, and is a pure map lookup - no `stat()`, no git calls. A mapped-but-nonexistent path fails loudly at launch (`fno mail ask --cwd <missing>` errors, surfaced as a `failed` outcome line) rather than silently substituting a possibly-wrong recorded cwd.
 
 `fno backlog get` emits the derived field at the serialization boundary (`get_cli.rs`): resolve `settings.rs` `project_root` on the row's project, then stamp `_resolved_cwd` to that root or fall back to the row's recorded `cwd`.
 
@@ -30,7 +30,7 @@ Underscore prefix = derived, matching `status`. Unlike `status` it is **never pe
 node_cwd="$(printf '%s' "$node_json" | jq -r '._resolved_cwd // .cwd // empty' 2>/dev/null)"
 ```
 
-The `// .cwd` fallback is a locked back-compat contract. An older installed fno lacks `_resolved_cwd` and degrades to the pre-fix behavior instead of breaking. The shell script upgrades with the repo checkout. `fno` upgrades through `fno doctor update`. The fallback makes the unsynchronized paths safe in either order. Both outcome lines carry `cwd=<path>`, so a wrong-repo boot is visible at dispatch time.
+The `// .cwd` fallback is a locked back-compat contract. An older installed fno lacks `_resolved_cwd` and degrades to the pre-fix behavior instead of breaking. The shell script upgrades with the repo checkout. `fno` upgrades through `fno update`. The fallback makes the unsynchronized paths safe in either order. Both outcome lines carry `cwd=<path>`, so a wrong-repo boot is visible at dispatch time.
 
 The `/agents` skill (spawn command) passes the same `_resolved_cwd`-with-fallback to `spawn.sh --cwd`. The advance drain reads `_resolved_cwd` on its own selection, so it is fixed transitively. The retired megawalk walker was unaffected - it was project-scoped and never relocated via node.cwd.
 
@@ -65,4 +65,4 @@ Threshold lives under `config.health_monitor.thresholds.project_cwd_mismatch`, d
 
 ## Operational note
 
-After merging, run `fno doctor update`. The installed fno gates the Python-side derived field, filing derivation, and health metric. Until then, the jq fallback keeps dispatch on safe pre-fix behavior.
+After merging, run `fno update`. The installed fno gates the Python-side derived field, filing derivation, and health metric. Until then, the jq fallback keeps dispatch on safe pre-fix behavior.

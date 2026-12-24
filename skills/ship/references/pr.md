@@ -114,7 +114,7 @@ Load [create.md](create.md) and execute it in this same context. The flow is dra
 
 ### 2c. Mirror the local verdict and post the round's review after create
 
-Use the PR URL and number returned by create. Confirm its repository, branch and head match the held `--comment` round. Before the write, name the PR and reviewed SHA and describe what will be visible. The caller posts a formal GitHub COMMENT review, including every finding and any inline comments. Clean rounds also post a summary. A configured `review.bot_identity` can also submit a verdict such as APPROVE.
+Use the PR URL and number returned by create. Confirm its repository, branch and head match the held `--comment` round. Before the write, name the PR and reviewed SHA and describe what will be visible. The caller posts a formal GitHub COMMENT review, including every finding this PR brought and any inline comments. On a repo that is not private, an older finding shows only as a count. A failed visibility read counts as not private. Clean rounds also post a summary. A configured `review.bot_identity` can also submit a verdict such as APPROVE.
 
 Check that the request covers those identities and the findings are safe to share with the repository audience. If authorization is missing or the target differs, keep the attestation local and report why. For an authorized match, run this command once on its own.
 

@@ -452,7 +452,7 @@ fn spawn_worker(brief: &str, cwd: &str, model: &str, day: &str) -> Result<String
             .to_string(),
         );
     cmd.args([
-        "agents",
+        "agent",
         "spawn",
         "--harness",
         "claude",
@@ -606,7 +606,7 @@ fn groom_pass(run: &GroomRun<'_>, legs: Legs<'_>, spawn: Spawn<'_>) -> Value {
             if !trouble.is_empty() {
                 receipt["degraded_legs"] = json!(trouble);
             }
-            // The worker launched but `fno agent logs` has no handle.
+            // The worker launched but `fno agent session logs` has no handle.
             if short_id == "unknown" {
                 receipt["short_id_lost"] = json!(true);
             }
@@ -783,7 +783,7 @@ fn installed_agent_settings(plist_path: &Path) -> (Option<i64>, Option<String>) 
 }
 
 /// Re-render the installed plist onto the current binary and re-bootstrap
-/// it: the tail of `fno doctor update`. A no-op when no groom agent is
+/// it: the tail of `fno update`. A no-op when no groom agent is
 /// installed. Never fails: the update chain calls it best-effort.
 fn refresh_agent(agents_dir: &Path) -> Value {
     let plist_path = agents_dir.join(crate::launchd_labels::GROOM_PLIST_FILENAME);
@@ -887,7 +887,7 @@ pub fn run_groom(tail: &[String]) -> i32 {
         return if is_due(&fresh) { 0 } else { 1 };
     }
     if args.refresh_agent {
-        // The tail of `fno doctor update`: never fails the update.
+        // The tail of `fno update`: never fails the update.
         println!("{}", py_json_pretty(&refresh_agent(&launch_agents_dir())));
         return 0;
     }

@@ -35,7 +35,7 @@ A dev build run outside a `.app` bundle never checks for updates. Staged builds 
 
 The app has its own version line, starting at 0.0.1, separate from fno. `sync-version.sh` never stamps it. To release the app, add a `## <version>` section to `crates/fno-app/CHANGELOG.md`, set `version` in `crates/fno-app/Cargo.toml` and push a `fno-app-v<version>` tag. The `release-app` workflow builds that tag and publishes it.
 
-The app never reads that version to judge compatibility. It reads the wire version the mux server stamps in its `.ver` file. The app needs wire v131 or newer. A server below that, or one with no stamp, makes the app stop with one line. The line names both versions. Run `fno update`, then `fno agent restart --mux`.
+The app never reads that version to judge compatibility. It reads the wire version the mux server stamps in its `.ver` file. The app needs wire v131 or newer. A server below that, or one with no stamp, makes the app stop with one line. The line names both versions. Run `fno update`, then `fno restart --mux`.
 
 ## Flags
 
@@ -181,3 +181,5 @@ The harness is `scripts/ops/mux-client-bench.sh` in the fno repo. Its report car
 | Idle CPU / RSS, 30 agents | pending | pending | `ps` sampling at 1s for 30s against the same world. |
 
 The unmeasured cells are honest gaps, not absences of a client. The app's input and paint are observable only through macOS accessibility and screen-recording grants. The bench holds neither grant yet. A run with them fills the cells with the same p50 over p90 shape.
+
+The F[no] Mods page has four sections: Mods, Claude plugins, Connectors and Skills. Claude rows use the focused project and the default Claude account. Turning on a plugin asks for confirmation because it runs code. Install and Sign in open beside the focused pane. Connectors show names only and stay Not checked until Check is pressed. Plugin skills appear as a count on their plugin row. Skills lists project and user skills. Select a section again to refresh after a terminal action.

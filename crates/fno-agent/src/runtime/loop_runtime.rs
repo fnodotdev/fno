@@ -134,11 +134,7 @@ pub fn census_loop_unit_dispatches(journal: &str) -> DispatchCensus {
 
 impl ProjectJournalPath {
     pub fn from_caller_root(cwd: &Path) -> Self {
-        Self(
-            crate::paths::worktree_repo_root(cwd)
-                .join(".fno")
-                .join("events.jsonl"),
-        )
+        Self(crate::paths::project_journal(cwd))
     }
 }
 
@@ -480,22 +476,23 @@ impl Journal {
         Ok(())
     }
 
-    /// [`Journal::append`] for a row the arms readout folds from both
-    /// journals. When the mirror is the agents journal's own twin
-    /// (`<root>/agents/events.jsonl` beside `<root>/events.jsonl`), the readout
-    /// reads both, so one write lands instead of two. Any other pair, such as
-    /// a repo journal the readout never reads, keeps its mirror.
+    /// One write of a row only the arms readout reads. The readout folds the
+    /// agents journal and its global twin (`<root>/agents/events.jsonl` beside
+    /// `<root>/events.jsonl`) and no project journal, so a pair whose project
+    /// leg is the agents journal writes there, and any other pair writes the
+    /// global leg alone.
     pub fn append_readout_row(&self, event_type: &str, data: Value) -> Result<(), LoopError> {
         let twin = self
             .project_path
             .parent()
             .and_then(Path::parent)
             .map(|root| root.join("events.jsonl"));
-        if twin.as_deref() == Some(self.global_path.as_path()) {
-            self.append_to_file(&self.project_path, &loop_envelope(event_type, data), true)
+        let journal = if twin.as_deref() == Some(self.global_path.as_path()) {
+            &self.project_path
         } else {
-            self.append(event_type, data)
-        }
+            &self.global_path
+        };
+        self.append_to_file(journal, &loop_envelope(event_type, data), true)
     }
 
     /// Append through the same bounded mkdir mutex as canonical Python and Rust claims writers.
@@ -532,11 +529,9 @@ impl Journal {
     /// 2. When no match is found AND the global path differs from the project path,
     ///    scan the global journal (`~/.fno/events.jsonl`).
     ///
-    /// Rationale: worker sessions dispatched by the megawalk walker run `/target`
-    /// in their OWN conductor worktrees, so their termination events land in the
-    /// WORKTREE's events.jsonl.  loopcheck's `emit_to_both` also mirrors them to
-    /// `~/.fno/events.jsonl` (the global path).  The walker's project journal
-    /// lives at the walker's cwd; only the global mirror is shared across cwds.
+    /// Rationale: a worker's termination lands in its repo's space journal and
+    /// is mirrored to the global path. A worker in another repo reaches this
+    /// walker through the global mirror alone.
     ///
     /// Returns `None` if not found in either journal or on read errors (fail
     /// tolerant: unreadable journal = no pre-existing termination).
@@ -579,12 +574,13 @@ impl Journal {
         if self.global_path != self.project_path {
             paths.push(self.global_path.clone());
         }
+        // The project journal holds the whole fleet's terminations.
+        let query = crate::event_store::EventQuery {
+            session_id: Some(session_key.to_string()),
+            ..crate::event_store::EventQuery::of_types(&["termination"])
+        };
         for path in paths {
-            let text = crate::event_store::journal_text_checked(
-                &path,
-                &crate::event_store::EventQuery::of_types(&["termination"]),
-            )
-            .map_err(|err| {
+            let text = crate::event_store::journal_text_checked(&path, &query).map_err(|err| {
                 LoopError::Journal(format!("could not read journal {}: {err}", path.display()))
             })?;
             match last_termination(&text, &path, session_key, true) {

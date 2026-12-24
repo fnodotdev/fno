@@ -33,23 +33,23 @@ demo_beat "fno agent session list"
 # bus; a peer with no live prompt reads it from its inbox. The door exits
 # 14 when it queued without a live injection - the cast shows that
 # honestly and the next beat proves the message landed.
-demo_beat 'fno agent mail send --from-name demo-scout demo-weaver "webhook retry design: five tries, doubling from two seconds"' || true
+demo_beat 'fno mail send --from-name demo-scout demo-weaver "webhook retry design: five tries, doubling from two seconds"' || true
 
 # 3. The recipient's inbox holds the message.
-demo_run INBOX 'fno agent mail unread -n '"$WEAVER"' -J'
+demo_run INBOX 'fno mail unread -n '"$WEAVER"' -J'
 MSG_ID="$(printf '%s' "$INBOX" | python3 -c 'import json,sys
 s = sys.stdin.read()
 print(json.loads(s[s.find("["):])[0]["id"])')"
 
 # 4. The reply, routed by the answered message's thread. Same exit-14
 # posture as the send.
-demo_beat "fno agent mail reply --to $MSG_ID --from demo-weaver \"landed: five tries from two seconds, then the dead-letter queue\"" || true
+demo_beat "fno mail reply --to $MSG_ID --from demo-weaver \"landed: five tries from two seconds, then the dead-letter queue\"" || true
 
 # 5. The asker's inbox now holds the reply, linked to its thread.
-demo_beat "fno agent mail unread -n $SCOUT"
+demo_beat "fno mail unread -n $SCOUT"
 
 # 6. The read cursor advances; the inbox empties.
-demo_beat "fno agent mail ack $MSG_ID -n $WEAVER"
-demo_beat "fno agent mail unread -n $WEAVER"
+demo_beat "fno mail ack $MSG_ID -n $WEAVER"
+demo_beat "fno mail unread -n $WEAVER"
 
 demo_note "send, unread, reply, ack: the receipt is the lesson - a message another agent acts on, not a notification that vanished."

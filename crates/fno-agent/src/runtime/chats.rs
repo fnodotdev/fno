@@ -1390,7 +1390,7 @@ fn ensure_ready_at(chats_dir: &Path, db: &Path, bus: &Path) -> Result<(), String
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// Show (the `fno agent mail show` read model; the door is run_chats "show")
+// Show (the `fno mail show` read model; the door is run_chats "show")
 // ---------------------------------------------------------------------------
 
 /// One show invocation's flags and the caller identity the privacy rule
@@ -1674,7 +1674,7 @@ pub const MAIL_READ_COMMAND: &str = "show";
 pub fn teach_line() -> String {
     format!(
         "mail: an `fmail-<id>` header in a delivered turn is unread mail on the bus; \
-         read it with `fno agent mail {MAIL_READ_COMMAND} <id>`"
+         read it with `fno mail {MAIL_READ_COMMAND} <id>`"
     )
 }
 

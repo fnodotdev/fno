@@ -171,7 +171,7 @@ fn is_spawn(entry: &Entry) -> bool {
         return true;
     }
     shell_command_segments(&entry.target).iter().any(|args| {
-        (args_start_with(args, &["fno", "agents", "spawn"])
+        (args_start_with(args, &["fno", "agent", "spawn"])
             || args_start_with(args, &["fno", "backlog", "advance"]))
             && !has_help_flag(args)
     })
@@ -191,7 +191,7 @@ fn args_start_with(args: &[String], expected: &[&str]) -> bool {
             .iter()
             .zip(expected)
             .enumerate()
-            .all(|(i, (arg, want))| arg == want || (i == 1 && *want == "agents" && arg == "agent"))
+            .all(|(i, (arg, want))| arg == want || (i == 1 && *want == "agent" && arg == "agents"))
 }
 
 fn has_help_flag(args: &[String]) -> bool {
@@ -273,7 +273,7 @@ fn shell_command_segments(command: &str) -> Vec<Vec<String>> {
 
 fn team_spawn_command(target: &str) -> bool {
     shell_command_segments(target).iter().any(|args| {
-        args_start_with(args, &["fno", "agents", "spawn"])
+        args_start_with(args, &["fno", "agent", "spawn"])
             && !has_help_flag(args)
             && args.iter().skip(3).any(|arg| {
                 arg == "--team"
@@ -288,11 +288,12 @@ fn team_spawn_command(target: &str) -> bool {
 fn team_read_or_grant_command(target: &str) -> bool {
     shell_command_segments(target).iter().any(|args| {
         !has_help_flag(args)
-            && (args_start_with(args, &["fno", "agents", "role"])
-                || args_start_with(args, &["fno", "agents", "org"])
-                // The deprecated group spelling rides its one-release window.
-                || args_start_with(args, &["fno", "agents", "hq"])
-                || args_start_with(args, &["fno", "agents", "whoami"]))
+            && (args_start_with(args, &["fno", "agent", "hq"])
+                || args_start_with(args, &["fno", "agent", "registry", "whoami"])
+                // The old spellings still run, so a transcript can hold them.
+                || args_start_with(args, &["fno", "agent", "role"])
+                || args_start_with(args, &["fno", "agent", "org"])
+                || args_start_with(args, &["fno", "agent", "whoami"]))
     })
 }
 
@@ -306,8 +307,11 @@ fn prwatch_probe_command(target: &str) -> bool {
 
 fn ruling_command(target: &str) -> bool {
     shell_command_segments(target).iter().any(|args| {
-        if args_start_with(args, &["fno", "agents", "mail", "send"]) {
-            return !args.iter().skip(4).any(|arg| {
+        // `fno agent mail send` still runs, so a transcript can hold it.
+        if args_start_with(args, &["fno", "mail", "send"])
+            || args_start_with(args, &["fno", "agent", "mail", "send"])
+        {
+            return !args.iter().skip(3).any(|arg| {
                 arg == "--help"
                     || arg == "-h"
                     || arg == "--to-self"

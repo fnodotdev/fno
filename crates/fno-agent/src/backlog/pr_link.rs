@@ -127,6 +127,13 @@ fn origin_read_allows_gh_fallback(rc: i32) -> bool {
 /// not named `origin`. None on every failure - the caller degrades to
 /// unscoped resolution, never a wrong stamp.
 pub fn resolve_current_repo_slug(cwd: Option<&str>) -> Option<String> {
+    let dir = cwd.map_or_else(std::env::current_dir, |cwd| Ok(cwd.into()));
+    let configured = dir
+        .ok()
+        .and_then(|dir| crate::paths::configured_origin_url(&dir));
+    if let Some(slug) = configured.and_then(|url| slug_from_remote(&url)) {
+        return Some(slug);
+    }
     let (rc, out) = run_slug_cmd(&["git", "remote", "get-url", "origin"], cwd);
     if rc == 0 {
         if let Some(slug) = slug_from_remote(out.trim()) {

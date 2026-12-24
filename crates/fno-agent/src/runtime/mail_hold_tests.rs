@@ -330,9 +330,7 @@ fn the_runner_sends_nothing_while_held_then_drains_once_and_deletes() {
         assert!(matches!(drain_parked_once(SID), DrainPoll::Sent));
         let logged = std::fs::read_to_string(&log).unwrap_or_default();
         assert!(
-            logged.contains("agents mail send")
-                && logged.contains(SID)
-                && logged.contains("/compact"),
+            logged.contains("mail send") && logged.contains(SID) && logged.contains("/compact"),
             "the replay went through the raw door: {logged:?}"
         );
         assert!(!pdir.join("1-test.txt").exists(), "the sent file is gone");

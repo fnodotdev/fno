@@ -1,5 +1,5 @@
 actionable: 2
- *mail                 2  -> fno agent mail list  (oldest 3h)
+ *mail                 2  -> fno mail list  (oldest 3h)
       fmail-1 from gavin: shim fix
       ... 1 more not shown
       source: bus

@@ -34,7 +34,7 @@ fn plugin_verdict((err, verdict): (Option<String>, Value)) -> Value {
         "detail": err.unwrap_or_else(|| "plugin-install codex --status: not a JSON object".into()),
         // The plugin install runs through the same binary, so it cannot be
         // the repair for a binary that did not answer.
-        "remedy": "fno doctor update --rust",
+        "remedy": "fno update --rust",
     })
 }
 
@@ -58,6 +58,14 @@ pub(crate) fn codex_app_server_report() -> Value {
         "present": present,
         "socket_path": socket_path.to_string_lossy(),
     });
+    if let (Some(note), Some(map)) = (
+        std::env::current_dir()
+            .ok()
+            .and_then(|cwd| fno_agent::codex_profile::doctor_note(&cwd)),
+        row.as_object_mut(),
+    ) {
+        map.insert("sandbox_note".into(), json!(note));
+    }
     if present {
         let login = fno_agent::codex_daemon_login::login();
         let lost = fno_agent::codex_daemon_login::report(&login);

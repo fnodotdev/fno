@@ -388,7 +388,9 @@ fn fold_transcript(
                     if entry.target.contains("fno do pr merge") {
                         fold.merges.push(json!({"ts": ts, "command": entry.target}));
                     }
-                    if entry.target.contains("agents spawn") && entry.target.contains("--name") {
+                    if crate::launch_record::names_fno_spawn(&entry.target)
+                        && entry.target.contains("--name")
+                    {
                         fold.spawns.push(json!({"ts": ts, "command": entry.target}));
                     }
                     if ["org checkin", "org term", "org done", "--team", "--promote"]
@@ -686,20 +688,17 @@ fn bound_counts<'a>(windows: impl IntoIterator<Item = &'a Window>) -> Value {
 /// end). A `merge_landed` (row ts) or `merged_outside_fno` (`merged_at`) in
 /// the interval counts unless its PR is on that freeze's `pin_prs`. An
 /// unreadable store answers `{"unmeasured": reason}`, never an empty list.
-fn freeze_merges(journal: &Path, start: &str, end: &str) -> Value {
+fn freeze_merges(cwd: &Path, start: &str, end: &str) -> Value {
     let (Some(start_ms), Some(end_ms)) = (
         timestamp_epoch(start).map(|s| (s * 1000.0) as i64),
         timestamp_epoch(end).map(|s| (s * 1000.0) as i64),
     ) else {
         return json!({"unmeasured": "the run has no readable span"});
     };
-    if !crate::event_store::store_path(journal).exists() {
-        return json!({"unmeasured": "the project journal has no event store"});
-    }
     // Freezes set before the run can still cover its merges: read every
     // freeze row, then only the merges inside the run.
-    let rows = match crate::event_store::query_events(
-        journal,
+    let rows = match crate::law_match::project_rows_in(
+        cwd,
         &crate::event_store::EventQuery::of_types(&["decision_span"]),
     ) {
         Ok(rows) => rows,
@@ -1073,7 +1072,7 @@ pub fn run(args: &[String]) -> i32 {
         let write_dir = match parsed.write.as_ref() {
             None => None,
             Some(Some(dir)) => Some(dir.clone()),
-            Some(None) => match default_eval_dir_for(&session, &checkins, &cwd) {
+            Some(None) => match default_eval_dir_for(&session, first_scope(&checkins), &cwd) {
                 Ok(dir) => Some(dir),
                 Err(error) => {
                     eprintln!("fno-agent intel --windows: {error}");
@@ -1106,11 +1105,7 @@ pub fn run(args: &[String]) -> i32 {
         };
         fold.checkins = checkins;
         fold.freeze_merges = match (fold.first_ts.as_deref(), fold.last_ts.as_deref()) {
-            (Some(start), Some(end)) => freeze_merges(
-                &crate::law_match::project_events_journal_in(&cwd),
-                start,
-                end,
-            ),
+            (Some(start), Some(end)) => freeze_merges(&cwd, start, end),
             _ => json!({"unmeasured": "the transcript has no timestamps"}),
         };
         fold.user_corrections = user_corrections(&fold);
@@ -1175,12 +1170,8 @@ fn print_text(report: &Value) {
     );
 }
 
-fn default_eval_dir_for(session: &str, checkins: &[Value], cwd: &Path) -> Result<PathBuf, String> {
-    let scope = checkins
-        .first()
-        .and_then(|row| row.pointer("/data/scope"))
-        .and_then(Value::as_str)
-        .unwrap_or("session");
+fn default_eval_dir_for(session: &str, scope: Option<&str>, cwd: &Path) -> Result<PathBuf, String> {
+    let scope = scope.unwrap_or("session");
     let first_scope = scope.split(',').next().unwrap_or(scope).trim();
     let tag = first_scope
         .rsplit('-')
@@ -1574,12 +1565,53 @@ pub struct Arm {
     checkins: Arc<Mutex<Option<CheckinCache>>>,
 }
 
-/// The check-in rows the last tick read, and the journals' committed seqs
-/// they were read at. A tick whose journals all hold the same seqs and no
-/// uningested bytes reuses the rows: no import, no write transaction.
+/// The check-in fold the last tick read, and the journals' committed seqs
+/// it was read at. A tick whose journals all hold the same seqs and no
+/// uningested bytes borrows the fold: no import, no write transaction.
 struct CheckinCache {
     seqs: Vec<(PathBuf, i64)>,
-    rows: Vec<Value>,
+    sessions: Arc<BTreeMap<String, CheckinSession>>,
+}
+
+/// What the arm reads from one lead's check-ins: the newest parsable stamp,
+/// and the scope its first check-in named.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct CheckinSession {
+    last_ts: Option<chrono::DateTime<chrono::Utc>>,
+    first_scope: Option<String>,
+}
+
+/// One entry per check-in holder, folded in journal order.
+pub(crate) fn fold_checkins(rows: &[Value]) -> BTreeMap<String, CheckinSession> {
+    let mut out: BTreeMap<String, CheckinSession> = BTreeMap::new();
+    for row in rows {
+        if row.pointer("/type").and_then(Value::as_str) != Some(crate::lead_history::LEAD_CHECKIN) {
+            continue;
+        }
+        let Some(session) = checkin_holder(row) else {
+            continue;
+        };
+        let ts = row
+            .pointer("/ts")
+            .and_then(Value::as_str)
+            .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
+            .map(|ts| ts.with_timezone(&chrono::Utc));
+        let seen = out
+            .entry(session.to_string())
+            .or_insert_with(|| CheckinSession {
+                last_ts: None,
+                first_scope: first_scope(std::slice::from_ref(row)).map(str::to_string),
+            });
+        seen.last_ts = seen.last_ts.max(ts);
+    }
+    out
+}
+
+fn first_scope(checkins: &[Value]) -> Option<&str> {
+    checkins
+        .first()
+        .and_then(|row| row.pointer("/data/scope"))
+        .and_then(Value::as_str)
 }
 
 /// Each journal's committed seq, or `None` when any journal has bytes the
@@ -1601,30 +1633,32 @@ fn checkin_seqs(journals: &[PathBuf]) -> Option<Vec<(PathBuf, i64)>> {
 
 /// The check-in rows across every journal, read again only when a journal
 /// moved since the cached read.
-fn checkin_rows(
+fn checkin_sessions(
     journals: &[PathBuf],
     cache: &Mutex<Option<CheckinCache>>,
-) -> Result<Vec<Value>, String> {
+) -> Result<Arc<BTreeMap<String, CheckinSession>>, String> {
     let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
     let seqs = checkin_seqs(journals);
     if let (Some(seqs), Some(hit)) = (&seqs, cache.as_ref()) {
         if *seqs == hit.seqs {
-            return Ok(hit.rows.clone());
+            return Ok(Arc::clone(&hit.sessions));
         }
     }
     let report = crate::lead_history::scan_scopes(journals, None)?;
-    let rows = report
-        .get("events")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let sessions = Arc::new(fold_checkins(
+        report
+            .pointer("/events")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default(),
+    ));
     // Read the seqs after the import, so the next tick compares against
     // what this read actually saw.
     *cache = checkin_seqs(journals).map(|seqs| CheckinCache {
         seqs,
-        rows: rows.clone(),
+        sessions: Arc::clone(&sessions),
     });
-    Ok(rows)
+    Ok(sessions)
 }
 
 pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
@@ -1674,7 +1708,8 @@ pub(crate) fn checkin_journals(home: &AgentsHome) -> Vec<PathBuf> {
     if let Ok(registry) = crate::state::load_registry(&home.registry_json()) {
         for entry in &registry.entries {
             let journal = crate::paths::space_dir(Path::new(&entry.cwd)).join("events.jsonl");
-            if journal.exists() && !journals.contains(&journal) {
+            let wrote = journal.exists() || crate::event_store::store_path(&journal).exists();
+            if wrote && !journals.contains(&journal) {
                 journals.push(journal);
             }
         }
@@ -1687,16 +1722,10 @@ fn run_arm(
     cache: &Mutex<Option<CheckinCache>>,
 ) -> (u64, Option<String>, String) {
     let now = chrono::Utc::now();
-    let rows = match checkin_rows(&checkin_journals(home), cache) {
-        Ok(rows) => rows,
+    let checkins = match checkin_sessions(&checkin_journals(home), cache) {
+        Ok(sessions) => sessions,
         Err(error) => return (0, Some("checkin_read_failed".into()), error),
     };
-    let checkins = rows
-        .into_iter()
-        .filter(|row| {
-            row.get("type").and_then(Value::as_str) == Some(crate::lead_history::LEAD_CHECKIN)
-        })
-        .collect::<Vec<_>>();
     let live = match crate::state::load_registry(&home.registry_json()) {
         Ok(registry) => registry
             .entries
@@ -1748,12 +1777,10 @@ fn run_arm(
             ));
             continue;
         };
-        let session_checkins = checkins
-            .iter()
-            .filter(|row| checkin_holder(row) == Some(session))
-            .cloned()
-            .collect::<Vec<_>>();
-        let root = match default_eval_dir_for(session, &session_checkins, &cwd) {
+        let scope = checkins
+            .get(session)
+            .and_then(|seen| seen.first_scope.as_deref());
+        let root = match default_eval_dir_for(session, scope, &cwd) {
             Ok(root) => root,
             Err(error) => {
                 last_failure = Some(("plans_directory_missing".into(), error));
@@ -1862,38 +1889,18 @@ fn session_has_eval(session: &str) -> Result<bool, String> {
 }
 
 pub(crate) fn due_sessions(
-    checkin_rows: &[Value],
+    checkins: &BTreeMap<String, CheckinSession>,
     live_sessions: &BTreeSet<String>,
     has_eval: impl Fn(&str) -> bool,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Vec<String> {
-    let mut last = HashMap::<String, chrono::DateTime<chrono::Utc>>::new();
-    for row in checkin_rows {
-        let Some(session) = checkin_holder(row) else {
-            continue;
-        };
-        let Some(ts) = row
-            .get("ts")
-            .and_then(Value::as_str)
-            .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
-            .map(|ts| ts.with_timezone(&chrono::Utc))
-        else {
-            continue;
-        };
-        last.entry(session.to_string())
-            .and_modify(|seen| {
-                if ts > *seen {
-                    *seen = ts;
-                }
-            })
-            .or_insert(ts);
-    }
     let cutoff = now - chrono::Duration::minutes(30);
-    let mut due = last
-        .into_iter()
-        .filter_map(|(session, ts)| {
-            (!live_sessions.contains(&session) && ts <= cutoff && !has_eval(&session))
-                .then_some((ts, session))
+    let mut due = checkins
+        .iter()
+        .filter_map(|(session, seen)| {
+            let ts = seen.last_ts?;
+            (!live_sessions.contains(session) && ts <= cutoff && !has_eval(session))
+                .then(|| (ts, session.clone()))
         })
         .collect::<Vec<_>>();
     due.sort_by(|a, b| b.0.cmp(&a.0));

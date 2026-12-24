@@ -1610,6 +1610,7 @@ fn row_query(params: &Value) -> Result<crate::backlog::RowQuery, StoreError> {
             .and_then(Value::as_bool)
             .unwrap_or(true),
         with_blockers: true,
+        raw: false,
     })
 }
 
@@ -1638,9 +1639,7 @@ fn query_entries(
 fn project_fields(rows: &mut [Value], fields: Option<&[String]>) {
     if let Some(fields) = fields {
         for row in rows {
-            if let Some(object) = row.as_object_mut() {
-                object.retain(|key, _| fields.contains(key));
-            }
+            super::keep_fields(row, fields);
         }
     }
 }

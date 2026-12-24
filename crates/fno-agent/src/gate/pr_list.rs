@@ -312,6 +312,12 @@ fn bind(rows: &mut [Value], graph: GraphRead) {
 }
 
 pub(crate) fn origin_slug(cwd: &Path, git_ceiling: Option<&Path>) -> Result<String, String> {
+    if git_ceiling.is_none() {
+        let configured = crate::paths::configured_origin_url(cwd);
+        if let Some(slug) = configured.and_then(|url| parse_origin_slug(&url)) {
+            return Ok(slug);
+        }
+    }
     let mut cmd = Command::new("git");
     cmd.args(["remote", "get-url", "origin"]).current_dir(cwd);
     if let Some(ceiling) = git_ceiling {

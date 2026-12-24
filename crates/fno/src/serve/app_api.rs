@@ -94,4 +94,7 @@ pub mod web_hq {
     pub use crate::web_hq::{Board, OpenQuestion};
 }
 
+pub mod claude_feed {
+    pub use crate::ui::claude_feed::*;
+}
 pub use crate::serve::gateway_dial;

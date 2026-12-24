@@ -236,61 +236,50 @@ head_sha="$(run_git rev-parse HEAD 2>/dev/null)" || {
 # delta and a global head-sha match then counts a foreign review. The branch
 # is what scopes the event to the PR that was reviewed.
 #
-# Record the branch's UPSTREAM short name only when it names a PR branch: a
-# spawned reviewer runs in its own worktree on a branch of its own (git
-# refuses two worktrees on one branch), and a reviewer worktree created from
-# the PR branch tracks it - so the upstream names the branch GitHub reports
-# as headRefName and the LOCAL name never would. But an fno AUTHOR worktree
-# is created off the repo's default branch and tracks IT until `push -u`
-# fires at PR create, so an upstream naming the BASE, not the PR, would
-# mis-scope every pre-push emit and kill the branch-arm carry this field
-# exists to preserve. The base is whatever `refs/remotes/origin/HEAD`
-# actually points at (round 3, PR 917: a literal `main` comparison recorded
-# `branch=develop` on every develop-based repo, scoping the author's
-# feature-branch attestation to a branch no PR would ever carry), falling
-# back to `main` only when the symbolic ref is unset - a fresh clone without
-# it behaves exactly as before. A detached HEAD names no branch at all:
+# The branch name follows one rule, owned by `fno do review read
+# --print-branch`: a reviewer worktree that sits at its upstream's tip records
+# the upstream short name (the PR's headRefName), and every other checkout
+# records its local name. The receipt keys on the same rule, so the receipt
+# and this event always name one branch.
+#
+# The base is the branch `fno do review read` measured
+# from (a literal `main` comparison recorded `branch=develop` on every
+# develop-based repo, scoping the author's feature-branch attestation to a
+# branch no PR would ever carry). It is never `refs/remotes/origin/HEAD`: a
+# clone made from another checkout points that ref at whatever branch the
+# checkout sat on, so a 2-file review was recorded as 216 files. The remote's
+# own default, then `main`, answer only when the reader does not: the script
+# can be newer than the installed fno. A detached HEAD names no branch at all:
 # refuse rather than record "" - the empty string is byte-identical to the
 # pre-branch-field backlog, so a live emit would mint a fresh legacy member
-# no later carry can scope. git rev-parse is local and free; do NOT reach
-# for `gh pr view` here - a network call on the emit path turns a review
-# receipt into something that fails when GitHub is slow.
-branch="$(run_git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
-if [[ -z "$branch" || "$branch" == "HEAD" ]]; then
-  echo "emit-attestation: detached HEAD names no PR branch (an empty branch field would read as a pre-branch-field event and never carry past a head move); no event emitted" >&2
+# no later carry can scope. A receipt for this head answers with no network
+# read. An unanswered base read never refuses the base below: the remote's
+# default, then `main`, answer. The branch read below refuses only for a
+# checkout at the tip of an upstream with another name, when no receipt and
+# no PR base answer.
+base="$(cd "${repo_root_target:-.}" && "${FNO:-fno}" do review read --base 2>/dev/null || true)"
+if [[ "$base" != origin/* || "$base" == *$'\n'* ]]; then
+  base="$(run_git ls-remote --symref origin HEAD 2>/dev/null | sed -n 's|^ref: refs/heads/\(.*\)[[:space:]]HEAD$|origin/\1|p' || true)"
+fi
+base="${base#origin/}"
+base="${base:-main}"
+# The branch comes from the one rule `fno do review read` keys its receipt on,
+# so the receipt and this event cannot name two branches. An fno older than
+# this script does not know the flag: refuse rather than guess a branch.
+branch_err="$(mktemp)"
+branch_rc=0
+branch="$(cd "${repo_root_target:-.}" && "${FNO:-fno}" do review read --print-branch 2>"$branch_err")" || branch_rc=$?
+if [[ "$branch_rc" == "2" ]] || grep -q 'takes only --base' "$branch_err" 2>/dev/null; then
+  rm -f "$branch_err"
+  echo "emit-attestation: the installed fno does not know \`fno do review read --print-branch\`; run \`fno update\`, then emit again. No event emitted" >&2
   exit 1
 fi
-base="$(run_git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)"
-base="${base#*/}"
-base="${base:-main}"
-upstream="$(run_git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)"
-# The upstream is the PR branch only when this checkout carries NO WORK OF ITS
-# OWN. That is what separates the two shapes, and the base name never was: an
-# author worktree tracking any branch other than origin/HEAD (origin/HEAD at
-# main, the worktree created off origin/develop) passes the name test and
-# recorded branch=develop - the round-3 `main`-literal bug relocated, since it
-# still loses the branch arm for the real PR AND puts the event in scope for
-# any PR whose headRefName is literally develop. A reviewer worktree sits AT
-# the PR branch tip it tracks, so `@{upstream}..HEAD` is empty; an author
-# worktree has commits ahead of whatever it tracks, which is precisely the
-# diff under review. Count the commits, do not guess from names.
-#
-# The name test stays as the second conjunct, and it is not redundant: a
-# just-created author worktree has zero commits yet, and without it that
-# worktree would record its BASE as the branch. Both must hold.
-#
-# Deliberately NOT `gh pr view --json baseRefName`. It costs a network call on
-# the emit path, which turns a review receipt into something that fails when
-# GitHub is slow, and it does not even close this bug: with a PR based on main
-# and a worktree tracking origin/develop, baseRefName is main, develop != main,
-# and the wrong name is recorded exactly as before.
-ahead=1
-if [[ -n "$upstream" ]]; then
-  ahead="$(run_git rev-list --count '@{upstream}..HEAD' 2>/dev/null || echo 1)"
+if [[ "$branch_rc" != "0" || -z "$branch" || "$branch" == *$'\n'* ]]; then
+  echo "emit-attestation: \`fno do review read --print-branch\` named no PR branch ($(head -1 "$branch_err" 2>/dev/null)); a detached HEAD names none. No event emitted" >&2
+  rm -f "$branch_err"
+  exit 1
 fi
-if [[ "$upstream" == */* && "${upstream#*/}" != "$base" && "$ahead" == "0" ]]; then
-  branch="${upstream#*/}"
-fi
+rm -f "$branch_err"
 
 # Shared resolution for BOTH exits below (the refusal and the emit): the actor
 # reads and the invocation id. Hoisted above the diff measurement so the
@@ -327,12 +316,17 @@ if [[ -z "$harness_session_id" || -z "$session_id" ]]; then
     read_manifest_fields "$space_manifest"
   fi
 fi
+# The hold registers at dispatch, before any receipt, under the checkout's
+# local name; a reviewer worktree's event names the PR branch. Read the
+# event's branch first, then the local name.
 local_branch="$(run_git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
 hold_json=""
-if [[ -n "$local_branch" ]]; then
-  hold_json="$("${FNO:-fno}" do pr review-hold metadata --branch "$local_branch" \
+for _hb in "$branch" "$local_branch"; do
+  [[ -n "$_hb" && "$_hb" != "HEAD" ]] || continue
+  hold_json="$("${FNO:-fno}" do pr review-hold metadata --branch "$_hb" \
     --repo "$repo_root" 2>/dev/null || true)"
-fi
+  [[ -n "$(printf '%s' "$hold_json" | jq -r '.metadata.invocation_id // empty' 2>/dev/null)" ]] && break
+done
 invocation_id="$(printf '%s' "$hold_json" \
   | jq -r '.metadata.invocation_id // empty' 2>/dev/null || true)"
 if [[ -z "$invocation_id" && -n "$harness_session_id" && "$harness_session_id" != "null" ]]; then
@@ -361,12 +355,12 @@ if [[ -n "$repo_root_target" ]]; then
   # checkout, whose space the caller-scoped list never scans: the claim list
   # resolves to the cwd's repo space. Read both and let the filter below pick
   # the live row this session holds.
-  claims_json="$("${FNO:-fno}" agents claim list --prefix review:branch: --json 2>/dev/null || true)"
-  target_claims_json="$(cd "$repo_root_target" && "${FNO:-fno}" agents claim list --prefix review:branch: --json 2>/dev/null || true)"
+  claims_json="$("${FNO:-fno}" agent claim list --prefix review:branch: --json 2>/dev/null || true)"
+  target_claims_json="$(cd "$repo_root_target" && "${FNO:-fno}" agent claim list --prefix review:branch: --json 2>/dev/null || true)"
   claims_json="$(printf '%s\n%s\n' "$claims_json" "$target_claims_json" \
     | jq -c -s 'add // []' 2>/dev/null || true)"
-  held_claim="$(printf '%s' "$claims_json" | jq -c --arg holder "review-session:$harness_session_id" --arg key "review:branch:$branch" --arg head "$head_sha" '
-    [ .[] | select(type == "object" and .holder == $holder and .key == $key
+  held_claim="$(printf '%s' "$claims_json" | jq -c --arg holder "review-session:$harness_session_id" --arg key "review:branch:$branch" --arg local_key "review:branch:$local_branch" --arg head "$head_sha" '
+    [ .[] | select(type == "object" and .holder == $holder and (.key == $key or .key == $local_key)
         and ((.expired // false) | not)
         and ((.metadata.head_sha // "") == $head)) ]
     | sort_by(.acquired_at // 0) | (.[-1] // empty)' 2>/dev/null || true)"
@@ -742,9 +736,9 @@ fi
 # one wedged the branch's merge lane for the full TTL under a receipt that said
 # "released".
 #
-# Both branch spellings, because they can differ. `branch` above is rewritten to
-# the upstream-derived name for a reviewer worktree, while the hook keys on the
-# local `rev-parse --abbrev-ref HEAD`. Releasing one name leaves the other held.
+# Both branch spellings, because they can differ. `branch` above is the PR
+# branch `--print-branch` names for a reviewer worktree, while the hook keys on
+# the local `rev-parse --abbrev-ref HEAD`. Releasing one name leaves the other held.
 # The ambient spelling joins only on a same-repo emit: a cross-repo emit must
 # not release a live hold on the caller's own branch from an unrelated review.
 #

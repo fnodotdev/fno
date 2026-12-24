@@ -388,3 +388,32 @@ fn query_runs_folds_two_carriers_to_the_newest_and_drops_a_covered_import() {
 
 mod coverage;
 mod observation;
+
+/// The suffix count answers from the store's type index: only `_refused`
+/// rows at or after the window start count, and a journal with no store
+/// answers `None` so the caller keeps its text read.
+#[test]
+fn count_type_suffix_since_counts_windowed_suffix_rows_and_none_without_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = dir.path().join("events.jsonl");
+    assert_eq!(count_type_suffix_since(&live, "_refused", 0).unwrap(), None);
+    let now = chrono::Utc::now();
+    let at = |hours: i64| {
+        (now - chrono::Duration::hours(hours)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+    append(
+        &live,
+        &[
+            json!({"ts": at(5), "type": "agent_stop_refused", "source": "daemon", "data": {}}),
+            json!({"ts": at(3), "type": "agent_stop_refused", "source": "daemon", "data": {}}),
+            json!({"ts": at(1), "type": "join_refused", "source": "agents", "data": {}}),
+            checkin(&at(1), "x-aaaa", "not a refusal"),
+        ],
+    );
+    sync(&live).unwrap();
+    let since = (now - chrono::Duration::hours(4)).timestamp_millis();
+    assert_eq!(
+        count_type_suffix_since(&live, "_refused", since).unwrap(),
+        Some(2)
+    );
+}

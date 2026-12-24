@@ -1,6 +1,6 @@
 //! Daemon-side `agent.logs` streaming handler (Category C /).
 //!
-//! Honors Locked Decision #5: `fno agent logs <name> --follow` for codex/gemini
+//! Honors Locked Decision #5: `fno agent session logs <name> --follow` for codex/gemini
 //! reuses the same WebSocket-upgrade transport `drive` established (Wave 4)
 //! rather than a bespoke stream. The client prints the initial `--tail` block
 //! itself (client-side file read, full parity with Python's one-shot path); this

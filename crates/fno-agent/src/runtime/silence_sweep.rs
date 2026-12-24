@@ -177,7 +177,7 @@ fn silent_seen() -> BTreeSet<String> {
     crate::fleet_state::silent_seen()
 }
 
-/// `fno agent sweep`, nested under the census action.
+/// `fno agent fleet sweep`, nested under the census action.
 pub fn run(args: &[String]) -> i32 {
     let mut json_out = false;
     let mut deadline: Option<i64> = None;
@@ -193,7 +193,7 @@ pub fn run(args: &[String]) -> i32 {
                 match args.get(index).and_then(|v| v.parse().ok()) {
                     Some(value) => deadline = Some(value),
                     None => {
-                        eprintln!("fno agent sweep: --deadline needs whole seconds");
+                        eprintln!("fno agent fleet sweep: --deadline needs whole seconds");
                         return 2;
                     }
                 }
@@ -203,13 +203,13 @@ pub fn run(args: &[String]) -> i32 {
                 match args.get(index).and_then(|v| v.parse().ok()) {
                     Some(value) => budget = value,
                     None => {
-                        eprintln!("fno agent sweep: --budget needs seconds");
+                        eprintln!("fno agent fleet sweep: --budget needs seconds");
                         return 2;
                     }
                 }
             }
             other => {
-                eprintln!("fno agent sweep: unknown argument {other}");
+                eprintln!("fno agent fleet sweep: unknown argument {other}");
                 return 2;
             }
         }

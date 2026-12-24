@@ -10,87 +10,132 @@ fn scratch_home(dir: &Path) -> (AgentsHome, PathBuf) {
     (home, cwd)
 }
 
+/// Questions, permission prompts, waiting sessions and reviews are all question
+/// rows, so one row stands for each of them here.
 #[test]
-fn unchanged_mark_serves_cached_items_without_refolding() {
+fn every_row_change_shows_on_the_next_poll() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let temp = tempfile::tempdir().unwrap();
     let (home, cwd) = scratch_home(temp.path());
-    let cache = NeedsCache::new();
-    let calls = std::cell::Cell::new(0);
-    let compute = || {
-        calls.set(calls.get() + 1);
-        (json!({"as_of": 1, "items": []}), None)
-    };
-
-    let (_, _, first_age) = cache.items(&home, &cwd, compute).unwrap();
-    let (_, _, second_age) = cache
-        .items(&home, &cwd, || {
-            calls.set(calls.get() + 1);
-            (json!({"as_of": 2, "items": []}), None)
-        })
-        .unwrap();
-
-    assert_eq!(first_age, 0);
-    assert!(second_age < ITEMS_CACHE_TTL.as_secs());
-    assert_eq!(calls.get(), 1, "unchanged inputs do not refold");
-}
-
-#[test]
-fn an_answer_row_changes_the_mark_and_recomputes_items() {
-    let temp = tempfile::tempdir().unwrap();
-    let (home, cwd) = scratch_home(temp.path());
-    let cache = NeedsCache::new();
-    let calls = std::cell::Cell::new(0);
-    let compute = || {
-        calls.set(calls.get() + 1);
-        (json!({"items": []}), None)
-    };
-    cache.items(&home, &cwd, compute).unwrap();
-
+    crate::paths::pin_test_claims_root(temp.path());
+    let root = home.root().parent().unwrap();
+    let _pins = ["FNO_HOME", "FNO_STATE_DIR"]
+        .map(|var| crate::claims::EnvVarGuard::set(var, root.to_str().unwrap()));
     let journal = crate::paths::space_dir(&cwd).join("events.jsonl");
-    crate::event_store::append_envelope(
-        &journal,
-        &json!({"ts":"2026-12-19T19:00:00Z","type":"attention_answer","source":"test","data":{"item_id":"q-1","sink":"test","authority":"sink"}}).to_string(),
-        None,
-    )
-    .unwrap();
-    cache
-        .items(&home, &cwd, || {
-            calls.set(calls.get() + 1);
-            (json!({"items": [{"id":"q-1","state":"answered"}]}), None)
-        })
-        .unwrap();
+    let log = |kind: &str, data: Value| {
+        let ts = chrono::Utc::now().to_rfc3339();
+        let row = json!({"ts": ts, "type": kind, "source": "test", "data": data});
+        crate::event_store::append_envelope(&journal, &row.to_string(), None).unwrap();
+    };
+    let done = |ids: &[&str]| {
+        let node = |id: &&str| json!({"id": id, "status": "done", "title": id, "completed_at": "2026-09-01T00:00:00Z"});
+        let rows: Vec<Value> = ids.iter().map(node).collect();
+        let graph = crate::org_board::graph_json_path(&cwd);
+        crate::graph_store::seed_rows(&graph, &rows).unwrap();
+    };
+    let cache = NeedsCache::new();
+    let reads = std::cell::Cell::new(0);
+    let poll = || {
+        let read = || {
+            reads.set(reads.get() + 1);
+            crate::gc_sweep::graph_snapshot::advisory(|| crate::needs::read_items(&home, &cwd))
+        };
+        let (answer, _) = cache.items(&home, &cwd, read).unwrap();
+        (answer, reads.get())
+    };
 
-    assert_eq!(calls.get(), 2, "a new answer invalidates the cached fold");
+    assert_eq!(poll().1, 1);
+    log(
+        "operator_question",
+        json!({"question_id": "q-1", "question": "Pick one", "ask": "pick", "node": "x-aaaa"}),
+    );
+    let (asked, count) = poll();
+    assert_eq!((asked.items.len(), count), (1, 2), "a new question");
+    assert!(!asked.items[0].settled);
+
+    log(
+        "control_plane_tick",
+        json!({"arm": "any", "scheduler": "daemon", "acted": 0, "interval_s": 60}),
+    );
+    done(&["x-bbbb"]);
+    assert_eq!(poll().1, 2, "another event and another node change no row");
+
+    done(&["x-bbbb", "x-aaaa"]);
+    let (settled, count) = poll();
+    assert_eq!(
+        (settled.items[0].settled, count),
+        (true, 3),
+        "its node closed"
+    );
+
+    let until = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+    log(
+        "operator_question_snoozed",
+        json!({"question_id": "q-1", "until": until}),
+    );
+    assert_eq!(poll().1, 4, "a snooze");
+
+    log(
+        "attention_answer",
+        json!({"item_id": "q-1", "sink": "test", "authority": "sink"}),
+    );
+    let (answered, count) = poll();
+    assert_eq!((answered.items[0].state.as_str(), count), ("answered", 5));
+
+    log("operator_question_closed", json!({"question_id": "q-1"}));
+    let (closed, count) = poll();
+    assert_eq!((closed.items.len(), count), (0, 6), "a close");
+
+    let notes = crate::escalation::dir(&cwd);
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(notes.join("held.md"), "# Held").unwrap();
+    assert_eq!(poll().1, 7, "a new escalation note");
+    assert_eq!(poll().1, 7, "no change since");
 }
 
 #[test]
-fn unreadable_items_are_not_cached() {
+fn an_unreadable_answer_or_one_with_an_expired_row_is_not_held() {
     let temp = tempfile::tempdir().unwrap();
     let (home, cwd) = scratch_home(temp.path());
-    let cache = NeedsCache::new();
-    let calls = std::cell::Cell::new(0);
-
-    let (payload, error, _) = cache
-        .items(&home, &cwd, || {
-            calls.set(calls.get() + 1);
-            (
-                json!({"sources": [{"store": "events.jsonl", "readable": false}]}),
-                Some("events.jsonl: permission denied".to_string()),
-            )
-        })
-        .unwrap();
+    let unreadable = ItemsRead {
+        sources: vec![crate::needs::SourceRead {
+            store: "events.jsonl".to_string(),
+            readable: false,
+            error: Some("permission denied".to_string()),
+        }],
+        ..Default::default()
+    };
+    let expired = ItemsRead {
+        answered: vec![crate::attention::Answered {
+            id: "q-1".to_string(),
+            title: String::new(),
+            asker: None,
+            answer: String::new(),
+            rung: None,
+            outcome: None,
+            at: String::new(),
+            until: 0,
+        }],
+        ..Default::default()
+    };
     assert_eq!(
-        payload["sources"][0]["store"], "events.jsonl",
-        "the failed answer keeps its unreadable source details"
+        unreadable.unreadable().as_deref(),
+        Some("events.jsonl: permission denied")
     );
-    assert_eq!(error.as_deref(), Some("events.jsonl: permission denied"));
-    assert!(cache
-        .items(&home, &cwd, || {
-            calls.set(calls.get() + 1);
-            (json!({"items": []}), None)
-        })
-        .is_ok());
-    assert_eq!(calls.get(), 2);
+    for read in [unreadable, expired] {
+        let cache = NeedsCache::new();
+        let reads = std::cell::Cell::new(0);
+        for _ in 0..2 {
+            let compute = || {
+                reads.set(reads.get() + 1);
+                read.clone()
+            };
+            cache.items(&home, &cwd, compute).unwrap();
+        }
+        assert_eq!(reads.get(), 2);
+    }
 }
 
 #[test]

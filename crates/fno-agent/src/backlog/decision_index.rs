@@ -542,7 +542,7 @@ pub fn read_store_rows_raw(graph: &Path, jsonl: &Path) -> Result<(Vec<Value>, us
 }
 
 /// The store read through the lifecycle derivation: the rows a Python
-/// `fno backlog decisions` call renders.
+/// `fno inbox decisions` call renders.
 pub fn read_store_live(graph: &Path, jsonl: &Path) -> Result<Index, String> {
     let (rows, damaged) = read_store_rows(graph, jsonl)?;
     let mut index = derive_rows(rows, damaged);
@@ -569,26 +569,84 @@ pub fn default_store_live() -> Result<Index, String> {
 /// keeps: the same rows survive, but the pass loads only this subject's
 /// nodes instead of every node a decision names. A per-tick caller (the PR
 /// wait's cache key) would otherwise hold a few hundred MB per read.
+///
+/// Most subjects have no ruling, and a store that never names one answers
+/// without parsing a row. That answer counts no damaged lines.
 pub fn default_store_live_for_subject(subject: &str) -> Option<Index> {
-    live_where(|s| s == subject)
-}
-
-/// `default_store_live_for_subject` matching the subject case-insensitively,
-/// the comparison the merge-freeze lift reads with.
-pub fn default_store_live_for_subject_ci(subject: &str) -> Option<Index> {
-    live_where(|s| s.eq_ignore_ascii_case(subject))
-}
-
-fn live_where(keep: impl Fn(&str) -> bool) -> Option<Index> {
     let graph = crate::graph_get::default_graph_path();
-    let (rows, damaged) = read_store_rows(&graph, &default_state_path("decisions.jsonl")).ok()?;
+    let jsonl = default_state_path("decisions.jsonl");
+    if store_names(&graph, &jsonl, subject) == Some(false) {
+        return Some(Index {
+            rows: Vec::new(),
+            damaged: 0,
+        });
+    }
+    live_where(&graph, &jsonl, |s| s == subject)
+}
+
+/// Whether the text of either store leg holds `subject`. None when the text
+/// cannot settle it: a leg is unreadable, both are absent, or JSON would
+/// escape the subject.
+fn store_names(graph: &Path, jsonl: &Path, subject: &str) -> Option<bool> {
+    let plain = |byte: u8| byte.is_ascii_graphic() && byte != b'"' && byte != b'\\';
+    if subject.is_empty() || !subject.bytes().all(plain) {
+        return None;
+    }
+    let db = crate::backlog::database_path(graph).exists();
+    let journal = jsonl.exists() || crate::event_store::store_path(jsonl).exists();
+    if !db && !journal {
+        return None;
+    }
+    if db
+        && crate::backlog::decisions::any_names(
+            &crate::backlog::read_connection(graph).ok()?,
+            subject,
+        )
+        .ok()?
+    {
+        return Some(true);
+    }
+    if !journal {
+        return Some(false);
+    }
+    crate::event_store::journal_text_checked(jsonl, &crate::event_store::EventQuery::of_types(&[]))
+        .ok()
+        .map(|text| text.contains(subject))
+}
+
+/// What the store says at a few subjects, compared case-insensitively. A
+/// retraction outlives the ruling it retired, so it has its own list.
+pub(crate) struct SubjectRows {
+    pub(crate) live: Index,
+    pub(crate) retractions: Vec<Value>,
+}
+
+/// Cut the store's rows to `subjects`.
+pub(crate) fn rows_at(rows: Vec<Value>, damaged: usize, subjects: &[&str]) -> SubjectRows {
+    let named = |row: &Value| {
+        row.get(de::SUBJECT)
+            .and_then(Value::as_str)
+            .is_some_and(|s| subjects.iter().any(|want| s.eq_ignore_ascii_case(want)))
+    };
+    let retractions = rows
+        .iter()
+        .filter(|row| crate::law_match::is_retraction_row(row) && named(row))
+        .cloned()
+        .collect();
+    let mut live = derive_rows(rows, damaged);
+    live.rows.retain(named);
+    SubjectRows { live, retractions }
+}
+
+fn live_where(graph: &Path, jsonl: &Path, keep: impl Fn(&str) -> bool) -> Option<Index> {
+    let (rows, damaged) = read_store_rows(graph, jsonl).ok()?;
     let mut index = derive_rows(rows, damaged);
     index.rows.retain(|row| {
         row.get("subject")
             .and_then(Value::as_str)
             .is_some_and(&keep)
     });
-    drop_expired(&mut index, &graph);
+    drop_expired(&mut index, graph);
     Some(index)
 }
 
@@ -658,6 +716,11 @@ pub fn read_live(path: &Path) -> Result<Index, String> {
 /// The authorities a write door may record. Every door checks this one list.
 pub const AUTHORITY_SOURCES: &[&str] = &["operator", "chat_attested", "role", "agent", "beastmode"];
 
+/// The authority of an answer that a program replayed from a page or a row a
+/// worker can write. Only the clear door records it, so no caller may claim
+/// it, and it lands in no lane a gate reads.
+pub const UNPROVEN: &str = "unproven";
+
 /// A stored authority read as its enum value. The old spellings of `role`
 /// live in the role migration table; any other value outside the enum reads
 /// empty, so it lands in no lane.
@@ -681,6 +744,7 @@ struct RowFacts<'a> {
     question_id: Option<&'a str>,
     #[serde(borrow)]
     subject: Option<&'a str>,
+    proven: Option<bool>,
 }
 
 impl<'a> RowFacts<'a> {
@@ -692,6 +756,9 @@ impl<'a> RowFacts<'a> {
 fn authority_in(raw: &str) -> &'static str {
     if crate::role_migration::is_legacy_role_authority(raw) {
         return "role";
+    }
+    if raw == UNPROVEN {
+        return UNPROVEN;
     }
     AUTHORITY_SOURCES
         .iter()
@@ -716,6 +783,47 @@ pub fn decision_lane(row: &Value) -> &'static str {
 /// coordination; neither is law.
 pub fn is_law(row: &Value) -> bool {
     decision_lane(row) == "user"
+}
+
+/// Mark an answer in the user's name with whether its door can prove it. One
+/// that waits for its number is written later from a queue in `db/`, so it
+/// carries no proof.
+pub(crate) fn stamp_proof(data: &mut serde_json::Map<String, Value>) {
+    let authority = data.get(de::AUTHORITY).and_then(Value::as_str);
+    if crate::trust_store::is_user(authority) && data.contains_key("question_id") {
+        let numbered = data.contains_key(de::DECISION_ID);
+        data.insert("proven".into(), json!(numbered));
+    }
+}
+
+/// What a listing prints beside the name on an answer that carries no proof.
+/// A row from before `proven` was recorded says so instead of reading as
+/// forged: many are the user's own, and the row cannot tell.
+pub fn proof_note(row: &Value) -> Option<&'static str> {
+    let facts = RowFacts::of(row);
+    if facts.question_id.is_none_or(|q| q.trim().is_empty()) {
+        return None;
+    }
+    match (facts.authority_source, facts.proven) {
+        (Some(UNPROVEN), _) => Some(UNPROVEN),
+        (Some("operator" | "chat_attested"), Some(false)) => Some(UNPROVEN),
+        (Some("operator" | "chat_attested"), None) => Some("before proof"),
+        _ => None,
+    }
+}
+
+/// Whether the row was recorded as an answer nobody proved.
+pub fn is_unproven(row: &Value) -> bool {
+    proof_note(row) == Some(UNPROVEN)
+}
+
+/// Whether a paired device gave the answer. Its `answer` grant is not a merge
+/// grant, so the answer is the user's own word and still grants no merge,
+/// lifts no hold, retracts no ruling and supersedes none.
+pub(crate) fn from_device(row: &Value) -> bool {
+    row.pointer("/attested_by")
+        .and_then(Value::as_str)
+        .is_some_and(|by| by.starts_with("device:"))
 }
 
 /// A law row that carries the user's own ruling: an operator row, or a
@@ -851,7 +959,11 @@ pub fn parse_expiry(spec: &str, subject: &str) -> Result<Value, SpecError> {
         ("node", "") if !subject.trim().is_empty() => {
             Ok(json!({"kind": "node", "node_id": subject.trim()}))
         }
-        ("node", id) if !id.is_empty() => Ok(json!({"kind": "node", "node_id": id})),
+        // Closure compares exact ids, so a display number resolves here.
+        ("node", id) if !id.is_empty() => {
+            let id = crate::numbers::resolve_node(id).unwrap_or_else(|| id.to_string());
+            Ok(json!({"kind": "node", "node_id": id}))
+        }
         ("pr", "") => pr_expiry_ref(Some(subject)).ok_or_else(|| {
             SpecError(format!(
                 "--expiry pr: the subject {subject:?} names no <owner>/<repo>#<n> PR"
@@ -970,21 +1082,7 @@ pub fn drop_expired(index: &mut Index, graph: &Path) {
         }
         let mut closed = std::collections::HashSet::new();
         for batch in ids.chunks(400) {
-            // Only the fields node_closure reads: a full row read loads every
-            // side table and each node's children, the cost every hook paid.
-            let query = crate::backlog::RowQuery {
-                filter: crate::backlog::api::NodeFilter {
-                    id_in: Some(batch.to_vec()),
-                    ..Default::default()
-                },
-                fields: Some(
-                    ["id", "completed_at", "superseded_by", "supersession"]
-                        .map(str::to_string)
-                        .to_vec(),
-                ),
-                ..Default::default()
-            };
-            let rows = crate::graph_store::read_rows_where(graph, &query).ok()?;
+            let rows = crate::graph_store::read_closure_rows(graph, batch).ok()?;
             closed.extend(closed_ids(&rows));
         }
         Some(closed)
@@ -1269,6 +1367,21 @@ mod tests {
             .filter_map(|r| r.get("decision_id").and_then(Value::as_str))
             .collect();
         assert_eq!(ids, vec!["d-aaaa0001", "d-bbbb0002", "d-ffff0006"]);
+        let graph = dir.path().join("graph.json");
+        assert_eq!(store_names(&graph, &path, "topic-a"), Some(true));
+        assert_eq!(store_names(&graph, &path, "topic-z"), Some(false));
+        assert_eq!(store_names(&graph, &path, "topic \"a\""), None);
+        assert_eq!(
+            store_names(&graph, &dir.path().join("none.jsonl"), "topic-a"),
+            None,
+            "a missing store is never read as no ruling"
+        );
+        // A new store imports the journal beside it, so this one stands alone.
+        let seeded = tempfile::tempdir().expect("tempdir");
+        let graph = seeded.path().join("graph.json");
+        crate::graph_store::seed_rows(&graph, &[]).expect("seeds the db leg");
+        assert_eq!(store_names(&graph, &path, "topic-a"), Some(true));
+        assert_eq!(store_names(&graph, &path, "topic-z"), Some(false));
     }
 
     #[test]
@@ -1378,7 +1491,8 @@ mod tests {
         fs::write(
             &archive,
             format!(
-                "{{\"type\":\"operator_decision\",\"ts\":\"2026-09-11T00:00:00Z\",\"data\":{{\"decision_id\":\"d-gone0002\",\"subject\":\"topic-gone\",\"decision\":\"Ruling.\",\"authority_source\":\"operator\"}}}}\n"
+                "{{\"type\":\"operator_decision\",\"ts\":\"2026-09-11T00:00:00Z\",\"data\":{{\"decision_id\":\"d-gone0002\",\"subject\":\"topic-gone\",\"decision\":\"Ruling.\",\"authority_source\":\"operator\"}}}}\n\
+                 {{\"type\":\"decision_retracted\",\"ts\":\"2026-09-12T00:00:00Z\",\"data\":{{\"retraction_id\":\"r-gone0002\",\"target_decision_id\":\"d-gone0002\",\"subject\":\"topic-gone\",\"authority_source\":\"operator\"}}}}\n"
             ),
         )
         .expect("writes");
@@ -1399,6 +1513,10 @@ mod tests {
             vec!["d-gone0002", "d-keep0001"],
             "the archive joins back"
         );
+        let gone = crate::backlog::decisions_cache::at_subjects_in(&graph, &jsonl, &["Topic-Gone"])
+            .expect("reads");
+        assert!(gone.live.rows.is_empty());
+        assert_eq!(gone.retractions.len(), 1, "an archived retraction counts");
     }
 
     #[test]

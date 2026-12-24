@@ -90,7 +90,7 @@ The container has no network. The guest serves an HTTP and CONNECT proxy on its 
 
 ## The transcript
 
-The guest tails the harness file (claude and codex) and flushes to EOF after the harness exits. The host writes one 0600 file per sandbox under `<agents home>/sandbox-transcripts/`, outside every harness store, and stops at 64 MiB with a marker line. The registry row names the file only in `sandbox_transcript`. `transcript_path` is never set for a sandbox, because its readers trust user turns, laws and account caps. `fno agent status --peek` and the truth probe read the new field and label it `origin=sandbox`. A sandbox row never joins an account's cap lane. Gemini, opencode and agy keep their host stdout tee.
+The guest tails the harness file (claude and codex) and flushes to EOF after the harness exits. The host writes one 0600 file per sandbox under `<agents home>/sandbox-transcripts/`, outside every harness store, and stops at 64 MiB with a marker line. The registry row names the file only in `sandbox_transcript`. `transcript_path` is never set for a sandbox, because its readers trust user turns, laws and account caps. `fno agent session status --peek` and the truth probe read the new field and label it `origin=sandbox`. A sandbox row never joins an account's cap lane. Gemini, opencode and agy keep their host stdout tee.
 
 ## The recipe
 

@@ -32,16 +32,7 @@ fn fno_bin() -> PathBuf {
 /// without spawning anything.
 fn argv(target: &str, from_name: &str, text: &str) -> Vec<OsString> {
     let mut out = vec![fno_bin().into_os_string()];
-    for part in [
-        "agents",
-        "mail",
-        "send",
-        "--from-name",
-        from_name,
-        "--",
-        target,
-        text,
-    ] {
+    for part in ["mail", "send", "--from-name", from_name, "--", target, text] {
         out.push(OsString::from(part));
     }
     out
@@ -123,7 +114,6 @@ mod tests {
         assert_eq!(
             tail,
             [
-                "agents",
                 "mail",
                 "send",
                 "--from-name",

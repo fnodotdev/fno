@@ -5,6 +5,7 @@
 //! on the merge_evidence reader plumbing and the gh_cache row store.
 
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -77,6 +78,61 @@ pub(crate) fn query_pr_merge_state(
         write_cache_row(pr, repo.as_deref(), cwd_path, &fresh, include_files);
     }
     Ok(fresh)
+}
+
+/// How long a PR number GitHub does not know stays unasked.
+const MISSING_TTL_S: u64 = 24 * 3600;
+
+/// [`query_pr_merge_state`] for the links every sweep asks for again: a
+/// number that is a real 404 is not asked again for a day. `answering` holds,
+/// for one sweep, whether each repo answers a read at all.
+pub(crate) fn query_owed_pr(
+    pr: i64,
+    repo: Option<&str>,
+    cwd: Option<&str>,
+    answering: &mut HashMap<String, bool>,
+) -> Result<PrMergeState, PrReadError> {
+    let ask = || query_pr_merge_state(pr, repo, cwd, true);
+    let cwd_path = Path::new(cwd.unwrap_or("."));
+    let (Some(repo), Some(root)) = (repo, gh_cache::rows_root(cwd_path)) else {
+        return ask();
+    };
+    let slug = pr_link::canonical_repo(cwd_path, repo);
+    unless_missing(&root, &slug, pr, gh_cache::now_secs(), ask, || {
+        *answering.entry(slug.clone()).or_insert_with(|| {
+            gh_api_json(
+                &format!("repos/{slug}/pulls?state=all&per_page=1"),
+                cwd_path,
+            )
+            .is_ok()
+        })
+    })
+}
+
+/// `ask`, unless this number answered 404 within [`MISSING_TTL_S`]. A 404 is
+/// kept only when the repo answers another read: without access GitHub gives
+/// the same 404 for a PR that exists.
+fn unless_missing(
+    root: &Path,
+    slug: &str,
+    pr: i64,
+    now: f64,
+    ask: impl FnOnce() -> Result<PrMergeState, PrReadError>,
+    repo_answers: impl FnOnce() -> bool,
+) -> Result<PrMergeState, PrReadError> {
+    const KIND: &str = "missing";
+    let key = Some(pr as u64);
+    let row = gh_cache::read_row(root, KIND, slug, key, Some(MISSING_TTL_S), now);
+    if let Some(message) = row.pointer("/row/message").and_then(Value::as_str) {
+        return Err(PrReadError::new(message, "not_found"));
+    }
+    let answer = ask();
+    if let Err(e) = &answer {
+        if e.kind == "not_found" && e.message.contains("(HTTP 404)") && repo_answers() {
+            gh_cache::write_row(root, KIND, slug, key, &json!({"message": e.message}));
+        }
+    }
+    answer
 }
 
 /// The gh-cache hit: `{"info": {...}, "files": [...]?}` with a string
@@ -304,7 +360,11 @@ fn read_info(pr: i64, repo: Option<&str>, cwd: &Path) -> Result<Value, PrReadErr
 
 /// The production files seam: every changed-file path from the paginated
 /// REST files endpoint.
-fn read_files(pr: i64, repo: Option<&str>, cwd: &Path) -> Result<Vec<String>, PrReadError> {
+pub(crate) fn read_files(
+    pr: i64,
+    repo: Option<&str>,
+    cwd: &Path,
+) -> Result<Vec<String>, PrReadError> {
     let slug = repo_slug_or_err(repo, cwd)?;
     paginate_files(|page| {
         let path = format!("repos/{slug}/pulls/{pr}/files?per_page={FILES_PAGE_SIZE}&page={page}");

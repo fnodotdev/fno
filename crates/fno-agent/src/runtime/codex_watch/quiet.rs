@@ -713,7 +713,7 @@ fn condensed(out: &str, error: &str) -> String {
 fn resume_argv<'a>(sid: &'a str, text: &'a str) -> [&'a str; 9] {
     [
         "fno",
-        "agents",
+        "agent",
         "session",
         "resume",
         sid,
@@ -729,7 +729,6 @@ fn help(entry: &RegistryEntry, scope: &str, node: &str, reason: &str) -> Result<
     let (code, out, error) = command(
         &[
             "fno",
-            "agents",
             "mail",
             "send",
             "--from-name",
@@ -793,7 +792,6 @@ fn send_recovery(entry: &RegistryEntry, sid: &str, text: &str) -> Result<(), Str
     let (code, out, error) = command(
         &[
             "fno",
-            "agents",
             "mail",
             "send",
             "--from-name",
@@ -915,13 +913,8 @@ fn salvage(
     };
     let head = run(&["rev-parse", "HEAD"])?.trim().to_string();
     run(&["read-tree", "HEAD"])?;
-    run(&["add", "--update"])?;
-    let untracked = run(&["ls-files", "--others", "--exclude-standard", "-z"])?;
-    let mut add = vec!["add", "--"];
-    add.extend(untracked.split('\0').filter(|name| !name.is_empty()));
-    if add.len() > 2 {
-        run(&add)?;
-    }
+    let staged = crate::gate::wip_stage::stage(&tree, Some(&index_path))
+        .ok_or_else(|| "git could not stage the unfinished files".to_string())?;
     let tree = run(&["write-tree"])?.trim().to_string();
     let commit = run(&[
         "commit-tree",
@@ -941,7 +934,10 @@ fn salvage(
         "0000000000000000000000000000000000000000",
     ])?;
     Ok(format!(
-        "salvaged {branch} at {commit}; original index and worktree preserved"
+        "salvaged {branch} at {commit}; original index and worktree preserved{}",
+        staged
+            .left_out
+            .map_or(String::new(), |note| format!(". {note}"))
     ))
 }
 
@@ -1041,6 +1037,9 @@ struct QuietPass<'a> {
     home: &'a AgentsHome,
     rows: &'a [Value],
     rulings: Vec<Value>,
+    /// Each ruling number's node, resolved once per pass. A miss is asked
+    /// again: a store that failed to answer once must not unpark every seat.
+    numbers: std::cell::RefCell<std::collections::HashMap<String, String>>,
     help_parks: std::collections::HashMap<String, (i64, String)>,
     now: i64,
     claude_home: crate::claude_ask::ClaudeHome,
@@ -1062,7 +1061,7 @@ struct QuietPass<'a> {
 impl<'a> QuietPass<'a> {
     fn new(home: &'a AgentsHome, rows: &'a [Value]) -> Result<Self, QuietActionError> {
         // The live rulings the decisions surface renders, loaded once per tick:
-        // the park gate reads the same set `fno backlog decisions` shows.
+        // the park gate reads the same set `fno inbox decisions` shows.
         let rulings = crate::decision_index::default_store_live()
             .map(|index| index.rows)
             .unwrap_or_default();
@@ -1102,6 +1101,7 @@ impl<'a> QuietPass<'a> {
             home,
             rows,
             rulings,
+            numbers: Default::default(),
             help_parks,
             now,
             claude_home,
@@ -1152,6 +1152,16 @@ impl<'a> QuietPass<'a> {
             node,
             sid,
             rulings: &self.rulings,
+            resolve: &|token| {
+                if let Some(node) = self.numbers.borrow().get(token) {
+                    return Some(node.clone());
+                }
+                let node = crate::numbers::resolve_node(token)?;
+                self.numbers
+                    .borrow_mut()
+                    .insert(token.to_string(), node.clone());
+                Some(node)
+            },
             settle_watches: &self.settle_watches,
             watches: &self.watches,
             person_parks: &self.person_parks,
@@ -1451,6 +1461,7 @@ struct QuietGuards<'a> {
     node: &'a str,
     sid: &'a str,
     rulings: &'a [Value],
+    resolve: &'a dyn Fn(&str) -> Option<String>,
     settle_watches: &'a [super::SettleWatch],
     watches: &'a [crate::watch_expiry::Evidence],
     person_parks: &'a std::collections::HashSet<String>,
@@ -1464,6 +1475,7 @@ impl QuietGuards<'_> {
             node,
             sid,
             rulings,
+            resolve,
             settle_watches,
             watches,
             person_parks,
@@ -1480,11 +1492,12 @@ impl QuietGuards<'_> {
         // decides when the work resumes. A closed node keeps its
         // stop-and-free-seat ritual.
         if closed.is_none()
-            && crate::gc::paused_reason(
+            && crate::gc::paused_reason_with(
                 node,
                 field("status").unwrap_or(""),
                 field("project"),
                 rulings,
+                resolve,
             )
             .is_some()
         {
@@ -1590,7 +1603,7 @@ fn perform_quiet_action(
             }
         }
         Action::Stop(why) => {
-            let (code, out, error) = command(&["fno", "agents", "stop", sid], &entry.cwd);
+            let (code, out, error) = command(&["fno", "agent", "session", "stop", sid], &entry.cwd);
             episode.escalated = true;
             let receipt = crate::attention_arm::last_line(if code == 0 { &out } else { &error });
             emitter
@@ -1648,7 +1661,6 @@ fn nudge_worker(context: QuietAction<'_>, stage: u8) -> Result<(), QuietActionEr
     let (code, out, error) = command(
         &[
             "fno",
-            "agents",
             "mail",
             "send",
             "--from-name",

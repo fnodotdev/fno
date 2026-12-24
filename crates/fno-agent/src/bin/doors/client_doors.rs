@@ -77,7 +77,7 @@ async fn status_door(rest: &[String]) -> i32 {
 }
 
 /// Which leaf the first `status` argument names. d-fe66560a makes the action
-/// list shrink-only, so the /fno-me join (`fno agent register ...` arrives as
+/// list shrink-only, so the /fno-me join (`fno agent registry register ...` arrives as
 /// `status --register ...`), the name, whoami, registry-repair and heal-token
 /// leaves ride `status` as arguments, daemon-free like registry-json.
 fn status_leaf(rest: &[String]) -> Option<i32> {
@@ -103,7 +103,7 @@ fn status_leaf(rest: &[String]) -> Option<i32> {
 }
 
 /// Which read a flag anywhere in the `status` argv selects. The Python router
-/// rewrites `fno agent capabilities <h> ...` into
+/// rewrites `fno agent admit capabilities <h> ...` into
 /// `fno-agent status --capabilities <h> ...`; the notify port's two ops ride
 /// the same way (`fno doctor event fanout tick` execs `status --fanout`, and
 /// scripts/lib/wake-signals.sh execs `status --wake-signals`). With no flag
@@ -150,7 +150,7 @@ fn without_flag(rest: &[String], flag: &str) -> Vec<String> {
 /// Which mail, relay or naming door answers this command, daemon-free.
 async fn mail_and_relay_doors(command: &str, args: &[String]) -> Option<i32> {
     let rest = args.get(1..).unwrap_or(&[]);
-    // `mail-inject`: the one-shot live-delivery command `fno agent mail send` calls
+    // `mail-inject`: the one-shot live-delivery command `fno mail send` calls
     // to inject a turn into a live `claude --bg` session. Binary-direct, not
     // routable (the `matches!` shape hides it from the parity guard); it connects
     // to an existing daemon and never lazy-starts one.
@@ -580,7 +580,7 @@ fn target_and_merge_doors(command: &str, args: &[String]) -> Option<i32> {
         return Some(fno_agent::mail_threads::run_mail_threads(rest));
     }
 
-    // `update-journal`: the `fno doctor update` lifecycle's one Rust door
+    // `update-journal`: the `fno update` lifecycle's one Rust door
     // (see update_journal.rs doc). Direct dispatch, no daemon RPC: the
     // lifecycle rows land even when the daemon is wedged, which is the
     // failure the node exists to name. Never registered in
@@ -669,7 +669,7 @@ fn spawn_policy_and_lead_doors(command: &str, args: &[String]) -> Option<i32> {
     }
 
     // `release-notes`: the update modal's PR-grouped release notes (see
-    // release_notes.rs). Python's `fno doctor update --check` resolver calls
+    // release_notes.rs). Python's `fno update --check` resolver calls
     // it through the command seam; it answers `{"notes": null}` on any git
     // failure rather than refusing - the payload never blocks on it.
     if command == "release-notes" {
@@ -794,7 +794,7 @@ fn fleet_read_doors(command: &str, args: &[String]) -> Option<i32> {
     if command == "stalls" {
         return Some(fno_agent::stalls::run_stalls(rest));
     }
-    // `lead-rundown`: the lead ledger page for `fno agent lead ledger`.
+    // `lead-rundown`: the lead ledger page for `fno agent hq chart ledger`.
     // Same split as lead-history: Python resolves the org and the paths,
     // the native side owns the page assembly, and the fold's scope_nodes ride
     // in the org JSON, so the page cannot disagree with the org.

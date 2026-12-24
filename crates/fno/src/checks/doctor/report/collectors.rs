@@ -107,6 +107,10 @@ impl Report {
             );
             map.insert("launch_agents".into(), launch_agent_failures());
             map.insert("disk_free".into(), disk_free_report());
+            map.insert(
+                "build_cap".into(),
+                json!(fno_agent::cargo_build_owners::cap_warning()),
+            );
             map.insert("git_version".into(), git_version_report());
             let plugin_cache = plugin_cache_report(&probes);
             let armed_manifests = auto_merge_armed_manifests();
@@ -708,6 +712,11 @@ pub(crate) fn project_events_path() -> PathBuf {
         return PathBuf::from(pin);
     }
     space_dir().join("events.jsonl")
+}
+
+/// The agents home's journal: the daemon's rows and the mail receipts.
+pub(crate) fn agents_events_path() -> PathBuf {
+    crate::agents_view::runtime_home().join("events.jsonl")
 }
 
 /// `fno.paths.global_events_json()`: the retired root journal family's

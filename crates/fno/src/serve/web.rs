@@ -2224,7 +2224,7 @@ fn start_team_republish(out: &Path) {
     tokio::spawn(async move {
         let fno = std::env::current_exe().unwrap_or_else(|_| "fno".into());
         let mut cmd = crate::process_admission::tokio_command(&fno);
-        cmd.args(["agents", "hq", "chart", "rundown", "--out"])
+        cmd.args(["agent", "hq", "chart", "rundown", "--out"])
             .arg(&out);
         cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
