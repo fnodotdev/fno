@@ -217,7 +217,7 @@ seed_echo_agent() {
     local sbx="$1" repo="$2"
     mkdir -p "$sbx/.fno/agents"
     local row
-    row="$(printf '{"name":"echo","status":"live","cwd":"%s","created_at":"2026-12-24T00:00:00Z","session_id":"echo-sess","harness":"claude","harness_session_id":"echo-sess","aliases":["echo"]}' "$repo")"
+    row="$(printf '{"name":"echo","status":"live","cwd":"%s","log_path":"%s/echo.log","created_at":"2026-12-24T00:00:00Z","session_id":"echo-sess","harness":"claude","harness_session_id":"echo-sess","aliases":["echo"]}' "$repo" "$sbx")"
     printf '{"schema_version":26,"agents":[%s]}\n' "$row" \
         | REGISTRY_SEED_BIN="$AGENTS_BIN" registry_seed "$sbx/.fno/agents/registry.json"
 }
