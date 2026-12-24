@@ -2110,18 +2110,14 @@ fn policy_cwd() -> std::path::PathBuf {
 /// role-grant subjects above, that refusal was the only other thing
 /// stopping a first role grant with no words of the user at all. This gate
 /// reads no autonomy mode, so it holds in every mode, yolo included.
-fn role_grant_quote_gate(
-    subject: &str,
-    authority: &str,
-    quote: Option<&str>,
-) -> Result<(), String> {
+fn role_grant_quote_gate(subject: &str, authority: &str, quote: Option<&str>) -> Option<String> {
     if authority != "chat_attested" || !decision_index::is_role_grant_subject(subject) {
-        return Ok(());
+        return None;
     }
     if quote.is_some_and(|q| !q.trim().is_empty()) {
-        return Ok(());
+        return None;
     }
-    Err(
+    Some(
         "a role grant needs the user's own words: pass --quote \"<the user's words>\". A \
          role-grant subject records no chat-attested row without one, whatever autonomy.mode \
          reads."
@@ -2202,7 +2198,7 @@ fn record_door_preflight(args: &[String], stdin_text: &str) -> Result<(RecordDoo
 /// sweep. `authority` is the RESOLVED caller lane (chat_attested | operator).
 pub(crate) fn record_door_write(door: RecordDoor, decision: String, caller: &Caller) -> i32 {
     let authority = caller.authority.as_str();
-    if let Err(message) = role_grant_quote_gate(&door.subject, authority, door.quote.as_deref()) {
+    if let Some(message) = role_grant_quote_gate(&door.subject, authority, door.quote.as_deref()) {
         return door_refuse(&message);
     }
     // This door states no end, and an install hold needs one.
