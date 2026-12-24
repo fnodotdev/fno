@@ -234,6 +234,12 @@ impl Fake {
                 if row_key(&market) == market_name && !drop_source {
                     row["marketplaceSource"] = market["marketplaceSource"].clone();
                 }
+                // Real Codex swaps an already-installed copy in place (two
+                // renames); it never ends up with two registry rows for
+                // the same plugin id just because `add` ran with no
+                // preceding `remove` (the exact case a market_ok refresh
+                // now takes).
+                reg.plugins.retain(|row| row["pluginId"] != *id);
                 reg.plugins.push(row);
                 ran(0, json!({}), "")
             }
