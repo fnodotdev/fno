@@ -2218,7 +2218,7 @@ pub(crate) async fn load_saved_thread(
         .unwrap_or(Err("timeout"))?;
     loaded();
     let watch = async { while let Some(Ok(_)) = stream.next().await {} };
-    let _ = tokio::time::timeout(ATTACH_HOLD, watch).await;
+    tokio::time::timeout(ATTACH_HOLD, watch).await.ok();
     Ok(())
 }
 
