@@ -53,8 +53,8 @@ setup_repo() { # $1 = plan_path_kind (file|dir|missing)
 
 run_hook() { # $1 = repo (cwd), echoes the hook's stdout
     # CLAUDE_CODE_SESSION_ID pinned to the event's own sid: the resolver now
-    # checks the two against each other (x-9141), so the ambient session this
-    # suite itself runs inside must not leak in and read as a conflict.
+    # checks the two against each other, so the ambient session this suite
+    # itself runs inside must not leak in and read as a conflict.
     (cd "$1" && printf '{"source":"compact","session_id":"%s"}' "$SID" \
         | CLAUDE_PLUGIN_ROOT="$REPO_ROOT" CLAUDE_CODE_SESSION_ID="$SID" bash "$TARGET_HOOK" 2>/dev/null)
 }

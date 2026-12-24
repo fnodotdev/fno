@@ -5,10 +5,10 @@
 # which session id a post-compaction hook attaches to. Verifies: an event sid
 # with no env marker to check it against still resolves; an event sid that
 # AGREES with its harness env marker resolves; an event sid that CONFLICTS
-# with its harness env marker attaches nothing (x-9141: two live incidents
-# where the event named a different, healthy session while the env marker
-# named the right one the whole time - trusting the event unconditionally
-# is the defect); the transcript basename fallback holds; one codex id
+# with its harness env marker attaches nothing - two live incidents showed
+# the event naming a different, healthy session while the env marker named
+# the right one the whole time, so trusting the event unconditionally was
+# the defect; the transcript basename fallback holds; one codex id
 # (either marker, or both agreeing) resolves; two DIFFERENT ids of one family
 # resolve to NOTHING (the same degrade the identity resolvers enforce) instead
 # of the table-first guess; the no-harness generic branch applies the same
@@ -63,8 +63,8 @@ OUT="$(clean_env; FNO_PLATFORM=claude CLAUDE_CODE_SESSION_ID=same-id resolve_sid
 [[ "$OUT" == "same-id" ]] && pass "event sid agrees with env marker" || fail "event/env agree: got '$OUT'"
 
 # 1c. An explicit event sid CONFLICTING with its harness env marker attaches
-# nothing - never the event's guess, never the env's. x-9141: the event named
-# a different live session twice while the env marker was right both times.
+# nothing - never the event's guess, never the env's. Two live incidents had
+# the event name a different live session while the env marker was right.
 OUT="$(clean_env; CODEX_THREAD_ID=env-id resolve_sid event-id '')"
 [[ -z "$OUT" ]] && pass "event sid vs conflicting env marker: attaches nothing" || fail "event/env conflict: got '$OUT'"
 

@@ -533,7 +533,7 @@ fn context_run_leg(args: &[String]) -> i32 {
     let cache_dir = context_cache_dir(&env_nonempty);
     // A failed mkdir fails the write that needs it.
     std::fs::create_dir_all(&cache_dir).ok();
-    let key = cwd_key(&super::cwd());
+    let key = cwd_key(&super::cwd(), &session_cache_key(&env_nonempty, &raw));
     let cache = cache_dir.join(format!("{key}-{group}.json"));
 
     // A cache written within the TTL replays the previous pass's output;
@@ -634,17 +634,46 @@ fn context_cache_dir(env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
     PathBuf::from(xdg).join("fno/context")
 }
 
-/// The per-project cache key: the first 16 hex of the sha256 of
-/// `pwd -P` and its newline, as the shell pass keyed it.
-fn cwd_key(cwd: &Path) -> String {
+/// The per-project, per-session cache key: the first 16 hex of the sha256 of
+/// `pwd -P`, a session discriminator, and their newlines. Cwd alone used to
+/// mean two sessions sharing one cwd replayed each other's cached answer,
+/// including identity-bearing content like a lead's "You are still the
+/// lead" block - a cache HIT never runs the producer, so the resolver's own
+/// fail-closed check never gets a chance to fire.
+fn cwd_key(cwd: &Path, session: &str) -> String {
     let real = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let mut line = real.as_os_str().as_bytes().to_vec();
+    line.push(b'\n');
+    line.extend_from_slice(session.as_bytes());
     line.push(b'\n');
     Sha256::digest(&line)
         .iter()
         .take(8)
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// The session discriminator folded into the cache key. Event sid first
+/// (`Payload::reader` also catches a subagent), then the harness env
+/// marker, matching `harness_session`'s own fallback order. Never empty: an
+/// unresolvable identity gets its own one-shot bucket (a pid-keyed marker)
+/// rather than the one shared slot every unidentifiable caller would
+/// otherwise collide in.
+fn session_cache_key(env: &dyn Fn(&str) -> Option<String>, raw: &str) -> String {
+    let payload = Payload::parse(raw);
+    if let Some(reader) = payload.reader() {
+        return reader;
+    }
+    for key in [
+        "CLAUDE_CODE_SESSION_ID",
+        "CODEX_THREAD_ID",
+        "CODEX_SESSION_ID",
+    ] {
+        if let Some(v) = env(key).filter(|v| !v.is_empty()) {
+            return v;
+        }
+    }
+    format!("unknown-{}", std::process::id())
 }
 
 // ---------------------------------------------------------------------------

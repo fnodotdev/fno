@@ -217,3 +217,47 @@ fn bootstrap_reason_names_a_foreign_manager_or_lost_dns_and_is_silent_when_healt
     assert_eq!(bootstrap_reason("Aqua\n", dns_ok), None);
     assert_eq!(bootstrap_reason("", dns_ok), None);
 }
+
+#[test]
+fn cwd_key_differs_by_session_so_two_sessions_never_share_one_cache_entry() {
+    let here = std::env::current_dir().unwrap();
+    let a = cwd_key(&here, "session-a");
+    let b = cwd_key(&here, "session-b");
+    assert_ne!(
+        a, b,
+        "two sessions at the same cwd must never collide on one cache key"
+    );
+    assert_eq!(
+        cwd_key(&here, "session-a"),
+        a,
+        "the same cwd and session must be stable across calls"
+    );
+}
+
+#[test]
+fn session_cache_key_prefers_the_event_sid_then_env_then_a_unique_marker() {
+    let with = |pairs: &[(&str, &str)]| {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |k: &str| map.get(k).cloned()
+    };
+    // The event names a session: that wins over any env marker, same as the
+    // reader-resolution `.reader()` already enforces.
+    let env = with(&[("CLAUDE_CODE_SESSION_ID", "env-id")]);
+    assert_eq!(
+        session_cache_key(&env, r#"{"session_id":"event-id"}"#),
+        "event-id"
+    );
+    // No event sid: the harness env marker answers.
+    let env = with(&[("CLAUDE_CODE_SESSION_ID", "env-id")]);
+    assert_eq!(session_cache_key(&env, "{}"), "env-id");
+    // Neither present: a pid-keyed marker, never a fixed shared string -
+    // this process's own hook invocation is the only thing this call can
+    // use to avoid colliding with a DIFFERENT, equally unresolvable caller
+    // (a different OS process, hence a different pid, per real invocation).
+    let no_env = with(&[]);
+    let unresolved = session_cache_key(&no_env, "not json at all");
+    assert_eq!(unresolved, format!("unknown-{}", std::process::id()));
+}

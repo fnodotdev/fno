@@ -89,8 +89,8 @@ UNPROMOTED_ROW='{"session_id":"'"$SID"'","harness_session_id":"full-'"$SID"'","n
 
 run_lead() { # $1 = event JSON ; FNO_PLATFORM env selects the lane
   # CLAUDE_CODE_SESSION_ID now gets checked against the event, not just
-  # fallen back to (x-9141), so a case with no deliberate conflict must pin
-  # it to the event's own session_id rather than let the CALLER's ambient
+  # fallen back to, so a case with no deliberate conflict must pin it to
+  # the event's own session_id rather than let the CALLER's ambient
   # env (this very test, run inside a real claude session) leak in and read
   # as a conflict. A case that WANTS a conflict sets it explicitly and calls
   # bash "$LEAD" directly, bypassing this helper (see "two leads" below).
@@ -288,8 +288,8 @@ OUT="$(printf '%s' '{"source":"compact","session_id":"wcccccc0-0000"}' \
 [[ $RC -eq 0 && -z "$OUT" ]] && pass "role-less session beside leads: no lead block" \
   || fail "role-less rc=$RC out=${OUT:0:300}"
 
-# 9c. x-9141: the event names one lead while the env marker names ANOTHER
-#     live lead (not a stale/unset env - a different session's own id). Two
+# 9c. The event names one lead while the env marker names ANOTHER live
+#     lead (not a stale/unset env - a different session's own id). Two
 #     real incidents (2026-12-24) showed this exact shape attach a lead
 #     block to the wrong session's role and scope. Resolve to nothing - the
 #     same fail-closed answer a marker-vs-marker conflict already gets.
