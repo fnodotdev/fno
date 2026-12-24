@@ -177,6 +177,17 @@ impl Stage {
         RouteFields::of(&registry_row(&self.home, SID).unwrap())
     }
 
+    /// The names of this session's own route files.
+    fn own_files(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.dir.path().join("routes"))
+            .unwrap()
+            .map(|file| file.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("session-"))
+            .collect();
+        names.sort();
+        names
+    }
+
     /// The calls that change something, in order.
     fn calls(&self) -> Vec<String> {
         std::fs::read_to_string(self.dir.path().join("stub/log"))
@@ -191,7 +202,6 @@ impl Stage {
 #[test]
 fn a_reroute_moves_the_session_and_keeps_its_launch_flags() {
     let stage = Stage::new();
-    let old_bytes = std::fs::read(&stage.old).unwrap();
     assert_eq!(stage.reroute("zai/glm-5.3-flash[1m]", ""), 0);
 
     let row = stage.row();
@@ -211,18 +221,20 @@ fn a_reroute_moves_the_session_and_keeps_its_launch_flags() {
             ),
         ]
     );
-    // The new file is the route plus this worker's own name, and the file of
-    // the old route is untouched.
+    // The new file is the route plus this worker's own name. The session runs
+    // on it, so the file of the old route is gone.
     let env = std::fs::read_to_string(&new).unwrap();
     assert!(env.contains("token-of-zai") && env.contains("\"rr-test\""));
     assert!(!env.contains("someone-else") && !env.contains("anthropic.invalid"));
-    assert_eq!(std::fs::read(&stage.old).unwrap(), old_bytes);
+    assert_eq!(stage.own_files().len(), 1, "{:?}", stage.own_files());
+    assert!(new.ends_with(&stage.own_files().concat()), "{new}");
 }
 
 #[test]
 fn a_failed_launch_brings_the_session_back_on_its_old_route() {
     let stage = Stage::new();
     let before = stage.row();
+    let old_bytes = std::fs::read(&stage.old).unwrap();
     // Only the new route's file carries the digest name.
     let code = stage.reroute("zai/glm-5.3-flash[1m]", &format!("session-{SID}-"));
     assert_eq!(code, BACK_ON_OLD_ROUTE_EXIT);
@@ -238,6 +250,9 @@ fn a_failed_launch_brings_the_session_back_on_its_old_route() {
         )
     );
     assert_eq!(calls.len(), 4, "one try, one way back: {calls:?}");
+    // The file of the failed route holds a credential, and nothing names it.
+    assert_eq!(stage.own_files(), [format!("session-{SID}.json")]);
+    assert_eq!(std::fs::read(&stage.old).unwrap(), old_bytes);
 }
 
 /// Nothing but the new launch can run once the old job is gone, so the row

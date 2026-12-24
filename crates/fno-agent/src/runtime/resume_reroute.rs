@@ -641,19 +641,17 @@ fn is_up(step: &Move) -> bool {
 
 /// Remove this session's own route files that nothing names any more. Each
 /// re-route writes one, so each re-route also clears them. A file stays while
-/// a row, a saved claude job or a running process names it. It also stays when
-/// the process table does not show the session itself, because a table that
-/// misses it proves nothing about the others.
+/// a row, a saved claude job or a running process names it. All stay when the
+/// session is not seen to run, because then its files may be all that is left
+/// of its routes. A hosted session shows only in claude's own listing: its
+/// process is a spare that names neither the session nor the file.
 fn remove_old_route_files(home: &AgentsHome, step: &Move) {
     let dir = step
         .now
         .route_settings_path
         .as_deref()
         .and_then(|path| Path::new(path).parent());
-    let (Some(dir), true) = (
-        dir,
-        crate::census::live_claude_holds_session(&step.session_id),
-    ) else {
+    let (Some(dir), true) = (dir, is_up(step)) else {
         return;
     };
     let Ok(registry) = crate::state::load_registry(&home.registry_json()) else {
