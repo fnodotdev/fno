@@ -203,7 +203,8 @@ fn look_at(
         return Look::Works;
     };
     match client(thread, crate::process_probe::process_start_time(child)) {
-        PaneClient::Takes => return Look::Works,
+        // A person answers there, and a resume would load the thread anew.
+        PaneClient::Takes | PaneClient::NoProfile => return Look::Works,
         PaneClient::Silent => return Look::Unclear,
         PaneClient::Unsure | PaneClient::Stopped => {}
     }

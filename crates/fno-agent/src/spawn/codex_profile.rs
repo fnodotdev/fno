@@ -566,12 +566,15 @@ pub(crate) fn fence_params(params: &mut Value, profile: &Profile) {
 /// codex saves no environment, so that goes along.
 pub(crate) fn resume_config(profile: &Profile) -> Map<String, Value> {
     let mut config = Map::new();
-    config.insert("default_permissions".to_string(), json!(profile.name));
     add_profile(&mut config, profile);
     config
 }
 
+/// codex builds a loaded thread's config again from this map alone, on each
+/// change of its config file. A table without the selection fails there, and
+/// then every turn of the thread fails.
 fn add_profile(config: &mut Map<String, Value>, profile: &Profile) {
+    config.insert("default_permissions".to_string(), json!(profile.name));
     let table = json!({profile.name.as_str(): profile.table});
     config.insert("permissions".to_string(), table);
     let set = format!("{SHELL_ENV}.set");
@@ -656,7 +659,11 @@ pub(crate) fn profile_ended(frame: &Value, thread_id: &str) -> bool {
     }
 }
 
-/// A profile as codex names it, in a reply and in a rollout's turn context.
+/// What `turn_policy_source` in a worker's row says once the worker had the
+/// profile. It stays when the profile is taken off: fno then sends no turn.
+pub(crate) const IN_ROW: &str = "profile";
+
+/// A profile as codex names it, in a reply and in a rollout.
 #[derive(serde::Deserialize)]
 pub(crate) struct Named {
     id: String,
@@ -754,6 +761,12 @@ pub(crate) fn fence_pane_argv(argv: Vec<String>, cwd: &Path) -> Vec<String> {
         typed.roots = crate::provider::codex_writable_roots(cwd);
         definition_or_note(cwd, &typed)
     })
+}
+
+/// Whether a worker that starts with `argv` runs under the profile.
+pub(crate) fn argv_is_fenced(argv: &[String]) -> bool {
+    let definition = format!("permissions.{PREFIX}");
+    argv.iter().any(|token| token.starts_with(&definition))
 }
 
 /// Whether the shared server is too old for the profile, which prints a line.

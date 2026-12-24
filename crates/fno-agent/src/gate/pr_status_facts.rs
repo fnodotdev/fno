@@ -28,13 +28,76 @@ pub(crate) trait GhProbe {
     /// Independent reads answered together. The default runs them in order;
     /// the real transport overlaps them, because a cold status read is a
     /// chain of one-second spawns and the chain, not any one call, is the
-    /// cost. Answers keep the order of `calls`.
+    /// cost. Answers keep the order of `calls`. A probe that wraps another
+    /// must pass this on, or its batches run in order.
     fn run_gh_batch(&self, cwd: &Path, calls: &[Vec<String>]) -> Vec<GhReply> {
         calls.iter().map(|args| self.run_gh(cwd, args)).collect()
     }
 }
 
 pub(crate) type GhReply = Result<(bool, String, String), String>;
+
+/// Every call at once, each in the caller's pass, answered in call order.
+pub(crate) fn overlapped(
+    calls: &[Vec<String>],
+    read: impl Fn(&[String]) -> GhReply + Sync,
+) -> Vec<GhReply> {
+    let read = &read;
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = calls
+            .iter()
+            .map(|args| scope.spawn(crate::runtime::arm_pass::inherit_work(move || read(args))))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err("a batched gh read panicked".to_string()))
+            })
+            .collect()
+    })
+}
+
+type RawReply = Result<(bool, Vec<u8>, String), String>;
+
+fn rate_limited(reply: &RawReply) -> bool {
+    matches!(reply, Ok((false, _, why)) if why.to_lowercase().contains("rate limit"))
+}
+
+/// The rate limits the reads of one batch have met. A token GitHub refused
+/// for one read is not asked again by the others.
+#[derive(Default)]
+struct Refusals {
+    own: std::sync::atomic::AtomicBool,
+    both: std::sync::Mutex<Option<String>>,
+}
+
+impl Refusals {
+    fn own(&self) -> bool {
+        self.own.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// `own` rides the read's own token. The other token's quota is an
+    /// untried capacity, so `other` runs when GitHub rate-limits the first.
+    fn route(&self, own: impl FnOnce() -> RawReply, other: impl FnOnce() -> RawReply) -> RawReply {
+        if !self.own() {
+            let reply = own();
+            if !rate_limited(&reply) {
+                return reply;
+            }
+            self.own.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let both = || self.both.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(why) = both().clone() {
+            return Ok((false, Vec::new(), why));
+        }
+        let reply = other();
+        if let (true, Ok((_, _, why))) = (rate_limited(&reply), &reply) {
+            both().get_or_insert_with(|| why.clone());
+        }
+        reply
+    }
+}
 
 pub(crate) struct RealGhProbe;
 
@@ -56,17 +119,28 @@ impl RealGhProbe {
     /// inside `bounded_read` still runs on the conditional path, so a live
     /// hold refuses before the spawn exactly as it does today. `admit` is
     /// false only for a caller that already judged its origin.
-    fn bounded_gh(
-        refs: &[&str],
-        cmd_cwd: &Path,
-        admit: bool,
-    ) -> Result<(bool, Vec<u8>, String), String> {
+    fn bounded_gh(refs: &[&str], cmd_cwd: &Path, admit: bool, refusals: &Refusals) -> RawReply {
+        // The swap to the other token lives HERE, in the pr-status probe
+        // transport, not in the shared stop-gate transport: the stop-gate
+        // surfaces pin call arithmetic, and a blanket swap doubles every
+        // refused read they make.
+        refusals.route(
+            || Self::own_token_read(refs, cmd_cwd, admit, refusals),
+            || Self::other_token_read(refs, cmd_cwd),
+        )
+    }
+
+    fn own_token_read(refs: &[&str], cmd_cwd: &Path, admit: bool, refusals: &Refusals) -> RawReply {
         // curl admits against the budget itself, so a caller that already
         // judged its own read keeps gh rather than pay twice.
         if admit {
             if let Some((ok, out, err)) = crate::gate::gh_curl::get(cmd_cwd, refs, GH_CALL_BOUND) {
                 return Ok((ok, out.into_bytes(), err));
             }
+        }
+        if refusals.own() {
+            let why = "rate limit: GitHub refused a read beside this one".to_string();
+            return Ok((false, Vec::new(), why));
         }
         let read = if admit {
             crate::loopcheck::bounded_read
@@ -103,53 +177,42 @@ impl RealGhProbe {
                 ))
             }
         };
-        let (mut ok, stdout, mut stderr) = (
-            out.status.success(),
-            out.stdout,
-            String::from_utf8_lossy(&out.stderr_tail).into_owned(),
-        );
-        // The auth route: GitHub refused the read with a rate-limit reply,
-        // so the other bucket (the app token's installation quota when the
-        // read rode the user token; forced placement overrides an exported
-        // operator token) is an untried capacity. The swap lives HERE, in
-        // the pr-status probe transport, not in the shared stop-gate
-        // transport: the stop-gate surfaces pin call arithmetic, and a
-        // blanket swap doubles every refused read they make.
-        if !ok && stderr.to_lowercase().contains("rate limit") {
-            let forced = crate::loopcheck::bounded_read_forced(
-                std::ffi::OsStr::new("gh"),
-                refs,
-                cmd_cwd,
-                "pr-status gh",
-                GH_CALL_BOUND,
-            );
-            match forced {
-                Ok(out2) => {
-                    ok = out2.status.success();
-                    stderr = String::from_utf8_lossy(&out2.stderr_tail).into_owned();
-                    if !ok {
-                        stderr.push_str(
-                            " | routes tried: rest user-token, rest app-token - both auth \
-buckets refused",
-                        );
-                    }
-                    return Ok((ok, out2.stdout, stderr));
-                }
-                Err(error) => {
-                    return Err(format!(
-                        "{} | routes tried: rest user-token, rest app-token",
-                        crate::loopcheck::bounded_read_diagnostic("pr-status", &error)
-                    ));
-                }
-            }
-        }
-        Ok((ok, stdout, stderr))
+        let stderr = String::from_utf8_lossy(&out.stderr_tail).into_owned();
+        Ok((out.status.success(), out.stdout, stderr))
     }
 
-    fn run(cwd: &Path, args: &[String], admit: bool) -> GhReply {
+    /// The app token's installation quota when the read rode the user token;
+    /// forced placement overrides an exported operator token.
+    fn other_token_read(refs: &[&str], cmd_cwd: &Path) -> RawReply {
+        let out = crate::loopcheck::bounded_read_forced(
+            std::ffi::OsStr::new("gh"),
+            refs,
+            cmd_cwd,
+            "pr-status gh",
+            GH_CALL_BOUND,
+        )
+        .map_err(|error| {
+            format!(
+                "{} | routes tried: rest user-token, rest app-token",
+                crate::loopcheck::bounded_read_diagnostic("pr-status", &error)
+            )
+        })?;
+        let ok = out.status.success();
+        let mut stderr = String::from_utf8_lossy(&out.stderr_tail).into_owned();
+        if !ok {
+            stderr.push_str(
+                " | routes tried: rest user-token, rest app-token - both auth \
+buckets refused",
+            );
+        }
+        Ok((ok, out.stdout, stderr))
+    }
+
+    fn run(cwd: &Path, args: &[String], admit: bool, refusals: &Refusals) -> GhReply {
         let spawn_failed = std::cell::Cell::new(false);
         let spawn = |spawn_args: &[&str]| {
-            Self::bounded_gh(spawn_args, cwd, admit).inspect_err(|_| spawn_failed.set(true))
+            Self::bounded_gh(spawn_args, cwd, admit, refusals)
+                .inspect_err(|_| spawn_failed.set(true))
         };
         if let Some(answer) = crate::gh_etag::route(args, cwd, &spawn) {
             // A spawn error stays an Err, as on the plain path, so the
@@ -162,39 +225,25 @@ buckets refused",
             };
         }
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let (ok, stdout, stderr) = Self::bounded_gh(&refs, cwd, admit)?;
+        let (ok, stdout, stderr) = Self::bounded_gh(&refs, cwd, admit, refusals)?;
         Ok((ok, String::from_utf8_lossy(&stdout).into_owned(), stderr))
     }
 }
 
 impl GhProbe for RealGhProbe {
     fn run_gh(&self, cwd: &Path, args: &[String]) -> GhReply {
-        Self::run(cwd, args, true)
+        Self::run(cwd, args, true, &Refusals::default())
     }
 
     fn run_gh_batch(&self, cwd: &Path, calls: &[Vec<String>]) -> Vec<GhReply> {
-        if calls.len() < 2 {
-            return calls.iter().map(|args| self.run_gh(cwd, args)).collect();
-        }
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = calls
-                .iter()
-                .map(|args| scope.spawn(move || Self::run(cwd, args, true)))
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| {
-                    h.join()
-                        .unwrap_or_else(|_| Err("a batched gh read panicked".to_string()))
-                })
-                .collect()
-        })
+        let refusals = Refusals::default();
+        overlapped(calls, |args| Self::run(cwd, args, true, &refusals))
     }
 }
 
 impl GhProbe for JudgedGhProbe {
     fn run_gh(&self, cwd: &Path, args: &[String]) -> GhReply {
-        RealGhProbe::run(cwd, args, false)
+        RealGhProbe::run(cwd, args, false, &Refusals::default())
     }
 }
 

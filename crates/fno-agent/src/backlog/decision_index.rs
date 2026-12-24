@@ -959,7 +959,11 @@ pub fn parse_expiry(spec: &str, subject: &str) -> Result<Value, SpecError> {
         ("node", "") if !subject.trim().is_empty() => {
             Ok(json!({"kind": "node", "node_id": subject.trim()}))
         }
-        ("node", id) if !id.is_empty() => Ok(json!({"kind": "node", "node_id": id})),
+        // Closure compares exact ids, so a display number resolves here.
+        ("node", id) if !id.is_empty() => {
+            let id = crate::numbers::resolve_node(id).unwrap_or_else(|| id.to_string());
+            Ok(json!({"kind": "node", "node_id": id}))
+        }
         ("pr", "") => pr_expiry_ref(Some(subject)).ok_or_else(|| {
             SpecError(format!(
                 "--expiry pr: the subject {subject:?} names no <owner>/<repo>#<n> PR"

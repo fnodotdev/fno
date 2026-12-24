@@ -1215,7 +1215,7 @@ impl Root {
     fn say_question(&mut self, id: String, cx: &mut Context<Self>) {
         // A diff shot raises no toast at all: its frame is the diff, and
         // even a held one would sit over the lines the shot shows.
-        if self.shot && !self.shot_holds_question_toast {
+        if self.shot && (!self.shot_holds_question_toast || self.main == MainView::Mods) {
             return;
         }
         self.question_toast_gen += 1;

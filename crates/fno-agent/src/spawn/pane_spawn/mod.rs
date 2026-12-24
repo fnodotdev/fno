@@ -333,6 +333,8 @@ pub struct PaneFacts {
     /// it there for the same reason: a sibling pane starting during the lock
     /// wait must not widen the bind oracle's candidate window).
     pub spawn_started_ms: i64,
+    /// The worker starts under the bounded codex profile.
+    pub fenced: bool,
 }
 
 /// One harness's pane arm.
@@ -685,6 +687,7 @@ fn spawn_pane(home: &AgentsHome, ctx: &PaneContext, name: &str, arm: &dyn PaneAr
         pane_id,
         child_pid,
         spawn_started_ms,
+        fenced: crate::codex_profile::argv_is_fenced(&plan.wrapped),
     };
 
     let bind = match arm.bind_and_seed(ctx, &pane, &plan) {
@@ -1347,6 +1350,9 @@ pub fn write_pane_row(
         requested_permission_mode: (ctx.provider.as_harness() == Harness::Claude)
             .then(|| crate::claude_ask::recorded_permission_mode(None, &ctx.passthrough))
             .flatten(),
+        turn_policy_source: pane
+            .fenced
+            .then(|| crate::codex_profile::IN_ROW.to_string()),
         spawn_payload: delivered_seed
             .filter(|s| !s.is_empty())
             .map(str::to_string)
