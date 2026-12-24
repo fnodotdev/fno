@@ -22,6 +22,11 @@ fn run(bin: &str, args: &[&str]) -> std::process::Output {
         .env("FNO_STATE_DIR", state.path().join("state"))
         .env("FNO_MUX_DIR", state.path().join("mux"))
         .env("GH_CONFIG_DIR", state.path().join("gh"))
+        // The guide reads its text from the plugin: this checkout.
+        .env(
+            "CLAUDE_PLUGIN_ROOT",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
+        )
         .env_remove("GH_TOKEN")
         .env_remove("GITHUB_TOKEN")
         .env_remove("FNO_AGENT_SELF")
@@ -387,4 +392,89 @@ fn fno_transcript_door_answers_help_at_leaf_and_subleaves() {
             args.join(" ")
         );
     }
+}
+
+/// Bare `fno mux app` teaches itself: it names every operation word and a
+/// guide, and that guide answers. The word list comes from the tree, so a new
+/// word fails here until both texts name it.
+#[test]
+fn the_bare_app_refusal_names_every_word_and_a_guide_that_answers() {
+    let bin = env!("CARGO_BIN_EXE_fno");
+    let bare = run(bin, &["mux", "app"]);
+    let refusal = String::from_utf8_lossy(&bare.stderr);
+    assert_eq!(bare.status.code(), Some(2), "{refusal}");
+    assert!(bare.stdout.is_empty());
+    assert!(refusal.contains("`fno whoami guide app`"), "{refusal}");
+
+    let guide = run(bin, &["whoami", "guide", "app"]);
+    let text = String::from_utf8_lossy(&guide.stdout);
+    assert_eq!(
+        guide.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&guide.stderr)
+    );
+    assert!(text.starts_with("## App\n"), "{text}");
+
+    let inventory = fno::cli_args::render_inventory();
+    let words: Vec<&str> = inventory
+        .lines()
+        .filter_map(|row| row.split('\t').next()?.strip_prefix("mux app "))
+        .collect();
+    assert!(words.len() >= 8, "{words:?}");
+    for word in words {
+        assert!(refusal.contains(word), "the refusal lacks {word}");
+        assert!(text.contains(word), "the guide lacks {word}");
+    }
+}
+
+/// Every session start names these four. The words after `whoami` must reach
+/// its render through the front door, which runs itself again on the way.
+#[test]
+fn whoami_guide_status_and_json_reach_their_render() {
+    let bin = env!("CARGO_BIN_EXE_fno");
+    let out = |args: &[&str]| {
+        let out = run(bin, args);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "fno {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    // The whole guide, its topic index, and no turn receipt after them.
+    let guide = out(&["whoami", "guide"]);
+    let (body, index) = guide
+        .split_once("\nTopics: fno whoami guide <topic>\n")
+        .expect("the topic index");
+    let topics: Vec<&str> = index
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert_eq!(topics.len(), body.matches("\n## ").count(), "{index}");
+    assert!(topics.contains(&"mail"), "{index}");
+    // One topic is one section of it.
+    let mail = out(&["whoami", "guide", "mail"]);
+    assert!(mail.starts_with("## Mail\n"), "{mail}");
+    assert_eq!(mail.matches("\n## ").count(), 0);
+    assert!(body.contains(mail.trim_end()));
+
+    // Only status carries the events tail, with the flag on either side.
+    for (args, is_status) in [
+        (&["whoami", "--json"][..], false),
+        (&["-J", "whoami"][..], false),
+        (&["whoami", "status", "--json"][..], true),
+        (&["-J", "whoami", "status"][..], true),
+    ] {
+        let json: serde_json::Value = serde_json::from_str(&out(args)).expect("a JSON object");
+        assert!(json.pointer("/project_root").is_some(), "{args:?}");
+        assert_eq!(
+            json.pointer("/events_tail").is_some(),
+            is_status,
+            "{args:?}"
+        );
+    }
+    assert!(out(&["whoami", "status", "--help"]).starts_with("Usage: fno whoami status"));
 }
