@@ -127,8 +127,8 @@ fn a_run_starts_its_longest_task_first_and_an_unmeasured_one_before_it() {
     std::fs::write(&history, rows).unwrap();
 
     let tasks = crate::evals::bank::discover_bank(&bank).unwrap();
-    let mut selected = select_tasks(&tasks, None, None, None);
-    longest_first(&mut selected, &history, 2);
+    let mut selected = super::select_tasks(&tasks, None, None, None);
+    super::longest_first(&mut selected, &history, 2);
     let order: Vec<&str> = selected.iter().map(|t| t.id.as_str()).collect();
     assert_eq!(order, ["d-new", "b-long", "c-middle", "a-short"]);
 }
