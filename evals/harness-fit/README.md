@@ -255,6 +255,25 @@ A new question: how well does local Qwen4 do fno work, beside sonnet and glm-5.3
 - Deliverable. `results/qwen-decision.md` names, per class, the arm it routes to. It is a recommendation for the operator. This study edits no production lane. The babyspark rows are the baseline a later LoRA on babyspark is judged against, under its own amendment.
 - Who runs it. A person starts every attempt. The fleet stop on new workers (D3862 era) holds every spawn, so no attempt runs until it lifts.
 
+## Amendment 19 (2026-12-24, footnote with thinking on, before any result of this run)
+
+A second footnote Run 0 arm, `footnote-think`: 89 Terminal-Bench 2 tasks with thinking on. It lands before any trial or smoke of the arm. `manifest.json` carries the same values under `amendment_19`. The 2026-12-14 thinking-off arm keeps its job, rows and section. It fires no decision rule.
+
+- Binary. fno-sh/footnote `origin/main` at `0ef7ca7bbd1e097289d553538f70645c32e239da`, built for `x86_64-unknown-linux-musl`. It carries PR 442 (`fb71d33fd4`): the loop goes on after a reply cut at `max_tokens` with no tool call. Only this build runs. `setup-imac.sh` does not run.
+- Model and cap. `glm-5.3-flash` on the z.ai Anthropic endpoint, output cap 32,000 tokens. Claude Code 2.1.286 and opencode 1.18.34 both sent `max_tokens` 32,000 in a local capture on 2026-12-24.
+- Thinking. `FOOTNOTE_THINKING=adaptive`, with no effort field. footnote refuses an effort word for a model that is not Claude.
+- What the recorded arms sent, from the same capture. Claude Code sent `thinking: adaptive` with `output_config.effort: high`. opencode sent `thinking: enabled` and no effort, so its `--effort high` never reached the model.
+- What an omitted effort means. z.ai documents `reasoning_effort` default `max` on its OpenAI endpoint. On the Anthropic endpoint, one prompt ran six times per setting with `glm-5.3-flash`. The median thinking was 1,614 characters at `low`, 2,889 at `high`, 3,707 at `max` and 5,334 with no effort.
+- Why adaptive. It sends the same `thinking` object as Claude Code. Its effort matches opencode, the baseline the gate compares against (Amendment 14). It does not match Claude Code's `high`: it thinks more. The other choice, footnote's OpenAI wire with `high`, reads no reasoning text, so no thinking reaches the transcript.
+- Run. 89 tasks, one pass, 4 trials at once, task timeouts at multiplier 1.0. Job `harness-fit-run0-footnote-think`, started with `launch.py full footnote-think`.
+- Rate limits. The z.ai plan is shared with the fleet. Amendments 12 and 13 apply: a timeout whose log carries `Rate limit reached for requests` is excluded and runs once more in the same job. A second one stays excluded. A trial that ends any other way is scored as it stands, and the report names any that carry the message.
+- Ceiling. This run's own ceiling is 10 USD at list price. It starts only if the smoke cost times 89 stays under that. `run/loadguard.sh` holds new trials once the job reaches 9.50 USD.
+- Load. This Mac runs the fleet, at a 5-minute load near 30 when this was written. The Amendment 11 exclusion at 16 does not apply to this run, because it would exclude nearly every trial. So load is not equal to the recorded arms, which ran at or under 16. When the 5-minute load stays over 40 for 10 minutes, `run/loadguard.sh` holds new trials. Running trials finish. New trials start again after 5 minutes at 40 or less. Each timeout is reported with its load.
+- Docker. OrbStack is capped at 8 CPUs and 16 GB for this run and quits at the end. Nothing else runs in Docker.
+- Baseline smoke. The recorded rows are over 30 days old, so one opencode smoke runs first (Amendment 14). It checks the endpoint and re-runs no baseline row.
+- footnote smoke. One trial of `adaptive-rejection-sampler` passes when it shows thinking in the transcript, at least one tool call and a graded result. A reply cut at the cap that still ends a run with no tool call stops the study.
+- Adapter. The `footnote-think` launcher arm sets the thinking value and the binary path. A held trial waits before its first timer. A timed-out trial now reads its tokens from the live transcript, so it is no longer unmeasured by construction.
+
 ## Scope and limits
 
 One machine, one model, 10 replay tasks, 3 repeats: n is small. Bootstrap intervals at this n are wide, and a difference inside the interval is noise. An arm under 20 graded attempts is underpowered and fires no rule alone. Run 0 and Run 1 grade different task distributions (Terminal-Bench 2 is generic, the replay bank is footnote's own), so arms can differ across runs. The Terminus 2 reference tells a harness effect from a model effect. It does not measure footnote's own loop. The collector is the runner's own history rows. The observe door reads the attempt's own transcript for identity and usage. When the transcript is unreadable, `usage` is null, never zero. A row whose identity reads `unverified` still counts toward attempts but never toward a rule.
