@@ -71,7 +71,10 @@ fn figures(board: &Board, today: NaiveDate) -> Vec<Shown> {
             out.push(Shown::new(grouped(c.n), label, large));
         }
     };
-    let word = |c: &Count, one: &str, many: &str| if c.n == 1 { one } else { many }.to_string();
+    let word = |c: &Count, one: &str, many: &str| {
+        let word = if c.n == 1 { one } else { many };
+        word.to_string()
+    };
     count(
         &f.prs_merged,
         word(&f.prs_merged, "PR merged", "PRs merged"),

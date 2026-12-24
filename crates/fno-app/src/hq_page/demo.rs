@@ -41,11 +41,11 @@ const SOL: &str = "gpt-6.1-sol";
 const AGENTS: [Agent; 10] = [
     ("lead1", "writing", HERE, "shop", "", "claude", OPUS),
     (
-        "builder1", "writing", HERE, "shop", "x-2310", "claude", OPUS,
+        "builder1", "writing", HERE, "shop", "x-1111", "claude", OPUS,
     ),
-    ("fixer", "writing", HERE, "shop", "x-3c1e", "codex", SOL),
+    ("fixer", "writing", HERE, "shop", "x-5555", "codex", SOL),
     (
-        "builder2", "writing", HERE, "shop", "x-3606", "claude", OPUS,
+        "builder2", "writing", HERE, "shop", "x-2222", "claude", OPUS,
     ),
     ("reviewer", "quiet", HERE, "shop", "", "codex", SOL),
     (
@@ -53,22 +53,22 @@ const AGENTS: [Agent; 10] = [
         "quiet",
         HERE,
         "docs",
-        "x-a8ca",
+        "x-8888",
         "opencode",
         "glm-5.3-flash",
     ),
     (
-        "tester1", "writing", THERE, "payments", "x-88b0", "claude", OPUS,
+        "tester1", "writing", THERE, "payments", "x-6666", "claude", OPUS,
     ),
     (
-        "porter", "writing", THERE, "payments", "x-5e07", "codex", SOL,
+        "porter", "writing", THERE, "payments", "x-7777", "codex", SOL,
     ),
     (
         "writer",
         "parked",
         THERE,
         "docs",
-        "x-71ad",
+        "x-4444",
         "claude",
         "claude-sonnet-5-6",
     ),
@@ -95,28 +95,28 @@ type Plan = (
 );
 
 const PLANS: [Plan; 7] = [
-    ("x-2310", "Rate limit the checkout api per key", "in_progress", 3, 2, "x-c0de",
+    ("x-1111", "Rate limit the checkout api per key", "in_progress", 3, 2, "x-eeee",
         "Each api key gets its own request budget at checkout, so one noisy partner cannot slow the rest."),
-    ("x-3606", "Retry webhooks with backoff", "in_review", 2, 2, "x-4ebc",
+    ("x-2222", "Retry webhooks with backoff", "in_review", 2, 2, "x-ffff",
         "A failed webhook tries again after 1, 5 and 25 minutes."),
-    ("x-5cf2", "Split the payments module out", "blocked", 3, 0, "x-1ed6",
+    ("x-3333", "Split the payments module out", "blocked", 3, 0, "x-9999",
         "Payments gets its own module and its own ledger."),
-    ("x-71ad", "Show tax per line on the receipt", "design", 0, 0, "",
+    ("x-4444", "Show tax per line on the receipt", "design", 0, 0, "",
         "Each line on the receipt names its own tax."),
-    ("x-3c1e", "Show the declined card reason", "in_progress", 1, 1, "x-c0de",
+    ("x-5555", "Show the declined card reason", "in_progress", 1, 1, "x-eeee",
         "A shopper sees why the bank said no."),
-    ("x-88b0", "Test refunds against both ledgers", "in_progress", 2, 1, "x-1ed6",
+    ("x-6666", "Test refunds against both ledgers", "in_progress", 2, 1, "x-9999",
         "Every refund is checked in the old ledger and the new one."),
-    ("x-5e07", "Move refund rows to the new ledger", "in_progress", 2, 1, "x-1ed6",
+    ("x-7777", "Move refund rows to the new ledger", "in_progress", 2, 1, "x-9999",
         "Refund rows move over in batches of a thousand."),
 ];
 
 const READY: [(&str, &str, &str, u64); 5] = [
-    ("x-49fc", "Add an audit log for refunds", "p1", 1),
-    ("x-6fe8", "Cache product search for 60 seconds", "p2", 1),
-    ("x-82de", "Support Apple Pay on the checkout page", "p2", 2),
-    ("x-95d4", "Move image resizing to a worker", "p3", 1),
-    ("x-a8ca", "Document the refund audit flow", "p3", 1),
+    ("x-aaaa", "Add an audit log for refunds", "p1", 1),
+    ("x-bbbb", "Cache product search for 60 seconds", "p2", 1),
+    ("x-cccc", "Support Apple Pay on the checkout page", "p2", 2),
+    ("x-dddd", "Move image resizing to a worker", "p3", 1),
+    ("x-8888", "Document the refund audit flow", "p3", 1),
 ];
 
 /// Asker, node, minutes ago, title, options, why the first is best.
@@ -132,7 +132,7 @@ type Ask = (
 const ASKS: [Ask; 3] = [
     (
         "builder1",
-        "x-2310",
+        "x-1111",
         12,
         "Rotate the checkout key now, or after the sale?",
         &[
@@ -144,7 +144,7 @@ const ASKS: [Ask; 3] = [
     ),
     (
         "builder2",
-        "x-3606",
+        "x-2222",
         40,
         "Keep the old webhook path for one more release?",
         &["Keep it for one release", "Remove it now"],
@@ -152,7 +152,7 @@ const ASKS: [Ask; 3] = [
     ),
     (
         "",
-        "x-5cf2",
+        "x-3333",
         125,
         "Which ledger owns refunds after the split?",
         &["Payments", "Orders"],
@@ -271,9 +271,9 @@ fn nodes() -> Vec<Value> {
             "id": id, "title": title, "status": status, "priority": "p1", "project": "shop",
             "plan_path": format!("/demo/plans/{id}.md"), "parent": epic, "details": details,
             "waves_declared": waves, "current_wave": wave,
-            "pr_number": (id == "x-3606").then_some(24),
-            "pr_url": (id == "x-3606").then_some("https://github.com/demo/shop/pull/24"),
-            "blocked_by": if id == "x-5cf2" { vec!["x-5e07"] } else { Vec::new() },
+            "pr_number": (id == "x-2222").then_some(24),
+            "pr_url": (id == "x-2222").then_some("https://github.com/demo/shop/pull/24"),
+            "blocked_by": if id == "x-3333" { vec!["x-7777"] } else { Vec::new() },
         }));
     }
     for i in PLANS.len()..18 {
@@ -296,9 +296,9 @@ fn nodes() -> Vec<Value> {
         }));
     }
     for (id, title) in [
-        ("x-c0de", "Checkout"),
-        ("x-4ebc", "Webhooks"),
-        ("x-1ed6", "Ledger"),
+        ("x-eeee", "Checkout"),
+        ("x-ffff", "Webhooks"),
+        ("x-9999", "Ledger"),
     ] {
         out.push(json!({"id": id, "title": title, "status": "in_progress"}));
     }
@@ -420,6 +420,6 @@ mod tests {
         let Some(Item::Node(id)) = work::first(board, work::Section::Planning) else {
             panic!("a planning row");
         };
-        assert_eq!(id, "x-2310");
+        assert_eq!(id, "x-1111");
     }
 }

@@ -1954,5 +1954,11 @@ pub fn refusal_line(cmd: &str, err: &clap::Error) -> String {
         .trim()
         .trim_start_matches("error: ")
         .trim();
-    format!("{cmd}: {first}")
+    // A value outside a closed set gets that set beside it.
+    let allowed = rendered
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("[possible values:"))
+        .map_or_else(String::new, |l| format!(" {l}"));
+    format!("{cmd}: {first}{allowed}")
 }

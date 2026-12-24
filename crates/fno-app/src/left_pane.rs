@@ -2532,7 +2532,7 @@ mod tests {
                 ]},
                 {"host": "studio", "fresh": true, "sessions": [
                     {"name": "tester1", "session_id": "s-1", "harness": "claude",
-                     "status": "writing", "node": "x-88b0"},
+                     "status": "writing", "node": "x-6666"},
                     {"name": "writer", "harness": "claude", "status": "parked"}
                 ]},
             ]
@@ -2583,7 +2583,7 @@ mod tests {
         assert_eq!(
             seats,
             [
-                ("tester1", "x-88b0", "studio/s-1"),
+                ("tester1", "x-6666", "studio/s-1"),
                 ("writer", "parked", "studio/writer"),
             ]
         );
