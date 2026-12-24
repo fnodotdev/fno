@@ -690,6 +690,10 @@ fn fill_sealed_tree(
         ("core.excludesFile", "/dev/null"),
         ("core.attributesFile", "/dev/null"),
         ("commit.gpgsign", "false"),
+        // Git repacks a big first commit in the background and drops the loose
+        // object dirs while `clone_tree` still copies them.
+        ("gc.auto", "0"),
+        ("maintenance.auto", "false"),
     ] {
         git_in(dir, &["config", key, value])?;
     }
