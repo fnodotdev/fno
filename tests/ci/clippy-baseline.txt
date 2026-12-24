@@ -5025,7 +5025,7 @@ crates/fno-agent/src/gate/review_doors.rs	clippy::indexing_slicing	crate::review
 crates/fno-agent/src/gate/review_doors.rs	clippy::indexing_slicing	crate::review_invocation::run_invocations_door(&rest[1..])
 crates/fno-agent/src/gate/review_findings.rs	clippy::indexing_slicing	let tail = &rest[1..];
 crates/fno-agent/src/gate/review_findings.rs	clippy::indexing_slicing	let token = args[i].as_str();
-crates/fno-agent/src/gate/review_findings.rs	clippy::too_many_lines	fn build_record(payload: &Value, allow: &[String]) -> Result<Record, String> {
+crates/fno-agent/src/gate/review_findings.rs	clippy::too_many_lines	fn build_record(
 crates/fno-agent/src/gate/review_findings.rs	clippy::too_many_lines	fn run_post(args: &[String]) -> i32 {
 crates/fno-agent/src/gate/review_invocation.rs	clippy::indexing_slicing	let tail = &rest[1..];
 crates/fno-agent/src/gate/review_invocation_owner_tests.rs	clippy::indexing_slicing	assert_eq!(json["pr_number"], serde_json::json!(123));

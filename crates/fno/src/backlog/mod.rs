@@ -25,6 +25,8 @@ pub mod pr_diff;
 #[cfg(feature = "app")]
 pub(crate) mod refusal_surface_core;
 #[cfg(feature = "app")]
+pub mod review_prior_findings;
+#[cfg(feature = "app")]
 pub mod review_prior_head;
 #[cfg(feature = "app")]
 pub mod review_read;
