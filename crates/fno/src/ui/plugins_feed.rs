@@ -341,16 +341,17 @@ pub fn remove(pack: &str) -> Result<(), ReadFailed> {
 /// Graft `target`'s (`pack/id`) layout at `anchor`, through `fno mux layout
 /// graft --layout`, the command task 2.1 built. Not the pane-run door: a
 /// graft moves the mux's own panes, so it runs straight and its result is a
-/// notice, never a terminal.
+/// notice, never a terminal. The returned strings name every slot that fell
+/// back to a shell and why, empty on a graft with no fallback.
 pub fn graft_layout(
     target: &str,
     anchor: u64,
     server: Option<&str>,
     focus: bool,
-) -> Result<(), ReadFailed> {
+) -> Result<Vec<String>, ReadFailed> {
     let anchor = anchor.to_string();
     let mut args: Vec<&str> = vec![
-        "mux", "layout", "graft", "--at", &anchor, "--layout", target,
+        "mux", "layout", "graft", "--at", &anchor, "--layout", target, "--json",
     ];
     if let Some(server) = server {
         args.push("--server");
@@ -359,7 +360,35 @@ pub fn graft_layout(
     if focus {
         args.push("--focus");
     }
-    fno_json(&args).map(|_| ())
+    graft_fallbacks(&fno_json(&args)?)
+}
+
+#[derive(Debug, Deserialize)]
+struct GraftedSlot {
+    slot: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Grafted {
+    #[serde(default)]
+    results: Vec<GraftedSlot>,
+}
+
+/// Pull the shell-fallback reasons out of a `layout graft --json` receipt.
+/// Pure: no subprocess, so a test fixes the bytes and checks the list.
+fn graft_fallbacks(bytes: &[u8]) -> Result<Vec<String>, ReadFailed> {
+    let grafted: Grafted = serde_json::from_slice(bytes).map_err(|e| {
+        ReadFailed(format!(
+            "fno mux layout graft --json printed no receipt: {e}"
+        ))
+    })?;
+    Ok(grafted
+        .results
+        .into_iter()
+        .filter_map(|s| s.reason.map(|r| format!("{}: {r}", s.slot)))
+        .collect())
 }
 
 /// Make a fresh tab (`fno mux tab create --json`) and return its one pane's
@@ -544,6 +573,27 @@ mod tests {
     #[test]
     fn pack_layout_no_shipped_key_parses_as_no_shipped_packs() {
         assert_eq!(parse_shipped(Ok(br#"{"packs":[]}"#.to_vec())).unwrap(), []);
+    }
+
+    #[test]
+    fn pack_layout_graft_names_the_slot_that_fell_back_to_a_shell() {
+        const RECEIPT: &[u8] = br#"{"anchor": 1, "squad": "main", "tab": 2, "results": [
+            {"slot": "caller", "pane_id": 1, "outcome": "anchor"},
+            {"slot": "ledger", "pane_id": 3, "outcome": "shell", "reason": "mod off"}
+        ]}"#;
+        assert_eq!(
+            graft_fallbacks(RECEIPT).unwrap(),
+            ["ledger: mod off".to_string()]
+        );
+    }
+
+    #[test]
+    fn pack_layout_graft_with_no_fallback_names_no_slot() {
+        const RECEIPT: &[u8] = br#"{"anchor": 1, "squad": "main", "tab": 2, "results": [
+            {"slot": "caller", "pane_id": 1, "outcome": "anchor"},
+            {"slot": "ledger", "pane_id": 3, "outcome": "mod"}
+        ]}"#;
+        assert_eq!(graft_fallbacks(RECEIPT).unwrap(), Vec::<String>::new());
     }
 
     #[test]

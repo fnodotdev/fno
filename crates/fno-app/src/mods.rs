@@ -87,7 +87,7 @@ pub(super) enum Reply {
     Switched(String, bool, Result<(), ReadFailed>),
     Removed(String, Result<(), ReadFailed>),
     Paned(String, Result<(), ReadFailed>),
-    Layout(String, Result<(), ReadFailed>),
+    Layout(String, Result<Vec<String>, ReadFailed>),
     ShippedPacks(Result<Vec<Shipped>, ReadFailed>),
     Activated(String, Result<(), ReadFailed>),
 }
@@ -487,7 +487,8 @@ impl Page {
                 landed.failed = done.is_err();
                 landed.terminal = done.is_ok();
                 landed.notice = Some(match done {
-                    Ok(()) => format!("{target} applied"),
+                    Ok(fallbacks) if fallbacks.is_empty() => format!("{target} applied"),
+                    Ok(fallbacks) => format!("{target} applied; {}", fallbacks.join(", ")),
                     Err(e) => e.0,
                 });
             }

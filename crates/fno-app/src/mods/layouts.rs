@@ -6,13 +6,15 @@
 
 use super::*;
 
-/// Run off the UI thread by the plugins thread (`Ask::Layout`).
+/// Run off the UI thread by the plugins thread (`Ask::Layout`). Returns the
+/// reason behind every slot the graft fell back to a shell, empty on a
+/// clean graft.
 pub(super) fn apply(
     target: &str,
     anchor: u64,
     server: &str,
     new_tab: bool,
-) -> Result<(), ReadFailed> {
+) -> Result<Vec<String>, ReadFailed> {
     if !new_tab {
         return feed::graft_layout(target, anchor, Some(server), false);
     }
