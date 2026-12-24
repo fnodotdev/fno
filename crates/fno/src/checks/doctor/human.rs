@@ -1029,35 +1029,39 @@ fn emit_silent_switches(view: &de::DoctorReport, err: bool) {
 }
 
 fn emit_silent_finding(f: &de::SilentFinding, err: bool) {
+    for line in silent_finding_lines(f) {
+        emit(err, &line);
+    }
+}
+
+fn silent_finding_lines(f: &de::SilentFinding) -> Vec<String> {
     let sw = f.switch.as_deref().unwrap_or_default();
     let cmd = f.command.as_deref().unwrap_or_default();
     let count = f.count.as_ref().map(Value::to_string).unwrap_or_default();
     let label = f.count_label.as_deref().unwrap_or_default();
-    if f.direction.as_deref() == Some("inaction") {
-        let clause = if count.is_empty() {
-            " (idle)".to_string()
-        } else {
-            format!(" but {count} {label} waiting")
-        };
-        emit(
-            err,
-            &format!(
-                "fno doctor: {sw} is OFF{clause}; nothing is happening. Run `{cmd}` to enable."
-            ),
-        );
-    } else {
-        let clause = if count.is_empty() {
-            String::new()
-        } else {
-            format!(" ({count} {label})")
-        };
-        emit(err, &format!(
-            "fno doctor: {sw} is ARMED{clause}; a green PR can merge unattended. Run `{cmd}` to disarm."
-        ));
-    }
-    if let Some(cause) = f.cause.as_deref() {
-        emit(err, &format!("  cause: {cause}"));
-    }
+    let line = match f.direction.as_deref() {
+        Some("dead") => {
+            format!("fno doctor: {sw} is set and does nothing. Run `{cmd}` to remove it.")
+        }
+        Some("inaction") => {
+            let clause = if count.is_empty() {
+                " (idle)".to_string()
+            } else {
+                format!(" but {count} {label} waiting")
+            };
+            format!("fno doctor: {sw} is OFF{clause}; nothing is happening. Run `{cmd}` to enable.")
+        }
+        _ => {
+            let clause = if count.is_empty() {
+                String::new()
+            } else {
+                format!(" ({count} {label})")
+            };
+            format!("fno doctor: {sw} is ARMED{clause}; a green PR can merge unattended. Run `{cmd}` to disarm.")
+        }
+    };
+    let cause = f.cause.as_deref().map(|cause| format!("  cause: {cause}"));
+    std::iter::once(line).chain(cause).collect()
 }
 
 fn emit_review_gap(view: &de::DoctorReport, err: bool) {
@@ -1486,5 +1490,20 @@ mod tests {
         assert!(row.contains("Cause: fno lowered it (user answer). Fix: taskpolicy -B -p 7"));
         assert!(unread.contains("2 fleet process(es) could not be read"));
         assert!(background_band_lines(None).is_empty());
+    }
+
+    #[test]
+    fn a_dead_switch_is_never_called_armed() {
+        let dead = de::parse::<de::SilentFinding>(&serde_json::json!({
+            "direction": "dead", "switch": "git config a.b",
+            "command": "git config --unset-all a.b", "cause": "nothing reads it",
+        }));
+        assert_eq!(
+            silent_finding_lines(&dead),
+            [
+                "fno doctor: git config a.b is set and does nothing. Run `git config --unset-all a.b` to remove it.",
+                "  cause: nothing reads it",
+            ]
+        );
     }
 }

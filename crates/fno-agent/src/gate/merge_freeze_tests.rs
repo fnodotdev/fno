@@ -86,6 +86,14 @@ fn freeze_gate_contract() {
         Verdict::Clear
     );
 
+    // The card about a freeze lives as long as the freeze that it names.
+    assert_eq!(stands_in(&home, &lift, &empty), Some(true));
+    assert_eq!(stands_in(&home, &lift, &lifted), Some(false));
+    assert_eq!(
+        stands_in(&home, "merge-freeze:o/r@prs:1", &empty),
+        Some(false)
+    );
+
     // The spawn-time seed line: a frozen repo renders it with its pin, a
     // lifted one renders none, and another repo sees none either.
     let line = active_freeze_line_in(&home, Some("o/r"), &empty)
@@ -130,6 +138,7 @@ fn freeze_gate_contract() {
         verdict_for_in(&home, Some(8), Some("o/r"), &broken),
         Verdict::Unavailable { .. }
     ));
+    assert_eq!(stands_in(&home, &lift, &broken), None);
 
     // AC5: free text never clears; an unlifted set refuses.
     let free = run_in(

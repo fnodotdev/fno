@@ -328,7 +328,7 @@ impl JobListing {
     ) -> Self {
         if let Some(row) = snapshot.find(short_id) {
             Self::Listed(row.state.clone())
-        } else if snapshot.is_known() && snapshot.warning_text().is_empty() {
+        } else if snapshot.is_known() {
             Self::Unlisted
         } else {
             Self::Unread

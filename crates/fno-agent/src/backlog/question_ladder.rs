@@ -182,8 +182,19 @@ pub(crate) fn place_class(
     session: Option<&str>,
     class: Option<&str>,
 ) -> Result<Option<Value>, WorldUnread> {
-    use crate::owner_ladder::{resolve, Ask, Rung};
     let w = world(&crate::paths::AgentsHome::from_env(), cwd).map_err(WorldUnread)?;
+    Ok(place_in(&w, cwd, node, session, class))
+}
+
+/// [`place_class`] over a world the caller already read.
+fn place_in(
+    w: &World,
+    cwd: &Path,
+    node: Option<&str>,
+    session: Option<&str>,
+    class: Option<&str>,
+) -> Option<Value> {
+    use crate::owner_ladder::{resolve, Ask, Rung};
     let interval = crate::lead_verdict_inputs::checkin_interval_secs(cwd);
     if let Some(asker) = session.filter(|s| {
         w.teams
@@ -191,7 +202,7 @@ pub(crate) fn place_class(
             .any(|t| t.holder_session.as_deref() == Some(*s))
     }) {
         let rules = rules_for(cwd).unwrap_or_default();
-        return Ok(place_leads_ask(node, asker, class, &rules, &w, interval));
+        return place_leads_ask(node, asker, class, &rules, w, interval);
     }
     let owner = resolve(
         &Ask {
@@ -199,17 +210,17 @@ pub(crate) fn place_class(
             from_session: session,
             start: Rung::NodeLead,
         },
-        &w,
+        w,
     );
     if owner.rung == Rung::User || owner.session.is_none() {
-        return Ok(None);
+        return None;
     }
     let level = match owner.rung {
         Rung::NodeLead => "lead",
         Rung::HigherUp => "higher",
         _ => "least_loaded",
     };
-    Ok(Some(rung_json(&owner, level, interval)))
+    Some(rung_json(&owner, level, interval))
 }
 
 fn place_leads_ask(
@@ -270,8 +281,13 @@ fn wake_session(sid: &str, note: &str) {
 /// rung (asked before the ladder, or under `route = "direct"`), or a row at
 /// the user rung. A lead's row shows too once two check-in intervals and the
 /// grace pass with no climb: the sweep refreshes a row well inside that, so
-/// a daemon that stopped never hides a question.
+/// a daemon that stopped never hides a question. A machine blocker offers the
+/// user nothing to pick, so it is never theirs: with no rung it waits for a
+/// lead.
 pub fn on_board(data: &Value, ts: &str, now_secs: i64) -> bool {
+    if machine_blocker(data) {
+        return false;
+    }
     match data.pointer("/rung/level").and_then(Value::as_str) {
         None | Some("user") => true,
         Some(_) => crate::event_store::parse_rfc3339_ms(ts)
@@ -336,7 +352,11 @@ pub(crate) fn push_line(qid: &str, payload: &str) -> String {
 /// in `questions.rules.deny`, a row with neither word reads its `why_user`
 /// prose, and a gate override about a hold the user set is the user's. A
 /// worker's permission ask holds its call for the user, so it is theirs too.
+/// A machine blocker is a lead's: a hold the user set files as choices.
 fn needs_user(data: &Value, rules: &Rules) -> bool {
+    if machine_blocker(data) {
+        return false;
+    }
     if crate::needs::live_request(data) {
         return true;
     }
@@ -401,6 +421,8 @@ fn step(
         Climb::Up(owner) => Step::Move(Some(rung_json(&owner, "higher", interval))),
         Climb::Stay if user_only => Step::Move(None),
         Climb::Stay => Step::Again,
+        // It keeps its rung, and the next live lead takes it.
+        Climb::User if machine_blocker(data) => Step::Wait,
         // A handoff leaves a moment with no live lead, so the user hears it
         // only after the whole clock.
         Climb::User if !unanswered(arrived, HolderBeat::Live(None), interval, now) => Step::Wait,
@@ -451,6 +473,32 @@ struct Due<'a> {
     row: &'a Value,
     arrived: i64,
     beat: HolderBeat,
+}
+
+/// The open machine blockers of this machine that no lead holds, because none
+/// was live when they were filed.
+fn unplaced<'a>(
+    asked: &'a serde_json::Map<String, Value>,
+    closed: &std::collections::HashSet<String>,
+) -> Vec<(&'a str, &'a Value)> {
+    let here = crate::claims::machine_id();
+    asked
+        .iter()
+        .filter(|(qid, row)| {
+            let data = &row["data"];
+            !closed.contains(*qid)
+                && machine_blocker(data)
+                && holder(data).is_none()
+                && data["origin_machine"].as_str().is_none_or(|m| m == here)
+        })
+        .map(|(qid, row)| (qid.as_str(), row))
+        .collect()
+}
+
+/// How many worker blockers in the question store wait for a lead to be live.
+pub(crate) fn blockers_with_no_lead(index: &Path) -> usize {
+    let (asked, closed) = crate::question_intake::question_rows(index);
+    unplaced(&asked, &closed).len()
 }
 
 /// The rows of this machine that are due. A copy another machine asked
@@ -504,7 +552,8 @@ fn due_rows<'a>(
 
 /// The daemon's climb pass: every row its holder let past a beat moves one
 /// lead up, stays with the top lead and wakes it again, or lands on the
-/// user's board when only the user rules it. One holder gets one wake that
+/// user's board when only the user rules it. A machine blocker with no holder
+/// goes to a lead as soon as one is live. One holder gets one wake that
 /// carries all of its rows. An unreadable world moves nothing.
 pub(crate) fn climb_unanswered(home: &crate::paths::AgentsHome, config_cwd: &Path, now: i64) {
     let read = || {
@@ -526,14 +575,15 @@ fn climb_unanswered_with(
     let index = crate::provider_cap::questions_path(home);
     let (asked, closed) = crate::question_intake::question_rows(&index);
     let due = due_rows(&asked, &closed, home, now);
-    if due.is_empty() {
+    let waiting = unplaced(&asked, &closed);
+    if due.is_empty() && waiting.is_empty() {
         return;
     }
     let Some(w) = world() else {
         return;
     };
     let ts = crate::loopcheck::now_rfc3339_utc();
-    let mut notes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut moves: Vec<(&str, &Value, Value)> = Vec::new();
     for Due {
         qid,
         row,
@@ -555,6 +605,25 @@ fn climb_unanswered_with(
                 same
             }
         };
+        moves.push((qid, row, moved));
+    }
+    for (qid, row) in waiting {
+        let data = &row["data"];
+        let rung = place_in(
+            &w,
+            Path::new(data["cwd"].as_str().unwrap_or("")),
+            data["node"].as_str(),
+            data["session_id"].as_str(),
+            data["class"].as_str(),
+        );
+        if let Some(rung) = rung {
+            let moved = climbed(row, Some(rung), "it had no lead, and one is live now", &ts);
+            moves.push((qid, row, moved));
+        }
+    }
+    let mut notes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (qid, row, moved) in moves {
+        let data = &row["data"];
         if let Err(e) = crate::provider_cap::append_questions_row(&index, &moved) {
             eprintln!(
                 "question ladder: {} did not climb: {e}",
@@ -635,6 +704,11 @@ fn next_by_hand(
         Climb::Stay if !needs_user(data, &rules_for(cwd).unwrap_or_default()) => Err(NoClimb(
             "you are the top lead, and only the user's own classes go past you; answer it at \
              this rung"
+                .to_string(),
+        )),
+        Climb::User if machine_blocker(data) => Err(NoClimb(
+            "no lead above you is live, and a worker blocker never goes to the user's board; \
+             answer it, or ask the user with a question file that states the choices"
                 .to_string(),
         )),
         Climb::Stay | Climb::User => Ok(None),
@@ -771,6 +845,9 @@ pub(crate) struct Blocker<'a> {
     pub tried: &'a str,
     /// The goal behind it.
     pub why: &'a str,
+    /// The hold in words, when only the user ends it. The row then states
+    /// both choices and goes to the user's board.
+    pub user_hold: Option<&'a str>,
 }
 
 /// Why a raise landed no row.
@@ -798,12 +875,17 @@ pub(crate) fn raise_blocker(
 ) -> Result<String, RaiseError> {
     use std::io::Write;
     let subject = format!("{BLOCKER_SUBJECT}{}", blocker.key);
-    if let Some(open) = open_blocker(blocker.node, blocker.key) {
+    // One hold of the user's stops many workers, and one card asks about it.
+    let node = blocker.user_hold.is_none().then_some(blocker.node);
+    if let Some(open) = open_blocker(node, blocker.key) {
         return Ok(open);
     }
     let mut file = tempfile::NamedTempFile::new().map_err(RaiseError::File)?;
-    file.write_all(blocker_file(blocker).as_bytes())
-        .map_err(RaiseError::File)?;
+    let text = match blocker.user_hold {
+        Some(hold) => user_hold_file(blocker, hold),
+        None => blocker_file(blocker),
+    };
+    file.write_all(text.as_bytes()).map_err(RaiseError::File)?;
     let path = file.path().to_string_lossy();
     let argv: Vec<String> = [
         "fno",
@@ -832,7 +914,7 @@ pub(crate) fn raise_blocker(
     let (code, stdout, stderr) = run(&argv, &dir.to_string_lossy());
     if code != 0 {
         // Two raises can race; the loser's dedup refusal names the same row.
-        return open_blocker(blocker.node, blocker.key).ok_or(RaiseError::Refused {
+        return open_blocker(node, blocker.key).ok_or(RaiseError::Refused {
             code,
             detail: stderr.trim().to_string(),
         });
@@ -854,25 +936,66 @@ fn blocker_file(b: &Blocker) -> String {
     )
 }
 
+/// A card about the user's own hold. It names no deadline, so the intake puts
+/// it on the user's board and not on a lead's rung.
+fn user_hold_file(b: &Blocker, hold: &str) -> String {
+    let lift = format!("Lift {hold}");
+    let keep = format!("Keep {hold}");
+    crate::outstanding_cmds::question_file_text(crate::outstanding_cmds::QuestionFile {
+        question: &format!("{} Only you can lift {hold}. Does it end now?", b.what),
+        options: &[
+            (
+                lift.as_str(),
+                "the worker records your lift and goes on, under the usual merge gates.",
+            ),
+            (
+                keep.as_str(),
+                "the worker stays stopped, and nothing merges until you lift it.",
+            ),
+        ],
+        blocked_because: b.because,
+        rationale: "Only you can end this hold, so no worker and no lead does it for you.",
+        downside: "A lift lets the change merge. A kept hold leaves it unmerged.",
+        recommend: 2,
+        recommend_why: "because no record here shows that the reason for the hold ended",
+        not_thought_through: "Whether the reason for the hold has ended.",
+        tried: b.tried,
+        evidence: b.because,
+        reversible: "no",
+        meanwhile: "The worker keeps its claim and starts nothing else.",
+    })
+}
+
 /// What a machine blocker's subject starts with.
 pub(crate) const BLOCKER_SUBJECT: &str = "blocker:";
 
 /// A worker blocker filed by [`raise_blocker`]. Options signal a real choice.
 pub(crate) fn machine_blocker(data: &Value) -> bool {
-    data["subject"]
-        .as_str()
-        .is_some_and(|s| s.starts_with(BLOCKER_SUBJECT))
-        && data["class"] == "gate-override"
-        && (data["options"].is_null() || data["options"].as_array().is_some_and(Vec::is_empty))
+    let has_options =
+        !(data["options"].is_null() || data["options"].as_array().is_some_and(Vec::is_empty));
+    is_machine_blocker(
+        data["subject"].as_str(),
+        data["class"].as_str().unwrap_or(""),
+        has_options,
+    )
+}
+
+/// [`machine_blocker`] for an ask that is not a row yet.
+pub(crate) fn is_machine_blocker(subject: Option<&str>, class: &str, has_options: bool) -> bool {
+    subject.is_some_and(|s| s.starts_with(BLOCKER_SUBJECT))
+        && class == "gate-override"
+        && !has_options
 }
 
 /// The ground a session closes its own repeat blocker on. No lead ruled it,
 /// so the same wait can raise again.
 const WAIT_OVER: &str = "the session's later stop no longer carries this wait";
 
-/// Whether a lead settled a blocker on this node and key: answered it, or
-/// closed it for a reason other than the end of the wait.
-pub(crate) fn blocker_answered(node: &str, key: &str) -> bool {
+/// Whether somebody settled a blocker on this key. On a node, that is an
+/// answer or a close for a reason other than the end of the wait. With no
+/// node, the key is a hold of the user's that stops many nodes, so one node's
+/// close settles nothing and only an answer does.
+pub(crate) fn blocker_answered(node: Option<&str>, key: &str) -> bool {
     let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
     let (asked, closed) = crate::question_intake::question_rows(&index);
     let subject = format!("{BLOCKER_SUBJECT}{key}");
@@ -880,7 +1003,7 @@ pub(crate) fn blocker_answered(node: &str, key: &str) -> bool {
         .iter()
         .filter(|(qid, row)| {
             closed.contains(*qid)
-                && row.pointer("/data/node").and_then(Value::as_str) == Some(node)
+                && (node.is_none() || row.pointer("/data/node").and_then(Value::as_str) == node)
                 && row.pointer("/data/subject").and_then(Value::as_str) == Some(subject.as_str())
         })
         .map(|(qid, _)| qid.as_str())
@@ -894,21 +1017,50 @@ pub(crate) fn blocker_answered(node: &str, key: &str) -> bool {
         .any(|close| {
             let text = |path: &str| close.pointer(path).and_then(Value::as_str);
             text("/data/question_id").is_some_and(|qid| ours.contains(&qid))
-                && !text("/data/reason").is_some_and(|reason| reason.contains(WAIT_OVER))
+                && match node {
+                    Some(_) => {
+                        !text("/data/reason").is_some_and(|reason| reason.contains(WAIT_OVER))
+                    }
+                    None => text("/data/answer").is_some_and(|answer| !answer.trim().is_empty()),
+                }
         })
 }
 
-/// The open blockers on `node`: question id and the key after `blocker:`.
-pub(crate) fn open_blockers(node: &str) -> Vec<(String, String)> {
+/// The open blockers, on `node` when one is given: question id and the key
+/// after `blocker:`.
+pub(crate) fn open_blockers(node: Option<&str>) -> Vec<(String, String)> {
     let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
     let (asked, closed) = crate::question_intake::question_rows(&index);
     asked
         .iter()
         .filter(|(qid, _)| !closed.contains(*qid))
-        .filter(|(_, row)| row.pointer("/data/node").and_then(Value::as_str) == Some(node))
+        .filter(|(_, row)| {
+            node.is_none() || row.pointer("/data/node").and_then(Value::as_str) == node
+        })
         .filter_map(|(qid, row)| {
             let subject = row.pointer("/data/subject").and_then(Value::as_str)?;
             Some((qid.clone(), subject.strip_prefix(BLOCKER_SUBJECT)?.into()))
+        })
+        .collect()
+}
+
+/// The open cards of this machine about the user's own holds: question id and
+/// the key after `blocker:`.
+pub(crate) fn open_hold_cards(home: &crate::paths::AgentsHome) -> Vec<(String, String)> {
+    let index = crate::provider_cap::questions_path(home);
+    let (asked, closed) = crate::question_intake::question_rows(&index);
+    let here = crate::claims::machine_id();
+    asked
+        .iter()
+        .filter(|(qid, row)| {
+            let origin = row.pointer("/data/origin_machine").and_then(Value::as_str);
+            !closed.contains(*qid) && origin.is_none_or(|m| m == here)
+        })
+        .filter_map(|(qid, row)| {
+            let subject = row.pointer("/data/subject").and_then(Value::as_str)?;
+            let key = subject.strip_prefix(BLOCKER_SUBJECT)?;
+            (key.starts_with("hold-") || key.starts_with("freeze-"))
+                .then(|| (qid.clone(), key.to_string()))
         })
         .collect()
 }
@@ -936,8 +1088,8 @@ pub(crate) fn close_over_wait(qid: &str, cwd: &Path, run: crate::burn_watch::Run
     }
 }
 
-/// The open row already raised on this node and key.
-fn open_blocker(node: &str, key: &str) -> Option<String> {
+/// The open row already raised on this key.
+fn open_blocker(node: Option<&str>, key: &str) -> Option<String> {
     open_blockers(node)
         .into_iter()
         .find(|(_, open)| open == key)

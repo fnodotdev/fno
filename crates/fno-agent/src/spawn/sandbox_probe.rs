@@ -467,24 +467,58 @@ pub fn probe_codex_sandbox(
     }
 }
 
+/// Start [`hold_thread`] in a process of its own and wait until it loaded the
+/// thread. The pane's shell then becomes codex while that process still watches
+/// the thread. Returns why the load failed, or nothing.
+// This command exits before the holder does, so there is nobody to wait for it.
+#[allow(clippy::zombie_processes)]
+fn load_thread(thread: &str) -> std::io::Result<String> {
+    use std::io::BufRead;
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    let mut holder = std::process::Command::new(crate::agent_binary::resolve())
+        .args(["sandbox-probe", "--hold-thread", thread])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()?;
+    let mut reason = String::new();
+    if let Some(said) = holder.stdout.take() {
+        std::io::BufReader::new(said).read_line(&mut reason)?;
+    }
+    Ok(reason.trim().to_string())
+}
+
+/// Load the thread, say so with an empty line, and stay until codex had time to
+/// attach. A failure is a line with the reason.
+fn hold_thread(thread: &str) {
+    let load = crate::codex_inject::load_saved_thread(thread.to_string(), || println!());
+    if let Some(Err(reason)) = crate::runtime::sync_future::run(load) {
+        println!("{reason}");
+    }
+}
+
 /// The hidden client command: one JSON payload in
 /// (`{"cwd", "mode"?, "state_dirs"?}`), the verdict out. Exit 85 stays the
 /// Python spawn gate's decision (rust_runtime.py), never the command's.
 ///
 /// `--load-thread <id>` loads a saved bounded thread on the shared codex
 /// server, so a pane can resume it there. It always exits 0: codex prints its
-/// own refusal when the pane then resumes.
+/// own refusal when the pane then resumes. `--hold-thread <id>` is the process
+/// it leaves behind.
 pub fn run_sandbox_probe(args: &[String]) -> i32 {
     use std::io::Read;
     if let [flag, thread] = args {
         if flag == "--load-thread" {
-            if let Err(reason) = crate::runtime::sync_future::run(
-                crate::codex_inject::load_saved_thread(thread.clone()),
-            )
-            .unwrap_or(Ok(()))
-            {
+            let reason = load_thread(thread).unwrap_or_else(|error| error.to_string());
+            if !reason.is_empty() {
                 eprintln!("sandbox-probe: could not load the saved thread ({reason})");
             }
+            return 0;
+        }
+        if flag == "--hold-thread" {
+            hold_thread(thread);
             return 0;
         }
     }

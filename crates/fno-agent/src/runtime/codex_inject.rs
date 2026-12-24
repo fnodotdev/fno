@@ -2062,6 +2062,12 @@ impl LastTurn {
 /// How long a pane start waits for its thread to load.
 const LOAD_THREAD_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long the loader stays connected, so that codex can start and attach.
+/// When a client resumes a thread that no other client watches, the server
+/// loads it again from that client's settings. A pane sends no definition, so
+/// that load fails.
+const ATTACH_HOLD: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Why a fenced thread stays unloaded: codex or git did not say what its
 /// sandbox allows. A message for it is queued, and the next try asks again.
 const NO_SANDBOX_ANSWER: &str = "codex-gave-no-sandbox-answer";
@@ -2184,8 +2190,12 @@ async fn profile_config(
 }
 
 /// Load `thread_id` on the shared server when its last turn ran under the
-/// bounded profile. Any other thread needs nothing and is left alone.
-pub(crate) async fn load_saved_thread(thread_id: String) -> Result<(), &'static str> {
+/// bounded profile, call `loaded`, and watch the thread for [`ATTACH_HOLD`].
+/// Any other thread needs nothing and is left alone.
+pub(crate) async fn load_saved_thread(
+    thread_id: String,
+    loaded: impl FnOnce(),
+) -> Result<(), &'static str> {
     let Some(cwd) = last_rollout_turn(&thread_id).await.cwd else {
         return Ok(());
     };
@@ -2198,14 +2208,18 @@ pub(crate) async fn load_saved_thread(thread_id: String) -> Result<(), &'static 
         let frame = thread_resume_probe_json(THREAD_RESUME_ID, &thread_id, Some(&saved));
         let raw = round_trip(&mut sink, &mut stream, THREAD_RESUME_ID, frame).await?;
         if crate::codex_profile::reply_is_fenced(&raw) {
-            Ok(())
+            Ok((sink, stream))
         } else {
             Err("thread-not-loaded")
         }
     };
-    tokio::time::timeout(LOAD_THREAD_BOUND, load)
+    let (_sink, mut stream) = tokio::time::timeout(LOAD_THREAD_BOUND, load)
         .await
-        .unwrap_or(Err("timeout"))
+        .unwrap_or(Err("timeout"))?;
+    loaded();
+    let watch = async { while let Some(Ok(_)) = stream.next().await {} };
+    tokio::time::timeout(ATTACH_HOLD, watch).await.ok();
+    Ok(())
 }
 
 /// The row's recorded roots plus the roots the thread's own folder resolves,

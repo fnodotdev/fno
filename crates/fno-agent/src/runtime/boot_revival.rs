@@ -159,12 +159,14 @@ pub(crate) fn start(home: &AgentsHome) {
     // regardless. Stamping done then would skip the claude fleet for good,
     // so the receipt stays unfinished and the retire arm's interval kick
     // retries until a listing reads, bounded by the hold ceiling.
-    let listing_readable = listing.is_known() && listing.warning_text().is_empty();
+    let listing_readable = listing.is_known();
     if !listing_readable {
         eprintln!(
             "boot revival: claude agents --json --all unread ({}); claude rows wait for the retire arm's interval kick",
             listing.warning_text()
         );
+    } else if !listing.warning_text().is_empty() {
+        eprintln!("boot revival: {}", listing.warning_text());
     }
     if BATCH_RUNNING.swap(true, Ordering::SeqCst) {
         return;
@@ -808,7 +810,7 @@ pub(crate) fn plan(
     let mut workers = Vec::new();
     let mut keepers = Vec::new();
     let mut skipped = Vec::new();
-    let listing_readable = listing.is_known() && listing.warning_text().is_empty();
+    let listing_readable = listing.is_known();
     let contract = crate::harness_capabilities::HarnessContract::packaged();
     for e in entries {
         if e.mux.is_some() {

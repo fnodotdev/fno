@@ -14,13 +14,11 @@
 # worktree writes the clone-common .git/config, so one hand-set key armed
 # every worktree in the clone, and its only push target was origin - the
 # public remote. A commit reaches a remote only through an explicit push;
-# `worktree ensure` still reads salvage refs already on a remote, and the
-# stranded classifier remains the only deliberate recovery push.
+# `worktree ensure` still reads salvage refs already on a remote.
 #
-# Deliberately outside refs/heads/: at commit time nothing has classified
-# this work yet, so a commit-time hook must create no branch and no PR. A
-# recovery push into refs/heads/ happens only later, only after the
-# three-way classifier positively says STRANDED (worktree_stranded.py).
+# Deliberately outside refs/heads/: a commit-time hook must create no branch
+# and no PR. The stranded sweep writes the same ref for a head that has none,
+# and pushes nothing.
 #
 # ponytail: no pruning. A ref is ~40 bytes and 64 worktrees cost under 3 KB.
 # When object retention is measured as a real cost, prune with

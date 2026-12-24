@@ -376,7 +376,7 @@ fn occupied_trees_fails_closed_for_roster_and_respects_nested_tree() {
     )
     .is_err());
 
-    let partial = crate::claude_roster::ClaudeAgentsSnapshot::Known {
+    let partial = crate::claude_roster::ClaudeAgentsSnapshot::Unknown {
         rows: Vec::new(),
         warnings: vec!["partial".to_string()],
     };

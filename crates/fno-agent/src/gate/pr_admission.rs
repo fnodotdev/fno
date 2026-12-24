@@ -160,6 +160,100 @@ struct HoldRow {
     decision_id: Option<String>,
 }
 
+impl HoldRow {
+    fn is_live_hold(&self) -> bool {
+        is_hold_text(self.decision.as_deref().unwrap_or(""))
+            && holds_lifecycle(self.lifecycle.as_deref())
+    }
+}
+
+/// Who set the live hold on one PR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HoldSetter {
+    User,
+    /// The session id of the agent, or its handle on a row with no session.
+    Agent(String),
+}
+
+/// The live hold on one PR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LiveHold {
+    /// The decision that records it, by its stored id.
+    pub id: String,
+    pub setter: HoldSetter,
+}
+
+/// A hold row with the fields that name its setter. It is no part of
+/// [`HoldRow`]: a shape change here must not fail the merge gate's read.
+#[derive(Deserialize)]
+struct SetterRow {
+    #[serde(flatten)]
+    hold: HoldRow,
+    lane: Option<String>,
+    decided_by: Option<String>,
+    session_provenance: Option<Provenance>,
+}
+
+#[derive(Deserialize)]
+struct Provenance {
+    session_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SetterPayload {
+    decisions: Vec<SetterRow>,
+    #[serde(default)]
+    damaged: u64,
+    #[serde(default)]
+    truncated: bool,
+}
+
+/// Whether decision `id` still holds `pr`. `None` when the store does not
+/// answer in full: a row that is not readable can be the hold.
+pub(crate) fn hold_stands(slug: &str, pr: u64, id: &str) -> Option<bool> {
+    hold_stands_in(&hold_read(Path::new("."), slug, pr).ok()?, id)
+}
+
+fn hold_stands_in(stdout: &[u8], id: &str) -> Option<bool> {
+    let payload = serde_json::from_slice::<SetterPayload>(stdout).ok()?;
+    if id.is_empty() || payload.damaged > 0 || payload.truncated {
+        return None;
+    }
+    let key = |id: &str| crate::numbers::resolve('d', id).unwrap_or_else(|| id.into());
+    let want = key(id);
+    Some(payload.decisions.iter().any(|row| {
+        row.hold.is_live_hold()
+            && (row.hold.decision_id.as_deref()).is_some_and(|id| key(id) == want)
+    }))
+}
+
+/// The live hold on `pr`, or `None` when no hold or no readable setter
+/// answers.
+pub(crate) fn live_hold(cwd: &Path, slug: &str, pr: u64) -> Option<LiveHold> {
+    let hold = live_hold_of(&hold_read(cwd, slug, pr).ok()?)?;
+    // The read prints a number once one is minted, so a key needs the hash.
+    let id = crate::numbers::resolve('d', &hold.id).unwrap_or(hold.id);
+    Some(LiveHold { id, ..hold })
+}
+
+fn live_hold_of(stdout: &[u8]) -> Option<LiveHold> {
+    let row = serde_json::from_slice::<SetterPayload>(stdout)
+        .ok()?
+        .decisions
+        .into_iter()
+        .find(|row| row.hold.is_live_hold())?;
+    let setter = if row.lane.as_deref() == Some("user") {
+        HoldSetter::User
+    } else {
+        let session = row.session_provenance.and_then(|from| from.session_id);
+        HoldSetter::Agent(session.or(row.decided_by)?)
+    };
+    Some(LiveHold {
+        id: row.hold.decision_id.unwrap_or_default(),
+        setter,
+    })
+}
+
 #[derive(Deserialize)]
 struct HoldPayload {
     decisions: Vec<HoldRow>,
@@ -190,9 +284,7 @@ pub fn held(decisions_stdout: Option<&[u8]>) -> Result<Option<String>, String> {
         return Err("malformed decisions payload".to_string());
     };
     for row in rows {
-        if is_hold_text(row.decision.as_deref().unwrap_or(""))
-            && holds_lifecycle(row.lifecycle.as_deref())
-        {
+        if row.is_live_hold() {
             return Ok(Some(
                 row.decision_id
                     .unwrap_or_else(|| "unreadable id".to_string()),

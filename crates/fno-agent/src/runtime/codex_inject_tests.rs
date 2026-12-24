@@ -958,6 +958,12 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
         let pane = ask_pane_client("thread-fenced", started).await;
         assert_eq!(pane, expected, "{started:?}");
     }
+    // The loader stays connected after it reports, for the pane to attach.
+    let reported = std::cell::Cell::new(false);
+    let load = load_saved_thread("thread-fenced".to_string(), || reported.set(true));
+    let left = tokio::time::timeout(Duration::from_secs(2), load).await;
+    assert!(reported.get() && left.is_err(), "{left:?}");
+
     std::fs::remove_file(&socket).unwrap();
     let pane = ask_pane_client("thread-fenced", Some(10)).await;
     assert_eq!(pane, PaneClient::Silent);

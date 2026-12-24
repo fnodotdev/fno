@@ -323,13 +323,29 @@ fn lift_doors(lift: &str) -> String {
 /// The freeze verdict for one PR over this home, or None on an unreadable
 /// store (the shared body of `holds_pr` and `holds_pr_line`).
 fn holds_verdict(home: &AgentsHome, pr: u64, repo: Option<&str>) -> Option<Verdict> {
-    let store = crate::store_remote::configured()
-        .ok()
-        .map(|primary| Store {
-            file: record_path(&home.root()),
-            primary,
-        })?;
+    let store = store_at(home)?;
     Some(verdict_for_in(&store, Some(pr), repo, &at_subjects))
+}
+
+fn store_at(home: &AgentsHome) -> Option<Store> {
+    let primary = crate::store_remote::configured().ok()?;
+    let file = record_path(&home.root());
+    Some(Store { file, primary })
+}
+
+/// Whether the freeze that `lift` names still stands. `None` when the record
+/// or the decision store does not answer.
+pub(crate) fn stands(home: &AgentsHome, lift: &str) -> Option<bool> {
+    stands_in(&store_at(home)?, lift, &at_subjects)
+}
+
+fn stands_in(store: &Store, lift: &str, laws: Laws) -> Option<bool> {
+    match read_record(store).ok()? {
+        Some(record) if record.lift_subject() == lift => {
+            is_lifted(&record, laws).ok().map(|lifted| !lifted)
+        }
+        _ => Some(false),
+    }
 }
 
 /// True when a live freeze holds this PR. The pr-nudge ladder reads it so
@@ -343,6 +359,15 @@ pub(crate) fn holds_pr(home: &AgentsHome, pr: u64, repo: Option<&str>) -> bool {
 /// record is not a lift.
 pub(crate) fn lifted(home: &AgentsHome, pr: u64, repo: Option<&str>) -> bool {
     matches!(holds_verdict(home, pr, repo), Some(Verdict::Clear))
+}
+
+/// The subject that lifts the freeze over this PR: one name per freeze,
+/// whichever PR it stops.
+pub(crate) fn lift_name(home: &AgentsHome, pr: u64, repo: Option<&str>) -> Option<String> {
+    match holds_verdict(home, pr, repo) {
+        Some(Verdict::Frozen { lift, .. }) => Some(lift),
+        _ => None,
+    }
 }
 
 /// The PR-scoped hold line the stop gate renders: the same live-freeze read

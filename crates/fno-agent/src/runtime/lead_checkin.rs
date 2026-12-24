@@ -3299,6 +3299,20 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
         }
     }
 
+    // A missing name or theme refuses here, before the long reads.
+    let home = crate::paths::AgentsHome::from_env();
+    if let Err(e) = crate::team_names::naming_gaps(
+        &home.team_names_json(),
+        &home.registry_json(),
+        team_name.is_some() || keep_name_from.is_some(),
+        theme.as_deref(),
+        ctx.level,
+        &ctx.scope,
+    ) {
+        eprintln!("fno-agent lead-checkin: {e}");
+        return 2;
+    }
+
     // The two long reads (graph, board) share ONE graph materialization: the
     // beat reads the rows once, then hands the same Arc to the board fetch,
     // so the board never runs its own full scan. On a 7,693-row board each
@@ -3398,7 +3412,6 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
     }
 
     let ts = iso_now();
-    let home = crate::paths::AgentsHome::from_env();
     if let Err(e) = crate::team_names::apply_team_naming(
         &home.team_names_json(),
         &home.registry_json(),

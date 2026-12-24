@@ -1340,23 +1340,12 @@ where
     let pins = plan_pins(reentry_plan);
     let pins = (pins.0.as_deref(), pins.1.as_deref());
     let snapshot = read_roster(config_dir);
-    if !snapshot.is_known() {
-        return live_claude_missing_row(
-            name,
-            short_id,
-            session_uuid,
-            cwd,
-            "the claude roster could not be read",
-            pins,
-        );
-    }
     let Some(row) = snapshot.find(short_id) else {
-        // A full, warning-free roster that lacks the row is affirmative death
-        // no process answered: the live-wake route got here on a stale fno
-        // truth view. Run the relaunch the refusal used to print;
-        // a partial listing keeps the refusal, since absence there proves
-        // nothing.
-        if snapshot.warning_text().is_empty() {
+        // A known roster that lacks the row is affirmative death no process
+        // answered: the live-wake route got here on a stale fno truth view.
+        // Run the relaunch the refusal used to print. A failed or partial
+        // read keeps the refusal, since absence there proves nothing.
+        if snapshot.is_known() {
             let wake = if message_already_queued {
                 None
             } else {
@@ -1379,7 +1368,7 @@ where
             short_id,
             session_uuid,
             cwd,
-            "the claude roster listing was partial, so a missing row proves nothing",
+            "the claude roster could not be read in full, so a missing row proves nothing",
             pins,
         );
     };

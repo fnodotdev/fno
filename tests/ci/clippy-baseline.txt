@@ -3935,7 +3935,6 @@ crates/fno-agent/src/gate/fleet_incident.rs	clippy::too_many_lines	pub fn run_fl
 crates/fno-agent/src/gate/flight_gate_tests.rs	clippy::indexing_slicing	assert_eq!(receipt["acquired"], false);
 crates/fno-agent/src/gate/flight_gate_tests.rs	clippy::indexing_slicing	assert_eq!(receipt["key"], key);
 crates/fno-agent/src/gate/flight_gate_tests.rs	clippy::indexing_slicing	let expires = receipt["expires"]
-crates/fno-agent/src/gate/flight_gate.rs	clippy::let_underscore_must_use	let _ = claims::release(key, &rec.holder, root_ref, opts.events_dir.as_deref());
 crates/fno-agent/src/gate/flight_gate.rs	clippy::let_underscore_must_use	let _ = std::fs::create_dir_all(dir);
 crates/fno-agent/src/gate/flight_gate.rs	clippy::let_underscore_must_use	let _ = std::fs::remove_file(&path);
 crates/fno-agent/src/gate/flight_gate.rs	clippy::let_underscore_must_use	let _ = writeln!(&mut stdout.lock(), "{value}");
@@ -9373,7 +9372,6 @@ crates/fno-agent/src/runtime/worktree/status.rs	clippy::indexing_slicing	if args
 crates/fno-agent/src/runtime/worktree/status.rs	clippy::indexing_slicing	match args[i].as_str() {
 crates/fno-agent/src/runtime/worktree/status.rs	clippy::indexing_slicing	repo = PathBuf::from(&args[i + 1]);
 crates/fno-agent/src/runtime/worktree/status.rs	clippy::indexing_slicing	return Some(args[i + 1].clone());
-crates/fno-agent/src/runtime/worktree/stranded.rs	clippy::indexing_slicing	acts[0].clone(),
 crates/fno-agent/src/runtime/worktree/stranded.rs	clippy::indexing_slicing	branch = Some(args[i + 1].clone());
 crates/fno-agent/src/runtime/worktree/stranded.rs	clippy::indexing_slicing	match args[i].as_str() {
 crates/fno-agent/src/runtime/worktree/stranded.rs	clippy::indexing_slicing	path = Some(args[i + 1].clone());
