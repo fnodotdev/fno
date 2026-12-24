@@ -685,7 +685,9 @@ mod tests {
         seed(&mut outer, "shipped");
         assert_eq!(outer.claude.section, 0);
         assert!(outer.rows.iter().all(|(_, c)| c.enabled));
-        assert_eq!(outer.shipped.len(), 1);
-        assert_eq!(outer.shipped[0].pack_id, "fno-panels");
+        let [shipped] = outer.shipped.as_slice() else {
+            panic!("expected exactly one shipped pack");
+        };
+        assert_eq!(shipped.pack_id, "fno-panels");
     }
 }
