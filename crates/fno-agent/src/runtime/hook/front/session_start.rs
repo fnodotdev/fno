@@ -113,6 +113,13 @@ pub(super) fn using_fno(event: &str, join: bool, trigger: &str, raw: &str) -> i3
         check_due(&harness, &sid, transcript, compacted)
     };
     if !due {
+        // The detached context pass replays this leg and drops its answer, so
+        // it must not spend the once-only line.
+        let start = !join && !compacted && event == "SessionStart";
+        if start && env_nonempty("FNO_RUN_GROUP").is_none() && install_line_due() {
+            emit_line(&serde_json::json!({"systemMessage": install_line(&harness)}).to_string());
+            return 0;
+        }
         return noop();
     }
     let text = preamble(&body);
@@ -125,6 +132,16 @@ pub(super) fn using_fno(event: &str, join: bool, trigger: &str, raw: &str) -> i3
     );
     emit_line(&answer.to_string());
     0
+}
+
+fn install_line_due() -> bool {
+    crate::join_marker::claim_install_line(crate::paths::AgentsHome::from_env().root())
+}
+
+/// Shown to the person, never added to the model's context.
+fn install_line(harness: &str) -> String {
+    let sigil = if harness == "codex" { '$' } else { '/' };
+    format!("fno is installed and stays quiet until you use it. To start, run {sigil}fno:setup.")
 }
 
 fn noop() -> i32 {
@@ -408,7 +425,8 @@ fn run_sync(bin: &Path, group: &str, root: &Path, raw: &str) {
     let mut cmd = Command::new(bin);
     cmd.args(["context-run", "--group", group, "--plugin-root"])
         .arg(root)
-        .env("FNO_HOOK_CONTEXT", "1");
+        .env("FNO_HOOK_CONTEXT", "1")
+        .env("FNO_RUN_GROUP", group);
     let Some(out) = super::bounded(cmd, Some(raw), 45) else {
         return;
     };

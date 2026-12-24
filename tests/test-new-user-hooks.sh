@@ -3,9 +3,8 @@
 #
 # Drives the REAL hook scripts against a freshly built worktree fno-agent
 # with an isolated agents home. Covers:
-#   AC1  fresh install: the SessionStart due check injects the using-fno
-#        preamble while NO session on the machine has joined; one joined
-#        marker anywhere closes the window and the hook emits {}
+#   AC1  fresh machine (nobody joined): no preamble, one install line shown
+#        once, and no other hook text
 #   AC2  join trigger: a prompt naming /fno: lands the preamble on the same
 #        turn and writes the session's joined marker
 
@@ -43,25 +42,22 @@ fail() { echo "FAIL - $1" >&2; exit 1; }
 FNO_HOOK_CONTEXT=1 "$AGENTS_BIN" report --kind join --harness claude \
     --session-id warmup --preamble-due --mark --check >/dev/null 2>&1 || true
 
-# --- AC1: the fresh-install window ------------------------------------------
+# --- AC1: a fresh machine gets one line and no preamble ----------------------
 T1="$SBX/t1.jsonl"
 printf '%s\n' '{"type":"user","message":{"role":"user","content":"hi"}}' > "$T1"
 PAYLOAD_SESSION_START='{"session_id":"fresh-1","transcript_path":"'"$T1"'","source":"startup"}'
 
 OUT="$(printf '%s\n' "$PAYLOAD_SESSION_START" | bash "$REPO_ROOT/hooks/session-start-using-fno.sh")"
-[[ "$OUT" == *"footnote-enabled"* ]] || fail "AC1: fresh install did not inject the preamble"
-pass "AC1: fresh install injects the preamble"
+[[ "$OUT" == *"fno is installed"* && "$OUT" != *"footnote-enabled"* ]] || fail "AC1: want only the install line (got: $OUT)"
+pass "AC1: a fresh machine gets the install line and no preamble"
 
 OUT2="$(printf '%s\n' "$PAYLOAD_SESSION_START" | bash "$REPO_ROOT/hooks/session-start-using-fno.sh")"
-[[ "$OUT2" == *"footnote-enabled"* ]] || fail "AC1: the window did not stay open for a second fresh session"
-pass "AC1: the window stays open for later fresh sessions"
+[[ "$OUT2" == "{}" ]] || fail "AC1: the install line showed twice (got: $OUT2)"
+pass "AC1: the install line shows once"
 
-mkdir -p "$FNO_AGENT_HOME/sessions/codex/other-session"
-touch "$FNO_AGENT_HOME/sessions/codex/other-session/joined"
-
-OUT3="$(printf '%s\n' "$PAYLOAD_SESSION_START" | bash "$REPO_ROOT/hooks/session-start-using-fno.sh")"
-[[ "$OUT3" == "{}" ]] || fail "AC1: a joined marker did not close the window (got: $OUT3)"
-pass "AC1: one joined marker closes the window"
+OUT3="$(printf '%s\n' "$PAYLOAD_SESSION_START" | bash "$REPO_ROOT/hooks/codex-app-server-nudge-session-start.sh")"
+[[ -z "$OUT3" ]] || fail "AC1: a hook added text on a fresh machine (got: $OUT3)"
+pass "AC1: other hooks add nothing on a fresh machine"
 
 # --- AC2: the join trigger ---------------------------------------------------
 PAYLOAD_JOIN='{"session_id":"fresh-2","transcript_path":"'"$T1"'","prompt":"/fno:setup please","hook_event_name":"UserPromptSubmit"}'

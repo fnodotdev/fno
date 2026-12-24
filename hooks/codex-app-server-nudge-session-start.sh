@@ -9,6 +9,12 @@
 
 set -uo pipefail
 
+# Nobody on this machine has joined fno: a hook adds nothing to the session.
+# Layout: crates/fno-agent/src/backlog/join_marker.rs.
+if [[ -n "${FNO_HOOK_CONTEXT:-}" && -z "${FNO_AGENT_SELF:-}" ]]; then
+  compgen -G "${FNO_AGENT_HOME:-${HOME:-}/.fno/agents}/sessions/*/*/joined" >/dev/null || exit 0
+fi
+
 CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
 SOCKET="$CODEX_HOME/app-server-control/app-server-control.sock"
 

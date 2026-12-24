@@ -1,4 +1,5 @@
-//! The front-door join: the first `fno` command a session runs joins it to fno.
+//! The front-door join: the first `fno` work command a session runs joins it
+//! to fno. A call that only looks at fno or maintains the install never does.
 //!
 //! The joined path costs one stat of the marker that
 //! `crates/fno-agent/src/backlog/join_marker.rs` writes at
@@ -8,17 +9,46 @@
 //! carry `FNO_HOOK_CONTEXT=1`, so a hook's own fno call never joins.
 
 use crate::identity_markers::HARNESS_SESSION_MARKERS;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const JOIN_BOUND: Duration = Duration::from_secs(2);
+
+/// Set for a look-only command's whole process tree: `update` and `doctor`
+/// shell further `fno` calls, and those must not join the session either.
+pub const NO_JOIN_ENV: &str = "FNO_NO_JOIN";
+
+/// A help page, a version read, a bare group menu, or install upkeep. Words
+/// after a `--` fence belong to another program and are not read.
+pub fn only_looks(args: &[OsString]) -> bool {
+    let words: Vec<&str> = args
+        .iter()
+        .map(|a| a.to_str().unwrap_or(""))
+        .take_while(|a| *a != "--")
+        .collect();
+    let Some(first) = words.first() else {
+        return true;
+    };
+    matches!(
+        *first,
+        "help" | "version" | "update" | "uninstall" | "doctor" | "config" | "setup"
+    ) || words.starts_with(&["do", "wizard"])
+        || words
+            .iter()
+            .any(|w| matches!(*w, "--help" | "-h" | "--version" | "-V"))
+        || crate::group_help::classify(args).is_some()
+}
 
 /// The session this call would join, or `None` when it must not join: a hook
 /// call, a spawned worker, no ambient identity, two disagreeing codex ids, or
 /// an id that is not one path segment.
 pub fn join_candidate(env: &dyn Fn(&str) -> Option<String>) -> Option<(&'static str, String)> {
     let set = |k: &str| env(k).filter(|v| !v.is_empty());
-    if set("FNO_HOOK_CONTEXT").is_some() || set("FNO_AGENT_SELF").is_some() {
+    if ["FNO_HOOK_CONTEXT", "FNO_AGENT_SELF", NO_JOIN_ENV]
+        .iter()
+        .any(|k| set(k).is_some())
+    {
         return None;
     }
     if let (Some(a), Some(b)) = (set("CODEX_THREAD_ID"), set("CODEX_SESSION_ID")) {
@@ -42,7 +72,11 @@ pub fn marker_path(harness: &str, sid: &str) -> PathBuf {
 }
 
 /// Join this session when it has not joined yet. Never fails the command.
-pub fn join_if_needed() {
+pub fn join_if_needed(args: &[OsString]) {
+    if only_looks(args) {
+        std::env::set_var(NO_JOIN_ENV, "1");
+        return;
+    }
     let Some((harness, sid)) = join_candidate(&|k| std::env::var(k).ok()) else {
         return;
     };
@@ -108,5 +142,37 @@ mod tests {
         assert_eq!(join_candidate(&pi), Some(("pi", "pi-1".to_string())));
         let walk = env_of(&[("CLAUDE_CODE_SESSION_ID", "../x")]);
         assert_eq!(join_candidate(&walk), None);
+    }
+
+    #[test]
+    fn looking_at_fno_never_joins() {
+        let looks = |line: &str| {
+            let args: Vec<OsString> = line.split_whitespace().map(OsString::from).collect();
+            only_looks(&args)
+        };
+        for line in [
+            "",
+            "--help",
+            "--version",
+            "mail send --help",
+            "backlog -h",
+            "backlog",
+            "update",
+            "uninstall",
+            "doctor lint style",
+            "config get auto_merge",
+            "setup",
+            "do wizard",
+        ] {
+            assert!(looks(line), "{line:?} must not join");
+        }
+        for line in [
+            "backlog find why",
+            "do pr status 41",
+            "mail send a hi",
+            "agent spawn x -- --help",
+        ] {
+            assert!(!looks(line), "{line:?} must join");
+        }
     }
 }
