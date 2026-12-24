@@ -1058,6 +1058,11 @@
       },
       "title": "Artifacts",
       "type": "object"
+     },
+     "repeat_rules": {
+      "default": false,
+      "title": "Repeat Rules",
+      "type": "boolean"
      }
     },
     "title": "ContextBlock",
@@ -6673,6 +6678,17 @@
    "default_source": "",
    "doc": "Project-supplied context artifacts: {identifier: {path, sensitivity}}. A role's context selector names an identifier resolved here (default sensitivity internal), so a pack installed in a second project is reviewed against that project's facts, not the first's. An unconfigured identifier blocks resolution with MISSING_CONTEXT.",
    "edit": "editor"
+  },
+  {
+   "path": "context.repeat_rules",
+   "label": "Repeat rules on every prompt",
+   "type": "bool",
+   "default": false,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Print an inform rule on every prompt and skill call. Off: a rule prints once per session, and again after a compaction, a project switch or a change to its text. Warnings, blocks and unread notices always print.",
+   "edit": "toggle"
   },
   {
    "path": "done_probes",
