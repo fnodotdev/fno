@@ -68,7 +68,7 @@ _wt_ask_open() {
         exec 4> "$dir/ask" 5< "$dir/answer"
         _WT_ASK_LIVE=1
     fi
-    rm -rf "$dir"
+    _srm -rf -- "$dir"
 }
 
 # _wt_ask <tree>: the batch's receipt for one tree in $known, or "". A batch
