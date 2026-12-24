@@ -527,10 +527,9 @@ pub fn run_base_lineage_command(argv: &[String]) -> i32 {
 /// Whether the merge-result walk may stand on refs this repo already holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RefReads {
-    /// Fetch the base and the head every time: the answer decides a merge.
+    /// Fetch the base every time: the answer decides a merge.
     Live,
-    /// A preview. The base may be up to [`BASE_FRESH`] old, and a head commit
-    /// already in the repo is not fetched again.
+    /// A preview. The base may be up to [`BASE_FRESH`] old.
     Reuse,
     /// The refs as they stand, with no fetch. It only warms the preview's
     /// memo while a fetch runs beside it, and its answer decides nothing.
@@ -614,8 +613,8 @@ fn fetch_base(cwd: &Path, base: &str, reads: RefReads, run: RunProbe) -> bool {
 
 /// The merge-result probe in process: the cheap ancestry answer first (the
 /// head already contains its base, so CI on the head IS the merge result),
-/// then the race-guarded pull-head fetch and the repo-wide script, exactly
-/// the spawned command's order.
+/// then the head commit, fetched if this repo lacks it, and the repo-wide
+/// script.
 pub(crate) fn merge_result(
     cwd: &Path,
     facts: &PrFacts,
@@ -676,8 +675,9 @@ pub(crate) fn merge_result_verdict(
     if reads == RefReads::Held && !head_is_local {
         return ("unknown".into(), "the PR head is not in this repo".into());
     }
-    if reads == RefReads::Live || !head_is_local {
-        let spec = format!("refs/pull/{}/head:refs/fno/merge-result/head", facts.number);
+    if !head_is_local {
+        // By its own id, into no ref: a ref that checks share would answer for
+        // whichever PR wrote it last.
         let fetched = run(
             &[
                 "git",
@@ -685,20 +685,17 @@ pub(crate) fn merge_result_verdict(
                 "--no-tags",
                 "--no-write-fetch-head",
                 "origin",
-                &spec,
+                head_oid,
             ],
             cwd,
-        )
-        .filter(|r| r.ok)
-        .map(|_| rev(cwd, "refs/fno/merge-result/head", run))
-        .unwrap_or_default();
-        if fetched != head_oid {
+        );
+        if !fetched.as_ref().is_some_and(|r| r.ok) {
+            let why = fetched.map(|r| r.stderr).unwrap_or_default();
             return (
                 "unknown".into(),
                 format!(
-                    "PR head moved during the probe ({} != {})",
-                    &fetched[..8.min(fetched.len())],
-                    &head_oid[..8.min(head_oid.len())]
+                    "could not fetch the PR head {head_oid}: {}",
+                    why.trim().lines().last().unwrap_or("git did not run")
                 ),
             );
         }
@@ -745,8 +742,7 @@ const MERGE_MEMO_MAX: Duration = Duration::from_secs(3_600);
 
 /// The answer for `inputs`, from `memo` when it holds one. The script's answer
 /// is a pure read of two commits, and a status read repeats it each minute
-/// while neither moves. An `unknown` is a fault and is not kept, except the
-/// one that states a fact about the tree: it holds no Python to check.
+/// while neither moves. An `unknown` is a fault and is not kept.
 fn remembered_merge(
     memo: &Path,
     inputs: &str,
@@ -763,7 +759,7 @@ fn remembered_merge(
         return (held.verdict, held.reason);
     }
     let (verdict, reason) = merge();
-    if verdict != "unknown" || reason.contains("python-static: no Python files") {
+    if verdict != "unknown" {
         let row = MergeMemo {
             inputs: inputs.to_string(),
             verdict: verdict.clone(),
@@ -782,29 +778,12 @@ fn merge_script(top: &str) -> PathBuf {
 }
 
 /// The static step: the repo's own `check-merge-result.sh` (merge-tree +
-/// repo-wide ruff + mypy on the merged tree), bounded at the command's 180s and
-/// resolved against the canonical checkout's `cli/` the way the command does.
+/// ruff over the merged tree's Python), bounded at the command's 180s.
 fn run_merge_script(top: &str, base_rev: &str, head_oid: &str, cwd: &Path) -> (String, String) {
-    let script = merge_script(top);
-    let on_path = |tool: &str| {
-        std::env::var_os("PATH")
-            .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(tool).is_file()))
-            .unwrap_or(false)
-    };
-    let cli = PathBuf::from(top).join("cli");
-    let tool = |name: &str| {
-        if on_path(name) {
-            name.to_string()
-        } else {
-            format!("uv run --project {} {name}", cli.display())
-        }
-    };
     let mut cmd = Command::new("bash");
-    cmd.arg(&script)
+    cmd.arg(merge_script(top))
         .args([top, base_rev, head_oid])
-        .current_dir(cwd)
-        .env("RUFF", tool("ruff"))
-        .env("MYPY", tool("mypy"));
+        .current_dir(cwd);
     match probe_run(&mut cmd, Duration::from_secs(180)) {
         None => ("unknown".into(), "merge-result probe did not run".into()),
         Some(r) if r.code == Some(0) => {

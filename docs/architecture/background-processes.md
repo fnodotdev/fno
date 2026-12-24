@@ -83,6 +83,7 @@ The gated table: one row per arm the readout can show. The scheduler cell is the
 | `machine_watch` | `daemon` | `fno agent internal runtime daemon` | watches sustained machine footprint | 300 s |
 | `remote_control_watch` | `daemon` | `fno agent internal runtime daemon` | journals Remote Control bridge-connection drops and regains on claude processes with the machine load at that moment | 60 s |
 | `claude_restart_watch` | `daemon` | `fno agent internal runtime daemon` | revives claude thread workers whose job identity a Claude daemon restart moved, through boot revival's revive door | 120 s |
+| `codex_restart_watch` | `daemon` | `fno agent internal runtime daemon` | starts the client of each bounded codex pane again after a codex server restart, in the same seat | 30 s |
 | `arm_watch` | `daemon` | `fno agent internal runtime daemon` | pages the operator when arms stay broken past the threshold | 300 s |
 | `lead_settle` | `daemon` | `fno agent internal runtime daemon` | mails the owning lead when a covered PR settles green or its node closes | 300 s |
 | `provider_cap` | `daemon` | `fno agent internal runtime daemon` | provider cap accounting | 120 s |

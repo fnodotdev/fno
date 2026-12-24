@@ -1809,24 +1809,8 @@ fn apply_mutators(
                 .get_mut(idx)
                 .and_then(Value::as_object_mut)
                 .expect("row is an object");
-            let now = crate::claims::now_ms();
-            let at = chrono::DateTime::from_timestamp(now / 1000, 0)
-                .map(|dt| dt.to_rfc3339())
-                .unwrap_or_default();
-            let entry = json!({
-                "from": old,
-                "to": v,
-                "at": at,
-                "by": crate::outstanding::session_id(&std::env::current_dir().unwrap_or_default())
-                    .unwrap_or_else(|| "unknown".into()),
-                "why": args.why.clone().unwrap_or_default(),
-            });
-            let history = obj
-                .entry("audience_history".to_string())
-                .or_insert_with(|| Value::Array(Vec::new()));
-            if let Some(arr) = history.as_array_mut() {
-                arr.push(entry);
-            }
+            let why = args.why.as_deref().unwrap_or_default();
+            crate::backlog::audience::record_audience_change(obj, &old, v, why);
             obj.insert("audience".into(), json!(v));
         }
     }

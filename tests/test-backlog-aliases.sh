@@ -119,6 +119,9 @@ cat > "$plan_a" <<EOF
 ---
 title: Intake Test Plan
 created: 2026-05-05
+audience: internal
+why: "prove that intake carries the plan's scope"
+done_means: "the node holds all three facts"
 ---
 # Body
 
@@ -133,6 +136,18 @@ EOF
 # before the adopt->intake rename, and this assertion outlived the command.
 # The minted prefix is config-owned (the fresh-install default is x), so the
 # match is grammar-shaped, never prefix-literal.
+# The same plan without its scope facts mints nothing.
+plan_bare="$TMP/plan-bare.md"
+grep -vE '^(audience|why|done_means):' "$plan_a" > "$plan_bare"
+bare_rc=0
+bare_out=$(run_fno backlog intake "$plan_bare" 2>&1) || bare_rc=$?
+bare_find=$(run_fno backlog find "Intake Test Plan" 2>&1)
+if [[ $bare_rc -ne 0 && "$bare_out" == *"--done-means"* && "$bare_find" == *"no matches"* ]]; then
+    pass "intake refuses an unscoped plan and writes no node"
+else
+    fail "unscoped intake: rc=$bare_rc out=$bare_out find=$bare_find"
+fi
+
 intake_out=$(run_fno backlog intake "$plan_a" 2>&1)
 if [[ "$intake_out" == *"intake "*[a-z]"-"* ]]; then
     pass "intake creates a node"
@@ -172,6 +187,14 @@ node_id=$(printf '%s\n' "$intake_out" | sed -n 's/.*intake \([a-z][a-z0-9]*-[0-9
 if [[ -z "$node_id" ]]; then
     fail "no node ID available for done test"
 else
+    scoped_out=$(run_fno backlog get "$node_id" 2>&1)
+    if [[ "$scoped_out" == *'"audience": "internal"'* && "$scoped_out" == *'"why": "prove that intake'* \
+        && "$scoped_out" == *'"done_means": "the node holds'* ]]; then
+        pass "intake carries the plan's audience, why and done_means"
+    else
+        fail "the minted node lost a scope fact: $scoped_out"
+    fi
+
     # The close-evidence guard refuses a bare `done` on a node carrying no
     # record of why, and the typer surface retired `update --completion-note`
     # (the leaf the guard's own remedy names). Stamp the note through the

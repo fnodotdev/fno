@@ -10,7 +10,9 @@
 //! only. Extracted from daemon.rs under the file-budget gate; `run_mux_pane_kill`
 //! and `mux_pane_is_absent` moved with the code that uses them.
 
-use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
+use crate::bounded_cmd::{
+    output_with_timeout_result, output_with_timeout_stdin, OutputBounded, LOCAL_SECS,
+};
 use crate::pid::{Pid, SignalResult};
 use crate::state::RegistryEntry;
 use std::time::Duration;
@@ -814,12 +816,23 @@ pub(crate) struct FnoRun {
 /// stderr, because several callers treat "the command refused" as data rather
 /// than as a failure of their own.
 pub(crate) fn run_fno(args: &[&str]) -> Result<FnoRun, String> {
-    let output = std::process::Command::new(crate::scrape::fno_bin())
-        .args(args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output_bounded(LOCAL_SECS)
-        .map_err(|error| format!("fno {} failed to start: {error}", args.join(" ")))?;
+    run_fno_with(args, None)
+        .map_err(|error| format!("fno {} failed to start: {error}", args.join(" ")))
+}
+
+/// The `fno` that [`run_fno`] starts, for a pane that must start the same one.
+pub(crate) fn fno_program() -> std::ffi::OsString {
+    crate::scrape::fno_bin()
+}
+
+/// [`run_fno`], with `input` on stdin.
+pub(crate) fn run_fno_with(args: &[&str], input: Option<&str>) -> std::io::Result<FnoRun> {
+    let mut cmd = std::process::Command::new(fno_program());
+    cmd.args(args);
+    let output = match input {
+        Some(input) => output_with_timeout_stdin(cmd, LOCAL_SECS, input),
+        None => output_with_timeout_result(cmd, LOCAL_SECS),
+    }?;
     Ok(FnoRun {
         ok: output.status.success(),
         stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
