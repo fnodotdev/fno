@@ -93,10 +93,10 @@ fn an_inform_prints_once_per_context_and_again_when_its_words_change() {
     const ALL: &str = "loud told unread";
     const REPEAT: &str = "loud unread";
     let a = ("a", "x");
-    let parent = json!({"session_id": "s", "prompt": "go"});
-    let tool = json!({"session_id": "s", "tool_name": "Bash"});
-    let mail = json!({"session_id": "s", "prompt": "`@lead · fmail-1`\ngo"});
-    let child = json!({"session_id": "s", "prompt": "go", "agent_id": "a"});
+    let parent = json!({"session_id": "s1", "prompt": "go"});
+    let tool = json!({"session_id": "s1", "tool_name": "Bash"});
+    let mail = json!({"session_id": "s1", "prompt": "`@lead · fmail-1`\ngo"});
+    let child = json!({"session_id": "s1", "prompt": "go", "agent_id": "a"});
 
     assert_eq!(ask(parent.clone(), "p", a, true), ALL);
     assert_eq!(ask(parent.clone(), "p", a, false), ALL, "late is unmarked");
@@ -116,8 +116,8 @@ fn an_inform_prints_once_per_context_and_again_when_its_words_change() {
 
     for unsure in [
         json!({"prompt": "go"}),
-        json!({"session_id": "s", "prompt": "go", "transcript_path": "/c/s/subagents/agent-1.jsonl"}),
-        json!({"session_id": "s", "prompt": "go", "transcript_path": "/c/rollout-1-z.jsonl"}),
+        json!({"session_id": "s1", "prompt": "go", "transcript_path": "/c/s1/subagents/agent-1.jsonl"}),
+        json!({"session_id": "s1", "prompt": "go", "transcript_path": "/c/rollout-1-z.jsonl"}),
     ] {
         assert_eq!(ask(unsure.clone(), "q", a, false), ALL);
         assert_eq!(ask(unsure.clone(), "q", a, false), ALL, "{unsure}");
