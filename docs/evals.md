@@ -469,7 +469,7 @@ Use `--until` to repeat an older count, or to compare the days before a change w
 - `rules`: the lines under "Rules governing this prompt".
 - `mail`: agent mail, as its own turn or inside a reminder.
 
-**Repeats.** Text is a repeat when the same session already had it since its last compaction. Rules and reminders compare line by line. `inform at prompts` is the share of rules that a session filter is free to drop. Codex does not record which event carried a rule, so its line reads `unknown`.
+**Repeats.** If a session already had the same text since its last compaction, the text is a repeat. Rules and reminders compare line by line. `inform at prompts` is the share of rules that a session filter is free to drop. Codex does not record which event carried a rule, so its line reads `unknown`.
 
 **Groups.** The report covers main sessions that loaded `lead`, `target`, `review` or `blueprint`. One session can be in two groups. A session that loaded `lead` never counts as a target session. The skill text medians use sessions with no compaction.
 
