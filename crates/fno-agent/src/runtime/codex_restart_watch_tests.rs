@@ -10,6 +10,12 @@ fn screen(above: &str, composer: &str) -> String {
     format!("{above}\n{rule}\n{composer}\n{rule}\n  2 warnings\n")
 }
 
+/// The same screen in a terminal whose colors codex knows.
+fn shaded(above: &str, composer: &str) -> String {
+    let full = "a".repeat(38);
+    format!("• {full}\n{above}\n\n{composer}\n\n     2 warnings · f2 to view\n\n")
+}
+
 /// The rows are what codex 0.180.0 drew for each text.
 #[test]
 fn a_draft_comes_back_from_the_screen_as_it_was_typed() {
@@ -29,13 +35,11 @@ fn a_draft_comes_back_from_the_screen_as_it_was_typed() {
         (scrolled.as_str(), Some(above)),
         ("$ ls", None),
     ] {
-        assert_eq!(
-            composer(&screen("• done", rows)).as_deref(),
-            typed,
-            "{rows}"
-        );
+        for drawn in [screen, shaded] {
+            let drawn = drawn("› go\n\n• done", rows);
+            assert_eq!(composer(&drawn).as_deref(), typed, "{drawn}");
+        }
     }
-    assert_eq!(composer("no rules here"), None);
     let kept = name_what_is_lost("see [Pasted Content 2000 chars] and [Image #1] [x]");
     let want = "see [lost when Codex restarted: Pasted Content 2000 chars] and \
                 [lost when Codex restarted: Image #1] [x]";

@@ -81,26 +81,42 @@ enum Look {
     Failed,
 }
 
+/// What codex writes under its composer in a stopped pane.
+const HINTS: [&str; 3] = ["? for shortcuts", "← for agents", " to view"];
+
+/// The rows of codex's composer, the last block on the screen that starts with
+/// `›`. codex draws a rule above and below it, or only shades it when it knows
+/// the colors of the terminal. Then a hint under it is the one thing to cut: an
+/// unknown one stays in the text, and nothing that a person typed gets lost.
+fn composer_rows<'a>(screen: &'a str) -> Option<Vec<&'a str>> {
+    let rows: Vec<&str> = screen.lines().map(str::trim_end).collect();
+    let start = rows.iter().rposition(|row| row.starts_with('›'))?;
+    let is_rule = |row: &&str| row.starts_with("───");
+    let mut block: Vec<&str> = rows.into_iter().skip(start).collect();
+    if let Some(end) = block.iter().position(is_rule) {
+        block.truncate(end);
+    } else {
+        let below = |row: &&str| row.is_empty() || HINTS.iter().any(|hint| row.contains(hint));
+        while block.len() > 1 && block.last().is_some_and(below) {
+            block.pop();
+        }
+    }
+    let typed = |row: &&str| row.is_empty() || row.starts_with("  ");
+    block.iter().skip(1).all(typed).then_some(block)
+}
+
 /// The text in codex's composer, as it was typed. `None` when the screen shows
 /// no composer. codex marks rows that do not fit with an arrow, and a note
 /// stands for them.
 fn composer(screen: &str) -> Option<String> {
-    let rows: Vec<&str> = screen.lines().map(str::trim_end).collect();
-    let is_rule = |row: &&str| row.chars().count() > 9 && row.chars().all(|c| c == '─');
-    let end = rows.iter().rposition(is_rule)?;
-    let start = rows.get(..end)?.iter().rposition(is_rule)?;
-    let room = rows.get(end)?.chars().count().saturating_sub(3);
+    // No row says how wide the pane is. The notice of codex fills one.
+    let width = screen.lines().map(|row| row.trim_end().chars().count());
+    let room = width.max()?.saturating_sub(3);
     let mut text = String::new();
     let mut last = None;
-    for &row in rows.get(start + 1..end)? {
-        let mark = if last.is_none() { "›" } else { "  " };
-        let mut row = match row.strip_prefix(mark) {
-            None if last.is_none() => return None,
-            row_text => row_text.unwrap_or(row),
-        };
-        if last.is_none() {
-            row = row.strip_prefix(' ').unwrap_or(row);
-        }
+    for row in composer_rows(screen)? {
+        let mark = if last.is_none() { "› " } else { "  " };
+        let mut row = row.strip_prefix(mark).unwrap_or_default();
         if let Some(above) = row.strip_suffix('↑') {
             text.push_str("[lost when Codex restarted: the rows above]\n");
             row = above.trim_end();
