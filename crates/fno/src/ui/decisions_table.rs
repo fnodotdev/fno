@@ -189,12 +189,17 @@ pub fn render(t: &Table, w: usize, h: usize) -> Vec<String> {
         out.push(String::new());
     }
     // The question the selected decision answered, so the pair reads as one.
-    out.push(
-        match shown.get(t.pick).and_then(|r| r.question.as_deref()) {
-            Some(q) => format!("\x1b[2mquestion: {}\x1b[0m", fit(q, w.saturating_sub(10))),
-            None => String::new(),
-        },
-    );
+    out.push(match shown.get(t.pick).map(|r| (&r.question, &r.proof)) {
+        Some((Some(q), proof)) => {
+            let label = match proof {
+                Some(proof) => format!("question ({proof}): "),
+                None => "question: ".to_string(),
+            };
+            let room = w.saturating_sub(label.chars().count());
+            format!("\x1b[2m{label}{}\x1b[0m", fit(q, room))
+        }
+        _ => String::new(),
+    });
     // The key hints keep whole pairs: the docked pane is narrower than
     // the full string, and a mid-token cut reads as a broken key.
     let hints = [

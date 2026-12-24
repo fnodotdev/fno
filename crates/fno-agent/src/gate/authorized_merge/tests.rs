@@ -21,6 +21,7 @@ struct Fake {
     facts_error: Option<String>,
     /// Answer for the binding probe alone; `None` (the default) reads Clear.
     node_binding: Option<ProbeOutcome>,
+    binding_graph: Option<PathBuf>,
     dispatch_hold: Option<ProbeOutcome>,
     outside_pr: Option<ProbeOutcome>,
     pr_hold: Option<ProbeOutcome>,
@@ -57,7 +58,11 @@ struct Fake {
     /// The coverage verdict's exit for the PR under decision, armed into
     /// `coverage_verdict`; None reads 0.
     coverage_exit: Option<i32>,
-    /// The `fno backlog decisions` exit and stdout the head-grant read
+    /// Coverage reads that answer unread before `coverage_exit` does, and the
+    /// reads made, so a test can prove the one retry.
+    coverage_unread: usize,
+    coverage_reads: Cell<usize>,
+    /// The `fno inbox decisions` exit and stdout the head-grant read
     /// gets. `None` exit reads 0; `None` stdout reads empty (malformed).
     decisions_exit: Option<i32>,
     decisions_stdout: Option<Vec<u8>>,
@@ -279,7 +284,13 @@ impl Probes for Fake {
             _ => Ok(main),
         }
     }
-    fn node_binding(&self, _cwd: &Path, _facts: &PrFacts) -> ProbeOutcome {
+    fn node_binding(&self, cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
+        if let Some(graph) = &self.binding_graph {
+            return match node_binding_entries(graph, facts) {
+                Some(rows) => node_binding_from_entries(cwd, &rows, facts),
+                None => ProbeOutcome::Inconclusive("graph unreadable".into()),
+            };
+        }
         self.node_binding.clone().unwrap_or(ProbeOutcome::Clear)
     }
     fn dispatch_hold(&self, _cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
@@ -458,9 +469,9 @@ impl Probes for Fake {
         args: &[String],
     ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), String> {
         self.fno_calls.borrow_mut().push(args.to_vec());
-        // The head-grant ask: `backlog decisions <subject> --lane law
+        // The head-grant ask: `inbox decisions <subject> --lane law
         // --state live --json`.
-        if args.len() >= 2 && args[0] == "backlog" && args[1] == "decisions" {
+        if args.len() >= 2 && args[0] == "inbox" && args[1] == "decisions" {
             return Ok((
                 self.decisions_exit.or(Some(0)),
                 self.decisions_stdout.clone().unwrap_or_default(),
@@ -479,7 +490,14 @@ impl Probes for Fake {
         _pr: u64,
     ) -> crate::loopcheck::coverage_gate::GateVerdict {
         use crate::loopcheck::coverage_gate::{GateState, GateVerdict};
-        let (state, refusal, note) = match self.coverage_exit {
+        let read = self.coverage_reads.get();
+        self.coverage_reads.set(read + 1);
+        let answer = if read < self.coverage_unread {
+            Some(4)
+        } else {
+            self.coverage_exit
+        };
+        let (state, refusal, note) = match answer {
             None | Some(0) => (GateState::Covered, "", ""),
             Some(3) => (
                 GateState::Refused,
@@ -911,6 +929,45 @@ fn a_self_held_slot_retests_the_base_at_most_once_then_merges_on_the_next_settle
 }
 
 #[test]
+fn merge_authorization_ignores_a_warm_advisory_projection() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = dir.path().join("graph.db");
+    crate::graph_store::seed_rows(&graph, &[]).unwrap();
+    crate::gc_sweep::graph_snapshot::advisory(|| {
+        assert!(node_projection(&graph).unwrap().is_empty());
+    });
+    crate::graph_store::seed_rows(
+        &graph,
+        &[json!({
+            "id": "x-bbbb", "cwd": "/tmp", "project": "fno",
+            "type": "feature", "status": "ready", "title": "node", "slug": "node"
+        })],
+    )
+    .unwrap();
+    let fake = Fake {
+        binding_graph: Some(graph),
+        ..clean()
+    };
+    let req = request(Effect::Merge);
+    let refused = crate::gc_sweep::graph_snapshot::advisory(|| run(&fake, &req));
+    assert_eq!(refused.word(), "refused", "{refused:?}");
+    assert!(refused.detail().contains("closure-trailer"), "{refused:?}");
+    assert!(fake
+        .gh_calls
+        .borrow()
+        .iter()
+        .all(|args| { args.get(1).map(String::as_str) != Some("merge") }));
+    let mut bound = open_facts();
+    bound.body = Some("Backlog-Closure: x-bbbb\n".into());
+    let bound_fake = Fake {
+        facts: Some(bound),
+        ..fake
+    };
+    let allowed = crate::gc_sweep::graph_snapshot::advisory(|| run(&bound_fake, &req));
+    assert_eq!(allowed.word(), "merged", "{allowed:?}");
+}
+
+#[test]
 fn an_unreadable_body_or_graph_refuses_to_assume_bound() {
     // AC4-ERR: a missing body key is an out-of-date deployed fno, never a
     // bound PR; the remedy names the update.
@@ -923,7 +980,7 @@ fn an_unreadable_body_or_graph_refuses_to_assume_bound() {
     let ProbeOutcome::Inconclusive(reason) = outcome else {
         unreachable!("a missing body is Inconclusive, never a verdict")
     };
-    assert!(reason.contains("fno doctor update"));
+    assert!(reason.contains("fno update"));
 
     // A repo-scoped PR with no binding key at all is the refusal, with
     // the bind remedy.
@@ -997,7 +1054,7 @@ fn an_unreadable_body_or_graph_refuses_to_assume_bound() {
 fn process_conditions_warn_on_merge_arm_and_preview_pending_holds() {
     for code in [
         "review_in_flight",
-        "review_coverage_uncovered",
+        "review_coverage_unknown",
         "posture_floor",
         "ci_pending",
         "ci_error",
@@ -1011,7 +1068,7 @@ fn process_conditions_warn_on_merge_arm_and_preview_pending_holds() {
             "review_in_flight" => {
                 fake.review_hold = Some(ProbeOutcome::Inconclusive("unreadable review".into()))
             }
-            "review_coverage_uncovered" => fake.coverage_exit = Some(3),
+            "review_coverage_unknown" => fake.coverage_exit = Some(4),
             "posture_floor" => fake.floor = Some("below review floor".into()),
             code if code.starts_with("architect_") => {
                 fake.architect = Some(Blocker::unknown(code, "reader evidence"))
@@ -1064,11 +1121,91 @@ fn process_conditions_warn_on_merge_arm_and_preview_pending_holds() {
     }
 }
 
+/// PR 1523 merged with one review and 108 changed lines after it. The merge,
+/// the arm and the status preview all hold that head, no `gh` call leaves the
+/// door, and the reason names one command. A review running at the head holds
+/// the same way.
 #[test]
-fn missing_coverage_keeps_the_head_pin_and_unreadable_pins_refuse() {
+fn an_unfinished_review_holds_every_merge_path() {
+    let head = open_facts().head_sha;
+    let running = |at: &str| {
+        Some(ProbeOutcome::Refused(format!(
+            "review_in_flight: a review is in flight on feature/x: held by review-session:s1 at {at}. \
+             Merging now ships the code the review is still fixing. Clear it with \
+             `fno do pr review-hold release --branch feature/x` once the review has landed its findings."
+        )))
+    };
+    let held = [
+        (
+            "review_coverage_uncovered",
+            "/fno:review",
+            Fake {
+                coverage_exit: Some(3),
+                ..clean()
+            },
+        ),
+        (
+            "review_in_flight",
+            "fno do pr review-hold release --branch feature/x",
+            Fake {
+                review_hold: running(&head),
+                ..clean()
+            },
+        ),
+    ];
+    for (code, command, fake) in &held {
+        for effect in [Effect::Merge, Effect::Arm] {
+            for authority in [None, Some("durable_grant".to_string())] {
+                let outcome = run(
+                    fake,
+                    &Request {
+                        authority,
+                        ..request(effect)
+                    },
+                );
+                assert_eq!(outcome.word(), "held", "{code}: {outcome:?}");
+                assert!(outcome.detail().contains(command), "{outcome:?}");
+            }
+        }
+        let calls = fake.gh_calls.borrow();
+        let pin = "--match-head-commit";
+        assert!(!calls.iter().flatten().any(|a| a == pin), "{code}");
+        drop(calls);
+        let blockers = preview_blockers(fake, &preview_request(7));
+        assert!(blockers.iter().any(|b| b.code == *code), "{blockers:?}");
+    }
+
+    // A review of an older head says nothing about this one: the coverage
+    // verdict decides, so the hold only warns.
+    let older = Fake {
+        review_hold: running("def456"),
+        ..clean()
+    };
+    let outcome = run(&older, &request(Effect::Merge));
+    assert_eq!(outcome.word(), "merged", "{outcome:?}");
+    assert!(outcome
+        .warnings()
+        .iter()
+        .any(|w| w.code == "review_in_flight"));
+
+    // One failed read is retried, and the retry's answer decides.
+    for (exit, word) in [(None, "merged"), (Some(3), "held")] {
+        let flaky = Fake {
+            coverage_unread: 1,
+            coverage_exit: exit,
+            ..clean()
+        };
+        let outcome = run(&flaky, &request(Effect::Merge));
+        assert_eq!(outcome.word(), word, "{outcome:?}");
+        assert!(outcome.warnings().is_empty(), "{outcome:?}");
+    }
+}
+
+#[test]
+fn unread_coverage_keeps_the_head_pin_and_unreadable_pins_refuse() {
     for (effect, expected) in [(Effect::Merge, "merged"), (Effect::Arm, "armed")] {
         let fake = Fake {
-            coverage_exit: Some(3),
+            coverage_exit: Some(4),
             ..clean()
         };
         let outcome = run(&fake, &request(effect));
@@ -1076,7 +1213,7 @@ fn missing_coverage_keeps_the_head_pin_and_unreadable_pins_refuse() {
         assert!(outcome
             .warnings()
             .iter()
-            .any(|w| w.code == "review_coverage_uncovered"));
+            .any(|w| w.code == "review_coverage_unknown"));
         assert!(fake.gh_calls.borrow().iter().any(|args| args
             .windows(2)
             .any(|pair| matches!(pair, [flag, pin] if flag == "--match-head-commit" && pin == "abc123"))));
@@ -1654,6 +1791,19 @@ fn the_main_red_gate_refuses_red_and_exempts_only_the_declared_repair() {
             hold.as_deref().is_some_and(|h| h.contains("x-8888")),
             "{hold:?}"
         );
+    }
+    {
+        let rows = [
+            json!({"id":"repair-own","cwd":"/repo","project":"own","status":"in_progress","tags":[MAIN_REPAIR_TAG]}),
+            json!({"id":"repair-foreign","cwd":"/other","project":"foreign","status":"in_progress","tags":[MAIN_REPAIR_TAG]}),
+            json!({"id":"repair-old","project":"own","status":"superseded","tags":[MAIN_REPAIR_TAG]}),
+            json!({"id":"repair-later","project":"own","status":"deferred","tags":[MAIN_REPAIR_TAG]}),
+        ];
+        let hold = main_repair_hold_from_entries(Path::new("/repo"), &rows, &open_facts()).unwrap();
+        assert_eq!(hold, "the declared repair lane is repair-own");
+        let unknown =
+            main_repair_hold_from_entries(Path::new("/unknown"), &rows, &open_facts()).unwrap();
+        assert!(unknown.starts_with("no node is declared"));
     }
 }
 

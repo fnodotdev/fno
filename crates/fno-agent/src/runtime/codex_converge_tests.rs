@@ -117,8 +117,10 @@ impl Fake {
                     .collect();
                 ran(0, json!({"marketplaces": rows}), "")
             }
-            ["codex", "plugin", "list", "--json"] => ran(0, json!({"installed": reg.plugins}), ""),
-            ["codex", "plugin", "list", "--available", "--marketplace", m, "--json"] => {
+            ["codex", "plugin", "list", "--json", NO_REMOTE] => {
+                ran(0, json!({"installed": reg.plugins}), "")
+            }
+            ["codex", "plugin", "list", "--available", "--marketplace", m, "--json", NO_REMOTE] => {
                 let root = reg
                     .marketplaces
                     .iter()
@@ -503,7 +505,7 @@ fn a_stable_pin_moves_to_the_sparse_release_and_a_failed_move_goes_back() {
     fake.fail_as_timeout = true;
     let err = converge_with(&mut fake, "release", None, false).unwrap_err();
     assert_eq!(err.stage, "plugin-add");
-    assert!(release_failure(&err).contains(RELEASE_REMEDY));
+    assert!(door_failure(&err, RELEASE_REMEDY).contains(RELEASE_REMEDY));
     let live = fake.live_calls();
     assert!(
         live.contains(
@@ -531,7 +533,7 @@ fn a_stable_pin_moves_to_the_sparse_release_and_a_failed_move_goes_back() {
 }
 
 #[test]
-fn a_list_that_times_out_skips_before_a_change_and_retries_in_a_rollback() {
+fn a_list_that_times_out_fails_before_a_change_and_retries_in_a_rollback() {
     let tmp = tempfile::tempdir().unwrap();
     let mut fake = Fake::new(tmp.path());
     let stage = plugin_source(&tmp.path().join("stage"), "0.3.0");
@@ -542,7 +544,8 @@ fn a_list_that_times_out_skips_before_a_change_and_retries_in_a_rollback() {
     fake.fail_as_timeout = true;
     fake.fail = Some(("codex plugin marketplace list --json".into(), 1));
     let err = converge_with(&mut fake, "dev", Some(&stage), true).unwrap_err();
-    assert!(skipped_under_load(&err), "{err}");
+    assert_eq!(err.stage, "marketplace-list");
+    assert!(door_failure(&err, DEV_REMEDY).contains(DEV_REMEDY));
     assert!(!receipt_path(&fake.live).exists());
     assert_eq!(fs::read(marker_path(&fake.live)).unwrap(), marker);
     assert_eq!(fs::read(fake.live.join("config.toml")).unwrap(), config);
@@ -563,7 +566,7 @@ fn a_list_that_times_out_skips_before_a_change_and_retries_in_a_rollback() {
         &mut |argv: &[String], h: &Path| {
             let rollback_list = slow_once
                 && h == home
-                && argv.join(" ") == "codex plugin list --json"
+                && argv.join(" ") == "codex plugin list --json --disable=remote_plugin"
                 && fake.live_calls().iter().any(|c| c.contains("plugin add"));
             if rollback_list {
                 slow_once = false;
@@ -598,13 +601,15 @@ fn every_refusal_lands_before_the_live_install_moves() {
     };
 
     // Unreadable live state.
-    fake.garbage = Some("codex plugin list --json".into());
+    fake.garbage = Some("codex plugin list --json --disable=remote_plugin".into());
     let err = converge_with(&mut fake, "release", None, false).unwrap_err();
     assert_eq!(err.stage, "plugin-list");
     assert!(untouched(&fake));
 
     // A candidate Codex cannot parse never replaces the working channel.
-    fake.garbage = Some("codex plugin list --available --marketplace fno --json".into());
+    fake.garbage = Some(
+        "codex plugin list --available --marketplace fno --json --disable=remote_plugin".into(),
+    );
     let err = converge_with(&mut fake, "release", None, false).unwrap_err();
     assert_eq!(err.stage, "candidate-plugin-list");
     assert!(untouched(&fake));
@@ -617,6 +622,35 @@ fn every_refusal_lands_before_the_live_install_moves() {
     let err = converge_with(&mut fake, "release", None, false).unwrap_err();
     assert_eq!(err.stage, "cache-quarantine");
     assert!(untouched(&fake));
+}
+
+/// Hook trust approves a bundle on this verdict, so only the bytes the last
+/// converge staged may pass it.
+#[test]
+fn only_the_bytes_the_last_converge_staged_read_as_staged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut fake = Fake::new(tmp.path());
+    let stage = plugin_source(&tmp.path().join("stage"), "0.3.0");
+    converge_with(&mut fake, "dev", Some(&stage), false).unwrap();
+    let home = fake.live.clone();
+    let bundle = version_cache(&home, "0.3.0");
+    assert_eq!(unstaged_reason(&home, &bundle), None);
+
+    let elsewhere = plugin_source(&tmp.path().join("elsewhere"), "0.3.0");
+    let reason = unstaged_reason(&home, &elsewhere).unwrap();
+    assert!(reason.contains("outside the fno plugin cache"), "{reason}");
+
+    fs::write(bundle.join("skills/target/SKILL.md"), "# edited\n").unwrap();
+    let reason = unstaged_reason(&home, &bundle).unwrap();
+    assert!(reason.contains(DEV_REMEDY), "{reason}");
+
+    // A marker from before the digest was recorded vouches for nothing.
+    converge_with(&mut fake, "dev", Some(&stage), true).unwrap();
+    assert_eq!(unstaged_reason(&home, &bundle), None);
+    let old = json!({"channel": "dev", "marketplace": MARKETPLACE, "source": stage});
+    fs::write(marker_path(&home), old.to_string()).unwrap();
+    let reason = unstaged_reason(&home, &bundle).unwrap();
+    assert!(reason.contains("recorded no digest"), "{reason}");
 }
 
 impl Registry {

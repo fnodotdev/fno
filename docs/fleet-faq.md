@@ -108,7 +108,7 @@ A subagent fails the same way and gives you less to read. One finished at 23:13 
 
 Two channels, and they answer different questions.
 
-`fno agent mail send <session-id> "<text>"` can reach a **live** worker. Read its receipt. `accepted-new-turn` and `accepted-steer` mean the worker's own turn record holds the message. `parked` and `injected` mean the bytes reached the worker but no turn took them yet. A `queued` message waits until the agent looks up or a human presses ESC. Any other receipt means the worker still has its old instructions. A failed injection falls back to the durable queue, where the message can remain unread.
+`fno mail send <session-id> "<text>"` can reach a **live** worker. Read its receipt. `accepted-new-turn` and `accepted-steer` mean the worker's own turn record holds the message. `parked` and `injected` mean the bytes reached the worker but no turn took them yet. A `queued` message waits until the agent looks up or a human presses ESC. Any other receipt means the worker still has its old instructions. A failed injection falls back to the durable queue, where the message can remain unread.
 
 `fno backlog update <id> 'dispatch_brief+=...'` changes what the **next** worker reads. This is a standing order, not a note. Update it before you spawn, never after.
 
@@ -136,7 +136,7 @@ Refusals seen in practice, all correct:
 
 - `fno backlog rank <id> --top` is operator-only. "The graph records no writer for a rank, so nothing downstream could tell yours from the operator's."
 - The spawn gate refuses on `fleet_full` or missing attribution. Hold and report.
-- `fno backlog decide --authority operator` refuses an agent session. Agents record coordination with decide by default. Decision stays superuser tier.
+- `fno inbox decide --authority operator` refuses an agent session. Agents record coordination with decide by default. Decision stays superuser tier.
 
 A refusal message can name the wrong cause while still being right to refuse. Fix the message in the project, obey the refusal now.
 
@@ -184,7 +184,7 @@ The control did not catch it because the control ran somewhere else. In the lead
 
 Check what your check-in is not reading. A lead check-in that reads the board, the org, agent status, capacity and the PR, but never reads the decision record, cannot notice being unblocked.
 
-One session reported "waiting on an operator ruling" every thirty minutes for eleven hours. The ruling had landed three minutes after the question was filed, recorded against a different subject. `fno backlog decisions` with no argument lists recent rulings across every subject and catches this on the next beat.
+One session reported "waiting on an operator ruling" every thirty minutes for eleven hours. The ruling had landed three minutes after the question was filed, recorded against a different subject. `fno inbox decisions` with no argument lists recent rulings across every subject and catches this on the next beat.
 
 The decision record is keyed by subject and has no reverse index. A ruling recorded against one PR silently decides every other row blocked the same way and tells none of them.
 
@@ -213,7 +213,7 @@ When two rulings point opposite ways at the same action and neither is marked as
 
 Holding is cheap and reversible. A worker killed to satisfy the wrong side of an unresolved conflict is not.
 
-*Graduates to:* `fno backlog decisions` flagging two live rulings that contradict each other on one subject.
+*Graduates to:* `fno inbox decisions` flagging two live rulings that contradict each other on one subject.
 
 ## Entries from other leads
 
@@ -500,3 +500,7 @@ Closed gaps, newest first. Each line names the PR that closed it, so a reader ca
 - [architecture/coordination.md](architecture/coordination.md) for claims and the work-claim primitive
 - [architecture/fleet-watchdog.md](architecture/fleet-watchdog.md) for automated wake, reroute and reap
 - [../skills/lead/references/org-operations.md](../skills/lead/references/org-operations.md) for the org primitives
+
+## Why does Git report that index.lock already exists?
+
+A killed Git process can leave an empty index lock that blocks later writes. Run `fno doctor` to see the lock path. The daemon checks registered canonical checkouts every ten minutes. When the file is empty, at least ten minutes old, and `lsof` finds no holder, the daemon removes it. Missing, failed, or timed-out process inspection keeps the lock. The daemon repeats the ownership check and compares file identity, size, and timestamps immediately before removal. Changed files stay in place. Removal and retention of stale empty locks emit `index_lock_sweep` events with the path and outcome. Separate Git directories are supported. Linked worktree locks are outside this sweep.

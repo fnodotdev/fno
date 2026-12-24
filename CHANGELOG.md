@@ -12,6 +12,8 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 ### Changed
 
+* `fno backlog update` reads only the rows and plans its change can affect. A write that lost a race repeats only that small read. Before, each update read the whole backlog and opened every plan file. After a hand edit moves a plan to ready, its node is offered at once.
+
 * A claude worker on a local provider now auto-compacts near 130K tokens. Local means a loopback, private-network or `.local` base URL. `model_routing.extra_env` still overrides it.
 
 * Folded the fno-homes crate into fno-proto's `homes` module. fno now depends on fno-proto unconditionally (optional = true is gone and the `app` feature no longer gates it). The resolver API is unchanged: `ClassHome`, `class_home`, `class_home_fast` and `default_class_home` now live at `fno_proto::homes`. The crate never published to crates.io, so no downstream can break. The crates.io line restarts at 0.0.1 for fno-proto and fno-mail. The old versions get yanked.
@@ -21,14 +23,71 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 * The builtin visual paint list covers the desktop app. An `fno-app` UI PR now carries the same look evidence a mux client PR takes. The CI selector answers paint the same way. The gate list also re-reads `crates/fno/src/ui/band_remap.rs` after the module regroup renamed it. The CI list had tracked the rename and the gate list had not.
 * Renamed `fno-agents` to `fno-agent`: the crate, the three binaries (`fno-agent`, `fno-agent-daemon`, `fno-agent-worker`), the release tarballs and the `FNO_AGENT_*` env vars. The `fno agents` command group is now `fno agent`. The old names still work for one release. `fno agents` is a hidden alias. The installer and `fno update` link each `fno-agents*` name to its new binary. In each fno binary, a set `FNO_AGENTS_*` var fills its unset `FNO_AGENT_*` name. Shell hooks read only the new names.
 
+* The stranded sweep no longer pushes a branch, to any remote. It pushed idle branches with unfinished work and no PR, also to a public origin. It now keeps each such head under a local `refs/fno/salvage/` ref. The cost: fno makes no off-machine copy of unfinished work. To get one, push the branch yourself. `fno doctor` names the dead git key `fno.salvageRemoteMirror` and the command that removes it.
+
 ### Fixed
 
+* One Claude session row with no id no longer stops revival, removal and cleanup for good. If the row has a session id, fno names it by that. If it has none, it holds these jobs back only while its process is alive. A warning names the row and its account. Before, the main account dropped such a row without a word. A live session then read as gone.
+* The automatic WIP commit at the end of a session leaves out build and package folders. It takes at most 500 new files and 20 MB. One such commit held 14,331 files of a cargo home. The files stay on disk, and the commit message counts them.
+* Every line a daemon arm types into a session now starts with the sender and mail id header. `fno agent session resume --from-name` adds it, and so do the codex wakes and the fleet all-clear.
+* A daemon wake that falls back to `resume` now starts with the sender and mail id header. It landed as bare text and read as words the user typed. A wake for a withdrawn question carries the closer's reason. A session whose node is done gets no wake.
 * Fixed the merge door's main-repair exemption. A PR whose own node carries the `main-repair` tag merges through a red main again. The hold's graph slice returned a tags-less projection row for the node. The gate refused the PR while naming that same tagged node as the declared repair lane.
 * `fno inbox operator ack` and `fno inbox user ack` now refuse an unknown turn id. A typo exited 0 and wrote a ledger row that disposed nothing. The ask read as done while the real turn stayed pending. The refusal names the unknown id and lists the nearest open turn ids.
 
 ## Preview releases (0.0.x)
 
 The public repository restarts the version line at 0.0.x. The private-repository previews below ran 0.1.0 to 0.4.9. Decision D3437 (2026-11-16) postponed the v0.1.0 public launch, so releases continue on v0.0.x stamps of current code.
+
+## [0.0.23] - 2026-12-25
+
+52 merged pull requests since v0.0.22. This is a small release that makes everyday work more reliable. `fno do pr status` answers much faster. A Codex worker keeps working after fno or Codex updates itself. `fno uninstall` leaves nothing behind. Your question list holds only what you can answer. Much of the rest makes the daemon's background jobs finish in the time they get.
+
+### Pull requests and CI (about 8 PRs)
+
+- `fno do pr status` answers from its cache in about 0.15 seconds. Before, it took about 1.5. A full read of a large PR went from 21 seconds to under 9 (#1698, #1721).
+- Fixed: a PR sometimes read as green before all its CI runs had started (#1676).
+- Fixed: fno tests how a PR merges with main. For a PR behind main, that test answered `unknown` and stopped nothing (#1714).
+- After a daemon restart, fno no longer reads every open green PR again (#1704).
+
+### Codex (about 5 PRs)
+
+- A worker with limited permissions now keeps working after an update of fno. It resumes and takes mail as before (#1697, #1718).
+- When Codex restarts its server, an open worker pane comes back by itself, with the text you had typed (#1707).
+- A worker with limited permissions can no longer change repository settings (#1667).
+
+### Questions, mail and leads (about 10 PRs)
+
+- A worker that is blocked asks its lead. It no longer puts a card on your list that you cannot act on (#1691). After you lift a hold, the card about it closes (#1696).
+- A worker that waits on your answer no longer sends reminders to its lead (#1720). A worker that resumes under a new session id still gets its wake-up (#1713).
+- fno stops mailing a session that is gone. One had 248 copies of the same two questions (#1670, #1701).
+- A lead's check-in names everything that is missing in one message. It offers outside work only after the lead's own work has an answer (#1699, #1703).
+
+### Agents and sessions (about 7 PRs)
+
+- `fno agent session resume --route` moves a session to another model, or brings it back on its old one. Before, a failed move sometimes left it stopped (#1690).
+- A new worker that takes over unfinished work now owns it fully, so its own finish checks apply (#1717).
+- fno no longer pushes unfinished work from an idle worktree. It keeps a local copy in Git, under `refs/fno/salvage/` (#1694).
+- The watchdog no longer wakes a session that waits on a person. It now finishes the restarts that it starts (#1680, #1715).
+- This machine no longer shows as offline on the fleet map while it is up (#1675).
+
+### Install, update and uninstall (about 6 PRs)
+
+- `fno uninstall` now also removes Claude's copy of the plugin, fno's cache folder, and a background agent on macOS. CI runs a full install, uninstall and reinstall on clean Linux and macOS machines (#1716).
+- A lead or you can hold all automatic updates on a machine. Your own `fno update` shows the hold and still runs (#1722).
+- An update installs the plugin from the same build as the binary. Before, new scripts sometimes ran beside an old binary and failed (#1681).
+- Stable releases publish written notes, and will not start without them (#1711).
+
+### Less work in the background (about 15 PRs)
+
+- The worktree cleanup gets through its whole list. On one Mac with 599 worktrees it had not finished since 5 December (#1671, #1719).
+- The size limit on Rust build folders works again, also with cargo 1.100. It keeps a folder that a build is using. One run removes at most 24 GB (#1677, #1683, #1692).
+- The daemon keeps fewer copies of rules, questions and check-ins in memory (#1685, #1687). A backlog pass that changes nothing writes nothing (#1705).
+- `fno doctor` shows the last finished pass of each daemon job. Before, it called jobs late that were on time (#1688).
+
+### Before you update
+
+- `fno backlog intake` needs `audience`, `why` and `done_means` in the frontmatter of a plan that makes a new item. It names what is missing (#1712).
+- Help and docs now teach one spelling for each command, for example `fno mail`, `fno update` and `fno restart`. The old spellings still work in this release (#1695).
 
 ## [0.0.17] - 2026-11-20
 

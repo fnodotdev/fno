@@ -658,7 +658,7 @@ fn compute_once(
 
 fn user_granted<P: crate::merge_gates::GateReads>(probes: &P, cwd: &Path, subject: &str) -> bool {
     let args = [
-        "backlog",
+        "inbox",
         "decisions",
         subject,
         "--lane",

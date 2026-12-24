@@ -358,9 +358,9 @@ pub fn run_with(config: &TriggerConfig, seams: Seams) -> TriggerOutcome {
                 if !full_id.is_empty() {
                     answer_prompt.push_str(&format!(
                         " The answer was also delivered as mail addressed to {full_id}: \
-                         run `fno agent mail unread --name {full_id}` and drain it, \
+                         run `fno mail unread --name {full_id}` and drain it, \
                          then advance the cursor with \
-                         `fno agent mail ack <id> --name {full_id}`."
+                         `fno mail ack <id> --name {full_id}`."
                     ));
                 }
                 if answer_prompt.chars().count() > MAX_DETAIL_CHARS {

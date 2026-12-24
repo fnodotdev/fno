@@ -183,7 +183,15 @@ async fn messages_reply_board_contracts() {
         matches!(&archived[0], ChatRow::Thread { partner, .. } if partner == "quill"),
         "{archived:?}"
     );
+    // The same chat from reaped quill's side sits on the same tab: a
+    // conversation lists under both participants or neither.
+    let quill_archived = b.chat_rows("s-q");
+    assert!(
+        matches!(&quill_archived[..], [ChatRow::Thread { partner, .. }] if partner == "candor"),
+        "{quill_archived:?}"
+    );
     b.col2 = ChatTab::Chats;
+    assert!(b.chat_rows("s-q").is_empty(), "{:?}", b.chat_rows("s-q"));
     let all_text: String = b
         .columns(100, split(100, &Default::default()))
         .0
@@ -480,7 +488,7 @@ async fn messages_reply_board_contracts() {
     assert!(super::super::messages_reply::popup(&view).is_none());
     assert_eq!(
         view.notice.as_ref().map(|(text, _)| text.as_str()),
-        Some("this mail is on another machine; reply with: fno agent mail send ivy@mac2")
+        Some("this mail is on another machine; reply with: fno mail send ivy@mac2")
     );
     // A bubble tap selects and copies its fmail id (AC18-HP); the reply
     // composer opens from Enter, never a tap.

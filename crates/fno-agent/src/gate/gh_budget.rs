@@ -24,7 +24,7 @@
 //!
 //! Fail-open rule: an unreadable or corrupt ledger admits and says so in the
 //! receipt. This budget protects the fleet; it is not a stop. An all-stop is
-//! the operator's breaker (`fno agent incident`), and a disk fault must not
+//! the operator's breaker (`fno agent audit incident`), and a disk fault must not
 //! refuse every gh call on the machine.
 //!
 //! Command surface: the ops ride the EXISTING `fleet-incident` action as its
@@ -1107,8 +1107,11 @@ pub(crate) fn name_anonymous_failure(stderr: &str) -> String {
     if !anonymous_signature(stderr) {
         return stderr.to_string();
     }
+    if let Some(note) = crate::codex_daemon_login::worker_note() {
+        return format!("gh auth: no GitHub token reached this call. {note} GitHub said: {stderr}");
+    }
     format!(
-        "gh auth: no GitHub token reached this call (GH_TOKEN and GITHUB_TOKEN are unset and gh read none from its keychain; a launchd or daemon context started outside a GUI login cannot reach the keyring). Restart from a GUI login (`fno agent restart`) or export GH_TOKEN. GitHub said: {stderr}"
+        "gh auth: no GitHub token reached this call (GH_TOKEN and GITHUB_TOKEN are unset and gh read none from its keychain; a launchd or daemon context started outside a GUI login cannot reach the keyring). Restart from a GUI login (`fno restart`) or export GH_TOKEN. GitHub said: {stderr}"
     )
 }
 

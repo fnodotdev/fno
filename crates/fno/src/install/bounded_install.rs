@@ -1,4 +1,4 @@
-//! The bound around an installer child (`cargo install`) that `fno doctor
+//! The bound around an installer child (`cargo install`) that `fno
 //! update` waits on. The child leads its own process group, so one kill
 //! reaches the rustc and build-script processes under it. Three things end
 //! the wait: the child exits, the bound passes, or this process is told to
@@ -6,6 +6,7 @@
 //! left the cargo child running as an orphan that held its build locks.
 //! SIGKILL of this process cannot be caught; that case still leaks the child.
 
+use fno_agent::cargo_build_dirs::CARGO_LOCKS;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -71,7 +72,7 @@ pub(crate) fn run_group_bounded(command: &mut Command, bound: Duration) -> std::
                 if !named_holders && started.elapsed() >= HOLDER_NOTICE_AFTER {
                     named_holders = true;
                     for held in other_cargo_holders(child.id()) {
-                        eprintln!("fno doctor update: still installing; {held}");
+                        eprintln!("fno update: still installing; {held}");
                     }
                 }
                 std::thread::sleep(Duration::from_millis(100));
@@ -91,7 +92,7 @@ pub(crate) fn run_group_bounded(command: &mut Command, bound: Duration) -> std::
 }
 
 /// `pid (command) holds path` lines for every cargo or rustc process holding
-/// a `.cargo-lock` file, best effort (lsof absent or slow answers empty).
+/// one of cargo's lock files, best effort (lsof absent or slow answers empty).
 pub(crate) fn cargo_lock_holders() -> Vec<String> {
     let mut command = crate::process_admission::std_command("lsof");
     command.args(["-nP", "-w", "-F", "pcn", "-c", "cargo", "-c", "rustc"]);
@@ -123,7 +124,7 @@ pub(crate) fn parse_lock_holders(lsof: &str) -> Vec<String> {
         match tag {
             'p' => pid = rest.to_string(),
             'c' => name = rest.to_string(),
-            'n' if rest.ends_with(".cargo-lock") => {
+            'n' if CARGO_LOCKS.iter().any(|lock| rest.ends_with(lock)) => {
                 let held = format!("pid {pid} ({name}) holds {rest}");
                 if !found.contains(&held) {
                     found.push(held);
@@ -142,15 +143,13 @@ pub(crate) fn lock_holder_report(ended: &Ended) -> Vec<String> {
             "cargo install passed its {} minute bound and was killed",
             CARGO_INSTALL_BOUND.as_secs() / 60
         ),
-        Ended::Interrupted(_) => {
-            "cargo install was killed: fno doctor update was told to stop".into()
-        }
+        Ended::Interrupted(_) => "cargo install was killed: fno update was told to stop".into(),
         Ended::Exited(_) => return Vec::new(),
     };
     let holders = cargo_lock_holders();
     let mut lines = vec![why];
     if holders.is_empty() {
-        lines.push("no cargo or rustc process holds a .cargo-lock file".into());
+        lines.push("no cargo or rustc process holds a cargo lock file".into());
     } else {
         lines.extend(holders);
     }

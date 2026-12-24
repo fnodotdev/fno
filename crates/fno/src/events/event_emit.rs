@@ -179,7 +179,8 @@ fn project_log() -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn append(path: &Path, event: &Value) -> Result<(), String> {
+/// The id of the stored row.
+fn append(path: &Path, event: &Value) -> Result<String, String> {
     super::hermetic::check(path)?;
     if path.is_dir() {
         return Err(format!(
@@ -190,7 +191,7 @@ fn append(path: &Path, event: &Value) -> Result<(), String> {
     let line = event.to_string();
     let receipt = crate::event_store::append_envelope(path, &line, None)?;
     crate::first_check::record(path, &receipt.event_id, &line)?;
-    Ok(())
+    Ok(receipt.event_id)
 }
 
 fn blocked_marker(parent: &str, node: &str) -> Option<PathBuf> {
@@ -380,6 +381,10 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> i32 {
         }
         data.insert("attester_session_id".into(), json!(resolved));
         data.insert("attester_witness".into(), ctx["attester_witness"].clone());
+        data.remove("harness");
+        if let Some(harness) = ctx["harness"].as_str() {
+            data.insert("harness".into(), json!(harness));
+        }
         let observed = &ctx["observed_model"];
         if let Some(model) = observed
             .get("model")
@@ -505,9 +510,21 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> i32 {
     } else {
         options.events.unwrap_or(default_events)
     };
-    if let Err(error) = append(&journal, &event) {
-        eprintln!("error: failed to append event: {error}");
-        return 1;
+    let event_id = match append(&journal, &event) {
+        Ok(id) => id,
+        Err(error) => {
+            eprintln!("error: failed to append event: {error}");
+            return 1;
+        }
+    };
+    if kind == "review_attestation" {
+        let node = manifest(&state).remove("graph_node_id");
+        fno_agent::trust_store::record_review(
+            &event_id,
+            repo_identity().as_deref(),
+            node.as_ref().and_then(Value::as_str),
+            &event,
+        );
     }
     if matches!(
         kind,

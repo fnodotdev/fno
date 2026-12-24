@@ -7,7 +7,7 @@ fn argv(parts: &[&str]) -> Vec<String> {
 #[test]
 fn parses_the_gate_argv_shapes() {
     let held = argv(&[
-        "backlog",
+        "inbox",
         "decisions",
         "pr-hold:o/r#7",
         "--lane",
@@ -23,7 +23,7 @@ fn parses_the_gate_argv_shapes() {
     assert_eq!(q.limit, 0);
 
     let lane_only = argv(&[
-        "backlog",
+        "inbox",
         "decisions",
         "--lane",
         "law",
@@ -37,7 +37,7 @@ fn parses_the_gate_argv_shapes() {
     assert_eq!(q.subject, None);
     assert_eq!(q.limit, 0);
 
-    let dash_j = argv(&["backlog", "decisions", "x", "-J"]);
+    let dash_j = argv(&["inbox", "decisions", "x", "-J"]);
     let q = parse_query(&dash_j).expect("the machine-output twin spelling parses");
     assert_eq!(q.subject, Some("x"));
 }
@@ -46,12 +46,12 @@ fn parses_the_gate_argv_shapes() {
 fn non_decisions_or_human_argv_answers_none() {
     assert!(parse_query(&argv(&["doctor", "test"])).is_none());
     assert!(
-        parse_query(&argv(&["backlog", "decisions", "x", "--lane", "law"])).is_none(),
+        parse_query(&argv(&["inbox", "decisions", "x", "--lane", "law"])).is_none(),
         "no --json falls through to the CLI"
     );
     assert!(
         parse_query(&argv(&[
-            "backlog",
+            "inbox",
             "decisions",
             "x",
             "--json",
@@ -62,7 +62,7 @@ fn non_decisions_or_human_argv_answers_none() {
         "an --output ask renders through the CLI"
     );
     assert!(
-        parse_query(&argv(&["backlog", "decisions", "x", "--wat", "--json"])).is_none(),
+        parse_query(&argv(&["inbox", "decisions", "x", "--wat", "--json"])).is_none(),
         "an unknown flag refuses at the CLI"
     );
 }
@@ -155,7 +155,7 @@ fn cache_render_parity_with_the_full_read() {
         }),
     ];
     let held = argv(&[
-        "backlog",
+        "inbox",
         "decisions",
         "pr-hold:o/r#7",
         "--lane",
@@ -254,7 +254,7 @@ fn the_store_key_moves_on_a_decision_or_a_certificate_and_on_no_other_graph_writ
 }
 
 #[test]
-fn cached_closure_keeps_a_newly_closed_hold_and_unreadable_graph_keeps_holds() {
+fn advisory_closure_reuses_rows_but_exact_reads_observe_closure() {
     let dir = tempfile::tempdir().unwrap();
     let graph = dir.path().join("graph.json");
     let hold = || crate::decision_index::Index {
@@ -264,12 +264,14 @@ fn cached_closure_keeps_a_newly_closed_hold_and_unreadable_graph_keeps_holds() {
         damaged: 0,
     };
     let mut unreadable = hold();
-    crate::decision_index::drop_expired_cached(&mut unreadable, &graph);
+    crate::decision_index::drop_expired(&mut unreadable, &graph);
     assert_eq!(unreadable.rows.len(), 1);
     let node = json!({"id": "x-0001", "slug": "x-0001", "title": "n", "type": "feature", "status": "idea", "priority": "p2"});
     crate::graph_store::seed_rows(&graph, &[node.clone()]).unwrap();
     let mut first = hold();
-    crate::decision_index::drop_expired_cached(&mut first, &graph);
+    crate::gc_sweep::graph_snapshot::advisory(|| {
+        crate::decision_index::drop_expired(&mut first, &graph)
+    });
     assert_eq!(first.rows.len(), 1);
     let mut closed = node;
     closed
@@ -281,7 +283,9 @@ fn cached_closure_keeps_a_newly_closed_hold_and_unreadable_graph_keeps_holds() {
         ]);
     crate::graph_store::seed_rows(&graph, &[closed]).unwrap();
     let mut cached = hold();
-    crate::decision_index::drop_expired_cached(&mut cached, &graph);
+    crate::gc_sweep::graph_snapshot::advisory(|| {
+        crate::decision_index::drop_expired(&mut cached, &graph)
+    });
     assert_eq!(
         cached.rows.len(),
         1,
@@ -293,6 +297,64 @@ fn cached_closure_keeps_a_newly_closed_hold_and_unreadable_graph_keeps_holds() {
         exact.rows.is_empty(),
         "the exact reader sees the closed node"
     );
+}
+
+/// The narrow closure read keeps the same decisions as the full rows, for
+/// each way a node closes, and it sees a node closed just now.
+#[test]
+fn the_closure_read_expires_the_same_decisions_as_the_full_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = dir.path().join("graph.json");
+    let node = |id: &str, facts: Value| {
+        let mut row = json!({"id": id, "slug": id, "title": "n", "type": "feature", "status": "idea", "priority": "p2"});
+        let facts = facts.as_object().expect("facts are an object").clone();
+        row.as_object_mut().expect("a row object").extend(facts);
+        row
+    };
+    let at = "2026-12-19T00:00:00Z";
+    let mut rows = vec![
+        node("x-0001", json!({})),
+        node("x-0002", json!({"completed_at": at})),
+        node("x-0003", json!({"superseded_by": "x-0001"})),
+        node(
+            "x-0004",
+            json!({"superseded_by": "x-0001", "supersession": {"successor": "x-0001"}}),
+        ),
+        node(
+            "x-0005",
+            json!({"superseded_by": "x-0001", "supersession": {"successor": "x-0001", "verified_at": at}}),
+        ),
+        // No title: the store carries these two rows raw.
+        json!({"id": "x-0006", "status": "idea", "completed_at": format!("deferred:{at}")}),
+        json!({"id": "x-0007", "status": "done", "completed_at": at}),
+    ];
+    let held = |narrow: bool| -> Vec<String> {
+        let mut index = crate::decision_index::Index {
+            rows: (1..=7)
+                .map(|n| json!({"subject": "topic", "expiry_ref": {"kind": "node", "node_id": format!("x-000{n}")}}))
+                .collect(),
+            damaged: 0,
+        };
+        if narrow {
+            crate::decision_index::drop_expired(&mut index, &graph);
+        } else {
+            let full = crate::graph_store::read_rows(&graph).unwrap();
+            crate::decision_index::drop_expired_in(&mut index, &full);
+        }
+        index
+            .rows
+            .iter()
+            .filter_map(|row| row.pointer("/expiry_ref/node_id"))
+            .map(Value::to_string)
+            .collect()
+    };
+    crate::graph_store::seed_rows(&graph, &rows).unwrap();
+    assert_eq!(held(true), held(false));
+    assert_eq!(held(true), ["\"x-0001\"", "\"x-0004\""]);
+
+    *rows.first_mut().expect("a first row") = node("x-0001", json!({"completed_at": at}));
+    crate::graph_store::seed_rows(&graph, &rows).unwrap();
+    assert_eq!(held(true), ["\"x-0004\""]);
 }
 
 #[test]
@@ -308,7 +370,7 @@ fn cached_closed_verdict_does_not_expire_a_hold_after_reopening() {
         damaged: 0,
     };
     let mut closed = hold();
-    crate::decision_index::drop_expired_cached(&mut closed, &graph);
+    crate::decision_index::drop_expired(&mut closed, &graph);
     assert!(closed.rows.is_empty());
     node.as_object_mut()
         .expect("node fixture is an object")
@@ -318,6 +380,45 @@ fn cached_closed_verdict_does_not_expire_a_hold_after_reopening() {
         ]);
     crate::graph_store::seed_rows(&graph, &[node]).unwrap();
     let mut reopened = hold();
-    crate::decision_index::drop_expired_cached(&mut reopened, &graph);
+    crate::decision_index::drop_expired(&mut reopened, &graph);
     assert_eq!(reopened.rows.len(), 1);
+}
+
+#[test]
+fn advisory_render_cannot_hide_a_reopened_hold_from_authorization() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", dir.path().to_str().unwrap());
+    let graph = crate::graph_get::default_graph_path();
+    let node = |closed| json!({"id":"x-0001", "slug":"n", "title":"n", "type":"feature", "priority":"p2", "status": if closed {"done"} else {"ready"}, "completed_at": if closed {Some("2026-12-19T00:00:00Z")} else {None}});
+    crate::graph_store::seed_rows(&graph, &[node(true)]).unwrap();
+    crate::backlog::api::decision_record(&crate::backlog::api::Store::new(&graph), json!({
+        "type":"operator_decision", "ts":"2026-12-20T00:00:00Z", "source":"backlog",
+        "data":{"decision_id":"d-00000077", "subject":"pr-hold:o/r#77", "decision":"hold", "lane":"law", "scope":"internal", "authority_source":"operator", "expiry_ref":{"kind":"node", "node_id":"x-0001"}}
+    })).unwrap();
+    let args = argv(&[
+        "inbox",
+        "decisions",
+        "pr-hold:o/r#77",
+        "--state",
+        "live",
+        "--json",
+    ]);
+    let count = || {
+        let Some(Answer::Bytes(bytes)) = payload(&args) else {
+            panic!("readable decisions")
+        };
+        #[derive(serde::Deserialize)]
+        struct Decisions {
+            decisions: Vec<Value>,
+        }
+        let value: Decisions = serde_json::from_slice(&bytes).unwrap();
+        value.decisions.len()
+    };
+    assert_eq!(crate::gc_sweep::graph_snapshot::advisory(count), 0);
+    crate::graph_store::seed_rows(&graph, &[node(false)]).unwrap();
+    assert_eq!(crate::gc_sweep::graph_snapshot::advisory(count), 0);
+    assert_eq!(count(), 1, "exact authorization sees the reopened hold");
 }

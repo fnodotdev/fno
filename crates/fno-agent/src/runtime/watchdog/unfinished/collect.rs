@@ -4,9 +4,9 @@
 //! reads, and the publish sequence's own stamps, events and fleet task.
 
 use super::{
-    classify, escalate_unfinished, finding_identity, fresh_identities, snapshot_payload,
-    snapshot_signature, ClaimView, NodeObs, Observations, OwnerProbe, PrObs, Snapshot, WorktreeObs,
-    DIMENSIONS, UNKNOWN_DIM,
+    classify, events_signature, finding_identity, fresh_identities, reconcile_dirty_task,
+    snapshot_payload, snapshot_signature, ClaimView, NodeObs, Observations, OwnerProbe, PrObs,
+    Snapshot, WorktreeObs, DIMENSIONS, KIND_DIRTY, UNKNOWN_DIM,
 };
 use crate::watchdog::sweep;
 use serde_json::{json, Map, Value};
@@ -55,25 +55,10 @@ fn truthy(value: Option<&Value>) -> bool {
 
 /// One `git fetch origin main` per repository. Failure is a verdict (the metric
 /// for that repository reads unknown), never a guessed count.
-fn fetch_origin_main(repo: &Path) -> bool {
-    crate::worktree::git_bounded(repo, &["fetch", "origin", "main"], FETCH_TIMEOUT_S)
+fn fetch_origin_main(repo: &Path, secs: u64) -> bool {
+    crate::worktree::git_bounded(repo, &["fetch", "origin", "main"], secs)
         .map(|out| out.status.success())
         .unwrap_or(false)
-}
-
-/// Commits on the worktree's HEAD not on `origin/main`. None when the read fails
-/// or answers anything but a plain integer.
-fn ahead_of_main(worktree: &Path) -> Option<i64> {
-    let out = crate::worktree::git_out(worktree, &["rev-list", "--count", "origin/main..HEAD"])?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let text = text.trim();
-    if text.is_empty() || !text.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    text.parse::<i64>().ok()
 }
 
 /// Number of porcelain entries in the worktree. None when the read fails: a
@@ -84,7 +69,56 @@ fn dirty_path_count(worktree: &Path) -> Option<i64> {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    Some(text.lines().filter(|line| !line.trim().is_empty()).count() as i64)
+    Some(
+        text.lines()
+            .filter(|line| !line.trim().is_empty() && *line != EVALS_MARKER_LINE)
+            .count() as i64,
+    )
+}
+
+/// The marker file the eval runner leaves in each of its trees. It is ours, so a
+/// tree with nothing else holds no work.
+const EVALS_MARKER_LINE: &str = "?? .fno-evals-tree";
+
+/// Read the dirt of one tree, and of more while `time_left`, from the one after
+/// the last tree read, around past the end of the list. The resume point is written
+/// before each read: a killed pass keeps it, and a tree that hangs until the
+/// kill does not lead the next pass too. A path that is absent was not read.
+pub(super) fn read_dirt(
+    paths: &[&str],
+    position: &Path,
+    time_left: &dyn Fn() -> bool,
+    count: &dyn Fn(&Path) -> Option<i64>,
+) -> HashMap<String, Option<i64>> {
+    let mut paths = paths.to_vec();
+    paths.sort_unstable();
+    let last = std::fs::read_to_string(position).unwrap_or_default();
+    let next = paths.partition_point(|path| *path <= last.as_str());
+    paths.rotate_left(next);
+    let mut read = HashMap::new();
+    for path in paths {
+        if !read.is_empty() && !time_left() {
+            break;
+        }
+        if let Err(e) = std::fs::write(position, path) {
+            eprintln!(
+                "watchdog: resume point not kept at {}: {e}",
+                position.display()
+            );
+        }
+        read.insert(path.to_string(), count(Path::new(path)));
+    }
+    read
+}
+
+/// Beside the reroute journal, for the same reason: one small file per lane.
+fn position_path() -> PathBuf {
+    let path =
+        crate::state_layout::place_in(&sweep::state_root(), "recovery", "watchdog-trees.position");
+    if let Some(Err(e)) = path.parent().map(std::fs::create_dir_all) {
+        eprintln!("watchdog: no folder for {}: {e}", path.display());
+    }
+    path
 }
 
 /// Every project scope the report covers. The scheduled tick and the manual
@@ -197,44 +231,62 @@ fn default_pid_alive(pid: Option<i64>) -> Option<bool> {
     }
 }
 
-/// The per-claim-read bound. The store's shared-primary read sets socket
+/// The claim read's bound. The store's shared-primary read sets socket
 /// timeouts of its own, but a primary that accepts and stalls still parks a
 /// sequential sweep one read at a time, so the read answers in a worker
 /// thread and the sweep moves on alone.
 const CLAIM_READ_BUDGET_S: f64 = 15.0;
 
-fn claim_view(node_id: &str, budget_s: f64, warnings: &mut Vec<String>) -> ClaimView {
-    // A store failure reads corrupted here, the same answer the claim command
-    // prints: an answer that excludes the node, never a failed read. A read
-    // with no answer in budget reads the unreadable view, and the warning
-    // names the node.
-    let key = format!("node:{node_id}");
+/// Every node's claim, from one read of the store: a read for each node took the
+/// whole budget. An empty map is a failed or late read, and each node then reads
+/// unknown.
+fn claim_views<'a>(
+    node_ids: impl Iterator<Item = &'a String>,
+    budget_s: f64,
+    warnings: &mut Vec<String>,
+) -> HashMap<String, ClaimView> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        if sender.send(crate::claims::status(&key, None)).is_err() {
+        let records = crate::claims::list(Some("node:"), None, true);
+        let views = records.map(|records| {
+            let view = |r: &crate::claims::ClaimRecord| ClaimView {
+                state: Some(
+                    crate::claim_commands::status_verdict(r)
+                        .0
+                        .as_str()
+                        .to_string(),
+                ),
+                holder: Some(r.holder.clone()).filter(|holder| !holder.is_empty()),
+                pid: r.pid.map(i64::from),
+            };
+            let held = records.iter().map(|r| (r.key.clone(), view(r)));
+            held.collect::<HashMap<_, _>>()
+        });
+        if sender.send(views).is_err() {
             // The sweep stopped waiting: the read finishes alone.
         }
     });
-    match receiver.recv_timeout(Duration::from_secs_f64(budget_s.max(0.0))) {
-        Ok((state, record)) => ClaimView {
-            state: Some(state.as_str().to_string()),
-            holder: record
-                .as_ref()
-                .map(|r| r.holder.clone())
-                .filter(|holder| !holder.is_empty()),
-            pid: record.as_ref().and_then(|r| r.pid).map(i64::from),
-        },
-        Err(_) => {
-            warnings.push(format!(
-                "claim read for node {node_id} timed out after {budget_s:.1}s"
-            ));
-            ClaimView {
-                state: None,
-                holder: None,
-                pid: None,
-            }
+    let mut held = match receiver.recv_timeout(Duration::from_secs_f64(budget_s.max(0.0))) {
+        Ok(Ok(held)) => held,
+        Ok(Err(e)) => {
+            warnings.push(format!("claims unreadable: {e}"));
+            return HashMap::new();
         }
-    }
+        Err(_) => {
+            warnings.push(format!("claim read timed out after {budget_s:.1}s"));
+            return HashMap::new();
+        }
+    };
+    let free = ClaimView {
+        state: Some(crate::claims::ClaimState::Free.as_str().to_string()),
+        ..ClaimView::default()
+    };
+    node_ids
+        .map(|id| {
+            let view = held.remove(&format!("node:{id}"));
+            (id.clone(), view.unwrap_or_else(|| free.clone()))
+        })
+        .collect()
 }
 
 /// Owner probes, one per unique handle.
@@ -446,6 +498,93 @@ fn read_pr_legs(
     ))
 }
 
+/// One repository's linked worktrees. The main one is a shared surface, excluded.
+struct RepoTrees {
+    dir: PathBuf,
+    main: String,
+    /// `(path, branch)`, in listing order.
+    trees: Vec<(String, Option<String>)>,
+    listing: String,
+}
+
+fn list_trees(root: &Path, warnings: &mut Vec<String>) -> Option<RepoTrees> {
+    let out = crate::worktree::git_out(root, &["worktree", "list", "--porcelain"])
+        .filter(|out| out.status.success())?;
+    let listing = String::from_utf8_lossy(&out.stdout).into_owned();
+    let rows = crate::worktree::parse_porcelain_rows(&listing);
+    // The main worktree comes from the shared git dir rather than the
+    // listing's first row: a bare worktree-container contributes no main row
+    // at all, so "first listed" would name a linked tree and silently exclude
+    // it from the dirty dimension. Clearing commands name the main tree, never
+    // whichever linked worktree happened to run the report.
+    let main = main_worktree(&rows.first()?.1);
+    let mut trees = Vec::new();
+    for (branch, path) in rows {
+        if norm(&path) == main {
+            continue;
+        }
+        if Path::new(&path).is_dir() {
+            trees.push((path, branch));
+        } else {
+            warnings.push(format!("worktree vanished before scan: {path}"));
+        }
+    }
+    Some(RepoTrees {
+        dir: root.to_path_buf(),
+        main,
+        trees,
+        listing,
+    })
+}
+
+/// Commits of each worktree that are not on a fresh `origin/main`, by path. The
+/// fetches run side by side: one after the other, they took the whole budget.
+/// An absent path is a failed read.
+fn ahead_of_main(
+    repos: &[RepoTrees],
+    left_s: Option<f64>,
+    warnings: &mut Vec<String>,
+) -> HashMap<String, i64> {
+    let secs = left_s.map_or(FETCH_TIMEOUT_S, |left| {
+        FETCH_TIMEOUT_S.min(left.max(1.0) as u64)
+    });
+    let fetched: Vec<bool> = std::thread::scope(|scope| {
+        let fetches: Vec<_> = repos
+            .iter()
+            .map(|repo| scope.spawn(move || fetch_origin_main(&repo.dir, secs)))
+            .collect();
+        fetches
+            .into_iter()
+            .map(|fetch| fetch.join().unwrap_or(false))
+            .collect()
+    });
+    let mut ahead = HashMap::new();
+    for (repo, fetched) in repos.iter().zip(fetched) {
+        if fetched {
+            let heads = crate::worktree::heads::Heads::read(&repo.dir, &repo.listing);
+            ahead.extend(heads.beyond(&repo.dir, "origin/main"));
+        } else {
+            warnings.push(format!("git fetch origin main failed for {}", repo.main));
+        }
+    }
+    ahead
+}
+
+/// One subject's owner probes while the pass has time. Past the deadline it
+/// gets one probe with no evidence, which reads owner-unknown: a subject the
+/// pass did not probe is never ownerless.
+pub(super) fn probe_in_time(
+    in_time: bool,
+    skipped: &mut usize,
+    probe: impl FnOnce() -> Vec<OwnerProbe>,
+) -> Vec<OwnerProbe> {
+    if in_time {
+        return probe();
+    }
+    *skipped += 1;
+    vec![OwnerProbe::default()]
+}
+
 /// Gather every observation the classifier needs.
 fn collect_observations(roots: &[PathBuf], now_s: f64, deadline: Option<Instant>) -> Observations {
     let mut warnings: Vec<String> = Vec::new();
@@ -481,60 +620,30 @@ fn collect_observations(roots: &[PathBuf], now_s: f64, deadline: Option<Instant>
         warnings.push("registry unreadable".to_string());
     }
 
-    // Worktrees: enumerate once per root, fetch once per root.
-    let mut worktree_rows: Vec<(String, String, Option<String>)> = Vec::new();
-    let mut fetched_ok: HashMap<String, bool> = HashMap::new();
+    // Worktrees: one listing for each root, and each repository once, whichever
+    // of its folders a root names.
+    let mut repos: Vec<RepoTrees> = Vec::new();
     let mut unscanned: Vec<String> = Vec::new();
     for root in roots {
-        let root_str = root.to_string_lossy().into_owned();
         if budget_left().is_some_and(|left| left <= 0.0) {
-            unscanned.push(root_str);
+            unscanned.push(root.to_string_lossy().into_owned());
             continue;
         }
-        let listed = crate::worktree::status::porcelain(root).unwrap_or_default();
-        // The main worktree comes from the shared git dir rather than the
-        // listing's first row: a bare worktree-container contributes no main row
-        // at all, so "first listed" would name a linked tree and silently exclude
-        // it from the dirty dimension. Clearing commands name the main tree, never
-        // whichever linked worktree happened to run the report.
-        let main_path = match listed.first() {
-            Some((_, path)) => main_worktree(path),
-            None => norm(&root_str),
-        };
-        let fetched = fetch_origin_main(root);
-        fetched_ok.insert(main_path.clone(), fetched);
-        if !fetched {
-            warnings.push(format!("git fetch origin main failed for {root_str}"));
-        }
-        for (branch, path) in listed {
-            if norm(&path) == main_path {
-                continue; // the main worktree: shared surface, excluded
-            }
-            if !Path::new(&path).is_dir() {
-                warnings.push(format!("worktree vanished before scan: {path}"));
-                continue;
-            }
-            worktree_rows.push((path, main_path.clone(), branch));
+        match list_trees(root, &mut warnings) {
+            Some(repo) if repos.iter().any(|known| known.main == repo.main) => {}
+            Some(repo) => repos.push(repo),
+            None => warnings.push(format!("no worktree listing for {}", root.display())),
         }
     }
+    repos.retain(|repo| !repo.trees.is_empty());
+    let ahead = ahead_of_main(&repos, budget_left(), &mut warnings);
 
-    // Claims per node. Each read rides the sweep budget: a stalled shared
-    // primary once parked the whole report one 15s read at a time. Past the
-    // budget the remaining nodes read the unreadable view, and the warning
-    // says the sweep stopped there.
-    let mut claim_views: HashMap<String, ClaimView> = HashMap::new();
-    for id in entries_by_id.keys() {
-        if budget_left().is_some_and(|left| left <= 0.0) {
-            warnings.push(
-                "claim reads stopped at the sweep budget; the remaining nodes read unknown"
-                    .to_string(),
-            );
-            break;
-        }
-        let left = budget_left().unwrap_or(CLAIM_READ_BUDGET_S);
-        let view = claim_view(id, left.min(CLAIM_READ_BUDGET_S), &mut warnings);
-        claim_views.insert(id.clone(), view);
-    }
+    let left = budget_left().unwrap_or(CLAIM_READ_BUDGET_S);
+    let claim_views = claim_views(
+        entries_by_id.keys(),
+        left.min(CLAIM_READ_BUDGET_S),
+        &mut warnings,
+    );
 
     let registry_entries =
         crate::state::load_registry(&crate::paths::AgentsHome::from_env().registry_json())
@@ -549,15 +658,37 @@ fn collect_observations(roots: &[PathBuf], now_s: f64, deadline: Option<Instant>
 
     // Worktree observations. The node resolver reads the store's raw rows, the
     // same read its own command makes, once per sweep rather than once per tree.
-    let resolver_rows: Vec<Value> = if entries_by_id.is_empty() {
-        Vec::new()
-    } else {
-        crate::graph_store::read_rows_strict(&crate::worktree::state_root().join("graph.db"))
-            .unwrap_or_default()
-    };
+    let resolver_rows: Vec<Value> =
+        if entries_by_id.is_empty() || budget_left().is_some_and(|left| left <= 0.0) {
+            Vec::new()
+        } else {
+            crate::graph_store::read_rows_strict(&crate::worktree::state_root().join("graph.db"))
+                .unwrap_or_default()
+        };
+    let paths: Vec<&str> = repos
+        .iter()
+        .flat_map(|repo| repo.trees.iter().map(|(path, _)| path.as_str()))
+        .collect();
+    let time_left = || budget_left().is_none_or(|left| left > 0.0);
+    eprintln!(
+        "progress: report listed {} trees in {} roots",
+        paths.len(),
+        roots.len()
+    );
+    let dirt = read_dirt(&paths, &position_path(), &time_left, &dirty_path_count);
+    eprintln!(
+        "progress: report read status of {} of {} trees",
+        dirt.len(),
+        paths.len()
+    );
+    let (mut skipped_trees, mut skipped_nodes) = (0usize, 0usize);
     let mut worktrees: Vec<WorktreeObs> = Vec::new();
-    for (path, repo, branch) in &worktree_rows {
-        let node_id: Option<String> = if entries_by_id.is_empty() {
+    let trees = repos
+        .iter()
+        .flat_map(|repo| repo.trees.iter().map(move |tree| (&repo.main, tree)));
+    for (repo, (path, branch)) in trees {
+        let in_time = time_left();
+        let node_id: Option<String> = if entries_by_id.is_empty() || !in_time {
             None
         } else {
             let resolved = crate::worktree::resolve_lenient(Path::new(path));
@@ -568,20 +699,16 @@ fn collect_observations(roots: &[PathBuf], now_s: f64, deadline: Option<Instant>
             )
             .map(|(id, _row)| id)
         };
-        let dirty = dirty_path_count(Path::new(path));
-        let ahead = if fetched_ok.get(repo).copied().unwrap_or(false) {
-            ahead_of_main(Path::new(path))
-        } else {
-            None
-        };
         let view = node_id.as_ref().and_then(|id| claim_views.get(id));
-        let owner_probes = probes.owners_of(&[path.as_str()], view);
+        let owner_probes = probe_in_time(in_time, &mut skipped_trees, || {
+            probes.owners_of(&[path.as_str()], view)
+        });
         worktrees.push(WorktreeObs {
             path: path.clone(),
             repo_root: repo.clone(),
             branch: branch.clone(),
-            dirty_count: dirty,
-            ahead_count: ahead,
+            dirty_count: dirt.get(path).copied().flatten(),
+            ahead_count: ahead.get(path).copied(),
             node_id,
             owner_probes,
         });
@@ -606,7 +733,9 @@ fn collect_observations(roots: &[PathBuf], now_s: f64, deadline: Option<Instant>
             .into_iter()
             .flatten()
             .collect();
-        let owner_probes = probes.owners_of(&candidates, view);
+        let owner_probes = probe_in_time(time_left(), &mut skipped_nodes, || {
+            probes.owners_of(&candidates, view)
+        });
         nodes.push(NodeObs {
             node_id: node_id.clone(),
             status: entry
@@ -623,6 +752,19 @@ fn collect_observations(roots: &[PathBuf], now_s: f64, deadline: Option<Instant>
             owner_probes,
         });
     }
+
+    if skipped_trees + skipped_nodes > 0 {
+        warnings.push(format!(
+            "owner probes skipped past the deadline: {skipped_trees} trees, {skipped_nodes} nodes"
+        ));
+    }
+    eprintln!(
+        "progress: report probed owners of {} of {} trees and {} of {} nodes",
+        worktrees.len().saturating_sub(skipped_trees),
+        worktrees.len(),
+        nodes.len().saturating_sub(skipped_nodes),
+        nodes.len()
+    );
 
     // PR observations through the canonical reader.
     let mut prs: Vec<PrObs> = Vec::new();
@@ -694,6 +836,11 @@ fn collect_observations(roots: &[PathBuf], now_s: f64, deadline: Option<Instant>
         unscanned_roots: unscanned,
         prs_unscanned,
         warnings,
+        unread_trees: paths.len() - dirt.len(),
+        seen_dirty: sweep::last_seen_dirty()
+            .into_iter()
+            .filter(|seen| Path::new(&seen.subject).is_dir())
+            .collect(),
     }
 }
 
@@ -775,12 +922,25 @@ pub fn publish_report(
     // moves, and chaining the event gate to it would re-emit every finding on
     // every cadence.
     let prev_events_sig = sweep::last_unfinished_events_signature();
-    let events_sig = snapshot_signature(snapshot);
+    let events_sig = events_signature(snapshot, &prev_events_sig);
+    // What was found, whether or not its dimension was read to the end, and the
+    // dirty trees the next pass must not forget.
+    let found: HashMap<&str, usize> = DIMENSIONS
+        .iter()
+        .map(|dim| {
+            let of_dim = snapshot.findings.iter().filter(|f| f.kind == *dim);
+            (*dim, of_dim.count())
+        })
+        .collect();
+    let dirty = snapshot.findings.iter().filter(|f| f.kind == KIND_DIRTY);
     let stamps = json!({
         "counts": payload["counts"],
         "complete": payload["complete"],
         "signature": signature,
         "events_signature": events_sig,
+        "found": found,
+        "unread_trees": snapshot.unread_trees,
+        "seen_dirty": dirty.collect::<Vec<_>>(),
     });
     sweep::write_sweep_file(
         source,
@@ -827,30 +987,12 @@ pub fn publish_report(
         }
     }
 
-    // An incomplete scan escalates what it did reach and names what it did not.
-    // Withholding the whole ask was permanent, not transient: a fetch against a
-    // deleted worktree root fails on every future run too.
+    // A partial pass still speaks: withholding it was permanent, because a pass
+    // over every tree does not fit in one tick.
     let home = crate::paths::AgentsHome::from_env();
-    let store = crate::provider_cap::questions_path(&home);
-    let cwd = std::env::current_dir()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| ".".to_string());
-    match escalate_unfinished(&snapshot.findings, &store, &cwd, &unknown) {
-        Ok((outcome, _id)) if outcome == "none" => {
-            note("watchdog escalation: no unfinished-work findings".to_string());
-        }
-        Ok((outcome, id)) => {
-            let incomplete = if unknown.is_empty() {
-                String::new()
-            } else {
-                format!(", incomplete: {}", unknown.join(", "))
-            };
-            note(format!(
-                "watchdog escalation: {outcome} {id} ({} finding(s){incomplete})",
-                snapshot.findings.len()
-            ));
-        }
-        Err(error) => note(format!("watchdog escalation failed: {error}")),
+    match reconcile_dirty_task(snapshot, &crate::provider_cap::questions_path(&home)) {
+        Ok((outcome, id)) => note(format!("watchdog dirty-tree task: {outcome} {id}")),
+        Err(error) => note(format!("watchdog dirty-tree task failed: {error}")),
     }
 
     payload

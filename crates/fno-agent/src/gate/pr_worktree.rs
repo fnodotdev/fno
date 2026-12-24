@@ -37,9 +37,54 @@ fn parse_worktrees(stdout: &str) -> Vec<(PathBuf, Option<String>)> {
     entries
 }
 
+/// The checkout on `branch` as git's own files name it: `Some(None)` when no
+/// checkout is on it, None when the files are not the plain layout and git
+/// has to answer.
+pub(crate) fn resolve_from_files(cwd: &Path, branch: &str) -> Option<Option<PathBuf>> {
+    let root = crate::paths::canonical_repo_root(cwd)?;
+    let common = root.join(".git");
+    if !common.join("HEAD").is_file() || common.join("reftable").exists() {
+        return None;
+    }
+    let want = format!("ref: refs/heads/{branch}");
+    let on_branch = |dir: &Path| {
+        let head = std::fs::read_to_string(dir.join("HEAD")).ok()?;
+        Some(head.trim_end() == want)
+    };
+    if on_branch(&common)? {
+        return Some(Some(root));
+    }
+    let entries = match std::fs::read_dir(common.join("worktrees")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(None),
+        Err(_) => return None,
+    };
+    for entry in entries {
+        let admin = entry.ok()?.path();
+        if !on_branch(&admin)? {
+            continue;
+        }
+        let dot_git = PathBuf::from(
+            std::fs::read_to_string(admin.join("gitdir"))
+                .ok()?
+                .trim_end(),
+        );
+        if !dot_git.is_absolute() {
+            return None;
+        }
+        if let Some(path) = dot_git.parent().filter(|path| path.is_dir()) {
+            return Some(Some(path.to_path_buf()));
+        }
+    }
+    Some(None)
+}
+
 pub fn resolve(cwd: &Path, branch: &str) -> Result<PathBuf, String> {
     if branch.trim().is_empty() {
         return Err("PR head branch is empty".to_string());
+    }
+    if let Some(found) = resolve_from_files(cwd, branch) {
+        return found.ok_or_else(|| format!("no local worktree on PR branch {branch}"));
     }
     let output = Command::new("git")
         .args(["worktree", "list", "--porcelain"])
@@ -92,21 +137,29 @@ pub(crate) fn resolve_pr_with_timeout(
     }
     let pinned = crate::loopcheck::pr_read::session_node_pr_repo(cwd, pr.parse().unwrap_or(0));
     let query = pulls_query(pinned.as_deref(), pr);
-    let out = crate::loopcheck::bounded_read(
-        OsStr::new(gh_bin),
-        &["api", query.as_str()],
-        cwd,
-        "pr-worktree",
-        timeout,
-    )
-    .map_err(|err| crate::loopcheck::bounded_read_diagnostic("pr-worktree", &err))?;
-    if !out.status.success() {
-        return Err(format!(
-            "gh api pulls/{pr} failed: {}",
-            String::from_utf8_lossy(&out.stderr_tail).trim()
-        ));
+    let args = ["api", query.as_str()];
+    let (ok, body, err) = match crate::gate::pr_push::curl_read(gh_bin, &args, cwd, timeout) {
+        Some(answer) => answer,
+        None => {
+            let out = crate::loopcheck::bounded_read(
+                OsStr::new(gh_bin),
+                &args,
+                cwd,
+                "pr-worktree",
+                timeout,
+            )
+            .map_err(|err| crate::loopcheck::bounded_read_diagnostic("pr-worktree", &err))?;
+            (
+                out.status.success(),
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+                String::from_utf8_lossy(&out.stderr_tail).into_owned(),
+            )
+        }
+    };
+    if !ok {
+        return Err(format!("gh api pulls/{pr} failed: {}", err.trim()));
     }
-    let pulls: Value = serde_json::from_slice(&out.stdout)
+    let pulls: Value = serde_json::from_str(&body)
         .map_err(|err| format!("gh api pulls/{pr} returned unreadable JSON: {err}"))?;
     let branch = pulls
         .pointer("/head/ref")

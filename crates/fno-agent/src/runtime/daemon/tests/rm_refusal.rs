@@ -46,10 +46,10 @@ async fn rm_refuses_the_registry_row_for_its_own_session_before_teardown() {
     std::fs::remove_dir_all(home.root()).ok();
 }
 
-/// A partial list cannot prove absence: a row hidden among the skipped
-/// rows would read as gone. The refusal names the warnings instead.
+/// A partial list cannot prove absence: the live row without an id can be
+/// this one. The refusal names the warnings instead.
 #[tokio::test]
-async fn rm_absence_is_not_proof_on_a_warning_carrying_list() {
+async fn rm_absence_is_not_proof_on_a_partial_list() {
     let home = short_home("rmpartialabsence");
     let mut row = claude_rm_row(
         "done-worker",
@@ -63,9 +63,9 @@ async fn rm_absence_is_not_proof_on_a_warning_carrying_list() {
     let response = handle_rm_with(
         &ctx,
         &request,
-        &|| crate::claude_roster::ClaudeAgentsSnapshot::Known {
+        &|| crate::claude_roster::ClaudeAgentsSnapshot::Unknown {
             rows: Vec::new(),
-            warnings: vec!["one malformed row".into()],
+            warnings: vec!["a live row has no id".into()],
         },
         &|_| Ok(()),
         &|_, _| crate::daemon::rm_teardown::StopLeg::Asked,
@@ -75,7 +75,7 @@ async fn rm_absence_is_not_proof_on_a_warning_carrying_list() {
     .await;
 
     let message = &response.error().unwrap().message;
-    assert!(message.contains("absence is not proof"));
+    assert!(message.contains("a live row has no id"), "{message}");
     assert_eq!(
         state::load_registry(&home.registry_json())
             .unwrap()

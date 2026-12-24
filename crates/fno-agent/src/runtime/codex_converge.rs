@@ -20,7 +20,7 @@ pub const PLUGIN_ID: &str = "fno@fno";
 /// The plugin's directory inside a marketplace cache. Named, not a bare
 /// literal: the seam-crossings ratchet reads a bare join of it as a binary
 /// resolver, and this joins a directory.
-const PLUGIN_DIR: &str = "fno";
+pub(super) const PLUGIN_DIR: &str = "fno";
 const RELEASE_SOURCE: &str = "fnodotdev/fno";
 /// The release marketplace is added sparse: Codex clones only the catalog,
 /// and `plugin add` then clones the plugin at the ref the catalog pins.
@@ -42,6 +42,9 @@ const OWNED_PLUGIN_IDS: [&str; 4] = [
     "fno@footnote",
 ];
 const OUTPUT_LIMIT: usize = 500;
+/// Keeps `codex plugin list` off the network. It also lists OpenAI's remote
+/// catalog, which fno never reads: one call took 140s against the 30s limit.
+const NO_REMOTE: &str = "--disable=remote_plugin";
 const DEV_REMEDY: &str = "fno config plugin install codex --force";
 
 fn remedy(channel: &str) -> &'static str {
@@ -152,20 +155,11 @@ fn timed_out(e: &ConvergeError) -> bool {
     e.detail.contains("timed out after")
 }
 
-/// A list that timed out leaves the install as it was: the refresh is
-/// skipped, not failed.
-pub fn skipped_under_load(e: &ConvergeError) -> bool {
-    matches!(
-        e.stage.as_str(),
-        "marketplace-list" | "plugin-list" | "candidate-plugin-list"
-    ) && timed_out(e)
-}
-
-/// The one line a failed release door prints; a timeout names the command
-/// that finishes the install.
-fn release_failure(e: &ConvergeError) -> String {
+/// The one line a failed door prints; a timeout names the command that
+/// finishes the install.
+fn door_failure(e: &ConvergeError, finish: &str) -> String {
     if timed_out(e) {
-        format!("{e}; finish it with `{RELEASE_REMEDY}`")
+        format!("{e}; finish it with `{finish}`")
     } else {
         e.to_string()
     }
@@ -311,7 +305,7 @@ fn collect(r: Runner, home: &Path) -> Res<State> {
     let plugins = run(
         r,
         "plugin-list",
-        &["codex", "plugin", "list", "--json"],
+        &["codex", "plugin", "list", "--json", NO_REMOTE],
         home,
     )?;
     parse_state(&markets, &plugins)
@@ -436,8 +430,17 @@ fn root_version(want: Want, root: &Path) -> Res<String> {
     }
 }
 
-fn cache_dir(home: &Path, marketplace: &str) -> PathBuf {
+pub(super) fn cache_dir(home: &Path, marketplace: &str) -> PathBuf {
     home.join("plugins").join("cache").join(marketplace)
+}
+
+/// Whether `root` lies inside Codex's plugin cache. Claude writes
+/// `.claude-plugin/types` and `tsconfig.json` into the plugin it loads. Codex
+/// fingerprints its cached bundle, so those writes make it refuse every fno
+/// hook.
+pub(crate) fn in_plugin_cache(root: &Path, codex_home: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    real(root).starts_with(real(&codex_home.join("plugins").join("cache")))
 }
 
 fn version_cache(home: &Path, version: &str) -> PathBuf {
@@ -458,7 +461,7 @@ fn manifest_version(root: &Path) -> Res<String> {
     }
 }
 
-fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(super) fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -519,7 +522,7 @@ pub fn payload_digest(root: &Path) -> Result<String, ConvergeError> {
 
 // --- owned files -------------------------------------------------------------
 
-fn owned_dir(home: &Path) -> PathBuf {
+pub(super) fn owned_dir(home: &Path) -> PathBuf {
     home.join("footnote")
 }
 
@@ -533,7 +536,7 @@ fn receipt_path(home: &Path) -> PathBuf {
 
 /// Write through a sibling temp file and a rename, so a reader never sees
 /// half a file. The temp is removed on failure.
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
     let nanos = std::time::SystemTime::now()
@@ -571,15 +574,57 @@ fn restore_bytes(path: &Path, payload: Option<&[u8]>, stage: &str) -> Res<()> {
     restored.map_err(|e| ConvergeError::new(stage, e.to_string()))
 }
 
-fn write_marker(home: &Path, channel: &str, source: &str) -> Res<()> {
+/// `payload_digest` records the bytes this converge staged. The hook-trust
+/// refresh approves a bundle only while it still hashes to that value.
+fn write_marker(home: &Path, channel: &str, source: &str, payload_digest: &str) -> Res<()> {
     let payload = json!({
         "channel": channel,
+        "payload_digest": payload_digest,
         "marketplace": MARKETPLACE,
         "ref": Value::Null,
         "source": source,
     });
     write_atomic(&marker_path(home), format!("{payload}\n").as_bytes())
         .map_err(|e| ConvergeError::new("desired-channel-marker", e.to_string()))
+}
+
+/// Why the bundle at `root` is not the one fno staged, or None when it is.
+/// The root has to sit in the fno plugin cache and hash to the digest the
+/// last converge recorded.
+pub(crate) fn unstaged_reason(home: &Path, root: &Path) -> Option<String> {
+    let marker = match read_marker(home) {
+        Ok(marker) => marker,
+        Err(e) => {
+            let detail = e.map_or_else(|| "no channel marker".to_string(), |e| e.to_string());
+            return Some(format!(
+                "fno has no record of staging {}: {detail}",
+                root.display()
+            ));
+        }
+    };
+    let finish = remedy(&text(&marker, "channel"));
+    let recorded = text(&marker, "payload_digest");
+    if recorded.is_empty() {
+        return Some(format!(
+            "the last install recorded no digest for {}; run `{finish}`",
+            root.display()
+        ));
+    }
+    let owned = cache_dir(home, MARKETPLACE).join(PLUGIN_DIR);
+    if resolved(root).parent() != Some(resolved(&owned).as_path()) {
+        return Some(format!(
+            "{} is outside the fno plugin cache",
+            root.display()
+        ));
+    }
+    match payload_digest(root) {
+        Ok(found) if found == recorded => None,
+        Ok(_) => Some(format!(
+            "{} differs from the bytes fno staged; run `{finish}`",
+            root.display()
+        )),
+        Err(e) => Some(e.to_string()),
+    }
 }
 
 fn write_rollback_receipt(
@@ -1031,6 +1076,7 @@ fn validate_candidate(r: Runner, want: Want, source: &str) -> Res<Candidate> {
             "--marketplace",
             MARKETPLACE,
             "--json",
+            NO_REMOTE,
         ],
         home,
     )?;
@@ -1502,6 +1548,7 @@ pub fn converge(r: Runner, home: &Path, req: &Request) -> Result<Converged, Conv
             && text(m, "marketplace") == MARKETPLACE
             && text(m, "source") == market_source
             && text(m, "ref").is_empty()
+            && !text(m, "payload_digest").is_empty()
     });
     let legacy_cache = LEGACY_MARKETPLACES
         .iter()
@@ -1679,6 +1726,7 @@ pub fn converge(r: Runner, home: &Path, req: &Request) -> Result<Converged, Conv
                 ),
             ));
         };
+        let mut staged = String::new();
         if candidate.is_some() || req.refresh {
             let root = local
                 .clone()
@@ -1720,9 +1768,10 @@ pub fn converge(r: Runner, home: &Path, req: &Request) -> Result<Converged, Conv
                     "live payload differs from validated candidate",
                 ));
             }
+            staged = digest;
         }
         changed = true;
-        write_marker(home, req.channel, &market_source)?;
+        write_marker(home, req.channel, &market_source, &staged)?;
         let written = read_marker(home).map_err(|e| {
             e.unwrap_or_else(|| {
                 ConvergeError::new("desired-channel-marker", "marker missing after write")
@@ -1800,9 +1849,11 @@ pub fn run_status() -> i32 {
     0
 }
 
-/// `plugin-install codex --release`: setup's wiring. A fresh install and any
-/// dev-channel install are left alone; anything else converges onto release.
-/// `--json` prints `{status, note}` for the auto-wire receipt.
+/// `plugin-install codex --release`: setup's wiring. A dev-channel install and
+/// a fresh install whose bytes are the ones fno staged only get their hook
+/// trust refreshed; anything else converges onto release.
+/// `--json` prints `{status, note}` for the auto-wire receipt, and there a
+/// refused hook trust rides the note: the plugin itself is installed.
 pub fn run_release(json: bool) -> i32 {
     let home = codex_home();
     let runner: Runner = &mut codex_runner;
@@ -1820,47 +1871,62 @@ pub fn run_release(json: bool) -> i32 {
             );
         }
     };
+    // Refresh hook trust, then report the install with what trust found.
+    let settle = |status: &str, note: String| -> i32 {
+        let trust = crate::codex_hook_trust::trust(&home);
+        let Some(refused) = trust.failure() else {
+            report(status, note);
+            return 0;
+        };
+        eprintln!("plugin install codex: {refused}");
+        let sep = if note.is_empty() { "" } else { "; " };
+        report(status, format!("{note}{sep}{refused}"));
+        i32::from(!json)
+    };
     let verdict = inspect(runner, &home);
-    if verdict["status"] == "fresh" {
-        report("already-installed", String::new());
-        return 0;
+    let status = verdict.pointer("/status").and_then(Value::as_str);
+    let fresh = status == Some("fresh");
+    let staged = fresh
+        && verdict
+            .pointer("/cache_version")
+            .and_then(Value::as_str)
+            .is_some_and(|v| unstaged_reason(&home, &version_cache(&home, v)).is_none());
+    if staged {
+        return settle("already-installed", String::new());
     }
     // A developer's checkout install is theirs to refresh; wiring never
     // moves it off the dev channel.
     if verdict["channel"] == "dev" {
-        report(
+        return settle(
             "already-installed",
             format!("dev channel kept; refresh with `{DEV_REMEDY}`"),
         );
-        return 0;
     }
     let req = Request {
         channel: "release",
         // A stale install keeps its marketplace, so only a refresh moves it.
-        refresh: verdict.pointer("/status").and_then(Value::as_str) == Some("stale"),
+        // So does a fresh version whose bytes are not the staged ones.
+        refresh: fresh || status == Some("stale"),
         source: None,
         validate_candidate: true,
     };
     match converge(runner, &home, &req) {
         Ok(done) => {
-            let trust = crate::codex_hook_trust::trust(&home);
-            crate::codex_hook_trust::print_human(&trust);
             let status = if done.action == "no-op" {
                 "already-installed"
             } else {
                 "installed"
             };
-            report(
+            settle(
                 status,
                 format!(
                     "{} {}; start a new Codex session",
                     done.plugin_id, done.version
                 ),
-            );
-            0
+            )
         }
         Err(e) => {
-            let line = release_failure(&e);
+            let line = door_failure(&e, RELEASE_REMEDY);
             if json {
                 report("failed", line.clone());
             }
@@ -1870,33 +1936,27 @@ pub fn run_release(json: bool) -> i32 {
     }
 }
 
-/// The dev install: converge onto the built stage. A successful converge is
-/// followed by the hook-trust refresh; its verdict prints beside the install
-/// line and never fails the install.
-pub fn run_dev(stage: &Path, force: bool) -> Result<String, String> {
+/// The dev install: converge onto the built stage, then refresh hook trust.
+/// The second value is a refused trust. The plugin is installed then, but
+/// Codex runs none of its hooks, so the caller finishes and still fails.
+pub fn run_dev(stage: &Path, force: bool) -> Result<(String, Option<String>), String> {
+    let home = codex_home();
     let req = Request {
         channel: "dev",
         refresh: force,
         source: Some(stage),
         validate_candidate: true,
     };
-    converge(&mut codex_runner, &codex_home(), &req)
-        .map(|done| {
-            let trust = crate::codex_hook_trust::trust(&codex_home());
-            crate::codex_hook_trust::print_human(&trust);
-            format!(
-                "converged {} {} (action={})",
-                done.plugin_id, done.version, done.action
-            )
-        })
-        .or_else(|e| {
-            if skipped_under_load(&e) {
-                return Ok(format!(
-                    "skipped under load; the installed plugin is unchanged; rerun `{DEV_REMEDY}`"
-                ));
-            }
-            Err(format!("codex arm: {e}"))
-        })
+    let done = converge(&mut codex_runner, &home, &req)
+        .map_err(|e| format!("codex arm: {}", door_failure(&e, DEV_REMEDY)))?;
+    let trust = crate::codex_hook_trust::trust(&home);
+    Ok((
+        format!(
+            "converged {} {} (action={})",
+            done.plugin_id, done.version, done.action
+        ),
+        trust.failure(),
+    ))
 }
 
 #[cfg(test)]

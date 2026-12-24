@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use fno_agent::paths::AgentsHome;
 use fno_agent::protocol::{self, ErrorCode, Request, Response};
 use fno_agent::remote::channel::{self, Channel, ChannelError, Keypair};
-use fno_agent::remote::{door, pairing};
+use fno_agent::remote::{door, grant, pairing};
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UnixListener};
@@ -116,7 +116,12 @@ async fn pair(
     home: &AgentsHome,
     addr: SocketAddr,
 ) -> (Keypair, pairing::ParsedOffer, Channel<TcpStream>) {
-    let ticket = pairing::new_offer(home, TAILNET, addr.port(), 600, pairing::now_unix()).unwrap();
+    let door = pairing::Endpoint {
+        host: TAILNET,
+        port: addr.port(),
+        gateway: None,
+    };
+    let ticket = pairing::new_offer(home, door, 600, pairing::now_unix()).unwrap();
     let offer = pairing::parse_offer(&ticket.url).unwrap();
     let device = channel::generate_keypair().unwrap();
     let ch = open(addr, &device, &offer.daemon_public, &offer.claim("phone"))
@@ -161,6 +166,45 @@ async fn off_list_method_is_refused_without_touching_the_socket() {
         assert_eq!(resp.error().map(|e| e.code), Some(ErrorCode::UnknownMethod));
     }
     assert_eq!(conns.load(Ordering::SeqCst), 0);
+}
+
+// The door shares its store with the gateway, so a device the gateway
+// scoped to one session cannot read the whole fleet through this port.
+#[tokio::test]
+async fn a_gateway_scoped_device_cannot_read_the_fleet_here() {
+    let (_dir, home) = home();
+    let conns = fake_daemon(&home);
+    let addr = start_door(&home).await;
+    let grant = grant::Grant {
+        capabilities: vec![grant::Capability::Observe],
+        scopes: vec![grant::Scope::Session("work".into())],
+    };
+    let at = pairing::Endpoint {
+        host: TAILNET,
+        port: 443,
+        gateway: Some(("/gateway", grant)),
+    };
+    let ticket = pairing::new_offer(&home, at, 600, pairing::now_unix()).unwrap();
+    let offer = pairing::parse_offer(&ticket.url).unwrap();
+    let device = channel::generate_keypair().unwrap();
+    let claim = offer.claim("tab");
+    let early = open(addr, &device, &offer.daemon_public, &claim).await;
+    assert!(
+        matches!(early, Err(ChannelError::Refused(r)) if r.ends_with("gateway offers require the gateway"))
+    );
+    let id = pairing::device_id(&device.public);
+    pairing::prepare(&home, &device.public, &claim).unwrap();
+    assert!(pairing::record_code(&home, &ticket.offer, &id, 0, "123456").unwrap());
+    assert!(pairing::confirm(&home, &ticket.offer, &id, "123456").unwrap());
+    let mut ch = open(addr, &device, &offer.daemon_public, b"")
+        .await
+        .unwrap();
+    let req = serde_json::to_vec(&Request::new(1, "agent.list", json!({}))).unwrap();
+    ch.send(&req).await.unwrap();
+    assert!(ch.recv().await.is_err());
+    assert_eq!(conns.load(Ordering::SeqCst), 0);
+    let trail = std::fs::read_to_string(home.remote_audit_jsonl()).unwrap();
+    assert!(trail.contains("outside this device's scope"), "{trail}");
 }
 
 // AC4: a revoked device's key is refused with its reason, its open

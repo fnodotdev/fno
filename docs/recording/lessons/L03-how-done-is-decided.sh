@@ -31,7 +31,7 @@ demo_beat "fno backlog get $NODE"
 demo_beat "fno backlog update $NODE pr_url=https://github.com/demo/checkout/pull/412 pr_number=412"
 
 # 3. The board reads the lane.
-demo_beat "fno backlog board summary"
+demo_beat "fno backlog board"
 
 # 4. The close: done cross-checks the PR against GitHub. The demo world
 # has no GitHub, so the gate refuses - the gate working.

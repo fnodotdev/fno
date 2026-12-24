@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 use crate::loop_runtime::Journal;
 use crate::paths::AgentsHome;
+use crate::runtime::arm_pass::served::{PASS_HUNG, PASS_LATE};
 
 /// The journal event type every arm writes once per run.
 pub const EVENT_TYPE: &str = "control_plane_tick";
@@ -63,6 +64,8 @@ fn arm_key_value(cwd: &Path, key: &str) -> String {
         "slot_cutover.enabled" => crate::agents_config::slot_cutover_enabled(cwd),
         "telemetry.otlp.enabled" => crate::agents_config::otlp_export_enabled(cwd),
         "telemetry.eval_events.enabled" => crate::eval_events::enabled(cwd),
+        "telemetry.usage_events.enabled" => crate::usage_events::enabled(cwd),
+        "telemetry.usage_report.enabled" => crate::usage_report::config_enabled(cwd),
         "questions.judge.enabled" => crate::question_judge::enabled(cwd),
         _ => return "unreadable".to_string(),
     };
@@ -163,7 +166,7 @@ pub const KNOWN_ARMS: &[ArmSpec] = &[
         scheduler: SCHED_DAEMON,
         upstream: None,
         arm_key: Some("active_backlog.enabled"),
-        reader: Some("fno config active-backlog"),
+        reader: Some("fno backlog active"),
     },
     ArmSpec {
         arm: "auto_continue",
@@ -230,12 +233,20 @@ pub const KNOWN_ARMS: &[ArmSpec] = &[
         reader: None,
     },
     ArmSpec {
+        arm: "codex_restart_watch",
+        default_interval_s: 30,
+        scheduler: SCHED_DAEMON,
+        upstream: None,
+        arm_key: None,
+        reader: None,
+    },
+    ArmSpec {
         arm: "arm_watch",
         default_interval_s: 300,
         scheduler: SCHED_DAEMON,
         upstream: None,
         arm_key: None,
-        reader: Some("fno agent loops table"),
+        reader: Some("fno agent loop control table"),
     },
     ArmSpec {
         arm: "lead_settle",
@@ -347,7 +358,7 @@ pub const KNOWN_ARMS: &[ArmSpec] = &[
         scheduler: SCHED_DAEMON,
         upstream: None,
         arm_key: Some("telemetry.otlp.enabled"),
-        reader: Some("fno agent feed --otlp"),
+        reader: Some("fno agent fleet feed --otlp"),
     },
     ArmSpec {
         arm: "eval_events",
@@ -355,7 +366,23 @@ pub const KNOWN_ARMS: &[ArmSpec] = &[
         scheduler: SCHED_DAEMON,
         upstream: None,
         arm_key: Some("telemetry.eval_events.enabled"),
-        reader: Some("fno-agent evals events"),
+        reader: Some("fno agent internal evals evals events"),
+    },
+    ArmSpec {
+        arm: "usage_events",
+        default_interval_s: crate::usage_events::INTERVAL_S,
+        scheduler: SCHED_DAEMON,
+        upstream: None,
+        arm_key: Some("telemetry.usage_events.enabled"),
+        reader: Some("fno agent internal evals evals events --usage"),
+    },
+    ArmSpec {
+        arm: "usage_report",
+        default_interval_s: crate::usage_report::INTERVAL_S,
+        scheduler: SCHED_DAEMON,
+        upstream: None,
+        arm_key: Some("telemetry.usage_report.enabled"),
+        reader: Some("fno doctor telemetry status"),
     },
     ArmSpec {
         arm: "evals",
@@ -559,7 +586,7 @@ fn journal_rows(journals: &[PathBuf], types: &[&str], since_unix: u64) -> Vec<Va
     // The raw-tail fallback (no store, or a 0-byte store stub with no tables)
     // hands back every line the journal holds. A line cannot carry one of
     // `types` unless its bytes contain the quoted slug, so only candidates
-    // reach the parser: `fno agent status` paid a full 532 KB parse of the
+    // reach the parser: `fno agent session status` paid a full 532 KB parse of the
     // live global journal twice per read when its store stub has no tables,
     // and the parse-drop churn cost half a second under memory pressure.
     let needles: Vec<String> = types.iter().map(|t| format!("\"{t}\"")).collect();
@@ -1495,24 +1522,18 @@ fn collect_tick_history(rows: &[Value], history: &mut HashMap<String, Vec<(u64, 
     }
 }
 
-fn arm_status(
-    spec: &str,
-    spec_scheduler: Option<&str>,
-    default_interval_s: u64,
-    newest: Option<&NewestTick>,
-    newest_ok: Option<&NewestTick>,
-    now_unix: u64,
-) -> ArmStatus {
-    let Some(tick) = newest else {
-        return ArmStatus {
-            arm: spec.to_string(),
-            scheduler: spec_scheduler.map(|s| s.to_string()),
+impl ArmStatus {
+    /// The row of an arm no producer receipt was found for.
+    pub(crate) fn unobserved(arm: &str, scheduler: Option<&str>, interval_s: u64) -> Self {
+        Self {
+            arm: arm.to_string(),
+            scheduler: scheduler.map(str::to_string),
             last_ts: None,
             age_s: None,
             acted: None,
             skip_reason: Some("never".to_string()),
             detail: None,
-            interval_s: default_interval_s,
+            interval_s,
             producer_evidence: ProducerEvidence::Unobserved,
             stale: false,
             failing: false,
@@ -1527,7 +1548,20 @@ fn arm_status(
             reader: None,
             starved: false,
             retries: Vec::new(),
-        };
+        }
+    }
+}
+
+fn arm_status(
+    spec: &str,
+    spec_scheduler: Option<&str>,
+    default_interval_s: u64,
+    newest: Option<&NewestTick>,
+    newest_ok: Option<&NewestTick>,
+    now_unix: u64,
+) -> ArmStatus {
+    let Some(tick) = newest else {
+        return ArmStatus::unobserved(spec, spec_scheduler, default_interval_s);
     };
     let interval_s = tick
         .data
@@ -1590,7 +1624,41 @@ pub fn needs_attention(row: &ArmStatus) -> bool {
         // tick is the noise this table exists to remove.
         return false;
     }
-    unobserved_is_evidence(row) || row.stale || row.failing
+    unobserved_is_evidence(row) || row.stale || row.failing || row_is_unread(row)
+}
+
+/// The causes of a daemon row this reader cannot judge.
+const UNREAD_CAUSES: &[&str] = &["daemon_down", "daemon_unread", "pass_unread"];
+
+/// Only the running daemon knows when a job last finished a pass, so without
+/// its word a row is neither ok nor stale.
+pub fn row_is_unread(row: &ArmStatus) -> bool {
+    row.cause
+        .as_deref()
+        .is_some_and(|cause| UNREAD_CAUSES.contains(&cause))
+}
+
+fn unread_cause(row: &ArmStatus, daemon: &DaemonFacts) -> Option<&'static str> {
+    let off = row_is_unarmed(row)
+        || row
+            .skip_reason
+            .as_deref()
+            .is_some_and(|reason| CONFIGURED_OFF_SKIPS.contains(&reason));
+    if off
+        || row.interval_s == 0
+        || row.producer_evidence == ProducerEvidence::Unobserved
+        || row.scheduler.as_deref() != Some(SCHED_DAEMON)
+    {
+        return None;
+    }
+    match daemon {
+        DaemonFacts::Down => Some("daemon_down"),
+        DaemonFacts::Unknown => Some("daemon_unread"),
+        // An old hold: the job may have run many times since.
+        DaemonFacts::Up { .. } => {
+            (row.stale && row.skip_reason.as_deref() == Some("cpu_budget")).then_some("pass_unread")
+        }
+    }
 }
 
 /// An UNOBSERVED row with an interval longer than the arms window is silent
@@ -1635,6 +1703,7 @@ const FAILURE_SKIPS: &[&str] = &[
     "sweep_failed",
     "notify_failed",
     "registry_unreadable",
+    "install_hold_unreadable",
 ];
 
 /// The bounded selection a timed-out read reports; the arm_watch heal lane
@@ -2056,7 +2125,11 @@ fn explain_inner(rows: &mut [ArmStatus], daemon: &DaemonFacts, trace: Option<&Ti
     let pm_stale = pm.is_some_and(|r| r.stale);
     let pm_last_ts = pm.and_then(|r| r.last_ts.clone());
     for (i, row) in rows.iter_mut().enumerate() {
-        if row.stale && row.cause.as_deref() != Some("runner_off") {
+        if let Some(cause) = unread_cause(row, daemon) {
+            row.cause = Some(cause.to_string());
+            let hint = cause_hint(cause, daemon);
+            row.line = format!("{} cause={cause} ({hint})", render_row(row));
+        } else if row.stale && row.cause.as_deref() != Some("runner_off") {
             let (mut cause, mut hint) =
                 if pm_stale && row.scheduler.as_deref() == Some(SCHED_LAUNCHD) {
                     tick_overdue_cause(pm_last_ts.as_deref(), trace)
@@ -2082,7 +2155,7 @@ fn explain_inner(rows: &mut [ArmStatus], daemon: &DaemonFacts, trace: Option<&Ti
             if let Some(p) = pause {
                 if matches!(
                     cause.as_str(),
-                    "tick_overdue" | "scheduler_down" | "unexplained"
+                    "tick_overdue" | "scheduler_down" | "unexplained" | PASS_LATE
                 ) {
                     cause = p.skip_reason().to_string();
                     hint = match p {
@@ -2208,6 +2281,10 @@ fn stale_cause(
     {
         return Some("configured_off".to_string());
     }
+    // The daemon's own word on its passes, already on the row.
+    if let Some(cause @ (PASS_LATE | PASS_HUNG)) = row.cause.as_deref() {
+        return Some(cause.to_string());
+    }
     let sched = row.scheduler.as_deref();
     if sched == Some(SCHED_DAEMON) {
         if let DaemonFacts::Up { uptime_s, drifted } = *daemon {
@@ -2263,6 +2340,8 @@ pub fn render_row(row: &ArmStatus) -> String {
         "UNOBSERVED"
     } else if row.cause.as_deref() == Some("upstream_down") {
         "UPSTREAM"
+    } else if row_is_unread(row) {
+        "UNKNOWN"
     } else if row.stale {
         "STALE"
     } else if row.failing {

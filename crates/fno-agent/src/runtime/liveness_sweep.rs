@@ -128,7 +128,7 @@ impl BgRoster {
     /// flip, while a rebooted row whose vendor word reads done still reads
     /// dead, never the unmeasured `?`.
     pub(crate) fn serve_listing(&self, entries: &[RegistryEntry], changes: &mut [ReconcileChange]) {
-        let readable = self.listing.is_known() && self.listing.warning_text().is_empty();
+        let readable = self.listing.is_known();
         for change in changes.iter_mut() {
             // The listing's row name is an edge input: one live match
             // answers, a second match (or none) skips the row.
@@ -462,7 +462,8 @@ where
             // never idle death. The flip would strand the PR and free the
             // lane a duplicate spawn takes, so silence settles nothing here,
             // and a row stamped Orphaned under an earlier sweep recovers.
-            let new_status = if hosted {
+            // A worker that someone stopped keeps the status of that stop.
+            let new_status = if hosted || entry.is_stopped_on_purpose() {
                 None
             } else if measured == RowLiveness::Alive {
                 if entry.status == AgentStatus::Orphaned {

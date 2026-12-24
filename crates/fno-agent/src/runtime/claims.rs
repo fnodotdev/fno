@@ -826,7 +826,13 @@ pub(crate) fn claim_events_path(events_dir: Option<&Path>, cwd: &Path) -> PathBu
 /// would race every other test in the binary.
 fn claim_events_path_with(events_dir: Option<&Path>, cwd: &Path, pin: Option<&str>) -> PathBuf {
     if let Some(dir) = events_dir {
-        return dir.join(".fno/events.jsonl");
+        // A named checkout answers its repo's journal: a row in a worktree's
+        // own `.fno` is deleted with the worktree.
+        return if dir.join(".git").exists() {
+            crate::paths::project_journal(dir)
+        } else {
+            dir.join(".fno/events.jsonl")
+        };
     }
     // Empty means unset, matching `if override:` in Python and `-n` in the
     // shell. Deliberately NOT trimmed: neither of those trims, and three
@@ -840,10 +846,7 @@ fn claim_events_path_with(events_dir: Option<&Path>, cwd: &Path, pin: Option<&st
     // MOVED-TO pointer nobody followed. An undeclared hermetic run has no
     // space root to resolve (the fence refuses ambient $HOME), so it keeps
     // the checkout path and its sandbox.
-    match crate::paths::space_dir_opt(cwd) {
-        Some(space) => space.join("events.jsonl"),
-        None => crate::paths::worktree_repo_root(cwd).join(".fno/events.jsonl"),
-    }
+    crate::paths::project_journal(cwd)
 }
 
 /// Age past which a mkdir mutex dir is a corpse left by a killed holder.
@@ -1240,6 +1243,7 @@ pub(crate) fn scrub_terminal_host_env(command: &mut std::process::Command) {
     for key in TERMINAL_HOST_ENV_KEYS {
         command.env_remove(key);
     }
+    command.env_remove(crate::join_marker::NO_JOIN_ENV);
 }
 
 /// The same names with their harness family, in the Python

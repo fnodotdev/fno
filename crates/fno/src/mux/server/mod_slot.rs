@@ -2,7 +2,7 @@
 //!
 //! Moved out of `layout_graft` under the file-budget gate, with the code the
 //! mod slot touched. A `LayoutBinding::Mod` slot carries only a `<pack>/<mod>`
-//! target. The server builds the one fixed argv `fno config plugins open
+//! target. The server builds the one fixed argv `fno config plugin open
 //! <target>`, so no spec can name another command (Locked Decision 9). The
 //! open command re-checks the switch and the digest at launch, so a stale
 //! read here cannot run a switched-off mod.
@@ -275,7 +275,7 @@ mod tests {
         let argv = open_argv("p/m");
         assert_eq!(
             argv.get(1..).unwrap_or_default(),
-            ["config", "plugins", "open", "p/m"]
+            ["config", "plugin", "open", "p/m"]
         );
     }
 }

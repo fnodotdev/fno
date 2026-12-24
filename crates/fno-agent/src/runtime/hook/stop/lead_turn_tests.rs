@@ -13,6 +13,20 @@ fn reply(text: &str) -> String {
     .to_string()
 }
 
+/// A reply the harness wrote as two rows: its thinking, then its text.
+fn split_reply(id: &str, text: &str) -> String {
+    let row = |block: serde_json::Value| {
+        json!({"type": "assistant", "message": {"id": id, "role": "assistant",
+                "stop_reason": "end_turn", "content": [block]}})
+        .to_string()
+    };
+    [
+        row(json!({"type": "thinking", "thinking": "weigh it"})),
+        row(json!({"type": "text", "text": text})),
+    ]
+    .join("\n")
+}
+
 fn bash(command: &str) -> String {
     json!({"type": "assistant", "message": {"role": "assistant", "stop_reason": "tool_use",
             "content": [{"type": "tool_use", "name": "Bash", "input": {"command": command}}]}})
@@ -112,10 +126,7 @@ fn lead_turn_rows() {
     assert!(reason.contains("fno backlog defer x-bare"), "{reason}");
     // A level 1 lead's org is epic leads: it routes, never dispatches.
     let routed = undispatched_reason(&nodes, Some(1));
-    assert!(
-        routed.contains("fno agent mail send <epic-lead>"),
-        "{routed}"
-    );
+    assert!(routed.contains("fno mail send <epic-lead>"), "{routed}");
     assert!(routed.contains("--promote <epic>"), "{routed}");
     assert!(!routed.contains("/fno:target"), "{routed}");
     assert_eq!(undispatched_reason(&nodes, None), reason);
@@ -171,4 +182,31 @@ fn a_footer_ask_said_twice_is_filed_not_typed_again() {
     assert!(repeated_ask(ASK, &turn).is_none());
     let turn = parse_turn(&next.join("\n"), ASK).expect("claude turn");
     assert!(repeated_ask("Release notes need your decision on the tag name.", &turn).is_none());
+}
+
+#[test]
+fn a_reply_written_as_two_rows_keeps_the_reads_of_its_turn() {
+    let blind = [
+        prompt("2026-11-19T18:00:00Z", "beat"),
+        bash("gh pr view 9"),
+        split_reply("msg_1", "Merged PR 371."),
+        prompt("2026-11-19T19:00:00Z", "beat"),
+        bash("ls"),
+        split_reply("msg_2", ASK),
+    ];
+    let turn = parse_turn(&blind.join("\n"), ASK).expect("claude turn");
+    assert_eq!(turn.started_at.as_deref(), Some("2026-11-19T19:00:00Z"));
+    assert_eq!(turn.commands, vec!["ls".to_string()]);
+    assert_eq!(turn.prior_replies, vec!["Merged PR 371.".to_string()]);
+    assert!(
+        unread_ask(ASK, &turn).is_some(),
+        "a read in the turn before does not clear it"
+    );
+
+    let read = blind.join("\n").replace("\"ls\"", "\"gh pr view 9\"");
+    let turn = parse_turn(&read, ASK).expect("claude turn");
+    assert!(
+        unread_ask(ASK, &turn).is_none(),
+        "a same-turn live read clears it"
+    );
 }

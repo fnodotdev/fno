@@ -52,11 +52,11 @@ fn now_epoch() -> i64 {
 
 // ---------------------------------------------------------------------------
 // session-start-using-fno: the using-fno stub as context, for a session that
-// joined fno only. A session joins at its first fno skill or command
+// joined fno only. A session joins at its first fno skill or work command
 // (crates/fno-agent/src/backlog/join_marker.rs). An unjoined session gets no
-// preamble once any session on the machine has joined; before that, the
-// install itself is the opt-in. A joined one gets it once, and again after
-// each compaction.
+// preamble. On a machine where nobody has joined, the person is shown one
+// install line. A joined session gets the preamble once, and again after each
+// compaction.
 // ---------------------------------------------------------------------------
 
 /// `[EVENT] [join] [trigger]`: EVENT is the hookEventName to answer with
@@ -81,7 +81,7 @@ pub(super) fn using_fno(event: &str, join: bool, trigger: &str, raw: &str) -> i3
     // due, and a prime behind that gate would run once per machine instead
     // of every session start.
     if let Some(home) = fno_home() {
-        prime_plugin_root_pointer(&root, &home);
+        prime_plugin_root_pointer(&root, &home, &crate::codex_converge::codex_home());
     }
     let skill = root.join("skills/using-fno/SKILL.md");
     let Ok(body) = std::fs::read_to_string(&skill) else {
@@ -113,6 +113,17 @@ pub(super) fn using_fno(event: &str, join: bool, trigger: &str, raw: &str) -> i3
         check_due(&harness, &sid, transcript, compacted)
     };
     if !due {
+        // The detached context pass replays this leg and drops its answer, so
+        // it must not spend the once-only line.
+        // Only Codex and Claude Code show a systemMessage to the person.
+        // opencode runs the claude hook table but carries no claude session id.
+        let shows = harness == "codex"
+            || (harness == "claude" && env_nonempty("CLAUDE_CODE_SESSION_ID").is_some());
+        let start = shows && !join && !compacted && event == "SessionStart";
+        if start && env_nonempty("FNO_RUN_GROUP").is_none() && install_line_due() {
+            emit_line(&serde_json::json!({"systemMessage": install_line(&harness)}).to_string());
+            return 0;
+        }
         return noop();
     }
     let text = preamble(&body);
@@ -125,6 +136,16 @@ pub(super) fn using_fno(event: &str, join: bool, trigger: &str, raw: &str) -> i3
     );
     emit_line(&answer.to_string());
     0
+}
+
+fn install_line_due() -> bool {
+    crate::join_marker::claim_install_line(crate::paths::AgentsHome::from_env().root())
+}
+
+/// Shown to the person, never added to the model's context.
+fn install_line(harness: &str) -> String {
+    let sigil = if harness == "codex" { '$' } else { '/' };
+    format!("fno is installed and stays quiet until you use it. To start, run {sigil}fno:setup.")
 }
 
 fn noop() -> i32 {
@@ -282,14 +303,27 @@ fn render(
 /// session-start.sh's `prime_plugin_root_pointer`: persist the plugin root
 /// to `<fno home>/install/plugin-root`, the only env-less source for
 /// `fno do target init`. A linked worktree (a `.git` FILE) never becomes the
-/// machine-global value; an equal pointer is left alone.
-fn prime_plugin_root_pointer(root: &Path, home: &Path) {
-    if !root.join(".claude-plugin/plugin.json").is_file() || root.join(".git").is_file() {
+/// machine-global value; an equal pointer is left alone. Codex's cached bundle
+/// is recorded only when the pointer names no live copy outside that cache:
+/// claude workers load the copy the pointer names and write into it, and
+/// codex then refuses every fno hook.
+fn prime_plugin_root_pointer(root: &Path, home: &Path, codex_home: &Path) {
+    let is_plugin = |root: &Path| root.join(".claude-plugin/plugin.json").is_file();
+    let codex_owned = |root: &Path| crate::codex_converge::in_plugin_cache(root, codex_home);
+    if !is_plugin(root) || root.join(".git").is_file() {
         return;
     }
     let ptr = home.join("install/plugin-root");
     let want = root.to_string_lossy();
-    if std::fs::read_to_string(&ptr).is_ok_and(|have| have.trim_end_matches('\n') == want) {
+    let have = std::fs::read_to_string(&ptr).unwrap_or_default();
+    let have = have.trim_end_matches('\n');
+    if have == want {
+        return;
+    }
+    let have = Path::new(have);
+    // An absent pointer reads as an empty path, which would test the cwd.
+    let live = have.is_absolute() && is_plugin(have);
+    if codex_owned(root) && live && !codex_owned(have) {
         return;
     }
     if std::fs::create_dir_all(home.join("install")).is_err() {
@@ -395,7 +429,8 @@ fn run_sync(bin: &Path, group: &str, root: &Path, raw: &str) {
     let mut cmd = Command::new(bin);
     cmd.args(["context-run", "--group", group, "--plugin-root"])
         .arg(root)
-        .env("FNO_HOOK_CONTEXT", "1");
+        .env("FNO_HOOK_CONTEXT", "1")
+        .env("FNO_RUN_GROUP", group);
     let Some(out) = super::bounded(cmd, Some(raw), 45) else {
         return;
     };

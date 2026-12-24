@@ -32,7 +32,7 @@ pub enum ClientError {
     DaemonExitedEarly(std::process::ExitStatus, String),
     #[error(
         "daemon image not found: {0} - the fno image and the running client are \
-         different builds here. Run `fno doctor update` to redeploy, or set \
+         different builds here. Run `fno update` to redeploy, or set \
          FNO_AGENT_DAEMON_BIN to a same-build daemon."
     )]
     DaemonBinMissing(PathBuf),
@@ -42,7 +42,7 @@ pub enum ClientError {
     DaemonHeld(String),
     #[error(
         "no response from the daemon for `{method}` within {timeout:?} - it is either \
-         wedged (listening, not serving) or still working a slow handler. `fno agent \
+         wedged (listening, not serving) or still working a slow handler. `fno \
          restart --force` recovers a wedged holder; retry before assuming one"
     )]
     DaemonUnresponsive { method: String, timeout: Duration },
@@ -713,7 +713,7 @@ pub enum RestartError {
 }
 
 /// The grace a SIGTERM'd daemon gets before the restart escalates to SIGKILL.
-/// 30s because a loaded machine measured `fno agent list` at 11.5-18.7s the
+/// 30s because a loaded machine measured `fno agent session list` at 11.5-18.7s the
 /// same hour, and restart.py wraps the command in a 600s subprocess timeout:
 /// 30s grace + two load-aware teardown waits (up to 30s each) + a 60s
 /// start_fresh stays far inside it.

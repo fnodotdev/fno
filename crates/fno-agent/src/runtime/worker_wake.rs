@@ -138,7 +138,7 @@ enum Claim {
 fn resume_argv(sid: &str, text: &str) -> Vec<String> {
     [
         "fno",
-        "agents",
+        "agent",
         "session",
         "resume",
         sid,
@@ -197,6 +197,10 @@ fn run_pass_with(
             || row.origin.as_deref() != Some("spawn")
             || row.role_level.is_some()
         {
+            continue;
+        }
+        if row.is_stopped_on_purpose() {
+            report_skip(dry_run, row, "stopped");
             continue;
         }
         let mut disabled: Vec<String> = [
@@ -568,8 +572,11 @@ fn run_pass(home: &AgentsHome, dry_run: bool) -> Result<u64, String> {
             .1
         },
         &|sid, drive, text| match drive {
-            Drive::TurnStart => match crate::codex_inject::deliver_via_codex_daemon_sync(sid, text)
-            {
+            Drive::TurnStart => match crate::codex_inject::deliver_via_codex_daemon_sync(
+                sid,
+                "fno/worker-wake",
+                text,
+            ) {
                 Ok(_)
                 | Err(crate::codex_inject::ReviewStartError::Reason("turn-start-unacked")) => {
                     Ok(())
@@ -589,7 +596,6 @@ fn run_pass(home: &AgentsHome, dry_run: bool) -> Result<u64, String> {
         &|sid, text| {
             let argv = [
                 "fno",
-                "agents",
                 "mail",
                 "send",
                 "--from-name",

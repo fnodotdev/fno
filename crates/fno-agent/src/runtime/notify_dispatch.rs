@@ -146,7 +146,9 @@ fn usage_error(detail: &str, _flag: &str) -> i32 {
 
 fn print_help() {
     print!(
-        "Send an OS notification.\n\
+        "Usage: fno inbox notify [OPTIONS] <title> <message>\n\
+         \n\
+         Send an OS notification.\n\
          \n\
          Dispatches to the attached mux clients first, then the OS toast \
          (macOS osascript, Linux notify-send), then the status-sink lane. \
@@ -465,6 +467,9 @@ fn run_bounded(command: &mut Command) -> bool {
     let Ok(mut child) = command.spawn() else {
         return false;
     };
+    // @fno-copy:begin launch_accounting
+    crate::runtime::arm_pass::note_launch();
+    // @fno-copy:end launch_accounting
     let deadline = std::time::Instant::now() + TOAST_TIMEOUT;
     loop {
         match child.try_wait() {

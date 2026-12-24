@@ -441,7 +441,7 @@ fn deliver(sid: &str, text: &str) -> bool {
 }
 
 fn notify_operator(title: &str, body: &str) -> bool {
-    crate::operator_notice::notify_operator_confirmed(title, body, Some("fno agent status"))
+    crate::operator_notice::notify_operator_confirmed(title, body, Some("fno agent session status"))
 }
 
 /// The beat's cron act: a codex lead the wake reached gets its

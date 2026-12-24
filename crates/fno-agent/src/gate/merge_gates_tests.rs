@@ -334,7 +334,7 @@ fn the_carry_maps_absent_declined_clear_ask_and_warn_over_the_paint_diff() {
             self.1
                 .clone()
                 .map(|text| (Some(0), text.into_bytes(), Vec::new()))
-                .ok_or_else(|| "no fno route".to_string())
+                .ok_or_else(|| "no fno config accounts route".to_string())
         }
     }
     let tmp = std::env::temp_dir().join(format!("xc-map-{}", std::process::id()));

@@ -75,13 +75,15 @@ fn read_bus(tmp: &Path) -> Vec<Value> {
 }
 
 #[test]
-fn one_live_holder_gets_one_durable_envelope_addressed_to_its_name() {
+fn project_lead_gets_one_envelope_and_epic_leads_get_none() {
     let tmp = tempfile::TempDir::new().unwrap();
     let _pin = pin_home(tmp.path());
     write_registry(
         tmp.path(),
         json!([
-            team_row("lead-a", "x-aaaa", 2, "live"),
+            team_row("lead-a", "fno", 1, "live"),
+            team_row("epic-a", "x-aaaa", 2, "live"),
+            team_row("epic-b", "x-bbbb", 2, "live"),
             worker_row("worker-1")
         ]),
     );
@@ -90,7 +92,7 @@ fn one_live_holder_gets_one_durable_envelope_addressed_to_its_name() {
         &bus_path(tmp.path()),
         &chats_dir(tmp.path()),
         SETTLE_SENDER,
-        "x-aaaa",
+        "fno",
         "PR #7 on x-1 settled green at abc123.",
     )
     .unwrap();

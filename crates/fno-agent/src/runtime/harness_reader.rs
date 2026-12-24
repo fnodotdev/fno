@@ -626,7 +626,7 @@ fn probe_fno_bin() -> PathBuf {
 /// argv, then read `marker` in the reply or the logs. A marker the logs held
 /// before the turn is not this turn's answer, and a `prior` marker must
 /// already be in the logs. A `fno-agent <command>` form runs as
-/// `fno agent <command>`, so the turn uses the FNO_PROBE_FNO build.
+/// `fno mail <command>`, so the turn uses the FNO_PROBE_FNO build.
 #[allow(clippy::too_many_arguments)]
 fn headless_turn(
     root: &IsolatedRoot,
@@ -647,9 +647,9 @@ fn headless_turn(
             "no session id to render the declared headless_resume form".to_string(),
         );
     };
-    let (_, logs_before) = root.fno(&["agents", "logs", name]);
+    let (_, logs_before) = root.fno(&["agent", "session", "logs", name]);
     let (code, reply) = if argv[0] == "fno-agent" {
-        let mut ask: Vec<&str> = vec!["agents"];
+        let mut ask: Vec<&str> = vec!["mail"];
         ask.extend(argv[1..].iter().map(String::as_str));
         ask.push(message);
         root.fno_bounded(&ask, LIVE_SPAWN_TIMEOUT_S)
@@ -663,7 +663,7 @@ fn headless_turn(
         line,
         label,
         || {
-            let (_, logs_after) = root.fno(&["agents", "logs", name]);
+            let (_, logs_after) = root.fno(&["agent", "session", "logs", name]);
             if code == Some(0)
                 && prior.is_none_or(|prior| logs_before.contains(prior))
                 && !logs_before.contains(marker)
@@ -684,7 +684,7 @@ impl Drop for IsolatedRoot {
 }
 
 fn registry_row_name_in(root: &IsolatedRoot, name: &str) -> bool {
-    let (code, output) = root.fno(&["agents", "list", "--json"]);
+    let (code, output) = root.fno(&["agent", "session", "list", "--json"]);
     if code != Some(0) {
         return false;
     }
@@ -891,7 +891,7 @@ fn run_live_rubric(harness: &str, root: &IsolatedRoot) -> (Vec<LineVerdict>, Iso
     let route_args = probe_route_args(provider.as_deref(), model.as_deref());
     let spawn_cwd = std::env::temp_dir().to_string_lossy().into_owned();
     let mut spawn_argv: Vec<&str> = vec![
-        "agents",
+        "agent",
         "spawn",
         seed.as_str(),
         "--name",
@@ -1005,16 +1005,15 @@ fn run_live_rubric(harness: &str, root: &IsolatedRoot) -> (Vec<LineVerdict>, Iso
         "row read back".to_string(),
     ));
 
-    let list_output = root.fno(&["agents", "list", "--json"]).1;
+    let list_output = root.fno(&["agent", "session", "list", "--json"]).1;
     let session_id = row_field(&list_output, &name, "harness_session_id");
     let mux_session = row_field(&list_output, &name, "mux_session");
     let mux_pane = row_field(&list_output, &name, "mux_pane_id");
 
     // IDENTITY: the session id appears in the worker's own logs, or a second
     // process recalls the planted nonce.
-    let (resume_code, _) = root.fno(&["agents", "resume", &name]);
+    let (resume_code, _) = root.fno(&["agent", "session", "resume", &name]);
     let (recall_code, _) = root.fno(&[
-        "agents",
         "mail",
         "send",
         &name,
@@ -1025,7 +1024,7 @@ fn run_live_rubric(harness: &str, root: &IsolatedRoot) -> (Vec<LineVerdict>, Iso
         "IDENTITY",
         "local store artifact or cross-process recall nonce",
         || {
-            let (code, logs_after) = root.fno(&["agents", "logs", &name]);
+            let (code, logs_after) = root.fno(&["agent", "session", "logs", &name]);
             if !session_id.is_empty() && code == Some(0) && logs_after.contains(&session_id) {
                 return "local store artifact".to_string();
             }
@@ -1056,7 +1055,7 @@ fn run_live_rubric(harness: &str, root: &IsolatedRoot) -> (Vec<LineVerdict>, Iso
         "CLAIM",
         "live claim holder",
         || {
-            let (code, output) = root.fno(&["agents", "claim", "status", &claim_key, "--json"]);
+            let (code, output) = root.fno(&["agent", "claim", "status", &claim_key, "--json"]);
             if code != Some(0) {
                 return String::new();
             }
@@ -1101,13 +1100,13 @@ fn run_live_rubric(harness: &str, root: &IsolatedRoot) -> (Vec<LineVerdict>, Iso
             None,
         )
     } else {
-        let (_mail_code, _) = root.fno(&["agents", "mail", "send", &name, &mail_message]);
-        let (_, logs_before_mail) = root.fno(&["agents", "logs", &name]);
+        let (_mail_code, _) = root.fno(&["mail", "send", &name, &mail_message]);
+        let (_, logs_before_mail) = root.fno(&["agent", "session", "logs", &name]);
         retry_marker(
             "MAIL BOTH WAYS",
             "worker response to sent message",
             || {
-                let (_, logs_after) = root.fno(&["agents", "logs", &name]);
+                let (_, logs_after) = root.fno(&["agent", "session", "logs", &name]);
                 if logs_after.contains(&reply_marker) && !logs_before_mail.contains(&reply_marker) {
                     return reply_marker.clone();
                 }
@@ -1169,9 +1168,8 @@ fn run_live_rubric(harness: &str, root: &IsolatedRoot) -> (Vec<LineVerdict>, Iso
     } else if !mux_session.is_empty() && !mux_pane.is_empty() {
         let (kill_code, _) =
             root.fno(&["mux", "pane", "kill", "--server", &mux_session, &mux_pane]);
-        let (survive_resume_code, _) = root.fno(&["agents", "resume", &name]);
+        let (survive_resume_code, _) = root.fno(&["agent", "session", "resume", &name]);
         let (survive_code, _) = root.fno(&[
-            "agents",
             "mail",
             "send",
             &name,
@@ -1179,12 +1177,12 @@ fn run_live_rubric(harness: &str, root: &IsolatedRoot) -> (Vec<LineVerdict>, Iso
         ]);
         let seed_marker = format!("PROBE_SEED={nonce}");
         let survive_marker = format!("PROBE_SURVIVE={nonce}");
-        let (_, logs_at_start) = root.fno(&["agents", "logs", &name]);
+        let (_, logs_at_start) = root.fno(&["agent", "session", "logs", &name]);
         let survive = retry_marker(
             "SURVIVE",
             "prior turn after process stop",
             || {
-                let (_, logs_after) = root.fno(&["agents", "logs", &name]);
+                let (_, logs_after) = root.fno(&["agent", "session", "logs", &name]);
                 if kill_code == Some(0)
                     && survive_resume_code == Some(0)
                     && survive_code == Some(0)
@@ -1483,7 +1481,7 @@ fn readiness_marker_from_fixture(harness: &str, fixture: &Path) -> Option<String
 /// recorded. A row that survives FAILS the journey rather than appearing as
 /// a note.
 fn cleanup_line(root: &IsolatedRoot, name: &str) -> LineVerdict {
-    let _ = root.fno(&["agents", "rm", name]);
+    let _ = root.fno(&["agent", "session", "rm", name]);
     if registry_row_name_in(root, name) {
         LineVerdict::new(
             "CLEANUP",

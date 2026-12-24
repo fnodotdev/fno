@@ -326,6 +326,7 @@ fn unstamped_row_heals_from_the_users_chat_grant() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let dir = tmp("chat-grant");
+    let _home = pin_home(&dir);
     let mut row = teamed_row(serde_json::json!({}));
     row.as_object_mut().unwrap().remove("role_scope");
     row.as_object_mut().unwrap().remove("role_level");
@@ -345,20 +346,65 @@ fn unstamped_row_heals_from_the_users_chat_grant() {
         law("someone-else", "user in chat: promote someone-else"),
     ] {
         with_teamed_identity(|| {
-            resolve_scope_in(None, &path, &grants(&dir, vec![refused]), &no_transcript)
-                .expect_err("no grant names this row");
+            resolve_scope_in(
+                None,
+                &path,
+                &grants(&dir, vec![refused.clone()]),
+                &no_transcript,
+            )
+            .expect_err("no grant names this row");
+            resolve_scope_in(
+                Some("fno-books"),
+                &path,
+                &grants(&dir, vec![refused]),
+                &no_transcript,
+            )
+            .unwrap();
         });
+        assert_eq!(
+            crate::state::load_registry(&path)
+                .unwrap()
+                .entries
+                .first()
+                .expect("ungranted registry row")
+                .role_level,
+            None
+        );
     }
-    for decision in ["lead-a792", "ses-team on host-1"] {
+    for (decision, explicit) in [
+        ("lead-a792", None),
+        ("ses-team on host-1", Some("fno-books")),
+    ] {
         let path = write_registry(&dir, serde_json::json!([row.clone()]));
         let granted = law(decision, "user in chat: promote lead-a792 over fno-books");
         with_teamed_identity(|| {
-            let scope = resolve_scope_in(None, &path, &grants(&dir, vec![granted]), &no_transcript)
-                .expect("heals");
+            let scope = resolve_scope_in(
+                explicit,
+                &path,
+                &grants(&dir, vec![granted]),
+                &no_transcript,
+            )
+            .expect("heals");
             assert_eq!(scope, crate::territory::canonical_scope("fno-books"));
         });
         let healed = crate::state::load_registry(&path).unwrap();
         assert_eq!(healed.entries[0].role_level, Some(2));
+    }
+    for requested in ["fno", "fno,fno-books"] {
+        let path = write_registry(&dir, serde_json::json!([row.clone()]));
+        with_teamed_identity(|| {
+            resolve_scope_in(
+                Some(requested),
+                &path,
+                &grants(&dir, vec![law("lead-a792", "user in chat: promote")]),
+                &no_transcript,
+            )
+            .unwrap();
+        });
+        let refused = crate::state::load_registry(&path).unwrap();
+        let ungranted = refused.entries.first().expect("ungranted registry row");
+        assert_eq!(ungranted.role_level, None);
+        assert_eq!(ungranted.role_scope, None);
     }
     // After `org done` vacates the role, the same grant is spent.
     let spent = write_registry(&dir, serde_json::json!([row]));
@@ -369,6 +415,62 @@ fn unstamped_row_heals_from_the_users_chat_grant() {
         resolve_scope_in(None, &spent, &after_done, &no_transcript)
             .expect_err("a vacated role stays vacated");
     });
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// A role event can land in the agents store or in the state root's. Both
+/// count, with no raw file beside either. A `holder_dead` row is stored under
+/// the type's alias and is not the session giving its role up.
+#[test]
+fn role_history_reads_both_stores_and_only_what_the_session_gave_up() {
+    let dir = tmp("role-history");
+    let journals = [dir.join("agents/events.jsonl"), dir.join("events.jsonl")];
+    let commit = |journal: &Path, ts: &str, kind: &str, source: &str, data: Value| {
+        let row = serde_json::json!({"ts": ts, "type": kind, "source": source, "data": data});
+        crate::event_store::append_envelope(journal, &row.to_string(), None).unwrap();
+    };
+    let gave_up = |cause: &str| serde_json::json!({"scope": "fno", "cause": cause, "holder_session": "ses-a"});
+    let [agents, root] = &journals;
+    let vacated = "agent_role_vacated";
+    commit(
+        agents,
+        "2026-12-01T00:00:00Z",
+        vacated,
+        "agents",
+        gave_up("stepped_down"),
+    );
+    commit(
+        root,
+        "2026-12-02T00:00:00Z",
+        vacated,
+        "agents",
+        gave_up("succession"),
+    );
+    commit(
+        agents,
+        "2026-12-03T00:00:00Z",
+        "agent_team_vacated",
+        "daemon",
+        gave_up("holder_dead"),
+    );
+    commit(
+        root,
+        "2026-12-04T00:00:00Z",
+        "agent_promoted",
+        "agents",
+        serde_json::json!({"name": "lead-a"}),
+    );
+    assert!(journals.iter().all(|journal| !journal.exists()));
+
+    assert_eq!(
+        newest_vacate(&journals, "ses-a"),
+        parse_ts("2026-12-02T00:00:00Z")
+    );
+    assert_eq!(newest_vacate(&journals, "ses-b"), None);
+    assert_eq!(
+        newest_promote(&journals, "lead-a"),
+        parse_ts("2026-12-04T00:00:00Z")
+    );
     fs::remove_dir_all(&dir).ok();
 }
 

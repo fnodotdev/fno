@@ -590,52 +590,20 @@ fn role_from_params(params: &Value) -> Result<Option<(u32, String)>, String> {
     }
 }
 
-/// The one cwd a hosted Codex target thread is born with. A node-backed
-/// target whose requested cwd is the repository's canonical checkout is
-/// re-homed onto the node's worktree through the existing launch-workdir
-/// ensure. Every other shape keeps the requested path: a non-target seed,
-/// no node, a cwd that already IS a worktree, and a worktree policy of
-/// `never` (where the ensure answers the canonical path itself).
+/// [`crate::launch_workdir::target_workdir`] off the async executor: the ensure
+/// shells out.
 async fn resolve_target_cwd(cwd: &Path, node: Option<&str>, seed: &str) -> Result<PathBuf, String> {
-    let Some(node) = node.filter(|node| !node.is_empty()) else {
-        return Ok(cwd.to_path_buf());
-    };
-    let Some((command, _)) = seed
-        .split_whitespace()
-        .next()
-        .and_then(crate::provider::parse_command_token)
-    else {
-        return Ok(cwd.to_path_buf());
-    };
-    if command != "target" {
-        return Ok(cwd.to_path_buf());
-    }
-    let requested = cwd.to_path_buf();
-    let node_owned = node.to_string();
-    let ensured = {
-        let node = node_owned.clone();
-        tokio::task::spawn_blocking(move || {
-            if !crate::canonical_check::is_canonical_checkout(&requested) {
-                // A non-canonical requested cwd passes through untouched; this
-                // call minted nothing, so the stamp reads false.
-                return Ok(crate::launch_workdir::NodeWorkdir {
-                    path: requested,
-                    created: false,
-                });
-            }
-            crate::launch_workdir::ensure_node_workdir(&requested, &node, "codex")
-        })
-        .await
-        .map_err(|error| format!("node {node_owned}: launch-workdir join failed: {error}"))?
-        .map_err(|reason| format!("node {node_owned}: {reason}"))?
-    };
-    if !ensured.path.is_dir() {
-        return Err(format!(
-            "node {node_owned}: target worktree disappeared before thread start: {}",
-            ensured.path.display()
-        ));
-    }
-    Ok(ensured.path)
+    let (cwd, node, seed) = (
+        cwd.to_path_buf(),
+        node.map(str::to_string),
+        seed.to_string(),
+    );
+    tokio::task::spawn_blocking(move || {
+        crate::launch_workdir::target_workdir(&cwd, node.as_deref(), &seed, "codex")
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("launch-workdir join failed: {error}"))?
 }
 
 #[cfg(test)]

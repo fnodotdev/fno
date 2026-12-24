@@ -88,7 +88,7 @@ pub(super) fn evidence_rank(a: &AgentRow) -> u8 {
     // leave the mux's OWN `exited`/`unmeasured` pair reading dormant (
     // review: the probe saw the tombstone the mux's liveness derivation
     // cannot see); the basis string is the more complete reading here and
-    // must win. Mirrors the falsifier set `fno agent list` and the daemon
+    // must win. Mirrors the falsifier set `fno agent session list` and the daemon
     // projection both sink to their tier 5.
     if matches!(
         basis,

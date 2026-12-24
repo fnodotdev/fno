@@ -6,5 +6,5 @@ fmail-HEX NOT LANDED - not claimed on the bus, not in the recipient transcript
   pane seated?            fno mux pane ls   # a seat answers by name; then:
   read the frame:         fno mux pane read <pane>
   envelope in composer?   fno mux pane send <pane> --raw --submit   # presses Enter
-  or attach directly:     fno agent attach worker-1
-  then verify:            fno agent peek worker-1 --grep fmail-HEX
+  or attach directly:     fno agent session attach worker-1
+  then verify:            fno agent session peek worker-1 --grep fmail-HEX

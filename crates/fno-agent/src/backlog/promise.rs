@@ -10,7 +10,6 @@
 //! first merge of a split closes nothing. `--force --reason` is the
 //! operator override.
 
-use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,6 +18,7 @@ use super::merge_evidence::{
     fill_ref_urls, node_pr_refs, query_pr_state, repo_slug_from_url, PrReadError,
 };
 use crate::acceptance_evidence::decide_probe_run;
+use crate::prove_it_verdicts::{prove_it_verdict_rows, SharedVerdicts};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PromiseOutcome {
@@ -61,38 +61,13 @@ fn ok_verdict(warning: Option<String>) -> PromiseVerdict {
     }
 }
 
-/// The canonical root whose `.fno/carveouts.jsonl` owns the node's work:
-/// the canonical (main) working tree from `git worktree list`, else the cwd
-/// itself. Never raises. The _carveout_ledger_root twin.
+/// The main checkout whose `.fno/carveouts.jsonl` owns the node's work, else
+/// the cwd itself.
 fn carveout_ledger_root(cwd: Option<&str>) -> PathBuf {
-    let Some(cwd) = cwd else {
+    let Some(cwd) = cwd.map(Path::new) else {
         return PathBuf::from(".");
     };
-    let out = std::process::Command::new("git")
-        .args(["worktree", "list", "--porcelain"])
-        .current_dir(cwd)
-        .output_bounded(LOCAL_SECS);
-    if let Ok(out) = out {
-        let text = String::from_utf8_lossy(&out.stdout);
-        for block in text.split("\n\n") {
-            let mut path: Option<String> = None;
-            let mut bare = false;
-            for line in block.lines() {
-                if let Some(p) = line.strip_prefix("worktree ") {
-                    path = Some(p.to_string());
-                }
-                if line.trim() == "bare" {
-                    bare = true;
-                }
-            }
-            if let Some(p) = path {
-                if !bare && Path::new(&p).join(".git").exists() {
-                    return PathBuf::from(p);
-                }
-            }
-        }
-    }
-    PathBuf::from(cwd)
+    crate::paths::canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf())
 }
 
 /// Unharvested `deferred` carve-outs on the node's project ledger. A missing
@@ -161,7 +136,18 @@ pub(crate) fn resolve_promise_evidence(
     extra_refs: &[(i64, Option<String>)],
     repo: Option<&str>,
 ) -> PromiseVerdict {
-    resolve_promise_evidence_with(node, cwd, extra_refs, repo, &query_pr_state)
+    let verdicts = SharedVerdicts::new(&prove_it_verdict_rows);
+    resolve_promise_evidence_with(node, cwd, extra_refs, repo, &verdicts, &query_pr_state)
+}
+
+/// The same decision for one node of a sweep, over the sweep's one verdict
+/// read.
+pub(crate) fn resolve_promise_in_sweep(
+    node: &Value,
+    cwd: Option<&str>,
+    verdicts: &SharedVerdicts,
+) -> PromiseVerdict {
+    resolve_promise_evidence_with(node, cwd, &[], None, verdicts, &query_pr_state)
 }
 
 /// The seam variant: the same decision with the PR-state read injectable.
@@ -172,6 +158,7 @@ pub(crate) fn resolve_promise_evidence_with<Q>(
     cwd: Option<&str>,
     extra_refs: &[(i64, Option<String>)],
     repo: Option<&str>,
+    verdicts: &SharedVerdicts,
     query: &Q,
 ) -> PromiseVerdict
 where
@@ -326,7 +313,7 @@ where
     // is claimed work whose outcome did not hold; it needs no declaration.
     // A failed reader is a warning, never a block.
     if !node_id.is_empty() {
-        match crate::prove_it_verdicts::prove_it_verdict_rows() {
+        match verdicts.rows() {
             Err(e) => {
                 return ok_verdict(Some(format!(
                     "prove-it verdict read failed ({e}); gate skipped for this close"

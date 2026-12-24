@@ -5,8 +5,7 @@ Usage: fno config unset [OPTIONS] KEY
   The undo of ``set``: deletes the dotted key (and prunes any block the removal
   leaves empty), so the value falls back to its schema default. Since the revert
   is non-destructive there is no confirmation. An unknown key exits 1 and
-  changes nothing; an absent key is a clean no-op (``not set: <key>``). Aliased
-  as ``fno config rm``.
+  changes nothing; an absent key is a clean no-op (``not set: <key>``).
 
 Arguments:
   KEY  Dotted config key to remove, e.g. config.auto_merge.enabled  [required]

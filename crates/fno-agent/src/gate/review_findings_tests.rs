@@ -89,7 +89,7 @@ fn blocking_rule_resolver_and_line_printer() {
             summary: None,
             autofix_class: None,
             owner: None,
-            pre_existing: false,
+            pre_existing: Some(false),
         }],
         truncated: false,
         dispositions: Some(vec![
@@ -106,7 +106,7 @@ fn blocking_rule_resolver_and_line_printer() {
         ]),
         review_round: None,
     };
-    let rendered = render_round_comment(&dup, "abc1234def", 2, "code-review");
+    let rendered = render_round_comment(&dup, "abc1234def", 2, "code-review", false);
     assert!(rendered.contains("- f.py:1:correctness: fixed (second)"));
 
     // Python str.strip()'s set, not Rust trim's: the unit separator

@@ -69,7 +69,7 @@ use crate::vt::{self, frame_text, Modes};
 
 pub(crate) mod agent_actions;
 pub(crate) mod agent_launch;
-mod agent_rows_apply;
+pub(crate) mod agent_rows_apply;
 mod agent_rows_join;
 mod attach_argv;
 mod block_nav;
@@ -836,6 +836,12 @@ pub(crate) enum CoreMsg {
         expected_child_pid: Option<u32>,
         reply: ControlReply,
     },
+    PaneReplace {
+        pane: u64,
+        expected_child_pid: u32,
+        with: u64,
+        reply: ControlReply,
+    },
     /// Acquire/release the per-pane writer claim (4a-G3, brief Locked 5).
     PaneClaim {
         pane: u64,
@@ -918,7 +924,7 @@ pub(crate) enum CoreMsg {
         pane: u64,
         reply: ControlReply,
     },
-    /// `fno agent attach` with a live mux: reach `name` through
+    /// `fno agent session attach` with a live mux: reach `name` through
     /// portal `portal` (the TUI reach's twin; see
     /// [`ControlCommand::ThreadPane`]). `placement` is what a fresh
     /// open honors; the command's `portal` index wins over any portal field
@@ -2637,35 +2643,6 @@ impl Core {
             // A fresh tab is a full-viewport leaf, so it always fits.
             Ok((sid, new_tab(self, si), true))
         }
-    }
-
-    fn placement_pane_count(&self, dest: Option<u64>, placement: &PanePlacement) -> usize {
-        if matches!(placement.tab, Some(TabSel::New))
-            || (placement.split.is_none() && placement.at.is_none() && placement.tab.is_none())
-        {
-            return 0;
-        }
-        let Some(sid) = dest else {
-            return 0;
-        };
-        let Some(squad) = self.session.squad(sid) else {
-            return 0;
-        };
-        let tab_index = if let Some(anchor) = placement.at {
-            self.session
-                .find_pane(anchor)
-                .and_then(|(found_sid, ti)| (found_sid == sid).then_some(ti))
-        } else if let Some(selector) = placement.tab.as_ref() {
-            self.resolve_tab_index(sid, selector).ok()
-        } else if squad.tabs.is_empty() {
-            None
-        } else {
-            Some(squad.active_tab.min(squad.tabs.len() - 1))
-        };
-        tab_index
-            .and_then(|index| squad.tabs.get(index))
-            .map(|tab| tree::leaves(&tab.root).len())
-            .unwrap_or(0)
     }
 
     // ---- v41 layout script API ---------------------------------
@@ -5901,7 +5878,7 @@ impl Core {
         // must be able to tell "zero were recorded" from "the code never ran".
         let mut idle_workers_total = 0usize;
         // The registry names that still exist, read once up front:
-        // a worker member whose row was reaped (`fno agent rm`, a GC pass)
+        // a worker member whose row was reaped (`fno agent session rm`, a GC pass)
         // can never resume, so restore prunes it instead of counting a ghost
         // idle row forever. A name still present but exited STAYS - that row
         // is exactly the resumable card this feature exists for.
@@ -6554,7 +6531,7 @@ impl Core {
                             });
                             if !missing.is_empty() {
                                 self.notice_all(format!(
-                                    "restore: {} worker(s) did not come back (tab {}): {} - resume with `fno agent resume <name>`",
+                                    "restore: {} worker(s) did not come back (tab {}): {} - resume with `fno agent session resume <name>`",
                                     missing.len(),
                                     st.tab_name.as_deref().unwrap_or("?"),
                                     missing.join(", ")
@@ -6944,7 +6921,7 @@ impl Core {
         }
     }
 
-    /// Shell `fno agent mail send <name> <text>` OFF the core loop, mirroring
+    /// Shell `fno mail send <name> <text>` OFF the core loop, mirroring
     /// `agent_action`: the CLI's one-line verdict routes back as a
     /// `DispatchResult` notice. `name` was catalog-validated and `text` sanitized
     /// by the caller.
@@ -6956,7 +6933,7 @@ impl Core {
         });
     }
 
-    /// Shell `fno agent resume <name>` off-loop; the door owns harness routing
+    /// Shell `fno agent session resume <name>` off-loop; the door owns harness routing
     /// and race-time refusals, and its verdict returns as the visible notice.
     fn resume_agent(&self, id: u64, name: String) {
         let core_tx = self.self_tx.clone();
@@ -8042,7 +8019,7 @@ impl Core {
         {
             return ServerMsg::Err {
                 code: err_code::TARGET_DND,
-                msg: "target is DND; use fno agent mail send to queue durable until the hold lifts, or fno agent mail hold --off to release it"
+                msg: "target is DND; use fno mail send to queue durable until the hold lifts, or fno mail admin hold --off to release it"
                     .to_string(),
             };
         }
@@ -8093,65 +8070,6 @@ impl Core {
         }
     }
 
-    /// Answer a blocked prompt without focusing the pane. The freshness
-    /// contract: re-read the pane's live bottom-N region, re-hash, and inject the
-    /// daemon-pinned `keystroke` ONLY when the hash matches the `fingerprint` the
-    /// operator read - so a picked answer can never land on a pane that advanced
-    /// since the scrape (fail closed to focus). A foreign live writer-claim
-    /// bounces (never inject under a relay's in-flight write). The re-read + send
-    /// is atomic on the serial core loop: no other input interleaves for this
-    /// pane between the hash check and the send (no in-server TOCTOU).
-    ///
-    /// Deliberately NOT the `rerun_allowed` idle-guard: that guard refuses a
-    /// `blocked` pane, which is exactly the pane we answer. The fingerprint match
-    /// IS the proof the pane is still at the prompt the human saw. The bytes sent
-    /// are only ever the daemon-pinned `keystroke` (Locked 2), never fabricated.
-    fn pane_answer(
-        &mut self,
-        client_id: u64,
-        pane: u64,
-        fingerprint: [u8; 32],
-        region_lines: u16,
-        keystroke: &[u8],
-    ) {
-        let Some(entry) = self.panes.get(&pane) else {
-            self.notice(client_id, "pane closed - answer not sent");
-            return;
-        };
-        // Re-read the SAME region the daemon fingerprinted: full grid text ->
-        // bottom_non_empty_lines(region_lines). The daemon's `mux pane read
-        // --json` returns this same frame_text, so the hashes agree iff the grid
-        // is unchanged. Empty keystroke or an unhostable region can never produce
-        // a match against a real prompt, so both fail closed here.
-        let live = frame_text(&entry.vt.frame());
-        let region = bottom_non_empty_lines(&live, region_lines as usize);
-        if keystroke.is_empty() || *blake3::hash(region.as_bytes()).as_bytes() != fingerprint {
-            self.notice(client_id, "prompt changed - focus to answer");
-            return;
-        }
-        // Writer-claim interlock (same as rerun/Input): a live relay holder
-        // bounces; a dead holder releases here so the answer resumes (AC3-FR).
-        // Single map lookup via Entry; the notice is deferred past the borrow.
-        let mut driven_by_relay = false;
-        if let std::collections::hash_map::Entry::Occupied(e) = self.claims.entry(pane) {
-            if pid_alive(*e.get()) {
-                driven_by_relay = true;
-            } else {
-                e.remove();
-            }
-        }
-        if driven_by_relay {
-            self.notice(client_id, "driven by relay - focus to answer");
-            return;
-        }
-        if let Some(entry) = self.panes.get(&pane) {
-            let _ = entry.pty.write_input(keystroke);
-        }
-        // W4 touch telemetry: one submitted answer = one steering action (a
-        // bounced answer returned above and never emits).
-        self.touch(pane, "answer", false);
-    }
-
     /// The `mux_pane_counters` event payload for the current live pane set:
     /// every pane's monotonic totals plus its provenance (the join keys the
     /// spawn gate prices a pane against a bg session with). `None` when no
@@ -8192,7 +8110,7 @@ impl Core {
 
     /// Snapshot every live pane's monotonic counters and emit one
     /// `mux_pane_counters` event onto the machine-global events journal, so
-    /// `fno agent top` and the spawn gate read one stream from any cwd.
+    /// `fno agent fleet top` and the spawn gate read one stream from any cwd.
     /// Totals, never rates (see [`PaneCounters`]): readers difference two
     /// samples over a window. Same fire-and-forget shell-out contract as
     /// [`Core::touch`]: a failure is counted, never raised to the serving
@@ -9824,7 +9742,7 @@ impl Core {
                 // Free-text reply from peek (`m`). Resolve fail-closed
                 // (mail to an EXITED row is legal - it queues durable; an external
                 // row is refused), sanitize the text (blank/over-cap refused,
-                // never truncated), then shell `fno agent mail send` off-loop.
+                // never truncated), then shell `fno mail send` off-loop.
                 match self.mail_target(&name) {
                     Err(msg) => self.notice(client_id, msg),
                     Ok(_) => match sanitize_mail_text(&text) {
@@ -10536,6 +10454,12 @@ impl Core {
                 expected_child_pid,
                 reply,
             } => self.kill_pane_checked(pane, hand_off_to, expected_child_pid, reply),
+            CoreMsg::PaneReplace {
+                pane,
+                expected_child_pid,
+                with,
+                reply,
+            } => self.replace_pane(pane, expected_child_pid, with, reply),
             CoreMsg::PaneClaim {
                 pane,
                 holder_pid,
@@ -11353,6 +11277,20 @@ async fn handle_control(
                     pane,
                     hand_off_to,
                     expected_child_pid: Some(expected_child_pid),
+                    reply: reply_tx,
+                })
+                .await
+        }
+        ControlCommand::PaneReplace {
+            pane,
+            expected_child_pid,
+            with,
+        } => {
+            core_tx
+                .send(CoreMsg::PaneReplace {
+                    pane,
+                    expected_child_pid,
+                    with,
                     reply: reply_tx,
                 })
                 .await

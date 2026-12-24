@@ -20,6 +20,13 @@ fn a_leg_refuses_without_becoming_false_health() {
             r#"{"type":"stop_decision","data":{"session_id":"old-1","correlation_id":"stop:old-1:1"}}"#,
         ]
         .join("\n");
+    let first_turn = stop_leg_from_events(events.lines().next().unwrap(), "claude", "old-1", &[]);
+    assert_eq!(first_turn.state, LegState::Blocked);
+    assert!(first_turn
+        .reason
+        .as_deref()
+        .unwrap()
+        .contains("End this turn, then run `fno agent hq init` again"));
     let linked = stop_leg_from_events(&events, "claude", "new-2", &["old-1".to_string()]);
     assert!(linked.state.is_ready());
     let unlinked = stop_leg_from_events(&events, "claude", "new-2", &[]);

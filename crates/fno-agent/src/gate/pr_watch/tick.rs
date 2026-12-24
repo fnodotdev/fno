@@ -1245,8 +1245,8 @@ fn merge_cut_token(counts: &QueueCounts) -> Option<&'static str> {
     (handled > 0).then_some("progressing")
 }
 
-/// Report, never reap: only STRANDED rows get pushed and filed; only UNKNOWN
-/// rows get recorded. The sweep always feeds the board's provenance cache;
+/// Report, never reap and never push: only STRANDED rows get a local ref; only
+/// UNKNOWN rows get recorded. The sweep always feeds the board's provenance cache;
 /// the lane's arming decides only whether it acts.
 fn phase_stranded(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
     clock::set_phase("stranded");
@@ -1430,12 +1430,17 @@ fn phase_recovery(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
     Ok(())
 }
 
+/// Seconds of the watchdog slice kept back from the child's own budget.
+const WATCHDOG_ANSWER_MARGIN_S: f64 = 2.0;
+
 fn phase_watchdog(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
     clock::set_phase("watchdog");
     let interval = t.interval;
     t.watchdog_interval = interval;
     let left = clock::left().unwrap_or(0.0);
-    let budget = format!("{left:.1}");
+    // The child plans inside the slice less its spawn, answer and exit, so a
+    // full pass answers before the door cuts it.
+    let budget = format!("{:.1}", (left - WATCHDOG_ANSWER_MARGIN_S).max(0.0));
     let answer = match clock::door(
         &["census", "watchdog-tick", "--budget-s", &budget],
         None,
@@ -1487,9 +1492,10 @@ fn phase_watchdog(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
         int("recoverable_applied"),
         int("recoverable_remaining"),
     );
-    println!("watchdog report: {counts} acted={acted} recoverable_applied={applied} recoverable_remaining={remaining}");
+    let steps = text("steps");
+    println!("watchdog report: {counts} acted={acted} recoverable_applied={applied} recoverable_remaining={remaining} {steps}");
     let detail =
-        format!("{counts} recoverable_applied={applied} recoverable_remaining={remaining}");
+        format!("{counts} recoverable_applied={applied} recoverable_remaining={remaining} {steps}");
     t.live
         .emitter
         .row("watchdog", interval, acted, None, Some(&detail));

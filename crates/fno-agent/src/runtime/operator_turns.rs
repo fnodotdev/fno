@@ -754,7 +754,7 @@ fn status_view_json(payload: &QueuePayload) -> String {
     })
 }
 
-/// `fno inbox operator status --json`, read in process. `pin` answers an
+/// `fno inbox user status --json`, read in process. `pin` answers an
 /// `FNO_OPERATOR_*` key before the environment does.
 pub(crate) fn status_json(
     pin: &impl Fn(&str) -> Option<String>,
@@ -1350,7 +1350,7 @@ pub fn ack_turn(
     if !open.iter().any(|id| id == turn_id) && !acked.contains(turn_id) {
         if open.is_empty() {
             return Err(format!(
-                "turn id {turn_id:?} is not an open turn: this session has no open turns. Run `fno inbox operator list` to scan the queue, then ack an id it lists"
+                "turn id {turn_id:?} is not an open turn: this session has no open turns. Run `fno inbox user list` to scan the queue, then ack an id it lists"
             ));
         }
         let mut ranked: Vec<(usize, &String)> = open

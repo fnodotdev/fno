@@ -1,5 +1,5 @@
 //! The provider-cap sweep resolves a live thread worker's transcript the way
-//! `fno agent peek` does - natively, in the binary.
+//! `fno agent session peek` does - natively, in the binary.
 //!
 //! A thread row carries only its 8-hex short id. The transcript is planted
 //! where peek's resolver finds it - the claude projects store, named by the

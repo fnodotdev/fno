@@ -322,8 +322,8 @@ fn a_composer_bash_input_grant_reads_as_the_human() {
         crate::claims::EnvVarGuard::set("FNO_SESSION_PID", std::process::id().to_string().as_str());
     let _walk_harness = crate::claims::EnvVarGuard::set("FNO_SESSION_HARNESS", "claude");
     let _argv = set_test_grant_argv(Some(vec![
-        "agents".into(),
-        "org".into(),
+        "agent".into(),
+        "hq".into(),
         "promote".into(),
         "w".into(),
         "--scope".into(),
@@ -334,7 +334,7 @@ fn a_composer_bash_input_grant_reads_as_the_human() {
         "composer-sid",
         &[
             composer_user_row("status on your nodes?"),
-            composer_user_row("<bash-input>fno agent org promote w --scope e-1</bash-input>"),
+            composer_user_row("<bash-input>fno agent hq promote w --scope e-1</bash-input>"),
         ],
     );
     let home = crate::paths::AgentsHome::from_env();
@@ -347,7 +347,7 @@ fn a_composer_bash_input_grant_reads_as_the_human() {
         "composer-sid",
         &[composer_user_row("status on your nodes?"), {
             let mut row =
-                composer_user_row("<bash-input>fno agent org promote w --scope e-1</bash-input>");
+                composer_user_row("<bash-input>fno agent hq promote w --scope e-1</bash-input>");
             *row.get_mut("timestamp")
                 .expect("the fixture row carries a timestamp") = json!("2020-01-01T00:00:00Z");
             row
@@ -602,8 +602,8 @@ fn a_prose_turn_keeps_the_agent_answer() {
         crate::claims::EnvVarGuard::set("FNO_SESSION_PID", std::process::id().to_string().as_str());
     let _walk_harness = crate::claims::EnvVarGuard::set("FNO_SESSION_HARNESS", "claude");
     let _argv = set_test_grant_argv(Some(vec![
-        "agents".into(),
-        "org".into(),
+        "agent".into(),
+        "hq".into(),
         "promote".into(),
         "w".into(),
         "--scope".into(),
@@ -614,7 +614,7 @@ fn a_prose_turn_keeps_the_agent_answer() {
         tmp.path(),
         "composer-sid",
         &[
-            composer_user_row("<bash-input>fno agent org promote w --scope e-1</bash-input>"),
+            composer_user_row("<bash-input>fno agent hq promote w --scope e-1</bash-input>"),
             composer_user_row("status on your nodes?"),
         ],
     );

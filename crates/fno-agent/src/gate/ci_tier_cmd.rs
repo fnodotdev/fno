@@ -30,7 +30,7 @@ pub(crate) fn next_priority(current: &str) -> Option<String> {
 
 /// The show answer from the config state and the newest pass row. `row` is a
 /// raw `ci_tier_pass` row (its `data` carries slots, gates, active, ranked,
-/// cancelled, rerun); `None` means nothing landed under the window on this
+/// cancelled, rerun, aggregate); `None` means nothing landed under the window on this
 /// machine, which the note words (a keeper on another machine never writes
 /// this journal).
 pub(crate) fn show_payload(enabled: bool, row: Option<&Value>, slug: &str, now_ms: i64) -> Value {
@@ -50,7 +50,15 @@ pub(crate) fn show_payload(enabled: bool, row: Option<&Value>, slug: &str, now_m
     fields.insert("live".into(), json!(age < crate::ci_tier::FRESH_MS));
     fields.insert("ts".into(), json!(crate::ci_tier::word(row, "/ts")));
     if let Some(data) = row.get("data") {
-        for key in ["slots", "gates", "active", "ranked", "cancelled", "rerun"] {
+        for key in [
+            "slots",
+            "gates",
+            "active",
+            "ranked",
+            "cancelled",
+            "rerun",
+            "aggregate",
+        ] {
             fields.insert(key.into(), data.get(key).cloned().unwrap_or(Value::Null));
         }
     }

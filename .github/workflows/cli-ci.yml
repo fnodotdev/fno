@@ -63,6 +63,8 @@ on:
       - docs/reaping-faq.md
       - docs/state-root-layout.tsv
       - scripts/**
+      # The cargo and smoke jobs run these composite actions.
+      - .github/actions/**
       # The installers and the brew formula are exercised by install-channels
       # and install-script-portability; no cli-ci job reads them.
       - '!scripts/install/**'
@@ -103,16 +105,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/cache@v5
+      - name: Restore compiled dependencies
+        uses: ./.github/actions/cargo-deps
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.cargo/build
-            crates/fno-agent/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
+          name: debug
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -282,16 +278,10 @@ jobs:
       # the generator needs a binary built from this checkout. Without one
       # every pack refuses.
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/cache@v5
+      - name: Restore compiled dependencies
+        uses: ./.github/actions/cargo-deps
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.cargo/build
-            crates/fno-agent/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
+          name: debug
       - name: Build fno-agent
         run: cargo build --manifest-path crates/fno-agent/Cargo.toml --bin fno-agent
       - name: Run the bundle freshness check
@@ -477,16 +467,6 @@ jobs:
     # 2026-09-24 was 21.3m, so 30 fails a hang 20 minutes sooner and still
     # clears it by 40 percent.
     timeout-minutes: 30
-    # Same measured cut the cargo-test-shard job took after its own disk
-    # deaths (2026-10-27): line tables keep file:line in a panic backtrace
-    # while dropping the bulk of the debug target dir, and DEV and TEST must
-    # match or cargo builds every dependency twice. This job pays the build
-    # twice, in the journey builds mid-suite and in the stress tail's three
-    # test binaries; the 2026-11-04 and 2026-11-10 shard deaths were the
-    # stress tail's rlib archive step at ENOSPC after the disk step had run.
-    env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -632,27 +612,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      # Own key: this job builds --release, but the shared cargo- key is
-      # usually saved first by the debug-profile jobs, so an exact hit
-      # restored a debug tree and the release builds below paid full price
-      # every run. Same pattern as the integration job's cache.
-      # Restore and save are split: the post-step save of a single
-      # actions/cache step never runs when the job is cancelled at its cap,
-      # so a cold run that outgrew the cap saved nothing and the next run
-      # was cold too. The save below runs right after the builds.
-      - name: Restore cargo cache
-        id: cargo-cache
-        uses: actions/cache/restore@v5
+      - name: Restore compiled dependencies
+        uses: ./.github/actions/cargo-deps
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.cargo/build
-            crates/fno-agent/target
-            crates/fno/target
-          key: ${{ runner.os }}-cargo-latency-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-latency-
+          name: release
       - name: Install strace
         # Bounded: apt-get update can hang on the hosted runner for the whole
         # job budget. A stall now fails here in minutes, named.
@@ -684,19 +647,6 @@ jobs:
         # fixture sees only the Rust guards' rows. The compiled deps come
         # from the cached build base, so this pays mostly the final link.
         run: cargo build --release --manifest-path crates/fno/Cargo.toml --bin fno
-      - name: Save cargo cache
-        # Right after the builds, before the budgets, so a later cap or a
-        # budget failure cannot cost the next run its warm tree.
-        if: steps.cargo-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.cargo/build
-            crates/fno-agent/target
-            crates/fno/target
-          key: ${{ runner.os }}-cargo-latency-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock') }}
       - name: Generated copies match their sources
         run: |
           crates/fno-agent/target/release/fno-agent harness-matrix --write --root "$GITHUB_WORKSPACE"
@@ -719,6 +669,12 @@ jobs:
         with:
           name: hook-latency-samples
           path: ${{ runner.temp }}/hook-latency
+
+      - name: Save compiled dependencies
+        uses: ./.github/actions/cargo-deps
+        with:
+          name: release
+          save: true
 
   test-agents:
     name: cargo test (fno-agent) + schema parity
@@ -781,24 +737,17 @@ jobs:
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo registry + build artifacts
-        uses: actions/cache@v5
+      - name: Restore compiled dependencies
+        uses: ./.github/actions/cargo-deps
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.cargo/build
-            crates/fno-agent/target
-            crates/fno/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
+          name: debug
 
-      - name: Cache the ripgrep tarball
+      - name: Restore the ripgrep tarball
         # Bump the key with scripts/ci/install-ripgrep.sh's version=. A
-        # cache hit skips the GitHub release download entirely; the script
+        # hit skips the GitHub release download entirely; the script
         # still sha256-verifies whatever it installs.
-        uses: actions/cache@v5
+        id: rg-cache
+        uses: actions/cache/restore@v5
         with:
           path: ${{ runner.temp }}/rg-cache
           key: ripgrep-15.2.0-x86_64-unknown-linux-musl
@@ -1006,7 +955,8 @@ jobs:
           RUSTUP_HOME: /home/runner/.rustup
           FNO_TEST_HERMETIC: "0"
         # --no-fail-fast keeps the old contract: nextest stops scheduling new tests after a failure by default, and the suite must run whole.
-        run: cargo nextest run --lib --bins --no-fail-fast
+        # wrapper_outcome_eval is named because its tests live in an example, which --lib --bins and --test '*' both skip.
+        run: cargo nextest run --lib --bins --example wrapper_outcome_eval --no-fail-fast
 
       - name: cargo nextest --lib --bins (fno setup)
         # The front door's unit suite has no CI leg; this runs the setup
@@ -1049,6 +999,19 @@ jobs:
           FNO_AGENT_BIN="$PWD/crates/fno-agent/target/debug/fno-agent" \
             bash tests/hooks/test_claude_config_write_guard.sh
 
+      - name: Save the ripgrep tarball
+        if: github.ref == 'refs/heads/main' && steps.rg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/rg-cache
+          key: ripgrep-15.2.0-x86_64-unknown-linux-musl
+
+      - name: Save compiled dependencies
+        uses: ./.github/actions/cargo-deps
+        with:
+          name: debug
+          save: true
+
   test-agents-integration:
     needs: [pr-affected]
     if: ${{ !cancelled() && needs.pr-affected.outputs.cargo_agents == 'true' }}
@@ -1074,14 +1037,11 @@ jobs:
     timeout-minutes: 40
     # On 2026-10-27 shards still ran out of disk after the disk step, and
     # the runner died before its log uploaded, so the size is unmeasured.
-    # Cut the two large parts of a debug target dir: full debug info and
-    # the incremental cache. cargo-test-shard.sh prints df after the build.
-    # Line tables keep file:line in a panic backtrace. DEV and TEST must
-    # match, or cargo builds every dependency twice.
+    # Cut the two large parts of a debug target dir: the incremental cache
+    # here, and full debug info in the cargo-deps action.
+    # cargo-test-shard.sh prints df after the build.
     env:
       CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
     steps:
       - name: Checkout
@@ -1106,24 +1066,14 @@ jobs:
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      # Its own key: the other cargo jobs cache full debug artifacts, and a
-      # restore of those would sit beside this job's rebuilt ones.
-      - name: Cache Cargo registry + build artifacts
-        uses: actions/cache@v5
+      - name: Restore compiled dependencies
+        uses: ./.github/actions/cargo-deps
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.cargo/build
-            crates/fno-agent/target
-            crates/fno/target
-          key: ${{ runner.os }}-cargo-itest-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-itest-
+          name: debug
 
-      - name: Cache the ripgrep tarball
+      - name: Restore the ripgrep tarball
         # Bump the key with scripts/ci/install-ripgrep.sh's version=.
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: ${{ runner.temp }}/rg-cache
           key: ripgrep-15.2.0-x86_64-unknown-linux-musl
@@ -1196,18 +1146,10 @@ jobs:
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo registry + build artifacts
-        uses: actions/cache@v5
+      - name: Restore compiled dependencies
+        uses: ./.github/actions/cargo-deps
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.cargo/build
-            crates/fno-agent/target
-            crates/fno/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
+          name: debug
 
       - name: Clean cached Rust package artifacts
         # Same stale-mtime guard as the fno-agent shard, scoped to the
@@ -1287,18 +1229,10 @@ jobs:
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo registry + build artifacts
-        uses: actions/cache@v5
+      - name: Restore compiled dependencies
+        uses: ./.github/actions/cargo-deps
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.cargo/build
-            crates/fno-agent/target
-            crates/fno/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
+          name: debug
 
       - name: Clean cached Rust package artifacts
         run: |
@@ -1329,7 +1263,7 @@ jobs:
           cargo test --test agent_launcher_client_e2e
           --test process_admission_e2e --test script_api_e2e
           --test workspace_persistence_e2e --test client_e2e
-          --test multiclient_e2e --test proto_socket
+          --test multiclient_e2e --test proto_socket --test session_link_contract --test gateway_tunnel --test session_link_acts
           --test idle_reaper_e2e --test mux_config_e2e --test keymap_e2e
           --test mux_restore_shell_cwd_e2e --test cli_registry
           --test test_owned_keeper_reap --test agent_launcher_journey
@@ -1453,8 +1387,8 @@ jobs:
   # fleet's machines: Apple Silicon native, and Intel x64. The paint worker
   # fetches a leg with `gh run download <run> -n fno-macos-arm64` (or
   # fno-macos-x64). Public repo, so the macOS minutes and the artifact storage
-  # cost nothing. Cached per target below: release-binaries fits fno-agent plus
-  # fno uncached in 75m and release-app fits fno-app alone in 60m, but this job
+  # cost nothing. release-binaries fits fno-agent plus fno uncached in 75m,
+  # but this job
   # builds fno and fno-app in one uncached pass, and a cold run outgrew the 60m
   # cap on every paint selection it got (2026-12-16: both legs killed at the
   # cap with rustc mid-compile, 0 of 5 runs green; ci-required then blew its
@@ -1473,11 +1407,10 @@ jobs:
           - { name: fno-macos-arm64, rust-target: aarch64-apple-darwin }
           - { name: fno-macos-x64, rust-target: x86_64-apple-darwin }
     runs-on: macos-15
-    # 120 sits over the measured release-workflow budgets (75m for fno-agent
-    # plus fno, 60m for fno-app alone, both uncached): a cold run must finish
-    # inside the cap or the cache save below never lands and the next run is
-    # cold too. macos-15 matches the release workflows; macos-latest drifts,
-    # the way ubuntu-latest drifted to 26.04 under this suite.
+    # 120 sits over the measured uncached budget of the release workflow
+    # (75m for fno-agent plus fno). macos-15 matches
+    # the release workflows; macos-latest drifts, the way ubuntu-latest
+    # drifted to 26.04 under this suite.
     timeout-minutes: 120
     permissions:
       contents: read
@@ -1495,39 +1428,20 @@ jobs:
         with:
           targets: ${{ matrix.target.rust-target }}
 
-      - name: Restore cargo cache
-        id: paint-cache
-        uses: actions/cache/restore@v5
+      # release-binaries writes this set from main. It covers fno's
+      # dependencies; fno-app's still build cold.
+      - name: Restore compiled dependencies
+        uses: ./.github/actions/cargo-deps
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            crates/fno/target
-            crates/fno-app/target
-          key: ${{ runner.os }}-paint-${{ matrix.target.rust-target }}-${{ hashFiles('crates/fno/Cargo.lock', 'crates/fno-app/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-paint-${{ matrix.target.rust-target }}-
+          name: release-${{ matrix.target.rust-target }}
 
       - name: Build the fno and fno-app binaries (release, ${{ matrix.target.rust-target }})
         run: |
           cargo build --release --manifest-path crates/fno/Cargo.toml --bin fno --target ${{ matrix.target.rust-target }}
-          cargo build --release --manifest-path crates/fno-app/Cargo.toml --bin fno-app --target ${{ matrix.target.rust-target }}
-
-      - name: Save cargo cache
-        # Right after the build, before staging: a later cap kill or a red
-        # upload cannot cost the next paint run its warm tree. The split
-        # restore/save follows the hook-latency job's pattern for the same
-        # reason: a single actions/cache step saves in a post phase a cap kill
-        # never reaches.
-        if: steps.paint-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            crates/fno/target
-            crates/fno-app/target
-          key: ${{ runner.os }}-paint-${{ matrix.target.rust-target }}-${{ hashFiles('crates/fno/Cargo.lock', 'crates/fno-app/Cargo.lock') }}
+          # A preview needs speed, not size: no LTO and no debug information
+          # here, and no strip, so a preview's crashes keep function names.
+          # release-app keeps all three.
+          CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=none cargo build --release --manifest-path crates/fno-app/Cargo.toml --bin fno-app --target ${{ matrix.target.rust-target }}
 
       - name: Stage the paint binaries (${{ matrix.target.name }})
         run: |

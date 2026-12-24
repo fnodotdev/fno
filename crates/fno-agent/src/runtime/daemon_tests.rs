@@ -1101,6 +1101,63 @@ fn a_finished_headless_row_lists_exited_with_its_result_not_orphaned() {
 }
 
 #[test]
+fn a_list_reads_each_transcript_folder_once_however_many_rows_miss() {
+    let home = short_home("listwalk");
+    let config = home.root().join("claude");
+    for dir in ["-a", "-b", "-c"] {
+        std::fs::create_dir_all(config.join("projects").join(dir)).unwrap();
+    }
+    // One row's transcript exists and ends in a logout, so the listing is
+    // proven read; the other rows' transcripts do not exist.
+    let sid = |n: usize| format!("{n:08}-0000-4000-8000-{n:012}");
+    std::fs::write(
+        config.join(format!("projects/-b/{}.jsonl", sid(0))),
+        concat!(
+            r#"{"type":"assistant","message":{"role":"assistant","model":"<synthetic>","#,
+            r#""content":[{"type":"text","text":"Not logged in \u00b7 Please run /login"}]}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    for n in 0..6 {
+        seed_stream_row(&home, &format!("row-{n}"), &format!("0000000{n}"));
+    }
+    state::update_registry(&home.registry_json(), |r| {
+        for (n, e) in r.entries.iter_mut().enumerate() {
+            e.harness = Some("claude".into());
+            e.harness_session_id = Some(sid(n));
+            e.cwd = "/x".into();
+        }
+    })
+    .unwrap();
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
+    let req = Request::new(1, "agent.list", json!({}));
+    let reads = &crate::claude_transcript_paths::FOLDER_READS;
+
+    let lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let previous = std::env::var_os("CLAUDE_DIR_OVERRIDE");
+    std::env::set_var("CLAUDE_DIR_OVERRIDE", &config);
+    reads.with(|n| n.set(0));
+    let response =
+        list_rows::handle_list_with_truth(&ctx, &req, per_handle(|_handle| probe("working")));
+    let folder_reads = reads.with(|n| n.get());
+    match previous {
+        Some(v) => std::env::set_var("CLAUDE_DIR_OVERRIDE", v),
+        None => std::env::remove_var("CLAUDE_DIR_OVERRIDE"),
+    }
+    drop(lock);
+
+    let rows = response.result().unwrap()["agents"].as_array().unwrap();
+    assert_eq!(rows.len(), 6);
+    let signed_out = rows.iter().filter(|r| r["status"] == "signed_out").count();
+    assert_eq!(signed_out, 1, "only the row with a transcript: {rows:?}");
+    assert_eq!(folder_reads, 3, "one read per folder, not per missing row");
+    std::fs::remove_dir_all(home.root()).ok();
+}
+
+#[test]
 fn list_row_key_set_matches_shared_contract() {
     assert_dnd_follows_the_hold_store();
     const CONTRACT: &str = include_str!(concat!(

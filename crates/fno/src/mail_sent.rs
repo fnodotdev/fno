@@ -1,4 +1,4 @@
-//! `fno agent mail sent`, answered in process. The view is `mail_sent_core`,
+//! `fno mail admin sent`, answered in process. The view is `mail_sent_core`,
 //! the copy of the module fno-agent's own leaf and nag share, so the two
 //! cannot disagree. This file supplies what the front door resolves for it:
 //! the handle, the config ttls, the numbers-store hash lookup and a landed

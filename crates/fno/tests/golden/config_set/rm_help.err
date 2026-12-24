@@ -1,0 +1,1 @@
+fno config rm is now fno config unset; the old spelling goes after one release.

@@ -148,6 +148,7 @@ fn relay_args_carries_the_name_and_strips_the_caller_geometry() {
 fn pick_ranks_free_then_cpu_and_relays_only_over_local() {
     let mk = |host: &str, free: i64, cpu: Option<f64>| HostPick {
         host: host.to_string(),
+        login: None,
         free,
         cpu,
     };
@@ -171,10 +172,10 @@ fn local_state_and_leg_pins_table() {
     let one = args(&[
         "--route",
         "zai-flash",
-        "drain the queue: run fno inbox operator status, then ack each",
+        "drain the queue: run fno inbox user status, then ack each",
     ]);
     assert!(reads_local_state(&one));
-    let split = args(&["fno", "inbox", "operator", "status"]);
+    let split = args(&["fno", "inbox", "user", "status"]);
     assert!(reads_local_state(&split));
     let claims = args(&["reap stale rows with fno agent claim reap"]);
     assert!(reads_local_state(&claims));

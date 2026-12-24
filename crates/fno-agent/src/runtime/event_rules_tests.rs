@@ -566,7 +566,7 @@ fn r3_legs() {
         .collect();
     assert_eq!(nudges.len(), 1, "the escape blocks once");
     assert!(nudges[0].reason.contains("why_user_escape"));
-    assert!(nudges[0].reason.contains("fno backlog decide"));
+    assert!(nudges[0].reason.contains("fno inbox decide"));
     let fires = eval_stop_in(&rig.cwd, &rig.journal, &rig.home, &rig.payload("done"));
     assert!(
         !fires.iter().any(|f| f.rule == "why_user_escape"),

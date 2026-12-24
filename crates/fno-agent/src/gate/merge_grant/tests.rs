@@ -724,7 +724,7 @@ fn op_rows() {
     }
 
     let cmd = attended_grant_command("o/r", 42, "abc");
-    assert!(cmd.starts_with("fno backlog decide '"), "{cmd}");
+    assert!(cmd.starts_with("fno inbox decide '"), "{cmd}");
     assert!(cmd.contains("'merge-grant:o/r#42@abc'"), "{cmd}");
     assert!(cmd.contains("'merge authorized for this head'"), "{cmd}");
     assert!(cmd.ends_with("--authority operator"), "{cmd}");

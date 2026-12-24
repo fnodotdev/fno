@@ -115,6 +115,8 @@ pub enum MuxCmd {
     Command(MuxCommandArgs),
     /// `mux serve --web` opens one session read-only in a browser; `--stop`
     /// ends it, `--status` reads its state.
+    /// `mux serve --gateway` is the listener a paired device reaches this
+    /// machine through; `fno config remote enable` sets it up.
     /// `mux serve --share --pane <id> [--steer] [--tunnel]` shares one masked
     /// pane with viewers you admit.
     /// `mux serve --observe --pane <id> [--name <label>]` watches one masked
@@ -495,7 +497,7 @@ pub struct AppShotArgs {
     /// the row menu (`row-menu-node` gives the agent a node first), the
     /// in-tab rename field, the scrolled-back pill, or the demo row's
     /// read-only PR sheet
-    #[arg(long, value_parser = ["row-menu", "row-menu-node", "tab-rename", "scrolled", "pr-sheet"])]
+    #[arg(long, value_parser = ["row-menu", "row-menu-node", "tab-rename", "scrolled", "pr-sheet", "remote-hosts", "remote-code", "remote-chat", "remote-terminal", "remote-old-server", "remote-reconnect"])]
     pub ui: Option<String>,
     /// Settings sheet the frame opens before the capture: its panel,
     /// filter, page, machines list, the add flow, or the refused add row
@@ -703,7 +705,7 @@ pub enum RootCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Remove the fno plugins, binaries, launchd agents and harness hooks
+    /// Remove the fno config plugin, binaries, launchd agents and harness hooks
     #[command(disable_help_flag = true)]
     Uninstall(crate::uninstall::Opts),
     /// Unclaimed argv: the forwarded Python surface, byte-verbatim.
@@ -751,7 +753,7 @@ pub enum PaneOp {
     /// Wait until a pane is idle, matches a pattern, or times out
     #[command(disable_help_flag = true)]
     Wait(MuxTail),
-    /// Kill a pane (use --expect-child-pid <pid> to guard against replacement)
+    /// Kill a pane (use --expect-child-pid <pid> to guard against replacement, and --seat-to <pane> to give its place to another pane)
     #[command(disable_help_flag = true)]
     Kill(MuxTail),
     /// Claim a pane's writer lock
@@ -766,7 +768,7 @@ pub enum PaneOp {
     /// Break a pane out into its own named tab
     #[command(disable_help_flag = true)]
     Break(MuxTail),
-    /// Focus a pane, a registry selector, a node token (id, bare hex, or slug fragment), or --fzf for the picker
+    /// Focus a pane, a registry selector, a node token (id, bare hex, or slug fragment), or --fzf [<node-token>] for the picker
     #[command(disable_help_flag = true)]
     Focus(MuxTail),
     /// Keeper-survival reads (direct socket scan, no server)
@@ -985,7 +987,7 @@ The addressing door onto a live thread row. An explicit placement flag creates a
 
   fno mux thread w2
   fno mux thread w2 --portal new --split right --from portal 0
-  fno agent whoami prints both values: `name` for either harness, the full `session` id for Codex, and the `short_id` job id for Claude - a full Claude transcript UUID is not accepted here.
+  fno agent registry whoami prints both values: `name` for either harness, the full `session` id for Codex, and the `short_id` job id for Claude - a full Claude transcript UUID is not accepted here.
 
 Move a live pane-hosted worker into a portal, keeping its terminal:
   fno mux thread reseat <name> --portal N"
@@ -1022,7 +1024,12 @@ pub fn render_path_help(words: &[&str]) -> String {
             None => return String::new(),
         };
     }
-    cmd.render_help().to_string()
+    let name = cmd.get_name().to_string();
+    cmd.render_help().to_string().replacen(
+        &format!("Usage: {name}"),
+        &format!("Usage: fno {}", words.join(" ")),
+        1,
+    )
 }
 
 /// The typed front door: map the derive's own parse to a role. The family
@@ -1484,7 +1491,7 @@ mod tests {
         assert!(help.contains("explicit placement flag creates"), "{help}");
         assert!(help.contains("No flag tunes"), "{help}");
         assert!(help.contains("halves the caller's own pane"), "{help}");
-        assert!(help.contains("fno agent whoami"), "{help}");
+        assert!(help.contains("fno agent registry whoami"), "{help}");
         assert!(help.contains("exact"), "{help}");
         assert!(help.contains("refuse and spawn no worker"), "{help}");
         assert!(help.contains("short_id"), "{help}");

@@ -1,8 +1,11 @@
 //! The round trip of a stranded reroute: remember the route a row left, and put
 //! it back once the provider's five-hour window has passed.
 
-use super::apply::{run_fno_bounded, WAKE_MESSAGE};
+use super::apply::{run_fno_bounded, STRANDED_ROUTE};
+use super::restart::{Kind, Want};
+use super::STRANDED_AFTER_S;
 use crate::accounts::state::{lock, write_atomic, LOCK_TIMEOUT};
+use crate::backlog::worked::FleetRow;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -12,7 +15,6 @@ const RETURN_AFTER_S: f64 = 5.0 * 3600.0;
 /// An entry this old is dropped: the row is gone or finished, not coming back.
 const KEEP_FOR_S: f64 = 24.0 * 3600.0;
 const LIST_TIMEOUT_S: u64 = 20;
-const RESUME_TIMEOUT_S: u64 = 60;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub(crate) struct Entry {
@@ -23,9 +25,13 @@ pub(crate) struct Entry {
 pub(crate) type Journal = BTreeMap<String, Entry>;
 
 fn journal_path() -> PathBuf {
+    recovery_file("stranded-reroutes.json")
+}
+
+pub(crate) fn recovery_file(name: &str) -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let state = crate::agents_config::state_dir(&cwd).unwrap_or_else(|| PathBuf::from(".fno"));
-    crate::state_layout::place_in(&state, "recovery", "stranded-reroutes.json")
+    crate::state_layout::place_in(&state, "recovery", name)
 }
 
 pub(crate) fn load() -> Journal {
@@ -51,7 +57,7 @@ fn update(change: impl FnOnce(&mut Journal)) {
     }
 }
 
-/// One registry row as the roster prints it: the route it runs and whether it lives.
+/// One registry row as the roster prints it.
 #[derive(Deserialize, Default)]
 struct RosterRow {
     session_id: Option<String>,
@@ -60,9 +66,6 @@ struct RosterRow {
     observed_model: Option<ObservedModel>,
     requested_model: Option<String>,
     model: Option<String>,
-    liveness: Option<String>,
-    status: Option<String>,
-    spawned_by_session: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -74,15 +77,6 @@ struct ObservedModel {
 struct Roster {
     #[serde(default)]
     agents: Vec<RosterRow>,
-}
-
-/// What the roster says about one row.
-struct View {
-    route: Option<String>,
-    alive: bool,
-    /// The transcript has stopped moving: a turn boundary, not mid-turn.
-    idle: bool,
-    lead: Option<String>,
 }
 
 /// The route a row was spawned on. The recorded request wins, because the
@@ -106,149 +100,140 @@ fn route_of(provider: Option<&str>, model: &str) -> String {
     }
 }
 
-fn roster(cwd: &str) -> BTreeMap<String, View> {
+/// The route each row runs now, read before a reroute restamps it. None when the
+/// list cannot be read.
+pub(crate) fn routes(cwd: &str) -> Option<BTreeMap<String, String>> {
+    let output = run_fno_bounded(&["agent", "session", "list", "--json"], cwd, LIST_TIMEOUT_S)?;
+    let roster: Roster = serde_json::from_slice(&output.stdout).ok()?;
     let mut out = BTreeMap::new();
-    let Some(output) = run_fno_bounded(&["agents", "list", "--json"], cwd, LIST_TIMEOUT_S) else {
-        return out;
-    };
-    let Ok(roster) = serde_json::from_slice::<Roster>(&output.stdout) else {
-        return out;
-    };
     for row in roster.agents {
         let observed = row.observed_model.and_then(|m| m.model);
-        let route = row
+        let Some(model) = row
             .requested_model
             .or(row.model)
             .filter(|m| !m.is_empty())
             .or(observed)
-            .map(|model| route_of(row.provider.as_deref(), &model));
-        let alive = row.liveness.as_deref() == Some("alive");
-        let idle = row.status.as_deref() == Some("quiet");
+        else {
+            continue;
+        };
+        let route = route_of(row.provider.as_deref(), &model);
         for id in [row.session_id, row.harness_session_id]
             .into_iter()
             .flatten()
         {
-            out.insert(
-                id,
-                View {
-                    route: route.clone(),
-                    alive,
-                    idle,
-                    lead: row.spawned_by_session.clone(),
-                },
-            );
+            out.insert(id, route.clone());
         }
     }
-    out
+    Some(out)
 }
 
-/// The route a row runs now and the lead that spawned it, read before the
-/// reroute restamps the row.
-pub(crate) fn current_view(row_id: &str, cwd: &str) -> (Option<String>, Option<String>) {
-    roster(cwd)
-        .remove(row_id)
-        .map_or((None, None), |v| (v.route, v.lead))
+/// Where a stranded row goes, and the way home it then owes. A row found after
+/// the window already reset goes straight back to its own route: moving it to
+/// the native lane first would stop the session twice.
+pub(crate) fn plan(
+    current: Option<&String>,
+    capped_epoch: Option<f64>,
+    now_s: f64,
+) -> (String, Option<Entry>) {
+    let origin = current.filter(|route| *route != STRANDED_ROUTE).cloned();
+    match (origin, capped_epoch) {
+        (Some(origin), Some(epoch)) if window_passed(epoch, now_s) => (origin, None),
+        (Some(origin_route), Some(capped_epoch)) => (
+            STRANDED_ROUTE.to_string(),
+            Some(Entry {
+                origin_route,
+                capped_epoch,
+            }),
+        ),
+        _ => (STRANDED_ROUTE.to_string(), None),
+    }
 }
 
 /// Whether the provider window that capped this row has already reset.
-pub(crate) fn window_passed(capped_epoch: f64, now_s: f64) -> bool {
+fn window_passed(capped_epoch: f64, now_s: f64) -> bool {
     now_s >= capped_epoch + RETURN_AFTER_S
 }
 
 /// Tell the lead a worker moved, so the move is never silent.
 pub(crate) fn mail_lead(lead: &str, cwd: &str, body: &str) {
-    let _ = run_fno_bounded(
-        &[
-            "mail",
-            "send",
-            "--from-name",
-            "fno/watchdog",
-            "--",
-            lead,
-            body,
-        ],
-        cwd,
-        LIST_TIMEOUT_S,
-    );
+    let _ = run_fno_bounded(&lead_note_args(lead, body), cwd, LIST_TIMEOUT_S);
 }
 
-pub(crate) fn record(row_id: &str, origin_route: String, capped_epoch: f64) {
+pub(super) fn lead_note_args<'a>(lead: &'a str, body: &'a str) -> [&'a str; 9] {
+    [
+        "mail",
+        "send",
+        "--from-name",
+        "fno/watchdog",
+        "--origin",
+        "scheduler",
+        "--",
+        lead,
+        body,
+    ]
+}
+
+/// A reroute landed: remember the way home, and tell the lead.
+pub(crate) fn moved(row_id: &str, name: &str, cwd: &str, entry: Entry) {
+    let body = format!(
+        "{name} hit a provider 429 and sat silent. Moved it to {STRANDED_ROUTE}; it returns to {} after the window.",
+        entry.origin_route
+    );
     update(|journal| {
-        journal.insert(
-            row_id.to_string(),
-            Entry {
-                origin_route,
-                capped_epoch,
-            },
-        );
+        journal.insert(row_id.to_string(), entry);
+    });
+    if let Some(lead) = super::restart::lead_of(row_id) {
+        mail_lead(&lead, cwd, &body);
+    }
+}
+
+pub(crate) fn forget(row_id: &str) {
+    update(|journal| {
+        journal.remove(row_id);
     });
 }
 
-/// Entries whose window has passed, and entries past keeping (dropped).
-pub(crate) fn due(journal: &Journal, now_s: f64) -> Vec<(String, Entry)> {
-    journal
-        .iter()
-        .filter(|(_, e)| now_s >= e.capped_epoch + RETURN_AFTER_S)
-        .map(|(id, e)| (id.clone(), e.clone()))
-        .collect()
-}
-
-/// Send every row whose window passed back to the route it left. A row that is
-/// no longer alive is forgotten, never relaunched. A row mid-turn, or a refused
-/// resume, stays for the next tick until the entry ages out. Returns the rows
-/// moved.
-pub(crate) fn return_due(cwd: &str, now_s: f64) -> Vec<String> {
-    let journal = load();
-    let due = due(&journal, now_s);
-    let expired: Vec<String> = journal
-        .iter()
-        .filter(|(_, e)| now_s >= e.capped_epoch + KEEP_FOR_S)
-        .map(|(id, _)| id.clone())
-        .collect();
-    if due.is_empty() && expired.is_empty() {
-        return Vec::new();
-    }
-    let live = roster(cwd);
-    let mut moved = Vec::new();
-    let mut forget = expired;
-    for (row_id, entry) in due {
-        let Some(view) = live.get(&row_id) else {
-            forget.push(row_id);
+/// The rows whose window has passed, as restarts back to the route they left.
+/// A row with no process is forgotten, never relaunched; `alive` is None when
+/// the roster could not be read. A row mid-turn stays for a later pass until
+/// its entry ages out.
+pub(crate) fn return_wants(
+    rows: &[FleetRow],
+    last_turn: &dyn Fn(&str) -> Option<f64>,
+    alive: &dyn Fn(&str) -> Option<bool>,
+    now_s: f64,
+) -> Vec<Want> {
+    let mut wants = Vec::new();
+    for (session, entry) in load() {
+        if !window_passed(entry.capped_epoch, now_s) {
+            continue;
+        }
+        let kept = now_s < entry.capped_epoch + KEEP_FOR_S;
+        // An unread roster is no answer, never a dead session.
+        let Some(alive) = alive(&session) else {
             continue;
         };
-        if !view.alive {
-            forget.push(row_id);
+        if !alive || !kept {
+            forget(&session);
             continue;
         }
-        if !view.idle {
+        let Some(row) = rows.iter().find(|row| row.row_id == session) else {
+            continue;
+        };
+        let last_turn = last_turn(&session);
+        if !last_turn.is_some_and(|epoch| now_s - epoch >= STRANDED_AFTER_S) {
             continue;
         }
-        let output = run_fno_bounded(
-            &[
-                "agents",
-                "resume",
-                &row_id,
-                "--route",
-                &entry.origin_route,
-                "--message",
-                WAKE_MESSAGE,
-                "--from-name",
-                "fno/watchdog",
-            ],
-            cwd,
-            RESUME_TIMEOUT_S,
-        );
-        if output.is_some_and(|o| o.status.success()) {
-            forget.push(row_id.clone());
-            moved.push(row_id);
-        }
-    }
-    if !forget.is_empty() {
-        update(|journal| {
-            for id in &forget {
-                journal.remove(id);
-            }
+        wants.push(Want {
+            kind: Kind::Return,
+            session,
+            name: row.name.clone(),
+            cwd: row.cwd.clone(),
+            route: Some(entry.origin_route),
+            home: None,
+            last_turn,
+            host: None,
         });
     }
-    moved
+    wants
 }

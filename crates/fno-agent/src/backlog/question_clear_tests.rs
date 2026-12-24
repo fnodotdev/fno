@@ -16,6 +16,7 @@ fn request(tmp: &TempDir, qid: &str, answer: Option<&str>) -> ClearRequest {
         ground: None,
         caller: Some(ClearCaller::default()),
         home: Some(crate::paths::AgentsHome::at(tmp.path().join("fno/agents"))),
+        proven: true,
         journal_path: tmp.path().join("project/events.jsonl"),
         index_path: tmp.path().join("fno/questions.jsonl"),
         decisions_path: tmp.path().join("fno/decisions.jsonl"),
@@ -238,6 +239,124 @@ fn a_different_answer_refuses_unless_it_overrides_a_coordination_row() {
     let data: Value = serde_json::from_str(&live.2).unwrap();
     assert_eq!(data["decision"], "no");
     assert_eq!(data["authority_source"], "operator");
+}
+
+fn trusted_rulings(home: &Path) -> i64 {
+    let store = home.join("trust/trust.db");
+    if !store.exists() {
+        return 0;
+    }
+    rusqlite::Connection::open(store)
+        .unwrap()
+        .query_row("SELECT count(*) FROM rulings", [], |row| row.get(0))
+        .unwrap()
+}
+
+/// A worker can write the agent row and the answer the daemon replays over it.
+#[test]
+fn a_replayed_answer_closes_the_question_and_opens_no_gate() {
+    let env = crate::law_match::scope_tests::DoorEnv::new();
+    let grant = "merge-grant:footnote#2739@a29b38c37b18e737eaf850e8765920498287cabf";
+    for proven in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut req = request(&tmp, "q-replay", Some("Merge it now"));
+        req.proven = proven;
+        seed_question(&req, &ask("q-replay", "Merge it?", Some(grant), None));
+        recorded_decision(&req, "q-replay", "d-agent0001", "no", "agent");
+
+        let result = run_clear(&req);
+
+        assert_eq!(result.exit_code, 0, "{:?}", result.lines);
+        assert_eq!(result.closed.len(), 1);
+        let told = result.deliveries.first().expect("the asker is told");
+        assert_eq!(told.caveat, (!proven).then_some(Caveat::Unproven));
+        let decisions = graph_decisions(&req);
+        let user_grant = decisions.iter().any(|row| {
+            crate::decision_index::is_user_ruling(row)
+                && row.pointer("/subject").and_then(Value::as_str) == Some(grant)
+        });
+        assert_eq!(user_grant, proven, "{decisions:?}");
+        let unproven = decisions.iter().any(crate::decision_index::is_unproven);
+        assert_eq!(unproven, !proven, "{decisions:?}");
+        assert_eq!(trusted_rulings(env.0.path()), i64::from(proven));
+    }
+}
+
+/// A gate finds a ruling by its subject, and the asker typed the node.
+#[test]
+fn a_lane_that_may_not_grant_lands_no_answer_at_a_gate_subject() {
+    let _env = crate::law_match::scope_tests::DoorEnv::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut req = request(&tmp, "q-node", Some("yes"));
+    let phone = json!({"authority_source": "operator", "attested_by": "device:phone"});
+    let chat = json!({"authority_source": "chat_attested", "quote": "yes"});
+    let board = json!({"authority_source": "operator"});
+    for node in [
+        "merge-grant:footnote#2739@a29b38c37b18e737eaf850e8765920498287cabf",
+        "Merge-Freeze:acme/app@pin",
+        "PR-HOLD:acme/app#7",
+        "pr-draft:acme/app#7",
+        "role-grant:lead",
+        "review-coverage-waiver",
+        "outside-contributions",
+        "x-ab12",
+        "t-7",
+    ] {
+        let question = ask("q-node", "Proceed?", None, Some(node));
+        for (claims, may_grant) in [(&phone, false), (&chat, false), (&board, true)] {
+            req.provenance = claims.clone();
+            let row = make_decision(&req, "q-node", &question, "yes").unwrap();
+            let lands = if may_grant || matches!(node, "x-ab12" | "t-7") {
+                node
+            } else {
+                "question:q-node"
+            };
+            assert_eq!(row.pointer("/data/subject"), Some(&json!(lands)), "{row}");
+        }
+    }
+}
+
+/// The board records its ruling, then the daemon replays the same answer.
+#[test]
+fn a_replay_of_a_proven_grant_closes_it_and_keeps_the_proof() {
+    let _env = crate::law_match::scope_tests::DoorEnv::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut req = request(&tmp, "q-board", Some("Merge it now"));
+    let grant = "merge-grant:footnote#2739@a29b38c37b18e737eaf850e8765920498287cabf";
+    let question = ask("q-board", "Merge it?", Some(grant), None);
+    seed_question(&req, &question);
+    let ruling = make_decision(&req, "q-board", &question, "Merge it now").unwrap();
+    record_decision_row(&req, ruling).unwrap();
+    req.proven = false;
+
+    let result = run_clear(&req);
+
+    assert_eq!(result.exit_code, 0, "{:?}", result.lines);
+    assert_eq!(result.closed.len(), 1);
+    assert!(result.deliveries.iter().all(|told| told.caveat.is_none()));
+    let granted = format!("operator merge grant recorded at {grant}");
+    assert!(
+        result.lines.iter().any(|line| line.contains(&granted)),
+        "{:?}",
+        result.lines
+    );
+    assert_eq!(graph_decisions(&req).len(), 1, "one answer, one ruling");
+}
+
+/// A request that says nothing about proof has none.
+#[test]
+fn a_request_with_no_proof_field_is_unproven() {
+    let request: ClearRequest = serde_json::from_value(json!({
+        "ids": ["q-1"], "journal_path": "", "index_path": "", "decisions_path": "",
+        "graph": "", "repo_root": "",
+        "provenance": {"authority_source": "operator", "decided_by": "operator"},
+    }))
+    .unwrap();
+    let demoted = provable(&request);
+    assert_eq!(
+        demoted.provenance,
+        json!({"authority_source": "unproven", "decided_by": "unattributed-caller"})
+    );
 }
 
 #[test]
@@ -1345,4 +1464,68 @@ fn clear_answer_line_pins_question_authority_and_quote() {
         line.contains("clear q-1") && line.contains("--authority chat_attested --quote"),
         "{line}"
     );
+}
+
+#[test]
+fn a_raw_answer_row_closes_as_unproven_and_rejects_other_text() {
+    let env = crate::law_match::scope_tests::DoorEnv::new();
+    for (options, option, words, expected) in [
+        (json!([]), None, "chosen", "chosen"),
+        (
+            json!([{"n":1,"text":"chosen"}]),
+            Some(1),
+            "because",
+            "chosen - notes: because",
+        ),
+        (json!(["chosen"]), Some(1), "", "chosen"),
+    ] {
+        for sink in ["remote", "mux", "telegram"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut req = request(&tmp, "q-raw", Some("different"));
+            req.proven = false;
+            req.closed_by = None;
+            let question = json!({"ts":"2026-12-22T00:00:00Z","type":"operator_question","source":"test","data":{"question_id":"q-raw","question":"which lane?","asker":"asking-worker","options":options}});
+            let file_answer = match option {
+                Some(n) => crate::attention_file::FileAnswer::Option(n),
+                None => crate::attention_file::FileAnswer::Words(words.to_string()),
+            };
+            let home = req.home.as_ref().unwrap();
+            req.index_path = crate::provider_cap::questions_path(home);
+            seed_question(&req, &question);
+            // The row alone, as a worker that writes the journal leaves it.
+            crate::attention_arm::append_answer_row_stamped(
+                home,
+                "q-raw",
+                sink,
+                &file_answer,
+                Some(words),
+                "sink",
+                "needs_door",
+                sink,
+                None,
+                crate::attention_arm::Lane::Elsewhere,
+            )
+            .unwrap();
+            assert_eq!(run_clear(&req).exit_code, 3);
+            req.answer = Some(expected.into());
+
+            let result = run_clear(&req);
+
+            assert_eq!(result.exit_code, 0, "{:?}", result.lines);
+            assert_eq!(result.closed.len(), 1);
+            let told = result.deliveries.first().expect("the asker is told");
+            assert_eq!(told.asker, "asking-worker");
+            assert_eq!(told.caveat, Some(Caveat::Unproven));
+            assert_eq!(
+                rows(&req.index_path, &["operator_question_closed"]).len(),
+                1
+            );
+            let decisions = graph_decisions(&req);
+            assert_eq!(decisions.len(), 1, "{decisions:?}");
+            let row = decisions.first().unwrap();
+            assert!(crate::decision_index::is_unproven(row), "{row}");
+            assert_eq!(row.pointer("/decision"), Some(&json!(expected)));
+            assert_eq!(trusted_rulings(env.0.path()), 0);
+        }
+    }
 }

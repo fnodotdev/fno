@@ -7,7 +7,7 @@ use serde_json::json;
 use tempfile::TempDir;
 
 const GOOD_TS: &str = "2026-11-09T12:00:00Z";
-const COMMAND: &str = "fno agent mail send";
+const COMMAND: &str = "fno mail send";
 
 fn test_now() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(1_794_232_800)
@@ -105,7 +105,7 @@ fn repeating_pair_files_once_and_the_surface_owner_is_byte_identical() {
         log.contains(&format!("--origin-evidence\n{key}\n")),
         "{log}"
     );
-    assert!(log.contains("surface: help:fno agent mail send"), "{log}");
+    assert!(log.contains("surface: help:fno mail send"), "{log}");
     assert!(log.contains("reason (latest): reason 2") && log.contains("reason (sample):"));
     assert!(log.contains("--project\nfno\n") && log.contains("--separate\n-J\n"));
     crate::graph_store::seed_rows(&graph, &[node(&key, "idea", None)]).unwrap();

@@ -973,7 +973,7 @@ fn spawn_argv(
     prompt: &str,
     harness_flags: &[String],
 ) -> Vec<String> {
-    let mut argv: Vec<String> = ["agents", "spawn"].iter().map(|s| s.to_string()).collect();
+    let mut argv: Vec<String> = ["agent", "spawn"].iter().map(|s| s.to_string()).collect();
     argv.push("--name".into());
     argv.push(name.into());
     argv.push("--once".into());
@@ -1404,7 +1404,7 @@ fn seat_harness<'a>(
 /// the `tests` kind. Only cargo parks at the fleet tests-hold, so only
 /// these grades gate on it; a grep or file-exists grade stays honest
 /// during a stop.
-fn grades_through_cargo(task: &super::bank::TaskSpec) -> bool {
+pub(crate) fn grades_through_cargo(task: &super::bank::TaskSpec) -> bool {
     task.grade.iter().any(|c| {
         c.kind == "tests"
             || (c.kind == "exit" && c.command.as_deref().is_some_and(|s| s.contains("cargo")))

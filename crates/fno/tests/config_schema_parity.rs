@@ -1,7 +1,7 @@
 //! parity-stage: characterization
 //! parity-oracle: fno.config.schema_gen.render_markdown
 //!
-//! Characterization for `fno config schema` and the `fno config setup plan`
+//! Characterization for `fno doctor schema` and the `fno config setup plan`
 //! it feeds, both rendered natively from crates/fno/config_schema.json. The
 //! goldens under
 //! tests/golden/config_schema/ were captured from the Python commands before
@@ -61,19 +61,19 @@ fn run(args: &[&str]) -> (i32, String, String) {
 #[test]
 fn config_schema_matches_the_python_goldens() {
     let cases: [(&str, &[&str], i32); 8] = [
-        ("json_schema", &["config", "schema", "--json-schema"], 0),
-        ("wizard_plan", &["config", "schema", "--wizard-plan"], 0),
-        ("markdown", &["config", "schema", "--markdown"], 0),
-        ("toml", &["config", "schema", "--toml"], 0),
+        ("json_schema", &["doctor", "schema", "--json-schema"], 0),
+        ("wizard_plan", &["doctor", "schema", "--wizard-plan"], 0),
+        ("markdown", &["doctor", "schema", "--markdown"], 0),
+        ("toml", &["doctor", "schema", "--toml"], 0),
         (
             "markdown_check",
-            &["config", "schema", "--markdown", "--check"],
+            &["doctor", "schema", "--markdown", "--check"],
             0,
         ),
-        ("toml_check", &["config", "schema", "--toml", "--check"], 0),
+        ("toml_check", &["doctor", "schema", "--toml", "--check"], 0),
         (
             "two_modes",
-            &["config", "schema", "--markdown", "--toml"],
+            &["doctor", "schema", "--markdown", "--toml"],
             2,
         ),
         ("setup_plan", &["config", "setup", "plan"], 0),

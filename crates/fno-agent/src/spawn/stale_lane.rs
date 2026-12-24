@@ -75,7 +75,7 @@ pub(crate) fn reconcile_stale(pairs: &[Pair]) -> Result<(String, String), String
         .map(|(v, _)| format!("stale:{}", v.row_id))
         .collect();
     let ask = format!(
-        "triage {count} stale watchdog row(s){age_clause}: fno agent watchdog --only stale"
+        "triage {count} stale watchdog row(s){age_clause}: fno agent fleet watchdog --only stale"
     );
     reconcile_channel(
         STALE_MARKER,
@@ -122,7 +122,10 @@ pub(crate) fn reconcile_holds(holds: &[Value]) -> Result<(String, String), Strin
             text(hold, "reason")
         ));
     }
-    let ask_cmd = format!("fno agent reap --release {}", text(&holds[0], "id"));
+    let ask_cmd = format!(
+        "fno agent registry reap --release {}",
+        text(&holds[0], "id")
+    );
     let count = holds.len();
     let joined = shown.join("; ");
     reconcile_channel(
@@ -147,7 +150,7 @@ pub(crate) fn reconcile_friction(pairs: &[Pair]) -> Result<(String, String), Str
         .map(|(v, _)| format!("{}:{}", v.verdict, v.row_id))
         .collect();
     let ask = format!(
-        "triage {count} friction row(s): fno agent watchdog --only contended; fno agent watchdog --only polling_settled"
+        "triage {count} friction row(s): fno agent fleet watchdog --only contended; fno agent fleet watchdog --only polling_settled"
     );
     reconcile_channel(
         FRICTION_MARKER,
@@ -166,7 +169,7 @@ pub(crate) fn reconcile_friction(pairs: &[Pair]) -> Result<(String, String), Str
 /// the channel closes nothing on an unreadable instrument.
 fn escalated_holds() -> Option<Vec<Value>> {
     let out = std::process::Command::new(crate::scrape::fno_bin())
-        .args(["agents", "reap", "--dry-run", "--json"])
+        .args(["agent", "registry", "reap", "--dry-run", "--json"])
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
@@ -231,7 +234,7 @@ pub(crate) fn stale_escalate() -> Value {
     })
 }
 
-/// `fno agent stale-escalate`, nested under the census action.
+/// `fno agent audit stale-escalate`, nested under the census action.
 pub fn run_stale(args: &[String]) -> i32 {
     let answer = stale_escalate();
     if args.iter().any(|a| a == "--json" || a == "-J") {
@@ -242,7 +245,7 @@ pub fn run_stale(args: &[String]) -> i32 {
     0
 }
 
-/// `fno agent friction-escalate`, nested under the census action.
+/// `fno agent audit friction-escalate`, nested under the census action.
 pub fn run_friction(args: &[String]) -> i32 {
     let (payload, rows) = run_sweep(now_epoch_s(), None);
     let (outcome, qid, count) = if payload.get("refused").is_some() {

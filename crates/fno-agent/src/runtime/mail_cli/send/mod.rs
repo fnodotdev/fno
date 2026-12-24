@@ -685,7 +685,7 @@ fn parse_args(args: &[String]) -> Result<SendArgs, i32> {
             }
             other => {
                 if other.starts_with('-') && other.len() > 1 {
-                    eprintln!("fno agent mail send: unknown argument {:?}", other);
+                    eprintln!("fno mail send: unknown argument {:?}", other);
                     return Err(2);
                 }
                 positionals.push(other.to_string());
@@ -702,7 +702,7 @@ fn parse_args(args: &[String]) -> Result<SendArgs, i32> {
     // Typer accepted at most two positionals; extra ones died in its parser.
     if positionals.len() > 2 {
         eprintln!(
-            "usage: fno agent mail send <session-id> <message>  (or --to-project <project> <message>)"
+            "usage: fno mail send <session-id> <message>  (or --to-project <project> <message>)"
         );
         return Err(2);
     }
@@ -717,7 +717,7 @@ fn take_arg(args: &[String], index: &mut usize, flag: &str) -> Result<String, i3
     match args.get(*index) {
         Some(v) => Ok(v.clone()),
         None => {
-            eprintln!("fno agent mail send: {flag} needs a value");
+            eprintln!("fno mail send: {flag} needs a value");
             Err(2)
         }
     }
@@ -1687,11 +1687,11 @@ pub fn run(args: &[String]) -> i32 {
             .or_else(|| message.clone())
             .or_else(|| name.clone());
         let Some(content) = content else {
-            eprintln!("usage: fno agent mail send --to-project <project> <message>");
+            eprintln!("usage: fno mail send --to-project <project> <message>");
             return 2;
         };
         if content.is_empty() {
-            eprintln!("usage: fno agent mail send --to-project <project> <message>");
+            eprintln!("usage: fno mail send --to-project <project> <message>");
             return 2;
         }
         if let Err(code) = vet_body(&content, args.style_exception.as_deref()) {
@@ -1735,13 +1735,13 @@ pub fn run(args: &[String]) -> i32 {
     } else if let Some(token) = name.as_deref() {
         if token.is_empty() {
             eprintln!(
-                "usage: fno agent mail send <session-id> <message>  (or --to-project <project> <message>)"
+                "usage: fno mail send <session-id> <message>  (or --to-project <project> <message>)"
             );
             return 2;
         }
         if is_job_token(token) {
             let Some(payload) = body_text.clone().or_else(|| message.clone()) else {
-                eprintln!("usage: fno agent mail send {token} <message>");
+                eprintln!("usage: fno mail send {token} <message>");
                 return 2;
             };
             if let Err(code) = vet_body(&payload, args.style_exception.as_deref()) {
@@ -1764,13 +1764,13 @@ pub fn run(args: &[String]) -> i32 {
         }
         let Some(body) = message.clone() else {
             eprintln!(
-                "usage: fno agent mail send <session-id> <message>  (or --to-project <project> <message>)"
+                "usage: fno mail send <session-id> <message>  (or --to-project <project> <message>)"
             );
             return 2;
         };
         if body.trim().is_empty() {
             eprintln!(
-                "usage: fno agent mail send <session-id> <message>  (or --to-project <project> <message>)"
+                "usage: fno mail send <session-id> <message>  (or --to-project <project> <message>)"
             );
             return 2;
         }
@@ -1797,7 +1797,7 @@ pub fn run(args: &[String]) -> i32 {
         );
     } else {
         eprintln!(
-            "usage: fno agent mail send <session-id> <message>  (or --to-project <project> <message>)"
+            "usage: fno mail send <session-id> <message>  (or --to-project <project> <message>)"
         );
         return 2;
     }
