@@ -391,7 +391,8 @@ fn the_lane_ask_offers_only_harnesses_on_the_machine() {
         assert_eq!(offered.map(|o| o.options), lanes);
         // The review lane is the only other ask.
         assert_eq!(pr.asks(), usize::from(saved) + 1);
-        assert_eq!(pr.notes.is_empty(), saved);
+        let told = pr.notes.iter().any(|n| n.contains("found no harness"));
+        assert_eq!(told, !saved);
         let rows = pending(&state);
         assert_eq!(
             rows.iter().any(|r| r.key == "agents.defaults.provider"),
