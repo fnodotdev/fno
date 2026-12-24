@@ -1487,9 +1487,10 @@ fn phase_watchdog(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
         int("recoverable_applied"),
         int("recoverable_remaining"),
     );
-    println!("watchdog report: {counts} acted={acted} recoverable_applied={applied} recoverable_remaining={remaining}");
+    let steps = text("steps");
+    println!("watchdog report: {counts} acted={acted} recoverable_applied={applied} recoverable_remaining={remaining} {steps}");
     let detail =
-        format!("{counts} recoverable_applied={applied} recoverable_remaining={remaining}");
+        format!("{counts} recoverable_applied={applied} recoverable_remaining={remaining} {steps}");
     t.live
         .emitter
         .row("watchdog", interval, acted, None, Some(&detail));

@@ -112,3 +112,43 @@ fn a_start_is_proved_by_a_later_pass_and_no_session_is_started_twice() {
         "an unreadable journal starts nothing"
     );
 }
+
+/// A parked session, a held node or an unreadable park list keeps a session
+/// asleep; only a clear read lets the restart go.
+#[test]
+fn a_parked_or_held_session_stays_asleep() {
+    let w = want("s1");
+    let row = RegistryEntry {
+        node: Some("n-1".into()),
+        ..RegistryEntry::new(
+            Some("s1".into()),
+            crate::state::Lineage::captured((None, None, None)),
+        )
+    };
+    let hold = |park: Result<Option<String>, String>, node: Option<&str>| {
+        hold_with(
+            &w,
+            &HoldReads {
+                last_turn: &|w| Some(w.last_turn),
+                row: &|_| Some(row.clone()),
+                typed: &|_| None,
+                park: &|_| park.clone(),
+                halt: &|_, _| None,
+                node: &|_| node.map(str::to_string),
+            },
+        )
+    };
+    assert_eq!(
+        hold(Ok(Some("lead".into())), None).as_deref(),
+        Some("parked on lead")
+    );
+    assert_eq!(
+        hold(Err("bad json".into()), None).as_deref(),
+        Some("parks unreadable: bad json")
+    );
+    assert_eq!(
+        hold(Ok(None), Some("the node is blocked")).as_deref(),
+        Some("the node is blocked")
+    );
+    assert_eq!(hold(Ok(None), None), None);
+}

@@ -2,10 +2,12 @@
 //! parity-oracle: fno.agents.provider_outage
 
 use fno_agent::watchdog::outage::{
-    fold_provider_outages, measure_and_persist, OutageEvidence, OutagePolicy,
+    collect_transcript_evidence, fold_provider_outages, measure_and_persist, EvidenceIdentity,
+    OutageEvidence, OutagePolicy,
 };
 use serde_json::{json, Value};
-use std::path::Path;
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
 
 fn golden(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -76,4 +78,38 @@ fn the_journal_keeps_breaker_epochs_and_a_damaged_one_reads_unknown() {
         "damaged",
     );
     assert_eq!(std::fs::read_to_string(&journal).unwrap(), "{ damaged");
+}
+
+/// Resolving a transcript path walks the store, so only a refusal pays for it:
+/// a readable row never asks, an unreadable one names its path.
+#[test]
+fn only_a_refused_row_resolves_its_transcript_path() {
+    let identity = |row_id: &str| EvidenceIdentity {
+        row_id: row_id.into(),
+        harness: "claude".into(),
+        provider: Some("anthropic".into()),
+        account: Some("a1".into()),
+        session_id: format!("s-{row_id}"),
+        cwd: "/w".into(),
+    };
+    let asked = Cell::new(0);
+    let (records, refusals) = collect_transcript_evidence(
+        &[identity("readable"), identity("gone")],
+        1_000.0,
+        600.0,
+        &mut |row_id| (row_id == "readable").then(Vec::new),
+        &|identity| {
+            asked.set(asked.get() + 1);
+            Some(PathBuf::from(format!("/t/{}.jsonl", identity.row_id)))
+        },
+        &|_| None,
+    );
+    assert!(records.is_empty());
+    assert_eq!(asked.get(), 1);
+    same(
+        &Value::Array(refusals),
+        &json!([{"row_id": "gone", "reason": "transcript_unreadable", "harness": "claude",
+                 "path": "/t/gone.jsonl", "count": 1}]),
+        "refusals",
+    );
 }
