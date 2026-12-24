@@ -1,5 +1,5 @@
 use super::{
-    owed_and_next, plan_line, refused_lines, tests_line, NodeRow, PlanRead, RowRead, Start,
+    owed_and_next, plan_line, refused_lines, tests_line, NodeRow, PlanRead, RowRead, Start, Unread,
 };
 
 fn row(status: &str, pr: Option<i64>) -> RowRead {
@@ -86,7 +86,7 @@ fn each_start_says_what_is_owed_and_one_next_action() {
         ),
         (
             "unreadable graph",
-            on(Err("locked".into()), measured()),
+            on(Err(Unread("locked".into())), measured()),
             "unknown | resolve: `fno backlog get x-aaaa`",
             "fno backlog get",
         ),
