@@ -125,6 +125,12 @@ impl RowData {
                 self.options.as_ref().is_some_and(|all| !all.is_empty()),
             )
     }
+
+    /// The nodes a question is about: its own, and the ones it blocks.
+    fn nodes(&self) -> Vec<String> {
+        let blocks = self.blocks.iter().flatten();
+        blocks.chain(&self.node).cloned().collect()
+    }
 }
 
 fn rows(journal: &Path, query: &EventQuery) -> Result<Vec<(String, i64, Row)>, SweepError> {
@@ -445,7 +451,9 @@ struct Records {
     closed: HashMap<String, Close>,
     asked: HashSet<String>,
     askers: HashMap<String, String>,
-    /// The user's questions, each with the nodes it names.
+    /// The nodes the user has a question open on.
+    user_waits: HashSet<String>,
+    /// The user's recent questions, each with the nodes it names.
     user_asks: HashMap<String, Vec<String>>,
     /// Landed pushes: branch, sha, pusher, stamp.
     pushes: Vec<(String, String, Option<String>, i64)>,
@@ -466,6 +474,7 @@ impl Records {
             closed: HashMap::new(),
             asked: HashSet::new(),
             askers: HashMap::new(),
+            user_waits: HashSet::new(),
             user_asks: HashMap::new(),
             pushes: Vec::new(),
             wakes: HashMap::new(),
@@ -475,9 +484,20 @@ impl Records {
             beats: RefCell::default(),
         };
         let index = crate::provider_cap::questions_path(home);
-        // A question can wait on the user for months, so no age bounds it.
-        let types = ["operator_question", CLOSED_EVENT];
-        let questions = rows(&index, &EventQuery::of_types(&types))?;
+        // A question can wait on the user for months, so the open ones have no
+        // age bound. The snapshot keeps them and reads only the new rows.
+        for line in crate::needs::open_questions_raw(std::slice::from_ref(&index)).lines() {
+            let Ok(row) = serde_json::from_str::<Row>(line) else {
+                continue;
+            };
+            if row.data.is_for_the_user() {
+                records.user_waits.extend(row.data.nodes());
+            }
+        }
+        let questions = rows(
+            &index,
+            &since(&["operator_question", CLOSED_EVENT], now_ms - WINDOW_MS),
+        )?;
         for (_, ts_ms, mut row) in questions {
             let Some(id) = row.data.question_id.take() else {
                 continue;
@@ -496,9 +516,7 @@ impl Records {
                     // A row that climbs is written again, so the newest one
                     // says whose the question is.
                     if row.data.is_for_the_user() {
-                        let mut nodes = row.data.blocks.unwrap_or_default();
-                        nodes.extend(row.data.node);
-                        records.user_asks.insert(id.clone(), nodes);
+                        records.user_asks.insert(id.clone(), row.data.nodes());
                     } else {
                         records.user_asks.remove(&id);
                     }
@@ -580,20 +598,16 @@ impl Records {
     }
 
     fn user_ask(&self, node: &str) -> UserAsk {
-        let mut last = UserAsk::Never;
-        for (id, nodes) in &self.user_asks {
-            if node.is_empty() || !nodes.iter().any(|held| held == node) {
-                continue;
-            }
-            let Some(close) = self.closed.get(id) else {
-                return UserAsk::Open;
-            };
-            last = match last {
-                UserAsk::Closed(at) => UserAsk::Closed(at.max(close.at_ms)),
-                _ => UserAsk::Closed(close.at_ms),
-            };
+        if self.user_waits.contains(node) {
+            return UserAsk::Open;
         }
-        last
+        self.user_asks
+            .iter()
+            .filter(|(_, nodes)| nodes.iter().any(|held| held == node))
+            .filter_map(|(id, _)| self.closed.get(id))
+            .map(|close| close.at_ms)
+            .max()
+            .map_or(UserAsk::Never, UserAsk::Closed)
     }
 
     /// Whether a question was opened about this park.
