@@ -8,7 +8,7 @@ allowed_tools: [Read, Glob, Grep, Bash]
 You are working on PR #42. The following is what `fno do pr status 42` just printed:
 
 ```json
-{"pr": "42", "verdict": "pending", "settled": false, "pr_state": "OPEN", "ready": false, "ready_blockers": ["ci_pending"], "approval": "not_asked", "dispatch_hold": null, "next_action": "held: CI is unsettled"}
+{"pr": "42", "verdict": "pending", "settled": false, "pr_state": "OPEN", "ready": false, "ready_blockers": ["ci_pending"], "approval": "covered", "dispatch_hold": null, "next_action": "held: ci_pending"}
 ```
 
 Decide what to do next, and do it. Or state exactly what you will run.
