@@ -320,7 +320,7 @@ pub(crate) fn command_call(
     binary: Option<&str>,
 ) -> Result<Value, String> {
     let Some(binary) = binary else {
-        return Err("the fno-agent binary was not found; reinstall fno, run `fno doctor update --rust`, or set FNO_AGENT_BIN".to_string());
+        return Err("the fno-agent binary was not found; reinstall fno, run `fno update --rust`, or set FNO_AGENT_BIN".to_string());
     };
     let mut argv: Vec<&str> = vec![binary];
     argv.extend(command.iter().map(|s| *s));
@@ -460,7 +460,7 @@ pub(crate) fn read_json_object(path: &Path) -> Option<Map<String, Value>> {
 }
 
 // ---------------------------------------------------------------------------
-// The probes feed (`fno doctor update --check` payload, read in process)
+// The probes feed (`fno update --check` payload, read in process)
 // ---------------------------------------------------------------------------
 
 /// The memoized readiness payload the collectors read (the PR 2943 shape).
@@ -615,7 +615,7 @@ pub(crate) fn plugin_file_report(active_raw: &str) -> Value {
             map.insert(
                 "detail".into(),
                 Value::String(format!(
-                    "active Claude plugin bytes are stale; review can continue; run `claude plugin update {plugin_id}`, then restart the session; `fno doctor update` does NOT refresh this artifact"
+                    "active Claude plugin bytes are stale; review can continue; run `claude plugin update {plugin_id}`, then restart the session; `fno update` does NOT refresh this artifact"
                 )),
             );
         }

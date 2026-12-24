@@ -378,7 +378,7 @@ fn watchdog_lines(inp: &Inputs) -> (String, String) {
             err.push_str(&format!(
                 "FLEET WATCHDOG STALE: last sweep {age} old (interval {}s, source {}). \
                  A dead cadence reads as a healthy fleet. \
-                 Sweep manually: fno agent watchdog\n",
+                 Sweep manually: fno agent fleet watchdog\n",
                 inp.cfg.interval_seconds,
                 sweep.source.as_deref().unwrap_or("none")
             ));

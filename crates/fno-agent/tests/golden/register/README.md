@@ -1,6 +1,6 @@
 # register goldens
 
-Captured exit code, stdout and stderr of the Python `fno agent register`
+Captured exit code, stdout and stderr of the Python `fno agent registry register`
 command before its front was flipped to the refuse shape, one case per triple
 (`<case>.exit`, `<case>.out`, `<case>.err`). `register_parity.rs` runs the
 Rust command under the same fixture env and asserts these bytes.

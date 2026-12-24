@@ -107,7 +107,7 @@ pub(crate) fn action_argv(
         }
         let name = format!("@{}", m.host);
         return Ok(words(&[
-            "agents",
+            "agent",
             "spawn",
             "--name",
             name.as_str(),
@@ -119,13 +119,13 @@ pub(crate) fn action_argv(
     let s = seat.ok_or("select a seat first")?;
     let at = format!("{}@{}", s.short, m.host);
     Ok(match act {
-        Act::Peek => words(&["agents", "session", "peek", at.as_str(), "-n", PEEK_LINES]),
+        Act::Peek => words(&["agent", "session", "peek", at.as_str(), "-n", PEEK_LINES]),
         _ => words(&[
             "mux",
             "pane",
             "run",
             "fno",
-            "agents",
+            "agent",
             "session",
             "peek",
             at.as_str(),

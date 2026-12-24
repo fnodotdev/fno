@@ -87,7 +87,7 @@ app = [
 ]
 # `fno mux serve --web` and the attention API: the read-only HTTP + WebSocket bridge.
 web = ["app", "dep:axum"]
-# `fno agents transcript` and `session-move`: the wormhole transfer wire.
+# `fno agent registry transcript` and `session-move`: the wormhole transfer wire.
 transfer = ["app", "dep:magic-wormhole"]
 # The file viewer's PDF pages.
 pdf = ["app", "dep:hayro"]

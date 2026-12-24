@@ -121,7 +121,7 @@ if [[ "\${1:-}" == "doctor" && "\${2:-}" == "event" && "\${3:-}" == "emit" ]]; t
   printf '%s\n' "\$*" >> "$EMITTED"
   exit 0
 fi
-if [[ "\${1:-}" == "agents" && "\${2:-}" == "claim" && "\${3:-}" == "list" ]]; then
+if [[ "\${1:-}" == "agent" && "\${2:-}" == "claim" && "\${3:-}" == "list" ]]; then
   [[ "\${FNO_TEST_CLAIM_LIST_FAIL:-}" == "1" ]] && exit 19
   [[ "\${FNO_TEST_CLAIM_LIST_MALFORMED:-}" == "1" ]] && printf '%s\n' '{malformed' && exit 0
   [[ "\${FNO_TEST_CLAIM_ROW_MALFORMED:-}" == "1" ]] \

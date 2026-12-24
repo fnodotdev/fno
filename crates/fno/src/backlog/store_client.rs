@@ -906,7 +906,7 @@ pub fn board_facts(
     let reply: ApiReply = call_as(graph, "ready", params)?;
     facts_of(&reply.ids, &reply.underway, &reply.effective_priority).ok_or_else(|| {
         StoreClientError::Protocol(
-            "the store keeper predates the board mode; run fno doctor update".into(),
+            "the store keeper predates the board mode; run fno update".into(),
         )
     })
 }

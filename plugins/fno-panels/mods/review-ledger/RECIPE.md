@@ -19,8 +19,8 @@ That read prints JSON and changes nothing.
 ## Open it
 
 ```
-fno config plugins activate plugins/fno-panels
-fno config plugins open fno-panels/review-ledger
+fno config plugin activate plugins/fno-panels
+fno config plugin open fno-panels/review-ledger
 ```
 
 On a terminal the table redraws every 5 seconds. Piped, it prints once.

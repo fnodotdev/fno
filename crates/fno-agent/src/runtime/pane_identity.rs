@@ -1,4 +1,4 @@
-//! `fno agent pane-identity`: cross-check one mux server's panes against the
+//! `fno agent fleet pane-identity`: cross-check one mux server's panes against the
 //! registry, in both directions. A read leaf with no action of its own: the
 //! router rewrites it into `status --pane-identity`, because the binary's
 //! action list is shrink-only.
@@ -23,7 +23,7 @@ const SPAWN_SIGNATURE_FLAGS: [&str; 2] = [
     "--dangerously-skip-permissions",
 ];
 
-const USAGE: &str = "usage: fno agent pane-identity [--server NAME] [--json]";
+const USAGE: &str = "usage: fno agent fleet pane-identity [--server NAME] [--json]";
 
 /// Python truthiness for a JSON value: null, false, 0, "", [] and {} are false.
 fn truthy(value: Option<&Value>) -> bool {

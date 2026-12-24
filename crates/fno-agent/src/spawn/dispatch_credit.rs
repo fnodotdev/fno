@@ -245,7 +245,6 @@ pub fn launch_credit_mail(payload: &Value) -> Value {
     let text = launch_mail_text(&node, &worker);
     let cmd = vec![
         "fno".to_string(),
-        "agents".to_string(),
         "mail".to_string(),
         "send".to_string(),
         "--from-name".to_string(),

@@ -42,7 +42,7 @@ printf '%s\n' "$out"
 case "$rc" in
   0) state=success; desc="base still leads to the default branch" ;;
   3) state=failure; desc="base branch no longer leads to the default branch" ;;
-  127) state=failure; desc="fno-agent binary missing (the lineage command is native): run fno doctor update --rust" ;;
+  127) state=failure; desc="fno-agent binary missing (the lineage command is native): run fno update --rust" ;;
   *) state=failure; desc="lineage check could not evaluate (exit $rc)" ;;
 esac
 

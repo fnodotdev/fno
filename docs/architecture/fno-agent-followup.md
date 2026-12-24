@@ -1,8 +1,8 @@
 # fno agent — follow-up via messaging socket
 
-> **Retired implementation.** The Python follow-up flow this page describes was ported to the Rust runtime and deleted (the ask-adapter port, 2026-09-02). The page stays as the design record. The live contract is the Rust ask path plus the frozen goldens in `crates/fno-agent/tests/claude_ask_parity.rs`.
+> **Retired implementation.** The Python follow-up flow this page describes was ported to the Rust runtime and deleted (the ask-adapter port, 2026-09-02). The page stays as the design record. The live contract is the Rust ask path plus the frozen goldens in `crates/fno-agent/tests/claude_ask_parity.rs`. <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
 
-Calling `fno agent mail ask <existing-name> "<message>"` against a running Claude agent delivers the message to its `claude --bg` supervisor over the supervisor's messaging socket and prints the agent's reply on stdout. Re-using a name routes to this follow-up flow instead of failing as a duplicate.
+Calling `fno mail ask <existing-name> "<message>"` against a running Claude agent delivers the message to its `claude --bg` supervisor over the supervisor's messaging socket and prints the agent's reply on stdout. Re-using a name routes to this follow-up flow instead of failing as a duplicate.
 
 Parent: [fno-agent-registry-and-dispatch.md](fno-agent-registry-and-dispatch.md). User guide: [../guides/fno-agent-ask-followup.md](../guides/fno-agent-ask-followup.md).
 
@@ -26,11 +26,11 @@ The protocol over the AF_UNIX socket per `BG8`/`CE7`/`Ag5`: SOCK_STREAM, single-
 
 | Module | Role |
 |---|---|
-| `cli/src/fno/agents/harnesses/_claude_session_registry.py` | `locate_session`, `read_state_json` (retry-on-rename), `read_timeline_tail`, `TERMINAL_STATES`, `SessionLocator`, `StateSnapshot` |
-| `cli/src/fno/agents/harnesses/claude.py` | `send_to_session`, `liveness_probe`, `wait_for_reply`, `ask_followup`, `ProviderOrphanError`, `ProviderSocketError`, `ProviderTimeoutError`, `OrphanReason` |
-| `cli/src/fno/agents/dispatch.py` | `DispatchAskResult`, `DispatchKind`, `_followup_path`, `_stamp_status`, `_validate_from_name` |
-| `cli/src/fno/agents/cli.py` | `--from-name` option, kind-discriminated stdout |
-| `cli/src/fno/agents/registry.py` | `AgentEntry.status` + `last_message_at`, `AgentStatus` Literal, `KNOWN_STATUSES`, schema-version read-time synthesis |
+| `cli/src/fno/agents/harnesses/_claude_session_registry.py` | `locate_session`, `read_state_json` (retry-on-rename), `read_timeline_tail`, `TERMINAL_STATES`, `SessionLocator`, `StateSnapshot` | <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
+| `cli/src/fno/agents/harnesses/claude.py` | `send_to_session`, `liveness_probe`, `wait_for_reply`, `ask_followup`, `ProviderOrphanError`, `ProviderSocketError`, `ProviderTimeoutError`, `OrphanReason` | <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
+| `cli/src/fno/agents/dispatch.py` | `DispatchAskResult`, `DispatchKind`, `_followup_path`, `_stamp_status`, `_validate_from_name` | <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
+| `cli/src/fno/agents/cli.py` | `--from-name` option, kind-discriminated stdout | <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
+| `cli/src/fno/agents/registry.py` | `AgentEntry.status` + `last_message_at`, `AgentStatus` Literal, `KNOWN_STATUSES`, schema-version read-time synthesis | <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
 
 `lock.py` (`hold_agent_lock`), `events.py` (`emit`), and `harnesses/base.py` (`ProviderResult`) are touched as readers only. The per-agent flock model is unchanged from the create path.
 

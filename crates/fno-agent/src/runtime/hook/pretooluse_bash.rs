@@ -190,7 +190,7 @@ fn name_unnamed_claude_bg(payload: &mut Value, cwd: &Path) -> Option<(String, bo
         .pointer("/tool_input/command")?
         .as_str()?
         .to_string();
-    if !crate::launch_record::may_launch(&cmd) || cmd.contains("agents spawn") {
+    if !crate::launch_record::may_launch(&cmd) || crate::launch_record::names_fno_spawn(&cmd) {
         return None;
     }
     let launches = crate::launch_record::parse_command(&cmd, &cwd.to_string_lossy());
@@ -231,7 +231,7 @@ fn gate_native_launch(payload: &Value, cwd: &Path) -> Option<String> {
     // the exception: the learned-cap floor is the user's setting, so an
     // agent tool call that carries `--floor` is refused here. A person
     // typing the same line in a shell runs no PreToolUse hook and writes.
-    if cmd.contains("agents spawn") {
+    if crate::launch_record::names_fno_spawn(cmd) {
         return refuse_floor_setter(cmd);
     }
     let launches = crate::launch_record::parse_command(cmd, &cwd.to_string_lossy());

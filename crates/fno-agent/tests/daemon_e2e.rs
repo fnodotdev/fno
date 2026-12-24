@@ -944,7 +944,7 @@ async fn restart_over_a_large_roster_leaves_exactly_one_daemon() {
     restart_leaves_exactly_one_daemon(28).await;
 }
 
-/// x-ef7f: `fno agent restart` is the amplifier the operator measured.
+/// x-ef7f: `fno restart` is the amplifier the operator measured.
 ///
 /// Restart tears down the incumbent and immediately brings up a successor over
 /// the whole roster, and the successor's sweeps fork one truth probe per row.

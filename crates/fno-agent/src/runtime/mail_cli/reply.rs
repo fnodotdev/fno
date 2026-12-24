@@ -62,16 +62,16 @@ fn is_system_sender(token: &str) -> bool {
 
 /// typer's usage block for this command; every parameter refusal rides it.
 fn usage_error(detail: &str) -> i32 {
-    eprintln!("Usage: fno agent mail reply [OPTIONS] [BODY_ARG]");
-    eprintln!("Try 'fno agent mail reply --help' for help.");
+    eprintln!("Usage: fno mail reply [OPTIONS] [BODY_ARG]");
+    eprintln!("Try 'fno mail reply --help' for help.");
     eprintln!();
     eprintln!("Error: {detail}");
     2
 }
 
 /// The two reply forms, spelled the way a corrected command prints them.
-const REPLY_FORMS: &str = "Reply forms: fno agent mail reply --to <msg-id> <body>, or \
-     fno agent mail reply <msg-id> <body>";
+const REPLY_FORMS: &str = "Reply forms: fno mail reply --to <msg-id> <body>, or \
+     fno mail reply <msg-id> <body>";
 
 /// The msg-id shapes this leaf answers (`fmail-` minted today, `msg-` the
 /// pre-widening ids still resolving off migrated chats rows). A leading
@@ -123,7 +123,7 @@ fn display_arg(a: &str) -> String {
 fn unknown_arg_error(token: &str, args: &[String]) -> i32 {
     match suggest_flag(token) {
         Some(flag) => {
-            let mut corrected: Vec<String> = vec!["fno agent mail reply".to_string()];
+            let mut corrected: Vec<String> = vec!["fno mail reply".to_string()];
             for a in args {
                 corrected.push(if a == token {
                     flag.to_string()
@@ -137,7 +137,7 @@ fn unknown_arg_error(token: &str, args: &[String]) -> i32 {
             ))
         }
         None => usage_error(&format!(
-            "Unknown argument: '{token}'. 'fno agent mail reply --help' lists the flags."
+            "Unknown argument: '{token}'. 'fno mail reply --help' lists the flags."
         )),
     }
 }

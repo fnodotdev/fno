@@ -128,8 +128,7 @@ fn unread_record(
         && !obj_field(row, "review_posture").is_some_and(Value::is_object)
     {
         return Some(
-            "the review posture could not be read (`fno doctor update` refreshes the binary)"
-                .to_string(),
+            "the review posture could not be read (`fno update` refreshes the binary)".to_string(),
         );
     }
     if !reviews_note.is_empty() {
@@ -441,7 +440,7 @@ fn posture_refusal(row: &Value, recomputed: bool) -> Option<String> {
         return Some(
             "review posture unknown: a fresh coverage recompute resolved no \
 review.posture, so the ladder cannot answer what review the rung demands. \
-Remedy: refresh the fno-agent binary (`fno doctor update`) and re-run the \
+Remedy: refresh the fno-agent binary (`fno update`) and re-run the \
 merge"
                 .to_string(),
         );

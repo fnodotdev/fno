@@ -364,7 +364,7 @@ fn undispatched_reason(nodes: &[(String, String)], level: Option<i64>) -> String
     if level.is_some_and(|l| l <= 1) {
         return format!(
             "This lead filed {list} from a user request (`operator_request`) and left it a bare idea. \
-Your org is lead reports, so route it to the lead that owns its epic: fno agent mail send \
+Your org is lead reports, so route it to the lead that owns its epic: fno mail send \
 <epic-lead> \"{first} is yours to dispatch\". If the epic has no live lead, seat one: \
 fno agent spawn --as thread --promote <epic> \"/fno:lead\". Or park it: fno backlog defer {first} \
 -K later -R \"<why it waits>\", or name its blocker: fno backlog update {first} blocked_by+=<id>."

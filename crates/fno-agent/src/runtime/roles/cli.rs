@@ -1,4 +1,4 @@
-//! The `fno agent roles <op>` commands, nested under the existing
+//! The `fno agent hq roles <op>` commands, nested under the existing
 //! `spawn-overlay` door as `fno-agent spawn-overlay roles <op>`: the
 //! fno-agent root sits at its menu cap, so the roles ops add no root
 //! command. The `fno` front classifies each ported op and execs this door.
@@ -15,9 +15,9 @@ use crate::client_commands::py_repr_str;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 
-const GROUP: &str = "fno agent roles";
+const GROUP: &str = "fno agent hq roles";
 
-const LS_HELP: &str = "Usage: fno agent roles ls [OPTIONS]
+const LS_HELP: &str = "Usage: fno agent hq roles ls [OPTIONS]
 
   List source-attributed definitions without resolving context.
 
@@ -26,7 +26,7 @@ Options:
   --help      Show this message and exit.
 ";
 
-const SHOW_HELP: &str = "Usage: fno agent roles show [OPTIONS] ROLE
+const SHOW_HELP: &str = "Usage: fno agent hq roles show [OPTIONS] ROLE
 
   Show ordered raw definitions, validity, and shadowing.
 
@@ -38,7 +38,7 @@ Options:
   --help      Show this message and exit.
 ";
 
-const RESOLVE_HELP: &str = "Usage: fno agent roles resolve [OPTIONS] ROLE
+const RESOLVE_HELP: &str = "Usage: fno agent hq roles resolve [OPTIONS] ROLE
 
   Resolve exactly one immutable role or one typed blocked result.
 
@@ -55,15 +55,15 @@ Options:
   --help               Show this message and exit.
 ";
 
-const CONTEXT_HELP: &str = "Usage: fno agent roles context [OPTIONS]
+const CONTEXT_HELP: &str = "Usage: fno agent hq roles context [OPTIONS]
 
   Emit honest ContextReference observations for configured artifacts.
 
   Reads the generic ``[context.artifacts]`` map and produces one observation
   per entry: a real sha256 and byte size for a readable file, or
   ``readable=false`` with a naming reason for an unreadable one. Composes with
-  ``resolve``: ``fno agent roles resolve --snapshot <rev> --context <(fno
-  agents roles context --json --snapshot <rev>) ...``.
+  ``resolve``: ``fno agent hq roles resolve --snapshot <rev> --context <(fno
+  agent hq roles context --json --snapshot <rev>) ...``.
 
 Options:
   --snapshot TEXT  Alignment revision stamped on every reference (pass to

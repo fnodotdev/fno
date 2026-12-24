@@ -176,7 +176,7 @@ fn run_python(root: &Path, args: &[String], extra: &[(&'static str, String)]) ->
     }
     let path_var = std::env::var("PATH").unwrap_or_default();
     let out = Command::new("fno")
-        .args(["agents", "claim", "reap"])
+        .args(["agent", "claim", "reap"])
         .args(args)
         .envs(base_env())
         .envs(fno_agent::test_run::self_owner_env())

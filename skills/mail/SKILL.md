@@ -10,24 +10,25 @@ metadata:
 allowed-tools: Read
 ---
 
+
 # Mail
 
 ## Relay compression contract
 
-Every agent-authored mail is a handoff: 80 words or fewer, outcome and next action only. The full contract (what to cut, what stays exact, the `Status:`/`Approval:` forms) is stated ONCE in the auto-loaded `skills/using-fno/SKILL.md`. A second copy here can drift from the one every session loads. Compress against that statement. Keep technical terms, commands, errors, numbers, and negation exact. This binds `fno agent mail send`, `fno agent mail reply`, and `fno mux pane send` alike.
+Every agent-authored mail is a handoff: 80 words or fewer, outcome and next action only. The full contract (what to cut, what stays exact, the `Status:`/`Approval:` forms) is stated ONCE in the auto-loaded `skills/using-fno/SKILL.md`. A second copy here can drift from the one every session loads. Compress against that statement. Keep technical terms, commands, errors, numbers, and negation exact. This binds `fno mail send`, `fno mail reply`, and `fno mux pane send` alike.
 
 **Message background workers and projects from anywhere - even your phone.**
 
-`/fno:mail` is the runner-less front door over the shipped `fno agent mail`
-messaging surface. `fno agent mail send|reply|unread|...` needs exact shell quoting, and
+`/fno:mail` is the runner-less front door over the shipped `fno mail`
+messaging surface. `fno mail send|reply|unread|...` needs exact shell quoting, and
 a phone has no `!` local-command runner, so a typed command either splits on bad
 smart quotes or never executes at all. This skill fixes that the same way
 `/agent` does: **you (the agent) are the runner.** You read the messy input,
-route it to the right `fno agent mail` command, normalize it, run the **genuine** command
+route it to the right `fno mail` command, normalize it, run the **genuine** command
 via your Bash tool, and report the **real** captured receipt.
 
 `/agent` is agent **lifecycle** (spawn / watch / stop). `/mail` is **messaging**.
-Two skills, two concerns. This skill REUSES the shipped `fno agent mail` primitives -
+Two skills, two concerns. This skill REUSES the shipped `fno mail` primitives -
 it does not reimplement the bus, the cursor, or the render. Its value is command
 routing + input normalization + honest reporting for surfaces that cannot run a
 local command.
@@ -36,14 +37,14 @@ local command.
 
 ## The delivered turn: one header line, then the whole body
 
-Delivered mail opens with one backticked line, `` `@sender · fmail-<N> · summary` ``, and the full message follows, wholly visible. `<N>` is the message's short number. `fno agent mail reply` and `ack` take the number or the old `fmail-<12 hex>` hash. The summary is the body's first sentence capped at 12 words. The `@` lives inside inline code on purpose: a bare `@` in harness text can open a mention picker or read as an address, so each harness's contract row (`mail_header_at` in `harness_capabilities.toml`) rules which spelling its composer gets, set by the composer check. Old `<fno_mail>` turns in existing transcripts still resolve everywhere.
+Delivered mail opens with one backticked line, `` `@sender · fmail-<N> · summary` ``, and the full message follows, wholly visible. `<N>` is the message's short number. `fno mail reply` and `ack` take the number or the old `fmail-<12 hex>` hash. The summary is the body's first sentence capped at 12 words. The `@` lives inside inline code on purpose: a bare `@` in harness text can open a mention picker or read as an address, so each harness's contract row (`mail_header_at` in `harness_capabilities.toml`) rules which spelling its composer gets, set by the composer check. Old `<fno_mail>` turns in existing transcripts still resolve everywhere.
 
 ## The delivery model (so the commands make sense)
 
 **A send injects into the recipient's live session. The durable queue is what
 happens when that misses, and it is recovery, not delivery.**
 
-`fno agent mail send` tries a live inject first. On success the header-framed turn lands in the recipient's session and an audit-only `delivery: hosted` row records it in `messages.jsonl`. Recipient drains ignore that row because delivery already happened. When no live inject confirms, the envelope instead enters the durable queue and waits on a drain the recipient does not reliably run. Both exit 0, so **read the receipt, not the exit code**:
+`fno mail send` tries a live inject first. On success the header-framed turn lands in the recipient's session and an audit-only `delivery: hosted` row records it in `messages.jsonl`. Recipient drains ignore that row because delivery already happened. When no live inject confirms, the envelope instead enters the durable queue and waits on a drain the recipient does not reliably run. Both exit 0, so **read the receipt, not the exit code**:
 
 - `msg-<id> accepted-new-turn` or `accepted-steer` - the recipient's own turn record holds the envelope id. It does not prove the recipient acted on it.
 - `msg-<id> parked` or `injected` - the bytes reached the recipient, but no turn took them yet. Peek before you resend: a resend reaches it twice.
@@ -66,8 +67,8 @@ re-send is how you double-deliver. Check first, then act:
 fno agent session peek <short-id>     # did the turn actually land? is it alive?
 fno agent session resume <short-id>   # wakes it (claude) or resumes it (other harnesses)
 fno agent session attach <short-id>   # drive it yourself (claude)
-fno agent mail admin withdraw <id>    # retract the queued copy FIRST
-fno agent mail send <short-id> '<body>'  # then re-send
+fno mail admin withdraw <id>    # retract the queued copy FIRST
+fno mail send <short-id> '<body>'  # then re-send
 ```
 
 A withdraw that refuses because the copy was already claimed means it landed: stop there.
@@ -86,12 +87,12 @@ the matching section. Messaging is free, so **nothing here confirms** (contrast
 
 | Command | Routes to | Needs normalize | Cost |
 |------|-----------|-----------------|------|
-| `send <session-id> "<body>"` | `fno agent mail send <session-id> "<body>"` | yes (refuse empty) | free |
-| `send project <X> "<body>"` | `fno agent mail send --to-project <X> "<body>"` | yes (one live peer) | free |
-| `reply <msg-id> "<body>"` | `fno agent mail reply --to <msg-id> --body "<body>"` | yes (refuse empty) | free |
-| `unread [name]` | `fno agent mail unread [-n <name>]` | no (read) | free |
-| `ack <msg-id> [name]` | `fno agent mail ack <msg-id> [-n <name>]` | no | free |
-| `show [id]` | `fno agent mail show [id]` | no (read) | own session (--all lifts) |
+| `send <session-id> "<body>"` | `fno mail send <session-id> "<body>"` | yes (refuse empty) | free |
+| `send project <X> "<body>"` | `fno mail send --to-project <X> "<body>"` | yes (one live peer) | free |
+| `reply <msg-id> "<body>"` | `fno mail reply --to <msg-id> --body "<body>"` | yes (refuse empty) | free |
+| `unread [name]` | `fno mail unread [-n <name>]` | no (read) | free |
+| `ack <msg-id> [name]` | `fno mail ack <msg-id> [-n <name>]` | no | free |
+| `show [id]` | `fno mail show [id]` | no (read) | own session (--all lifts) |
 | `hold [minutes\|off\|status]` | `/fno:dnd` (codex `$fno:dnd`) with the same argument | natural-language duration | free |
 | `dnd [off\|cancel]` | `/fno:dnd` (codex `$fno:dnd`) with the same argument | no | free |
 
@@ -130,20 +131,20 @@ truncate it at the first newline.
 
 #### 2. RUN (genuine execution)
 
-Run the real `fno agent mail send` - never reimplement the bus. Pass the body as a
+Run the real `fno mail send` - never reimplement the bus. Pass the body as a
 single quoted argument exactly as normalize returned it:
 
 ```bash
 # name mode (recipient non-empty):
-fno agent mail send "<recipient>" "<body>"
+fno mail send "<recipient>" "<body>"
 
 # broadcast mode (to_project non-empty):
-fno agent mail send --to-project "<to_project>" "<body>"
+fno mail send --to-project "<to_project>" "<body>"
 ```
 
 #### 3. REPORT (echo ONLY what actually happened)
 
-`fno agent mail send` exits 0 for both outcomes, so the receipt line is the only signal:
+`fno mail send` exits 0 for both outcomes, so the receipt line is the only signal:
 
 - `msg-<id> accepted-new-turn` or `accepted-steer` - the recipient's turn record holds it. That does not prove the recipient acted on it. `parked` and `injected` are not taken yet.
 - `msg-<id> queued (durable)` - **report this as NOT delivered**, not as success.
@@ -165,10 +166,10 @@ reply handle (exit 2 if there is no ambient harness identity, never a silent
 floor). The `mail:` line of `fno whoami` is the only identity field that is a valid
 `--from-name`; never copy the `run:` line (a ledger id, not a handle).
 
-- **Unknown name** (`fno agent mail send` exits 16): report "unknown agent `<name>` -
+- **Unknown name** (`fno mail send` exits 16): report "unknown agent `<name>` -
   nothing was written" and do NOT guess a recipient.
 - **Broadcast ambiguity** (multiple live peers for a project, exit nonzero): relay
-  the candidate list `fno agent mail send` printed; suggest `--any` only if the user
+  the candidate list `fno mail send` printed; suggest `--any` only if the user
   meant "any one of them".
 - Any other nonzero exit: report **FAILED** with the captured stderr. NEVER report
   a phantom delivery or a fabricated msg-id.
@@ -187,12 +188,12 @@ Strip the leading `reply`; the rest is `<msg-id> <body>`.
 2. **RUN.** The id is always a flag. The body goes in exactly once, as `--body` (canonical), a bare positional, or `--body-file`:
 
    ```bash
-   fno agent mail reply --to "<msg_id>" --body "<body>"
+   fno mail reply --to "<msg_id>" --body "<body>"
    ```
 
    The shipped parser accepts exactly one of the three body forms. Two at once is a refusal, not a precedence rule.
 
-3. **REPORT.** Relay the real outcome (`fno agent mail reply` correlates the thread via `in_reply_to`). On a nonzero exit, report FAILED with the captured stderr - never a phantom reply.
+3. **REPORT.** Relay the real outcome (`fno mail reply` correlates the thread via `in_reply_to`). On a nonzero exit, report FAILED with the captured stderr - never a phantom reply.
 
 ---
 
@@ -201,9 +202,9 @@ Strip the leading `reply`; the rest is `<msg-id> <body>`.
 Reads. No normalize, no confirm. Run the raw command and relay its output faithfully.
 
 ```bash
-fno agent mail unread                 # my default inbox (project 'footnote')
-fno agent mail unread -n "<name>"     # a specific agent/project inbox
-fno agent mail show                   # my session's mail; an id reads one
+fno mail unread                 # my default inbox (project 'footnote')
+fno mail unread -n "<name>"     # a specific agent/project inbox
+fno mail show                   # my session's mail; an id reads one
 ```
 
 `unread`/`ack` take the inbox name as the `-n/--name` **option** (default
@@ -218,8 +219,8 @@ inbox. If the raw command errors, relay the real error; do not invent output.
 required; the inbox name is the `-n` option (default `footnote`).
 
 ```bash
-fno agent mail ack "<msg-id>"               # advance my default cursor
-fno agent mail ack "<msg-id>" -n "<name>"   # advance a specific inbox's cursor
+fno mail ack "<msg-id>"               # advance my default cursor
+fno mail ack "<msg-id>" -n "<name>"   # advance a specific inbox's cursor
 ```
 
 Refuse an empty msg-id before running. Relay the real outcome. The advance is
@@ -247,7 +248,7 @@ and names the two real intents: drop `--kind` to send to a session by name, or r
 
 ### Cross-host targets: `<name>@<host>`
 
-A target carrying `@host` reaches a peer on another machine: `fno agent mail send nemo@mbp3 "status?"`. With `store.remote_url` set, the send writes one row on the shared primary, and the target host's daemon injects it through the receiver's own local send. Registry resolution and holds stay the receiver's. A row waits up to 7 days for its host, then expires. `fno agent internal mail remote status` reads your own rows' outcomes. Cross-host `--raw` refuses unless the receiver lists your `user@host` in `agents.remote.raw_senders`. No shared store means the send relays over ssh. `--from-self` refuses on the ssh path, so pass `--from-name`.
+A target carrying `@host` reaches a peer on another machine: `fno mail send nemo@mbp3 "status?"`. With `store.remote_url` set, the send writes one row on the shared primary, and the target host's daemon injects it through the receiver's own local send. Registry resolution and holds stay the receiver's. A row waits up to 7 days for its host, then expires. `fno agent internal mail remote status` reads your own rows' outcomes. Cross-host `--raw` refuses unless the receiver lists your `user@host` in `agents.remote.raw_senders`. No shared store means the send relays over ssh. `--from-self` refuses on the ssh path, so pass `--from-name`.
 
 `fno agent session peek <handle>@<host>` always relays over ssh, because transcripts never ride the store. The remote `fno` answers with its exit code, and `--follow` streams. Transcript paths and mux panes stay per-machine: ssh in and read them there. Full mechanics: [multiplayer.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/multiplayer.md).
 
@@ -256,7 +257,7 @@ A target carrying `@host` reaches a peer on another machine: `fno agent mail sen
 ## Hard rules (non-negotiable)
 
 1. **Never fabricate a receipt.** Report ONLY a msg-id / outcome line that
-   `fno agent mail` actually printed. "No receipt" is FAILED, full stop. This is the
+   `fno mail` actually printed. "No receipt" is FAILED, full stop. This is the
    cardinal guard (same as `/agent`).
 2. **Refuse empty input.** An empty recipient, empty body, or empty msg-id is a
    refusal **before any command runs** (AC4-ERR) - the normalizer enforces it for
@@ -268,14 +269,14 @@ A target carrying `@host` reaches a peer on another machine: `fno agent mail sen
    (`peek` / `resume` + re-send / `attach`). Waiting on a drain is the last
    resort, never the advice you lead with.
 5. **Do not reinvent the bus.** Addressed delivery, the cursor, the render, and
-   rotation all live in `fno agent mail`. This skill routes commands, normalizes input, and
+   rotation all live in `fno mail`. This skill routes commands, normalizes input, and
    reports honestly; it never duplicates that machinery.
 6. **Use the genuine CLI shapes.** `send <name> <body>` and `--to-project <X>` are positional/flag. `reply` takes `--to <id>` plus the body exactly once (`--body`, a positional, or `--body-file` - two forms is a refusal). `unread`/`ack` name is `-n`.
 
 ## Multi-CLI
 
 This skill is Claude-Code primary but provider-neutral: it only needs the `fno`
-binary (the `fno agent mail` mailbox is provider-agnostic - claude, codex, and gemini
+binary (the `fno mail` mailbox is provider-agnostic - claude, codex, and gemini
 peers all read and write the same bus). On a CLI without `fno`, the command fails
 loud and nothing is written - it degrades honestly, never fakes a delivery. See
 [docs/SKILL-COMPAT-MATRIX.md](../../docs/SKILL-COMPAT-MATRIX.md).

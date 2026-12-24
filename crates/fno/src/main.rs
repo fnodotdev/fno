@@ -201,7 +201,7 @@ enum Role {
     /// A command named in [`MUX_TOMBSTONES`]: refuse, naming what replaced it.
     MuxRemoved(String),
     /// `version [--json]`: report the mux binary's own baked-in build rev so
-    /// `fno doctor update` can detect a present-but-stale front door. The bool is
+    /// `fno update` can detect a present-but-stale front door. The bool is
     /// `--json`. Additive: `fno version` had no Python command (it errored), so
     /// intercepting it here breaks nothing; `fno --version` still forwards.
     MuxVersion(bool),
@@ -239,20 +239,20 @@ enum Role {
     /// dispatcher runs in-process (crate::repo_lint); registry and
     /// field-coverage forward to the fno-agent registry door.
     DoctorLintRepo(Vec<OsString>),
-    /// `fno doctor update` and root `fno update`: the native updater (the
+    /// `fno update` and root `fno update`: the native updater (the
     /// Python leg is deleted in the same change). Args from the command name
     /// onward.
     DoctorUpdate(Vec<OsString>),
-    /// `fno agent history ... --graph ...`: the native session-card reader.
+    /// `fno agent fleet history ... --graph ...`: the native session-card reader.
     AgentsHistory(Vec<OsString>),
-    /// `fno agent lead refresh-canon` (the front's rewrite of
+    /// `fno agent hq refresh-canon` (the front's rewrite of
     /// `fno agent hq refresh-canon`): the beat's canon-doc refresh. The
     /// carried tail is empty by contract; the door resolves the plugin root
     /// itself and refuses naming every source it tried.
     AgentsLeadRefreshCanon(Vec<OsString>),
     /// `fno agent <word>` no earlier door claims: the mapped client argv.
     AgentsClient(Vec<OsString>),
-    /// `fno agent transcript ...`: the native session-bundle transfer.
+    /// `fno agent registry transcript ...`: the native session-bundle transfer.
     AgentsTranscript(Vec<OsString>),
     /// `fno agent session move ...`: carry a live session to another machine.
     AgentsSessionMove(Vec<OsString>),
@@ -335,25 +335,25 @@ enum Role {
     /// `command_moves` printed; the stream it printed to (stderr) and the
     /// composition with the record are golden-frozen.
     ReviewPolicyAlias(Vec<OsString>),
-    /// `fno agent top ...`: the native worker table (`fno-agent census
+    /// `fno agent fleet top ...`: the native worker table (`fno-agent census
     /// --workers`), claimed here because the Python front alone cost seconds.
     AgentsTop(Vec<OsString>),
     /// `fno agent audit claude-fallback ...` (flat `agents claude-fallback`):
     /// the projects-store count the daily gate's no-fallback part reads.
     AgentsClaudeFallback(Vec<OsString>),
-    /// `fno agent restart ...` and root `fno restart ...`: exec'd as
+    /// `fno restart ...` and root `fno restart ...`: exec'd as
     /// `fno-agent restart`, the one implementation.
     AgentsRestart(Vec<OsString>),
     /// `fno agent hq chart fold ...` (forwarded as `agents org-fold`):
     /// exec'd as `fno-agent org-fold`, so the Explorer org tab's read skips
     /// the Python front.
     AgentsOrgFold(Vec<OsString>),
-    /// `fno agent status ...`: the read command hooks and wait loops spend,
+    /// `fno agent session status ...`: the read command hooks and wait loops spend,
     /// exec'd natively for the same reason as agents_top: the Python front
     /// only turned around and exec'd the same binary. The argv passes
     /// through byte-verbatim.
     AgentsStatus(Vec<OsString>),
-    /// `fno agent roles <op>` for an op the Rust door owns: exec'd as
+    /// `fno agent hq roles <op>` for an op the Rust door owns: exec'd as
     /// `fno-agent spawn-overlay roles`, the group options carried along.
     AgentsRoles(Vec<OsString>),
     /// `fno whoami` and `fno whoami status`: the render with the session
@@ -383,11 +383,11 @@ enum Role {
     /// forwards to the Python signpost and back.
     DoctorHelp(&'static str),
     DoctorAgentsExec(&'static str, Vec<OsString>),
-    /// `fno agent mail show ...`: the native one-message reader, lexically
+    /// `fno mail show ...`: the native one-message reader, lexically
     /// classified beside agents_history. The Python CLI keeps the rest of
     /// the mail tree; the carried tail runs `fno-agent chats show`.
     MailShow(Vec<OsString>),
-    /// `fno agent mail send <name>@<host> ...` and `agents peek
+    /// `fno mail send <name>@<host> ...` and `agents peek
     /// <handle>@<host> ...`: the cross-host relay. The carried
     /// tail runs `fno-agent mail-remote`; every other argv forwards
     /// byte-verbatim. A plain-name send target claims here too: the relay
@@ -406,44 +406,44 @@ enum Role {
     /// the client's placement intercept, keeping the default name.
     RemoteSpawn(Vec<OsString>),
 
-    /// `fno agent mail reply ...`: the native reply leaf. The carried tail
+    /// `fno mail reply ...`: the native reply leaf. The carried tail
     /// passes through byte-verbatim, re-spelled by the exec action; the
     /// cross-host lane runs inside the leaf, before local routing.
     MailReply(Vec<OsString>),
-    /// `fno agent mail hold` (alias `dnd`) and `hold-release`: the
+    /// `fno mail admin hold` (alias `dnd`) and `hold-release`: the
     /// do-not-disturb hold leaf. The command and its tail pass through
     /// byte-verbatim, so `dnd` keeps its spelling on the native leg.
     MailHold(Vec<OsString>),
-    /// `fno agent mail pane-prepare`: the pane-send renderer. No aliases,
+    /// `fno mail admin pane-prepare`: the pane-send renderer. No aliases,
     /// so the carried tail is everything after the command name.
     MailPanePrepare(Vec<OsString>),
-    /// `fno agent mail seed-provenance`: the session seed sidecar,
+    /// `fno mail admin seed-provenance`: the session seed sidecar,
     /// re-wrapped for attribution. Hidden command; the harness invokes it,
     /// never a typist. The command and its tail pass through byte-verbatim.
     MailSeedProvenance(Vec<OsString>),
-    /// `fno agent mail backfill`: the transcript import, executed by the
+    /// `fno mail admin backfill`: the transcript import, executed by the
     /// fno-agent mail door. The command and its tail pass through
     /// byte-verbatim.
     MailBackfill(Vec<OsString>),
-    /// `fno agent mail drain-self`: the drain-self leaf. The command and its
+    /// `fno mail admin drain-self`: the drain-self leaf. The command and its
     /// tail pass through byte-verbatim.
     MailDrainSelf(Vec<OsString>),
-    /// `fno agent mail team`: the fleet broadcast. The command and its tail
+    /// `fno mail admin team`: the fleet broadcast. The command and its tail
     /// pass through byte-verbatim to the native leaf, which vets the body
     /// and relays through `announce send`.
     MailTeam(Vec<OsString>),
-    /// `fno agent mail withdraw <msg-id>`: the withdrawal tombstone leaf.
+    /// `fno mail admin withdraw <msg-id>`: the withdrawal tombstone leaf.
     /// The carried tail (msg id plus flags) passes through; the command itself
     /// is re-spelled by the exec action.
     MailWithdraw(Vec<OsString>),
-    /// `fno agent mail unread`: the native cursor-bounded unread listing.
+    /// `fno mail unread`: the native cursor-bounded unread listing.
     /// The command and its tail pass through byte-verbatim.
     MailUnread(Vec<OsString>),
     MailSent(Vec<OsString>),
-    /// `fno agent mail view`: refused by name; the command is now `show`
+    /// `fno mail view`: refused by name; the command is now `show`
     /// (no compat shell, the same rule as a removed mux command).
     MailViewRenamed,
-    /// `fno agent mail lint|migrate-bus|rebuild-render`: retired with the
+    /// `fno mail lint|migrate-bus|rebuild-render`: retired with the
     /// markdown render readers, refused by name.
     MailRetired(String),
     /// A reader-shaped guess (`read`, `open`, `fetch`, `cat`) at the mail
@@ -458,13 +458,13 @@ enum Role {
     /// The `fno agent hq` lead commands and `fno inbox board`, exec'd as
     /// arguments of existing fno-agent actions. Their Python legs are gone.
     Lead(fno::lead_route::Claim),
-    /// `fno agent mcp send ...` and the deprecated root `fno mcp send ...`:
+    /// `fno mail admin mcp send ...` and the deprecated root `fno mcp send ...`:
     /// the ported MCP channel family's send command, exec'd through the
     /// worker's --mcp-exec lane with the tail byte-verbatim. The bool is the
     /// root spelling, whose move notice prints before the same exec.
     AgentsMcpRoot(bool, Vec<OsString>),
-    /// The fleet family's claimed command spellings (`fno do loops`, `fno
-    /// agents autonomy`, and their deprecated root forms): the ported fleet doors, exec'd with the tail byte-verbatim.
+    /// The fleet family's claimed command spellings (`fno agent loop control`, `fno
+    /// agent admit autonomy`, and their deprecated root forms): the ported fleet doors, exec'd with the tail byte-verbatim.
     /// The struct carries the door, the root-alias flag, and the tail.
     Fleet(fno::fleet_route::FleetClaim),
     AccountsCli(Vec<OsString>),
@@ -744,9 +744,9 @@ fn run_link(args: fno::mux_link::LinkArgs) -> i32 {
 /// The mail reader's lexical claim, in the shape of `agents_history::classify`:
 /// `show` is native (it runs `fno-agent chats show`, the store's one owner)
 /// and `view` is refused by name, because the rename ships no compat shell.
-/// The command mounts at two paths -- `fno agent mail <command>` and the hidden
+/// The command mounts at two paths -- `fno mail <command>` and the hidden
 /// `fno mail <command>` group -- and both spellings claim and refuse alike.
-/// `fno agent transcript send|receive ...`: the native bundle transfer,
+/// `fno agent registry transcript send|receive ...`: the native bundle transfer,
 /// lexically claimed beside agents_history. The Python group registers the
 /// same spelling as a shim that execs here, so both fronts answer once.
 fn classify_agents_transcript(args: &[OsString]) -> Option<Vec<OsString>> {
@@ -779,7 +779,7 @@ fn classify_agents_command(args: &[OsString], command: &str) -> Option<Vec<OsStr
     classify_group_command(args, "agents", command)
 }
 
-/// `fno agent restart ...` and its permanent root alias `fno restart ...`:
+/// `fno restart ...` and its permanent root alias `fno restart ...`:
 /// the command is `fno-agent restart`, so the front door execs it directly.
 fn classify_agents_restart(args: &[OsString]) -> Option<Vec<OsString>> {
     if args.first().and_then(|a| a.to_str()) == Some("restart") {
@@ -788,12 +788,12 @@ fn classify_agents_restart(args: &[OsString]) -> Option<Vec<OsString>> {
     classify_agents_command(args, "restart")
 }
 
-/// `fno agent status ...`: claimed natively like agents_top.
+/// `fno agent session status ...`: claimed natively like agents_top.
 fn classify_agents_status(args: &[OsString]) -> Option<Vec<OsString>> {
     classify_agents_command(args, "status")
 }
 
-/// `fno agent roles <op>`, the deprecated root `fno roles <op>`, and a
+/// `fno agent hq roles <op>`, the deprecated root `fno roles <op>`, and a
 /// root `-J` before either (`agents hq roles` arrives here already
 /// rewritten by the agents menu). The group options may precede the op.
 /// Every op is the Rust door's; an unknown op, and the bare group's help,
@@ -1458,17 +1458,14 @@ fn classify_mail_show(args: &[OsString]) -> Option<Role> {
         "read" | "open" | "fetch" | "cat" => Some(Role::MailWrongCommand(command.to_string())),
         "list" => Some(Role::MailRetiredReader(
             "list",
-            "fno agent mail unread [-n NAME] [--json]",
+            "fno mail unread [-n NAME] [--json]",
         )),
         "drain" => Some(Role::MailRetiredReader(
             "drain",
-            "fno agent mail drain-self",
+            "fno mail admin drain-self",
         )),
-        "status" => Some(Role::MailRetiredReader("status", "fno agent mail unread")),
-        "triage" => Some(Role::MailRetiredReader(
-            "triage",
-            "fno agent mail show <id>",
-        )),
+        "status" => Some(Role::MailRetiredReader("status", "fno mail unread")),
+        "triage" => Some(Role::MailRetiredReader("triage", "fno mail show <id>")),
         // `peek <name>@<host>` is the relay's; the rest is no command at all.
         "peek"
             if tail
@@ -2512,8 +2509,12 @@ fn run_session_record_role(role: Role) -> ControlFlow<(), Role> {
                     .all(|a| matches!(a.to_str().as_deref(), Some("-h") | Some("--help")))
             {
                 println!("Durable typed resume receipts (evidence, never write authority).");
-                println!("To revive an agent SESSION by id, use `fno agent resume <session-id>`");
-                println!("(or `fno agent adopt <session-id>` to register it without resuming).");
+                println!(
+                    "To revive an agent SESSION by id, use `fno agent session resume <session-id>`"
+                );
+                println!(
+                    "(or `fno agent registry adopt <session-id>` to register it without resuming)."
+                );
                 println!("usage: fno do resume receipt write|validate|show [options]");
                 fno::cli_usage::exit(0);
             }
@@ -2557,13 +2558,11 @@ fn run_session_record_role(role: Role) -> ControlFlow<(), Role> {
 
 fn run_mail_remote_role(role: Role) -> ControlFlow<(), Role> {
     match role {
-        Role::MailShow(rest) => fno::cli_usage::exit(fno_agent_exec(
-            "fno agent mail show",
-            &["chats", "show"],
-            &rest,
-        )),
+        Role::MailShow(rest) => {
+            fno::cli_usage::exit(fno_agent_exec("fno mail show", &["chats", "show"], &rest))
+        }
         Role::RemoteMail(rest) => fno::cli_usage::exit(fno_agent_exec(
-            "fno agent mail send|peek|reply <name>@<host>",
+            "fno mail send|peek|reply <name>@<host>",
             &["mail-remote"],
             &rest,
         )),
@@ -2587,7 +2586,7 @@ fn run_mail_remote_role(role: Role) -> ControlFlow<(), Role> {
             match is_hold.then(|| fno::mail_hold_status::run(&args)).flatten() {
                 Some(code) => fno::cli_usage::exit(code),
                 None => fno::cli_usage::exit(fno_agent_exec(
-                    "fno agent mail hold|dnd|hold-release|sent|ack",
+                    "fno mail admin hold|dnd|hold-release|sent|ack",
                     &["mail"],
                     &rest,
                 )),
@@ -2596,11 +2595,7 @@ fn run_mail_remote_role(role: Role) -> ControlFlow<(), Role> {
         Role::MailSend(rest) => {
             // Role::MailSend carries the tail without the command; the exec
             // prefix re-adds `send` or an id-shaped target reads as the command.
-            fno::cli_usage::exit(fno_agent_exec(
-                "fno agent mail send",
-                &["mail", "send"],
-                &rest,
-            ))
+            fno::cli_usage::exit(fno_agent_exec("fno mail send", &["mail", "send"], &rest))
         }
         other => ControlFlow::Continue(other),
     }
@@ -2609,36 +2604,34 @@ fn run_mail_remote_role(role: Role) -> ControlFlow<(), Role> {
 fn run_mail_role(role: Role) -> ControlFlow<(), Role> {
     match role {
         Role::MailPanePrepare(rest) => fno::cli_usage::exit(fno_agent_exec(
-            "fno agent mail pane-prepare",
+            "fno mail admin pane-prepare",
             &["mail"],
             &rest,
         )),
         Role::MailDrainSelf(rest) => fno::cli_usage::exit(fno_agent_exec(
-            "fno agent mail drain-self",
+            "fno mail admin drain-self",
             &["mail"],
             &rest,
         )),
         Role::MailSeedProvenance(rest) => fno::cli_usage::exit(fno_agent_exec(
-            "fno agent mail seed-provenance",
+            "fno mail admin seed-provenance",
             &["mail"],
             &rest,
         )),
         Role::MailBackfill(rest) => {
-            fno::cli_usage::exit(fno_agent_exec("fno agent mail backfill", &["mail"], &rest))
+            fno::cli_usage::exit(fno_agent_exec("fno mail admin backfill", &["mail"], &rest))
         }
         Role::MailTeam(rest) => {
-            fno::cli_usage::exit(fno_agent_exec("fno agent mail team", &["mail"], &rest))
+            fno::cli_usage::exit(fno_agent_exec("fno mail admin team", &["mail"], &rest))
         }
         Role::MailWithdraw(rest) => fno::cli_usage::exit(fno_agent_exec(
-            "fno agent mail withdraw",
+            "fno mail admin withdraw",
             &["mail", "withdraw"],
             &rest,
         )),
-        Role::MailReply(rest) => fno::cli_usage::exit(fno_agent_exec(
-            "fno agent mail reply",
-            &["mail", "reply"],
-            &rest,
-        )),
+        Role::MailReply(rest) => {
+            fno::cli_usage::exit(fno_agent_exec("fno mail reply", &["mail", "reply"], &rest))
+        }
         Role::MailUnread(rest) => {
             let args: Vec<String> = rest
                 .iter()
@@ -2647,9 +2640,7 @@ fn run_mail_role(role: Role) -> ControlFlow<(), Role> {
                 .collect();
             match fno::mail_unread::run(&args) {
                 Some(code) => fno::cli_usage::exit(code),
-                None => {
-                    fno::cli_usage::exit(fno_agent_exec("fno agent mail unread", &["mail"], &rest))
-                }
+                None => fno::cli_usage::exit(fno_agent_exec("fno mail unread", &["mail"], &rest)),
             }
         }
         Role::MailSent(rest) => {
@@ -2661,35 +2652,33 @@ fn run_mail_role(role: Role) -> ControlFlow<(), Role> {
             match fno::mail_sent::run(&args) {
                 Some(code) => fno::cli_usage::exit(code),
                 None => {
-                    fno::cli_usage::exit(fno_agent_exec("fno agent mail sent", &["mail"], &rest))
+                    fno::cli_usage::exit(fno_agent_exec("fno mail admin sent", &["mail"], &rest))
                 }
             }
         }
         Role::MailViewRenamed => {
-            eprintln!("fno agent mail view was renamed: use fno agent mail show");
+            eprintln!("fno mail view was renamed: use fno mail show");
             fno::cli_usage::exit(2);
         }
         Role::MailRetired(name) => {
             eprintln!(
-                "fno agent mail {name} is retired: the bus log is the mail record and \
-                 the markdown render is a derived view. Read mail with `fno agent mail unread`"
+                "fno mail {name} is retired: the bus log is the mail record and \
+                 the markdown render is a derived view. Read mail with `fno mail unread`"
             );
             fno::cli_usage::exit(2);
         }
         Role::MailRetiredReader(name, replacement) => {
-            eprintln!(
-                "fno agent mail {name} is retired: the markdown inbox is gone. Use {replacement}."
-            );
+            eprintln!("fno mail {name} is retired: the markdown inbox is gone. Use {replacement}.");
             fno::cli_usage::exit(1);
         }
         Role::MailUnknown(name) => {
-            eprintln!("fno agent mail: no command {name:?}. Run fno agent mail --help.");
+            eprintln!("fno mail: no command {name:?}. Run fno mail --help.");
             fno::cli_usage::exit(2);
         }
         Role::MailWrongCommand(command_name) => {
             eprintln!(
                 "no mail command {command_name:?}. An `fmail-<id>` header in a delivered turn is read \
-                 with `fno agent mail show <id>`"
+                 with `fno mail show <id>`"
             );
             fno::cli_usage::exit(2);
         }
@@ -2700,13 +2689,13 @@ fn run_mail_role(role: Role) -> ControlFlow<(), Role> {
 fn run_agents_role(role: Role) -> ControlFlow<(), Role> {
     match role {
         Role::AgentsTop(rest) => fno::cli_usage::exit(fno_agent_exec(
-            "fno agent top",
+            "fno agent fleet top",
             fno::agents_menu::native_leaf("top"),
             &rest,
         )),
         Role::AgentsClaudeFallback(rest) => fno::cli_usage::exit(fno::claude_fallback::run(&rest)),
         Role::AgentsRestart(rest) => {
-            fno::cli_usage::exit(fno_agent_exec("fno agent restart", &["restart"], &rest))
+            fno::cli_usage::exit(fno_agent_exec("fno restart", &["restart"], &rest))
         }
         Role::AgentsOrgFold(rest) => fno::cli_usage::exit(fno_agent_exec(
             "fno agent hq chart fold",
@@ -2714,7 +2703,7 @@ fn run_agents_role(role: Role) -> ControlFlow<(), Role> {
             &rest,
         )),
         Role::AgentsRoles(rest) => fno::cli_usage::exit(fno_agent_exec(
-            "fno agent roles",
+            "fno agent hq roles",
             &["spawn-overlay", "roles"],
             &rest,
         )),
@@ -2728,14 +2717,14 @@ fn run_agents_role(role: Role) -> ControlFlow<(), Role> {
         }
         Role::AgentsStatus(rest) => match fno::digest_overlay::fno_agent_bin_auto() {
             Some(bin) => fno::cli_usage::exit(fno_agent_exec_bin(
-                "fno agent status",
+                "fno agent session status",
                 &["status"],
                 &rest,
                 &bin,
             )),
             None => {
                 eprintln!(
-                    "fno agent status: requires the 'fno-agent' binary, which was not found \
+                    "fno agent session status: requires the 'fno-agent' binary, which was not found \
                      (a runnable $FNO_AGENT_BIN, beside the front door, the dev target, PATH -- \
                      the default lookup deliberately skips a stale or non-executable override). \
                      Get it via `pip install fno` (bundled), `cargo install fno-agent`, or \
@@ -3506,7 +3495,7 @@ mod tests {
             "both spellings render one body"
         );
         for needle in [
-            "fno agent whoami",
+            "fno agent registry whoami",
             "explicit placement flag creates",
             "Claude",
             "exact",

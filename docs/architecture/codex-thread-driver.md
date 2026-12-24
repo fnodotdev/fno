@@ -159,7 +159,7 @@ macOS opens the login keychain only to processes of the desktop login session. W
 - A worker already on the server reads that line after a failed GitHub call. It is told to file no question.
 - fno refuses to start a server from outside the desktop login, unless the caller itself reaches a GitHub login there.
 
-**When no Codex turn is running, the repair is `fno agent restart` in a terminal on the Mac's desktop.** It runs `codex app-server daemon bootstrap`, not `restart`. A restart keeps the vendor's updater process, and that updater starts the next server in its own SSH session at the next codex release. Bootstrap replaces both. The new server answers before it has loaded its saved threads back, so the check for lost threads waits up to 30 s. An active turn refuses the swap. A shell outside the desktop login holds it and says where to run.
+**When no Codex turn is running, the repair is `fno restart` in a terminal on the Mac's desktop.** It runs `codex app-server daemon bootstrap`, not `restart`. A restart keeps the vendor's updater process, and that updater starts the next server in its own SSH session at the next codex release. Bootstrap replaces both. The new server answers before it has loaded its saved threads back, so the check for lost threads waits up to 30 s. An active turn refuses the swap. A shell outside the desktop login holds it and says where to run.
 
 ### The daemon is ensured at every use, not once at spawn
 
@@ -231,7 +231,7 @@ A thread started under an approval policy that asks (`--permission-mode read-onl
 
 A held request shows in three places. The lead check-in prints a `WAITING ON APPROVAL` line from the record `<agents home>/codex-approvals/<thread id>.json`. The outstanding question carries the thread, turn, item, whole request and available decisions as its evidence. An attached codex viewer shows its own prompt. When any client answers, the record clears and the question closes. A worker with no node gets no question, since the intake needs one, so the check-in line carries it alone.
 
-Each of those lines prints the command that answers that one request: `fno agent ask <name> --answer <word> --approval <token>`. The token is a digest of the request and of everything it shows. A grant with no token, a spent token or a token of another request is refused, and the refusal lists what is pending. The receipt prints what was approved. A `deny` with no token goes to the request that has waited longest.
+Each of those lines prints the command that answers that one request: `fno mail ask <name> --answer <word> --approval <token>`. The token is a digest of the request and of everything it shows. A grant with no token, a spent token or a token of another request is refused, and the refusal lists what is pending. The receipt prints what was approved. A `deny` with no token goes to the request that has waited longest.
 
 The request is shown on one line as a JSON string. A newline, a control character or a bidirectional mark shows as its escape. So does every mark the question pages drop, such as a backtick, `**` or a second space. After the command come the permissions, the network target, the working directory, every field this build does not know, and the agent's reason. A line over 200 characters is cut. The cut says so and prints the `jq` command that reads all of it from the record.
 
@@ -366,6 +366,6 @@ The order is fixed. Acquire the provider-daemon lock. Re-read readiness under it
 
 Then, and only then, run the vendor restart with the resolved `CODEX_HOME`. Verify after. The recorded incarnation must have changed. Initialize must answer. Both version readers must agree the daemon now equals the installed CLI. Every snapshot id must re-read with the same cwd. The config bytes must be unchanged. Every check passing makes the receipt `upgraded`. Any failure makes it `failed` with the missing ids named. Never a success-shaped line on failure. Never a blind retry.
 
-`fno agent session restart` runs the transaction as one more component in its own receipt. A current daemon is reused. A stale but unsafe daemon is reported and held, and does not fail the command, because nothing was mutated. A post-restart verification failure DOES fail the command.
+`fno restart` runs the transaction as one more component in its own receipt. A current daemon is reused. A stale but unsafe daemon is reported and held, and does not fail the command, because nothing was mutated. A post-restart verification failure DOES fail the command.
 
 Tests run against `codex_fake_daemon` plus a fake `codex` CLI (`FNO_CODEX_BIN`) that models the vendor commands in `crates/fno-agent/tests/codex_daemon_upgrade.rs`. The live two-version journey is wave 11's operator acceptance, never a probe against the fleet's real daemon.

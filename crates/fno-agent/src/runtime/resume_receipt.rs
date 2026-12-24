@@ -74,7 +74,7 @@ pub fn resume_hint(home: &AgentsHome, name: &str) -> Option<String> {
         exact
     } else if matches.len() > 1 {
         let mut out = format!(
-            "fno agent resume: {name} has no registry row, and {} retirement receipts match it:\n",
+            "fno agent session resume: {name} has no registry row, and {} retirement receipts match it:\n",
             matches.len()
         );
         for receipt in &matches {
@@ -109,7 +109,7 @@ pub fn resume_hint(home: &AgentsHome, name: &str) -> Option<String> {
     };
     let receipt = chosen[0];
     let mut out = format!(
-        "fno agent resume: {name} has no registry row, but a retirement receipt preserves it.\n"
+        "fno agent session resume: {name} has no registry row, but a retirement receipt preserves it.\n"
     );
     out.push_str(&format!("  harness: {}\n", receipt.harness));
     out.push_str(&format!("  session: {}\n", receipt.harness_session_id));

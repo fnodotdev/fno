@@ -1,4 +1,4 @@
-//! `fno agent liveness <handle...>` -- the one "is this worker alive" answer
+//! `fno agent admit liveness <handle...>` -- the one "is this worker alive" answer
 //! (the census rank-2 instrument, once instead of hand-rolled per job):
 //! transcript age via the one reader, pid via the door's probe, registry
 //! status, and the verdict folded through [`crate::row_verdict`] so no
@@ -28,7 +28,7 @@ const SELF_SESSION_ENVS: &[&str] = &[
     "OPENCODE_SESSION_ID",
 ];
 
-/// `fno agent liveness <handle...> [-J|--json]`
+/// `fno agent admit liveness <handle...> [-J|--json]`
 pub fn run(rest: &[String], home: &AgentsHome) -> i32 {
     if rest.iter().any(|a| a == "--nodes") {
         return crate::node_liveness::run_reader(rest, home);

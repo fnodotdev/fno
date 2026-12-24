@@ -516,7 +516,7 @@ fn merge_cleanup_rows(
 }
 
 /// Stop the row's harness before the registry row drops. `Some(short)` is the
-/// confirmed stop (empty for a pane row, whose pane `fno agent rm` already
+/// confirmed stop (empty for a pane row, whose pane `fno agent session rm` already
 /// kills); `None` refuses and keeps the row for the next pass. `agents` is
 /// the pass-level snapshot: read at most once per reaper pass, on the first
 /// claude row that reaches this seam.

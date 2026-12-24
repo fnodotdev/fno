@@ -138,7 +138,7 @@ enum Claim {
 fn resume_argv(sid: &str, text: &str) -> Vec<String> {
     [
         "fno",
-        "agents",
+        "agent",
         "session",
         "resume",
         sid,
@@ -592,7 +592,6 @@ fn run_pass(home: &AgentsHome, dry_run: bool) -> Result<u64, String> {
         &|sid, text| {
             let argv = [
                 "fno",
-                "agents",
                 "mail",
                 "send",
                 "--from-name",

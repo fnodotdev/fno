@@ -171,7 +171,7 @@ events_has lead_orphan_block && bad "AC8: lead_orphan_block event written anyway
 assert_contains "AC8 positive control: the hook ran (context nudge fired)" "$OUT" '"decision":"block"'
 
 # === AC12: the shape read survives the budget race ===========================
-# The pre-fix resolver ran `fno agent lead manifest-path` under the hook
+# The pre-fix resolver ran `fno agent hq chart manifest-path` under the hook
 # budget; under fleet load the call lost the race twice and a
 # teamed lead whose manifest said team got the orphan block. Resolution 1 now
 # computes the manifest path from the role row in-process, so the hook makes

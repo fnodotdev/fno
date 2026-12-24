@@ -422,7 +422,7 @@ A probe is what forces that last mile before the session can claim done.
 
 ```yaml
 done_probes:
-  - "fno agent mail unread --json | grep -o groom"
+  - "fno mail unread --json | grep -o groom"
 ```
 
 **Assert freshness, never bare existence.**
@@ -533,7 +533,7 @@ A close probe proves the fix at close time. It can read a window (`--since 24h`)
 
 ```yaml
 recheck_probes:
-  - "fno agent reap --dry-run --json | grep -o '\"kept_open_pr\"'"   # the open-PR keep still fires
+  - "fno agent registry reap --dry-run --json | grep -o '\"kept_open_pr\"'"   # the open-PR keep still fires
 ```
 
 Write no window into a recheck probe, and name no file that a later port deletes. The same shape rules apply: at most 3 probes, a 60 s timeout each, and only a FAIL verdict counts. Doc: [plan-completion-stamp.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/plan-completion-stamp.md), section "Re-checking after close".
@@ -642,7 +642,7 @@ the dedup list:
 
 ```bash
 if [[ "<peer>" not in messaged_peers ]]; then
-  if fno agent mail send --to-project <peer> \
+  if fno mail send --to-project <peer> \
        --body "spec'd: <PLAN-TITLE>; touches surface <SURFACE-NAME>; ETA: <PLAN-TIMESTAMP>; plan: <PLAN-PATH>"; then
     append_peer_to_messaged_peers "<peer>"  # in plan frontmatter
   else

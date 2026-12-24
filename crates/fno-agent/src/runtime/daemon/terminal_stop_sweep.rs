@@ -102,7 +102,7 @@ pub(crate) async fn terminal_stop_sweep(home: &AgentsHome, emitter: &EventEmitte
                                         "daemon: terminal-stop sweep: claude stop {short} returned \
                                          but pid {listed} survived the signal; the marker stays for \
                                          the next tick. The override for a session claude's own \
-                                         supervisor respawns is `fno agent rm`."
+                                         supervisor respawns is `fno agent session rm`."
                                     );
                                     continue;
                                 }

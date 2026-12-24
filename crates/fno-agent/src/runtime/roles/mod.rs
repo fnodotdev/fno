@@ -1,5 +1,5 @@
 //! Business roles: layered role-definition discovery and the
-//! `fno agent roles` commands, ported from the Python `fno.roles` package.
+//! `fno agent hq roles` commands, ported from the Python `fno.roles` package.
 //!
 //! - [`models`]: the role-definition schema, checked over raw JSON.
 //! - [`registry`]: discovery under the layered root, and the

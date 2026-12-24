@@ -43,7 +43,7 @@ const CATCHUP_GH_LIMIT: usize = 50;
 // Cap captured output echoed in a failure receipt: a pull/update/build can
 // spew megabytes, and the receipt is a diagnostic line, not a log sink.
 const CAPTURE_TAIL_CHARS: usize = 2000;
-// Canonical-wide, NOT per-SHA: the claim's job is that two `fno agent
+// Canonical-wide, NOT per-SHA: the claim's job is that two `fno
 // restart`s never overlap in one checkout. Exactly-once-per-SHA is the
 // marker's job.
 const FLIGHT_KEY: &str = "post-merge-sync";
@@ -166,10 +166,12 @@ fn read_config(cwd: &Path) -> PostMergeCfg {
 // ---------------------------------------------------------------------------
 
 fn is_update_leg(t: &str) -> bool {
-    t == "fno update"
-        || t.starts_with("fno update ")
-        || t == "fno doctor update"
-        || t.starts_with("fno doctor update ")
+    // retired-ok: a project config can still hold the old spelling.
+    let old = "fno doctor update";
+    ["fno update", old].iter().any(|leg| {
+        t.strip_prefix(leg)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    })
 }
 
 /// A sync_command leg that compiles, or an update leg while CI has not
@@ -528,7 +530,7 @@ fn chain_alive(canonical: &Path) -> Option<u32> {
 
 fn real_shell(command: &str, cwd: &Path) -> ShellOutcome {
     // Output goes to temp FILES, never pipes: a sync_command ending in
-    // `fno agent restart` detaches a daemon that inherits the child's
+    // `fno restart` detaches a daemon that inherits the child's
     // stdout/stderr and never closes them, and with pipes the parent blocks
     // on the EOF that live daemon never sends. A plain file has no
     // EOF-reader, so wait() returns as soon as the shell child exits; a
@@ -1279,7 +1281,7 @@ fn compute_staleness(deps: &Deps, cwd: &Path, fetch: bool) -> Staleness {
             detail.push_str("; ");
         }
         detail.push_str(&format!(
-            "{}; installed bins may predate it, run `fno doctor update`",
+            "{}; installed bins may predate it, run `fno update`",
             lag.trim()
         ));
     }

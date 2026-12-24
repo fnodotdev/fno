@@ -1,6 +1,6 @@
 //! The one resolver of a Claude re-entry.
 //!
-//! Every door that re-enters a Claude session (`fno agent attach`, the dead
+//! Every door that re-enters a Claude session (`fno agent session attach`, the dead
 //! and live resume arms, the mux attach/ResumeAgent gestures, the recovery
 //! command) must restore the SAME launch context the worker was spawned with or
 //! refuse before launching anything. Before this module each door rebuilt its
@@ -231,7 +231,7 @@ pub(crate) fn resolve_resume_cwd(
         let slug = crate::claude_ask::claude_cwd_slug(cand);
         if projects.join(&slug).join(&transcript).exists() {
             eprintln!(
-                "fno agent resume: cwd resolved from the transcript's project dir ({})",
+                "fno agent session resume: cwd resolved from the transcript's project dir ({})",
                 cand.display()
             );
             return cand.clone();
@@ -284,7 +284,7 @@ pub(crate) fn resolve_resume_cwd(
             if let Some(cwd) = v.get("cwd").and_then(Value::as_str) {
                 if Path::new(cwd).is_dir() {
                     eprintln!(
-                        "fno agent resume: cwd resolved from the transcript's own cwd record ({})",
+                        "fno agent session resume: cwd resolved from the transcript's own cwd record ({})",
                         cwd
                     );
                     return std::path::PathBuf::from(cwd);
@@ -293,7 +293,7 @@ pub(crate) fn resolve_resume_cwd(
         }
     }
     eprintln!(
-        "fno agent resume: no transcript found under any candidate for {uuid}; \
+        "fno agent session resume: no transcript found under any candidate for {uuid}; \
          using the recorded cwd ({})",
         recorded
     );
@@ -716,7 +716,7 @@ fn resolve_reentry_inner(
     // default, so the resume arms ask resume_pin which model the session
     // comes back on: the row's request, else the transcript's birth identity.
     // A routed plan never pins (the route owns the argv); an unresolvable row
-    // leaves the argv as today - `fno agent resume` carries no model flag to
+    // leaves the argv as today - `fno agent session resume` carries no model flag to
     // override a refusal with, so a pin that cannot resolve cannot block an
     // attended resume. The explicit-token guard keeps a `--model`/`--effort`
     // an earlier arm added first (the pane-to-thread transition on this same

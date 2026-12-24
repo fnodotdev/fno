@@ -25,7 +25,7 @@ const CLOSE_LEG_TIMEOUT: Duration = Duration::from_secs(120);
 const MERGE_LOCK_WAIT_S: u64 = 120;
 const MERGE_LOCK_POLL_S: u64 = 5;
 const BIN_MISSING: &str =
-    "the fno-agent binary was not found; reinstall fno, run `fno doctor update --rust`, or set FNO_AGENT_BIN";
+    "the fno-agent binary was not found; reinstall fno, run `fno update --rust`, or set FNO_AGENT_BIN";
 
 /// The merge-path fno-child wall bound: `bounds.merge_gh_read_secs` (the
 /// one key the pr-worktree resolve and every merge consult shares), so a

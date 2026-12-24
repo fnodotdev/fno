@@ -260,7 +260,7 @@ fn blocked(
         let unmeasured = seen.worker.contains(UNMEASURABLE_LABEL_MARK);
         let rows = crate::backlog::worked::open_execute_row_ids(req.node_id);
         let mut remedy =
-            format!("fno agent peek {first}; if its run is finished, fno agent stop {first}");
+            format!("fno agent session peek {first}; if its run is finished, fno agent session stop {first}");
         if unmeasured {
             remedy.push_str(&format!(
                 "; liveness was never measured for this row, so read \

@@ -136,7 +136,7 @@ The desktop contribution is a floor, not a driver fno owns. Treat it as you trea
 
 ## Reserve mode
 
-The user sometimes needs the machine: a live stream, a video edit. `fno agent incident reserve stream|edit [--for <dur>]` (default 2h) arms a preset on the same machine-wide breaker record. `stream` holds spawns and tests. `edit` holds tests. The record carries the expiry, so the hold lifts on its own, and every door already reads it. Running fleet tests end as under the test all-stop above. `fno agent incident clear` ends a reserve early. A reserve never replaces a stop someone armed. It replaces only the machine arm's tests hold and an older reserve.
+The user sometimes needs the machine: a live stream, a video edit. `fno agent audit incident reserve stream|edit [--for <dur>]` (default 2h) arms a preset on the same machine-wide breaker record. `stream` holds spawns and tests. `edit` holds tests. The record carries the expiry, so the hold lifts on its own, and every door already reads it. Running fleet tests end as under the test all-stop above. `fno agent audit incident clear` ends a reserve early. A reserve never replaces a stop someone armed. It replaces only the machine arm's tests hold and an older reserve.
 
 The daemon tick arms the same preset while an app on `agents.reserve_apps` runs. The default list is `["OBS=stream", "Final Cut Pro", "Premiere Pro", "DaVinci Resolve"]`: `=stream` arms `stream`, any other entry arms `edit`. An entry matches whole words in the bundle or executable name, so `OBS` is not `Jobs`. The mux settings row "apps that hold the fleet" edits the list. The app is matched on its bundle path in argv[0], so a prompt that names the path is no app. The daemon's reserve lasts 30 minutes and renews while the app runs, so a stopped daemon cannot hold the machine for long. It lifts on the first tick after the app quits. It never replaces a reserve the user named. When a person clears it while the app runs, it stays cleared until that app starts again. `agents.reserve_auto = false` turns the arm off. Each change writes a `reserve_auto` event.
 
@@ -164,7 +164,7 @@ Four facts to know before you touch a priority:
 - `taskpolicy -B -p` can exit 0 and change nothing. It cannot clear `0x8000`. Read the flags again to prove a lift.
 - A process cannot clear `0x10000` on itself with `setpriority`.
 
-Each change writes a `priority_change` event with the pid, start time, action, reason and result. `fno doctor` prints one line for each fleet process in the band, with the cause from that record and the command that lifts it. It never guesses a cause. The same rows are in `background_band` of `fno agent status --json`.
+Each change writes a `priority_change` event with the pid, start time, action, reason and result. `fno doctor` prints one line for each fleet process in the band, with the cause from that record and the command that lifts it. It never guesses a cause. The same rows are in `background_band` of `fno agent session status --json`.
 
 ## The machine band never gates
 

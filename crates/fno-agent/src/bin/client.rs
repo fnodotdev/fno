@@ -476,7 +476,7 @@ fn command_help_exit(command: &str, args: &[String]) -> Option<i32> {
         // A command with a full help body owns its --help; the one-line table
         // entry stays for the top-level list.
         if let Some(body) = command_help(command) {
-            if body.starts_with("fno agent ") {
+            if body.starts_with("fno agent ") || body.starts_with("fno mail ") {
                 println!("Usage: fno-agent {command} [args]\n\n{body}");
             } else {
                 println!("{body}");
@@ -618,7 +618,7 @@ async fn run_daemon_command(
 
     // Resolve the agent name from the PARSED params, not args.get(1): build_request
     // strips leading flags (and their values) when collecting positionals, so
-    // `fno agent stop --force worker-A` yields name="worker-A". Reading args.get(1)
+    // `fno agent session stop --force worker-A` yields name="worker-A". Reading args.get(1)
     // would capture "--force" and print the wrong success line (gemini-code-assist
     // high on PR #361). Falls back to the raw first positional for commands that don't
     // set params.name (none of the formatted commands hit that path today).
@@ -2772,7 +2772,7 @@ fn print_degraded_status(
     }
 }
 
-/// `fno agent reap`: manual row retirement. Runs the same
+/// `fno agent registry reap`: manual row retirement. Runs the same
 /// `gc_sweep` the daemon runs on its idle tick, operating on the registry
 /// directly under the shared flock (no daemon required), and reports what it
 /// did: every row retired with its basis, and for each row KEPT, the named
@@ -3424,7 +3424,7 @@ fn build_request(command: &str, rest: &[String]) -> Result<(String, Value), Stri
 }
 
 // Click/Typer accepts `--flag=value` for every string option; the Python
-// path forwards e.g. `fno agent ask <name> <msg> --cwd=/repo --timeout=30
+// path forwards e.g. `fno mail ask <name> <msg> --cwd=/repo --timeout=30
 // --from-name=bot --provider=codex` verbatim. Since `ask` now auto-routes to
 // this client for EVERY provider, the binary must accept the
 // equals form for ALL value-carrying flags, not just --provider/--from --
@@ -4592,7 +4592,7 @@ fn spawn_receipt_twin(name: &str, result: &Value) -> String {
     let reach = if status == "failed" {
         format!("logs: fno agent session logs {name}")
     } else {
-        format!("fno agent attach {name} to steer")
+        format!("fno agent session attach {name} to steer")
     };
     let facts: ReceiptFacts = serde_json::from_value(result.clone()).unwrap_or_default();
     let model = receipt_model_phrase(&facts);
