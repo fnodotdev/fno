@@ -167,6 +167,14 @@ pub(crate) fn run_codex_thread_delivery(
     });
     match result {
         Ok(()) => {
+            let opened = crate::state::update_registry(&home.registry_json(), |registry| {
+                if let Some(row) = registry.find_by_session_mut("codex", &session_id) {
+                    row.mark_opened();
+                }
+            });
+            if let Err(error) = opened {
+                eprintln!("fno agent session resume: the row still reads stopped: {error}");
+            }
             append_agents_event(
                 &trace_events_path(home),
                 "agent_resumed",
@@ -182,6 +190,12 @@ pub(crate) fn run_codex_thread_delivery(
         }
         Err(reason) => {
             eprintln!("fno agent session resume: not delivered: {reason}");
+            if matches!(
+                reason,
+                crate::codex_inject::ReviewStartError::Reason(crate::codex_inject::NO_PROFILE)
+            ) {
+                eprintln!("The sandbox setting of the thread was changed. `fno mail ask {name} \"...\"` opens it again with its recorded limits.");
+            }
             if matches!(
                 reason,
                 crate::codex_inject::ReviewStartError::Reason("permission-denied")

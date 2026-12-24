@@ -364,6 +364,28 @@ pub fn record_stop(e: &mut RegistryEntry, by: &str, reason: Option<String>) {
     });
 }
 
+impl RegistryEntry {
+    /// Someone stopped this worker with `fno agent session stop`, and nothing
+    /// opened it since. Mail then waits. A worker that the terminal sweep
+    /// stopped still takes mail.
+    pub fn is_stopped_on_purpose(&self) -> bool {
+        self.stop
+            .as_ref()
+            .is_some_and(|stop| stop.by == "stop-command")
+            && matches!(
+                self.status,
+                crate::AgentStatus::Exited | crate::AgentStatus::Orphaned
+            )
+    }
+
+    /// Someone opened this worker again, so an earlier stop no longer counts.
+    pub fn mark_opened(&mut self) {
+        self.status = crate::AgentStatus::Live;
+        self.stop = None;
+        self.exited_at = None;
+    }
+}
+
 impl Registry {
     /// Resolve by the primary key. The pair, never the id
     /// alone: id shapes differ per harness (claude uuid4, codex uuid7 whose

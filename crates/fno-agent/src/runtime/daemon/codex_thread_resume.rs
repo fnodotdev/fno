@@ -16,6 +16,7 @@ use super::*;
 /// the rollout mtime.
 pub(super) fn codex_thread_recovery_candidate(entry: &RegistryEntry, now_secs: u64) -> bool {
     codex_thread_resume_identity(entry).ok().flatten().is_some()
+        && !entry.is_stopped_on_purpose()
         && crate::state::is_non_terminal(entry.status)
         && codex_thread_row_activity_is_fresh(entry, now_secs)
 }
@@ -221,6 +222,78 @@ pub(super) async fn ensure_codex_thread_handle(
     ));
     threads.insert(entry.name.clone(), Arc::clone(&handle));
     Ok(handle)
+}
+
+/// Close the daemon's connection to a thread. The thread itself stays.
+async fn let_go(ctx: &Ctx, name: &str) {
+    let held = ctx.codex_threads.lock().await.remove(name);
+    if let Some(held) = held {
+        held.shutdown().await.ok();
+    }
+}
+
+/// Open a quiet or stopped thread again under the limits its row records. It
+/// starts no turn. A thread that had the profile and does not get it back is
+/// let go, so no turn of fno runs there without it.
+pub(super) async fn reopen_codex_thread(
+    ctx: &Ctx,
+    entry: &RegistryEntry,
+) -> Result<CodexThreadHandle, String> {
+    let session_id = entry.harness_session_id.as_deref().unwrap_or_default();
+    let bounded = !crate::codex_posture::entry_posture_is_full_access(entry)
+        && (entry.turn_policy_source.as_deref() == Some(crate::codex_profile::IN_ROW)
+            || crate::codex_inject::had_profile(session_id).await);
+    let handle = ensure_codex_thread_handle(ctx, entry).await?;
+    if bounded && !handle.had_profile_at_load() {
+        let_go(ctx, &entry.name).await;
+        return Err(format!(
+            "codex thread '{}' did not get its recorded limits back ({})",
+            entry.name,
+            crate::codex_inject::NO_PROFILE
+        ));
+    }
+    let name = entry.name.clone();
+    let _ = update_registry_offloaded(ctx.home.registry_json(), move |registry| {
+        if let Some(row) = registry.find_mut(&name) {
+            row.mark_opened();
+        }
+    })
+    .await;
+    Ok(handle)
+}
+
+/// Mail asks for this when a thread has its profile no longer. The answer says
+/// only that the thread is open: the sender delivers the mail itself.
+pub(super) async fn handle_reopen_thread(ctx: &Ctx, req: &Request) -> Response {
+    let Some(session_id) = req.params.pointer("/session_id").and_then(Value::as_str) else {
+        return Response::err(req.id, ErrorCode::InvalidParams, "missing `session_id`");
+    };
+    let registry = match load_registry_offloaded(ctx.home.registry_json()).await {
+        Ok(registry) => registry,
+        Err(error) => return registry_read_failed(req.id, error),
+    };
+    let Some(entry) = registry
+        .find_by_session("codex", session_id)
+        .filter(|entry| is_codex_thread_entry(entry))
+    else {
+        let why = format!("no hosted Codex thread has the session {session_id}");
+        return Response::err(req.id, ErrorCode::AgentNotFound, why);
+    };
+    let refuse = |why: String| Response::err(req.id, ErrorCode::InvalidStatus, why);
+    if entry.is_stopped_on_purpose() {
+        return refuse(format!("agent {} was stopped", entry.name));
+    }
+    // A connection from before the change does not know the current setting.
+    let hosted = live_handle(&ctx.codex_threads.lock().await, &entry.name);
+    if hosted.is_some_and(|handle| handle.current_turn_id().is_some()) {
+        return refuse(format!("agent {} has a turn running", entry.name));
+    }
+    let_go(ctx, &entry.name).await;
+    if let Err(error) = reopen_codex_thread(ctx, entry).await {
+        return refuse(error);
+    }
+    crate::codex_inject::wait_for_saved_profile(session_id).await;
+    Response::ok(req.id, json!({"reopened": true}))
 }
 
 /// Reconnect to Codex threads after daemon startup. Recovery first selects

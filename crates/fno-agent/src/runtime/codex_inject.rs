@@ -1404,6 +1404,9 @@ pub async fn deliver_state_via_codex_daemon(
     text: &str,
 ) -> fno_mail::state::DeliveryState {
     use fno_mail::state::{DeliveryState, Parked};
+    if let Ok(Some(ThreadRecord { stopped: true, .. })) = recorded_thread(thread_id).await {
+        return DeliveryState::failed(STOPPED);
+    }
     let rollout = crate::codex_store::codex_rollout_path(None, thread_id);
     let baseline = rollout
         .as_ref()
@@ -2000,6 +2003,8 @@ struct ThreadRecord {
     typed_roots: Vec<String>,
     /// The thread ran under the bounded profile, now or earlier.
     had_profile: bool,
+    /// Someone stopped the worker, and nothing opened it since.
+    stopped: bool,
 }
 
 /// The row for `thread_id`. A `None` home (tests, stray callers) and a row miss
@@ -2023,6 +2028,7 @@ async fn recorded_thread(thread_id: &str) -> Result<Option<ThreadRecord>, &'stat
                 .map(|carry| carry.add_dirs)
                 .unwrap_or_default(),
             had_profile: entry.turn_policy_source.as_deref() == Some(crate::codex_profile::IN_ROW),
+            stopped: entry.is_stopped_on_purpose(),
         }))
     })
     .await
@@ -2150,6 +2156,12 @@ const ROW_UNREAD: &str = "registry-unread";
 /// The turn went out and no answer came back, so it may be running.
 const TURN_UNACKED: &str = "turn-start-unacked";
 
+/// Someone stopped the worker, so mail starts no turn there.
+pub(crate) const STOPPED: &str = "worker-stopped";
+
+/// The thread lost the profile, and fno could not open it again with it.
+pub(crate) const NOT_REOPENED: &str = "thread-not-reopened";
+
 /// Whether a delivery failed on a thread that codex has. Its mail waits. It is
 /// not an unknown session.
 pub(crate) fn thread_waits(reason: &str) -> bool {
@@ -2157,6 +2169,8 @@ pub(crate) fn thread_waits(reason: &str) -> bool {
         NO_SANDBOX_ANSWER,
         NO_FOLDER,
         NO_PROFILE,
+        STOPPED,
+        NOT_REOPENED,
         ROW_UNREAD,
         TURN_UNACKED,
     ];
@@ -2273,6 +2287,24 @@ async fn ask_profile(
     } else {
         NO_SANDBOX_ANSWER
     })
+}
+
+/// Whether the rollout shows that the thread had the bounded profile.
+pub(crate) async fn had_profile(thread_id: &str) -> bool {
+    let last = last_rollout_turn(thread_id).await;
+    last.fenced || last.dropped
+}
+
+/// The next send reads the setting of a resume from the rollout, and codex
+/// writes it there after its answer. Waits for that line, two seconds at most.
+pub(crate) async fn wait_for_saved_profile(thread_id: &str) {
+    for _ in 0..20 {
+        let last = last_rollout_turn(thread_id).await;
+        if last.fenced || !(last.found || last.dropped) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// The config that lets the server load `thread_id` when it holds it no

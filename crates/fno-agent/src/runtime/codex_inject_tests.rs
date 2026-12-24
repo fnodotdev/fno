@@ -972,6 +972,7 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
         granted_roots: Vec::new(),
         typed_roots: Vec::new(),
         had_profile,
+        stopped: false,
     };
     revived.replace(Vec::new());
     save("thread-plain", none.clone());
@@ -1057,6 +1058,20 @@ async fn a_thread_with_no_turn_gets_mail_only_under_its_profile() {
         assert_eq!(turn.is_some(), sent.is_ok());
         assert!(turn.is_none_or(|turn| turn.get("sandboxPolicy").is_none()));
     }
+    // Someone stopped the worker. Its mail starts no turn, by any route.
+    crate::state::update_registry(&registry, |registry| {
+        let row = registry.entries.first_mut().expect("the row");
+        row.status = crate::AgentStatus::Exited;
+        crate::state::record_stop(row, "stop-command", None);
+    })
+    .unwrap();
+    let daemon = crate::codex_fake_daemon::FakeDaemon::start(crate::codex_fake_daemon::Behavior {
+        thread_id: "thread-new".to_string(),
+        ..crate::codex_fake_daemon::Behavior::quick()
+    });
+    let sent = deliver_state_via_codex_daemon("thread-new", "hello").await;
+    assert_eq!(sent, fno_mail::state::DeliveryState::failed(STOPPED));
+    assert!(daemon.received().is_empty(), "nothing reached the server");
 }
 
 /// A newest `turn_context` whose policy is unreadable stops the rollout
