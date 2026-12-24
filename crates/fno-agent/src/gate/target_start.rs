@@ -1348,7 +1348,7 @@ fn rebind_manifest_content_for_successor(
     predecessor: &str,
     successor: &str,
     legacy: &str,
-    pid: u32,
+    pid: Option<u32>,
     started: &str,
 ) -> Option<String> {
     if crate::hook::stop::first_raw_field(content, &["harness_session_id"]).as_deref()
@@ -1366,7 +1366,10 @@ fn rebind_manifest_content_for_successor(
         (other, "null".to_string()),
         ("harness_session_id", successor.to_string()),
         (legacy, successor.to_string()),
-        ("owner_pid", pid.to_string()),
+        (
+            "owner_pid",
+            pid.map_or_else(|| "null".to_string(), |pid| pid.to_string()),
+        ),
         ("owner_started_at", started.to_string()),
         (
             "target_claim_holder",
@@ -1397,6 +1400,38 @@ fn rebind_manifest_content_for_successor(
     Some(out)
 }
 
+/// Take this worker's own launch-window claim under its session holder, so
+/// the claim and the rebound manifest name one owner. True when the claim
+/// moved. A refused swap leaves both as they were, and says why.
+fn adopt_launch_claim(node: &str, record: Option<&crate::claims::ClaimRecord>) -> bool {
+    let Some(launch) = record
+        .map(|r| r.holder.as_str())
+        .filter(|holder| holder.starts_with(crate::claim_commands::HANDOVER_HOLDER_PREFIX))
+    else {
+        return false;
+    };
+    let holder = session_holder();
+    let Some(session) = holder
+        .as_deref()
+        .and_then(|holder| holder.strip_prefix("target-session:"))
+    else {
+        eprintln!("target start: claim {launch} kept: this session's identity is not proven");
+        return false;
+    };
+    let (pid, _) = crate::spawn_context::session_identity_ambient(std::process::id());
+    let key = format!("node:{node}");
+    match crate::claim_cli::acquire::adopt_handover(&key, launch, session, pid, claim_ttl_ms()) {
+        Ok(()) => true,
+        Err(reason) => {
+            eprintln!("target start: claim {launch} kept: {reason}");
+            false
+        }
+    }
+}
+
+/// Point the manifest at this session. `owner_pid` is `null` for a session
+/// with no durable pid: a dead predecessor's number can be reused, and a
+/// reader takes any live number as proof of life.
 fn rebind_manifest_for_successor(manifest: &Path, node: &str) {
     let Some(holder) = session_holder() else {
         return;
@@ -1433,10 +1468,6 @@ fn rebind_manifest_for_successor(manifest: &Path, node: &str) {
             eprintln!("target start: successor rebind skipped: unsupported harness identity");
             return;
         }
-    };
-    let Some(pid) = pid else {
-        eprintln!("target start: successor rebind skipped: no durable owner pid");
-        return;
     };
     let result = std::fs::read_to_string(manifest).and_then(|content| {
         let Some(out) = rebind_manifest_content_for_successor(
@@ -1594,6 +1625,12 @@ fn bind_worktree(
         }
     }
     if verdict == "ours" {
+        let (state_word, claim_info) = if adopt_launch_claim(node, claim_info.as_ref()) {
+            let (_, state_word, claim_info) = classify_node_claim(node);
+            (state_word, claim_info)
+        } else {
+            (state_word, claim_info)
+        };
         rebind_manifest_for_successor(&manifest, node);
         let holder = claim_info
             .as_ref()
@@ -2465,6 +2502,11 @@ fn start_codex_native(
             }
         }
         if verdict == "ours" {
+            let info = if adopt_launch_claim(node, info.as_ref()) {
+                classify_node_claim(node).2
+            } else {
+                info
+            };
             rebind_manifest_for_successor(&manifest, node);
             let holder = info
                 .as_ref()
