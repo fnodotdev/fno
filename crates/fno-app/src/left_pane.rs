@@ -431,7 +431,15 @@ pub fn rows(
         );
     } else {
         push_workspaces(
-            &mut out, layout, &agents, &used, folds, now_secs, streamed, launched,
+            &mut out,
+            layout,
+            &agents,
+            &used,
+            folds,
+            now_secs,
+            streamed,
+            launched,
+            watched_host,
         );
     }
 
@@ -454,6 +462,7 @@ fn push_workspaces(
     now_secs: u64,
     streamed: Option<&str>,
     launched: Option<(&str, &str)>,
+    watched_host: Option<&str>,
 ) {
     for s in &layout.squads {
         let squad_agents: Vec<&AgentRow> = agents
@@ -2164,7 +2173,7 @@ mod tests {
             agents,
             ..Layout::default()
         };
-        let rows = rows(
+        let local_rows = rows(
             &layout,
             &Board::default(),
             100,
@@ -2175,7 +2184,7 @@ mod tests {
             None,
         );
         // The sideline's default Status sort: blocked, then working, then idle.
-        let names: Vec<&str> = rows
+        let names: Vec<&str> = local_rows
             .iter()
             .filter_map(|r| match r {
                 Row::Item {
@@ -2188,7 +2197,7 @@ mod tests {
             .collect();
         assert_eq!(names, ["stuck", "busy", "idle"]);
         assert!(matches!(
-            rows.get(1),
+            local_rows.get(1),
             Some(Row::Workspace {
                 id: 7,
                 active: true,
@@ -2203,7 +2212,7 @@ mod tests {
             ]
         ));
         // One cursor: the focused agent.
-        let cursors = rows
+        let cursors = local_rows
             .iter()
             .filter(|r| {
                 matches!(
