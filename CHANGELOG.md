@@ -27,6 +27,7 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 ### Fixed
 
+* One Claude session row with no id no longer stops revival, removal and cleanup for good. fno names such a row by its session id when it has one. Without one, the row holds these jobs back only while its process is alive. A warning names the row and its account. Before, a row like this in the main account was dropped without a word, so a live session could read as gone.
 * The automatic WIP commit at the end of a session leaves out build and package folders. It takes at most 500 new files and 20 MB. One such commit held 14,331 files of a cargo home. The files stay on disk, and the commit message counts them.
 * Every line a daemon arm types into a session now starts with the sender and mail id header. `fno agent session resume --from-name` adds it, and so do the codex wakes and the fleet all-clear.
 * A daemon wake that falls back to `resume` now starts with the sender and mail id header. It landed as bare text and read as words the user typed. A wake for a withdrawn question carries the closer's reason. A session whose node is done gets no wake.

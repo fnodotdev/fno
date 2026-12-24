@@ -1912,12 +1912,7 @@ pub fn occupied_trees(
         .filter_map(|(tree, holders)| (!holders.sessions.is_empty()).then_some(tree))
         .collect();
     let rows = match roster {
-        crate::claude_roster::ClaudeAgentsSnapshot::Known { rows, warnings } => {
-            if !warnings.is_empty() {
-                return Err("roster-unread");
-            }
-            rows
-        }
+        crate::claude_roster::ClaudeAgentsSnapshot::Known { rows, .. } => rows,
         crate::claude_roster::ClaudeAgentsSnapshot::Unknown { .. } => return Err("roster-unread"),
     };
     let phys_trees: Vec<PathBuf> = trees.iter().map(|tree| phys(tree)).collect();
