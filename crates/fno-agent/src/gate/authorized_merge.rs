@@ -1562,16 +1562,12 @@ pub(crate) fn preview_walk_with<P: Probes>(
     // (9) the CI verdict gate, same precondition as the effect path.
     if checks.verdict == "red" {
         let word = ci_blocker_word(&checks.verdict, request.supplied_counts.as_ref());
-        let detail = format!("checks are {}; a red head never merges", checks.verdict);
-        if checks.verdict == "red" && request.authority.as_deref() == Some("durable_grant") {
+        if request.authority.as_deref() == Some("durable_grant") {
             // The durable-grant lane holds on red (a working session pushes
             // fixes); the interactive lane refuses. Class follows the lane.
-            blockers.push(Blocker::held(
-                word.as_str(),
-                "checks are red; the healer or the worker owns the next push",
-            ));
+            blockers.push(Blocker::held(word.as_str(), RED_CI_HELD_DETAIL));
         } else {
-            blockers.push(Blocker::refused(word.as_str(), detail));
+            blockers.push(Blocker::refused(word.as_str(), RED_CI_REFUSED_DETAIL));
         }
     }
 
@@ -1770,16 +1766,22 @@ fn process_warnings<P: Probes>(
     (warnings, holds)
 }
 
+/// The one place both red-CI detail strings live, so a test can pin
+/// pr.md's quoted prose against them instead of restating them blind.
+pub(crate) const RED_CI_HELD_DETAIL: &str =
+    "checks are red; the healer or the worker owns the next push";
+pub(crate) const RED_CI_REFUSED_DETAIL: &str = "checks are red; a red head never merges";
+
 /// The refusal for a red head. The durable-grant lane holds (a working
 /// session pushes the fix); every other lane fails.
 fn red_checks_outcome(request: &Request) -> Outcome {
     match request.authority.as_deref() {
         Some("durable_grant") => Outcome::Held {
-            reason: "checks are red; the healer or the worker owns the next push".to_string(),
+            reason: RED_CI_HELD_DETAIL.to_string(),
             warnings: Vec::new(),
         },
         _ => Outcome::Failed {
-            reason: "checks are red; a red head never merges".to_string(),
+            reason: RED_CI_REFUSED_DETAIL.to_string(),
             warnings: Vec::new(),
         },
     }
