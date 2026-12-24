@@ -270,76 +270,42 @@ pub(crate) fn lead_of(session: &str) -> Option<String> {
 /// Read again at the moment of the start: the list this session came from is
 /// seconds old. A source that cannot be read holds.
 fn hold(home: &AgentsHome, want: &Want, now_s: f64) -> Option<String> {
-    hold_with(
-        want,
-        &HoldReads {
-            last_turn: &|want| {
-                tail_facts(&want.session, &want.cwd, "claude", TAIL_RECORDS)
-                    .map(|facts| facts.last_event_epoch)
-            },
-            row: &|session| registry_row(home, session),
-            typed: &|row| crate::attended::typed_within(home, row, TYPED_WINDOW_S),
-            park: &|session| {
-                crate::park_sweep::current_parks(home, (now_s * 1000.0) as i64).map(|parks| {
-                    parks
-                        .into_iter()
-                        .find(|park| park.session_id == session)
-                        .map(|park| park.on)
-                })
-            },
-            halt: &|row, want| {
-                let subject = crate::fleet_incident::Subject {
-                    session_ids: vec![want.session.clone()],
-                    node: row.node.clone(),
-                    territory: None,
-                    cwd: Path::new(&want.cwd),
-                };
-                ["loops", "spawns"].into_iter().find(|scope| {
-                    crate::fleet_incident::verdict_for_subject_at(home, scope, &subject)
-                        .holds(scope)
-                })
-            },
-            node: &node_hold,
-        },
-    )
-}
-
-/// The reads [`hold`] makes, in its order. `last_turn` is `None` when the
-/// transcript is unreadable.
-pub(crate) struct HoldReads<'a> {
-    pub(crate) last_turn: &'a dyn Fn(&Want) -> Option<Option<f64>>,
-    pub(crate) row: &'a dyn Fn(&str) -> Option<RegistryEntry>,
-    pub(crate) typed: &'a dyn Fn(&RegistryEntry) -> Option<i64>,
-    pub(crate) park: &'a dyn Fn(&str) -> Result<Option<String>, crate::park_sweep::SweepError>,
-    pub(crate) halt: &'a dyn Fn(&RegistryEntry, &Want) -> Option<&'static str>,
-    pub(crate) node: &'a dyn Fn(&str) -> Option<String>,
-}
-
-pub(crate) fn hold_with(want: &Want, reads: &HoldReads) -> Option<String> {
-    let Some(last_turn) = (reads.last_turn)(want) else {
+    let facts = tail_facts(&want.session, &want.cwd, "claude", TAIL_RECORDS);
+    let Some(facts) = facts else {
         return Some("its transcript is unreadable".into());
     };
-    if last_turn != want.last_turn {
+    if facts.last_event_epoch != want.last_turn {
         return Some("a new turn landed".into());
     }
-    let Some(row) = (reads.row)(&want.session) else {
+    let Some(row) = registry_row(home, &want.session) else {
         return Some("no registry row".into());
     };
-    if let Some(age) = (reads.typed)(&row) {
+    if let Some(age) = crate::attended::typed_within(home, &row, TYPED_WINDOW_S) {
         return Some(format!("a person typed {age}s ago"));
     }
-    match (reads.park)(&want.session) {
+    match crate::park_sweep::current_parks(home, (now_s * 1000.0) as i64) {
         Err(error) => return Some(format!("parks unreadable: {error}")),
-        Ok(Some(on)) => return Some(format!("parked on {on}")),
-        Ok(None) => {}
+        Ok(parks) => {
+            if let Some(park) = parks.iter().find(|park| park.session_id == want.session) {
+                return Some(format!("parked on {}", park.on));
+            }
+        }
     }
-    if let Some(scope) = (reads.halt)(&row, want) {
-        return Some(format!("a halt holds {scope}"));
+    let subject = crate::fleet_incident::Subject {
+        session_ids: vec![want.session.clone()],
+        node: row.node.clone(),
+        territory: None,
+        cwd: Path::new(&want.cwd),
+    };
+    for scope in ["loops", "spawns"] {
+        if crate::fleet_incident::verdict_for_subject_at(home, scope, &subject).holds(scope) {
+            return Some(format!("a halt holds {scope}"));
+        }
     }
     row.node
         .as_deref()
         .filter(|node| !node.is_empty())
-        .and_then(|node| (reads.node)(node))
+        .and_then(node_hold)
 }
 
 fn node_hold(node: &str) -> Option<String> {

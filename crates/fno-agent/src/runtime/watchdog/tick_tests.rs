@@ -26,11 +26,13 @@ fn skip(sessions: &Value) -> (&str, &str) {
     (text("skip_reason"), text("detail"))
 }
 
-/// A roster read that hangs is cut at the lanes' clock, and the report still
-/// gets its floor less the tail.
+/// One pass is bounded twice. In time: a roster read that hangs is cut at the
+/// lanes' clock, one that fails ends the lanes at once, and too little time for
+/// a probe starts no lane; the report keeps its share in each case. In acts:
+/// the Codex lane adopts at most the cap, across every root.
 #[test]
-fn a_hung_session_lane_still_leaves_the_report_its_floor() {
-    let done = pass(
+fn one_pass_leaves_the_report_its_time_and_adopts_at_most_the_cap() {
+    let hung = pass(
         &clock(2.0),
         FLOORS,
         |_| {
@@ -39,55 +41,39 @@ fn a_hung_session_lane_still_leaves_the_report_its_floor() {
         },
         left,
     );
-    let (reason, detail) = skip(&done.sessions);
+    let (reason, detail) = skip(&hung.sessions);
     assert_eq!(reason, "budget_spent");
     assert!(detail.contains("did not finish"), "{detail}");
-    assert!(done.report > 0.5, "the report got {:.2}s", done.report);
-}
+    assert!(hung.report > 0.5, "a hung lane left {:.2}s", hung.report);
 
-/// A roster read that fails ends the lanes at once: the report gets the rest of
-/// the pass, and the row names a fault, not a spent budget.
-#[test]
-fn a_failed_roster_read_still_leaves_the_report_its_time() {
-    let done = pass(
-        &clock(2.0),
-        FLOORS,
-        |_| panic!("the roster read failed"),
-        left,
-    );
+    let failed = pass(&clock(2.0), FLOORS, |_| panic!("roster read failed"), left);
     assert_eq!(
-        skip(&done.sessions),
+        skip(&failed.sessions),
         (
             "sweep_failed",
             "the session lanes stopped without an answer"
         )
     );
-    assert!(done.report > 1.2, "the report got {:.2}s", done.report);
-}
+    assert!(
+        failed.report > 1.2,
+        "a failed lane left {:.2}s",
+        failed.report
+    );
 
-/// With less than a roster probe left for the lanes, they do not start; only the
-/// report runs.
-#[test]
-fn under_the_roster_floor_only_the_report_runs() {
-    let floors = Floors {
+    let short = Floors {
         roster: 5.0,
         ..FLOORS
     };
-    let done = pass(
-        &clock(2.0),
-        floors,
-        |_| panic!("the lanes must not start"),
-        left,
-    );
-    let (reason, detail) = skip(&done.sessions);
+    let starved = pass(&clock(2.0), short, |_| panic!("no lane may start"), left);
+    let (reason, detail) = skip(&starved.sessions);
     assert_eq!(reason, "budget_spent");
     assert!(detail.contains("roster probe"), "{detail}");
-    assert!(done.report > 1.2, "the report got {:.2}s", done.report);
-}
+    assert!(
+        starved.report > 1.2,
+        "a skipped lane left {:.2}s",
+        starved.report
+    );
 
-/// One pass adopts at most the cap, across every root.
-#[test]
-fn a_pass_adopts_at_most_the_cap() {
     let allow = adoption_allowance(3);
     let tries: Vec<bool> = (0..5).map(|_| allow()).collect();
     assert_eq!(tries, vec![true, true, true, false, false]);
