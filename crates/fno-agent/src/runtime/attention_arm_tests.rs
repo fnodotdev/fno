@@ -317,6 +317,9 @@ fn the_bounce_names_the_amend_door_that_works() {
     assert_eq!(deferred, 0);
     assert_eq!(bodies.len(), 1);
     let body = bodies.pop().expect("one bounce body");
+    let args = bounce_args("worker-1", &body);
+    let automatic = args.windows(2).any(|w| w == ["--origin", "scheduler"]);
+    assert!(automatic, "a pause must hold it: {args:?}");
     assert!(
         body.contains("amends the open question in place"),
         "the mail names the amend door: {}",
