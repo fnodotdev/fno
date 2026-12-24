@@ -175,13 +175,23 @@ fn records_outside_the_window_are_not_counted_but_are_remembered() {
         }
         hook
     };
+    let mut loaded = claude_body("lead");
+    if let Some(fields) = loaded.as_object_mut() {
+        fields.insert("timestamp".into(), json!("2026-12-09T09:00:00.000Z"));
+    }
     let records = vec![
+        loaded,
         at("2026-12-09T10:00:00.000Z"),
         at("2026-12-20T10:00:00.000Z"),
         at("2026-12-25T10:00:00.000Z"),
     ];
     let session = read(records, Dialect::Claude);
     let (first, repeats) = tally(&session, Part::Rules);
+    assert!(
+        session.skills.contains("lead"),
+        "loaded before, still a lead"
+    );
+    assert!(session.skill_text.is_empty(), "its text came before");
     assert_eq!(first, 0, "the rule was shown before the window opened");
     assert_eq!(
         repeats,
@@ -214,7 +224,7 @@ fn the_report_says_unknown_and_never_prints_a_message() {
     );
     // The only target session had a compaction, so its skill text has no median.
     assert!(
-        text.contains("0 session(s) with no compaction: median unknown"),
+        text.contains("0 session(s) that loaded it here with no compaction: median unknown"),
         "{text}"
     );
 

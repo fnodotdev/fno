@@ -243,6 +243,8 @@ struct Session {
     /// The `inform` rules on prompts, the ones a session filter may drop.
     /// None where the harness does not say which event carried a rule.
     prompt_inform: Option<Tally>,
+    /// What the session loaded and opened up to the end of the window, also
+    /// before it began: a lead that runs for weeks is still a lead.
     skills: BTreeSet<String>,
     skill_text: BTreeMap<String, u64>,
     opened: BTreeSet<(String, String)>,
@@ -250,6 +252,8 @@ struct Session {
     reads: HashMap<String, SkillRead>,
     answered: HashSet<String>,
     in_window: bool,
+    /// Past the end of the window.
+    over: bool,
 }
 
 static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
@@ -310,7 +314,8 @@ impl Session {
     /// record before it.
     fn step(&mut self, at: Option<&str>, window: &Window) {
         if let Some(at) = at {
-            self.in_window = (window.since.as_str()..=window.until.as_str()).contains(&at);
+            self.over = at > window.until.as_str();
+            self.in_window = !self.over && at >= window.since.as_str();
         }
         self.active |= self.in_window;
     }
@@ -329,7 +334,7 @@ impl Session {
 
     fn skill_body(&mut self, skill: String, text: &str) {
         self.skill_text(Part::Entry, &skill, &skill, text.chars().count());
-        if self.in_window {
+        if !self.over {
             self.skills.insert(skill);
         }
     }
@@ -340,7 +345,7 @@ impl Session {
         if !self.answered.insert(id.to_string()) {
             return None;
         }
-        if self.in_window {
+        if !self.over {
             self.opened.extend(read.references.iter().cloned());
         }
         if read.installed {
@@ -507,7 +512,7 @@ impl Session {
                 let Some(output) = &item.output else { return };
                 // Codex has no skill call: opening the file is the load.
                 let entry = self.answer(id, output).filter(|r| r.installed);
-                if let Some(skill) = entry.and_then(|r| r.entry).filter(|_| self.in_window) {
+                if let Some(skill) = entry.and_then(|r| r.entry).filter(|_| !self.over) {
                     self.skills.insert(skill);
                 }
             }
@@ -682,8 +687,9 @@ struct TaskReport {
     parts: BTreeMap<&'static str, PartReport>,
     /// None is unknown: the harness does not name the event of a rule.
     inform_rules_at_prompts: Option<PartReport>,
-    /// The two skill text figures cover sessions with no compaction.
-    sessions_without_compaction: usize,
+    /// The two skill text figures cover sessions that loaded the skill inside
+    /// the window and had no compaction.
+    sessions_with_whole_text: usize,
     own_skill_text: Option<Spread>,
     all_skill_text: Option<Spread>,
     reached_ship: usize,
@@ -694,7 +700,11 @@ struct TaskReport {
 
 impl TaskReport {
     fn of(task: &'static str, sessions: &[&Session]) -> Self {
-        let whole = || sessions.iter().filter(|s| s.compactions == 0);
+        let whole = || {
+            sessions
+                .iter()
+                .filter(|s| s.compactions == 0 && s.skill_text.contains_key(task))
+        };
         let shipped: Vec<&&Session> = sessions
             .iter()
             .filter(|s| s.skills.contains("ship"))
@@ -720,7 +730,7 @@ impl TaskReport {
                 })
                 .collect(),
             inform_rules_at_prompts: inform.map(|t| PartReport::of(t.into_iter())),
-            sessions_without_compaction: whole().count(),
+            sessions_with_whole_text: whole().count(),
             own_skill_text: spread(
                 whole().map(|s| s.skill_text.get(task).copied().unwrap_or_default()),
             ),
@@ -880,8 +890,8 @@ fn task_lines(task: &TaskReport) -> Vec<String> {
     });
     for (label, text) in [("own", task.own_skill_text), ("all", task.all_skill_text)] {
         lines.push(format!(
-            "    {label} skill text, {} session(s) with no compaction: median {}, p90 {}",
-            task.sessions_without_compaction,
+            "    {label} skill text, {} session(s) that loaded it here with no compaction: median {}, p90 {}",
+            task.sessions_with_whole_text,
             or_unknown(text.map(|t| t.median)),
             or_unknown(text.map(|t| t.p90)),
         ));

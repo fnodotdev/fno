@@ -471,7 +471,7 @@ Use `--until` to repeat an older count, or to compare the days before a change w
 
 **Repeats.** A repeat is text that the session already had since its last compaction. Rules and reminders compare line by line. `inform at prompts` is the share of rules that a session filter is free to drop. Codex does not record which event carried a rule, so its line reads `unknown`.
 
-**Groups.** The report covers main sessions that loaded `lead`, `target`, `review` or `blueprint`. One session can be in two groups. A session that loaded `lead` never counts as a target session. The skill text medians use sessions with no compaction.
+**Groups.** The report covers main sessions that loaded `lead`, `target`, `review` or `blueprint`. One session can be in two groups. A session that loaded `lead` never counts as a target session. A session keeps the skills it loaded before the window, so a lead that runs for weeks still counts as a lead. Only characters inside the window count. The skill text medians use sessions that loaded the skill inside the window and had no compaction.
 
 **What does not count.** A result that a transcript holds twice counts once. The freshness check on a skill file shows none of its text, so it is left out. Text with no figure prints `unknown`, never 0. The last line names what the report cannot see, such as cost and the sessions of other harnesses.
 
