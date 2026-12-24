@@ -2153,6 +2153,41 @@ pub fn count_session_rows(
         .map_err(|e| EventStoreError::sql(e))
 }
 
+/// The count of committed rows whose type ends with `suffix` at or after
+/// `since_ms`, rejected rows included, or `None` when no store with an
+/// events table answers (the caller keeps its text read). The
+/// `events_type_ts` covering index answers it without reading one `line`,
+/// so a multi-gigabyte store costs milliseconds. Lines the sync has not yet
+/// taken are not counted; the next read after the sync counts them.
+pub fn count_type_suffix_since(
+    journal: &Path,
+    suffix: &str,
+    since_ms: i64,
+) -> Result<Option<u64>, EventStoreError> {
+    let store = store_path(journal);
+    if !store.is_file() {
+        return Ok(None);
+    }
+    let conn = open_read(&store)?;
+    if !store_has_events(&conn)? {
+        return Ok(None);
+    }
+    let escaped: String = suffix
+        .chars()
+        .flat_map(|c| match c {
+            '\\' | '%' | '_' => vec!['\\', c],
+            _ => vec![c],
+        })
+        .collect();
+    conn.query_row(
+        "SELECT COUNT(*) FROM events WHERE type LIKE ? ESCAPE '\\' AND ts_ms >= ?",
+        params![format!("%{escaped}"), since_ms],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| Some(n.max(0) as u64))
+    .map_err(|e| EventStoreError::sql_at(&store, e))
+}
+
 /// The newest `limit` committed, accepted lines of one type set for one
 /// session, oldest first, or an empty vec when the store is absent. The stop
 /// fire's streak walks them newest first; the bounded newest window is what

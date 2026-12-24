@@ -411,12 +411,30 @@ pub(crate) fn merged_nodes(notes: &mut Vec<String>) -> Vec<MergedNode> {
 }
 
 /// Guard refusals in the window: events whose type ends `_refused`, read
-/// through the same journals the lead history read takes.
+/// through the same journals the lead history read takes. A store answers
+/// from its type index; the text read below serves only a journal with no
+/// store, since reading every row of a gigabyte store outran the beat's
+/// reader deadline.
 fn refusal_count(window: &Window, journals: &[PathBuf], notes: &mut Vec<String>) -> usize {
     let mut count = 0usize;
     for journal in journals {
+        match crate::event_store::count_type_suffix_since(
+            journal,
+            "_refused",
+            window.start.timestamp_millis(),
+        ) {
+            Ok(Some(n)) => {
+                count += n as usize;
+                continue;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                notes.push(format!("refusal count unreadable: {e}"));
+                continue;
+            }
+        }
         let raw = match crate::event_store::journal_text_checked(
-            &journal,
+            journal,
             &crate::event_store::EventQuery::of_types(&[]),
         ) {
             Ok(raw) => raw,
@@ -435,7 +453,6 @@ fn refusal_count(window: &Window, journals: &[PathBuf], notes: &mut Vec<String>)
             }
         }
     }
-    let _ = notes;
     count
 }
 
@@ -460,8 +477,7 @@ pub(crate) fn revert_rows(
                 &since,
                 "--grep",
                 "This reverts commit",
-                "--format",
-                "%H %cI",
+                "--format=%H %cI",
             ])
             // Both streams pipe: wait_with_output only collects what is
             // piped, an inherited stderr would leak git's fatal lines into
