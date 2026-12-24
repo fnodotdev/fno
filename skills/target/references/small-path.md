@@ -1,19 +1,19 @@
 # The short path
 
-**Load when:** the start receipt prints `path: small`. This file stands in for the Phase loads table. The hooks, the claim, the review and the stop gate are the same as on the full path.
+This file stands in for the Phase loads table. The hooks, the claim, the review and the stop gate are the same as on the full path. If the start receipt prints `path: small`, load it.
 
 ## The steps
 
 1. Call EnterWorktree with the receipt's `worktree:` path. A shell `cd` does not last. When the user typed `--no-merge`, the start command must have carried it.
 2. Follow the receipt's `owed:` and `next:`. Measure each premise first. Its verdict goes under `## Premises` in the plan. With no plan, it goes on the node with `fno backlog note`.
 3. Build. Load `fno:tdd` before you change behavior. Stage files by name.
-4. Check: `cargo fmt --check` for Rust, `bash scripts/ci/check-file-budget.sh` where the repo has it, `fno doctor lint style` on changed markdown, and `fno do docs surface --diff-base origin/main`. The receipt's `tests:` line says where the tests run.
+4. For Rust, run `cargo fmt --check`. Where the repo has it, run `bash scripts/ci/check-file-budget.sh`. On changed markdown, run `fno doctor lint style`. Then run `fno do docs surface --diff-base origin/main`. The receipt's `tests:` line says where the tests run.
 5. Run `/fno:review medium --comment` on the final local HEAD, in this session, before the PR. A small path does not make the review smaller.
 6. Run `/fno:ship pr create`. The body carries the `Docs:` line. Then read `fno backlog get <node> --field pr_number` and check that it names this PR.
 7. Arm one watcher, as the Target entry says. Read each posted review and its inline comments at first post. Green checks do not clear a finding.
 8. Read `auto_merge_approved` in the manifest. When it is `true`, run `fno do pr merge <n>`, then `fno backlog reconcile`, then promise. When it is `false`, promise once the PR is green and reviewed.
 
-## When to take the full path
+## Cases that go back to the full path
 
 Handing back is not a stop. Stay in this session, with the same claim and worktree. Open the file in the second column, do the third column, and keep going. From then on, use the Phase loads table for each later phase.
 
