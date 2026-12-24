@@ -412,7 +412,26 @@ fi
 # The base is the resolved base BRANCH above, not the upstream - a reviewer
 # worktree tracks the PR branch itself, and diffing against that would read
 # zero lines for every legitimate reviewer at the PR tip.
-reviewed_base_sha="$(run_git merge-base HEAD "origin/${base}" 2>/dev/null || run_git merge-base HEAD "${base}" 2>/dev/null || true)"
+# Prefer the exact range Phase 0's own receipt recorded over re-deriving a
+# merge-base here: on an incremental (second-round) scope the two can
+# diverge - review_read.rs's scope() can start a later round at a prior
+# attested head with a receipt, which this script's plain merge-base never
+# knew about, so the row would record a wider range than the one actually
+# served and hashed. Scoped to code-review, the one reviewer whose Phase 0
+# mandates `fno do review read`: best-effort, and a missing or
+# head-mismatched receipt (declare, peer, an older fno, a Phase 0 that
+# never ran) falls through to the same merge-base computation as always.
+reviewed_base_sha=""
+if [[ "$reviewer" == "code-review" ]]; then
+  receipt_out="$(cd "${repo_root_target:-.}" && "${FNO:-fno}" do review read --receipt 2>/dev/null || true)"
+  receipt_head="$(printf '%s\n' "$receipt_out" | sed -n 's/^head_sha //p')"
+  if [[ -n "$receipt_head" && "$receipt_head" == "$head_sha" ]]; then
+    reviewed_base_sha="$(printf '%s\n' "$receipt_out" | sed -n 's/^base_sha //p')"
+  fi
+fi
+if [[ -z "$reviewed_base_sha" ]]; then
+  reviewed_base_sha="$(run_git merge-base HEAD "origin/${base}" 2>/dev/null || run_git merge-base HEAD "${base}" 2>/dev/null || true)"
+fi
 if [[ -z "$reviewed_base_sha" ]]; then
   # The other DIFF-MEASUREMENT refusal gets the same durable terminal as the
   # empty-diff one below: an attempt that cannot say what it read journals
@@ -648,10 +667,28 @@ if [[ -n "$findings_file" ]]; then
     echo "emit-attestation: findings file not found: $findings_file; no event emitted" >&2
     exit 2
   fi
-  if ! classify_out="$("${FNO:-fno}" do review classify --findings-file "$findings_file" --emit-record)"; then
+  # A fresh round skips the lane's own carry-forward read (fresh.md's own
+  # design, to stay uncontaminated: the reviewer sees no history). The
+  # builder marks a repeat AFTER the fact instead: this session's one
+  # finding-key history read, best-effort - a failing or unrecognized call
+  # leaves an empty file, which classifies with zero repeats, same as
+  # before this existed. Scoped to --fresh: the regular lane's own
+  # carry-forward intentionally keeps counting an unresolved finding every
+  # round until it is fixed or declined, and this must not exempt it.
+  classify_args=(--findings-file "$findings_file" --emit-record)
+  repeat_keys_file=""
+  if [[ "$reviewer_context" == "fresh" ]]; then
+    repeat_keys_file="$(mktemp)"
+    "${FNO:-fno}" do review prior-findings --branch "$branch" --head "$head_sha" \
+      >"$repeat_keys_file" 2>/dev/null || true
+    classify_args+=(--repeat-keys-file "$repeat_keys_file")
+  fi
+  if ! classify_out="$("${FNO:-fno}" do review classify "${classify_args[@]}")"; then
+    [[ -n "$repeat_keys_file" ]] && rm -f "$repeat_keys_file"
     echo "emit-attestation: classify refused the findings file $findings_file; no event emitted" >&2
     exit 2
   fi
+  [[ -n "$repeat_keys_file" ]] && rm -f "$repeat_keys_file"
   if ! findings_json="$(jq -c '
     {findings_blocking, findings_nonblocking, findings, findings_truncated, review_round, dispositions}
     | with_entries(select(.value != null))
