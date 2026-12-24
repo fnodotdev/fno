@@ -20,7 +20,7 @@ pub const PLUGIN_ID: &str = "fno@fno";
 /// The plugin's directory inside a marketplace cache. Named, not a bare
 /// literal: the seam-crossings ratchet reads a bare join of it as a binary
 /// resolver, and this joins a directory.
-const PLUGIN_DIR: &str = "fno";
+pub(super) const PLUGIN_DIR: &str = "fno";
 const RELEASE_SOURCE: &str = "fnodotdev/fno";
 /// The release marketplace is added sparse: Codex clones only the catalog,
 /// and `plugin add` then clones the plugin at the ref the catalog pins.
@@ -430,8 +430,17 @@ fn root_version(want: Want, root: &Path) -> Res<String> {
     }
 }
 
-fn cache_dir(home: &Path, marketplace: &str) -> PathBuf {
+pub(super) fn cache_dir(home: &Path, marketplace: &str) -> PathBuf {
     home.join("plugins").join("cache").join(marketplace)
+}
+
+/// Whether `root` lies inside Codex's plugin cache. Claude writes
+/// `.claude-plugin/types` and `tsconfig.json` into the plugin it loads. Codex
+/// fingerprints its cached bundle, so those writes make it refuse every fno
+/// hook.
+pub(crate) fn in_plugin_cache(root: &Path, codex_home: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    real(root).starts_with(real(&codex_home.join("plugins").join("cache")))
 }
 
 fn version_cache(home: &Path, version: &str) -> PathBuf {
@@ -452,7 +461,7 @@ fn manifest_version(root: &Path) -> Res<String> {
     }
 }
 
-fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(super) fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -513,7 +522,7 @@ pub fn payload_digest(root: &Path) -> Result<String, ConvergeError> {
 
 // --- owned files -------------------------------------------------------------
 
-fn owned_dir(home: &Path) -> PathBuf {
+pub(super) fn owned_dir(home: &Path) -> PathBuf {
     home.join("footnote")
 }
 
@@ -527,7 +536,7 @@ fn receipt_path(home: &Path) -> PathBuf {
 
 /// Write through a sibling temp file and a rename, so a reader never sees
 /// half a file. The temp is removed on failure.
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
     let nanos = std::time::SystemTime::now()

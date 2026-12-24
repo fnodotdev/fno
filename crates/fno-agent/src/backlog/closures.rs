@@ -16,6 +16,18 @@ use crate::backlog::workflows::{
 };
 use crate::graph_store::has_own_plan_work;
 
+/// Each row under its id. A sweep that searched the backlog once per child
+/// spent a second or more a pass on the search.
+fn rows_by_id(entries: &[Value]) -> HashMap<&str, &Value> {
+    let mut by_id = HashMap::new();
+    for e in entries {
+        if let Some(id) = text_at(e, "id") {
+            by_id.entry(id).or_insert(e);
+        }
+    }
+    by_id
+}
+
 /// Open epics (parents) that pass `children_all_closed` - closeable now.
 pub(crate) fn strandable_epic_ids(entries: &[Value]) -> BTreeSet<String> {
     let mut children_by_parent: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
@@ -24,12 +36,7 @@ pub(crate) fn strandable_epic_ids(entries: &[Value]) -> BTreeSet<String> {
             children_by_parent.entry(pid).or_default().push(e);
         }
     }
-    let mut by_id: HashMap<&str, &Value> = HashMap::new();
-    for e in entries {
-        if let Some(id) = text_at(e, "id") {
-            by_id.entry(id).or_insert(e);
-        }
-    }
+    let by_id = rows_by_id(entries);
     let mut out = BTreeSet::new();
     for (pid, kids) in children_by_parent {
         let Some(&parent) = by_id.get(pid) else {
@@ -331,6 +338,7 @@ pub(crate) fn cascade_close_contained(
 /// declared child or holds an unnamed one instead of closing (see
 /// `cascade_close_contained`).
 pub(crate) fn strandable_contained_ids(entries: &[Value]) -> BTreeSet<String> {
+    let by_id = rows_by_id(entries);
     let mut out = BTreeSet::new();
     for e in entries {
         if e.get("completed_at").map(|v| !v.is_null()).unwrap_or(false) {
@@ -339,7 +347,7 @@ pub(crate) fn strandable_contained_ids(entries: &[Value]) -> BTreeSet<String> {
         let Some(owner_id) = text_at(e, "contained_in") else {
             continue;
         };
-        let Some(owner) = entries.iter().find(|r| text_at(r, "id") == Some(owner_id)) else {
+        let Some(&owner) = by_id.get(owner_id) else {
             continue;
         };
         let owner_done = owner
@@ -387,6 +395,7 @@ pub(crate) fn sweep_close_stranded_contained(entries: &mut [Value]) -> Contained
 /// Live non-contained node ids whose DIRECT parent exists and is terminal.
 /// Read-only detector, the parent-axis twin of strandable_contained_ids.
 pub(crate) fn strandable_orphan_ids(entries: &[Value]) -> BTreeSet<String> {
+    let by_id = rows_by_id(entries);
     let mut out = BTreeSet::new();
     for e in entries {
         if !is_live(e) || text_at(e, "contained_in").is_some() {
@@ -395,7 +404,7 @@ pub(crate) fn strandable_orphan_ids(entries: &[Value]) -> BTreeSet<String> {
         let Some(pid) = text_at(e, "parent") else {
             continue;
         };
-        let Some(parent) = entries.iter().find(|r| text_at(r, "id") == Some(pid)) else {
+        let Some(&parent) = by_id.get(pid) else {
             continue;
         };
         let Some(nid) = text_at(e, "id") else {

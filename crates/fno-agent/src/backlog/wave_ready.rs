@@ -454,7 +454,7 @@ fn shell_fno(argv: &[&str], what: &str, secs: u64) -> Option<Vec<u8>> {
 fn claim_state(node: &str, task: &str) -> (Option<bool>, String) {
     let key = format!("task:{node}:{task}");
     let Some(out) = shell_fno(
-        &["agents", "claim", "status", &key, "--json"],
+        &["agent", "claim", "status", &key, "--json"],
         &format!("task claim read for {node}/{task}"),
         15,
     ) else {

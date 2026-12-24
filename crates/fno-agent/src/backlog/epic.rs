@@ -213,15 +213,15 @@ fn distinct_pr_refs(rows: &[&Value]) -> usize {
 // ---------------------------------------------------------------------------
 // Events: the union the child notes read
 // ---------------------------------------------------------------------------
-/// Tolerant JSONL read: a malformed line is skipped, never raised - the
-/// events union is advisory and must not break the table over one corrupt row.
-fn read_jsonl(path: &std::path::Path) -> Vec<Value> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+/// The rows the child notes fold, streaks and receipts alike, from one
+/// journal's store. A line that does not parse is skipped - the events union
+/// is advisory and must not break the table over one corrupt row.
+fn note_events(path: &std::path::Path) -> Vec<Value> {
+    let mut types = RECEIPT_TYPES.to_vec();
+    types.extend(["node_failed", "node_undeferred", "node_closed"]);
+    crate::event_store::journal_text(path, &types)
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
         .collect()
 }
 
@@ -236,7 +236,7 @@ fn epic_events(children: &[&Value]) -> Vec<Value> {
         if !seen_paths.insert(path.display().to_string()) {
             return;
         }
-        for e in read_jsonl(path) {
+        for e in note_events(path) {
             let key = serde_json::to_string(&e).unwrap_or_else(|_| e.to_string());
             if seen_env.insert(key) {
                 out.push(e);
@@ -268,8 +268,9 @@ fn epic_events(children: &[&Value]) -> Vec<Value> {
             })
             .or_else(|| c.get("cwd").and_then(Value::as_str).map(String::from));
         if let Some(root) = root {
-            let journal = std::path::Path::new(&root).join(".fno/events.jsonl");
-            ingest(&journal);
+            let root = std::path::Path::new(&root);
+            ingest(&crate::paths::checkout_journal(root));
+            ingest(&crate::paths::project_journal(root));
         }
     }
     out.sort_by(|a, b| {

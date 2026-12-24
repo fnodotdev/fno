@@ -1,17 +1,27 @@
 use super::*;
 use std::fs;
 
-/// Codex exports its own cached bundle as `CLAUDE_PLUGIN_ROOT`. A claude
-/// worker that loads it writes into it, and Codex then refuses every hook.
+/// The session env and the machine pointer can both name Codex's cached
+/// bundle. A claude worker that loads it writes into it, and Codex then
+/// refuses every hook.
 #[test]
 fn a_root_inside_the_codex_plugin_cache_is_never_a_claude_plugin_root() {
     let tmp = tempfile::tempdir().unwrap();
-    let bundle = tmp.path().join("plugins/cache/fno/fno/0.3.0");
-    let stage = tmp.path().join("plugin-stage/fno");
-    fs::create_dir_all(&bundle).unwrap();
-    fs::create_dir_all(&stage).unwrap();
-    assert!(in_codex_plugin_cache(&bundle, tmp.path()));
-    assert!(!in_codex_plugin_cache(&stage, tmp.path()));
+    let plugin = |rel: &str| {
+        let root = tmp.path().join(rel);
+        fs::create_dir_all(root.join(".claude-plugin")).unwrap();
+        fs::write(root.join(".claude-plugin/plugin.json"), "{}").unwrap();
+        Some(root)
+    };
+    let bundle = plugin("plugins/cache/fno/fno/0.3.0");
+    let stage = plugin("plugin-stage/fno");
+    let pick = |env: &Option<PathBuf>, pointer: &Option<PathBuf>, stage: &Option<PathBuf>| {
+        claude_root_from([env.clone(), pointer.clone(), stage.clone()], tmp.path())
+    };
+    assert_eq!(pick(&bundle, &stage, &None), stage);
+    assert_eq!(pick(&None, &bundle, &stage), stage);
+    assert_eq!(pick(&bundle, &bundle, &None), None);
+    assert_eq!(pick(&Some(tmp.path().join("gone")), &None, &stage), stage);
 }
 
 #[cfg(unix)]

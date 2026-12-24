@@ -10,6 +10,7 @@ fn the_log_lists_live_rulings_by_subject_and_recent_retirements() {
         json!({"decision_id": "d-8c65f3c6", "number": "D3322", "lane": "law",
                    "lifecycle": "live", "subject": "release:fno-app-version",
                    "ts": "2026-11-12T23:48:18Z", "authority_source": "chat_attested",
+                   "proof": "before proof",
                    "scope": "project:fno", "decision": "fno-app has its own version line"}),
         json!({"decision_id": "d-afb64731", "number": "D3310", "lane": "unattributed",
                    "lifecycle": "retracted", "subject": "x-dddd",
@@ -25,7 +26,7 @@ fn the_log_lists_live_rulings_by_subject_and_recent_retirements() {
         text.contains("1 live ruling(s) under 1 subject(s)"),
         "{text}"
     );
-    assert!(text.contains("### release:fno-app-version\n\n- **D3322** 2026-11-12, chat_attested, project:fno: fno-app has its own version line\n"), "{text}");
+    assert!(text.contains("### release:fno-app-version\n\n- **D3322** 2026-11-12, chat_attested (before proof), project:fno: fno-app has its own version line\n"), "{text}");
     assert!(text.contains("- **D3310** 2026-11-12, role, project: fno-app versions in lockstep with fno [retracted]"), "{text}");
     assert!(!text.contains("hold"), "coordination rows stay out");
     assert!(

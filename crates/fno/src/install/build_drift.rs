@@ -84,7 +84,7 @@ pub enum DriftState {
 /// A `None` on either side yields [`DriftState::Unknown`] (fail-safe). Otherwise
 /// any difference in canonical path, mtime, or size is [`DriftState::Drifted`].
 /// Path drift and content drift are both "drifted" -- the remedy
-/// (`fno agent restart`) is the same either way. [`DriftState::DaemonDown`] is
+/// (`fno restart`) is the same either way. [`DriftState::DaemonDown`] is
 /// never produced here; the async wrapper decides it from the status probe.
 pub fn classify(running: Option<&ExeFingerprint>, on_disk: Option<&ExeFingerprint>) -> DriftState {
     match (running, on_disk) {
@@ -165,7 +165,7 @@ pub fn drift_warning(state: &DriftState, pid: Option<u32>) -> Option<String> {
             };
             Some(format!(
                 "fno agent: {who} is an older build than the installed binary; \
-                 run `fno agent restart` to pick up the new build (it restarts \
+                 run `fno restart` to pick up the new build (it restarts \
                  the daemon only and keeps PTY workers)."
             ))
         }
@@ -246,10 +246,7 @@ mod tests {
         // AC1-HP (message half): a Drifted state warns, names the restart command,
         // and weaves in the pid when present.
         let msg = drift_warning(&drift_state(), Some(91627)).expect("warns on drift");
-        assert!(
-            msg.contains("fno agent restart"),
-            "names the remedy command"
-        );
+        assert!(msg.contains("fno restart"), "names the remedy command");
         assert!(msg.contains("build"), "describes a build mismatch");
         assert!(msg.contains("91627"), "names the pid when known");
         assert!(

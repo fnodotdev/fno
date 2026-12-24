@@ -280,8 +280,9 @@ pub(crate) enum HoldVerdict {
 
 /// The PR's dispatch-hold word through the same probe the merge path reads.
 /// The binding facts ride the caller's own PR read when it has one, so the
-/// common path runs in process; a read without the fields (a projection
-/// older than the facts keys) falls back to the spawned command.
+/// common path runs in process; the REST payload the key-minting read holds
+/// carries them under GitHub's own names. A read without either falls back to
+/// the spawned command.
 pub(crate) fn hold_verdict(cwd: &Path, pr: u64, pr_json: Option<&Value>) -> HoldVerdict {
     if let Some(payload) = pr_json {
         if let Ok(facts) = crate::authorized_merge::facts_from_pulls(payload, Some(pr)) {
@@ -292,7 +293,8 @@ pub(crate) fn hold_verdict(cwd: &Path, pr: u64, pr_json: Option<&Value>) -> Hold
             };
         }
     }
-    let mut out = crate::merge_command::hold_check_flow(pr as i64, cwd, false);
+    let facts = pr_json.and_then(crate::authorized_merge::facts_from_rest);
+    let mut out = crate::merge_command::hold_check_flow_on(pr as i64, cwd, false, facts);
     let mut stderr = String::new();
     for (err, line) in std::mem::take(&mut out.lines) {
         if err {

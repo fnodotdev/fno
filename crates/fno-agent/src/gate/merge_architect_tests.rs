@@ -265,7 +265,7 @@ fn only_a_live_user_grant_read_for_the_exact_head_clears_judgment() {
             assert_eq!(
                 args,
                 [
-                    "backlog",
+                    "inbox",
                     "decisions",
                     "merge-grant:o/r#9@abcdef",
                     "--lane",

@@ -168,6 +168,26 @@ pub(crate) fn newest_typed_turn_age_s(
     spawn_payload: Option<&str>,
     witness: Option<&Path>,
 ) -> Option<i64> {
+    newest_typed_turn_within(
+        paths,
+        bus,
+        session,
+        now,
+        spawn_payload,
+        witness,
+        WINDOW_SECS,
+    )
+}
+
+fn newest_typed_turn_within(
+    paths: &[PathBuf],
+    bus: &BusIndex,
+    session: &str,
+    now: i64,
+    spawn_payload: Option<&str>,
+    witness: Option<&Path>,
+    window: i64,
+) -> Option<i64> {
     let mut newest: Option<i64> = None;
     for path in paths {
         // Transcripts are append-only JSONL: a file quiet past the window
@@ -177,7 +197,7 @@ pub(crate) fn newest_typed_turn_age_s(
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0) as i64;
-            if now - m > WINDOW_SECS {
+            if now - m > window {
                 continue;
             }
         }
@@ -240,20 +260,30 @@ pub(crate) fn sweep_hold(
 /// the row's harness session id, the same key `fno-agent intel` joins on.
 /// The caller names its own error shape.
 pub(crate) fn stop_refusal(home: &crate::paths::AgentsHome, e: &RegistryEntry) -> Option<String> {
+    typed_within(home, e, WINDOW_SECS).map(|age| format!("typed user turn {age}s ago"))
+}
+
+/// The age of the row's newest typed turn, when a person typed it inside `window`.
+pub(crate) fn typed_within(
+    home: &crate::paths::AgentsHome,
+    e: &RegistryEntry,
+    window: i64,
+) -> Option<i64> {
     let mut index = crate::gc_inventory::HarnessStoreIndex::default();
     let hits = index.matches(e)?;
     let now = crate::daemon::now_epoch_secs();
     let sid = e.harness_session_id.as_deref().unwrap_or("");
     let bus = bus_for(home);
-    let typed_age = newest_typed_turn_age_s(
+    newest_typed_turn_within(
         &hits,
         &bus,
         sid,
         now,
         e.spawn_payload.as_deref(),
         witness_journal(home, e.origin.as_deref()).as_deref(),
-    )?;
-    (typed_age <= WINDOW_SECS).then(|| format!("typed user turn {typed_age}s ago"))
+        window,
+    )
+    .filter(|age| *age <= window)
 }
 
 #[cfg(test)]

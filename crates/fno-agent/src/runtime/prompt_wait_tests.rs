@@ -35,7 +35,7 @@ fn a_thread_prompt_mails_the_spawner_and_its_lead_once_after_five_minutes() {
     let snap = ClaudeAgentsSnapshot::known(vec![busy, parked.clone()]);
     let sent: std::cell::RefCell<Vec<(String, String)>> = Default::default();
     let mut deliver = |argv: &[String], _: &str| {
-        sent.borrow_mut().push((argv[8].clone(), argv[9].clone()));
+        sent.borrow_mut().push((argv[7].clone(), argv[8].clone()));
         (0, "accepted-new-turn".into(), String::new())
     };
     let t0 = 1_000_000;
@@ -43,7 +43,7 @@ fn a_thread_prompt_mails_the_spawner_and_its_lead_once_after_five_minutes() {
     run_pass_with(&home, t0 + PARK_AFTER_MS - 1, &snap, &mut deliver).unwrap();
     assert!(sent.borrow().is_empty(), "a fresh prompt is no news");
     let mut lead_down = |argv: &[String], _: &str| {
-        if argv[8] == lead {
+        if argv[7] == lead {
             (1, String::new(), "transport unavailable".to_string())
         } else {
             deliver(argv, "")

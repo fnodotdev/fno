@@ -173,6 +173,12 @@ pub fn check(home: &Path) -> HookTrustReport {
     run(home, /*write*/ false)
 }
 
+/// [`check`] for a caller that must not start Codex: with no app-server up it
+/// answers `error`.
+pub(crate) fn check_running(home: &Path) -> HookTrustReport {
+    ask(home, /*write*/ false)
+}
+
 /// Refresh every untrusted enabled hook of the bundle fno staged, then re-read
 /// the verdict.
 pub fn trust(home: &Path) -> HookTrustReport {
@@ -180,11 +186,14 @@ pub fn trust(home: &Path) -> HookTrustReport {
 }
 
 fn run(home: &Path, write: bool) -> HookTrustReport {
-    let socket = crate::codex_inject::codex_app_server_socket_path();
     if let Err(error) = crate::codex_inject::ensure_codex_daemon() {
         return HookTrustReport::skipped("unreachable", error);
     }
-    let socket_for_thread = socket.clone();
+    ask(home, write)
+}
+
+fn ask(home: &Path, write: bool) -> HookTrustReport {
+    let socket = crate::codex_inject::codex_app_server_socket_path();
     let home = home.to_path_buf();
     let outcome = std::thread::spawn(move || {
         let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -194,7 +203,7 @@ fn run(home: &Path, write: bool) -> HookTrustReport {
             Ok(runtime) => runtime,
             Err(error) => return Err(format!("trust runtime: {error}")),
         };
-        runtime.block_on(trust_flow(&socket_for_thread, &home, write))
+        runtime.block_on(trust_flow(&socket, &home, write))
     })
     .join()
     .unwrap_or_else(|_| Err("trust thread panicked".to_string()));

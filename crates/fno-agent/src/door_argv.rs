@@ -10,10 +10,10 @@
 /// ([`run_ledger`](crate::backlog::rundown::run_ledger)). The
 /// `hq chart rundown` door injects the faithful-root `--out`; a bare
 /// `lead ledger` names lead.html, which the /team route does not read.
-pub const TEAM_LEDGER: &[&str] = &["agents", "hq", "chart", "rundown"];
+pub const TEAM_LEDGER: &[&str] = &["agent", "hq", "chart", "rundown"];
 
 /// The worktree sweep's merged-cleanup pass (fleet_arms cleanup_command).
-pub const WORKTREE_CLEANUP: &[&str] = &["agents", "workspace", "worktree", "cleanup", "--merged"];
+pub const WORKTREE_CLEANUP: &[&str] = &["agent", "workspace", "worktree", "cleanup", "--merged"];
 
 /// The merge-close arm's board reconcile (gate/merge_close.rs).
 pub const MERGE_CLOSE_RECONCILE: &[&str] = &["backlog", "reconcile", "--json"];
@@ -24,7 +24,7 @@ pub const PANE_SEND: &[&str] = &["mux", "pane", "send"];
 
 /// The scope drain read (lead_checkin r_drain, loop_lead's undelivered
 /// probe). Prefix only: the scope word is a dynamic tail.
-pub const HQ_DRAIN: &[&str] = &["agents", "hq", "chart", "drain"];
+pub const HQ_DRAIN: &[&str] = &["agent", "hq", "chart", "drain"];
 
 /// Every row for the resolver test. A caller that grows a door spawn joins
 /// this list in the same PR as its call site.

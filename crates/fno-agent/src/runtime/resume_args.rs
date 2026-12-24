@@ -1,4 +1,4 @@
-//! The `fno agent resume` argv parser.
+//! The `fno agent session resume` argv parser.
 //!
 //! LIVES OUTSIDE client_commands for the same reason usage.rs does: the file
 //! is over the 5,000-line budget and shrink-only, and this parser is what
@@ -50,7 +50,7 @@ pub fn parse_and_validate(rest: &[String]) -> Result<ResumeArgs, i32> {
     if let Some(path) = parsed.cwd.as_deref() {
         if !std::path::Path::new(path).is_dir() {
             eprintln!(
-                "fno agent resume: replacement cwd {} is not an existing directory.",
+                "fno agent session resume: replacement cwd {} is not an existing directory.",
                 crate::client_commands::py_repr_str(path)
             );
             return Err(13);
@@ -61,7 +61,7 @@ pub fn parse_and_validate(rest: &[String]) -> Result<ResumeArgs, i32> {
     // today's argv while --route sits ignored.
     if parsed.route.is_some() && parsed.print_command {
         eprintln!(
-            "fno agent resume: --route restamps the row before the re-entry, so it has \
+            "fno agent session resume: --route restamps the row before the re-entry, so it has \
              no print-only form; drop --print-command to run it, or drop --route"
         );
         return Err(2);
@@ -183,7 +183,7 @@ pub fn parse_resume_args(rest: &[String]) -> Result<ResumeArgs, i32> {
                     );
                     eprintln!(
                         "resume reattaches a session; it does not carry a message. \
-                         Send one with: fno agent ask <name> \"<prompt>\""
+                         Send one with: fno mail ask <name> \"<prompt>\""
                     );
                     return Err(2);
                 }

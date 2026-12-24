@@ -656,23 +656,26 @@ pub(crate) fn claude_projects_root() -> PathBuf {
     crate::claude_roster::config_dir().join("projects")
 }
 
-/// Resolve one harness session's transcript file. claude walks the projects
-/// store with the shared listing; codex finds its rollout; every other
-/// harness keeps no per-session file.
+/// Resolve one harness session's transcript file. claude reads the caller's
+/// shared listing, and a miss there is the answer: a second walk per missing
+/// row cost the daemon whole cores. `None` walks the store fresh for a
+/// single-row caller. codex finds its rollout; every other harness keeps no
+/// per-session file.
 pub(crate) fn resolve_transcript(
     agent: &str,
     session_id: &str,
     cwd: &str,
-    listing: &[Hit],
+    listing: Option<&[Hit]>,
 ) -> Option<PathBuf> {
     match agent.as_harness() {
         Harness::Claude => {
             if session_id.is_empty() || cwd.is_empty() {
                 return None;
             }
-            let root = claude_projects_root();
-            choose_from(listing, session_id)
-                .or_else(|| choose_from(&store_listing(&root), session_id))
+            match listing {
+                Some(listing) => choose_from(listing, session_id),
+                None => choose_from(&store_listing(&claude_projects_root()), session_id),
+            }
         }
         Harness::Codex => crate::codex_store::codex_rollout_path(None, session_id),
         _ => None,
@@ -691,7 +694,7 @@ pub(crate) fn record_epoch(record: &Value) -> Option<f64> {
 /// timestamps cannot be read. Walks the store fresh (no shared listing),
 /// like the single-row Python lookup.
 pub(crate) fn transcript_age_s(session_id: &str, cwd: &str, agent: &str) -> Option<f64> {
-    let facts = tail_facts(session_id, cwd, agent, &[])?;
+    let facts = tail_facts(session_id, cwd, agent, None)?;
     let epoch = facts.last_epoch?;
     Some((now_epoch_s() - epoch).max(0.0))
 }
@@ -699,7 +702,12 @@ pub(crate) fn transcript_age_s(session_id: &str, cwd: &str, agent: &str) -> Opti
 /// Tail-read one transcript and derive the classifier's input: the newest
 /// record epoch, the LAST role-bearing record's role and flattened text.
 /// `None` means the transcript could not be resolved, read, or decoded.
-fn tail_facts(session_id: &str, cwd: &str, agent: &str, listing: &[Hit]) -> Option<TailFacts> {
+fn tail_facts(
+    session_id: &str,
+    cwd: &str,
+    agent: &str,
+    listing: Option<&[Hit]>,
+) -> Option<TailFacts> {
     let path = resolve_transcript(agent, session_id, cwd, listing)?;
     let size = std::fs::metadata(&path).ok()?.len();
     // Read only the trailing window: transcripts grow without bound and the
@@ -874,7 +882,7 @@ fn parse_stop_epoch(stamp: Option<&str>) -> Option<f64> {
 /// outranks the supervisor word for EVERY row; a terminal word with no
 /// transcript stays positive evidence of the end.
 fn worker_reachability(row: &FleetRow, listing: &[Hit]) -> Reach {
-    let facts = tail_facts(&row.row_id, &row.cwd, &row.agent, listing);
+    let facts = tail_facts(&row.row_id, &row.cwd, &row.agent, Some(listing));
     let proven = row.pid.is_some() && row.pid_start_time.is_some();
     let mut falsifier = if proven {
         pid_falsifier(row.pid, row.pid_start_time)

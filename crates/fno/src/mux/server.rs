@@ -918,7 +918,7 @@ pub(crate) enum CoreMsg {
         pane: u64,
         reply: ControlReply,
     },
-    /// `fno agent attach` with a live mux: reach `name` through
+    /// `fno agent session attach` with a live mux: reach `name` through
     /// portal `portal` (the TUI reach's twin; see
     /// [`ControlCommand::ThreadPane`]). `placement` is what a fresh
     /// open honors; the command's `portal` index wins over any portal field
@@ -5901,7 +5901,7 @@ impl Core {
         // must be able to tell "zero were recorded" from "the code never ran".
         let mut idle_workers_total = 0usize;
         // The registry names that still exist, read once up front:
-        // a worker member whose row was reaped (`fno agent rm`, a GC pass)
+        // a worker member whose row was reaped (`fno agent session rm`, a GC pass)
         // can never resume, so restore prunes it instead of counting a ghost
         // idle row forever. A name still present but exited STAYS - that row
         // is exactly the resumable card this feature exists for.
@@ -6554,7 +6554,7 @@ impl Core {
                             });
                             if !missing.is_empty() {
                                 self.notice_all(format!(
-                                    "restore: {} worker(s) did not come back (tab {}): {} - resume with `fno agent resume <name>`",
+                                    "restore: {} worker(s) did not come back (tab {}): {} - resume with `fno agent session resume <name>`",
                                     missing.len(),
                                     st.tab_name.as_deref().unwrap_or("?"),
                                     missing.join(", ")
@@ -6944,7 +6944,7 @@ impl Core {
         }
     }
 
-    /// Shell `fno agent mail send <name> <text>` OFF the core loop, mirroring
+    /// Shell `fno mail send <name> <text>` OFF the core loop, mirroring
     /// `agent_action`: the CLI's one-line verdict routes back as a
     /// `DispatchResult` notice. `name` was catalog-validated and `text` sanitized
     /// by the caller.
@@ -6956,7 +6956,7 @@ impl Core {
         });
     }
 
-    /// Shell `fno agent resume <name>` off-loop; the door owns harness routing
+    /// Shell `fno agent session resume <name>` off-loop; the door owns harness routing
     /// and race-time refusals, and its verdict returns as the visible notice.
     fn resume_agent(&self, id: u64, name: String) {
         let core_tx = self.self_tx.clone();
@@ -8042,7 +8042,7 @@ impl Core {
         {
             return ServerMsg::Err {
                 code: err_code::TARGET_DND,
-                msg: "target is DND; use fno agent mail send to queue durable until the hold lifts, or fno agent mail hold --off to release it"
+                msg: "target is DND; use fno mail send to queue durable until the hold lifts, or fno mail admin hold --off to release it"
                     .to_string(),
             };
         }
@@ -8133,7 +8133,7 @@ impl Core {
 
     /// Snapshot every live pane's monotonic counters and emit one
     /// `mux_pane_counters` event onto the machine-global events journal, so
-    /// `fno agent top` and the spawn gate read one stream from any cwd.
+    /// `fno agent fleet top` and the spawn gate read one stream from any cwd.
     /// Totals, never rates (see [`PaneCounters`]): readers difference two
     /// samples over a window. Same fire-and-forget shell-out contract as
     /// [`Core::touch`]: a failure is counted, never raised to the serving
@@ -9765,7 +9765,7 @@ impl Core {
                 // Free-text reply from peek (`m`). Resolve fail-closed
                 // (mail to an EXITED row is legal - it queues durable; an external
                 // row is refused), sanitize the text (blank/over-cap refused,
-                // never truncated), then shell `fno agent mail send` off-loop.
+                // never truncated), then shell `fno mail send` off-loop.
                 match self.mail_target(&name) {
                     Err(msg) => self.notice(client_id, msg),
                     Ok(_) => match sanitize_mail_text(&text) {

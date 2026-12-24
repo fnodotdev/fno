@@ -15,6 +15,7 @@ fn facts() -> Facts {
         },
         wakes: Vec::new(),
         raised: false,
+        told: false,
         holder: HolderBeat::Live(None),
         interval: BEAT,
         asked_by_itself: false,
@@ -30,7 +31,12 @@ fn a_park_wakes_on_its_answer_and_climbs_after_two_silent_beats() {
     };
     let lead = Park {
         on: "lead".into(),
+        lead_session: Some("s-lead".into()),
         ..question.clone()
+    };
+    let freeze = Park {
+        on: "freeze".into(),
+        ..lead.clone()
     };
     let nodeless = Park {
         node: String::new(),
@@ -94,8 +100,36 @@ fn a_park_wakes_on_its_answer_and_climbs_after_two_silent_beats() {
             Step::Hold,
         ),
         (
-            "two silent beats raise",
+            "two silent beats of a live lead tell it and raise no row",
             &lead,
+            facts(),
+            beats(2),
+            Step::Tell,
+        ),
+        (
+            "a live lead is told once",
+            &lead,
+            Facts {
+                told: true,
+                ..facts()
+            },
+            beats(9),
+            Step::Hold,
+        ),
+        (
+            "a told lead that is gone hands the park on",
+            &lead,
+            Facts {
+                told: true,
+                holder: HolderBeat::Gone,
+                ..facts()
+            },
+            beats(9),
+            Step::Raise,
+        ),
+        (
+            "a freeze is the user's to lift, so a live lead does not hold it back",
+            &freeze,
             facts(),
             beats(2),
             Step::Raise,
@@ -206,7 +240,7 @@ fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
     );
     let mut mails: Vec<(String, String)> = Vec::new();
     let mut runner = |argv: &[String], _: &str| {
-        mails.push((argv[8].clone(), argv[9].clone()));
+        mails.push((argv[7].clone(), argv[8].clone()));
         (0, "msg-1 accepted-new-turn".to_string(), String::new())
     };
     let now_ms = now.timestamp_millis() + 1_000;
@@ -361,6 +395,20 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
         waiting,
         "a woken session holds its seat before its turn reports in"
     );
+    // Cards about the user's holds: a live freeze, one that is over, and a
+    // node that no graph answers for.
+    let live = "freeze-merge-freeze:o/b@sha:abc123";
+    let cards = [
+        ("q-c1", live),
+        ("q-c2", "freeze-merge-freeze:o/z@sha:abc123"),
+        ("q-c3", "hold-x-9-00000000"),
+    ];
+    for (id, key) in cards {
+        let row = json!({"ts": at(90), "type": "operator_question", "source": "target", "data": {
+            "question_id": id, "session_id": "s-lead", "question": "Lift it?", "blocks": [],
+            "subject": format!("blocker:{key}")}});
+        stage(&index, row);
+    }
     let (mut asks, mut mails) = (Vec::new(), Vec::new());
     let mut runner = |argv: &[String], _: &str| {
         let after = |flag: &str| {
@@ -371,12 +419,15 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
             asks.push(after("--node").unwrap_or_default());
             return (0, "q-aa11".to_string(), String::new());
         }
-        mails.extend(argv.get(8).cloned().zip(argv.get(9).cloned()));
+        mails.extend(argv.get(7).cloned().zip(argv.get(8).cloned()));
         (0, "msg-1 accepted-new-turn".to_string(), String::new())
     };
     run_pass_with(&home, now_ms, &mut runner).unwrap();
     run_pass_with(&home, now_ms, &mut runner).unwrap();
     assert_eq!(asks, ["x-lost"], "a lost row is raised once");
+    let open = crate::question_ladder::open_hold_cards(&home);
+    let open: Vec<&str> = open.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(open, ["q-c1", "q-c3"], "only a hold that is over closes");
     // Only the repo with no freeze is lifted, and a lead's reply to a blocker
     // ends a wait on a lead, never the open question it was raised about.
     mails.sort();

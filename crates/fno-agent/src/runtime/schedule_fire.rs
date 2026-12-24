@@ -169,7 +169,7 @@ pub(crate) fn fire_argv(row: &sched::ScheduledSpawn) -> Vec<String> {
     }
     let mut full = vec![
         crate::scrape::fno_bin().to_string_lossy().into_owned(),
-        "agents".into(),
+        "agent".into(),
         "spawn".into(),
     ];
     full.extend(argv);

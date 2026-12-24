@@ -39,16 +39,7 @@ fn porcelain_argv<'a>(parts: impl IntoIterator<Item = &'a str>) -> Vec<OsString>
 /// The send argv, factored out so the unit test reads the exact door shape
 /// without spawning anything.
 fn argv(target: &str, from_name: &str, text: &str) -> Vec<OsString> {
-    porcelain_argv([
-        "agents",
-        "mail",
-        "send",
-        "--from-name",
-        from_name,
-        "--",
-        target,
-        text,
-    ])
+    porcelain_argv(["mail", "send", "--from-name", from_name, "--", target, text])
 }
 
 /// The door's outcome: the receipt the porcelain printed, or the reason it
@@ -112,10 +103,10 @@ fn verdict(code: Option<i32>, stdout: &str, stderr: &str, target: &str) -> MailV
     }
 }
 
-/// The reply argv: `fno agents mail reply --to <id> -- <body>`. The reply
+/// The reply argv: `fno mail reply --to <id> -- <body>`. The reply
 /// routes by the answered message's lane, so the id is the only address.
 fn reply_argv(id: &str, body: &str) -> Vec<OsString> {
-    porcelain_argv(["agents", "mail", "reply", "--to", id, "--", body])
+    porcelain_argv(["mail", "reply", "--to", id, "--", body])
 }
 
 /// Run one reply through the porcelain, bounded: the same sanitize and
@@ -159,9 +150,9 @@ pub struct UnreadRow {
     pub body: String,
 }
 
-/// The unread argv: `fno agents mail unread [-n name] --json`.
+/// The unread argv: `fno mail unread [-n name] --json`.
 fn unread_argv(name: Option<&str>) -> Vec<OsString> {
-    let mut parts = vec!["agents", "mail", "unread"];
+    let mut parts = vec!["mail", "unread"];
     if let Some(name) = name {
         parts.extend(["-n", name]);
     }
@@ -200,7 +191,6 @@ mod tests {
         assert_eq!(
             tail,
             [
-                "agents",
                 "mail",
                 "send",
                 "--from-name",

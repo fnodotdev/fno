@@ -123,8 +123,8 @@ fn a_worker_that_cannot_write_the_project_folder_still_records_its_park() {
         "x-node1",
         "node-one",
     );
-    let journal = project_events_journal();
-    let project = journal.parent().expect("a journal has a folder");
+    let project =
+        std::path::PathBuf::from(std::env::var_os("FNO_REPO_ROOT").expect("pinned")).join(".fno");
     let config = project.join("config.toml");
     std::fs::write(&config, "[review]\nself_review_required = true\n").expect("writes");
     let worktree = env.0.path().join("worktrees/wt");
@@ -151,10 +151,22 @@ fn a_worker_that_cannot_write_the_project_folder_still_records_its_park() {
         ]),
         DecideIdentity::Forced(Some("cl-test2")),
     );
+    let trace = Trace {
+        trace_id: "x-node1".to_string(),
+        span_id: new_span_id(),
+        parent_span_id: None,
+        actor_session: None,
+        actor_kind: "worker",
+        comms: "mail",
+        recipient_session: None,
+        recipient_kind: None,
+    };
+    let span = crate::decision_trace::emit_span("notify", &trace, &Map::new());
     let config_write = std::fs::OpenOptions::new().append(true).open(&config);
     let wrote = std::fs::read_dir(&folder).expect("reads").count();
     mode(&folder, 0o755);
     assert_eq!(code, 0);
+    assert_eq!(span, Ok(()), "a decision span lands too");
     assert_eq!(
         config_write.map(drop).map_err(|e| e.kind()),
         Err(std::io::ErrorKind::PermissionDenied)

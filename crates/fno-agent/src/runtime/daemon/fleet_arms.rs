@@ -6,7 +6,7 @@
 //! and the `fno` porcelain - none from the daemon's own home.
 
 use super::*;
-use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
+use crate::bounded_cmd::OutputBounded;
 
 // Declared here, not in daemon.rs: that file is over its line budget and
 // may only shrink. This arm block plus this declaration is the sweep's
@@ -86,6 +86,7 @@ pub(super) struct FleetArms {
     spawn_watch: crate::first_check::Arm,
     prompt_wait: crate::first_check::Arm,
     headless_exit: crate::first_check::Arm,
+    codex_trust: crate::first_check::Arm,
     lease_heartbeat: crate::lease_heartbeat::Arm,
     backlog_share: crate::backlog_share::Arm,
     mail: crate::mail_arm::Arm,
@@ -141,13 +142,25 @@ pub(super) struct FleetArms {
     shell_writers_sweep_in_flight: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// The longest one cleanup pass may take. It stops itself before that, and
+/// the next pass goes on from the same place in the list.
+const CLEANUP_SECS: u64 = 120;
+
 /// The merged-cleanup command the sweep arm runs, shared by the apply
 /// pass and the orders probe's dry-run read.
-fn cleanup_command(home: &crate::paths::AgentsHome, root: &str) -> std::process::Command {
+fn cleanup_command(
+    home: &crate::paths::AgentsHome,
+    root: &str,
+    secs: u64,
+) -> std::process::Command {
     let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
     cmd.current_dir(root)
         .env("FNO_AGENT_HOME", home.root())
-        .args(crate::door_argv::WORKTREE_CLEANUP);
+        .args(crate::door_argv::WORKTREE_CLEANUP)
+        // Room for the refresh of the remote refs and for the last tree.
+        .args(["--stop-after", &(secs * 2 / 3).to_string()])
+        .arg("--position-file")
+        .arg(crate::reclaim::cleanup_position_path(home, root));
     cmd
 }
 
@@ -221,6 +234,11 @@ impl FleetArms {
                 "headless-exit",
                 crate::runtime::headless_exit_watch::run_pass,
             ),
+            codex_trust: crate::first_check::Arm::new(
+                "codex-trust",
+                crate::runtime::codex_trust_watch::run_pass,
+            )
+            .every(crate::runtime::codex_trust_watch::INTERVAL),
             lease_heartbeat: crate::lease_heartbeat::Arm::default(),
             backlog_share: crate::backlog_share::Arm::default(),
             mail: crate::mail_arm::Arm::default(),
@@ -344,6 +362,17 @@ impl FleetArms {
                 );
                 let roots = worktree_sweep::registry_repo_roots(&home);
                 let now = now_epoch_secs();
+                // The disk checks first: a cleanup pass takes minutes, and a
+                // full disk does not wait. Free space under the floor runs the
+                // janitor now, not on its clock.
+                crate::disk_floor::maybe_sweep(
+                    &home,
+                    crate::agents_config::min_free_disk_gb(&grace_cwd),
+                );
+                // Daily janitor plus the hourly cargo cap; gates and
+                // receipt in reclaim.rs.
+                crate::reclaim::maybe_run_daily(&home);
+                crate::reclaim::maybe_run_cargo_hourly(&home);
                 crate::runtime::index_lock::sweep(&home, &emitter, now, &roots);
                 // The orders probe and the report pass read the same repo in
                 // the same window: the probe's output replays as the report
@@ -369,7 +398,9 @@ impl FleetArms {
                         // is the same merge proof in git form: an eligible
                         // tree reads merged-or-done and clean, and the
                         // --apply pass re-judges every guard per tree.
-                        match cleanup_command(&home, root).output_bounded(LOCAL_SECS) {
+                        match cleanup_command(&home, root, CLEANUP_SECS / 2)
+                            .output_bounded(CLEANUP_SECS / 2)
+                        {
                             Ok(output) => {
                                 let out = (
                                     output.status.code(),
@@ -404,11 +435,17 @@ impl FleetArms {
                                 stderr,
                             };
                         }
-                        let mut cmd = cleanup_command(&home, root);
+                        // A probe spent half of the time on this repo.
+                        let secs = if probe_runs.borrow().contains_key(root) {
+                            CLEANUP_SECS / 2
+                        } else {
+                            CLEANUP_SECS
+                        };
+                        let mut cmd = cleanup_command(&home, root, secs);
                         if apply {
                             cmd.arg("--apply");
                         }
-                        match cmd.output_bounded(LOCAL_SECS) {
+                        match cmd.output_bounded(secs) {
                             Ok(output) => worktree_sweep::WorktreeSweepOutput {
                                 exit_code: output.status.code(),
                                 stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -425,15 +462,6 @@ impl FleetArms {
                 let grace_secs = crate::agents_config::retire_grace_secs(&grace_cwd) as i64;
                 crate::merge_reap::consume_merge_cleanup_requests(
                     &home, &roots, &emitter, grace_secs,
-                );
-                // Daily janitor plus the hourly cargo cap; gates and
-                // receipt in reclaim.rs.
-                crate::reclaim::maybe_run_daily(&home);
-                crate::reclaim::maybe_run_cargo_hourly(&home);
-                // Free space under the floor runs the janitor now, not on its clock.
-                crate::disk_floor::maybe_sweep(
-                    &home,
-                    crate::agents_config::min_free_disk_gb(&grace_cwd),
                 );
             });
         }
@@ -524,6 +552,10 @@ impl FleetArms {
             && crate::runtime::arm_pass::admit_on("fleet_beacon", &ctx.home)
         {
             crate::fleet_beacon::maybe_tick(&self.fleet_beacon, ctx.home.clone());
+        }
+        if warm.admit("fleet_touch") && crate::runtime::arm_pass::admit_on("fleet_touch", &ctx.home)
+        {
+            crate::fleet_beacon::maybe_touch(&self.fleet_beacon, ctx.home.clone());
         }
         if warm.admit("arm_watch") && crate::runtime::arm_pass::admit_on("arm_watch", &ctx.home) {
             crate::arm_watch::maybe_tick(&self.arm_watch, ctx.home.clone());
@@ -690,6 +722,12 @@ impl FleetArms {
             && crate::runtime::arm_pass::admit_on("headless_exit", &ctx.home)
         {
             self.headless_exit.tick(ctx.home.clone());
+        }
+        // Codex workers run with no guard while Codex refuses the fno hooks;
+        // one mail tells the head lead.
+        if warm.admit("codex_trust") && crate::runtime::arm_pass::admit_on("codex_trust", &ctx.home)
+        {
+            self.codex_trust.tick(ctx.home.clone());
         }
         // With a shared primary set, renew this machine's dispatch leases.
         crate::lease_heartbeat::maybe_tick(&self.lease_heartbeat);

@@ -1,4 +1,4 @@
-Usage: fno agent roles show [OPTIONS] ROLE
+Usage: fno agent hq roles show [OPTIONS] ROLE
 
   Show ordered raw definitions, validity, and shadowing.
 

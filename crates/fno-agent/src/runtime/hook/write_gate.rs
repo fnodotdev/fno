@@ -1713,7 +1713,7 @@ fn generated_target(
 fn installed_copy_reason(abs_str: &str) -> Option<String> {
     let plugin_msg = |inner: String| {
         format!(
-            "{abs_str} is the installed plugin copy. `fno doctor update` restages it from the footnote source checkout and discards this edit. Edit {inner} in a feature worktree of the source checkout, then run `fno doctor update`."
+            "{abs_str} is the installed plugin copy. `fno update` restages it from the footnote source checkout and discards this edit. Edit {inner} in a feature worktree of the source checkout, then run `fno update`."
         )
     };
     for prefix in ["/plugin-stage/fno/", "/plugin-stage/fno-pack/"] {

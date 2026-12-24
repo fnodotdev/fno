@@ -35,6 +35,8 @@ on:
       - scripts/tests/stress-rust-e2e-concurrency.sh
       - tests/no-python-qualification.sh
       - .github/workflows/rust-ci.yml
+      - .github/actions/cargo-deps/**
+      - scripts/ci/cargo-deps-prune.sh
       # The release-version-math job's tests read these.
       - scripts/release/**
       - tests/ci/test_release_*.sh
@@ -123,26 +125,10 @@ jobs:
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo registry + build artifacts
-        uses: actions/cache@v5
+      - name: Restore compiled dependencies
+        uses: ./.github/actions/cargo-deps
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.cargo/build
-            crates/fno-agent/target
-            crates/fno/target
-            crates/fno-mail/target
-            crates/fno-proto/target
-          # Key prefix deliberately OUTSIDE the `test` job's `cargo-` restore
-          # prefix (same rule the `stressonly` key records below): the test job
-          # builds check-only artifacts that the big job must never restore.
-          # It still WARMS from the big cache via its own restore-keys - the
-          # asymmetry is the point.
-          key: ${{ runner.os }}-warncheck-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock', 'crates/fno-mail/Cargo.lock', 'crates/fno-proto/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-warncheck-
-            ${{ runner.os }}-cargo-
+          name: check
 
       - name: cargo check --all-targets (fno-agent)
         working-directory: crates/fno-agent
@@ -201,6 +187,12 @@ jobs:
           path: ${{ runner.temp }}/ts
           if-no-files-found: ignore
 
+      - name: Save compiled dependencies
+        uses: ./.github/actions/cargo-deps
+        with:
+          name: check
+          save: true
+
   clippy:
     name: cargo clippy (correctness deny + ratchet lints)
     # The regression audit asked for clippy coverage that would have caught
@@ -234,26 +226,10 @@ jobs:
           rustup default "$CLIPPY_TOOLCHAIN"
           cargo clippy --version
 
-      - name: Cache Cargo registry + build artifacts
-        uses: actions/cache@v5
+      - name: Restore compiled dependencies
+        uses: ./.github/actions/cargo-deps
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.cargo/build
-            crates/fno-agent/target
-            crates/fno/target
-            crates/fno-mail/target
-            crates/fno-proto/target
-          # Key prefix deliberately OUTSIDE the `warnings` job's warncheck-
-          # and the `test` job's cargo- save prefixes (the asymmetry those
-          # comments record): clippy fingerprints differ from check, so the
-          # big jobs must never restore this cache. It still WARMS from the
-          # big cache via restore-keys.
-          key: ${{ runner.os }}-clippycheck-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock', 'crates/fno-mail/Cargo.lock', 'crates/fno-proto/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-clippycheck-
-            ${{ runner.os }}-cargo-
+          name: clippy
 
       - name: clippy gate selftest
         # A gate nobody has watched fail is not known to work; the positive
@@ -272,6 +248,12 @@ jobs:
 
       - name: clippy gate (fno-proto)
         run: bash scripts/ci/clippy-check.sh --features feed crates/fno-proto
+
+      - name: Save compiled dependencies
+        uses: ./.github/actions/cargo-deps
+        with:
+          name: clippy
+          save: true
 
   bell-shots:
     name: bell panel snapshot shots
@@ -294,19 +276,10 @@ jobs:
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo registry + build artifacts
-        uses: actions/cache@v5
+      - name: Restore compiled dependencies
+        uses: ./.github/actions/cargo-deps
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.cargo/build
-            crates/fno-agent/target
-            crates/fno/target
-          key: ${{ runner.os }}-bellshots-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-bellshots-
-            ${{ runner.os }}-cargo-
+          name: debug
 
       - name: Find Chrome for the png raster
         run: echo "FNO_CHROME=$(command -v google-chrome || command -v chromium || command -v chromium-browser)" >> "$GITHUB_ENV"
@@ -502,17 +475,11 @@ jobs:
         if: env.check == '1'
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo registry + build artifacts
+      - name: Restore compiled dependencies
         if: env.check == '1'
-        uses: actions/cache@v5
+        uses: ./.github/actions/cargo-deps
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            crates/fno-app/target
-          key: ${{ runner.os }}-app-${{ hashFiles('crates/fno-app/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-app-
+          name: app
 
       - name: cargo check (fno-app)
         if: env.check == '1'
@@ -525,6 +492,13 @@ jobs:
       - name: clippy gate (fno-app)
         if: env.check == '1'
         run: bash scripts/ci/clippy-check.sh crates/fno-app
+
+      - name: Save compiled dependencies
+        if: env.check == '1'
+        uses: ./.github/actions/cargo-deps
+        with:
+          name: app
+          save: true
 
   macos-cfg:
     name: cargo check the macOS cfg path (fno-agent + fno)
@@ -581,22 +555,11 @@ jobs:
         if: env.check == '1'
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo registry + build artifacts
+      - name: Restore compiled dependencies
         if: env.check == '1'
-        uses: actions/cache@v5
+        uses: ./.github/actions/cargo-deps
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.cargo/build
-            crates/fno-agent/target
-            crates/fno/target
-          # Key prefix of its own: no macOS job saves a cargo- prefix today,
-          # and a save key must never be a restore target of a bigger job
-          # (the asymmetry rule the stress job's comment records).
-          key: ${{ runner.os }}-moscfg-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-moscfg-
+          name: check-macos
 
       - name: cargo check (fno-agent)
         if: env.check == '1'
@@ -607,6 +570,13 @@ jobs:
         if: env.check == '1'
         working-directory: crates/fno
         run: cargo check --locked
+
+      - name: Save compiled dependencies
+        if: env.check == '1'
+        uses: ./.github/actions/cargo-deps
+        with:
+          name: check-macos
+          save: true
 
   release-version-math:
     name: release version math (sync-version + release-version)
@@ -634,14 +604,15 @@ jobs:
       - name: Run the leaf-publish door test
         run: bash tests/ci/test_release_leaf_door.sh
 
+      - name: Run the macOS signing retry test
+        run: bash tests/ci/test_release_macos_sign.sh
+
   no-python:
     name: no Python on the user path (strace)
     # The product ships no Python. Everyday commands run under strace, and
     # any exec of python or uv anywhere in the process tree fails the job.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -649,19 +620,10 @@ jobs:
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo registry + build artifacts
-        uses: actions/cache@v5
+      - name: Restore compiled dependencies
+        uses: ./.github/actions/cargo-deps
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.cargo/build
-            crates/fno-agent/target
-            crates/fno/target
-          key: ${{ runner.os }}-nopython-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-nopython-
-            ${{ runner.os }}-cargo-
+          name: debug-classic
 
       - name: Install strace
         # Bounded: apt-get update can hang on the hosted runner.
@@ -678,6 +640,12 @@ jobs:
 
       - name: Qualify
         run: bash tests/no-python-qualification.sh
+
+      - name: Save compiled dependencies
+        uses: ./.github/actions/cargo-deps
+        with:
+          name: debug-classic
+          save: true
 
   stress:
     name: rust e2e concurrency stress (20 trials)
@@ -748,32 +716,6 @@ jobs:
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo registry + build artifacts
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.cargo/build
-            crates/fno-agent/target
-            crates/fno/target
-          # A key of its OWN, and one that is NOT a prefix match for the shared
-          # one. This job builds three test binaries where the `test` job builds
-          # forty-six, and it finishes about seven minutes earlier, so a shared
-          # key means this small tree wins the save race and the big job
-          # restores a cache missing most of its artifacts. The first attempt at
-          # this comment claimed a dedicated key fixed that while still naming
-          # it `<os>-cargo-stress-...`, which the `test` job's own
-          # `restore-keys: <os>-cargo-` matches as a prefix - the same failure,
-          # one indirection later. `stressonly` sorts outside that prefix.
-          #
-          # The asymmetry is deliberate: this job still warms from the big
-          # cache, and the big job can no longer restore this one.
-          key: ${{ runner.os }}-stressonly-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-stressonly-
-            ${{ runner.os }}-cargo-
 
       - name: Stress the process-backed e2e binaries
         # The exit code is not enough on its own. The script stands down with a

@@ -16,7 +16,8 @@ pub const EXIT_SANDBOX_UNREACHABLE: i32 = 85;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// One probe verdict: `reachable` (every check answers), `blocked` (a needed
-/// tool is unreachable inside the sandbox but answers outside it), or
+/// tool is unreachable inside the sandbox but answers outside it), `open` (a
+/// write landed that the bounded profile must refuse), or
 /// `unknown` (the probe could not judge - the negative control succeeded,
 /// where a detector that cannot fail has proved nothing).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +53,41 @@ fn sandbox_argv(sandbox: &str, approval: &str, roots: Vec<String>) -> Vec<String
     }
     argv.push("--".to_string());
     argv
+}
+
+/// The verdict of a sandbox that let a write through which the bounded profile
+/// must refuse. The spawn gate starts no worker on it.
+pub(crate) const VERDICT_OPEN: &str = "open";
+
+fn profile_argv(profile: &crate::codex_profile::Profile) -> Vec<String> {
+    [
+        "codex",
+        "sandbox",
+        "-P",
+        &profile.name,
+        "-c",
+        &crate::codex_profile::definition_token(profile),
+        "--",
+    ]
+    .map(str::to_string)
+    .to_vec()
+}
+
+/// Try two writes the profile refuses: opening the shared git config, with
+/// nothing written, and a new file in each folder that holds other worktrees.
+/// The name of the first one that lands.
+fn open_git_write(sandbox: &[String], cwd: &Path, nonce: &str) -> Option<String> {
+    let config = Path::new(&crate::provider::git_common_dir(cwd)?).join("config");
+    let path = config.to_string_lossy();
+    let open = ["/bin/sh", "-c", ": >> \"$1\"", "sh", path.as_ref()];
+    if run_wrapped(sandbox, &open, true, cwd).0 == 0 {
+        return Some("the repository's git config is writable".into());
+    }
+    let beside = |home: PathBuf| home.join(format!("fno-probe-worktrees-{nonce}"));
+    crate::codex_profile::worktree_homes(cwd)
+        .into_iter()
+        .any(|home| probe_write(sandbox, &beside(home), true, cwd).0 == 0)
+        .then(|| "the folder of the other worktrees is writable".into())
 }
 
 /// The roots the probe grants: the same grant the worker gets - state dirs
@@ -101,6 +137,16 @@ fn run_wrapped(
     inside: bool,
     cwd: &Path,
 ) -> (i32, String, String) {
+    run_bounded(sandbox, argv, inside, cwd, PROBE_TIMEOUT)
+}
+
+pub(crate) fn run_bounded(
+    sandbox: &[String],
+    argv: &[&str],
+    inside: bool,
+    cwd: &Path,
+    limit: Duration,
+) -> (i32, String, String) {
     let mut cmd = if inside {
         let mut c = Command::new(&sandbox[0]);
         c.args(&sandbox[1..]).args(argv);
@@ -111,8 +157,7 @@ fn run_wrapped(
         c
     };
     cmd.current_dir(cwd);
-    // The Python probe bounded every call at 15s; keep that bound with a
-    // std-only poll-then-kill, so a wedged tool cannot wedge the spawn gate.
+    // A std-only poll-then-kill, so a wedged tool cannot wedge the spawn gate.
     let mut child = match cmd
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -121,7 +166,7 @@ fn run_wrapped(
         Ok(child) => child,
         Err(e) => return (-1, String::new(), format!("io error: {e}")),
     };
-    let deadline = std::time::Instant::now() + PROBE_TIMEOUT;
+    let deadline = std::time::Instant::now() + limit;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -264,11 +309,27 @@ pub fn probe_codex_sandbox(
         requested
     };
     let sandbox_arg = posture.sandbox.as_scalar();
-    let argv = sandbox_argv(
-        sandbox_arg,
-        posture.approval.as_str(),
-        probe_roots(cwd, state_dirs),
-    );
+    let mut roots = probe_roots(cwd, state_dirs);
+    let profile = (posture.sandbox == crate::codex_posture::CodexSandbox::WorkspaceWrite
+        && crate::codex_profile::supported())
+    .then(|| {
+        // The worker's own grants, so the check below judges its sandbox.
+        roots.extend(crate::provider::codex_writable_roots(cwd));
+        let open = crate::codex_profile::Open::asked(cwd, &crate::codex_profile::Typed::default());
+        crate::codex_profile::definition(
+            cwd,
+            &roots,
+            crate::codex_profile::Open {
+                network: true,
+                ..open
+            },
+        )
+    })
+    .flatten();
+    let argv = match &profile {
+        Some(definition) => profile_argv(definition),
+        None => sandbox_argv(sandbox_arg, posture.approval.as_str(), roots),
+    };
     let mut blocked: Vec<(String, String)> = Vec::new();
     let mut unjudged: Vec<String> = Vec::new();
     // Control: the sandbox itself must run a command at all.
@@ -302,6 +363,18 @@ pub fn probe_codex_sandbox(
                 why(&stderr, code)
             ),
         ));
+    }
+    // Before the control below, which cannot judge a main checkout and ends the
+    // probe there: the profile must hold in every folder.
+    if profile.is_some() {
+        if let Some(open) = open_git_write(&argv, cwd, &nonce) {
+            return SandboxProbeResult {
+                verdict: VERDICT_OPEN.into(),
+                blocked,
+                note: open,
+                posture: posture_name,
+            };
+        }
     }
     // AC7-EDGE negative control: a write OUTSIDE the granted roots must
     // fail. The target is the nearest ancestor of cwd that no granted root
@@ -394,11 +467,61 @@ pub fn probe_codex_sandbox(
     }
 }
 
+/// Start [`hold_thread`] in a process of its own and wait until it loaded the
+/// thread. The pane's shell then becomes codex while that process still watches
+/// the thread. Returns why the load failed, or nothing.
+// This command exits before the holder does, so there is nobody to wait for it.
+#[allow(clippy::zombie_processes)]
+fn load_thread(thread: &str) -> std::io::Result<String> {
+    use std::io::BufRead;
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    let mut holder = std::process::Command::new(crate::agent_binary::resolve())
+        .args(["sandbox-probe", "--hold-thread", thread])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()?;
+    let mut reason = String::new();
+    if let Some(said) = holder.stdout.take() {
+        std::io::BufReader::new(said).read_line(&mut reason)?;
+    }
+    Ok(reason.trim().to_string())
+}
+
+/// Load the thread, say so with an empty line, and stay until codex had time to
+/// attach. A failure is a line with the reason.
+fn hold_thread(thread: &str) {
+    let load = crate::codex_inject::load_saved_thread(thread.to_string(), || println!());
+    if let Some(Err(reason)) = crate::runtime::sync_future::run(load) {
+        println!("{reason}");
+    }
+}
+
 /// The hidden client command: one JSON payload in
 /// (`{"cwd", "mode"?, "state_dirs"?}`), the verdict out. Exit 85 stays the
 /// Python spawn gate's decision (rust_runtime.py), never the command's.
+///
+/// `--load-thread <id>` loads a saved bounded thread on the shared codex
+/// server, so a pane can resume it there. It always exits 0: codex prints its
+/// own refusal when the pane then resumes. `--hold-thread <id>` is the process
+/// it leaves behind.
 pub fn run_sandbox_probe(args: &[String]) -> i32 {
     use std::io::Read;
+    if let [flag, thread] = args {
+        if flag == "--load-thread" {
+            let reason = load_thread(thread).unwrap_or_else(|error| error.to_string());
+            if !reason.is_empty() {
+                eprintln!("sandbox-probe: could not load the saved thread ({reason})");
+            }
+            return 0;
+        }
+        if flag == "--hold-thread" {
+            hold_thread(thread);
+            return 0;
+        }
+    }
     let mut payload = String::new();
     let raw = if let Some(path) = args.iter().find_map(|a| a.strip_prefix("--payload-file=")) {
         std::fs::read_to_string(path)

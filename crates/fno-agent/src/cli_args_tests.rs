@@ -36,7 +36,7 @@ fn registry_flags_have_help_and_no_duplicates() {
 
 #[test]
 fn restart_parses_the_python_adapter_invocation() {
-    // this exact argv (post-command) is what `fno agent restart` passes
+    // this exact argv (post-command) is what `fno restart` passes
     // on; the dispatch strips the command before the parser runs.
     let a = RestartArgs::try_parse_from(["--json"]).expect("--json parses");
     assert!(a.json.json);

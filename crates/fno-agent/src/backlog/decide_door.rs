@@ -1,4 +1,4 @@
-//! The decide door: the `fno inbox decide` / `fno backlog decide`
+//! The decide door: the `fno inbox decide`
 //! record command, its provenance lanes, and the decide-reindex recovery
 //! command, ported from the deleted Python decide family. Shared law-door
 //! helpers stay in `law_match`; this module reaches them through
@@ -14,7 +14,7 @@ use crate::law_match::{
 
 // ---------------------------------------------------------------------------
 // The decide door: the `decide` mode carrying the `fno inbox decide` /
-// `fno backlog decide` argv. The port of `_record` + `record_decision`
+// `fno inbox decide` argv. The port of `_record` + `record_decision`
 // (cli/src/fno/decide/cli.py, cli/src/fno/decide/__init__.py, deleted): the
 // same gate order, the same refusal texts, the same receipt lines, and the
 // same exit contract (0 recorded, 1 recorded-but-index-failed or a failed
@@ -588,7 +588,9 @@ pub fn run_decide_reindex(_argv: &[String]) -> i32 {
     let mut already = 0usize;
     let mut invalid = 0usize;
     let mut unusable = 0usize;
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     for journal in [
+        crate::paths::checkout_journal(&cwd),
         project_events_journal(),
         ruling_journal(&decisions_jsonl_path()),
     ] {
@@ -752,7 +754,7 @@ pub fn replay_unstored_decisions(
 }
 
 /// The decide door entry: parse, then the gated write. The argv is the
-/// `fno inbox decide` / `fno backlog decide` command line minus its command
+/// `fno inbox decide` command line minus its command
 /// tokens.
 pub fn run_decide_door(args: &[String]) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -812,7 +814,7 @@ for a lead ruling inside its own scope; omit the flag to resolve it from this se
     ) {
         Ok(g) => g,
         Err(e) => {
-            eprintln!("backlog decide: refused. {e}. Nothing was recorded.");
+            eprintln!("inbox decide: refused. {e}. Nothing was recorded.");
             return 2;
         }
     };
@@ -854,6 +856,12 @@ for a lead ruling inside its own scope; omit the flag to resolve it from this se
         }
         Err(DecideRefusal::UnattributedAuthority) => return decide_unattributed_refusal(),
     };
+    if let Some(refusal) =
+        crate::trust_store::ruling_refusal(provenance.authority_source.as_deref())
+    {
+        eprintln!("decide: refused. {refusal}. Nothing was recorded.");
+        return 3;
+    }
     // The role lane is a lead's ruling inside its own scope, and gates read
     // it (the visual gate clears on a role row). An agent session must hold
     // a live team that covers the subject; a caller with no identity and no
@@ -1316,6 +1324,7 @@ decision index. Run `fno backlog decide-reindex` before retrying."
     }
     if let Some(map) = data.as_object_mut() {
         crate::identity::stamp_person(map);
+        crate::decision_index::stamp_proof(map);
     }
     // Minted after the route span: the row is the child, and its ts must not
     // precede the parent the trace names.
@@ -1383,13 +1392,14 @@ Do NOT re-run decide; that records it twice.",
     ) {
         eprintln!("{line}");
     }
-    // The graph decisions table is the store `fno backlog decisions` reads
+    // The graph decisions table is the store `fno inbox decisions` reads
     // first; a refusal degrades to the durable capture, never a lost ruling.
     let graph_path = crate::graph_get::default_graph_path();
     let db_result = crate::backlog::api::decision_record(
         &crate::backlog::api::Store::new(&graph_path),
         envelope.clone(),
     );
+    crate::trust_store::record_ruling(&envelope);
     let (node_id, why) = if let Err(e) = &db_result {
         eprintln!(
             "decide: recorded {}, but the graph store refused the ruling: {}. {GRAPH_RETRY}.",
@@ -1416,7 +1426,7 @@ Do NOT re-run decide; that records it twice.",
     match &node_id {
         Some(node) => {
             eprintln!(
-                "decide: recorded {} on {node}. Recover with: fno backlog decisions {node}",
+                "decide: recorded {} on {node}. Recover with: fno inbox decisions {node}",
                 crate::numbers::display(&decision_id)
             );
             render_decide_claim_receipt(node, &provenance.decided_by);
@@ -1424,7 +1434,7 @@ Do NOT re-run decide; that records it twice.",
         None => {
             eprintln!(
                 "decide: recorded {}; no projection was written because {why} \
-(the event and the index are the record). Recover with: fno backlog decisions {subject}",
+(the event and the index are the record). Recover with: fno inbox decisions {subject}",
                 crate::numbers::display(&decision_id)
             );
         }
@@ -1522,7 +1532,7 @@ pub(crate) fn after_decide(
 /// `backlog_decide` prints for RefusedAuthorityError.
 fn decide_authority_refusal(agent: &str) -> i32 {
     eprintln!(
-        "backlog decide: refused. This session is agent {agent}, so it cannot record decisions HERE. \
+        "inbox decide: refused. This session is agent {agent}, so it cannot record decisions HERE. \
 The standing-decision door is open to it and the terms are narrow, so read them before you use it: \
 `fno inbox decisions set <subject> <decision> --rationale <why>` (the operator types \
 `/fno:decide <the ruling>` for the same thing) records a chat_attested row, never an \

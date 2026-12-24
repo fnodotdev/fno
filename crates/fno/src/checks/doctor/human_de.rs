@@ -212,6 +212,8 @@ pub(crate) struct ArmRow {
     pub(crate) producer_evidence: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) arm: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) cause: Option<String>,
     #[serde(default, deserialize_with = "opt_i64")]
     pub(crate) age_s: Option<i64>,
     #[serde(default, deserialize_with = "opt_i64")]
@@ -538,6 +540,10 @@ pub(crate) struct HookFailure {
 pub(crate) struct CodexAppServer {
     #[serde(default, deserialize_with = "opt_bool")]
     pub(crate) present: Option<bool>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) login_lost: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) sandbox_note: Option<String>,
 }
 
 /// The `--codex-hooks` arm's result payload.

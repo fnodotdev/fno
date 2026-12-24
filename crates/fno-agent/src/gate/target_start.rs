@@ -359,7 +359,11 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
             .find(|e| e.get("id").and_then(Value::as_str) == Some(node.as_str()))
             .cloned()
     });
-    note_merge_hold(start_node.as_ref(), entries.as_deref());
+    note_merge_hold(
+        "fno do target start",
+        start_node.as_ref(),
+        entries.as_deref(),
+    );
     // Redirect a contained node BEFORE `worktree ensure`: by init's gate the
     // worktree and branch would already exist beside the refusal.
     redirect_if_contained(start_node.as_ref(), entries.as_deref())?;
@@ -407,7 +411,7 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
     let ambient_harness = crate::claims::resolve_identity().1;
     let mut ensure_cmd = Command::new("fno");
     ensure_cmd
-        .args(["agents", "workspace", "worktree", "ensure", "--repo"])
+        .args(["agent", "workspace", "worktree", "ensure", "--repo"])
         .arg(&repo_root)
         .args(["--name", &name]);
     if let Some(harness) = ambient_harness.filter(|h| !h.is_empty()) {
@@ -1615,7 +1619,7 @@ fn bind_worktree(
         if occupancy != "available" {
             let remedy = if occupancy == "unknown" {
                 " No automatic path re-marks this worktree available; a human must \
-                 clear it (fno agent watchdog for the fleet sweep, fno agent \
+                 clear it (fno agent fleet watchdog for the fleet sweep, fno agent \
                  workspace worktree cleanup for merged leftovers) and retry."
             } else {
                 ""
@@ -1921,8 +1925,9 @@ fn warn_if_authority_not_granted(project_root: &Path) {
 /// notice exists so the worker learns the hold here instead of at the merge.
 /// An external tracker backend carries no graph-resident hold, so the
 /// notice skips there, and a declared-but-invalid block still warns: the
-/// merge gate fails closed on it later.
-fn note_merge_hold(node: Option<&Value>, entries: Option<&[Value]>) {
+/// merge gate fails closed on it later. Init prints the same notice through
+/// this one reader, under its own `door` name.
+pub(crate) fn note_merge_hold(door: &str, node: Option<&Value>, entries: Option<&[Value]>) {
     let Some(node) = node else {
         return;
     };
@@ -1944,14 +1949,14 @@ fn note_merge_hold(node: Option<&Value>, entries: Option<&[Value]>) {
     };
     if verdict.held {
         eprintln!(
-            "fno do target start: merge hold on {} (set_by {}): {}. Release when: {}. \
+            "{door}: merge hold on {} (set_by {}): {}. Release when: {}. \
              The start proceeds; the hold binds the merge gate. Nothing was lifted.",
             verdict.owner, verdict.set_by, verdict.reason, verdict.release_when
         );
         return;
     }
     eprintln!(
-        "fno do target start: merge hold on {} is invalid ({}); the merge gate \
+        "{door}: merge hold on {} is invalid ({}); the merge gate \
          will refuse until the block is fixed or removed. The start proceeds.",
         verdict.owner, verdict.detail
     );

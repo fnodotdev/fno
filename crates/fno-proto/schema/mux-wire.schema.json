@@ -3412,7 +3412,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "(v34) Send a one-line free-text message to a sideline row from the\npeek overlay (`m`). The server resolves `name` fail-closed via the shared\n`resolve_lifecycle_target` (mail to an EXITED row is legal - it\nqueues durable; an external row is refused - it is not in the fno\nregistry), sanitizes `text` (strip control chars, trim, cap\n[`MAX_MAIL_TEXT`] - blank-after-sanitize or over-cap is refused with a\nnotice, never truncated), then shells `fno agent mail send <name> <text>`\nOFF-loop and surfaces the CLI's one-line stdout verdict as the notice. The\nargv is an array (never a shell string); the client stays shell-free.",
+          "description": "(v34) Send a one-line free-text message to a sideline row from the\npeek overlay (`m`). The server resolves `name` fail-closed via the shared\n`resolve_lifecycle_target` (mail to an EXITED row is legal - it\nqueues durable; an external row is refused - it is not in the fno\nregistry), sanitizes `text` (strip control chars, trim, cap\n[`MAX_MAIL_TEXT`] - blank-after-sanitize or over-cap is refused with a\nnotice, never truncated), then shells `fno mail send <name> <text>`\nOFF-loop and surfaces the CLI's one-line stdout verdict as the notice. The\nargv is an array (never a shell string); the client stays shell-free.",
           "properties": {
             "MailAgent": {
               "properties": {
@@ -3437,7 +3437,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "(v34) Run `fno agent resume <name>` for a row selected by the mux\nResume gesture. The door owns harness routing and race-time refusals;\nits result returns as the gesture's notice.",
+          "description": "(v34) Run `fno agent session resume <name>` for a row selected by the mux\nResume gesture. The door owns harness routing and race-time refusals;\nits result returns as the gesture's notice.",
           "properties": {
             "RespawnAgent": {
               "properties": {
@@ -4157,7 +4157,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Reach a row through the ONE dedicated thread pane: the\noutside-the-TUI door behind `fno agent attach <name>`. `name` is the\nregistry name or the 8-hex attach id. The reply is the landing\n(`Notice` carrying where it opened/repointed/focused) or an `Err`\nnaming the refusal. Runs the exact command path a TUI reach runs, so\nthe two doors cannot drift.",
+          "description": "Reach a row through the ONE dedicated thread pane: the\noutside-the-TUI door behind `fno agent session attach <name>`. `name` is the\nregistry name or the 8-hex attach id. The reply is the landing\n(`Notice` carrying where it opened/repointed/focused) or an `Err`\nnaming the refusal. Runs the exact command path a TUI reach runs, so\nthe two doors cannot drift.",
           "properties": {
             "ThreadPane": {
               "properties": {
@@ -4591,7 +4591,7 @@
         },
         {
           "const": "mod",
-          "description": "A pane running `fno config plugins open <pack>/<mod>` (v128).",
+          "description": "A pane running `fno config plugin open <pack>/<mod>` (v128).",
           "type": "string"
         }
       ]
@@ -4778,7 +4778,7 @@
       ]
     },
     "LayoutBinding": {
-      "description": "What a layout slot binds to (v44). Exactly one slot binds `Anchor`\n(the calling pane the subtree replaces); `Fno` reuses a live session's pane;\n`Shell` is an intentional empty pane. `Mod` carries only a `<pack>/<mod>`\ntarget: the server opens it through the one fixed `fno config plugins open`\nargv, so no spec can name another command (Locked Decision 9). Other raw\ncommands stay out of scope - launch stays in the agents subsystem.",
+      "description": "What a layout slot binds to (v44). Exactly one slot binds `Anchor`\n(the calling pane the subtree replaces); `Fno` reuses a live session's pane;\n`Shell` is an intentional empty pane. `Mod` carries only a `<pack>/<mod>`\ntarget: the server opens it through the one fixed `fno config plugin open`\nargv, so no spec can name another command (Locked Decision 9). Other raw\ncommands stay out of scope - launch stays in the agents subsystem.",
       "oneOf": [
         {
           "enum": [

@@ -91,7 +91,7 @@ fn an_older_contract_never_passes_the_audit() {
         report.problems
     );
     assert!(
-        report.problems[0].reason.contains("fno doctor update"),
+        report.problems[0].reason.contains("fno update"),
         "{:?}",
         report.problems
     );

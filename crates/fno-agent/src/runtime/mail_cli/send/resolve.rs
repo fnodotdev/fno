@@ -250,37 +250,31 @@ pub(super) fn reachable_from_roster(token: &str) -> (Vec<ReachableSession>, bool
 /// store reads degraded, never empty.
 pub(super) fn reachable_from_graph(token: &str) -> (Vec<ReachableSession>, bool) {
     let graph_path = crate::org_board::scope::graph_json_path(Path::new("."));
-    let Ok(rows) = crate::backlog::read_entries(&graph_path) else {
+    let Ok(stamps) = crate::backlog::session_stamps(&graph_path) else {
         return (Vec::new(), false);
     };
     let mut hits: Vec<ReachableSession> = Vec::new();
     let mut seen: std::collections::HashSet<(String, String)> = Default::default();
-    for node in &rows {
-        let Some(sessions) = node.get("sessions").and_then(Value::as_array) else {
+    for stamp in stamps {
+        if !token_matches(token, &stamp.session_id) {
             continue;
+        }
+        let harness = if stamp.harness.is_empty() {
+            "claude".to_string()
+        } else {
+            stamp.harness
         };
-        for entry in sessions {
-            let Some(sid) = entry.get("session_id").and_then(Value::as_str) else {
-                continue;
-            };
-            let harness = entry
-                .get("harness")
-                .and_then(Value::as_str)
-                .filter(|h| !h.is_empty())
-                .unwrap_or("claude");
-            let key = (
-                harness.to_string(),
-                crate::spawn_context::session_identity_key(sid),
-            );
-            if token_matches(token, sid) && !seen.contains(&key) {
-                seen.insert(key);
-                hits.push(ReachableSession {
-                    session_id: sid.to_string(),
-                    source: "graph",
-                    agent: harness.to_string(),
-                    cwd: node.get("cwd").and_then(Value::as_str).map(str::to_string),
-                });
-            }
+        let key = (
+            harness.clone(),
+            crate::spawn_context::session_identity_key(&stamp.session_id),
+        );
+        if seen.insert(key) {
+            hits.push(ReachableSession {
+                session_id: stamp.session_id,
+                source: "graph",
+                agent: harness,
+                cwd: stamp.cwd,
+            });
         }
     }
     (hits, true)
@@ -498,7 +492,7 @@ fn node_lead_hint(token: &str) -> Option<String> {
 
 pub(super) fn node_lead_hint_line(token: &str, node: &str, session: &str, scope: &str) -> String {
     format!(
-        "node {node} is bound to this session, and {} is not a live handle. The live lead of {scope} is {session}: fno agent mail send {session}",
+        "node {node} is bound to this session, and {} is not a live handle. The live lead of {scope} is {session}: fno mail send {session}",
         py_repr(token)
     )
 }

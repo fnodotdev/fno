@@ -21,7 +21,7 @@
 //! Retirement removes the session from its harness's ACTIVE surface only
 //! (the agent list, the session index); the native history is never deleted,
 //! and neither is a branch. The node's `sessions[]` row and the transcript
-//! survive the retirement, so `fno agent resume` still opens the session
+//! survive the retirement, so `fno agent session resume` still opens the session
 //! afterwards.
 
 use crate::backlog::row_facts::{RowFacts, SessionFacts};
@@ -52,7 +52,7 @@ use crate::state;
 
 pub(crate) use crate::gc_inventory::HarnessStoreIndex;
 
-/// Outcome of one retirement pass, for the `fno agent reap` report and
+/// Outcome of one retirement pass, for the `fno agent registry reap` report and
 /// tests. Every row the pass judged lands in exactly one bucket, zero
 /// counts included - a pass that names nothing is indistinguishable from a
 /// pass that never ran.
@@ -95,7 +95,7 @@ pub struct GcSummary {
     /// account for the total.
     pub kept_other: Vec<(String, String)>,
     /// `(id, detail)`: the user set a keep mark on this session (`fno
-    /// agents reap --keep`); one command lifts it.
+    /// agent registry reap --keep`); one command lifts it.
     pub kept_marked: Vec<(String, String)>,
     /// `(id, detail)`: the fresh truth probe answered nothing within its
     /// bound and the in-process quiet witness could not lift the row either.
@@ -580,14 +580,18 @@ fn snapshot_token(home: &AgentsHome) -> Option<graph_snapshot::SnapshotToken> {
     graph_snapshot::token(&graph, &extra).map(|token| token.with_source(rows))
 }
 
-fn read_graph_rows_uncached(home: &AgentsHome) -> Result<Vec<Value>, ()> {
+/// With no archive rows the answer is the working rows' own Arc, so the
+/// daemon holds one copy of the graph, not two.
+fn read_graph_rows_uncached(home: &AgentsHome) -> Result<std::sync::Arc<Vec<Value>>, ()> {
     let state_root = home.root().parent().unwrap_or(home.root());
-    let mut entries = graph_snapshot::working_rows(&graph_path(home))
-        .map_err(|_| ())?
-        .as_ref()
-        .clone();
-    entries.extend(crate::graph_store::archive_rows(state_root));
-    Ok(entries)
+    let working = graph_snapshot::working_rows(&graph_path(home)).map_err(|_| ())?;
+    let archive = crate::graph_store::archive_rows(state_root);
+    if archive.is_empty() {
+        return Ok(working);
+    }
+    let mut entries = working.as_ref().clone();
+    entries.extend(archive);
+    Ok(std::sync::Arc::new(entries))
 }
 
 /// Read the working graph plus the archive and build the reverse-join index

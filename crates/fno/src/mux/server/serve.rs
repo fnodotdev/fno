@@ -404,7 +404,7 @@ impl RegistryReader {
 
     // (v48) Reachability evidence, one `agent.list` RPC for the
     // whole fleet on a slow sub-interval (the
-    // `fno agent list` interpreter it replaced was the mux
+    // `fno agent session list` interpreter it replaced was the mux
     // server's largest child, 5-32s of Python every 60s). Each
     // probe runs as its own task so a slow daemon answer never
     // stalls the 1s registry tick; a failed probe sends nothing

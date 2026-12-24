@@ -117,6 +117,30 @@ pub(crate) fn run_op(payload: &Value) -> Value {
     }
 }
 
+/// `--files`: the PR's changed files as GitHub lists them, in full. The key is
+/// not `files`, because the fallback fills that one from a git diff and cuts
+/// it at a cap. A list that did not read is absent and names its reason.
+pub(crate) fn add_github_files(
+    info: &mut Value,
+    read: impl FnOnce(i64) -> Result<Vec<String>, crate::backlog::merge_evidence::PrReadError>,
+) {
+    let Some(pr) = info["pr"].as_i64() else {
+        return;
+    };
+    match read(pr) {
+        Ok(files) => info["github_files"] = json!(files),
+        Err(error) => {
+            let Some(info) = info.as_object_mut() else {
+                return;
+            };
+            let missing = info.entry("missing").or_insert_with(|| json!({}));
+            if let Some(missing) = missing.as_object_mut() {
+                missing.insert("github_files".to_string(), json!(error.message));
+            }
+        }
+    }
+}
+
 /// The command receipt's error text when the fallback also failed: the ORIGINAL
 /// REST refusal first (its rate-limit wording is what downstream
 /// classifiers read; the broker's own prose carries neither the marker nor a

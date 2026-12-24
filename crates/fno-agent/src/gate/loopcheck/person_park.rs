@@ -267,6 +267,64 @@ pub(super) struct Fire<'a> {
     pub can_wake: &'a dyn Fn() -> bool,
 }
 
+fn waits_on_a_person(reason: &str) -> bool {
+    matches!(reason, "person" | "merge_hold")
+}
+
+/// Park a stop that no manifest owns, when the registry binds its session to
+/// an open node. Quiet recovery judges such a worker by that row, so a wait
+/// that leaves no park reads to it as a dead worker. The tag comes first: a
+/// stop with no person wait reads nothing more. A visitor has no gate, so a
+/// refused park or a failed read leaves the stop as it was.
+pub(crate) fn park_visitor(cwd: &Path, session_ids: &[String], last_message: Option<&str>) {
+    let Some(text) = last_message else {
+        return;
+    };
+    let intent = super::intent::detect_intent_from_text(text);
+    if !matches!(&intent, Intent::Watching { reason, .. } if waits_on_a_person(reason)) {
+        return;
+    }
+    let Some(home) = crate::paths::AgentsHome::from_env_opt() else {
+        return;
+    };
+    let Ok(registry) = crate::state::load_registry(&home.registry_json()) else {
+        return;
+    };
+    let Some((session_id, node_id, harness)) = registry.entries.iter().find_map(|row| {
+        let id = row.harness_session_id.as_ref()?;
+        let node = row.node.as_deref().filter(|node| !node.is_empty())?;
+        session_ids
+            .contains(id)
+            .then_some((id.as_str(), node, row.harness.as_deref()))
+    }) else {
+        return;
+    };
+    if super::holds::node_is_done(cwd, node_id) {
+        return;
+    }
+    let project_events = crate::paths::events_path(cwd);
+    let global_events = crate::daemon::global_events_path(&home);
+    let journals = super::holds::question_journals(&project_events, &global_events, cwd);
+    let head_sha = super::gh_read::git_head_sha("git", cwd);
+    let is_loop_run_child = std::env::var("FNO_DRIVER_LIB").is_ok();
+    let can_wake = || {
+        super::watch_lease::harness_can_idle(harness, is_loop_run_child)
+            && super::watch_lease::daemon_can_reach(harness, "", session_id)
+    };
+    let fire = Fire {
+        cwd,
+        session_id,
+        node_id,
+        manifest: "",
+        head_sha: &head_sha,
+        journals: &journals,
+        can_wake: &can_wake,
+    };
+    let _ = person_gate(&intent, &fire, &|event_type, data| {
+        super::fire_history::emit_to_both(&project_events, &global_events, event_type, data)
+    });
+}
+
 /// The park decision for a stop that says it waits on a person. `None` when
 /// the stop says no such thing, when the daemon could not wake the session
 /// again, or when a decided question still lacks its decision record: the
@@ -279,7 +337,7 @@ pub(super) fn person_gate(
     let Intent::Watching { reason, pr, on, .. } = intent else {
         return None;
     };
-    if !matches!(reason.as_str(), "person" | "merge_hold")
+    if !waits_on_a_person(reason)
         || !(fire.can_wake)()
         || !super::holds::scan_unrecorded_decisions(fire.journals, fire.session_id).is_empty()
     {
@@ -448,7 +506,7 @@ pub(super) fn repeat_subject(blocker: &str, pr: Option<i64>, fire: &Fire<'_>) ->
     format!("{blocker}-{}-{at}", digest8(fire.session_id))
 }
 
-fn digest8(text: &str) -> String {
+pub(crate) fn digest8(text: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hex = format!("{:x}", Sha256::digest(text));
     hex.truncate(8);
@@ -470,18 +528,79 @@ pub(super) fn settle_repeats(intent: &Intent, fire: &Fire<'_>, run: crate::burn_
         _ => None,
     };
     let ours = format!("-{}-", digest8(fire.session_id));
-    for (qid, key) in crate::question_ladder::open_blockers(fire.node_id) {
+    for (qid, key) in crate::question_ladder::open_blockers(Some(fire.node_id)) {
         if key.contains(&ours) && carried.as_deref() != Some(key.as_str()) {
             crate::question_ladder::close_over_wait(&qid, fire.cwd, &mut *run);
         }
     }
 }
 
+/// Who can end the hold a repeated wait stands on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum HeldBy {
+    /// The key of the user's hold. It names no head and no session, so every
+    /// worker the hold stops shares one card, and an answer settles it until
+    /// a new hold.
+    User(String),
+    /// The lead set it and is there to lift it, so there is nothing to ask.
+    LiveLead,
+    /// No record names a setter, or the setter is gone.
+    Unknown,
+}
+
+/// The setter of the hold on this PR, else of the hold on its node.
+fn held_by(blocker: &str, pr: Option<i64>, fire: &Fire<'_>) -> HeldBy {
+    use crate::pr_admission::HoldSetter;
+    if !matches!(blocker, "outside_hold" | "merge_hold" | "unknown") {
+        return HeldBy::Unknown;
+    }
+    let on_pr = pr.map(i64::unsigned_abs).and_then(|pr| {
+        let slug = super::pr_read::session_node_pr_repo(fire.cwd, pr)
+            .or_else(|| crate::pr_status::cache::git_slug(fire.cwd))?;
+        let hold = crate::pr_admission::live_hold(fire.cwd, &slug, pr)?;
+        let key = format!("hold-{}#{pr}-{}", slug.to_lowercase(), hold.id);
+        Some((key, hold.setter))
+    });
+    let held = on_pr.or_else(|| {
+        let graph = crate::graph_get::default_graph_path();
+        let hold = crate::question_intake::node_hold(fire.node_id, &graph)?;
+        let key = hold.key();
+        let setter = if hold.set_by.eq_ignore_ascii_case("user") {
+            HoldSetter::User
+        } else {
+            HoldSetter::Agent(hold.set_by)
+        };
+        Some((key, setter))
+    });
+    match held {
+        Some((key, HoldSetter::User)) => HeldBy::User(key),
+        Some((_, HoldSetter::Agent(by))) if is_live_lead(&by) => HeldBy::LiveLead,
+        _ => HeldBy::Unknown,
+    }
+}
+
+/// Whether `by`, a session id, its handle or a name, is a lead that is live.
+fn is_live_lead(by: &str) -> bool {
+    let Some(home) = crate::paths::AgentsHome::from_env_opt() else {
+        return false;
+    };
+    crate::territory::live_teams(&home.registry_json()).is_ok_and(|teams| {
+        teams.iter().any(|team| {
+            team.holder == by
+                || team
+                    .holder_session
+                    .as_deref()
+                    .is_some_and(|id| id == by || (by.len() >= 8 && id.starts_with(by)))
+        })
+    })
+}
+
 /// The second stop in a row with one wait and no changed fact: raise it to
 /// the node's lead once. The watch keeps running, because a late review or an
 /// outside deploy ends the wait with no answer from anybody. `held_since` is
 /// the stamp of the earlier stop. Returns the line the stop message carries,
-/// or `None` when the lead already answered this exact wait.
+/// or `None` when this exact wait or the user's hold is already answered, or
+/// a live lead holds it now.
 pub(super) fn raise_repeat(
     blocker: &str,
     pr: Option<i64>,
@@ -489,8 +608,32 @@ pub(super) fn raise_repeat(
     fire: &Fire<'_>,
     run: crate::burn_watch::Runner<'_>,
 ) -> Option<String> {
-    let subject_key = repeat_subject(blocker, pr, fire);
-    if crate::question_ladder::blocker_answered(fire.node_id, &subject_key) {
+    raise_held(
+        held_by(blocker, pr, fire),
+        blocker,
+        pr,
+        held_since,
+        fire,
+        run,
+    )
+}
+
+/// [`raise_repeat`] once the holder is known.
+pub(super) fn raise_held(
+    held_by: HeldBy,
+    blocker: &str,
+    pr: Option<i64>,
+    held_since: &str,
+    fire: &Fire<'_>,
+    run: crate::burn_watch::Runner<'_>,
+) -> Option<String> {
+    let (on_user, subject_key) = match held_by {
+        HeldBy::LiveLead => return None,
+        HeldBy::User(key) => (true, key),
+        HeldBy::Unknown => (false, repeat_subject(blocker, pr, fire)),
+    };
+    let node = (!on_user).then_some(fire.node_id);
+    if crate::question_ladder::blocker_answered(node, &subject_key) {
         return None;
     }
     let target = pr.map_or_else(|| "this node".to_string(), |pr| format!("PR #{pr}"));
@@ -499,6 +642,8 @@ pub(super) fn raise_repeat(
         "outside_hold" => format!("Clear the outside hold on {target}, or rule that it waits"),
         _ => format!("Tell the session what to do next on {target}"),
     };
+    let hold = format!("the hold on {target}");
+    let asked = if on_user { "the user" } else { "your lead" };
     let raised = crate::question_ladder::raise_blocker(
         fire.cwd,
         &crate::question_ladder::Blocker {
@@ -515,17 +660,18 @@ pub(super) fn raise_repeat(
             tried:
                 "The stop gate compared the head, the PR state, CI and the reviews on both stops.",
             why: "A worker that only repeats itself gets unblocked by its lead",
+            user_hold: on_user.then_some(hold.as_str()),
         },
         run,
     );
     Some(match raised {
         Ok(id) => format!(
-            "this wait repeats with nothing changed, so {} asks your lead about it",
+            "this wait repeats with nothing changed, so {} asks {asked} about it",
             crate::numbers::display(&id)
         ),
         // The next repeat raises it again, so the watch still runs.
         Err(error) => format!(
-            "this wait repeats with nothing changed, and raising it to your lead failed ({error})"
+            "this wait repeats with nothing changed, and raising it to {asked} failed ({error})"
         ),
     })
 }

@@ -154,28 +154,32 @@ const HOOK_TRUST_FLAG_MIN_VERSION: &str = "0.148.0";
 /// The thread lane carries the same posture as the `bypass_hook_trust`
 /// config override (`codex_thread::config_with_hook_trust_bypass`).
 pub fn hook_trust_flag() -> Vec<String> {
+    hook_trust_tokens(installed_codex_version().as_deref())
+}
+
+/// The version of the codex every argv here launches; `None` when unknown.
+pub(crate) fn installed_codex_version() -> Option<String> {
     // `FNO_CODEX_VERSION` pins the answer, and the Python twin reads the same
     // key, so a run that sets it gets one argv from both runtimes. Empty
-    // means unknown, so the flag is omitted.
+    // means unknown, so a version-gated flag is omitted.
     if let Ok(pinned) = std::env::var("FNO_CODEX_VERSION") {
-        return hook_trust_tokens(pinned_version(&pinned).as_deref());
+        return pinned_version(&pinned);
     }
     // Unit tests swap fake codex binaries onto PATH, and the probe below is
     // cached once per process, so a probe here would make exact-argv tests
     // depend on test order. `hook_trust_tokens` carries the logic under test.
     if cfg!(test) {
-        return Vec::new();
+        return None;
     }
     // The bare PATH `codex` is what every argv here launches, not
     // `FNO_CODEX_BIN`. Only an answer is cached: a probe that timed out on a
     // loaded machine must not strip the flag for the life of the daemon.
     static INSTALLED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let installed = match INSTALLED.get() {
+    match INSTALLED.get() {
         Some(version) => Some(version.clone()),
         None => crate::codex_daemon_readiness::cli_version_of("codex")
             .map(|version| INSTALLED.get_or_init(|| version).clone()),
-    };
-    hook_trust_tokens(installed.as_deref())
+    }
 }
 
 /// The first `major.minor.patch` run in a `FNO_CODEX_VERSION` pin, the same
@@ -234,10 +238,14 @@ pub fn build_argv_create(
         argv.push(crate::claude_ask::resolve_grant_root(d));
     }
     // fno's computed writable-dir set, published by the Python spawn seam.
-    // Without it a worker on this lane cannot write ~/.fno/claims, so it takes
+    // Without it a worker on this lane cannot write the claim store, so it takes
     // no node claim and the graph reads free while it works. Emitted after the
     // operator's own grant so theirs leads; empty when the seam published none.
-    for dir in crate::claude_ask::state_dirs_from_env() {
+    let mut grants = crate::claude_ask::state_dirs_from_env();
+    if !grants.is_empty() {
+        grants.extend(crate::spawn_seam::worker_writable_files(cwd));
+    }
+    for dir in grants {
         if dir.is_empty() {
             continue;
         }
@@ -272,7 +280,7 @@ pub fn build_argv_create(
     // prompt positional, not a codex flag.
     argv.push("--".to_string());
     argv.push(full_prompt.to_string());
-    argv
+    crate::codex_profile::fence_argv(argv, cwd)
 }
 
 /// Build the resume argv: `codex exec resume <session_id> --json --skip-git-repo-check <sandbox_resume> <full_prompt>`.
@@ -309,7 +317,7 @@ pub fn build_argv_resume(
     // prompt positional, not a codex flag.
     argv.push("--".to_string());
     argv.push(full_prompt.to_string());
-    argv
+    crate::codex_profile::fence_argv(argv, cwd)
 }
 
 // ===========================================================================
@@ -845,7 +853,7 @@ fn run_codex(
 
 /// Spawn `codex exec --json -C <cwd> ...` and parse the JSONL stream.
 /// `agent_self` is the name of this agent (injected into spawn env for nested
-/// `fno agent ask` attribution).
+/// `fno mail ask` attribution).
 pub fn codex_create(
     cwd: &Path,
     prompt: &str,
@@ -1269,7 +1277,7 @@ pub fn dispatch_codex_once(
         // Python: f"... teardown failed for {name!r} ..." -> py_repr.
         format!(
             "fno agent spawn: warning: teardown failed for {} (codex/{}): {}. Peer leaked -- \
-             the exchange finished, so nothing is lost; clean up the dead row via 'fno agent rm {}'\n",
+             the exchange finished, so nothing is lost; clean up the dead row via 'fno agent session rm {}'\n",
             py_repr(name),
             session_or_short_id,
             e,
@@ -1541,7 +1549,7 @@ fn dispatch_resume(
                 format!(
                     "registry entry {:?} has no codex_session_id; cannot follow up. \
                      Recover the id from the harness if it can still name the session; \
-                     'fno agent rm {}' drops the row and its route bindings, so run it to \
+                     'fno agent session rm {}' drops the row and its route bindings, so run it to \
                      recreate, not to clear this refusal.",
                     name, name
                 ),
@@ -1555,7 +1563,7 @@ fn dispatch_resume(
         _ => {
             return AskOutcome::err(
                 format!(
-                    "registry entry {:?} has empty log_path; run 'fno agent rm {}' and recreate.",
+                    "registry entry {:?} has empty log_path; run 'fno agent session rm {}' and recreate.",
                     name, name
                 ),
                 11,
@@ -1568,7 +1576,7 @@ fn dispatch_resume(
             return AskOutcome::err(
                 format!(
                     "registry entry {:?} has empty cwd; codex sessions are cwd-pinned. \
-                     Run 'fno agent rm {}' and recreate.",
+                     Run 'fno agent session rm {}' and recreate.",
                     name, name
                 ),
                 11,
@@ -1676,7 +1684,7 @@ fn dispatch_resume(
                 ],
             );
             let msg = format!(
-                "{} (see {} for details). If the session was lost, run 'fno agent rm {}' then re-ask.",
+                "{} (see {} for details). If the session was lost, run 'fno agent session rm {}' then re-ask.",
                 e, log_path.display(), name
             );
             return AskOutcome::err(msg, exit_code);

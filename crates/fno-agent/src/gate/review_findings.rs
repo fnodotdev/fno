@@ -17,6 +17,7 @@
 //! category list from here: one copy of the blocking rule's allowlist, the
 //! producer and the gate both.
 
+use crate::gate::held_findings;
 use crate::publish_review::Gh;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -361,8 +362,15 @@ struct Primitive {
     autofix_class: Option<String>,
     owner: Option<String>,
     /// The blame provenance the lane computed, carried so the next round and
-    /// the publish step see the tag without re-deriving it.
-    pre_existing: bool,
+    /// the publish step see the tag without re-deriving it. None only on a
+    /// security finding nobody tagged: the publish step holds that one back.
+    pre_existing: Option<bool>,
+}
+
+impl Primitive {
+    fn is_old(&self) -> bool {
+        held_findings::is_old(self.category.as_deref(), self.pre_existing)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -411,7 +419,8 @@ impl Record {
                     opt(&p.summary),
                     opt(&p.autofix_class),
                     opt(&p.owner),
-                    p.pre_existing,
+                    p.pre_existing
+                        .map_or_else(|| "null".to_string(), |old| old.to_string()),
                 )
             })
             .collect();
@@ -636,7 +645,9 @@ fn build_record(payload: &Value, allow: &[String]) -> Result<Record, String> {
                 summary,
                 autofix_class: r.autofix_class.clone(),
                 owner: r.owner.clone(),
-                pre_existing: r.pre_existing == Some(true),
+                pre_existing: r.pre_existing.or_else(|| {
+                    (!held_findings::is_security(r.category.as_deref())).then_some(false)
+                }),
             }
         })
         .collect();
@@ -680,7 +691,15 @@ fn build_record(payload: &Value, allow: &[String]) -> Result<Record, String> {
 
 // --- The round comment ------------------------------------------------------
 
-fn render_round_comment(record: &Record, head: &str, round_no: i64, reviewer: &str) -> String {
+/// `hold_old` leaves each finding that predates the PR out of the list: its
+/// key names a file, and its reason describes the fault.
+fn render_round_comment(
+    record: &Record,
+    head: &str,
+    round_no: i64,
+    reviewer: &str,
+    hold_old: bool,
+) -> String {
     let dispositions: HashSet<&str> = record
         .dispositions
         .iter()
@@ -700,7 +719,12 @@ fn render_round_comment(record: &Record, head: &str, round_no: i64, reviewer: &s
             record.findings.len()
         ),
     ];
+    let mut held = 0usize;
     for finding in &record.findings {
+        if hold_old && finding.is_old() {
+            held += 1;
+            continue;
+        }
         let key = if finding.finding_key.is_empty() {
             "(unkeyed)".to_string()
         } else {
@@ -719,6 +743,9 @@ fn render_round_comment(record: &Record, head: &str, round_no: i64, reviewer: &s
             None => lines.push(format!("- {key}: no disposition")),
             Some(d) => lines.push(format!("- {key}: {} ({})", d.disposition, d.reason)),
         }
+    }
+    if held > 0 {
+        lines.push(format!("- {}", held_findings::held_line(held)));
     }
     lines.join("\n")
 }
@@ -1267,7 +1294,9 @@ fn run_post(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let body = render_round_comment(&record, &parsed.head, round_no, &parsed.reviewer);
+    let hold_old = record.findings.iter().any(Primitive::is_old)
+        && !held_findings::repo_is_private(&gh, &cwd, &slug);
+    let body = render_round_comment(&record, &parsed.head, round_no, &parsed.reviewer, hold_old);
     let write = gh.run(
         &gh_args(&[
             "api",

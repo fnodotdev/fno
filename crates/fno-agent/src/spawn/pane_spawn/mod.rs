@@ -1497,7 +1497,7 @@ fn race_checked_append(
 fn race_refusal_line(name: &str) -> String {
     format!(
         "agent {} was reclaimable when checked but is not now (a concurrent writer changed its \
-         status or claimed the spare); nothing was updated - re-run, or 'fno agent rm {name}' first",
+         status or claimed the spare); nothing was updated - re-run, or 'fno agent session rm {name}' first",
         py_repr(name)
     )
 }

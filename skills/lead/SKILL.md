@@ -22,7 +22,7 @@ The fno-web docs lead runs the D2707 sweep each beat. See [the check-in contract
 
 A user turn that tells the lead to stand down blocks the stop gate until it is acked. Answer it as a verdict on this lead, not as a general question.
 
-When this session's transcript has a typed user turn from the last 15 minutes, `fno agents stop` refuses to stop it. The command has no force override. Read the turn and continue the conversation until the attended window expires.
+When this session's transcript has a typed user turn from the last 15 minutes, `fno agent session stop` refuses to stop it. The command has no force override. Read the turn and continue the conversation until the attended window expires.
 
 ## Who runs this
 
@@ -70,7 +70,7 @@ The daemon mails the settle push on every beat:
 On `loop`, inject the loop:
 
 ```
-fno agent mail send "/loop ${lead.checkin_interval} ${lead.checkin_text}" --to-self --raw
+fno mail send "/loop ${lead.checkin_interval} ${lead.checkin_text}" --to-self --raw
 ```
 
 Journal `lead_armed` (`fno doctor event emit`) with the beat line and its receipt: the loop receipt on `loop`, the positive provider-goal and separate Stop receipts on `goal`. Only an event, mail or the heartbeat wakes the lead.
@@ -99,7 +99,7 @@ To post a PR for a look, add a visual log entry first. The entry shape, the publ
 
 The `skill_use:` line counts the target sessions this window that loaded `fno:verify-footnotes` and `fno:review`. When verify-footnotes trails the target count, name the workers whose plan has no `## Premises` section in the beat report and mail each one. Every spawn prompt you write for a target worker names the skill: "load /fno:verify-footnotes before the first edit and write its verdicts under ## Premises".
 
-Then run `fno agent hq checkin` (bare from the titled session, or `--scope <scope>` elsewhere). The `held:` line lists this role's due questions. A node-named question carries its `fno backlog decide <node> "<ruling>" --question-id <id>` closer. A question this role asked clears with `fno inbox outstanding clear <qid> --answer "<answer>" --authority role`.
+Then run `fno agent hq checkin` (bare from the titled session, or `--scope <scope>` elsewhere). The `held:` line lists this role's due questions. A node-named question carries its `fno inbox decide <node> "<ruling>" --question-id <id>` closer. A question this role asked clears with `fno inbox outstanding clear <qid> --answer "<answer>" --authority role`.
 
 Before the levers, the finish line. When `fno do pr status <n>` reads `ready: true`, run `fno do pr merge <n>` yourself. Standing decision: the team merges green, covered PRs. The user does not. This role is the team. `ready` IS the merge decision: the authorized-merge preview verdict, the same gate chain the merge command runs. CI, review coverage, base staleness, the merge slot, and merge authority all fold into it. When it reads false, the payload's `merge_decision.blockers` names what holds. One guard keeps the lever honest: resolve the row's project cwd and run both commands from there. A PR number is repository-local. Both commands derive their repo from the ambient cwd, so a portfolio role can merge an unrelated same-numbered PR.
 
@@ -133,11 +133,11 @@ A titled lead answers the open questions in its scope, and escalates only what t
 - **A held question is not news.** Report only a new, overdue, or asked-about one.
 - **Record a superuser chat answer.** Read `fno inbox decisions <subject> --lane law --state live --json` first. `single` or `conflict` clears the law door: use `fno inbox decisions set`. Anything else conflicts with nothing. It is a plain decision: `fno inbox decide <node> "<answer>" --authority role --rationale "superuser in chat: <their words>"`. The law door refuses a law that conflicts with nothing and points here.
 
-A titled lead is not the superuser: the `operator` authority is refused on an agent session, and a decision stays superuser tier. Its channels: `fno backlog note <node> <text>` for a row, a [merge hold](references/cli-commands.md#merge-holds) for a merge condition, and `fno inbox decisions set` for a user's durable rule. When a standing rule conflicts with nothing, record a plain decision: `fno inbox decide <subject> "<decision>" --why "<why>" --expiry never`. Read a ruling back with `fno backlog decisions <subject>`.
+A titled lead is not the superuser: the `operator` authority is refused on an agent session, and a decision stays superuser tier. Its channels: `fno backlog note <node> <text>` for a row, a [merge hold](references/cli-commands.md#merge-holds) for a merge condition, and `fno inbox decisions set` for a user's durable rule. When a standing rule conflicts with nothing, record a plain decision: `fno inbox decide <subject> "<decision>" --why "<why>" --expiry never`. Read a ruling back with `fno inbox decisions <subject>`.
 
 ## Dispatch: the check-in list is the work order
 
-A titled lead starts work. Law D1527 routes every dispatch by difficulty. A level 0 or level 1 lead's org is lead reports. It mails a node to the lead that owns its epic (`fno agent mail send`). Or it seats one with the `seat-lead` line. It never spawns the node's worker itself. The Stop gate for a node filed from a user request says the same. The check-in is the work order: run the `pick:` line and every `seat-lead`, `start`, `target-ready` and `plan-ready` line it prints, in check-in order. The Stop row `lead_idle_pick_unanswered` blocks a stop that leaves a beat's pick untaken with zero live scope workers. A spawn the gate refused lets the stop pass, and the refusal row is the evidence. A `--once` pass still dispatches only through its kickoff and its org, as [the one-wave pass](references/once.md) says. The single exception: `fno agent session status` shows the dispatching arm red, and the spawn is journaled `lead_dispatch_exception` naming the arm and the node BEFORE the spawn fires. A spawn without that row is a defect. Journal it with:
+A titled lead starts work. Law D1527 routes every dispatch by difficulty. A level 0 or level 1 lead's org is lead reports. It mails a node to the lead that owns its epic (`fno mail send`). Or it seats one with the `seat-lead` line. It never spawns the node's worker itself. The Stop gate for a node filed from a user request says the same. The check-in is the work order: run the `pick:` line and every `seat-lead`, `start`, `target-ready` and `plan-ready` line it prints, in check-in order. The Stop row `lead_idle_pick_unanswered` blocks a stop that leaves a beat's pick untaken with zero live scope workers. A spawn the gate refused lets the stop pass, and the refusal row is the evidence. A `--once` pass still dispatches only through its kickoff and its org, as [the one-wave pass](references/once.md) says. The single exception: `fno agent session status` shows the dispatching arm red, and the spawn is journaled `lead_dispatch_exception` naming the arm and the node BEFORE the spawn fires. A spawn without that row is a defect. Journal it with:
 
 `fno doctor event emit -t lead_dispatch_exception -s loop -d '{"scope":"<scope>","arm":"<arm>","node":"<id>"}'`
 
@@ -160,7 +160,7 @@ A quiet window is not a halt. When the user asks you not to interrupt them, run 
 
 ## Hand-off orders between leads
 
-An order that hands a territory, node or thread to another lead rides the control lane: start the body's first line with `control:`. For example: `fno agent mail send <peer> "control: take <node>: <one sentence>"`. The prefix passes a hold the receiver's user set. It waits out a live conversation instead of breaking into it, so the order lands without interrupting a chat the user is in. A `control:` body rides the 60-word control budget per pair. Keep the order short, and put the detail on the node or in a follow-up mail.
+An order that hands a territory, node or thread to another lead rides the control lane: start the body's first line with `control:`. For example: `fno mail send <peer> "control: take <node>: <one sentence>"`. The prefix passes a hold the receiver's user set. It waits out a live conversation instead of breaking into it, so the order lands without interrupting a chat the user is in. A `control:` body rides the 60-word control budget per pair. Keep the order short, and put the detail on the node or in a follow-up mail.
 
 ## StepDown
 

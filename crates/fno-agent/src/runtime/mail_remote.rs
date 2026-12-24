@@ -83,7 +83,7 @@ fn local_live_row_names(token: &str) -> bool {
 /// command's refusal (exit 16) stays the only voice for a name it knows.
 fn cmd_send_bare(target: &str, rest: &[String]) -> i32 {
     if local_live_row_names(target) {
-        return exec_forward(&local_send_pass_argv(target, rest), "fno agent mail", true);
+        return exec_forward(&local_send_pass_argv(target, rest), "fno mail", true);
     }
     let bound = match store_path() {
         StorePath::Primary(remote) => {
@@ -95,7 +95,7 @@ fn cmd_send_bare(target: &str, rest: &[String]) -> i32 {
         _ => None,
     };
     let Some(host) = bound else {
-        return exec_forward(&local_send_pass_argv(target, rest), "fno agent mail", true);
+        return exec_forward(&local_send_pass_argv(target, rest), "fno mail", true);
     };
     let rewritten = format!("{target}@{host}");
     let mut reentered = vec![rewritten];
@@ -135,7 +135,6 @@ fn relay_words_with_sender(
         FromName::Person(v) => v.clone(),
     };
     let mut words = vec![
-        "agents".to_string(),
         "mail".to_string(),
         "send".to_string(),
         name.to_string(),
@@ -394,7 +393,7 @@ identity; pass --from-name instead"
 fn cmd_send(args: &[String]) -> i32 {
     let words: Vec<String> = args.to_vec();
     let Some(target) = words.first() else {
-        eprintln!("usage: fno agent mail send <name>@<host> [args...] <message>");
+        eprintln!("usage: fno mail send <name>@<host> [args...] <message>");
         return 2;
     };
     if !target.contains('@') && is_plain_name_target(target) {
@@ -427,12 +426,12 @@ fn cmd_send(args: &[String]) -> i32 {
         for word in &words[1..] {
             argv.push(OsString::from(word));
         }
-        return exec_forward(&argv, "fno agent mail", true);
+        return exec_forward(&argv, "fno mail", true);
     }
 
     match store_path() {
         StorePath::Malformed(e) => {
-            eprintln!("fno agent mail send: {e}");
+            eprintln!("fno mail send: {e}");
             2
         }
         StorePath::None => {
@@ -510,7 +509,7 @@ fn cmd_send(args: &[String]) -> i32 {
                 Some(p) if !p.is_empty() => p,
                 _ => {
                     eprintln!(
-                        "fno agent mail send: a cross-host store send carries \
+                        "fno mail send: a cross-host store send carries \
 the message directly after the target; none was found"
                     );
                     return 2;
@@ -523,7 +522,7 @@ the message directly after the target; none was found"
                 // the other flags (--subject, --harness, --origin) belong to
                 // the local and fallback lanes.
                 eprintln!(
-                    "fno agent mail send: a cross-host store send carries only \
+                    "fno mail send: a cross-host store send carries only \
 --from-name/--from-self/--raw/--reply-to and the message; found extra words after it: {:?}",
                     &tail.rest[1..]
                 );
@@ -614,7 +613,7 @@ fn send_via_store(
         if store_remote::is_unreachable(&e) {
             return queue(&e);
         }
-        eprintln!("fno agent mail send: bus schema: {e}");
+        eprintln!("fno mail send: bus schema: {e}");
         return 1;
     }
     match mail_bus::insert(
@@ -653,7 +652,7 @@ fn send_via_store(
             if store_remote::is_unreachable(&e) {
                 return queue(&e);
             }
-            eprintln!("fno agent mail send: {e}");
+            eprintln!("fno mail send: {e}");
             1
         }
     }
@@ -701,7 +700,7 @@ pub(crate) fn mirror_sent_row(
     let chats_dir = crate::chats::chats_dir();
     if let Err(e) = crate::announce::append_line_open(&live, &row, &chats_dir) {
         eprintln!(
-            "fno agent mail send: {msg_id} was queued to the store but the \
+            "fno mail send: {msg_id} was queued to the store but the \
 local history row was not recorded: {e}"
         );
     }
@@ -754,7 +753,7 @@ fn queue_and_report(
             0
         }
         Err(e) => {
-            eprintln!("fno agent mail send: {error}; and the local queue write failed: {e}");
+            eprintln!("fno mail send: {error}; and the local queue write failed: {e}");
             1
         }
     }
@@ -779,7 +778,7 @@ pub(crate) fn relay(host: &str, words: &[String]) -> i32 {
 /// the old spelling goes.
 fn peek_words(name: String, rest: &[String]) -> Vec<String> {
     let mut words = vec![
-        "agents".to_string(),
+        "agent".to_string(),
         "session".to_string(),
         "peek".to_string(),
         name,
@@ -806,7 +805,7 @@ fn cmd_peek(args: &[String]) -> i32 {
     if fno_mail::address::normalize_host(&host) == local_host {
         let mut argv = vec![fno_binary()];
         argv.extend(relay_words.iter().map(OsString::from));
-        return exec_forward(&argv, "fno agent mail", true);
+        return exec_forward(&argv, "fno mail", true);
     }
     relay(&host, &relay_words)
 }
@@ -855,7 +854,7 @@ pub(crate) fn reply_route(from: &str) -> ReplyRoute {
         // answer is the send form, not a guessed delivery.
         return ReplyRoute::Refuse(format!(
             "sender {from} carries no role name; send to the lead by name with \
-             fno agent mail send <name>@{host} \"...\""
+             fno mail send <name>@{host} \"...\""
         ));
     }
     ReplyRoute::Send {
@@ -887,7 +886,7 @@ pub(crate) fn reply_cross_host(
         ReplyRoute::Send { name, host } => {
             if !extra.is_empty() {
                 eprintln!(
-                    "fno agent mail reply: a cross-host store reply carries only the \
+                    "fno mail reply: a cross-host store reply carries only the \
                      body; it cannot carry: {extra:?}"
                 );
                 return Some(2);
@@ -1040,7 +1039,7 @@ fn forward_reply(args: &[String]) -> i32 {
         .unwrap_or_else(|_| OsString::from("fno-agent"));
     let mut argv: Vec<OsString> = vec![exe, "mail".into(), "reply".into()];
     argv.extend(args.iter().map(OsString::from));
-    exec_forward(&argv, "fno agent mail reply", true)
+    exec_forward(&argv, "fno mail reply", true)
 }
 
 fn cmd_status(_args: &[String]) -> i32 {
@@ -1132,7 +1131,7 @@ pub fn hop_depth(stamped: Option<&str>) -> u32 {
 
 pub fn hop_refusal(depth: u32) -> String {
     format!(
-        "fno agent mail: relay hop limit: this send entered the mail relay at depth \
+        "fno mail: relay hop limit: this send entered the mail relay at depth \
 {depth} ({HOP_ENV}={}); a forward looped back into the relay, so it stops here \
 instead of filling the process table",
         depth - 1

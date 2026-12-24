@@ -476,10 +476,15 @@ fn retract_emit(
         "data": Value::Object(data),
     });
     let line = event.to_string();
-    if let Err(e) = crate::event_store::append_envelope(journal, &line, None) {
-        eprintln!("error: failed to append retraction: {e}");
-        return 1;
-    }
+    let event_id = match crate::event_store::append_envelope(journal, &line, None) {
+        Ok(receipt) => receipt.event_id,
+        Err(e) => {
+            eprintln!("error: failed to append retraction: {e}");
+            return 1;
+        }
+    };
+    let repo = repo_identity_from_git_remote(cwd);
+    crate::trust_store::record_review(&event_id, repo.as_deref(), None, &event);
     let global = crate::paths_cli::global_events_json(cwd);
     if global != journal {
         if let Err(e) = crate::event_store::append_envelope(&global, &line, None) {
