@@ -501,8 +501,10 @@ impl Page {
             },
             Reply::Activated(pack_id, done) => {
                 self.pending.remove(&pack_id);
-                self.read();
                 landed.failed = done.is_err();
+                if done.is_ok() {
+                    self.read();
+                }
                 landed.notice = Some(match done {
                     Ok(()) => format!("{pack_id} activated"),
                     Err(e) => e.0,
