@@ -23,7 +23,6 @@ use crate::gate_probes::{dispatch_hold, run_probe, RunProbe};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// The argv transport: `pr-verify --kind merged|reviews --pr-number <s>
 /// --state-file <f>`. The PR number is a free-form string, exactly the
@@ -50,11 +49,8 @@ pub fn run(argv: &[String]) -> i32 {
         state_file = state.to_string();
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let probe = |args: &[&str], dir: &Path| {
-        let mut cmd = Command::new(args[0]);
-        cmd.args(&args[1..]).current_dir(dir);
-        run_probe(cmd)
-    };
+    let probe =
+        |args: &[&str], dir: &Path| run_probe(fno_proto::git::tool_in(args[0], &args[1..], dir));
     let mut out = std::io::stdout().lock();
     let mut err = std::io::stderr().lock();
     let journal_of = |root: &Path| crate::paths::events_path(root);
@@ -519,9 +515,7 @@ pub(crate) fn remote_delete_cleanup_op(payload: &Value) -> String {
     let cwd = std::path::PathBuf::from(payload.get("cwd").and_then(Value::as_str).unwrap_or("."));
     let mut sink: Vec<u8> = Vec::new();
     let run = |args: &[&str], dir: &std::path::Path| -> Option<crate::gate_probes::Run> {
-        let mut cmd = std::process::Command::new(args[0]);
-        cmd.args(&args[1..]).current_dir(dir);
-        crate::gate_probes::run_probe(cmd)
+        crate::gate_probes::run_probe(fno_proto::git::tool_in(args[0], &args[1..], dir))
     };
     remote_delete_cleanup(pr, &cwd, &run, &mut sink);
     serde_json::json!({"cleanup": String::from_utf8_lossy(&sink).into_owned()}).to_string()

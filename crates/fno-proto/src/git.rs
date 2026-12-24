@@ -1,7 +1,7 @@
 //! The one way fno starts git. Every crate that runs git takes its command from
 //! here, so all of them read a repository under the same settings.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -19,28 +19,69 @@ const SETTINGS: [(&str, &str); 3] = [
 /// A caller that is about to delete a tree asks [`nested_repos`] too, and one
 /// that stages a whole tree names it with [`own_tree`].
 pub fn git_in(dir: impl AsRef<Path>) -> Command {
-    command(dir.as_ref(), &|name| std::env::var_os(name))
+    let mut git = Command::new("git");
+    git.current_dir(dir.as_ref());
+    settle(&mut git, dir.as_ref(), &|name| std::env::var_os(name));
+    git
 }
 
-fn command(dir: &Path, env: &dyn Fn(&str) -> Option<OsString>) -> Command {
+/// `git -C <dir>`: the working directory stays the caller's, so a folder that
+/// is gone is an answer from git and not a failed start.
+pub fn git_at(dir: impl AsRef<Path>) -> Command {
     let mut git = Command::new("git");
-    git.current_dir(dir);
+    git.arg("-C").arg(dir.as_ref());
+    settle(&mut git, dir.as_ref(), &|name| std::env::var_os(name));
+    git
+}
+
+/// `<program> <args>` in `dir`, for a runner that takes any program. git gets
+/// its settings here, and so does gh, which starts git itself.
+pub fn tool_in(
+    program: impl AsRef<OsStr>,
+    args: &[impl AsRef<OsStr>],
+    dir: impl AsRef<Path>,
+) -> Command {
+    tool(program.as_ref(), args, dir.as_ref(), &|name| {
+        std::env::var_os(name)
+    })
+}
+
+fn tool(
+    program: &OsStr,
+    args: &[impl AsRef<OsStr>],
+    dir: &Path,
+    env: &dyn Fn(&str) -> Option<OsString>,
+) -> Command {
+    let mut command = Command::new(program);
+    command.args(args).current_dir(dir);
+    let name = Path::new(program).file_name();
+    if name.is_some_and(|name| name == "git" || name == "gh") {
+        let at = match args {
+            [flag, at, ..] if flag.as_ref() == "-C" => dir.join(at.as_ref()),
+            _ => dir.to_path_buf(),
+        };
+        settle(&mut command, &at, env);
+    }
+    command
+}
+
+/// Give `command`, which works on the repository at `dir`, the settings.
+fn settle(command: &mut Command, dir: &Path, env: &dyn Fn(&str) -> Option<OsString>) {
     // A worker's environment can hold settings of its own, so these come after.
     let held: usize = env("GIT_CONFIG_COUNT")
         .and_then(|count| count.to_str()?.trim().parse().ok())
         .unwrap_or(0);
     for (n, (key, value)) in SETTINGS.iter().enumerate() {
-        git.env(format!("GIT_CONFIG_KEY_{}", held + n), key);
-        git.env(format!("GIT_CONFIG_VALUE_{}", held + n), value);
+        command.env(format!("GIT_CONFIG_KEY_{}", held + n), key);
+        command.env(format!("GIT_CONFIG_VALUE_{}", held + n), value);
     }
-    git.env("GIT_CONFIG_COUNT", (held + SETTINGS.len()).to_string());
+    command.env("GIT_CONFIG_COUNT", (held + SETTINGS.len()).to_string());
     if env("GIT_DIR").is_none() {
         let home = env("HOME").map(PathBuf::from);
         if let Some(root) = bare_root(dir, home.as_deref()) {
-            git.env("GIT_DIR", root);
+            command.env("GIT_DIR", root);
         }
     }
-    git
 }
 
 /// The bare repository that `dir` is in, which git reads under these settings
@@ -148,8 +189,8 @@ mod tests {
         ]
     }
 
-    /// Exit code and stdout of `git <args>` in `dir`.
-    fn read(mut git: Command, home: &Path, args: &str) -> (Option<i32>, String) {
+    /// Exit code and stdout of `git`.
+    fn read(mut git: Command, home: &Path) -> (Option<i32>, String) {
         for (name, value) in worker(home) {
             // The count is the one that the constructor raised.
             if !git.get_envs().any(|(set, _)| set == name) {
@@ -157,7 +198,6 @@ mod tests {
             }
         }
         let child = git
-            .args(args.split(' '))
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -226,11 +266,17 @@ mod tests {
                 "config --get remote.origin.url",
                 "config --get user.name",
             ] {
+                let args: Vec<&str> = args.split(' ').collect();
                 let mut plain = Command::new("git");
-                plain.current_dir(&dir);
-                let plain = read(plain, &home, args);
-                let ours = read(command(&dir, &env), &home, args);
-                assert_eq!(ours, plain, "{folder}: {args}");
+                plain.current_dir(&dir).args(&args);
+                let plain = read(plain, &home);
+                let git = OsStr::new("git");
+                let ours = read(tool(git, &args, &dir, &env), &home);
+                assert_eq!(ours, plain, "{folder}: {args:?}");
+                // The same from outside, with the folder in the arguments.
+                let at: Vec<&str> = ["-C", folder].iter().chain(&args).copied().collect();
+                let ours = read(tool(git, &at, &scratch.0, &env), &home);
+                assert_eq!(ours, plain, "-C {folder}: {args:?}");
             }
         }
     }

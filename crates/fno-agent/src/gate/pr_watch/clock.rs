@@ -7,7 +7,7 @@
 
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -108,9 +108,9 @@ pub(crate) fn run(call: Call<'_>) -> Result<Output, DoorError> {
     check()?;
     let own = Duration::from_secs_f64(call.timeout_s.max(0.05));
     let started = Instant::now();
-    let mut command = Command::new(call.program);
+    let cwd = call.cwd.unwrap_or(Path::new("."));
+    let mut command = fno_proto::git::tool_in(call.program, call.args, cwd);
     command
-        .args(call.args)
         .stdin(if call.stdin.is_some() {
             Stdio::piped()
         } else {
@@ -118,9 +118,6 @@ pub(crate) fn run(call: Call<'_>) -> Result<Output, DoorError> {
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(cwd) = call.cwd {
-        command.current_dir(cwd);
-    }
     for (key, value) in call.env {
         command.env(key, value);
     }

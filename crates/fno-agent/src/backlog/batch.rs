@@ -1202,12 +1202,11 @@ fn ship_batch(domain: &str, base: &str, title: Option<&str>, root: &Path) -> Shi
                 eprintln!("batch.ship: warning: no epic issue lines, the graph read failed: {e}")
             }
         }
-        let mut create_cmd = std::process::Command::new("gh");
-        create_cmd.args([
+        let create = [
             "pr", "create", "--title", &pr_title, "--body", &body, "--base", base, "--head",
             &branch,
-        ]);
-        create_cmd.current_dir(&wt);
+        ];
+        let create_cmd = fno_proto::git::tool_in("gh", &create, &wt);
         let created = crate::gh_budget::output(create_cmd);
         let created = match created {
             Ok(c) => c,

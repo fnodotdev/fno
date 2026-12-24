@@ -102,9 +102,7 @@ pub(crate) fn runner_with<'a>(
             "gh" => gh_bin,
             other => other,
         };
-        let mut cmd = Command::new(bin);
-        cmd.args(&args[1..]).current_dir(dir);
-        exec(cmd)
+        exec(fno_proto::git::tool_in(bin, &args[1..], dir))
     }
 }
 

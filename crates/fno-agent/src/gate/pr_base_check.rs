@@ -43,11 +43,8 @@ pub fn run(argv: &[String]) -> i32 {
         }
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let run_probe_fn = |args: &[&str], dir: &Path| {
-        let mut cmd = Command::new(args[0]);
-        cmd.args(&args[1..]).current_dir(dir);
-        run_probe(cmd)
-    };
+    let run_probe_fn =
+        |args: &[&str], dir: &Path| run_probe(fno_proto::git::tool_in(args[0], &args[1..], dir));
     let (code, message) = check_stale_base(base, &cwd, &run_probe_fn, bypassed());
     if let Some(msg) = message.as_deref() {
         eprintln!("{msg}");
@@ -80,11 +77,8 @@ pub fn run_stdin() -> i32 {
         .and_then(Value::as_str)
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    let run_probe_fn = |args: &[&str], dir: &Path| {
-        let mut cmd = Command::new(args[0]);
-        cmd.args(&args[1..]).current_dir(dir);
-        run_probe(cmd)
-    };
+    let run_probe_fn =
+        |args: &[&str], dir: &Path| run_probe(fno_proto::git::tool_in(args[0], &args[1..], dir));
     let (code, message) = check_stale_base(base, &cwd, &run_probe_fn, bypassed());
     println!(
         "{}",

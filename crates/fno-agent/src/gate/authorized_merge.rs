@@ -19,7 +19,6 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::backlog_ready::detect_project;
 use crate::claims::{self, ClaimState};
@@ -2543,9 +2542,7 @@ fn merge_result_with(
 ) -> ProbeOutcome {
     let _step = step_timer::step("merge_result");
     let run = |args: &[&str], dir: &Path| {
-        let mut cmd = Command::new(args[0]);
-        cmd.args(&args[1..]).current_dir(dir);
-        crate::gate_probes::run_probe(cmd)
+        crate::gate_probes::run_probe(fno_proto::git::tool_in(args[0], &args[1..], dir))
     };
     crate::gate_probes::merge_result(cwd, facts, reads, &run)
 }
@@ -2695,9 +2692,7 @@ impl Probes for RealProbes {
     fn base_lineage(&self, cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
         let _step = step_timer::step("base_lineage");
         let run = |args: &[&str], dir: &Path| {
-            let mut cmd = Command::new(args[0]);
-            cmd.args(&args[1..]).current_dir(dir);
-            crate::gate_probes::run_probe(cmd)
+            crate::gate_probes::run_probe(fno_proto::git::tool_in(args[0], &args[1..], dir))
         };
         crate::gate_probes::base_lineage(cwd, facts, &run)
     }
@@ -3008,8 +3003,7 @@ impl Probes for RealProbes {
             {
                 return Ok((ok, out.into_bytes(), err));
             }
-            let mut cmd = Command::new("gh");
-            cmd.args(spawn_args).current_dir(cwd);
+            let cmd = fno_proto::git::tool_in("gh", spawn_args, cwd);
             let out = crate::gh_budget::output(cmd).map_err(|error| error.to_string())?;
             Ok((
                 out.status.success(),
@@ -3031,8 +3025,7 @@ impl Probes for RealProbes {
             crate::gate::gh_files_cache::remember_page(cwd, args, (ok, text.clone()));
             return Ok((ok, text));
         }
-        let mut cmd = Command::new("gh");
-        cmd.args(args).current_dir(cwd);
+        let cmd = fno_proto::git::tool_in("gh", args, cwd);
         let out = crate::gh_budget::output(cmd).map_err(|error| error.to_string())?;
         // stdout rides alone on success: every success-path consumer parses
         // it as JSON, and the fno gh proxy's stderr banner appended to a

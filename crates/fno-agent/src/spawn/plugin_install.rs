@@ -51,12 +51,8 @@ fn legacy_stage_parent() -> Option<PathBuf> {
 }
 
 pub(super) fn run_checked(cmd: &[String], cwd: Option<&Path>) -> Result<String, String> {
-    let mut command = Command::new(&cmd[0]);
-    command.args(&cmd[1..]);
-    if let Some(dir) = cwd {
-        command.current_dir(dir);
-    }
-    let out = command
+    let dir = cwd.unwrap_or(Path::new("."));
+    let out = fno_proto::git::tool_in(&cmd[0], &cmd[1..], dir)
         .output_bounded(crate::bounded_cmd::NET_SECS)
         .map_err(|e| format!("{}: {e}", cmd[0]))?;
     if !out.status.success() {
@@ -76,15 +72,12 @@ pub(super) fn run_checked(cmd: &[String], cwd: Option<&Path>) -> Result<String, 
 
 fn run_checked_stdin(cmd: &[String], cwd: Option<&Path>, stdin: &str) -> Result<String, String> {
     use std::io::Write;
-    let mut command = Command::new(&cmd[0]);
-    command.args(&cmd[1..]);
+    let dir = cwd.unwrap_or(Path::new("."));
+    let mut command = fno_proto::git::tool_in(&cmd[0], &cmd[1..], dir);
     command
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    if let Some(dir) = cwd {
-        command.current_dir(dir);
-    }
     let mut child = command.spawn().map_err(|e| format!("{}: {e}", cmd[0]))?;
     let mut stdin_handle = child
         .stdin

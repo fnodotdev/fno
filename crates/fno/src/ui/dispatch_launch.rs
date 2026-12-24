@@ -144,9 +144,9 @@ pub(crate) async fn run_fno_captured_full(
     timeout: Duration,
     deadline: tokio::time::Instant,
 ) -> Result<(bool, String, String, i32), CaptureFailure> {
-    let mut command = crate::process_admission::tokio_command(argv[0]);
+    let command = fno_proto::git::tool_in(argv[0], &argv[1..], ".");
+    let mut command = tokio::process::Command::from(command);
     command
-        .args(&argv[1..])
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     let fut = crate::process_admission::tokio_output(&mut command);

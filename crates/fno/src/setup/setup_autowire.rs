@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::process_admission::{output_with_timeout, std_command};
+use crate::process_admission::output_with_timeout;
 
 /// The marketplace the integrations install from. The catalog on main pins
 /// the fno entry to the release tag with its sha, so the bare add serves
@@ -135,10 +135,7 @@ const CODEX_TIMEOUT_SECS: u64 = 600;
 
 fn run_capped(argv: &[&str], timeout_secs: u64) -> Result<String, String> {
     let program = argv.first().copied().unwrap_or_default();
-    let mut cmd = std_command(program);
-    if let Some(rest) = argv.get(1..) {
-        cmd.args(rest);
-    }
+    let mut cmd = fno_proto::git::tool_in(program, argv.get(1..).unwrap_or_default(), ".");
     let bounded =
         output_with_timeout(&mut cmd, timeout_secs).map_err(|e| format!("{program}: {e}"))?;
     if bounded.timed_out {

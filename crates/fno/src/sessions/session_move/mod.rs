@@ -430,8 +430,8 @@ pub struct RealShell;
 
 impl Shell for RealShell {
     fn run(&self, program: &str, args: &[String]) -> Result<Output, Fault> {
-        let mut command = std::process::Command::new(program);
-        command.args(args).stdin(std::process::Stdio::null());
+        let mut command = fno_proto::git::tool_in(program, args, ".");
+        command.stdin(std::process::Stdio::null());
         let out = crate::process_admission::std_output(&mut command)
             .map_err(|e| Fault(format!("{program}: {e}")))?;
         Ok(Output {

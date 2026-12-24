@@ -48,8 +48,7 @@ fn run_git(
     cwd: &Path,
     echo: bool,
 ) -> Result<(i32, String, String), String> {
-    let mut cmd = std::process::Command::new(git_bin);
-    cmd.args(args).current_dir(cwd);
+    let mut cmd = fno_proto::git::tool_in(git_bin, args, cwd);
     git_env(&mut cmd);
     match cmd.output_bounded(LOCAL_SECS) {
         Ok(out) => {

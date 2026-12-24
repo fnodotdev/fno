@@ -7,7 +7,6 @@ use crate::authorized_merge::PrFacts;
 use crate::gate_probes::{merge_result_verdict, run_probe, RefReads};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// One `gh pr view` read fills the base/head the probe needs. Output is the
 /// Python command's contract: stdout `merge-result: ok - <reason>` at 0, stderr
@@ -23,11 +22,8 @@ pub fn run_merge_result_command(argv: &[String]) -> i32 {
         }
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let run = |args: &[&str], dir: &Path| {
-        let mut cmd = Command::new(args[0]);
-        cmd.args(&args[1..]).current_dir(dir);
-        run_probe(cmd)
-    };
+    let run =
+        |args: &[&str], dir: &Path| run_probe(fno_proto::git::tool_in(args[0], &args[1..], dir));
     let payload = run(
         &[
             "gh",

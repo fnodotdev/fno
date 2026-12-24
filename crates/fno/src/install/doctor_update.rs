@@ -214,9 +214,8 @@ fn run_bounded(
     let keep = |p: &Path| {
         let _ = std::fs::remove_file(p);
     };
-    let mut command = crate::process_admission::std_command(bin);
+    let mut command = fno_proto::git::tool_in(bin, args, ".");
     command
-        .args(args)
         .stdout(create_exclusive(&out_path).map_err(|e| format!("{}: {e}", out_path.display()))?);
     command
         .stderr(create_exclusive(&err_path).map_err(|e| format!("{}: {e}", err_path.display()))?);
