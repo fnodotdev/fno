@@ -1018,6 +1018,7 @@ impl Root {
                             let did = root.ext.apply(reply);
                             if did.terminal {
                                 root.main = MainView::Terminal;
+                                root.hq.shown(root.main);
                             }
                             if let Some(text) = did.notice {
                                 root.say_as(text, did.failed, cx);
@@ -1637,6 +1638,7 @@ impl Root {
     fn on_alert_click(&mut self, pane: u64, cx: &mut Context<Self>) {
         cx.activate(true);
         self.main = MainView::Chat;
+        self.hq.shown(self.main);
         let row = self
             .layout
             .agents
