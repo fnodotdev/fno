@@ -36,11 +36,12 @@ pub(crate) fn preview_receipt(request: &Request) -> Value {
     }
 }
 
-/// Warm the merge-result memo for a preview that is still some reads away.
-/// The script runs on the refs already here while the base fetch runs beside
+/// Start the longest reads of a preview that is still some reads away: main's
+/// CI word and the merge result, each stored where the walk looks for it. The
+/// merge script runs on the refs already here while the base fetch runs beside
 /// it: a base that did not move finds its answer waiting, and a base that did
 /// gets its own run.
-pub(crate) fn warm_merge_result(cwd: &std::path::Path, facts: &PrFacts) {
+pub(crate) fn warm_walk(cwd: &std::path::Path, facts: &PrFacts) {
     if is_terminal_state(&facts.state) {
         return;
     }
@@ -48,9 +49,15 @@ pub(crate) fn warm_merge_result(cwd: &std::path::Path, facts: &PrFacts) {
         let held = scope.spawn(crate::runtime::arm_pass::inherit_work(|| {
             merge_result_with(cwd, facts, RefReads::Held)
         }));
+        let main_ci = (facts.base_ref == "main").then(|| {
+            scope.spawn(crate::runtime::arm_pass::inherit_work(|| {
+                RealProbes.main_ci_token(cwd).ok()
+            }))
+        });
         merge_result_with(cwd, facts, RefReads::Reuse);
         // Joined by hand: a scope raises the panic of a thread nobody joined.
         held.join().ok();
+        main_ci.and_then(|main_ci| main_ci.join().ok());
     });
 }
 

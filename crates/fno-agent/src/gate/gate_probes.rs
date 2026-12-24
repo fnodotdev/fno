@@ -543,6 +543,18 @@ pub(crate) enum RefReads {
 /// window between processes.
 const BASE_FRESH: Duration = Duration::from_secs(120);
 
+/// Held by the one thread that reads the answer named `key`. A second asker
+/// waits here and then finds the answer stored, so it looks there again before
+/// it reads. Keys share a few locks: never take a second one under the first.
+#[must_use]
+pub(crate) fn one_reader(key: &str) -> Option<std::sync::MutexGuard<'static, ()>> {
+    static READING: [std::sync::Mutex<()>; 16] = [const { std::sync::Mutex::new(()) }; 16];
+    let lane = blake3::hash(key.as_bytes()).as_bytes()[0] as usize % READING.len();
+    READING
+        .get(lane)
+        .map(|one| one.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 fn younger_than(path: &Path, max: Duration) -> bool {
     std::fs::metadata(path)
         .and_then(|meta| meta.modified())
@@ -561,9 +573,7 @@ fn fetch_base(cwd: &Path, base: &str, reads: RefReads, run: RunProbe) -> bool {
     let fetched = || FETCHED.lock().unwrap_or_else(|e| e.into_inner());
     // Two fetches of one ref race for its lock file and the loser fails, so a
     // preview waits for the fetch in flight and then finds it young.
-    static FETCHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one =
-        (reads == RefReads::Reuse).then(|| FETCHING.lock().unwrap_or_else(|e| e.into_inner()));
+    let _one = (reads == RefReads::Reuse).then(|| one_reader(&format!("{key:?}")));
     if reads == RefReads::Reuse
         && (fetched()
             .get(&key)
@@ -724,12 +734,7 @@ fn remembered_merge(
     inputs: &str,
     merge: impl FnOnce() -> (String, String),
 ) -> (String, String) {
-    // One run per input: a second asker waits here and reads the memo.
-    static RUNNING: [std::sync::Mutex<()>; 16] = [const { std::sync::Mutex::new(()) }; 16];
-    let lane = blake3::hash(inputs.as_bytes()).as_bytes()[0] as usize % RUNNING.len();
-    let _one = RUNNING
-        .get(lane)
-        .map(|one| one.lock().unwrap_or_else(|e| e.into_inner()));
+    let _one = one_reader(inputs);
     let fresh = younger_than(memo, MERGE_MEMO_MAX);
     let held = std::fs::read(memo)
         .ok()

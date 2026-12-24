@@ -1296,7 +1296,7 @@ fn live_through(
     let (code, out, lines) = std::thread::scope(|scope| {
         let warm = facts.as_ref().map(|facts| {
             scope.spawn(crate::runtime::arm_pass::inherit_work(move || {
-                crate::authorized_merge::warm_merge_result(cwd, facts)
+                crate::authorized_merge::warm_walk(cwd, facts)
             }))
         });
         let answer = super::status_payload(&probe, cwd, pr, prior, slug, pulls, hold_state);

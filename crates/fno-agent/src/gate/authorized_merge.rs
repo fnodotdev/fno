@@ -4193,7 +4193,7 @@ mod preview_receipt;
 pub mod step_timer;
 
 pub(crate) use preview_receipt::{
-    parse_request, preview_receipt, preview_receipt_payload, read_payload, warm_merge_result,
+    parse_request, preview_receipt, preview_receipt_payload, read_payload, warm_walk,
 };
 
 /// The in-process review-activity read the merge gate makes: one shared

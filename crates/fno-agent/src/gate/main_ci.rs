@@ -716,16 +716,23 @@ pub(crate) fn main_ci_reading_cached(cwd: &Path) -> Result<Value, String> {
     let (Some(root), Some(slug)) = (root, slug) else {
         return main_ci_reading(cwd);
     };
-    let fresh = crate::gh_cache::read_row(
-        &root,
-        "main-ci",
-        &slug,
-        None,
-        Some(MAIN_CI_CACHE_TTL_S),
-        crate::gh_cache::now_secs(),
-    );
-    if let Some(token) = fresh.get("row").and_then(|r| r.get("token")) {
-        return Ok(token.clone());
+    let held = || {
+        let row = crate::gh_cache::read_row(
+            &root,
+            "main-ci",
+            &slug,
+            None,
+            Some(MAIN_CI_CACHE_TTL_S),
+            crate::gh_cache::now_secs(),
+        );
+        row.pointer("/row/token").cloned()
+    };
+    if let Some(token) = held() {
+        return Ok(token);
+    }
+    let _one = crate::gate_probes::one_reader(&format!("main-ci {slug}"));
+    if let Some(token) = held() {
+        return Ok(token);
     }
     let token = main_ci_reading(cwd)?;
     // The token rides an object row because the row store only holds
