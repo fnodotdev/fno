@@ -952,12 +952,17 @@ fn read_fence(tree: &std::path::Path, home: &std::path::Path) -> serde_json::Val
 /// drops the spawn's state grants. Git and ripgrep would fail on the user's
 /// config files, which the fence denies, so git reads only the tree's own and
 /// ripgrep reads none.
-const SEALED_WORKER_ENV: [(&str, &str); 5] = [
+///
+/// The sealed tree is a fresh repo on its default branch, which the write hook
+/// takes for a shared checkout, and it blocks the worker's answer file. The
+/// spawn pins this policy only for some caller folders, so the run pins it.
+const SEALED_WORKER_ENV: [(&str, &str); 6] = [
     ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
     (crate::spawn_seam::EVALS_SEALED_ENV, "1"),
     ("GIT_CONFIG_GLOBAL", "/dev/null"),
     ("GIT_CONFIG_NOSYSTEM", "1"),
     ("RIPGREP_CONFIG_PATH", ""),
+    ("FNO_WORKTREE_POLICY", "never"),
 ];
 
 /// The env var that names the spaces root, pinned per worker spawn.
