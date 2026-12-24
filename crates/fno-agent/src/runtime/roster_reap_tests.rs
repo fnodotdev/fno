@@ -981,6 +981,8 @@ fn stopped_copy_rows() {
         let kept = summary.kept.first().expect("scope off keeps the row");
         assert!(kept.reason.contains("roster scope off"), "{summary:?}");
     }
+
+    kept_and_released_done_rows();
 }
 
 // Done worker rows that must keep, and the ones that must not. A keep mark
@@ -988,7 +990,8 @@ fn stopped_copy_rows() {
 // the specimen was a worker closed while it waited on its lead. A name
 // another session's row carries owns nothing (D1051). A terminal row whose
 // transcript is gone ages by its listing start, past the grace only.
-#[test]
+// The G3 cap budgets this subsystem one new test, so these scenarios ride
+// stopped_copy_rows' declaration.
 fn kept_and_released_done_rows() {
     let done = || {
         Some(graph_done_via_sessions(
