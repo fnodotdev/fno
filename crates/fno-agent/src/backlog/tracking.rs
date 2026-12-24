@@ -66,8 +66,14 @@ pub(crate) fn governed(root: &Path, harness: &str, session_id: &str, cwd: &Path)
     )
 }
 
+/// Canonicalize for comparison, falling back to the path as given when it
+/// does not resolve (the same fallback `canonical_repo_root` itself uses).
+fn canon(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
 fn is_home(cwd: &Path) -> bool {
-    super::settings::normalize(&crate::paths::dirs_home()) == super::settings::normalize(cwd)
+    canon(&crate::paths::dirs_home()) == canon(cwd)
 }
 
 /// The repo-local config candidates only: this worktree's own `.fno`, then
@@ -77,7 +83,7 @@ fn is_home(cwd: &Path) -> bool {
 fn repo_config_candidates(cwd: &Path) -> Vec<PathBuf> {
     let mut out = local_config_candidates(cwd);
     if let Some(main) = crate::paths::canonical_repo_root(cwd) {
-        if super::settings::normalize(&main) != super::settings::normalize(cwd) {
+        if canon(&main) != canon(cwd) {
             out.extend(local_config_candidates(&main));
         }
     }
