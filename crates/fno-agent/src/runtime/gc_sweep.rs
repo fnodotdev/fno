@@ -393,6 +393,9 @@ pub struct GraphRead {
     /// its key set is the id set the name and transcript routes resolve
     /// against, so no second id read exists.
     pub statuses: HashMap<String, String>,
+    /// Node id -> `parent`. A name route that answers the parent epic of a
+    /// node the session's own rows name agrees with them.
+    pub parents: HashMap<String, String>,
     /// Node id -> `project`, for the project-pause rule in
     /// [`crate::gc::paused_reason`].
     pub projects: HashMap<String, String>,
@@ -624,6 +627,7 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
     let mut plan_written: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
     let mut statuses: HashMap<String, String> = HashMap::new();
     let mut projects: HashMap<String, String> = HashMap::new();
+    let mut parents: HashMap<String, String> = HashMap::new();
     let mut plan_paths: HashMap<String, String> = HashMap::new();
     let mut merged_ref_counts: HashMap<String, usize> = HashMap::new();
     let mut do_nodes: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
@@ -647,6 +651,9 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
         }
         if let Some(project) = entry.get("project").and_then(Value::as_str) {
             projects.insert(node_id.to_string(), project.to_string());
+        }
+        if let Some(parent) = crate::backlog::row_facts::str_field(entry, "parent") {
+            parents.insert(node_id.to_string(), parent.to_string());
         }
         merged_ref_counts.insert(
             node_id.to_string(),
@@ -760,6 +767,7 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
         closed_planning,
         plan_written,
         statuses,
+        parents,
         projects,
         pr_state,
         pr_number,

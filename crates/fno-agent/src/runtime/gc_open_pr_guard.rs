@@ -96,8 +96,9 @@ pub fn open_pr_verdict(
 
 /// The open PR on the branch checked out at `cwd`, for a worker whose node
 /// records no `pr_number`: `Some(Some(pr))` an open PR, `Some(None)` none
-/// open or no branch to ask about (a removed tree, a detached head), `None`
-/// an unreadable git or GitHub answer. Bounded; the caller caches per cwd.
+/// open or no branch to ask about (a removed tree, a folder git does not
+/// know, a detached head), `None` an unreadable GitHub answer. Bounded; the
+/// caller caches per cwd.
 pub(crate) fn branch_open_pr(cwd: &str) -> Option<Option<u64>> {
     use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
     #[derive(serde::Deserialize)]
@@ -112,7 +113,7 @@ pub(crate) fn branch_open_pr(cwd: &str) -> Option<Option<u64>> {
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
-        return None;
+        return Some(None);
     }
     let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if branch.is_empty() {

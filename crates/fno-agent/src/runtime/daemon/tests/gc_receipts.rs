@@ -109,6 +109,7 @@ pub(super) fn graph_read(
         closed_planning: std::collections::HashMap::new(),
         plan_written: std::collections::HashMap::new(),
         statuses,
+        parents: std::collections::HashMap::new(),
         projects: std::collections::HashMap::new(),
         pr_state,
         pr_number: std::collections::HashMap::default(),
