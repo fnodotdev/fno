@@ -733,7 +733,10 @@ fn budget_answer(
         return (1, String::new(), why.into());
     }
     let mut answer = chain_answer(cwd, branch, head);
-    answer["refusal"] = json!(review_invocation_refusal(cwd, branch, head, flags));
+    if let Some(fields) = answer.as_object_mut() {
+        let refusal = review_invocation_refusal(cwd, branch, head, flags);
+        fields.insert("refusal".into(), json!(refusal));
+    }
     (0, format!("{answer}\n"), String::new())
 }
 
