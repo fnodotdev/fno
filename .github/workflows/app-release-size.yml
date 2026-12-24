@@ -1,0 +1,83 @@
+name: app-release-size
+
+on:
+  pull_request:
+    paths:
+      - crates/fno-app/Cargo.toml
+      - crates/fno-app/Cargo.lock
+      - crates/fno-app/ci/**
+      - .github/workflows/app-release-size.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: Intel app (${{ matrix.variant }})
+    runs-on: macos-15
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline, strip, thin, fat, units, symbols]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+      - name: Measure cold release build
+        run: bash crates/fno-app/ci/release.sh x86_64-apple-darwin ${{ matrix.variant }}
+      - name: Verify Intel startup
+        run: arch -x86_64 crates/fno-app/target/x86_64-apple-darwin/release/fno-app --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-size-${{ matrix.variant }}
+          path: app-release-report
+          if-no-files-found: error
+
+  report:
+    needs: measure
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: app-size-*
+          path: reports
+          merge-multiple: true
+      - name: Assemble settings table
+        run: |
+          python3 - <<'PY'
+          import csv
+          from pathlib import Path
+          variants = [
+              ('baseline', 'baseline'), ('strip', 'strip'),
+              ('thin', 'thin LTO'), ('fat', 'fat LTO'),
+              ('units', 'codegen-units=1'),
+              ('symbols', 'chosen set: strip, thin LTO, units=1, debug=1'),
+          ]
+          lines = ['| Setting | Binary bytes | Gzip bytes | CI build minutes | Total minutes |',
+                   '|---|---:|---:|---:|---:|']
+          for variant, label in variants:
+              path = Path(f'reports/x86_64-apple-darwin-{variant}.tsv')
+              with path.open() as source:
+                  row, = csv.DictReader(source, delimiter='\t')
+              lines.append(f"| {label} | {row['bytes']} | {row['gzip_bytes']} | {int(row['build_seconds']) / 60:.2f} | {int(row['total_seconds']) / 60:.2f} |")
+          Path('settings-table.md').write_text('\n'.join(lines) + '\n')
+          PY
+          cat settings-table.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-settings-table
+          path: settings-table.md
+          if-no-files-found: error
+      - name: Enforce chosen Intel binary budget
+        run: |
+          python3 - <<'PY'
+          import csv
+          with open('reports/x86_64-apple-darwin-symbols.tsv') as source:
+              row, = csv.DictReader(source, delimiter='\t')
+          assert int(row['bytes']) <= 24_100_000, row
+          PY

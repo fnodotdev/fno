@@ -71,3 +71,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 [dev-dependencies]
 # The app's window-driven tests use GPUI's test harness.
 gpui = { version = "=0.3.0", features = ["test-support"] }
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+codegen-units = 1
+debug = 1

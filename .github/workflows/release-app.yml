@@ -39,12 +39,20 @@ jobs:
       # sign, notarize and package steps stay arch-blind.
       - name: Build fno-app (arm64 and x86_64)
         run: |
-          cargo build --release --manifest-path crates/fno-app/Cargo.toml --bin fno-app --target aarch64-apple-darwin
-          cargo build --release --manifest-path crates/fno-app/Cargo.toml --bin fno-app --target x86_64-apple-darwin
+          bash crates/fno-app/ci/release.sh aarch64-apple-darwin
+          bash crates/fno-app/ci/release.sh x86_64-apple-darwin
+          mkdir -p crates/fno-app/target/release
           lipo -create \
             crates/fno-app/target/aarch64-apple-darwin/release/fno-app \
             crates/fno-app/target/x86_64-apple-darwin/release/fno-app \
             -output crates/fno-app/target/release/fno-app
+
+      - name: Upload app symbols and build measurements
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-macos-universal-symbols
+          path: app-release-report
+          if-no-files-found: error
 
       - name: Assemble fno-app.app
         shell: bash

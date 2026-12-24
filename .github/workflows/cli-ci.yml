@@ -1438,7 +1438,15 @@ jobs:
       - name: Build the fno and fno-app binaries (release, ${{ matrix.target.rust-target }})
         run: |
           cargo build --release --manifest-path crates/fno/Cargo.toml --bin fno --target ${{ matrix.target.rust-target }}
-          cargo build --release --manifest-path crates/fno-app/Cargo.toml --bin fno-app --target ${{ matrix.target.rust-target }}
+          bash crates/fno-app/ci/release.sh ${{ matrix.target.rust-target }}
+
+      - name: Upload app symbols and build measurements
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target.name }}-app-symbols
+          path: app-release-report
+          retention-days: 7
+          if-no-files-found: error
 
       - name: Stage the paint binaries (${{ matrix.target.name }})
         run: |
