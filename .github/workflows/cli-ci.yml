@@ -1387,8 +1387,8 @@ jobs:
   # fleet's machines: Apple Silicon native, and Intel x64. The paint worker
   # fetches a leg with `gh run download <run> -n fno-macos-arm64` (or
   # fno-macos-x64). Public repo, so the macOS minutes and the artifact storage
-  # cost nothing. release-binaries fits fno-agent plus fno uncached in 75m
-  # and release-app fits fno-app alone in 60m, but this job
+  # cost nothing. release-binaries fits fno-agent plus fno uncached in 75m,
+  # but this job
   # builds fno and fno-app in one uncached pass, and a cold run outgrew the 60m
   # cap on every paint selection it got (2026-12-16: both legs killed at the
   # cap with rustc mid-compile, 0 of 5 runs green; ci-required then blew its
@@ -1407,8 +1407,8 @@ jobs:
           - { name: fno-macos-arm64, rust-target: aarch64-apple-darwin }
           - { name: fno-macos-x64, rust-target: x86_64-apple-darwin }
     runs-on: macos-15
-    # 120 sits over the measured release-workflow budgets (75m for fno-agent
-    # plus fno, 60m for fno-app alone, both uncached). macos-15 matches
+    # 120 sits over the measured uncached budget of the release workflow
+    # (75m for fno-agent plus fno). macos-15 matches
     # the release workflows; macos-latest drifts, the way ubuntu-latest
     # drifted to 26.04 under this suite.
     timeout-minutes: 120
@@ -1438,15 +1438,9 @@ jobs:
       - name: Build the fno and fno-app binaries (release, ${{ matrix.target.rust-target }})
         run: |
           cargo build --release --manifest-path crates/fno/Cargo.toml --bin fno --target ${{ matrix.target.rust-target }}
-          bash crates/fno-app/ci/release.sh ${{ matrix.target.rust-target }}
-
-      - name: Upload app symbols and build measurements
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.target.name }}-app-symbols
-          path: app-release-report
-          retention-days: 7
-          if-no-files-found: error
+          # A preview needs speed, not size: no LTO and no debug information
+          # here. release-app keeps both.
+          CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_DEBUG=0 cargo build --release --manifest-path crates/fno-app/Cargo.toml --bin fno-app --target ${{ matrix.target.rust-target }}
 
       - name: Stage the paint binaries (${{ matrix.target.name }})
         run: |
