@@ -817,6 +817,7 @@ pub(crate) struct FnoRun {
 /// than as a failure of their own.
 pub(crate) fn run_fno(args: &[&str]) -> Result<FnoRun, String> {
     run_fno_with(args, None)
+        .map_err(|error| format!("fno {} failed to start: {error}", args.join(" ")))
 }
 
 /// The `fno` that [`run_fno`] starts, for a pane that must start the same one.
@@ -825,14 +826,13 @@ pub(crate) fn fno_program() -> std::ffi::OsString {
 }
 
 /// [`run_fno`], with `input` on stdin.
-pub(crate) fn run_fno_with(args: &[&str], input: Option<&str>) -> Result<FnoRun, String> {
+pub(crate) fn run_fno_with(args: &[&str], input: Option<&str>) -> std::io::Result<FnoRun> {
     let mut cmd = std::process::Command::new(fno_program());
     cmd.args(args);
     let output = match input {
         Some(input) => output_with_timeout_stdin(cmd, LOCAL_SECS, input),
         None => output_with_timeout_result(cmd, LOCAL_SECS),
-    }
-    .map_err(|error| format!("fno {} failed to start: {error}", args.join(" ")))?;
+    }?;
     Ok(FnoRun {
         ok: output.status.success(),
         stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
