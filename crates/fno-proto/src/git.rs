@@ -13,6 +13,14 @@ const SETTINGS: [(&str, &str); 3] = [
     ("diff.ignoreSubmodules", "dirty"),
 ];
 
+/// The variables that name a repository in place of the working directory.
+const REPOSITORY: [&str; 4] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+];
+
 /// `git` with `dir` as its working directory.
 ///
 /// `status` and `diff` do not report uncommitted work in a nested repository.
@@ -31,6 +39,20 @@ pub fn git_at(dir: impl AsRef<Path>) -> Command {
     let mut git = Command::new("git");
     git.arg("-C").arg(dir.as_ref());
     settle(&mut git, dir.as_ref(), &|name| std::env::var_os(name));
+    git
+}
+
+/// `git -C <dir>` where the environment names no other repository, for a caller
+/// that a git hook can start: git hands a hook these variables.
+pub fn git_only_at(dir: impl AsRef<Path>) -> Command {
+    let mut git = Command::new("git");
+    git.arg("-C").arg(dir.as_ref());
+    for name in REPOSITORY {
+        git.env_remove(name);
+    }
+    settle(&mut git, dir.as_ref(), &|name| {
+        std::env::var_os(name).filter(|_| !REPOSITORY.contains(&name))
+    });
     git
 }
 

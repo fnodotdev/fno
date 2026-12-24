@@ -394,12 +394,8 @@ fn git_in(dir: &std::path::Path, args: &[&str]) -> Result<String, String> {
     let _git_step = git_step_lock();
     // A run started from a git hook inherits these, and they would turn this
     // `git add` and commit on the real repo.
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_only_at(dir)
         .args(args)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .current_dir(dir)
         .output_bounded(LOCAL_SECS)
         .map_err(|e| e.to_string())?;
     if out.status.success() {
