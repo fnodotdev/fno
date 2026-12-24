@@ -51,6 +51,13 @@ clean_env() {
 OUT="$(clean_env; resolve_sid event-id '')"
 [[ "$OUT" == "event-id" ]] && pass "event sid, no env marker, resolves" || fail "event sid alone: got '$OUT'"
 
+# 1a. Neither source carries anything: the log must say "none", never
+# "env-only" (the empty env_sid branch was mislabeled before this fix).
+OUT="$(clean_env; resolve_sid '' '')"
+[[ -z "$OUT" ]] && pass "neither source: attaches nothing" || fail "neither source: got '$OUT'"
+grep -q '"verdict":"none"' "$SID_LOG" 2>/dev/null \
+  && pass "neither source logged as none, not env-only" || fail "none not found in $SID_LOG"
+
 # 1b. An explicit event sid agreeing with its harness env marker resolves.
 OUT="$(clean_env; FNO_PLATFORM=claude CLAUDE_CODE_SESSION_ID=same-id resolve_sid same-id '')"
 [[ "$OUT" == "same-id" ]] && pass "event sid agrees with env marker" || fail "event/env agree: got '$OUT'"

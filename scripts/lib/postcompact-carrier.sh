@@ -138,6 +138,7 @@ postcompact_resolve_sid() {
     else
         resolved="$env_sid"
         verdict="env-only"
+        [[ -n "$env_sid" ]] || verdict="none"
     fi
     postcompact_log_resolution "$event_sid" "${transcript:-}" "$env_sid" "$resolved" "$verdict"
     printf '%s' "$resolved"
