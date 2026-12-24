@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -174,6 +174,15 @@ fn receipt_file(head: &str, session: &str) -> String {
         })
         .collect();
     format!("{head}-{safe}.json")
+}
+
+/// This session's own receipt for `head`, read back exactly as `run()`
+/// wrote it: the base, head and diff_sha256 it actually served. The one
+/// caller that needs the exact scope a round read, after the fact, reads
+/// this instead of re-deriving a base independently.
+fn find_receipt(dir: &Path, head: &str, session: &str) -> Option<Receipt> {
+    let text = std::fs::read_to_string(dir.join(receipt_file(head, session))).ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 /// The receipt files that any session holds for this head.
@@ -391,6 +400,32 @@ fn print_line(line: Result<String, ScopeError>) -> i32 {
     }
 }
 
+/// `--receipt`: the exact base, head and diff hash this session's own
+/// `fno do review read` already served for the current HEAD, read back
+/// from the receipt rather than re-derived. Nothing is recorded.
+fn print_receipt() -> i32 {
+    let Some(head) = git_text(&["rev-parse", "HEAD"]) else {
+        eprintln!("error: git gave no answer for HEAD. Run fno do review read");
+        return 3;
+    };
+    let Some(session) = attester_session() else {
+        eprintln!("error: cannot resolve this session's identity, so no receipt can be read");
+        return 3;
+    };
+    let Some(dir) = receipts_dir() else {
+        eprintln!("error: this session has no receipt for this head. Run fno do review read");
+        return 3;
+    };
+    let Some(receipt) = find_receipt(&dir, &head, &session) else {
+        eprintln!("error: this session has no receipt for this head. Run fno do review read");
+        return 3;
+    };
+    println!("base_sha {}", receipt.base);
+    println!("head_sha {}", receipt.head);
+    println!("diff_sha256 {}", receipt.diff_sha256);
+    0
+}
+
 pub(crate) fn serve(scope: &Scope) -> Option<Served> {
     let range = format!("{}..{}", scope.base, scope.head);
     let diff = git_bytes(&["diff", &range])?;
@@ -523,7 +558,8 @@ fn write_receipt(receipt: &Receipt) -> bool {
         .is_ok()
 }
 
-const HELP: &str = "Usage: fno do review read [--base | --print-branch | --resolve [<review args>]]
+const HELP: &str =
+    "Usage: fno do review read [--base | --print-branch | --receipt | --resolve [<review args>]]
 
   Print the whole diff this review round must read, then record a receipt for
   this session and head. The scope comes from git and the attestation
@@ -540,6 +576,10 @@ const HELP: &str = "Usage: fno do review read [--base | --print-branch | --resol
   --print-branch prints only the PR branch the receipt and the attestation
   name, and records nothing. A reviewer worktree at the tip of the PR branch
   it tracks prints that branch; any other checkout prints its own branch.
+
+  --receipt prints this session's existing receipt for the current HEAD as
+  `base_sha`, `head_sha` and `diff_sha256`, read back exactly as served, and
+  records nothing. With no receipt for this head, it refuses.
 
   --resolve takes the arguments of /fno:review and answers its mechanical
   questions: the mode, the level, the range, whether the diff is empty, the
@@ -569,9 +609,12 @@ pub fn run(args: &[OsString]) -> i32 {
     if args == ["--print-branch"] {
         return print_line(pr_branch(recorded_base));
     }
+    if args == ["--receipt"] {
+        return print_receipt();
+    }
     if !args.is_empty() {
         eprintln!(
-            "error: this command takes only --base, --print-branch or --resolve; the scope comes from git"
+            "error: this command takes only --base, --print-branch, --receipt or --resolve; the scope comes from git"
         );
         return 2;
     }
