@@ -1611,6 +1611,11 @@ fn client_spawn(
                 .collect()
         })
         .unwrap_or_default();
+    // Nobody is there to answer an AskUserQuestion prompt in a thread, bg or
+    // headless worker, so it is always denied, beside any tool the caller
+    // already named. Owned here (not None) so spawn_claude_flags can borrow
+    // it; a pane never reaches this function and keeps the tool.
+    let disallowed_tools = fno_agent::claude_ask::deny_ask_user_question(&harness_args);
     let route_env: Vec<(&str, &str)> = route
         .iter()
         .flat_map(|r| r.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
@@ -1657,6 +1662,7 @@ fn client_spawn(
         claude_flags: spawn_claude_flags(
             &state_dirs,
             &harness_args,
+            &disallowed_tools,
             route.as_ref(),
             sandbox_settings.as_deref(),
             params.pointer("/role").and_then(Value::as_str),
@@ -2073,14 +2079,17 @@ fn run_spawn_gate(
 }
 
 /// The claude-only bundle, resolved once for both claude lanes.
-/// The old tier-3 bundle (add-dir/agent/tools/deny-tools) no longer
-/// arrives as typed fields: --add-dir/--agent/--tools ride the fenced
-/// passthrough with every other harness flag, and --deny-tools refuses at
-/// the door. The builders keep their parameters; the call sites pass
+/// The old tier-3 bundle (add-dir/agent/tools/deny-tools) no longer arrives
+/// as typed fields: --add-dir/--agent/--tools ride the fenced passthrough
+/// with every other harness flag. `disallowed_tools` is the one typed
+/// exception: `deny_ask_user_question` always denies AskUserQuestion to a
+/// thread, bg or headless worker, merged with any --deny-tools the caller
+/// named. The builders keep their other parameters; the call sites pass
 /// neutrals.
 fn spawn_claude_flags<'a>(
     state_dirs: &'a [String],
     harness_args: &'a [String],
+    disallowed_tools: &'a str,
     route: Option<&'a fno_agent::spawn_route::Route>,
     settings: Option<&'a str>,
     role: Option<&'a str>,
@@ -2091,7 +2100,7 @@ fn spawn_claude_flags<'a>(
         state_dirs,
         agent: None,
         allowed_tools: None,
-        disallowed_tools: None,
+        disallowed_tools: Some(disallowed_tools),
         passthrough: harness_args,
         route: route.map(|r| fno_agent::claude_ask::RouteStamp {
             provider: &r.provider,
