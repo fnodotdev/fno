@@ -532,6 +532,9 @@ pub(crate) enum RefReads {
     /// A preview. The base may be up to [`BASE_FRESH`] old, and a head commit
     /// already in the repo is not fetched again.
     Reuse,
+    /// The refs as they stand, with no fetch. It only warms the preview's
+    /// memo while a fetch runs beside it, and its answer decides nothing.
+    Held,
 }
 
 /// How long one base fetch serves previews. A pass over the open PRs asks for
@@ -556,6 +559,11 @@ fn fetch_base(cwd: &Path, base: &str, reads: RefReads, run: RunProbe) -> bool {
     });
     let key = (repo, base.to_string());
     let fetched = || FETCHED.lock().unwrap_or_else(|e| e.into_inner());
+    // Two fetches of one ref race for its lock file and the loser fails, so a
+    // preview waits for the fetch in flight and then finds it young.
+    static FETCHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one =
+        (reads == RefReads::Reuse).then(|| FETCHING.lock().unwrap_or_else(|e| e.into_inner()));
     if reads == RefReads::Reuse
         && (fetched()
             .get(&key)
@@ -611,7 +619,7 @@ pub(crate) fn merge_result_verdict(
             "merge-result probe could not read the PR base/head".into(),
         );
     }
-    if !fetch_base(cwd, base, reads, run) {
+    if reads != RefReads::Held && !fetch_base(cwd, base, reads, run) {
         return (
             "unknown".into(),
             format!("could not fetch base branch '{base}'"),
@@ -637,6 +645,9 @@ pub(crate) fn merge_result_verdict(
     // Exit 1 is "not an ancestor", which git says only after it resolved both
     // commits. A missing head exits 128, so 1 proves the head is already here.
     let head_is_local = ancestor == Some(1);
+    if reads == RefReads::Held && !head_is_local {
+        return ("unknown".into(), "the PR head is not in this repo".into());
+    }
     if reads == RefReads::Live || !head_is_local {
         let spec = format!("refs/pull/{}/head:refs/fno/merge-result/head", facts.number);
         let fetched = run(
@@ -673,9 +684,8 @@ pub(crate) fn merge_result_verdict(
         );
     };
     let base_rev = format!("origin/{base}");
-    let merge = || run_merge_script(&top, &base_rev, head_oid, cwd);
     if reads == RefReads::Live {
-        return merge();
+        return run_merge_script(&top, &base_rev, head_oid, cwd);
     }
     let memo = crate::agents_config::pr_status_cache_dir(cwd)
         .map(|dir| dir.join(format!("merge-result-{}.json", facts.number)));
@@ -684,9 +694,13 @@ pub(crate) fn merge_result_verdict(
     match memo {
         Some(memo) if !base_oid.is_empty() && !script.is_empty() => {
             let script = blake3::hash(&script).to_hex();
-            remembered_merge(&memo, &format!("{base_oid} {head_oid} {script}"), merge)
+            // The script gets the commit the memo names: a fetch beside it can
+            // move the ref between the two reads.
+            remembered_merge(&memo, &format!("{base_oid} {head_oid} {script}"), || {
+                run_merge_script(&top, &base_oid, head_oid, cwd)
+            })
         }
-        _ => merge(),
+        _ => run_merge_script(&top, &base_rev, head_oid, cwd),
     }
 }
 
@@ -710,6 +724,10 @@ fn remembered_merge(
     inputs: &str,
     merge: impl FnOnce() -> (String, String),
 ) -> (String, String) {
+    // One run per input: a second asker waits here and reads the memo.
+    static RUNNING: [std::sync::Mutex<()>; 16] = [const { std::sync::Mutex::new(()) }; 16];
+    let lane = blake3::hash(inputs.as_bytes()).as_bytes()[0] as usize % RUNNING.len();
+    let _one = RUNNING[lane].lock().unwrap_or_else(|e| e.into_inner());
     let fresh = younger_than(memo, MERGE_MEMO_MAX);
     let held = std::fs::read(memo)
         .ok()

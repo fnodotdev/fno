@@ -1287,7 +1287,23 @@ fn live_through(
         .unwrap_or("");
     let before = crate::merge_architect::cache_material(cwd, &repo, pr, head);
     let probe = fresh_probe();
-    let (code, out, lines) = super::status_payload(&probe, cwd, pr, prior, slug, pulls, hold_state);
+    // The merge decision comes last and its git reads are the longest wait, so
+    // they start now. An unasked hold means a closed PR or another repo's: the
+    // merge decision asks git nothing there.
+    let facts = pulls
+        .filter(|_| hold_state.is_some())
+        .and_then(crate::authorized_merge::facts_from_rest);
+    let (code, out, lines) = std::thread::scope(|scope| {
+        let warm = facts.as_ref().map(|facts| {
+            scope.spawn(crate::runtime::arm_pass::inherit_work(move || {
+                crate::authorized_merge::warm_merge_result(cwd, facts)
+            }))
+        });
+        let answer = super::status_payload(&probe, cwd, pr, prior, slug, pulls, hold_state);
+        // Joined by hand, so a warm-up that panics costs the read nothing.
+        warm.and_then(|warm| warm.join().ok());
+        answer
+    });
     let calls = probe.calls.load(Ordering::SeqCst);
     if code == 4 && out.get("rate_limit_class").and_then(Value::as_str) == Some("secondary") {
         // The guard above already named the class. The channel is

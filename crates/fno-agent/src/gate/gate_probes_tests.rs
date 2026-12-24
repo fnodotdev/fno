@@ -557,6 +557,10 @@ fn only_a_preview_reuses_a_fetched_base_and_a_local_head() {
         merge_result_verdict(dir.path(), &facts(9), reads, &run);
         fetches.take()
     };
+    assert!(
+        asked(RefReads::Held).is_empty(),
+        "a warm-up fetches nothing"
+    );
     assert_eq!(asked(RefReads::Reuse), ["base"], "the head is local");
     assert!(asked(RefReads::Reuse).is_empty(), "the base is fresh");
     assert_eq!(
@@ -565,6 +569,7 @@ fn only_a_preview_reuses_a_fetched_base_and_a_local_head() {
         "a merge asks again"
     );
     head_code.set(128);
+    assert!(asked(RefReads::Held).is_empty(), "nor a missing head");
     assert_eq!(asked(RefReads::Reuse), ["head"], "the head is not here");
 }
 

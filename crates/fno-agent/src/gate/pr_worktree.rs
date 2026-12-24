@@ -6,7 +6,6 @@
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Value};
-use std::ffi::OsStr;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -137,21 +136,17 @@ pub(crate) fn resolve_pr_with_timeout(
     }
     let pinned = crate::loopcheck::pr_read::session_node_pr_repo(cwd, pr.parse().unwrap_or(0));
     let query = pulls_query(pinned.as_deref(), pr);
-    let out = crate::loopcheck::bounded_read(
-        OsStr::new(gh_bin),
+    let (ok, body, err) = crate::gate::pr_push::run_labeled(
+        "pr-worktree",
+        gh_bin,
         &["api", query.as_str()],
         cwd,
-        "pr-worktree",
         timeout,
-    )
-    .map_err(|err| crate::loopcheck::bounded_read_diagnostic("pr-worktree", &err))?;
-    if !out.status.success() {
-        return Err(format!(
-            "gh api pulls/{pr} failed: {}",
-            String::from_utf8_lossy(&out.stderr_tail).trim()
-        ));
+    )?;
+    if !ok {
+        return Err(format!("gh api pulls/{pr} failed: {}", err.trim()));
     }
-    let pulls: Value = serde_json::from_slice(&out.stdout)
+    let pulls: Value = serde_json::from_str(&body)
         .map_err(|err| format!("gh api pulls/{pr} returned unreadable JSON: {err}"))?;
     let branch = pulls
         .pointer("/head/ref")
