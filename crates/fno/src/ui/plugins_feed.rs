@@ -563,11 +563,16 @@ mod tests {
              "layouts": [{"id": "review-desk", "title": "Review desk", "enabled": false}]}
         ]}"#;
         let shipped = parse_shipped(Ok(LISTING.to_vec())).unwrap();
-        assert_eq!(shipped.len(), 1);
-        assert_eq!(shipped[0].pack_id, "fno-panels");
-        assert_eq!(shipped[0].dir, "/stage/plugins/fno-panels");
-        assert_eq!(shipped[0].mods.len(), 1);
-        assert_eq!(shipped[0].layouts[0].id, "review-desk");
+        let [row] = shipped.as_slice() else {
+            panic!("expected exactly one shipped pack, got {shipped:?}");
+        };
+        assert_eq!(row.pack_id, "fno-panels");
+        assert_eq!(row.dir, "/stage/plugins/fno-panels");
+        assert_eq!(row.mods.len(), 1);
+        let [layout] = row.layouts.as_slice() else {
+            panic!("expected exactly one shipped layout, got {:?}", row.layouts);
+        };
+        assert_eq!(layout.id, "review-desk");
     }
 
     #[test]
