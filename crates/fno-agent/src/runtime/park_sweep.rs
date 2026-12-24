@@ -145,6 +145,14 @@ fn rows(journal: &Path, query: &EventQuery) -> Result<Vec<(String, i64, Row)>, S
         .collect())
 }
 
+/// The user's own questions in a snapshot text, one row a line.
+fn users_questions(text: &str) -> impl Iterator<Item = RowData> + '_ {
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Row>(line).ok())
+        .map(|row| row.data)
+        .filter(RowData::is_for_the_user)
+}
+
 fn since(types: &[&str], since_ms: i64) -> EventQuery {
     EventQuery {
         since_ms: Some(since_ms),
@@ -453,7 +461,7 @@ struct Records {
     askers: HashMap<String, String>,
     /// The nodes the user has a question open on.
     user_waits: HashSet<String>,
-    /// The user's recent questions, each with the nodes it names.
+    /// The user's questions a close can end, each with the nodes it names.
     user_asks: HashMap<String, Vec<String>>,
     /// Landed pushes: branch, sha, pusher, stamp.
     pushes: Vec<(String, String, Option<String>, i64)>,
@@ -486,13 +494,9 @@ impl Records {
         let index = crate::provider_cap::questions_path(home);
         // A question can wait on the user for months, so the open ones have no
         // age bound. The snapshot keeps them and reads only the new rows.
-        for line in crate::needs::open_questions_raw(std::slice::from_ref(&index)).lines() {
-            let Ok(row) = serde_json::from_str::<Row>(line) else {
-                continue;
-            };
-            if row.data.is_for_the_user() {
-                records.user_waits.extend(row.data.nodes());
-            }
+        let journals = std::slice::from_ref(&index);
+        for ask in users_questions(&crate::needs::open_questions_raw(journals)) {
+            records.user_waits.extend(ask.nodes());
         }
         let questions = rows(
             &index,
@@ -525,6 +529,21 @@ impl Records {
                     }
                 }
                 _ => {}
+            }
+        }
+        // A question older than the window can close after a park began. Its
+        // lead gets the same two beats, so the snapshot names its nodes.
+        let late: HashSet<String> = records
+            .closed
+            .iter()
+            .filter(|(id, close)| close.at_ms > oldest && !records.asked.contains(*id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if !late.is_empty() {
+            for ask in users_questions(&crate::needs::question_journals_raw(journals)) {
+                if let Some(id) = ask.question_id.as_ref().filter(|id| late.contains(*id)) {
+                    records.user_asks.insert(id.clone(), ask.nodes());
+                }
             }
         }
         let types = [WAKE_EVENT, crate::gate::ci_cadence::PUSH_EVENT];

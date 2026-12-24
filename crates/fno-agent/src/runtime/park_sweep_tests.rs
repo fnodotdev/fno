@@ -555,7 +555,11 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
     stage(&index, close("q-1", json!({"answer": "Use the blue one"})));
     let why = "withdrawn by lead c94993f1: PR 1606 was merged";
     stage(&index, close("q-3", json!({"reason": why})));
+    // The 40-day-old question closes now, and its lead's beats count from here.
+    stage(&index, close("q-look", json!({"answer": "Looks right"})));
     let records = Records::read(&home, &current_parks(&home, now_ms).unwrap(), now_ms).unwrap();
+    let look = records.user_ask("x-look");
+    assert!(matches!(look, UserAsk::Closed(_)), "{look:?}");
     let text = records.answered("q-2", "x-1").unwrap().text;
     assert!(
         text.contains("duplicate of") && text.contains("Use the blue one"),
