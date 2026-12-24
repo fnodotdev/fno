@@ -112,6 +112,6 @@ A harness can also launch its own way. The [native launch table](../../docs/HARN
 
 **Vote on each node that cost you time.** `fno backlog encounter <id> --evidence "what it cost"` records an encounter with a node hit mid-task. Evidence required; capped at one vote per node per session. Read with `fno backlog demand`; never vote to seed a number.
 
-## fno-app
+## App
 
-fno-app is the desktop app, built from `crates/fno-app` and shipped through the desktop release workflow. Drive it with `fno mux app` (open, show, focus, answer, shot, state, close). Capture shots offscreen and tear the app down on every exit path. `fno agent internal target visual shot-save <node> <png...>` saves each shot into the vault keyed by the head it shows. The name is `{vault}/mux/<node>-<head12>-<view>-<role>-<theme>.png`. Without `--head=<sha>`, the head is the node's PR head. A checkout on any other head refuses. Pass `--head` for a base-head before shot. The next round reads its before pair from the vault instead of regenerating an old head.
+fno-app is the desktop app, built from `crates/fno-app` and shipped through the desktop release workflow. Drive it with `fno mux app` (open, show, focus, answer, approve, shot, state, close). Capture shots offscreen and tear the app down on every exit path. `fno agent internal target visual shot-save <node> <png...>` saves each shot into the vault keyed by the head it shows. The name is `{vault}/mux/<node>-<head12>-<view>-<role>-<theme>.png`. Without `--head=<sha>`, the head is the node's PR head. A checkout on any other head refuses. Pass `--head` for a base-head before shot. The next round reads its before pair from the vault instead of regenerating an old head.

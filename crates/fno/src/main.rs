@@ -944,24 +944,15 @@ fn classify_whoami(args: &[OsString]) -> Option<(Vec<OsString>, bool)> {
     let root_json = matches!(args.first()?.to_str()?, "-J" | "--json");
     let args = if root_json { &args[1..] } else { args };
     match args.first()?.to_str()? {
-        "whoami" => {
-            // args[0] is `whoami` itself; the exec action re-prefixes the
-            // group name, so the tail is everything after it.
-            let tail = &args[1..];
-            let mut i = 0usize;
-            while i < tail.len() {
-                match tail[i].to_str()? {
-                    "--json" | "-J" | "--no-fleet" => {}
-                    "--state-file" => i += 1,
-                    a if a.starts_with("--state-file=") => {}
-                    "status" => return Some((claimed_tail(tail, root_json), false)),
-                    leaf if leaf.starts_with('-') => {}
-                    _ => return Some((claimed_tail(tail, root_json), false)),
-                }
-                i += 1;
-            }
-            Some((claimed_tail(tail, root_json), false))
-        }
+        // The seam runs this argv again, so the group word stays first. A
+        // tail without it runs `fno guide`, or drops `status` and `--json`.
+        "whoami" => Some((
+            std::iter::once(args[0].clone())
+                .chain(root_json.then(|| OsString::from("--json")))
+                .chain(args[1..].iter().cloned())
+                .collect(),
+            false,
+        )),
         "status" => {
             let mut tail: Vec<OsString> = std::iter::once(OsString::from("status"))
                 .chain(args[1..].iter().cloned())
@@ -972,12 +963,6 @@ fn classify_whoami(args: &[OsString]) -> Option<(Vec<OsString>, bool)> {
         }
         _ => None,
     }
-}
-
-/// The claimed tail, with a root `-J` folded into the group's own spelling.
-fn claimed_tail(tail: &[OsString], root_json: bool) -> Vec<OsString> {
-    let json = root_json.then(|| OsString::from("--json"));
-    json.into_iter().chain(tail.iter().cloned()).collect()
 }
 
 /// `fno context` and `fno whoami context`: the retired-root context probe,

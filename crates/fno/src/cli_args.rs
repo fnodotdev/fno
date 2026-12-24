@@ -188,7 +188,7 @@ pub enum MuxCmd {
         #[command(subcommand)]
         op: WorkspaceOp,
     },
-    /// `mux app open|show|focus|answer|shot|state|close ...`: drive the fno-app
+    /// `mux app open|show|focus|answer|approve|shot|state|close ...`: drive the fno-app
     /// desktop app from scripts and agents. A bare `mux app` refuses with
     /// usage; the full guide prints at `fno whoami guide app`.
     App {
