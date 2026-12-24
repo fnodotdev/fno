@@ -50,6 +50,9 @@ pub(crate) fn watching_re() -> &'static regex::Regex {
 /// re-invokes it.
 pub(crate) fn watching_reason_person_re() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
+    // A literal pattern: panics only on a typo here, same as every other
+    // static regex getter in this file.
+    #[allow(clippy::unwrap_used)]
     RE.get_or_init(|| regex::Regex::new(r#"<watching\b[^>]*\breason="person""#).unwrap())
 }
 
