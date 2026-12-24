@@ -286,6 +286,45 @@ check "the crates wait for the release step, and for no step after it" $?
 case "$(step "Stamp the stable" if)" in *dry_run* | "") false ;; *) true ;; esac
 check "a dry run stamps the candidate too" $?
 
+# ------- AC8: an rc puts its candidate on a branch before it publishes
+# GITHUB_TOKEN may push a commit only while some branch holds each of its
+# workflow files as they are. The stable tag comes days later, when main can
+# have moved on, so the candidate's own branch has to hold them by then.
+step "GitHub Release and tag" run > "$work/release-step.sh"
+git init -q --bare "$work/origin.git"
+g remote add origin "$work/origin.git"
+cat > "$sb/fakebin/gh" <<EOF
+#!/usr/bin/env bash
+[ "\$1 \$2" = "release view" ] && exit 1
+echo "\$1 \$2 \$3 branch=\$(git -C "$work/origin.git" rev-parse -q --verify "refs/heads/release/\$3")" >> "$work/gh-calls"
+EOF
+chmod +x "$sb/fakebin/gh"
+release() { # release <channel> <tag> <sha> [dry_run]
+  : > "$work/gh-calls"
+  (cd "$ws" && env PATH="$sb/fakebin:$PATH" CHANNEL="$1" TAG="$2" SHA="$3" \
+    REQUIRED="" DRY_RUN="${4:-false}" STAMP_TARGET="" bash "$work/release-step.sh" >/dev/null 2>&1)
+}
+heads() { git -C "$work/origin.git" for-each-ref --format='%(refname:strip=2) %(objectname)' refs/heads; }
+release rc v0.0.19rc1 "$sha" true
+[ -z "$(git -C "$work/origin.git" for-each-ref)" ]
+check "a dry run pushes nothing" $?
+release rc v0.0.19rc1 "$sha"
+[ "$(cat "$work/gh-calls")" = "release create v0.0.19rc1 branch=$sha" ]
+check "the branch holds the candidate when the rc is published" $?
+newer="$(g rev-parse main)"
+release rc v0.0.19rc2 "$newer"
+release rc v0.0.20rc1 "$newer"
+heads | grep -qx "release/v0.0.19rc1 $sha"
+check "a newer candidate leaves the waiting one its branch" $?
+release stable v0.0.19 "$sha"
+[ "$(git -C "$work/origin.git" rev-parse -q --verify refs/tags/v0.0.19)" = "$sha" ] &&
+  [ "$(heads)" = "release/v0.0.20rc1 $newer" ]
+check "the stable tag clears its own candidates' branches, and no other" $?
+g remote set-url origin "$work/no-such.git"
+release rc v0.0.20rc2 "$sha"
+[ $? -ne 0 ] && [ ! -s "$work/gh-calls" ]
+check "a candidate whose branch push fails is never published" $?
+
 if [ "$fails" -eq 0 ]; then
   echo "test_release_publish_order: ALL PASS"
 fi

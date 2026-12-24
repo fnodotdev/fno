@@ -604,9 +604,25 @@ jobs:
             exit 0
           fi
 
+          if [ "$CHANNEL" = "rc" ]; then
+            # GITHUB_TOKEN may push a commit only while some branch holds each
+            # of its workflow files as they are. The stable tag comes days
+            # later, when main can have changed one, and then no push and no
+            # API call gets it through. So each candidate gets its own branch
+            # now: a shared one would move on under a stable that waits for its
+            # click. A candidate GitHub refuses here is never published.
+            git push origin "${SHA}:refs/heads/release/${TAG}"
+          fi
+
           target="${STAMP_TARGET:-$SHA}"
           if [ "$CHANNEL" = "stable" ] && ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
             git push origin "${target}:refs/tags/${TAG}"
+          fi
+          if [ "$CHANNEL" = "stable" ]; then
+            # The tag is out, so this version's candidate branches are done.
+            for head in $(git ls-remote --heads origin "release/${TAG}rc*" | cut -f2); do
+              git push origin --delete "$head" || echo "::warning::could not delete ${head}"
+            done
           fi
 
           if ! gh release view "$TAG" >/dev/null 2>&1; then
