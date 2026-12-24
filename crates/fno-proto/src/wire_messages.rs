@@ -417,6 +417,13 @@ pub enum ServerMsg {
     /// Answer to [`ControlCommand::PaneWait`].
     WaitDone {
         outcome: WaitOutcome,
+        /// (v141) Set only for `outcome: PaneExited`: success, a failing
+        /// code, or unknown (closed pane / lost keeper / server gone).
+        /// Default-absent so an older reader, and an older server's reply,
+        /// both still parse - a missing value reads as unknown, never as
+        /// success.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_detail: Option<crate::PaneExitDetail>,
     },
     /// A control command failed (dead pane, spawn failure, version skew, ...).
     /// `code` is one of [`err_code`]; `msg` is one human line.
@@ -484,7 +491,7 @@ pub enum ServerMsg {
         name: String,
         lines: Vec<String>,
     },
-    /// (v141) The answer to a [`Command::ChangesDir`]: the directory, or why
+    /// (v142) The answer to a [`Command::ChangesDir`]: the directory, or why
     /// there is none. `seq` and `agent` echo the request. Reliable.
     ChangesDir {
         seq: u64,

@@ -968,12 +968,14 @@ pub fn pane_group_help() -> String {
         "{}; commands: {}
 {}
 {}
+{}
 {}",
         crate::mux_cli::PANE_REFERENCE_USAGE,
         PANE_COMMANDS_LIST,
         crate::mux_cli::PANE_SEND_RAW_HELP,
         crate::mux_cli::PANE_RUN_WORKER_HELP,
-        crate::mux_cli::PANE_LS_IDENTITY_HELP
+        crate::mux_cli::PANE_LS_IDENTITY_HELP,
+        crate::mux_cli::PANE_WAIT_EXIT_HELP
     )
 }
 

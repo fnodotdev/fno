@@ -9,6 +9,7 @@ import type { ChatEvent } from "./ChatEvent";
 import type { Frame } from "./Frame";
 import type { GraftSlotResult } from "./GraftSlotResult";
 import type { ObserverRow } from "./ObserverRow";
+import type { PaneExitDetail } from "./PaneExitDetail";
 import type { PaneInfo } from "./PaneInfo";
 import type { PaneInputResult } from "./PaneInputResult";
 import type { Rect } from "./Rect";
@@ -98,7 +99,15 @@ registry_fno_id: string | null, } } | { "PaneSpawned": { pane_id: number, placem
  * was refused, not lost. Default-skipped so an older reader is
  * unaffected.
  */
-skipped_typing: number, } } | { "WaitDone": { outcome: WaitOutcome, } } | { "Err": { code: number, msg: string, } } | { "Copy": { text: string, } } | { "OpenLink": { url: string, } } | { "LinkHover": { pane_id: number, seq: number, cells: Array<[number, number]>, } } | { "SearchResult": { pane_id: number, total: number, current: number, } } | { "AnchorJumped": { pane_id: number, jumped: boolean, } } | { "PeekBody": { seq: number, name: string, lines: Array<string>, } } | { "ChangesDir": { seq: number, agent: string | null, dir: string | null, why: string, } } | { "AgentLaunch": AgentLaunchUpdate } | { "ShellRun": ShellRunUpdate } | { "TabList": { tabs: Array<TabInfo>, } } | { "LayoutTree": { squads: Array<SquadLayout>, } } | { "AgentRowsReceipt": { rows: Array<AgentRowReceipt>, } } | { "PaneLocation": { fno_id: string, squad_id: number, squad_name: string | null, 
+skipped_typing: number, } } | { "WaitDone": { outcome: WaitOutcome, 
+/**
+ * (v141) Set only for `outcome: PaneExited`: success, a failing
+ * code, or unknown (closed pane / lost keeper / server gone).
+ * Default-absent so an older reader, and an older server's reply,
+ * both still parse - a missing value reads as unknown, never as
+ * success.
+ */
+exit_detail?: PaneExitDetail | null, } } | { "Err": { code: number, msg: string, } } | { "Copy": { text: string, } } | { "OpenLink": { url: string, } } | { "LinkHover": { pane_id: number, seq: number, cells: Array<[number, number]>, } } | { "SearchResult": { pane_id: number, total: number, current: number, } } | { "AnchorJumped": { pane_id: number, jumped: boolean, } } | { "PeekBody": { seq: number, name: string, lines: Array<string>, } } | { "AgentLaunch": AgentLaunchUpdate } | { "ShellRun": ShellRunUpdate } | { "TabList": { tabs: Array<TabInfo>, } } | { "LayoutTree": { squads: Array<SquadLayout>, } } | { "AgentRowsReceipt": { rows: Array<AgentRowReceipt>, } } | { "PaneLocation": { fno_id: string, squad_id: number, squad_name: string | null, 
 /**
  * The tabs hosting this id's panes, each with its optional name.
  */
