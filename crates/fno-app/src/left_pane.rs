@@ -70,7 +70,7 @@ pub enum Row {
         rollup: Vec<(LatticeState, usize)>,
         /// The For-you header's open-question count: ◆ N in the warn color.
         warn: Option<usize>,
-        /// The Agents header alone: the circled + opens the composer.
+        /// Whether this section header carries its add button.
         plus: bool,
         /// The Workspaces header alone: the button that cycles the
         /// grouping (workspaces, state, machine).
@@ -86,6 +86,8 @@ pub enum Row {
         active: bool,
         /// The user's fold choice; absence from the set means open.
         open: bool,
+        /// Whether this window can add a worker or shell to the workspace.
+        add: bool,
         rollup: Vec<(LatticeState, usize)>,
     },
     /// A fold-able group that is not a workspace: Elsewhere now, the state
@@ -397,7 +399,7 @@ pub fn rows(
         ..
     } = &mut workspaces
     {
-        *plus = true;
+        *plus = watched_host.is_none();
         *grouping = Some(group_by);
         // The header counts every agent per state, so a blocked agent
         // shows even with every workspace folded.
@@ -471,6 +473,7 @@ fn push_workspaces(
             name: s.name.clone(),
             active: s.id == layout.active_squad,
             open,
+            add: watched_host.is_none(),
             rollup: section_rollup(squad_agents.iter().map(|a| agent_lattice_state(a))),
         });
         if open {
@@ -1092,6 +1095,7 @@ fn workspace_header(
     name: &str,
     active: bool,
     open: bool,
+    add: bool,
     rollup: &[(LatticeState, usize)],
     p: &Palette,
     cx: &mut Context<Root>,
@@ -1113,7 +1117,14 @@ fn workspace_header(
                 .child(ui::cut(name, 24)),
         )
         .when(active, |left| left.child(ui::tag("current", p.muted, p)))
-        .child(header_marks(rollup, open, Some(id), Some(id), p, cx))
+        .child(header_marks(
+            rollup,
+            open,
+            Some(id),
+            add.then_some(id),
+            p,
+            cx,
+        ))
 }
 
 /// One fold-able group that is not a workspace: the whole header toggles
@@ -1323,8 +1334,9 @@ fn row_element(i: usize, row: Row, grid: &Grid, cx: &mut Context<Root>) -> State
             name,
             active,
             open,
+            add,
             rollup,
-        } => workspace_header(i, id, &name, active, open, &rollup, &p, cx),
+        } => workspace_header(i, id, &name, active, open, add, &rollup, &p, cx),
         Row::Group {
             title,
             rollup,
@@ -2139,7 +2151,7 @@ mod tests {
     }
 
     #[test]
-    fn the_workspace_header_rolls_up_its_agents_and_marks_the_active_one() {
+    fn workspace_headers_roll_up_and_hide_add_controls_when_watched() {
         let agents = vec![
             agent("idle", 1, None, 7),
             agent("stuck", 2, Some(AgentBadge::Blocked), 7),
@@ -2181,6 +2193,7 @@ mod tests {
                 id: 7,
                 active: true,
                 open: true,
+                add: true,
                 rollup,
                 ..
             }) if rollup == &vec![
@@ -2203,6 +2216,24 @@ mod tests {
             })
             .count();
         assert_eq!(cursors, 1);
+        let watched = rows(
+            &layout,
+            &Board::default(),
+            100,
+            &no_folds(),
+            GroupBy::Workspaces,
+            None,
+            None,
+            Some("remote-test"),
+        );
+        assert!(matches!(
+            watched.first(),
+            Some(Row::Header { plus: false, .. })
+        ));
+        assert!(matches!(
+            watched.get(1),
+            Some(Row::Workspace { add: false, .. })
+        ));
     }
 
     #[test]
