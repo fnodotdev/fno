@@ -4483,7 +4483,7 @@ crates/fno-agent/src/gate/pr_list.rs	clippy::too_many_lines	fn list(
 crates/fno-agent/src/gate/pr_merge_result.rs	clippy::indexing_slicing	cmd.args(&args[1..]).current_dir(dir);
 crates/fno-agent/src/gate/pr_merge_result.rs	clippy::indexing_slicing	let mut cmd = Command::new(args[0]);
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	"pr": argv[4].parse::<u64>().unwrap_or(0),
-crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert!(!resume[5].contains("<fno_mail"));
+crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert!(!resume[6].contains("<fno_mail"));
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert!(calls[0].contains(&"do".to_string()));
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert!(ev["data"].get("fallback").is_none());
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert!(ev["data"].get("reason").is_none());
@@ -4491,7 +4491,7 @@ crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert!(ev["data"
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert!(ev["data"].get("resume_reason").is_none());
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert!(first_calls[0].contains(&"do".to_string()));
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert!(next_calls[1].contains(&"send".to_string()));
-crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert!(resume[5].starts_with("Automatic retry from the fno daemon pr-nudge arm"));
+crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert!(resume[6].starts_with("Automatic retry from the fno daemon pr-nudge arm"));
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert!(text_runner_calls[0].contains(&"do".to_string()));
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(&calls[0][1..4], &["agent", "session", "resume"]);
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(calls[0][4], r.session_id);

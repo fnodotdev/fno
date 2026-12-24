@@ -1833,8 +1833,8 @@ mod tests {
             &mut runner,
         );
         let resume = resume_argv.expect("settled status should resume a stopped row");
-        assert!(resume[5].starts_with("Automatic retry from the fno daemon pr-nudge arm"));
-        assert!(!resume[5].contains("<fno_mail"));
+        assert!(resume[6].starts_with("Automatic retry from the fno daemon pr-nudge arm"));
+        assert!(!resume[6].contains("<fno_mail"));
         assert_eq!(&resume[resume.len() - 2..], &["--from-name", NUDGE_SENDER]);
         let _ = std::fs::remove_dir_all(std::env::temp_dir().join("fno-pn-resume"));
 
