@@ -101,6 +101,7 @@ fn live_thread_identity_survives_store_gc_and_sideline_facts() {
         waiting_on_user: false,
         live_claim: None,
         open_pr: None,
+        open_pr_unread: None,
         peer_drives_pr: false,
         paused: None,
         eval_finished: false,

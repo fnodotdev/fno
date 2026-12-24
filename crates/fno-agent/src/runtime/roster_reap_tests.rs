@@ -1021,7 +1021,13 @@ fn kept_and_released_done_rows() {
             &|_| None,
         );
         assert!(summary.retired.is_empty(), "{summary:?}");
-        assert!(summary.kept[0].reason.contains("keep mark"), "{summary:?}");
+        assert!(
+            summary
+                .kept
+                .first()
+                .is_some_and(|k| k.reason.contains("keep mark")),
+            "{summary:?}"
+        );
         std::fs::remove_dir_all(&home_dir).ok();
     }
 
@@ -1050,7 +1056,10 @@ fn kept_and_released_done_rows() {
         );
         assert!(summary.retired.is_empty(), "{summary:?}");
         assert!(
-            summary.kept[0].reason.contains("waiting on user"),
+            summary
+                .kept
+                .first()
+                .is_some_and(|k| k.reason.contains("waiting on user")),
             "{summary:?}"
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -1103,13 +1112,17 @@ fn kept_and_released_done_rows() {
         );
         assert_eq!(summary.retired.len(), 1, "{summary:?}");
         assert!(
-            summary.retired[0]
-                .reason
-                .contains("no transcript; listed start"),
+            summary
+                .retired
+                .first()
+                .is_some_and(|r| r.reason.contains("no transcript; listed start")),
             "{summary:?}"
         );
         assert!(
-            summary.kept[0].reason.contains("transcript unresolved"),
+            summary
+                .kept
+                .first()
+                .is_some_and(|k| k.reason.contains("transcript unresolved")),
             "{summary:?}"
         );
         assert!(!summary.nothing_resolved(), "{summary:?}");
