@@ -87,6 +87,9 @@ pub struct Behavior {
     pub cold_thread: bool,
     /// Another client takes the bounded profile off the thread during each turn.
     pub loses_profile: bool,
+    /// The thread has had no turn, so a resume fails until the thread gets a
+    /// name. The reply then names this profile.
+    pub unsaved: Option<&'static str>,
     pub resume_history_bytes: usize,
     /// The version `initialize` reports in `serverInfo` and
     /// `thread/loaded/list` implies exists. Models the LIVE daemon's version;
@@ -151,6 +154,7 @@ impl Default for Behavior {
             fail_thread_resume: false,
             cold_thread: false,
             loses_profile: false,
+            unsaved: None,
             resume_history_bytes: 0,
             server_version: "0.149.1-fake".to_string(),
             loaded_ids: vec!["thread-t".to_string()],
@@ -384,6 +388,7 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
     let mut steered = false;
     let mut loaded = !behavior.cold_thread;
     let mut archived = false;
+    let mut saved = behavior.unsaved.is_none();
     loop {
         let due = match (pending.as_ref(), stray) {
             (Some((_, turn_at)), Some(stray_at)) => Some(stray_at.min(*turn_at)),
@@ -543,6 +548,13 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                     json!({"id": id, "result": {}})
                 }
             }
+            Some("thread/name/set") => {
+                saved = true;
+                json!({"id": id, "result": {}})
+            }
+            Some("thread/resume") if !saved => json!({"id": id, "error": {
+                "message": format!("no rollout found for thread id {}", behavior.thread_id)
+            }}),
             Some("thread/start") | Some("thread/resume") => {
                 if behavior.fail_thread_resume
                     && msg.get("method").and_then(Value::as_str) == Some("thread/resume")
@@ -566,9 +578,11 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                         result["thread"]["turns"] =
                             json!([{"text": "x".repeat(behavior.resume_history_bytes)}]);
                     }
+                    let held = behavior.unsaved.map(|profile| json!(profile));
                     let profile = msg
                         .pointer("/params/permissions")
-                        .or(msg.pointer("/params/config/default_permissions"));
+                        .or(msg.pointer("/params/config/default_permissions"))
+                        .or(held.as_ref());
                     if let (Some(profile), Some(reply)) = (profile, result.as_object_mut()) {
                         reply.insert("activePermissionProfile".into(), json!({"id": profile}));
                     }

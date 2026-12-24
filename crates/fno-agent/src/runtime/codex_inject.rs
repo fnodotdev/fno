@@ -1972,6 +1972,7 @@ pub async fn run_codex_assign_project(rest: &[String]) -> i32 {
 const THREAD_READ_ID: u64 = 1;
 const THREAD_RESUME_ID: u64 = 2;
 const TURN_START_ID: u64 = 3;
+const THREAD_NAME_ID: u64 = 4;
 
 /// One send + wait-for-its-own-id round-trip.
 async fn round_trip(
@@ -1992,6 +1993,7 @@ async fn round_trip(
 /// `FNO_EVALS_SEALED=1`), so the row, not the sender's env, decides `sealed`.
 #[derive(Clone)]
 struct ThreadRecord {
+    name: String,
     full_access: bool,
     granted_roots: Vec<String>,
     /// The folders a person added to the spawn.
@@ -2014,6 +2016,7 @@ async fn recorded_thread(thread_id: &str) -> Result<Option<ThreadRecord>, &'stat
             crate::state::load_registry(&home.registry_json()).map_err(|_| ROW_UNREAD)?;
         let entry = registry.find_name_or_full_session_id(&thread_id);
         Ok(entry.map(|entry| ThreadRecord {
+            name: entry.name.clone(),
             full_access: crate::codex_posture::entry_posture_is_full_access(entry),
             granted_roots: entry.granted_writable_roots.clone(),
             typed_roots: crate::codex_thread::parse_harness_args(&entry.harness_args)
@@ -2052,6 +2055,8 @@ fn rollout_policy_to_wire(policy: &serde_json::Value) -> Option<serde_json::Valu
 /// What the newest turn in a rollout ran under, and what codex saved since.
 #[derive(Default)]
 struct LastTurn {
+    /// The rollout showed a turn. A new thread has none yet.
+    found: bool,
     policy: Option<serde_json::Value>,
     /// The bounded profile was active in that turn, or codex saved it for the
     /// next one, as after a revival. A load then needs its definition, and the
@@ -2070,7 +2075,15 @@ impl LastTurn {
     /// The thread had the profile and has it no longer. The older policy is
     /// weaker, and a person can have chosen the setting, so fno sends no turn.
     fn lost_profile(&self, record: Option<&ThreadRecord>) -> bool {
-        self.dropped || (!self.fenced && record.is_some_and(|record| record.had_profile))
+        let had = record.is_some_and(|record| record.had_profile);
+        self.dropped || (self.found && !self.fenced && had)
+    }
+
+    /// The worker's name when its row has the profile and the rollout shows no
+    /// turn. Only the server knows then what holds, see [`ask_profile`].
+    fn unknown<'a>(&self, record: Option<&'a ThreadRecord>) -> Option<&'a str> {
+        let record = record.filter(|record| !self.found && record.had_profile)?;
+        Some(&record.name)
     }
 }
 
@@ -2189,22 +2202,32 @@ pub(crate) fn pane_client(thread_id: &str, started: Option<u64>) -> PaneClient {
 
 async fn ask_pane_client(thread_id: &str, started: Option<u64>) -> PaneClient {
     let last = last_rollout_turn(thread_id).await;
-    match recorded_thread(thread_id).await {
-        Ok(record) if last.lost_profile(record.as_ref()) => return PaneClient::NoProfile,
+    let record = match recorded_thread(thread_id).await {
         Err(_) if !last.fenced => return PaneClient::Silent,
-        _ if !last.fenced => return PaneClient::Takes,
-        _ => {}
+        record => record.unwrap_or(None),
+    };
+    if last.lost_profile(record.as_ref()) {
+        return PaneClient::NoProfile;
+    }
+    let unknown = last.unknown(record.as_ref());
+    if !last.fenced && unknown.is_none() {
+        return PaneClient::Takes;
     }
     let socket = codex_app_server_socket_path();
     let read = async {
-        let (mut sink, mut stream) = connect_app_server(&socket).await.ok()?;
+        let (mut sink, mut stream) = connect_app_server(&socket).await?;
         let frame = thread_read_request_json(THREAD_READ_ID, thread_id);
-        let raw = round_trip(&mut sink, &mut stream, THREAD_READ_ID, frame).await;
-        thread_status_held(&raw.ok()?)
+        let raw = round_trip(&mut sink, &mut stream, THREAD_READ_ID, frame).await?;
+        let held = thread_status_held(&raw);
+        if held == Some(true) && unknown.is_some() {
+            ask_profile(&mut sink, &mut stream, thread_id, unknown).await?;
+        }
+        Ok::<_, &'static str>(held)
     };
     match tokio::time::timeout(HANDSHAKE_TIMEOUT, read).await {
-        Ok(Some(true)) => {}
-        Ok(Some(false)) => return PaneClient::Stopped,
+        Ok(Ok(Some(true))) => {}
+        Ok(Ok(Some(false))) => return PaneClient::Stopped,
+        Ok(Err(NO_PROFILE)) => return PaneClient::NoProfile,
         _ => return PaneClient::Silent,
     }
     let server = CodexDaemonAdapter::from_environment().provider_pid_start();
@@ -2213,6 +2236,43 @@ async fn ask_pane_client(thread_id: &str, started: Option<u64>) -> PaneClient {
         Some((client, (_, server))) if server - client > SERVER_BOOT => PaneClient::Stopped,
         _ => PaneClient::Unsure,
     }
+}
+
+/// Whether a held thread has the bounded profile, as the server says. codex
+/// saves a thread at its first turn and answers no resume before that. A name
+/// saves it too, so a thread with no turn gets the name of its worker first.
+async fn ask_profile(
+    sink: &mut AppServerSink,
+    stream: &mut AppServerStream,
+    thread_id: &str,
+    unknown: Option<&str>,
+) -> Result<(), &'static str> {
+    use crate::codex_thread::{parse_thread_start_response, ThreadStartError};
+    let probe = || thread_resume_probe_json(THREAD_RESUME_ID, thread_id, None);
+    let mut raw = round_trip(sink, stream, THREAD_RESUME_ID, probe())
+        .await
+        .map_err(|_| NO_SANDBOX_ANSWER)?;
+    let unsaved = matches!(parse_thread_start_response(&raw),
+        Err(ThreadStartError::Server(why)) if why.contains("no rollout found"));
+    if let Some(name) = unknown.filter(|_| unsaved) {
+        let params = json!({"threadId": thread_id, "name": name});
+        let frame = json!({"id": THREAD_NAME_ID, "method": "thread/name/set", "params": params});
+        round_trip(sink, stream, THREAD_NAME_ID, frame.to_string())
+            .await
+            .map_err(|_| NO_SANDBOX_ANSWER)?;
+        raw = round_trip(sink, stream, THREAD_RESUME_ID, probe())
+            .await
+            .map_err(|_| NO_SANDBOX_ANSWER)?;
+    }
+    if crate::codex_profile::reply_is_fenced(&raw) {
+        return Ok(());
+    }
+    let answered = parse_thread_start_response(&raw).is_ok();
+    Err(if answered {
+        NO_PROFILE
+    } else {
+        NO_SANDBOX_ANSWER
+    })
 }
 
 /// The config that lets the server load `thread_id` when it holds it no
@@ -2348,6 +2408,7 @@ async fn last_rollout_turn(thread_id: &str) -> LastTurn {
                 // reads: a missing or unrecognized policy is Some(None), and
                 // an older turn's policy never echoes through it.
                 Some(LastTurn {
+                    found: true,
                     policy: rec
                         .pointer("/payload/sandbox_policy")
                         .and_then(rollout_policy_to_wire),
@@ -2405,11 +2466,9 @@ async fn inject(
         }
         turn
     };
-    let LastTurn {
-        policy: last,
-        mut fenced,
-        ..
-    } = turn;
+    let unknown = turn.unknown(record.as_ref());
+    let fenced = turn.fenced || unknown.is_some();
+    let last = turn.policy;
     let (mut sink, mut stream) = connect_app_server(sock)
         .await
         .map_err(ReviewStartError::Reason)?;
@@ -2451,18 +2510,9 @@ async fn inject(
         // bare resume would load a thread the server dropped, so only a held
         // one is asked.
         if fenced && is_held {
-            let probe = thread_resume_probe_json(THREAD_RESUME_ID, thread_id, None);
-            let raw = round_trip(&mut sink, &mut stream, THREAD_RESUME_ID, probe).await;
-            let raw = raw.map_err(|_| ReviewStartError::Reason(NO_SANDBOX_ANSWER))?;
-            if !crate::codex_profile::reply_is_fenced(&raw) {
-                let answered = crate::codex_thread::parse_thread_start_response(&raw).is_ok();
-                let why = if answered {
-                    NO_PROFILE
-                } else {
-                    NO_SANDBOX_ANSWER
-                };
-                return Err(ReviewStartError::Reason(why));
-            }
+            ask_profile(&mut sink, &mut stream, thread_id, unknown)
+                .await
+                .map_err(ReviewStartError::Reason)?;
         }
         if !cwd.is_empty() {
             let roots = if fenced {

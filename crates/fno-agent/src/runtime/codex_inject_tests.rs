@@ -967,6 +967,7 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
     assert!(thread_waits(NO_PROFILE));
     // Only the row remembers it after a turn with another setting.
     let row = |had_profile| ThreadRecord {
+        name: "t".to_string(),
         full_access: false,
         granted_roots: Vec::new(),
         typed_roots: Vec::new(),
@@ -1009,6 +1010,51 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
     std::fs::remove_file(&socket).unwrap();
     let pane = ask_pane_client("thread-fenced", Some(10)).await;
     assert_eq!(pane, PaneClient::Silent);
+}
+
+/// A pane that started with no message has the profile in its row and no turn.
+/// The server says whether the thread still has it, and the older policy never
+/// goes along.
+#[tokio::test]
+async fn a_thread_with_no_turn_gets_mail_only_under_its_profile() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::path_test_guard();
+    let home = tempfile::tempdir().unwrap();
+    let registry = crate::paths::AgentsHome::at(home.path()).registry_json();
+    crate::state::update_registry(&registry, |registry| {
+        registry.entries.push(crate::state::RegistryEntry {
+            name: "t-new".to_string(),
+            cwd: "/repo".to_string(),
+            harness: Some("codex".to_string()),
+            harness_session_id: Some("thread-new".to_string()),
+            turn_policy_source: Some("profile".to_string()),
+            ..Default::default()
+        });
+    })
+    .unwrap();
+    let _agents_home =
+        crate::claims::EnvVarGuard::set("FNO_AGENT_HOME", home.path().to_str().unwrap());
+    let refused = Err(ReviewStartError::Reason(NO_PROFILE));
+    for (profile, sent, pane) in [
+        ("fno-bounded-1", Ok(()), PaneClient::Unsure),
+        (":workspace", refused, PaneClient::NoProfile),
+    ] {
+        let daemon =
+            crate::codex_fake_daemon::FakeDaemon::start(crate::codex_fake_daemon::Behavior {
+                thread_id: "thread-new".to_string(),
+                unsaved: Some(profile),
+                ..crate::codex_fake_daemon::Behavior::quick()
+            });
+        assert_eq!(ask_pane_client("thread-new", None).await, pane);
+        assert_eq!(deliver_via_codex_daemon("thread-new", "hello").await, sent);
+        let name = daemon.first_params("thread/name/set").expect("a name");
+        assert_eq!(name.get("name"), Some(&json!("t-new")));
+        let turn = daemon.first_params("turn/start");
+        assert_eq!(turn.is_some(), sent.is_ok());
+        assert!(turn.is_none_or(|turn| turn.get("sandboxPolicy").is_none()));
+    }
 }
 
 /// A newest `turn_context` whose policy is unreadable stops the rollout
