@@ -64,10 +64,18 @@ fn run(bin: &str, args: &[&str]) -> std::process::Output {
         .take(16 * 1024 * 1024)
         .read_to_end(&mut err)
         .expect("read stderr");
+    // Each run has its own folder, and some answers name it. One name for it
+    // lets two runs compare.
+    let folder = state.path().display().to_string();
+    let named = |text: Vec<u8>| {
+        String::from_utf8_lossy(&text)
+            .replace(&folder, "STATE")
+            .into_bytes()
+    };
     std::process::Output {
         status,
-        stdout: out,
-        stderr: err,
+        stdout: named(out),
+        stderr: named(err),
     }
 }
 
