@@ -798,3 +798,19 @@ fn the_update_cleanup_shows_only_what_waits_for_a_person() {
     let want = format!("reclaim {}", fno_agent::reclaim::AFTER_INSTALL.join(" "));
     assert_eq!(argv.trim(), want);
 }
+
+#[test]
+fn a_hold_stops_every_run_but_a_persons() {
+    let gate = |state: &str, person| {
+        let answer = HoldAnswer {
+            state: state.to_string(),
+            line: "install hold D1".to_string(),
+        };
+        hold_gate(&answer, person)
+    };
+    assert_eq!(gate("clear", false), HoldGate::Run);
+    for state in ["held", "unreadable", "a word from a newer build"] {
+        assert!(matches!(gate(state, false), HoldGate::Refuse(l) if l.contains("D1")));
+        assert!(matches!(gate(state, true), HoldGate::Warn(l) if l.contains("D1")));
+    }
+}

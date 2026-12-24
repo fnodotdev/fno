@@ -157,6 +157,11 @@ pub enum ThreadDriverError {
     Timeout,
     #[error("codex app-server protocol: {0}")]
     Protocol(String),
+    #[error(
+        "{}: its sandbox setting was changed; a person must answer in the pane",
+        crate::codex_inject::NO_PROFILE
+    )]
+    NoProfile,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -949,6 +954,9 @@ pub struct CodexThread {
     state_dirs: Vec<String>,
     /// The bounded profile is active, so turns carry no policy of their own.
     fenced: bool,
+    /// The thread had the bounded profile and has it no longer, so it takes no
+    /// turn from fno.
+    lost_profile: bool,
     /// The sandbox posture the server resolved for this thread, echoed back on
     /// every per-turn override so the grant widens the roots and changes
     /// nothing else. `None` when the thread is not `workspaceWrite`.
@@ -1212,6 +1220,7 @@ impl CodexThread {
             effort: None,
             state_dirs: Vec::new(),
             fenced: false,
+            lost_profile: false,
             requested: CodexPosture::bounded(),
             resolved_sandbox: None,
             resolved_sandbox_type: None,
@@ -1325,30 +1334,39 @@ impl CodexThread {
         self.seed_images = images;
     }
 
-    /// Another client can take the profile off the thread, or have the server
-    /// load it again. The turns after that carry the older policy, which bounds
-    /// the thread as before.
+    /// Another client can give the thread another setting, or the server can
+    /// drop it. No turn starts here after that.
     fn note_limits(&mut self, frame: &Value) {
         if self.fenced && crate::codex_profile::profile_ended(frame, &self.thread_id) {
             self.fenced = false;
+            self.lost_profile = true;
         }
+    }
+
+    /// The thread's row says that it ran under the profile. When the server
+    /// holds it without the profile now, it takes no turn.
+    pub(crate) fn had_profile(&mut self) {
+        self.lost_profile = !self.fenced;
     }
 
     /// What a turn's policy is built from. A fenced thread names nothing, so
     /// its turns carry no policy: one would replace the profile.
-    fn turn_grant(&self) -> (&[String], Option<&Value>) {
-        if self.fenced {
+    fn turn_grant(&self) -> Result<(&[String], Option<&Value>), ThreadDriverError> {
+        if self.lost_profile {
+            return Err(ThreadDriverError::NoProfile);
+        }
+        Ok(if self.fenced {
             (&[], None)
         } else {
             (&self.state_dirs, self.resolved_sandbox.as_ref())
-        }
+        })
     }
 
     pub async fn drive_turn(&mut self, text: &str) -> Result<TurnResult, ThreadDriverError> {
         let request_id = self.next_id;
         self.next_id += 1;
         let images = std::mem::take(&mut self.seed_images);
-        let (turn_roots, resolved) = self.turn_grant();
+        let (turn_roots, resolved) = self.turn_grant()?;
         let request = turn_start_request_json_full(
             request_id,
             &self.thread_id,
@@ -1381,7 +1399,7 @@ impl CodexThread {
         let request_id = self.next_id;
         self.next_id += 1;
         let images = std::mem::take(&mut self.seed_images);
-        let (turn_roots, resolved) = self.turn_grant();
+        let (turn_roots, resolved) = self.turn_grant()?;
         let request = turn_start_request_json_full(
             request_id,
             &self.thread_id,
@@ -1402,6 +1420,7 @@ impl CodexThread {
         expected_turn_id: &str,
         text: &str,
     ) -> Result<u64, ThreadDriverError> {
+        self.turn_grant()?;
         let id = self.next_id;
         self.next_id += 1;
         self.write_frame(&turn_steer_request_json(
@@ -1888,11 +1907,12 @@ impl CodexThread {
     /// Where the CURRENT turn's sandboxPolicy comes from: `resolved` when the
     /// server reported a posture the turn echoes, `requested` when the server
     /// named no sandbox and the row's own request is replayed instead, and
-    /// `profile` when the bounded profile rules and the turn sends none. Named
-    /// so a record can tell them apart.
+    /// `profile` when the bounded profile rules and the turn sends none. It
+    /// stays `profile` for a thread that lost it, which takes no turn. Named so
+    /// a record can tell them apart.
     pub fn turn_policy_source(&self) -> &'static str {
-        if self.fenced {
-            "profile"
+        if self.fenced || self.lost_profile {
+            crate::codex_profile::IN_ROW
         } else if self.resolved_sandbox.is_some() {
             "resolved"
         } else {
@@ -2331,6 +2351,12 @@ async fn actor_task(
                         return;
                     }
                     Some(cmd) => ctx.handle_command(cmd, &mut frames).await,
+                }
+                // The next command resumes the thread and asks the server
+                // again whether it has the profile.
+                if ctx.driver.lost_profile && ctx.driving.is_none() {
+                    ctx.fail_waiters("codex thread has no current profile");
+                    return;
                 }
             }
             frame = frames.recv() => {

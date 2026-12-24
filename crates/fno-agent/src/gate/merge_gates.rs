@@ -1828,13 +1828,14 @@ fn approving_pages(root: &Path, pr: u64) -> Vec<(String, String)> {
             crate::lead_answers::read_question_pages(dir)
                 .unwrap_or_default()
                 .into_iter()
+                // Before the parse: the folder holds every page ever asked.
+                .filter(|(_stem, text)| page_names_pr(text, pr))
                 .filter_map(|(_stem, text)| {
                     let (front, _) = crate::attention_file::parse_page(&text)?;
                     let stamped_ok = stamp_allows(&front.project, stamp);
                     (front.status == "answered"
                         && stamped_ok
-                        && front.answer.as_deref().is_some_and(answer_approves)
-                        && page_names_pr(&text, pr))
+                        && front.answer.as_deref().is_some_and(answer_approves))
                     .then_some((front.question_id, text))
                 })
         })
@@ -1914,13 +1915,13 @@ fn declining_pages(root: &Path, pr: u64) -> Vec<String> {
                 .unwrap_or_default()
                 .into_iter()
                 .map(|(_stem, text)| text)
+                .filter(|text| page_names_pr(text, pr))
                 .filter_map(|text| {
                     let (front, _) = crate::attention_file::parse_page(&text)?;
                     let stamped_ok = stamp_allows(&front.project, stamp);
                     (front.status == "answered"
                         && stamped_ok
-                        && front.answer.as_deref().is_some_and(|a| !answer_approves(a))
-                        && page_names_pr(&text, pr))
+                        && front.answer.as_deref().is_some_and(|a| !answer_approves(a)))
                     .then_some(text)
                 })
         })

@@ -533,6 +533,7 @@ fn only_a_preview_reuses_a_fetched_base_and_no_read_refetches_a_head() {
     let dir = tempfile::tempdir().unwrap();
     let head_code = std::cell::Cell::new(1);
     let fetches = std::cell::RefCell::new(Vec::new());
+    let remote_main = std::cell::Cell::new("");
     let run = |args: &[&str], _: &Path| {
         let code = match args.get(1) {
             Some(&"fetch") => {
@@ -546,10 +547,15 @@ fn only_a_preview_reuses_a_fetched_base_and_no_read_refetches_a_head() {
             Some(&"merge-base") => head_code.get(),
             _ => 0,
         };
+        let stdout = match args.get(1) {
+            Some(&"ls-remote") => remote_main.get(),
+            Some(&"rev-parse") => "c0ffee\n",
+            _ => "",
+        };
         Some(Run {
             ok: code == 0,
             code: Some(code),
-            stdout: String::new(),
+            stdout: stdout.into(),
             stderr: String::new(),
         })
     };
@@ -563,7 +569,11 @@ fn only_a_preview_reuses_a_fetched_base_and_no_read_refetches_a_head() {
     );
     assert_eq!(asked(RefReads::Reuse), ["base"], "the head is local");
     assert!(asked(RefReads::Reuse).is_empty(), "the base is fresh");
-    assert_eq!(asked(RefReads::Live), ["base"], "a merge asks again");
+    assert_eq!(asked(RefReads::Live), ["base"], "ls-remote had no answer");
+    remote_main.set("beef\trefs/heads/main\n");
+    assert_eq!(asked(RefReads::Live), ["base"], "main moved");
+    remote_main.set("c0ffee\trefs/heads/main\n");
+    assert!(asked(RefReads::Live).is_empty(), "main is where it was");
     head_code.set(128);
     assert!(asked(RefReads::Held).is_empty(), "nor a missing head");
     assert_eq!(asked(RefReads::Reuse), ["head"], "the head is not here");

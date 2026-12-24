@@ -526,31 +526,33 @@ MEASURED_ALWAYS_LOADED=$((TOTAL_BYTES + DESC_TOTAL))
 #   - it enumerates by find at ANY depth, where the reader globs depth-1 only,
 #     so a skill nested at skills/<group>/<name>/SKILL.md makes the two DISAGREE
 #     instead of both silently missing it;
-#   - it matches by grep, not by frontmatter parsing, so a fence the reader's
+#   - it matches by line, not by frontmatter parsing, so a fence the reader's
 #     regex cannot open (a BOM, a reordered block) still shows up here.
 # The comparison is equality, not "is it zero". A partial reader failure leaves
 # a non-zero count, so a zero-only check would pass while dropping bytes - the
 # absence-shaped condition this budget exists to refuse.
-EXPECT_DESC=0
-while IFS= read -r candidate; do
-  [[ -z "$candidate" ]] && continue
-  # Read the frontmatter slice only. Grepping the whole file made a BODY line
-  # at column zero (a doc that shows `disable-model-invocation: true` as an
-  # example) change this count, so the two readers disagreed over a file
-  # neither had mis-parsed and the failure blamed a nested skill. awk here
-  # rather than the reader's own list, so the enumerations stay independent.
-  front="$(awk 'NR==1 && $0!="---"{exit} NR==1{next} /^---$/{exit} {print}' "$candidate")"
-  grep -qE '^description:' <<< "$front" || continue
-  grep -qE '^disable-model-invocation:[[:space:]]*true' <<< "$front" && continue
-  EXPECT_DESC=$((EXPECT_DESC + 1))
-done < <(
-  { find "$REPO_ROOT/skills" -name 'SKILL.md' -type f 2>/dev/null || true; } \
-; { find "$REPO_ROOT/agents" -maxdepth 1 -name '*.md' -type f 2>/dev/null || true; }
-)
+# Read the frontmatter slice only. Counting over the whole file made a BODY line
+# at column zero (a doc that shows `disable-model-invocation: true` as an
+# example) change this count, so the two readers disagreed over a file neither
+# had mis-parsed and the failure blamed a nested skill. One awk reads every file:
+# a process per file and pattern cost most of this check's time.
+COUNT_DESC='
+  FNR == 1 { n += d && !off; d = off = 0; front = ($0 == "---"); next }
+  front && /^---$/ { front = 0 }
+  front && /^description:/ { d = 1 }
+  front && /^disable-model-invocation:[ \t]*true/ { off = 1 }
+  END { n += d && !off; print n }
+'
+EXPECT_DESC="$(
+  {
+    find "$REPO_ROOT/skills" -name 'SKILL.md' -type f -exec awk "$COUNT_DESC" {} + 2>/dev/null || true
+    find "$REPO_ROOT/agents" -maxdepth 1 -name '*.md' -type f -exec awk "$COUNT_DESC" {} + 2>/dev/null || true
+  } | awk '{ n += $1 } END { print n + 0 }'
+)"
 
 if (( EXPECT_DESC != DESC_COUNT )); then
   {
-    echo "check-preamble-budget: the two readers disagree - grep sees ${EXPECT_DESC} model-invoked descriptions, the frontmatter reader parsed ${DESC_COUNT}."
+    echo "check-preamble-budget: the two readers disagree - awk sees ${EXPECT_DESC} model-invoked descriptions, the frontmatter reader parsed ${DESC_COUNT}."
     echo "  Neither number is trustworthy while they differ. Likely causes: a skill"
     echo "  nested below skills/<name>/SKILL.md (the reader globs depth-1 only), or"
     echo "  a frontmatter block the reader's regex cannot open."

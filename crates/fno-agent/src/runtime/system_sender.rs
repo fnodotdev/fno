@@ -17,6 +17,7 @@ pub const SYSTEM_ARMS: &[&str] = &[
     "questions",
     "notice-router",
     "help-router",
+    "update",
 ];
 
 /// The legacy stamps old bus rows carry, and the `fno/<arm>` name each one

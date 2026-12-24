@@ -11,7 +11,7 @@ use super::compose::{serve_notes, verdict_line};
 use super::runs_fingerprint::RunsFingerprint;
 use super::RestReason;
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
-use crate::pr_status_facts::GhProbe;
+use crate::pr_status_facts::{GhProbe, GhReply};
 use serde_json::{json, Value};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -28,6 +28,11 @@ impl<P: GhProbe> GhProbe for CountingProbe<P> {
     fn run_gh(&self, cwd: &Path, args: &[String]) -> Result<(bool, String, String), String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.inner.run_gh(cwd, args)
+    }
+
+    fn run_gh_batch(&self, cwd: &Path, calls: &[Vec<String>]) -> Vec<GhReply> {
+        self.calls.fetch_add(calls.len(), Ordering::SeqCst);
+        self.inner.run_gh_batch(cwd, calls)
     }
 }
 

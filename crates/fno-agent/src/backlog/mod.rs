@@ -156,6 +156,7 @@ pub mod fleet_law;
 pub mod graph_get;
 pub mod graph_keeper;
 pub mod graph_store;
+pub mod install_hold;
 pub mod join_marker;
 pub mod keeper_wire;
 pub mod law_archive;
