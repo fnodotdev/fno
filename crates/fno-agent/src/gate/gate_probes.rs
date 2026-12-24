@@ -727,7 +727,9 @@ fn remembered_merge(
     // One run per input: a second asker waits here and reads the memo.
     static RUNNING: [std::sync::Mutex<()>; 16] = [const { std::sync::Mutex::new(()) }; 16];
     let lane = blake3::hash(inputs.as_bytes()).as_bytes()[0] as usize % RUNNING.len();
-    let _one = RUNNING[lane].lock().unwrap_or_else(|e| e.into_inner());
+    let _one = RUNNING
+        .get(lane)
+        .map(|one| one.lock().unwrap_or_else(|e| e.into_inner()));
     let fresh = younger_than(memo, MERGE_MEMO_MAX);
     let held = std::fs::read(memo)
         .ok()
