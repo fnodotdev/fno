@@ -399,6 +399,7 @@ pub(crate) fn opens(root: &Root, shot: HqShot) -> Option<Act> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hq_page::Item;
 
     #[test]
     fn the_sample_fleet_folds_to_the_counts_the_shots_name() {
