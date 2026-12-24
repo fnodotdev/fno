@@ -1284,7 +1284,7 @@ fn screen_interview(state: &mut State, pr: &mut dyn Prompter, stops: bool) -> Ou
     } else if lanes.is_empty() {
         pr.note(
             "interview",
-            "This machine has no harness, so setup sets no default lane. Install one, then run `fno config setup run` again.",
+            "Setup found no harness, so it sets no default lane. Install one, or let setup look at this machine. Then run `fno config setup run` again.",
         );
         String::new()
     } else {
