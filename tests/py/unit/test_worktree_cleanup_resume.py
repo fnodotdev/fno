@@ -92,7 +92,7 @@ def test_a_stuck_judge_costs_one_bound_then_each_tree_is_asked_alone(tmp_path: P
     gate = tmp / "gate"
     gate.write_text(
         "#!/bin/sh\n"
-        'if [ "$2" = "--batch" ]; then sleep 20; exit 0; fi\n'
+        'if [ "$2" = "--batch" ]; then sleep 8; exit 0; fi\n'
         'echo "$3" >> "$0.singles"\n'
         "echo 'reapable=no reason=modified-tracked'\n"
         "exit 1\n"
@@ -105,7 +105,8 @@ def test_a_stuck_judge_costs_one_bound_then_each_tree_is_asked_alone(tmp_path: P
         cwd=repo, env=env, capture_output=True, text=True, timeout=60,
     )
     assert r.returncode == 0, r.stderr
-    assert time.monotonic() - started < 15, "the sweep waited on the stuck judge"
+    # Under the judge's 8 s sleep, which must also end before the leak census.
+    assert time.monotonic() - started < 6, "the sweep waited on the stuck judge"
     kept = [x.split()[-2].rsplit("/", 1)[-1] for x in r.stdout.splitlines() if x.startswith("kept")]
     assert kept == ["a", "b", "c"]
     singles = (tmp / "gate.singles").read_text().splitlines()
