@@ -185,19 +185,16 @@ jobs:
                 node: ''
                 live: false
                 readme: []
-              # Fails until a stable release removes its plugin copy, cache folder
-              # and law-upkeep agent. release-binaries runs the same body on
-              # each new build and expects a pass there.
               - id: uninstall-reinstall
                 runs-on: ubuntu-24.04
-                expect: fail
-                node: x-bc5e
+                expect: pass
+                node: ''
                 live: true
                 readme: []
               - id: uninstall-reinstall-macos
                 runs-on: macos-15
-                expect: fail
-                node: x-bc5e
+                expect: pass
+                node: ''
                 live: true
                 readme: []
               - id: readme-commands
