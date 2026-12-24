@@ -216,6 +216,76 @@ check_rc "a curl transport failure does not fail the probe" "$?" "0"
 [ "$(cat "$work/p4")" = "fno-mail 0.0.1" ]
 check "an unanswered probe counts the sub-crate as unpublished" $?
 
+# ---------- AC7: the crates come from the release commit, whatever main holds
+# release.yml's own step scripts, against a candidate that main has passed.
+# publish-crates.sh is a recorder: it names the tree it was run from.
+step() { # step <name> <key>: that step's `run` script, or its `if` line
+  awk -v name="      - name: $1" -v key="        $2: " '
+    index($0, "      - name: ") == 1 { on = index($0, name) == 1; block = 0; next }
+    !on { next }
+    index($0, key) == 1 {
+      if (key ~ /run/ && $0 ~ /\|$/) { block = 1; next }
+      print substr($0, length(key) + 1); next
+    }
+    block && $0 != "" && $0 !~ /^          / { block = 0 }
+    block { print substr($0, 11) }
+  ' .github/workflows/release.yml
+}
+step "Stamp the stable" run > "$work/stamp-step.sh"
+step "crates.io" run > "$work/crates-step.sh"
+[ -s "$work/stamp-step.sh" ] && [ -s "$work/crates-step.sh" ]
+check "the two step scripts are readable" $?
+crates_if="$(step crates.io if)"
+
+ws="$work/ws"
+mkdir -p "$ws/scripts/release"
+cat > "$ws/scripts/release/sync-version.sh" <<'EOF'
+#!/usr/bin/env bash
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+[ "$1" = "--check" ] || echo "$1" > version
+EOF
+cat > "$ws/scripts/release/publish-crates.sh" <<'EOF'
+#!/usr/bin/env bash
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+echo "$(cat source) $(cat version) $(git rev-parse HEAD)" > "$RECORD"
+EOF
+g() { git -C "$ws" -c user.name=t -c user.email=t@t "$@"; }
+g init -q -b main
+echo candidate > "$ws/source"; echo 0.0.17 > "$ws/version"
+g add -A; g commit -qm candidate
+sha="$(g rev-parse HEAD)"
+echo newer-main > "$ws/source"
+g commit -qam "main moves on"
+
+run_step() { # run_step <script> <runner-temp>; the crates step reads the stamp step's outputs
+  mkdir -p "$2"
+  (cd "$ws" && env RUNNER_TEMP="$2" GITHUB_OUTPUT="$2/out" GITHUB_ENV="$2/env" RECORD="$2/record" \
+    CHANNEL=stable VERSION=0.0.18 TAG=v0.0.18 SHA="$sha" DRY_RUN=false \
+    TREE="$(sed -n 's/^tree=//p' "$2/out" 2>/dev/null)" bash "$1" >/dev/null 2>&1)
+}
+run_step "$work/stamp-step.sh" "$work/run1"
+target="$(sed -n 's/^target=//p' "$work/run1/out")"
+# What the pin and version-sync steps do to the job's checkout.
+g checkout -qb version-sync/v0.0.18 main
+run_step "$work/crates-step.sh" "$work/run1"
+[ "$(cat "$work/run1/record" 2>/dev/null)" = "candidate 0.0.18 $target" ]
+check "the crates come from the stamped candidate after another step moved the checkout" $?
+
+g tag v0.0.18 "$target"
+g worktree remove --force "$work/run1/stamp" 2>/dev/null
+run_step "$work/stamp-step.sh" "$work/run2"
+run_step "$work/crates-step.sh" "$work/run2"
+[ "$(cat "$work/run2/record" 2>/dev/null)" = "candidate 0.0.18 $target" ]
+check "a re-run that finds the tag publishes the tagged tree" $?
+
+case "$crates_if" in
+  *"!cancelled()"*"steps.release.outcome == 'success'"*) true ;;
+  *) false ;;
+esac
+check "the crates wait for the release step, and for no step after it" $?
+case "$(step "Stamp the stable" if)" in *dry_run* | "") false ;; *) true ;; esac
+check "a dry run stamps the candidate too" $?
+
 if [ "$fails" -eq 0 ]; then
   echo "test_release_publish_order: ALL PASS"
 fi
