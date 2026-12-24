@@ -29,7 +29,7 @@ The binaries ship without symbols, so a CPU sample of the daemon shows `???` for
 ```bash
 bin="$(dirname "$(readlink -f "$(command -v fno-agent)")")"
 # A release or an rc, by its tag:
-gh release download v0.0.23 -R fnodotdev/fno -p 'fno-symbols-macos-arm64.tar.gz' -O symbols.tar.gz
+gh release download <tag> -R fnodotdev/fno -p 'fno-symbols-macos-arm64.tar.gz' -O symbols.tar.gz
 # A main build from `fno update`, by the commit in `fno --version`:
 gh release download bin-cache -R fnodotdev/fno -p 'fno-sym-<commit>*-macos-arm64.tar.gz' -O symbols.tar.gz
 tar -xzf symbols.tar.gz -C "$bin"
@@ -39,7 +39,7 @@ sample <daemon pid> 5
 - Names are still missing: the symbols are from another build. `dwarfdump --uuid` must print the same id for `fno-agent` and `fno-agent.dSYM`.
 - On Linux the files are `fno.debug` and `fno-agent.debug`. `gdb` and `perf` find them beside the binary.
 - A panic log also shows addresses without the symbols.
-- The bin-cache keeps the newest 15 main builds. A release keeps its symbols.
+- The bin-cache keeps the newest 15 main builds. Each release after v0.0.23 keeps its symbols.
 - `cargo install` and a source build keep their symbols, so they need none of this.
 
 ## The frozen wheel (legacy)

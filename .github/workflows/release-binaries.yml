@@ -150,8 +150,8 @@ jobs:
           # by dropping every symbol. The split step below saves them first.
           export CARGO_PROFILE_RELEASE_STRIP=none
           if [ "$FAT_LTO" = true ]; then export CARGO_PROFILE_RELEASE_LTO=fat; fi
-          # One binary at a time: two fat links at once run a 16 GB runner out
-          # of memory. Both calls name both packages, so they resolve the same
+          # One binary at a time: fat links side by side shut a 16 GB runner
+          # down. Both calls name both packages, so they resolve the same
           # features and the second one compiles no library again.
           for bin in fno fno-agent; do
             ${{ matrix.target.cargo }} --release --target ${{ matrix.target.rust-target }} -p fno -p fno-agent --bin "$bin"
