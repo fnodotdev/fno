@@ -33,11 +33,12 @@ jobs:
           name: app-size
           path: app-release-report
           if-no-files-found: error
+      # Measured 20,894,816 bytes with strip and fat LTO; about 5% headroom.
       - name: Enforce the Intel binary budget
         run: |
           python3 - <<'PY'
           import csv
           with open('app-release-report/x86_64-apple-darwin.tsv') as source:
               row, = csv.DictReader(source, delimiter='\t')
-          assert int(row['bytes']) <= 24_100_000, row
+          assert int(row['bytes']) <= 22_000_000, row
           PY
