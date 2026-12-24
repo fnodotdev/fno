@@ -119,8 +119,6 @@ fn pp_env(cmd: &mut Command, root: &Path, fno_bin: Option<&Path>) {
 fn run_client(root: &Path, args: &[&str], stdin_bytes: &[u8], fno_bin: Option<&Path>) -> Leg {
     let mut cmd = Command::new(binary_path());
     cmd.args(["mail", "pane-prepare"]).args(args);
-    // The test stands for the front door, so no old-spelling line prints.
-    cmd.env(fno_agent::old_spelling::FRONT_DOOR_ENV, "1");
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

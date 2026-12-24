@@ -20,20 +20,19 @@ const NATIVE_USER_COMMANDS: &[(&str, &[&str], &[&str])] = &[
 /// Classify `fno inbox user <command> ...`: `Some(argv)` is the argv
 /// tail for `fno-agent compaction`, `None` forwards to Python.
 pub fn classify_inbox_user(args: &[OsString]) -> Option<Vec<OsString>> {
-    if args.len() < 3 || args[0].to_str()? != "inbox" {
+    let [inbox, user, command, rest @ ..] = args else {
+        return None;
+    };
+    if inbox.to_str()? != "inbox" || user.to_str()? != "user" {
         return None;
     }
-    if args[1].to_str()? != "user" {
-        return None;
-    }
-    let command = args[2].to_str()?;
+    let command = command.to_str()?;
     if command == "ack" {
-        return classify_ack(&args[3..]);
+        return classify_ack(rest);
     }
     let (_, switches, valued) = NATIVE_USER_COMMANDS
         .iter()
         .find(|(name, ..)| *name == command)?;
-    let rest = &args[3..];
     let mut i = 0;
     while i < rest.len() {
         let arg = rest[i].to_str()?;

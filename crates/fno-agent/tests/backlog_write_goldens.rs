@@ -622,8 +622,6 @@ fn spawn_backlog(
     cmd.arg("backlog").arg(group).args(argv);
     cmd.current_dir(cwd);
     cmd.env_clear();
-    // The test stands for the front door, so no old-spelling line prints.
-    cmd.env(fno_agent::old_spelling::FRONT_DOOR_ENV, "1");
     for (k, v) in fno_agent::test_run::self_owner_env() {
         cmd.env(k, v);
     }

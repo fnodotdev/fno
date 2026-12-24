@@ -93,8 +93,6 @@ fn spawn_op(root: &Path, env: &[(String, String)], args: &[String]) -> std::proc
     let mut cmd = Command::new(AGENTS_BIN);
     cmd.args(args).current_dir(root);
     cmd.env_clear();
-    // The test stands for the front door, so no old-spelling line prints.
-    cmd.env(fno_agent::old_spelling::FRONT_DOOR_ENV, "1");
     cmd.envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     // The child is this test's own spawn: the owner marker keeps a
     // concurrent keeper/reaper from reaping it mid-run, the same

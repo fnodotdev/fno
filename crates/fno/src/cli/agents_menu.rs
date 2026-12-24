@@ -791,7 +791,7 @@ fn resolve(args: &[OsString]) -> Option<(Agents, Option<Moved>)> {
                     continue;
                 }
                 if let Some((new_path, hit, len)) = old_hit(&words) {
-                    let moved = Moved::new(spelled(&words[..len]), spelled(&new_path));
+                    let moved = Moved::new(spelled(words.get(..len)?), spelled(&new_path));
                     // The rewritten prefix is the node's own path, so the
                     // tail re-walks the table exactly as the new spelling
                     // would: an old GROUP spelling composes with every
@@ -919,7 +919,7 @@ pub fn classify(args: &[OsString]) -> Option<Agents> {
             ));
         }
     }
-    let (outcome, _) = resolve(&args[1..])?;
+    let (outcome, _) = resolve(args.get(1..)?)?;
     Some(outcome)
 }
 
