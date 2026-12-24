@@ -435,6 +435,14 @@ fn plan_sha_at_reads_a_plan_directorys_00_index_entry_point() {
         blake3::hash(body.as_bytes()).to_hex().to_string(),
         "a plan directory's literal path must read through its 00-INDEX.md entry point"
     );
+    // A directory read through its own entry point is still the LITERAL
+    // answer, never the fallback: gather must not tell the operator a
+    // plan reading fine at its own path was "found by name" elsewhere.
+    let (_, _, via_fallback) = resolve_plan_file("multi-wave-plan", dir.path()).unwrap();
+    assert!(
+        !via_fallback,
+        "a directory plan read via its own 00-INDEX.md must not report as a fallback match"
+    );
 }
 
 #[test]

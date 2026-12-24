@@ -108,6 +108,35 @@ fn the_promise_gate_finds_a_dangling_plan_by_name_in_the_project_plans_folder() 
     assert!(v.satisfied(), "{:?}", v.reason);
 }
 
+#[test]
+fn close_probes_run_against_the_plan_found_by_name_not_the_dangling_literal_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let plans = dir.path().join("plans");
+    std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+    std::fs::create_dir_all(&plans).unwrap();
+    std::fs::write(
+        dir.path().join(".claude/settings.local.json"),
+        serde_json::to_vec(&serde_json::json!({"plansDirectory": plans.to_string_lossy()}))
+            .unwrap(),
+    )
+    .unwrap();
+    // Condition B hands decide_probe_run the resolved path, never the
+    // literal: fed the dangling path instead, the probe runner cannot
+    // read it and the close refuses.
+    std::fs::write(
+        plans.join("x-ac99.md"),
+        "---\ntitle: t\nclose_probes:\n  - \"echo probe-passed\"\n---\n\n# doc\n",
+    )
+    .unwrap();
+    let node = serde_json::json!({
+        "id": "ab-1234abcd",
+        "status": "in_progress",
+        "plan_path": "/Users/other-machine/.fno/spaces/foo/plans/x-ac99.md",
+    });
+    let v = resolve_promise_evidence(&node, dir.path().to_str(), &[], None);
+    assert!(v.satisfied(), "{:?}", v.reason);
+}
+
 fn verdict(outcome: PromiseOutcome) -> PromiseVerdict {
     PromiseVerdict {
         outcome,
@@ -252,4 +281,30 @@ fn split_with_a_foreign_org_docs_pr_reads_that_org_as_recorded() {
     });
     let v = resolve_promise_evidence_with(&node, None, &[], None, &no_fails(), &gh);
     assert!(v.satisfied(), "{:?}", v.reason);
+}
+
+#[test]
+fn merged_delivery_settled_finds_a_dangling_plan_by_name_in_the_plans_folder() {
+    // The gc-sweep reaper's own side of the same delivery rule the close
+    // gate runs: it must not disagree with the close gate about whether a
+    // node bound on another machine can be read here.
+    let dir = tempfile::tempdir().unwrap();
+    let plans = dir.path().join("plans");
+    std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+    std::fs::create_dir_all(&plans).unwrap();
+    std::fs::write(
+        dir.path().join(".claude/settings.local.json"),
+        serde_json::to_vec(&serde_json::json!({"plansDirectory": plans.to_string_lossy()}))
+            .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(plans.join("x-ac99.md"), "---\ntitle: t\n---\nbody\n").unwrap();
+    assert!(
+        merged_delivery_settled(
+            1,
+            Some("/Users/other-machine/.fno/spaces/foo/plans/x-ac99.md"),
+            dir.path().to_str(),
+        ),
+        "a plan found by name must settle a single-ship promise on its recorded merge"
+    );
 }

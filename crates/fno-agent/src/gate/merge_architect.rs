@@ -159,16 +159,21 @@ fn record_path(cwd: &Path, repo: &str, pr: u64, head: &str, plan_sha: &str) -> P
 /// another machine names a path only that machine has, but every plan
 /// lands under one `plans/` folder, so the name (and a folder-shaped
 /// plan's parent) is the portable part. `None` when nothing holds a
-/// readable file. The one lookup both of this file's plan readers share -
-/// and the one `fno backlog done`'s promise gate shares too
+/// readable file. The bool is true only when the fallback answered - the
+/// caller's own signal for "found elsewhere", never a path comparison
+/// (`read_plan_entry`'s directory/`00-INDEX.md` step already changes the
+/// literal path's own answer, which a path comparison would misread as a
+/// fallback match). The one lookup both of this file's plan readers
+/// share - and the one `fno backlog done`'s promise gate shares too
 /// (`backlog::promise`).
-fn resolve_plan_file(raw: &str, root: &Path) -> Option<(String, PathBuf)> {
+fn resolve_plan_file(raw: &str, root: &Path) -> Option<(String, PathBuf, bool)> {
     let bare = raw.split('#').next().unwrap_or(raw);
     let literal = root.join(bare);
-    if let Some(found) = crate::plans_path::read_plan_entry(&literal) {
-        return Some(found);
+    if let Some((text, used)) = crate::plans_path::read_plan_entry(&literal) {
+        return Some((text, used, false));
     }
     crate::plans_path::resolve_plan_fallback(raw, &literal, root)
+        .map(|(text, used)| (text, used, true))
 }
 
 /// The text `gather`'s plan read emits when [`resolve_plan_file`] finds
@@ -197,7 +202,7 @@ fn plan_sha_at(cwd: &Path, node: &Value) -> String {
     };
     let root = crate::paths::canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
     resolve_plan_file(path, &root)
-        .map(|(plan, _)| blake3::hash(plan.as_bytes()).to_hex().to_string())
+        .map(|(plan, _, _)| blake3::hash(plan.as_bytes()).to_hex().to_string())
         .unwrap_or_default()
 }
 
@@ -417,12 +422,10 @@ fn gather<P: Probes>(
         .get("plan_path")
         .and_then(Value::as_str)
         .ok_or("bound plan path unavailable")?;
-    // Display only: resolve_plan_file strips the same anchor itself before
-    // either lookup, so this must match what it actually tried.
-    let bare = path.split('#').next().unwrap_or(path);
-    let (plan, used) =
+    let (plan, used, via_fallback) =
         resolve_plan_file(path, &root).ok_or_else(|| plan_unavailable(path, &root))?;
-    if used != root.join(bare) {
+    if via_fallback {
+        let bare = path.split('#').next().unwrap_or(path);
         eprintln!(
             "merge architect: bound plan unreadable at {}; judging against {} \
              found by name in the project's plans folder",
