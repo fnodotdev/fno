@@ -66,6 +66,9 @@ plan_y="$TMP/plan-y.md"
 cat > "$plan_x" <<EOF
 ---
 title: Plan X
+audience: internal
+why: "give triage a node to order"
+done_means: "triage reads plan X"
 ---
 # Body X
 Line 2 of plan X.
@@ -79,6 +82,9 @@ EOF
 cat > "$plan_y" <<EOF
 ---
 title: Plan Y
+audience: internal
+why: "give triage a node to order"
+done_means: "triage reads plan Y"
 ---
 # Body Y
 Line 2 of plan Y.

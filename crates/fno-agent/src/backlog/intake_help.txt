@@ -5,6 +5,11 @@ already intaked, resolves claims (--claims strict, frontmatter lenient),
 enforces the difficulty gate, and mints or updates through the shared graph
 write pipeline.
 
+The plan's frontmatter scopes the node: audience, why and done_means land on
+the node. A plan that mints a node and lacks one is refused before any write.
+A claimed node keeps its own values, and the claim is refused while it would
+land ready with no audience or no done_means.
+
 Usage: fno backlog intake [OPTIONS] [PLAN_PATHS]...
 
 Arguments:

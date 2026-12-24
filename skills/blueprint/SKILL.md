@@ -283,12 +283,13 @@ Then read what already moves on the same files. Run `fno backlog collisions prs 
    rung: the node carries `done-means` and, for a customer node, its
    `customer:<persona>` before it dispatches. Filing staged those
    facts (the coarse audience and the why were enough at filing); blueprint
-   is where they land. For a plan bound to an existing node, the
-   move-to-ready door refuses the bind until both are set and names the
-   flag. For intake-minted nodes, set them at intake time:
-   `fno backlog update "$NODE_ID" done_means="<acceptance a merge
-   check can read>"` (and `audience=customer:<persona>` when the plan
-   serves customers). Target start refuses the node without them.
+   is where they land. Write them as `audience:`, `why:` and `done_means:`
+   in the plan's frontmatter before this step. Intake copies them to the
+   node it mints, and refuses a plan that lacks one. For a plan that claims
+   an existing node, they fill what the node lacks, and a persona replaces a
+   coarse `customers`. The node's other values stand. The bind refuses while
+   the node is still unscoped. On a refusal, add the named keys and run
+   intake again.
 
    The user-facing `no-adopt` modifier (and `--no-adopt` flag) keep their
    names: that surface is a separate breaking change (see the rename plan's
@@ -373,6 +374,9 @@ status: ready
 kind: quick-plan
 created: <YYYY-MM-DD>      # required; the consolidation gate reads it
 difficulty: <low|medium|high> # required for plans created after 2026-08-26
+audience: <internal|customer:<persona>> # who the node serves; intake copies it to the node
+why: "<the goal behind the ask>"         # required when the plan mints its own node
+done_means: "<acceptance a merge check can read>" # intake refuses an unscoped node
 join: <manual|auto>        # who hands out the remaining waves; the join-posture gate asks
 # carveouts: forbidden     # set when the plan says one PR, no follow-up nodes; the fidelity gate refuses a PR that declares an exclusion
 # claims: ab-XXXXXXXX      # only when the input was an ab-id

@@ -7,6 +7,8 @@
 //! frontmatter lenient), validates the difficulty gate, and mints or updates
 //! through the shared graph write pipeline.
 
+use super::audience::{scoping_refusal, PlanScope, PLAN_SCOPE_REMEDY};
+use super::row_facts::RowFacts;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -901,6 +903,7 @@ pub(crate) struct IntakeSpec {
     pub deps: Vec<String>,
     pub points: Option<i64>,
     pub cli_project: Option<String>,
+    pub scope: PlanScope,
 }
 
 /// Resolve a plan's claim to an existing node. CLI flag wins and is strict;
@@ -1413,7 +1416,9 @@ fn build_intake_node(spec: &IntakeSpec, entries: &[Value]) -> Result<Value, Stri
             list.push(json!({"value": band, "source": "blueprint", "ts": now}));
         }
     }
-    Ok(Value::Object(node))
+    let mut node = Value::Object(node);
+    spec.scope.stage(&mut node);
+    Ok(node)
 }
 
 /// YAML scalars display via str() in the wheel; accept numbers/bools too.
@@ -1570,6 +1575,15 @@ fn prepare_intake(
         return Err(format!("{plan_path}: {gate}"));
     }
 
+    let project_id = claim_node
+        .as_ref()
+        .and_then(RowFacts::of)
+        .and_then(|facts| facts.project().as_str())
+        .map(String::from)
+        .or_else(|| resolve_node_project_and_cwd(plan_path, cli_project, entries).0)
+        .unwrap_or_else(|| "fno".into());
+    let scope = PlanScope::read(&fm, &project_id).map_err(|e| format!("{plan_path}: {e}"))?;
+
     let spec = IntakeSpec {
         plan_path: plan_path.to_string(),
         roadmap_id: roadmap_id.map(String::from),
@@ -1579,9 +1593,13 @@ fn prepare_intake(
         deps: all_deps,
         points,
         cli_project: cli_project.map(String::from),
+        scope,
     };
     match claim_node {
         Some(claim) => {
+            if let Some(refusal) = claim_scoping_refusal(&claim, &spec, entries) {
+                return Err(refusal);
+            }
             let id = claim
                 .get("id")
                 .and_then(Value::as_str)
@@ -1595,8 +1613,41 @@ fn prepare_intake(
                 spec,
             })
         }
-        None => Ok(IntakeOutcome::Ready { spec }),
+        None => {
+            // An absent file is the lanes' own refusal, and it names the path.
+            if Path::new(&expand_user(plan_path)).exists() {
+                if let Some(refusal) = spec.scope.mint_refusal(plan_path) {
+                    return Err(refusal);
+                }
+            }
+            Ok(IntakeOutcome::Ready { spec })
+        }
     }
+}
+
+/// Refuse a claim that would land its node ready and unscoped: the same
+/// transition the update door gates on a plan bind. A design-rung plan does
+/// not make its node ready, an already-ready node makes no transition, and a
+/// container's ready comes from its children.
+fn claim_scoping_refusal(claim: &Value, spec: &IntakeSpec, entries: &[Value]) -> Option<String> {
+    let id = RowFacts::id_of(claim)?;
+    if RowFacts::of(claim)?.status().as_str() == Some("ready")
+        || super::patch::container_children_summary(entries, id).is_some()
+    {
+        return None;
+    }
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let bound = abspath_cwd(&expand_user(&spec.plan_path), &cwd);
+    let mut landed = claim.clone();
+    landed
+        .as_object_mut()?
+        .insert("plan_path".into(), Value::String(bound));
+    if crate::graph_store::live_status(&landed) != Some("ready") {
+        return None;
+    }
+    spec.scope.stage(&mut landed);
+    scoping_refusal(&landed, "the move to ready")
+        .map(|refusal| format!("{refusal}\nOr stage them in the plan. {PLAN_SCOPE_REMEDY}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1700,6 +1751,7 @@ fn apply_claim_in_place(
         None
     };
 
+    spec.scope.stage(&mut es[idx]);
     let Some(obj) = es[idx].as_object_mut() else {
         return;
     };

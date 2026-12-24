@@ -63,6 +63,8 @@ Every node-birth path states its difficulty. `add`, `idea`, `new`, `intake`, `de
 
 `fno backlog intake` is the one creation command that reads a plan file. The plan's file table is load-bearing downstream: parallel lane fill collision-checks dispatches against it. Intake therefore refuses a plan whose `## Files to Modify` parses empty (exit 2) unless you pass `--allow-no-surface`. Such a node cannot be collision-checked and dispatches fail-open. A multi-path intake refuses the whole batch before any write. The plan-less creation commands above are unaffected.
 
+Intake also reads `audience:`, `why:` and `done_means:` from the plan's frontmatter and writes them on the node. A plan that mints a node must state all three. If one is missing, intake refuses before any write and names it. A plan that claims a node fills only the values the node lacks, and a persona replaces a coarse `customers`. The claim refuses when the node would land ready and still unscoped, the same rule the move to ready applies.
+
 ### Filing refuses a duplicate
 
 An agent filing a feature or bug names its epic with `--parent <epic-id>` or explains why it stands alone with `--no-epic "<reason>"` (at least eight characters). These flags cannot be combined. With neither answer and no automatic link, filing refuses before minting an id. It lists up to three candidate epics and offers a new small epic. A person or a graph with no live epic can still file without either flag. An epic's finish line stays small. When the finding expands it, create a new epic.
