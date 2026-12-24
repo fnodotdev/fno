@@ -1387,7 +1387,7 @@ fn pinned_diff_argv(tail: &[&str]) -> Vec<String> {
 /// is also the clean answer, so an unchecked return code turns any git error
 /// into a green gate. Returns (stdout, stderr).
 fn run_git(argv: &[String], repo: &std::path::Path, label: &str) -> Result<(String, String), i32> {
-    let out = fno_proto::git::tool_in(&argv[0], &argv[1..], repo).output_bounded(LOCAL_SECS);
+    let out = fno_proto::git::argv_in(argv, repo).output_bounded(LOCAL_SECS);
     match out {
         Err(e) => {
             eprintln!("style: {label} failed: {e}");

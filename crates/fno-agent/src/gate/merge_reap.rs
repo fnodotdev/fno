@@ -575,9 +575,10 @@ fn remove_tree(worktree: &str, repo_root: &str) -> bool {
         .map(|status| status.success())
         .unwrap_or(false);
     if removed {
-        let _ = fno_proto::git::git_in(repo_root)
+        fno_proto::git::git_in(repo_root)
             .args(["worktree", "prune"])
-            .status();
+            .status()
+            .ok();
     }
     removed
 }

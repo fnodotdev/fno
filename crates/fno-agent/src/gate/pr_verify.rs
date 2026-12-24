@@ -49,8 +49,7 @@ pub fn run(argv: &[String]) -> i32 {
         state_file = state.to_string();
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let probe =
-        |args: &[&str], dir: &Path| run_probe(fno_proto::git::tool_in(args[0], &args[1..], dir));
+    let probe = |args: &[&str], dir: &Path| run_probe(fno_proto::git::argv_in(args, dir));
     let mut out = std::io::stdout().lock();
     let mut err = std::io::stderr().lock();
     let journal_of = |root: &Path| crate::paths::events_path(root);
@@ -515,7 +514,7 @@ pub(crate) fn remote_delete_cleanup_op(payload: &Value) -> String {
     let cwd = std::path::PathBuf::from(payload.get("cwd").and_then(Value::as_str).unwrap_or("."));
     let mut sink: Vec<u8> = Vec::new();
     let run = |args: &[&str], dir: &std::path::Path| -> Option<crate::gate_probes::Run> {
-        crate::gate_probes::run_probe(fno_proto::git::tool_in(args[0], &args[1..], dir))
+        crate::gate_probes::run_probe(fno_proto::git::argv_in(args, dir))
     };
     remote_delete_cleanup(pr, &cwd, &run, &mut sink);
     serde_json::json!({"cleanup": String::from_utf8_lossy(&sink).into_owned()}).to_string()

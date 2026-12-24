@@ -2542,7 +2542,7 @@ fn merge_result_with(
 ) -> ProbeOutcome {
     let _step = step_timer::step("merge_result");
     let run = |args: &[&str], dir: &Path| {
-        crate::gate_probes::run_probe(fno_proto::git::tool_in(args[0], &args[1..], dir))
+        crate::gate_probes::run_probe(fno_proto::git::argv_in(args, dir))
     };
     crate::gate_probes::merge_result(cwd, facts, reads, &run)
 }
@@ -2692,7 +2692,7 @@ impl Probes for RealProbes {
     fn base_lineage(&self, cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
         let _step = step_timer::step("base_lineage");
         let run = |args: &[&str], dir: &Path| {
-            crate::gate_probes::run_probe(fno_proto::git::tool_in(args[0], &args[1..], dir))
+            crate::gate_probes::run_probe(fno_proto::git::argv_in(args, dir))
         };
         crate::gate_probes::base_lineage(cwd, facts, &run)
     }

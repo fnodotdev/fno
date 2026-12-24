@@ -28,7 +28,7 @@ pub(crate) fn bounded_output(argv: &[&str]) -> Result<String, String> {
 /// The timeout message carries the cap, so a hung installer never reads
 /// like a hung probe.
 pub(crate) fn bounded_for(argv: &[&str], cap: Duration) -> Result<String, String> {
-    let mut cmd = fno_proto::git::tool_in(argv[0], &argv[1..], ".");
+    let mut cmd = fno_proto::git::argv_in(argv, ".");
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());

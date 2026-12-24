@@ -1328,10 +1328,11 @@ fn replay_run(
     };
     let holder: &str = holder;
     let cleanup = |holder: &str| {
-        let _ = fno_proto::git::git_in(&repo_root)
+        fno_proto::git::git_in(&repo_root)
             .args(["worktree", "remove", "--force"])
             .arg(&scratch)
-            .output_bounded(LOCAL_SECS);
+            .output_bounded(LOCAL_SECS)
+            .ok();
         let _ = crate::claims::release(&claim_key, holder, None, None);
     };
 

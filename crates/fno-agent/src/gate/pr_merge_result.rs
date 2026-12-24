@@ -22,8 +22,7 @@ pub fn run_merge_result_command(argv: &[String]) -> i32 {
         }
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let run =
-        |args: &[&str], dir: &Path| run_probe(fno_proto::git::tool_in(args[0], &args[1..], dir));
+    let run = |args: &[&str], dir: &Path| run_probe(fno_proto::git::argv_in(args, dir));
     let payload = run(
         &[
             "gh",

@@ -52,7 +52,7 @@ fn legacy_stage_parent() -> Option<PathBuf> {
 
 pub(super) fn run_checked(cmd: &[String], cwd: Option<&Path>) -> Result<String, String> {
     let dir = cwd.unwrap_or(Path::new("."));
-    let out = fno_proto::git::tool_in(&cmd[0], &cmd[1..], dir)
+    let out = fno_proto::git::argv_in(cmd, dir)
         .output_bounded(crate::bounded_cmd::NET_SECS)
         .map_err(|e| format!("{}: {e}", cmd[0]))?;
     if !out.status.success() {
@@ -73,7 +73,7 @@ pub(super) fn run_checked(cmd: &[String], cwd: Option<&Path>) -> Result<String, 
 fn run_checked_stdin(cmd: &[String], cwd: Option<&Path>, stdin: &str) -> Result<String, String> {
     use std::io::Write;
     let dir = cwd.unwrap_or(Path::new("."));
-    let mut command = fno_proto::git::tool_in(&cmd[0], &cmd[1..], dir);
+    let mut command = fno_proto::git::argv_in(cmd, dir);
     command
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

@@ -714,13 +714,15 @@ fn commit_all(dir: &std::path::Path, message: &str) -> Result<String, String> {
 
 fn remove_worktree(repo_root: &std::path::Path, path: &std::path::Path) {
     let _git_step = git_step_lock();
-    let _ = fno_proto::git::git_in(repo_root)
+    fno_proto::git::git_in(repo_root)
         .args(["worktree", "remove", "--force"])
         .arg(path)
-        .output_bounded(LOCAL_SECS);
-    let _ = fno_proto::git::git_in(repo_root)
+        .output_bounded(LOCAL_SECS)
+        .ok();
+    fno_proto::git::git_in(repo_root)
         .args(["worktree", "prune"])
-        .output_bounded(LOCAL_SECS);
+        .output_bounded(LOCAL_SECS)
+        .ok();
 }
 
 /// Where archived attempt transcripts live, beside the sandbox config root.
@@ -1504,11 +1506,10 @@ fn prepare_fixture_tree(
         if !prepared {
             // Stale registration or junk left at the path: prune and clear,
             // then one retry before giving up to the disposable tree.
-            let _ = fno_proto::git::git_in(repo_root)
+            fno_proto::git::git_in(repo_root)
                 .args(["worktree", "prune"])
                 .output_bounded(LOCAL_SECS)
-                .map(|o| o.status.success())
-                .unwrap_or(false);
+                .ok();
             drop(std::fs::remove_dir_all(dir));
             prepared = fno_proto::git::git_in(repo_root)
                 .args(["worktree", "add", "--detach"])

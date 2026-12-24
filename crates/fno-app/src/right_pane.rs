@@ -6,6 +6,7 @@
 
 use fno::process_admission::std_output;
 use std::collections::{HashMap, HashSet};
+use std::process::Command as Proc;
 use std::time::{Duration, Instant};
 
 use gpui::{div, prelude::*, px, relative, rgb, Context, Div, ElementId, Stateful, Task};

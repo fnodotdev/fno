@@ -144,7 +144,7 @@ pub(crate) async fn run_fno_captured_full(
     timeout: Duration,
     deadline: tokio::time::Instant,
 ) -> Result<(bool, String, String, i32), CaptureFailure> {
-    let command = fno_proto::git::tool_in(argv[0], &argv[1..], ".");
+    let command = fno_proto::git::argv_in(argv, ".");
     let mut command = tokio::process::Command::from(command);
     command
         .stdin(std::process::Stdio::null())

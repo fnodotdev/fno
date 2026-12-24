@@ -186,7 +186,7 @@ fn run_bounded(argv: &[String], cwd: Option<&Path>, secs: u64) -> (i32, String, 
         return (75, String::new(), line);
     }
     let cwd = cwd.unwrap_or(Path::new("."));
-    let mut cmd = fno_proto::git::tool_in(&argv[0], &argv[1..], cwd);
+    let mut cmd = fno_proto::git::argv_in(argv, cwd);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(child) => child,

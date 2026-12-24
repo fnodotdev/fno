@@ -68,6 +68,14 @@ pub fn tool_in(
     })
 }
 
+/// [`tool_in`] for a runner that holds the program and its arguments as one list.
+pub fn argv_in(argv: &[impl AsRef<OsStr>], dir: impl AsRef<Path>) -> Command {
+    match argv.split_first() {
+        Some((program, args)) => tool_in(program, args, dir),
+        None => tool_in("", argv, dir),
+    }
+}
+
 fn tool(
     program: &OsStr,
     args: &[impl AsRef<OsStr>],

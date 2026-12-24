@@ -155,7 +155,7 @@ pub(crate) fn run_with_timeout_accepting(
     if let Some(line) = crate::gh_budget::admit_spawn(std::ffi::OsStr::new(&cmd[0]), &cmd[1..]) {
         return Err(RunFailure::Failed(format!("exit 75: {line}")));
     }
-    let mut child = fno_proto::git::tool_in(&cmd[0], &cmd[1..], cwd)
+    let mut child = fno_proto::git::argv_in(cmd, cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

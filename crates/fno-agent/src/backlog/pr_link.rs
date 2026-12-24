@@ -79,7 +79,7 @@ fn run_slug_cmd(argv: &[&str], cwd: Option<&str>) -> (i32, String) {
         return (75, String::new());
     }
 
-    let mut cmd = fno_proto::git::tool_in(argv[0], &argv[1..], cwd.unwrap_or("."));
+    let mut cmd = fno_proto::git::argv_in(argv, cwd.unwrap_or("."));
     cmd.stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = match cmd.spawn() {
         Ok(child) => child,
