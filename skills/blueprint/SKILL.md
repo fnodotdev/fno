@@ -14,7 +14,7 @@ When `$CODEX_THREAD_ID` is nonblank, before any routing or work, Print exactly o
 
 <HARD-GATE>
 NEVER edit ~/.fno/db/graph.db directly via Edit/Write tools or `sqlite3`/`jq -i`/`sed -i`.
-ALWAYS use `fno backlog` commands or call `locked_mutate_graph()` from Python.
+ALWAYS use `fno backlog` commands.
 Direct edits are blocked by `hooks/write-gate.sh`.
 </HARD-GATE>
 

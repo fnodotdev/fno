@@ -5,11 +5,18 @@
 //! never fails the tool on its own error: a garbage payload allows, and an
 //! unreadable source rides the context as an `Unread:` line.
 
-use crate::rules::{Decision, Event};
+use super::front::Payload;
+use crate::rules::{Decision, Event, Fire};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// Past this the caller may already have dropped the answer: the codex shim
+/// stops the hook at 2 s, the claude prompt front at 4 s.
+const LATE: Duration = Duration::from_millis(1500);
 
 pub fn run(event: &str) -> i32 {
+    let started = Instant::now();
     let payload = crate::hook::read_stdin();
     let Ok(hook) = serde_json::from_str::<Value>(&payload) else {
         return crate::hook::emit_allow();
@@ -25,8 +32,9 @@ pub fn run(event: &str) -> i32 {
     };
     emit_skill_invoked(&cwd, &ev);
     let mut ruling = crate::rules_source::rule(&cwd, &ev);
-    if ev.kind == "pre-tool" {
-        drop_seen(&mut ruling, ev.session.as_deref());
+    if let Some(reader) = Payload::parse(&payload).reader() {
+        let late = || started.elapsed() > LATE;
+        drop_seen(&seen_root(), &mut ruling, &reader, &ev.kind, late);
     }
     let hook_event = hook
         .get("hook_event_name")
@@ -160,28 +168,61 @@ fn repo_relative(path: &str, cwd: &Path) -> String {
         .unwrap_or_else(|_| path.to_string())
 }
 
-/// An inform fire or an unread source at a pre-tool event prints once per
-/// session: it is the same on every tool call, and repeating it is noise.
-/// Warn and block always print.
-fn drop_seen(ruling: &mut crate::rules_source::Ruling, session: Option<&str>) {
-    let Some(session) = session else { return };
-    let root = crate::decision_index::default_state_path("rules-seen")
+/// The state root the `rules-seen` sets live under.
+pub(super) fn seen_root() -> PathBuf {
+    crate::decision_index::default_state_path("rules-seen")
         .parent()
         .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
-    crate::announce::update_cursor(&root, "rules-seen", session, |seen| {
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn once(f: &Fire) -> bool {
+    f.action == "inform" && f.deliver == "context"
+}
+
+/// An inform rule prints once per reader until the context is emptied
+/// ([`forget_seen`]). An unread source prints once at a pre-tool event, where
+/// it is the same on every call, and every time elsewhere. Warn and block
+/// always print. A late answer is not marked, so a drop repeats the rule and
+/// never loses it.
+fn drop_seen(
+    root: &Path,
+    ruling: &mut crate::rules_source::Ruling,
+    reader: &str,
+    kind: &str,
+    late: impl Fn() -> bool,
+) {
+    let quiet_unread = kind == "pre-tool";
+    let fires = &mut ruling.decision.fires;
+    let unread = &mut ruling.unread;
+    if !fires.iter().any(once) && !(quiet_unread && !unread.is_empty()) {
+        return;
+    }
+    crate::announce::update_cursor(root, "rules-seen", reader, |seen| {
+        let unread_key = |reason: &String| format!("unread:{reason}");
+        fires.retain(|f| !once(f) || !seen.contains(&f.rule));
+        unread.retain(|r| !quiet_unread || !seen.contains(&unread_key(r)));
+        if late() {
+            return false;
+        }
         let before = seen.len();
-        let decision = &mut ruling.decision;
-        decision
-            .fires
-            .retain(|f| f.action != "inform" || seen.insert(f.rule.clone()));
-        ruling
-            .unread
-            .retain(|reason| seen.insert(format!("unread:{reason}")));
-        if decision.verdict == "inject" && decision.fires.iter().all(|f| f.deliver != "context") {
-            decision.verdict = "allow";
+        seen.extend(fires.iter().filter(|f| once(f)).map(|f| f.rule.clone()));
+        if quiet_unread {
+            seen.extend(unread.iter().map(unread_key));
         }
         seen.len() != before
+    });
+}
+
+/// The reader's context was emptied, so every rule is new to it again.
+pub(super) fn forget_seen(root: &Path, payload: &Payload) {
+    let Some(reader) = payload.reader() else {
+        return;
+    };
+    crate::announce::update_cursor(root, "rules-seen", &reader, |seen| {
+        let had = !seen.is_empty();
+        seen.clear();
+        had
     });
 }
 

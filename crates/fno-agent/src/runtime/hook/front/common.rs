@@ -13,6 +13,7 @@ use std::process::{Command, Output, Stdio};
 #[serde(default)]
 pub(crate) struct Payload {
     pub session_id: Option<String>,
+    pub agent_id: Option<String>,
     pub cwd: Option<String>,
     pub transcript_path: Option<String>,
     pub hook_event_name: Option<String>,
@@ -32,6 +33,23 @@ impl Payload {
 
     pub(crate) fn session(&self) -> &str {
         self.session_id.as_deref().unwrap_or("")
+    }
+
+    /// Whose context this hook feeds. A subagent's payload carries its
+    /// parent's session id beside its own `agent_id`, on claude and codex.
+    pub(crate) fn reader(&self) -> Option<String> {
+        let session = Some(self.session()).filter(|s| !s.is_empty())?;
+        Some(match self.agent_id.as_deref() {
+            Some(agent) if !agent.is_empty() => format!("{session}.{agent}"),
+            _ => session.to_string(),
+        })
+    }
+
+    /// The hook runs because this reader's context was just emptied. A clear
+    /// starts a new session id on claude and codex today, so naming it costs
+    /// nothing and holds if one ever keeps the id. A resume keeps the context.
+    pub(crate) fn context_emptied(&self, event: &str) -> bool {
+        event == "PostCompact" || matches!(self.source.as_deref(), Some("compact" | "clear"))
     }
 }
 

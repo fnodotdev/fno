@@ -2,7 +2,7 @@
 
 # BLOCKED reasons taxonomy
 
-Canonical enum for the `blocked_reason.kind` field in `target-state.md` and the `last_blocked_reason.kind` field on graph nodes (`~/.fno/graph.json`). Phases 01-04 of the typed-blocker plan establish that BLOCKED can only be authored by hook-verifiable trip signals; this phase classifies *what kind* of BLOCKED was reached.
+Canonical enum for the `blocked_reason.kind` field in `target-state.md` and the `last_blocked_reason.kind` field on graph nodes (`~/.fno/db/graph.db`). Phases 01-04 of the typed-blocker plan establish that BLOCKED can only be authored by hook-verifiable trip signals; this phase classifies *what kind* of BLOCKED was reached.
 
 When skills, hooks, preflight, or per-phase verifiers set `blocked_reason`, they read this file. Downstream consumers (eval traces, retros, postmortems) read the same enum.
 
@@ -71,7 +71,7 @@ blocked_reason:
   trip_signal: <enum|null> # one of {user_cancel, circuit_breaker, rollback_exhausted} when kind is a tier-1 trip; null otherwise
 ```
 
-A graph node mirror at `~/.fno/graph.json[node_id].last_blocked_reason` holds the same structured object plus `blocked_count` (incremented on every BLOCKED transition for that node). Retros read the graph mirror so they can correlate failure modes per-node across the whole backlog.
+The graph node's `last_blocked_reason` field holds the same structured object plus `blocked_count` (incremented on every BLOCKED transition for that node). Retros read the graph mirror so they can correlate failure modes per-node across the whole backlog.
 
 Legacy in-flight states with free-text `blocked_reason: "string"` are migrated to `{kind: 'other', details: 'string', trip_signal: null, ...}` automatically by `bt_get_blocked` on first read; a warning is logged.
 
