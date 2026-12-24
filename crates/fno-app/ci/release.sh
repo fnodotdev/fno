@@ -34,6 +34,8 @@ if [ "$variant" = symbols ]; then
   diff <(awk '{print $2}' "$report/symbols/$target.uuid") <(awk '{print $2}' "$report/symbols/$target.dsym-uuid")
 fi
 if [ "$variant" = strip ] || [ "$variant" = symbols ]; then strip "$out/fno-app"; fi
+codesign --force -s - "$out/fno-app"
+codesign --verify --strict "$out/fno-app"
 bytes=$(stat -f %z "$out/fno-app")
 gzip_bytes=$(gzip -cn "$out/fno-app" | wc -c | tr -d ' ')
 printf 'target\tvariant\tbytes\tgzip_bytes\tbuild_seconds\ttotal_seconds\n%s\t%s\t%s\t%s\t%s\t%s\n' \
