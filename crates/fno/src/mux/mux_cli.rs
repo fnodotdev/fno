@@ -3913,41 +3913,7 @@ fn render_reply(
             outcome,
             exit_detail,
         } => {
-            let word = match outcome {
-                WaitOutcome::Quiet => "quiet",
-                WaitOutcome::Matched => "matched",
-                WaitOutcome::Timeout => "timeout",
-                WaitOutcome::PaneExited => "exited",
-                WaitOutcome::CommandDone { .. } => "command-done",
-            };
-            // --command-done that settled some other way = the pane emitted no
-            // OSC 133 D (markerless); surface the degradation, never silently.
-            let degraded =
-                command_done_requested && !matches!(outcome, WaitOutcome::CommandDone { .. });
-            let pane_exited = matches!(outcome, WaitOutcome::PaneExited);
-            let (exit_status, exit_code) = pane_exit_fields(exit_detail);
-            if json {
-                let mut obj = serde_json::json!({ "outcome": word });
-                if let WaitOutcome::CommandDone { exit } = outcome {
-                    obj["exit"] = serde_json::json!(exit);
-                }
-                if pane_exited {
-                    obj["exit_status"] = serde_json::json!(exit_status);
-                    obj["exit_code"] = serde_json::json!(exit_code);
-                }
-                if degraded {
-                    obj["degraded"] =
-                        serde_json::json!("no OSC 133 markers; settled by quiet/timeout");
-                }
-                println!("{obj}");
-            } else if pane_exited {
-                match exit_code {
-                    Some(code) => println!("{word} ({exit_status} {code})"),
-                    None => println!("{word} ({exit_status})"),
-                }
-            } else {
-                println!("{word}");
-            }
+            pane_args::render_wait_done(json, outcome, exit_detail, command_done_requested);
             wait_exit_code(outcome)
         }
         ServerMsg::TabList { tabs } => {
