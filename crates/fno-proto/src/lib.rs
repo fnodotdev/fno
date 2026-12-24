@@ -482,7 +482,9 @@ fn default_true() -> bool {
 /// stays 58.
 /// v139: `Frame.blocks` ([`BlockSpan`], serde default) and `ClientMsg::BlockPick`,
 /// the desktop app's clickable command-block gutter; floor stays 58.
-pub const PROTO_VERSION: u32 = 139;
+/// v140: `ControlCommand::PaneReplace` gives the seat of one pane to another;
+/// floor stays 58.
+pub const PROTO_VERSION: u32 = 140;
 
 /// The first server that answers a thread placement check and reads a typed
 /// launch placement.
@@ -784,6 +786,13 @@ pub enum ControlCommand {
         expected_child_pid: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hand_off_to: Option<String>,
+    },
+    /// (v140) End a pane and move `with`, a live pane, into its seat ->
+    /// [`ServerMsg::Ok`]. The tab, the split and the focus stay.
+    PaneReplace {
+        pane: u64,
+        expected_child_pid: u32,
+        with: u64,
     },
     /// Acquire the writer claim on a claim-eligible pane (v5) ->
     /// [`ServerMsg::Ok`] / [`ServerMsg::Err`]. While held, human `Input` to
@@ -3695,7 +3704,7 @@ mod tests {
         // re-assert the same literal, which caught nothing a single pin does
         // not and turned every bump into a three-file edit; they now assert
         // only their own wire shapes.
-        assert_eq!(PROTO_VERSION, 139);
+        assert_eq!(PROTO_VERSION, 140);
         // v64 added `PanePlacement.portal` and `AgentRow.portal`.
         // Both are additive `#[serde(default)]` fields, so the floor does NOT
         // move with them - a v63 client still attaches. Pinned beside the
