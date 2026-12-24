@@ -529,7 +529,7 @@ fn a_hold_declared_on_an_ancestor_survives_the_narrowed_read() {
 }
 
 #[test]
-fn only_a_preview_reuses_a_fetched_base_and_a_local_head() {
+fn only_a_preview_reuses_a_fetched_base_and_no_read_refetches_a_head() {
     let dir = tempfile::tempdir().unwrap();
     let head_code = std::cell::Cell::new(1);
     let fetches = std::cell::RefCell::new(Vec::new());
@@ -563,11 +563,7 @@ fn only_a_preview_reuses_a_fetched_base_and_a_local_head() {
     );
     assert_eq!(asked(RefReads::Reuse), ["base"], "the head is local");
     assert!(asked(RefReads::Reuse).is_empty(), "the base is fresh");
-    assert_eq!(
-        asked(RefReads::Live),
-        ["base", "head"],
-        "a merge asks again"
-    );
+    assert_eq!(asked(RefReads::Live), ["base"], "a merge asks again");
     head_code.set(128);
     assert!(asked(RefReads::Held).is_empty(), "nor a missing head");
     assert_eq!(asked(RefReads::Reuse), ["head"], "the head is not here");
@@ -595,24 +591,82 @@ fn a_preview_remembers_a_settled_merge_answer_for_the_same_inputs_only() {
     });
     assert_eq!(ran.into_inner(), 1);
     let runs = std::cell::Cell::new(0);
-    let because = |inputs: &str, verdict: &str, why: &str| {
+    let ask = |inputs: &str, verdict: &str| {
         remembered_merge(&memo, inputs, || {
             runs.set(runs.get() + 1);
-            (verdict.to_string(), why.to_string())
+            (verdict.to_string(), "why".to_string())
         })
         .0
     };
-    let ask = |inputs: &str, verdict: &str| because(inputs, verdict, "why");
     assert_eq!(ask("b1 h1 s", "unknown"), "unknown");
     assert_eq!(ask("b1 h1 s", "red"), "red", "an unknown is asked again");
     assert_eq!(ask("b1 h1 s", "ok"), "red", "the same inputs answer alike");
     assert_eq!(runs.get(), 2);
     assert_eq!(ask("b2 h1 s", "ok"), "ok", "a moved base asks again");
     assert_eq!(runs.get(), 3);
-    because(
-        "b3 h1 s",
-        "unknown",
-        "python-static: no Python files under /t",
+}
+
+#[test]
+fn a_check_of_one_pr_does_not_stop_the_check_of_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |repo: &str, args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir.path().join(repo))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    std::fs::create_dir(dir.path().join("origin")).unwrap();
+    git("origin", &["init", "-q", "-b", "main"]);
+    git("origin", &["config", "user.name", "t"]);
+    git("origin", &["config", "user.email", "t@example.invalid"]);
+    git("origin", &["commit", "-q", "--allow-empty", "-m", "base"]);
+    let mut heads = Vec::new();
+    for n in ["1", "2"] {
+        git("origin", &["checkout", "-q", "--detach", "main"]);
+        std::fs::write(dir.path().join("origin").join(n), n).unwrap();
+        git("origin", &["add", n]);
+        git("origin", &["commit", "-q", "-m", n]);
+        git(
+            "origin",
+            &["update-ref", &format!("refs/pull/{n}/head"), "HEAD"],
+        );
+        heads.push(git("origin", &["rev-parse", "HEAD"]));
+    }
+    git("origin", &["checkout", "-q", "main"]);
+    git(
+        "origin",
+        &["commit", "-q", "--allow-empty", "-m", "main moves"],
     );
-    assert_eq!(ask("b3 h1 s", "ok"), "unknown", "a fact about the tree");
+    git(".", &["clone", "-q", "origin", "clone"]);
+    let clone = dir.path().join("clone");
+    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ci");
+    std::fs::create_dir_all(clone.join("scripts/ci")).unwrap();
+    std::fs::copy(
+        scripts.join("check-merge-result.sh"),
+        clone.join("scripts/ci/check-merge-result.sh"),
+    )
+    .unwrap();
+    let run = |args: &[&str], at: &Path| {
+        let mut cmd = Command::new(args[0]);
+        cmd.args(&args[1..]).current_dir(at);
+        run_probe(cmd)
+    };
+    let check = |n: u64, head: &str| {
+        let mut facts = facts(n);
+        facts.head_sha = head.to_string();
+        merge_result_verdict(&clone, &facts, RefReads::Live, &run)
+    };
+    for (n, head) in [(1, &heads[0]), (2, &heads[1]), (1, &heads[0])] {
+        let (verdict, reason) = check(n, head);
+        assert_eq!(verdict, "ok", "PR {n}: {reason}");
+    }
+    let (verdict, reason) = check(3, &"a".repeat(40));
+    assert_eq!(verdict, "unknown");
+    assert!(
+        reason.starts_with("could not fetch the PR head"),
+        "{reason}"
+    );
 }

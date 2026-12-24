@@ -193,9 +193,13 @@ jobs:
         if: ${{ !cancelled() }}
         uses: ./.github/actions/guards-setup
 
-      - name: Ruff + MyPy (repo-wide)
+      - name: Ruff (repo-wide)
         if: ${{ !cancelled() }}
         run: bash scripts/ci/check-python-static.sh
+
+      - name: Merge-result check self-test
+        if: ${{ !cancelled() }}
+        run: bash tests/ci/test_check_merge_result.sh
 
       # The command x harness doc is a projection of the capability table and
       # skills/*/SKILL.md frontmatter, and since the renderer moved into the
