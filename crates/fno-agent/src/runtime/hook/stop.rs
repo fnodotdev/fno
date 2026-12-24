@@ -1166,6 +1166,14 @@ fn detect_harness(transcript_path: &str, has_codex_turn: bool) -> Option<String>
     .filter(|(e, _)| std::env::var_os(e).is_some_and(|v| !v.is_empty()))
     .map(|(_, n)| *n)
     .collect();
+    // A codex process started from inside a claude shell inherits
+    // CLAUDE_CODE_SESSION_ID alongside its own CODEX_THREAD_ID. By this
+    // point the transcript-path check above already ruled out a
+    // corroborating claude transcript, so CODEX_THREAD_ID's own presence
+    // settles it rather than reading two markers as a disagreement.
+    if present.contains(&"codex") {
+        return Some("codex".to_string());
+    }
     match present[..] {
         [one] => Some(one.to_string()),
         [] if has_codex_turn => Some("codex".to_string()),
@@ -1252,78 +1260,18 @@ fn evaluate(cwd: &Path, fire: &Fire) -> Verdict {
     Verdict::NoOwner
 }
 
-/// The correction gate (law d-2d9ee096): a turn the user typed that the
-/// classifier reads as a correction or a request must land as a node, a
-/// law, or a code, doc or gate change before this session's turn ends. The
-/// refusal names the turn and the three disposition commands, so the block
-/// carries its own exit. Worker sessions are skipped (their queued turn is
-/// the dispatch prompt, not the operator talking), and an unreadable queue
-/// fails open.
+/// The correction gate (law d-2d9ee096), moved to its own file
+/// (`correction_gate.rs`) to keep this file under its line ceiling. This is
+/// a thin unpack of `Fire`'s private fields so `stop_tests.rs`'s existing
+/// calls, which pass a whole `&Fire`, need no change.
 fn correction_gate(cwd: &Path, fire: &Fire) -> Option<String> {
-    let session = if fire.resolve_harness_id.is_empty() {
-        fire.session_id.as_str()
-    } else {
-        fire.resolve_harness_id.as_str()
-    };
-    if session.is_empty() || fire.transcript_path.as_os_str().is_empty() {
-        return None;
-    }
-    // The nudge's audience: a worker session reads as no queue.
-    let home = crate::paths::AgentsHome::from_env();
-    if crate::owner_ladder::role_now(session, &home, cwd) == crate::owner_ladder::Role::Worker {
-        return None;
-    }
-    let capture_dir = crate::operator_turns::capture_dir(cwd)?;
-    let outcome = crate::operator_turns::read_queue(
-        session,
+    super::correction_gate::correction_gate(
+        cwd,
+        &fire.session_id,
         &fire.transcript_path,
-        &capture_dir,
-        chrono::Utc::now().timestamp_millis() as f64 / 1000.0,
+        &fire.resolve_harness_id,
+        fire.harness.as_deref(),
     )
-    .ok()?;
-    let turn = crate::operator_turns::corrections_in(&outcome)
-        .into_iter()
-        .next()?;
-    let law = correction_law(crate::decision_index::default_store_live().ok());
-    Some(format!(
-        "operator turn {} reads as a {} and is undispositioned: \"{}\". {law} Record it with \
-         `fno backlog idea --source-kind operator_request`, `fno backlog capture add`, or \
-         `fno inbox decisions set`, then run `fno inbox user ack {} \
-         --outcome law:<id>|capture:<fu-id>|node:<id>|nothing` before this turn ends.",
-        turn.turn_id, turn.kind, turn.excerpt, turn.turn_id
-    ))
-}
-
-const CORRECTION_SUBJECT: &str = "user-corrections-are-product-fixes";
-
-/// The live law the correction gate stands on, read from the store at the
-/// refusal so a superseded copy never speaks for it. An unreadable store
-/// names the subject and the read command instead.
-/// The three decision-row fields the correction refusal reads.
-#[derive(serde::Deserialize, Default)]
-#[serde(default)]
-struct LawRow {
-    subject: String,
-    ts: String,
-    decision: String,
-}
-
-fn correction_law(store: Option<crate::decision_index::Index>) -> String {
-    let newest = store.and_then(|index| {
-        index
-            .rows
-            .into_iter()
-            .filter_map(|r| serde_json::from_value::<LawRow>(r).ok())
-            .filter(|r| r.subject == CORRECTION_SUBJECT && !r.decision.is_empty())
-            .max_by(|a, b| a.ts.cmp(&b.ts))
-    });
-    match newest {
-        Some(row) => format!("The live law ({CORRECTION_SUBJECT}): {}", row.decision),
-        None => format!(
-            "The live law sits under decision {CORRECTION_SUBJECT}; read it with \
-             `fno inbox decisions {CORRECTION_SUBJECT}`."
-        ),
-    }
 }
 
 /// The node id from the resident manifest, when THIS stop's session is the
