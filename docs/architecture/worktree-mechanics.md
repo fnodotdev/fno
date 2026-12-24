@@ -170,7 +170,7 @@ Only the merged sweep sets the flag. `archive-worktree.sh --done-node` re-reads 
 
 `aggressive` salvages the tracked diff, then prunes. The gate reads the key. A modified-tracked tree then reaches the done-node arm under the usual gates: node `done` or `superseded`, no live claim, 30 minute grace. Its `done-node` receipt carries `prune_done=aggressive`. `archive-worktree.sh` answers the marker: every tracked change (staged and unstaged) goes to `refs/fno/salvage/<node>` as one `git stash create` commit. The working tree is never touched, and the shared stash stack never sees it. The ref lands in the same namespace the commit-time salvage hook and the re-dispatch recovery read. An existing ref at a different sha gets `-<short sha>` appended, never clobbered. The script then reads the ref back and compares it with the files and the index. A failed save or a difference keeps the tree (exit 5). Git cannot save an index with an unmerged entry, so such a tree stays.
 
-Both values keep the branch. Both still block on conflicts (`unmerged`), a worker mid-setup (`unborn`), an unanswerable probe (`probe-failed`), a live claim, a live cwd, and the grace window. A missing or malformed value reads as `balanced`.
+Both values keep the branch. Both still block on conflicts (`unmerged`), a checked-out nested repository (`nested-repo`), a worker mid-setup (`unborn`), an unanswerable probe (`probe-failed`), a live claim, a live cwd, and the grace window. A missing or malformed value reads as `balanced`.
 
 ### The unborn bucket
 
