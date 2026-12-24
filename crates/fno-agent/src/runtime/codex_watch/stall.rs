@@ -196,12 +196,11 @@ fn own_live_claim(sid: &str, node: &str) -> bool {
     true
 }
 
-/// One `fno agent mail send` through the scheduler sender: `to` is a
+/// One `fno mail send` through the scheduler sender: `to` is a
 /// session id, or `--to-lead <scope>` when `to` is a lead scope.
 fn mail(to: Option<&str>, lead_scope: Option<&str>, text: &str, cwd: &str) -> bool {
     let mut args = vec![
         "fno".to_string(),
-        "agents".to_string(),
         "mail".to_string(),
         "send".to_string(),
         "--from-name".to_string(),

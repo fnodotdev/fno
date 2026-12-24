@@ -1,7 +1,7 @@
 //! The Decisions table model: one row per recorded decision, the filters the
 //! view cycles, the audit queue, and the argv each action runs.
 //!
-//! The rows come from `fno backlog decisions --json`, the one reader, so the
+//! The rows come from `fno inbox decisions --json`, the one reader, so the
 //! mux view cannot drift from the CLI listing. This module reads; it never
 //! writes. A retract or an overrule changes the law store only when a human
 //! at a terminal runs the door: the door's operator proof is its worker's
@@ -11,7 +11,7 @@
 use serde::Deserialize;
 use std::collections::HashSet;
 
-/// One decision as `fno backlog decisions --json` lists it.
+/// One decision as `fno inbox decisions --json` lists it.
 #[derive(Debug, Clone, Default, Deserialize, serde::Serialize)]
 pub struct DecisionRow {
     pub decision_id: String,
@@ -288,7 +288,7 @@ pub fn parse(stdout: &[u8]) -> Result<Vec<DecisionRow>, String> {
 pub fn load() -> Result<Vec<DecisionRow>, String> {
     let output = crate::process_admission::output_bounded(
         crate::process_admission::std_command(crate::server::fno_bin()).args([
-            "backlog",
+            "inbox",
             "decisions",
             "--state",
             "all",
@@ -301,7 +301,7 @@ pub fn load() -> Result<Vec<DecisionRow>, String> {
     .map_err(|e| format!("cannot spawn fno: {e}"))?;
     if !output.status.success() {
         return Err(format!(
-            "fno backlog decisions exited {}",
+            "fno inbox decisions exited {}",
             output.status.code().unwrap_or(-1)
         ));
     }

@@ -325,12 +325,12 @@ pub fn tree_action(row: &GcRow) -> TreeAction {
     }
 }
 
-/// The one handle a row is both PROBED and REPORTED under. `fno agent truth`
+/// The one handle a row is both PROBED and REPORTED under. `fno agent fleet truth`
 /// resolves a row by short_id or by name, so the fallback is a real handle,
 /// not a display string. Written once so the sweep never probes under one
 /// name and reports under another.
 pub fn row_handle(e: &crate::state::RegistryEntry) -> String {
-    // The session id resolves for BOTH populations (`fno agent truth`
+    // The session id resolves for BOTH populations (`fno agent fleet truth`
     // answers a full harness session id for registry and roster rows alike);
     // an fno short id resolves for registry rows only, so a roster-only
     // row probed under its short id always answered not-found and the
@@ -380,7 +380,7 @@ pub fn probe_entry_ages(
 
 // --- the sweep shells -------------------------------------------------------
 // The two triggers behind the pure decision above: the daemon's idle tick and
-// the manual `fno agent reap` command both shell these. The sweep body lives in
+// the manual `fno agent registry reap` command both shell these. The sweep body lives in
 // `gc_sweep.rs`; these resolve the production seams (graph read, store index,
 // stop lane) and call it.
 
@@ -469,7 +469,7 @@ pub fn gc_sweep(
     summary
 }
 
-/// `fno agent reap --release <row>`: the same production seams as
+/// `fno agent registry reap --release <row>`: the same production seams as
 /// [`gc_sweep`], with one release ruling riding the pass. The
 /// settle runs first exactly as the real sweep runs it, so a do row the
 /// batch can fill is already filled before the row pass reads the graph.
@@ -509,7 +509,7 @@ pub fn gc_sweep_release(
     summary
 }
 
-/// `fno agent reap --dry-run`: classify exactly as [`gc_sweep`] does, name
+/// `fno agent registry reap --dry-run`: classify exactly as [`gc_sweep`] does, name
 /// every row under exactly one bucket, mutate nothing - a reaper an operator
 /// cannot rehearse is one they will not run.
 pub fn gc_sweep_dry_run(home: &AgentsHome, grace_secs: i64) -> gc_sweep::GcSummary {

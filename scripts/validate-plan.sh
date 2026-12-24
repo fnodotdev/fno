@@ -109,7 +109,7 @@ _plan_rung() {
     fi
     set -o pipefail
     if [[ -z "$_out" ]]; then
-        printf "!no fno CLI could answer 'plan rung' (installed fno may predate it; run 'fno doctor update' or 'fno doctor --fix')"
+        printf "!no fno CLI could answer 'plan rung' (installed fno may predate it; run 'fno update' or 'fno doctor --fix')"
         return 0
     fi
     printf '%s' "$_out"

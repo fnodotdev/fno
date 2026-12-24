@@ -66,7 +66,7 @@ pub struct CreateContext {
     pub append_system_prompt: Option<String>,
 }
 
-/// Inputs for continuing an existing session (`fno agent ask`).
+/// Inputs for continuing an existing session (`fno mail ask`).
 #[derive(Debug, Clone)]
 pub struct ResumeContext {
     pub session_id: String,
@@ -928,7 +928,7 @@ impl Provider for CodexProvider {
         // '-- ...'"), so a leading-flag seed is the PROMPT, not a flag.
         argv.push("--".into());
         argv.push(render_command_seed(&ctx.message, "codex"));
-        argv
+        crate::codex_profile::fence_argv(argv, &ctx.cwd)
     }
 
     fn resume_argv(&self, ctx: &ResumeContext) -> Vec<String> {
@@ -950,7 +950,7 @@ impl Provider for CodexProvider {
         // '-- ...'"), so a leading-flag seed is the PROMPT, not a flag.
         argv.push("--".into());
         argv.push(render_command_seed(&ctx.message, "codex"));
-        argv
+        crate::codex_profile::fence_argv(argv, &ctx.cwd)
     }
 
     fn parse_stream_event(&self, chunk: &str) -> ParsedEvent {

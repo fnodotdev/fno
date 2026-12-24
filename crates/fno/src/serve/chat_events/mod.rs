@@ -231,7 +231,7 @@ impl SessionReader {
         let source = match key.harness.as_str() {
             "agy" => {
                 return Err(ChatReadError::Refused(
-                    "agy chat is unsupported: fno cannot read its assistant replies yet".into(),
+                    "this version does not show agy chats yet".into(),
                 ))
             }
             "footnote" | "fnh" => {

@@ -156,6 +156,7 @@ pub mod fleet_law;
 pub mod graph_get;
 pub mod graph_keeper;
 pub mod graph_store;
+pub mod install_hold;
 pub mod join_marker;
 pub mod keeper_wire;
 pub mod law_archive;
@@ -1823,8 +1824,19 @@ pub fn read_pr_entries(graph: &Path, pr: Option<i64>) -> Result<Vec<Value>, Stor
         }
     };
     let mut entries = Vec::new();
+    for id in pr_carrier_ids(&transaction, &numbers)? {
+        if let Some(node) = nodes::load(&transaction, &id)? {
+            entries.push(node.to_json());
+        }
+    }
+    Ok(entries)
+}
+
+/// The ids of every node that carries one of these PR numbers, in ordinal
+/// order.
+fn pr_carrier_ids(connection: &Connection, numbers: &[i64]) -> Result<Vec<String>, StoreDbError> {
     if numbers.is_empty() {
-        return Ok(entries);
+        return Ok(Vec::new());
     }
     let placeholders = numbers
         .iter()
@@ -1859,23 +1871,148 @@ pub fn read_pr_entries(graph: &Path, pr: Option<i64>) -> Result<Vec<Value>, Stor
             .iter()
             .map(|n| rusqlite::types::Value::from(format!("%/pull/{n}%"))),
     );
-    let mut statement = transaction.prepare(&sql)?;
+    let mut statement = connection.prepare(&sql)?;
     let ids = statement
         .query_map(rusqlite::params_from_iter(params.iter()), |row| {
             row.get::<_, String>(0)
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    for id in ids {
-        if let Some(node) = nodes::load(&transaction, &id)? {
-            entries.push(node.to_json());
-        }
+    Ok(ids)
+}
+
+/// The ids of [`read_pr_entries`] for one PR, with no node body loaded.
+pub(crate) fn read_pr_entry_ids(graph: &Path, pr: i64) -> Result<Vec<String>, StoreDbError> {
+    pr_carrier_ids(&read_connection(graph)?, &[pr])
+}
+
+/// The number and url of every PR row on the node `id`, or None when no
+/// typed node has exactly that id.
+pub(crate) fn node_pr_links(
+    graph: &Path,
+    id: &str,
+) -> Result<Option<Vec<(i64, Option<String>)>>, StoreDbError> {
+    let connection = read_connection(graph)?;
+    let mut statement = connection.prepare(
+        "SELECT p.number, p.url FROM nodes n
+         LEFT JOIN pull_requests p ON p.node_id = n.id AND p.number IS NOT NULL
+         WHERE n.id = ?1 ORDER BY p.seq",
+    )?;
+    let rows = statement
+        .query_map(params![id], |row| {
+            Ok((row.get::<_, Option<i64>>(0)?, row.get(1)?))
+        })?
+        .collect::<Result<Vec<(Option<i64>, Option<String>)>, _>>()?;
+    if rows.is_empty() {
+        return Ok(None);
     }
-    Ok(entries)
+    Ok(Some(
+        rows.into_iter()
+            .filter_map(|(number, url)| number.map(|number| (number, url)))
+            .collect(),
+    ))
+}
+
+/// The fields a PR's node binding reads off every node.
+const BINDING_FIELDS: [&str; 5] = ["id", "cwd", "project", "tags", "status"];
+
+/// Every node's binding fields in store order, read from the columns, so no
+/// node body is built. `status` is the stored word: a live claim or an open
+/// blocker does not show, and the closed words read the same as in the full
+/// rows.
+pub(crate) fn read_binding_rows(graph: &Path) -> Result<Vec<Value>, StoreDbError> {
+    let connection = read_connection(graph)?;
+    let transaction = connection.unchecked_transaction()?;
+    if meta(&transaction, "version")?.is_none() {
+        return Err("SQLite graph has no version".into());
+    }
+    let row_of = |[id, cwd, project, tags, status]: [Value; 5]| {
+        Value::Object(
+            BINDING_FIELDS
+                .iter()
+                .map(|field| (*field).to_string())
+                .zip([id, cwd, project, tags, status])
+                .collect(),
+        )
+    };
+    let mut statement = transaction.prepare(
+        "SELECT ordinal, id, cwd, project, json_extract(extras, '$.tags'), status FROM nodes",
+    )?;
+    let mut found = statement.query([])?;
+    let mut rows: Vec<(i64, String, Value)> = Vec::new();
+    while let Some(row) = found.next()? {
+        let id: String = row.get(1)?;
+        let tags = match row.get::<_, Option<String>>(4)? {
+            Some(text) => serde_json::from_str(&text)?,
+            None => Value::Array(Vec::new()),
+        };
+        let body = row_of([
+            id.clone().into(),
+            row.get::<_, Option<String>>(2)?.into(),
+            row.get::<_, Option<String>>(3)?.into(),
+            tags,
+            row.get::<_, String>(5)?.into(),
+        ]);
+        rows.push((row.get(0)?, id, body));
+    }
+    for (id, ordinal, mut body) in nodes::raw_rows_where(&transaction, None)? {
+        let Some(object) = body.as_object_mut() else {
+            continue;
+        };
+        let mut take = |field: &str| object.remove(field).unwrap_or(Value::Null);
+        let [node_id, cwd, project, tags, status] = BINDING_FIELDS.map(&mut take);
+        let tags = if tags.is_null() {
+            Value::Array(Vec::new())
+        } else {
+            tags
+        };
+        let status = if status.is_null() {
+            "ready".into()
+        } else {
+            status
+        };
+        rows.push((ordinal, id, row_of([node_id, cwd, project, tags, status])));
+    }
+    rows.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    Ok(rows.into_iter().map(|(_, _, row)| row).collect())
 }
 
 /// The whole canonical export in store order, including raw-carried and archived rows.
 pub fn export_rows(connection: &Connection) -> Result<Vec<Value>, StoreDbError> {
     query_rows(connection, &RowQuery::default(), None, true)
+}
+
+/// Every session stamp in store order: the sessions a node export carries,
+/// without the export.
+pub(crate) fn session_stamps(graph: &Path) -> Result<Vec<sessions::Stamp>, StoreDbError> {
+    let connection = read_connection(graph)?;
+    let mut stamps = sessions::stamped(&connection)?;
+    for (id, ordinal, body) in nodes::raw_rows_where(&connection, None)? {
+        let text =
+            |row: &Value, key: &str| row.get(key).and_then(Value::as_str).map(str::to_string);
+        for entry in body
+            .get("sessions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(session_id) = text(entry, "session_id") else {
+                continue;
+            };
+            let stamp = sessions::Stamp {
+                session_id,
+                harness: text(entry, "harness").unwrap_or_default(),
+                cwd: text(&body, "cwd"),
+            };
+            stamps.push((ordinal, id.clone(), stamp));
+        }
+    }
+    stamps.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    Ok(stamps.into_iter().map(|(_, _, stamp)| stamp).collect())
+}
+
+/// The ids of the nodes whose origin evidence starts with `prefix`.
+pub(crate) fn ids_by_origin(graph: &Path, prefix: &str) -> Result<Vec<String>, StoreDbError> {
+    Ok(nodes::ids_by_origin(&read_connection(graph)?, prefix)?)
 }
 
 /// The canonical export as stored: no readiness overlay. The whole-graph
@@ -2331,12 +2468,22 @@ fn query_rows(
     }
     if let Some(fields) = &query.fields {
         for row in &mut rows {
-            if let Some(object) = row.as_object_mut() {
-                object.retain(|key, _| fields.contains(key));
-            }
+            keep_fields(row, fields);
         }
     }
     Ok(rows)
+}
+
+/// Keep only `fields` of a row object. The kept map is built fresh: a map
+/// trimmed in place keeps the full row's capacity, and every clone of it
+/// reserves that capacity again.
+pub(crate) fn keep_fields(row: &mut Value, fields: &[String]) {
+    if let Some(object) = row.as_object_mut() {
+        *object = std::mem::take(object)
+            .into_iter()
+            .filter(|(key, _)| fields.contains(key))
+            .collect();
+    }
 }
 
 pub(crate) fn meta(connection: &Connection, key: &str) -> Result<Option<String>, StoreDbError> {
@@ -2538,6 +2685,45 @@ mod tests {
 
     fn raw_rows(graph: &Path) -> Vec<Value> {
         read_entries(graph).unwrap()
+    }
+
+    /// A session and an origin key answer what a scan of every row answers, a
+    /// row the store carries verbatim included.
+    #[test]
+    fn a_session_and_an_origin_key_are_found_without_loading_every_row() {
+        let dir = TempDir::new().unwrap();
+        let graph = two_node_graph(&dir);
+        let before = raw_rows(&graph);
+        let node = |name: &str, status: &str| {
+            serde_json::json!({
+                "id": format!("ab-{name}"), "slug": name, "title": name, "type": "bug",
+                "status": status, "priority": "p2", "domain": "code",
+                "cwd": format!("/{name}"), "origin_evidence": format!("key:{name}"),
+                "sessions": [{"phase": "execute", "harness": "codex",
+                              "session_id": format!("s-{name}")}]})
+        };
+        let mut after = before.clone();
+        after.extend([node("carried", "not-a-status"), node("stored", "idea")]);
+        authoritative_sync(&graph, &before, &after).unwrap();
+
+        let stamp = |session: &str, harness: &str, cwd: Option<&str>| sessions::Stamp {
+            session_id: session.into(),
+            harness: harness.into(),
+            cwd: cwd.map(str::to_string),
+        };
+        assert_eq!(
+            session_stamps(&graph).unwrap(),
+            [
+                stamp("s-1", "claude", None),
+                stamp("s-carried", "codex", Some("/carried")),
+                stamp("s-stored", "codex", Some("/stored")),
+            ]
+        );
+        assert_eq!(
+            ids_by_origin(&graph, "key:").unwrap(),
+            ["ab-carried", "ab-stored"]
+        );
+        assert_eq!(ids_by_origin(&graph, "key:st").unwrap(), ["ab-stored"]);
     }
 
     #[test]
@@ -2789,5 +2975,19 @@ mod tests {
 
     fn entry_id_from(row: &Value) -> Option<&str> {
         row.get("id").and_then(Value::as_str)
+    }
+
+    /// The projection keeps the named fields in the row's own order and
+    /// leaves a row that is no object as it came.
+    #[test]
+    fn keep_fields_keeps_the_named_fields_in_row_order() {
+        let fields = ["status".to_string(), "id".to_string()];
+        let mut row =
+            serde_json::json!({"id": "x-1", "title": "t", "status": "ready", "sessions": []});
+        keep_fields(&mut row, &fields);
+        assert_eq!(row.to_string(), r#"{"id":"x-1","status":"ready"}"#);
+        let mut bare = serde_json::json!("x-1");
+        keep_fields(&mut bare, &fields);
+        assert_eq!(bare, serde_json::json!("x-1"));
     }
 }

@@ -171,7 +171,7 @@ mod tests {
         let leaf = refusal(&["decide", "list"]);
         assert_eq!(
             leaf.as_deref(),
-            Some("fno decide list is now fno backlog decisions")
+            Some("fno decide list is now fno inbox decisions")
         );
         assert!(refusal(&["frobnicate"])
             .unwrap()

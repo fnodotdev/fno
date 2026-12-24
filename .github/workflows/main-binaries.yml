@@ -30,7 +30,7 @@ on:
 # cancels the older pending one, and a shared group displaced the middle
 # builds of a merge burst. Cancelling in flight starved the bin cache:
 # merges landed faster than a build finished, nothing published, and fno
-# doctor update stayed on an old rev for hours. Builds now overlap, so the
+# update stayed on an old rev for hours. Builds now overlap, so the
 # publish step refuses to point the latest manifest at an older rev.
 concurrency:
   group: ${{ github.workflow }}-${{ github.sha }}

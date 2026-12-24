@@ -281,11 +281,11 @@ async fn a_server_born_over_ssh_alerts_once_and_a_desktop_restart_repairs_it() {
 
     let first = code_spawn_refusal().expect("a lost login refuses");
     assert!(first.contains("Background"), "{first}");
-    assert!(first.contains("fno agent restart"), "{first}");
+    assert!(first.contains("fno restart"), "{first}");
     assert!(code_spawn_refusal().is_some());
     let alerts = open_alerts(&root);
     let steps: Vec<&str> = alerts.iter().map(|alert| alert.run.as_str()).collect();
-    assert_eq!(steps, ["fno agent restart"], "one alert for every worker");
+    assert_eq!(steps, ["fno restart"], "one alert for every worker");
 
     match codex_daemon_upgrade_transaction().await {
         UpgradeOutcome::Held { kind, reason, .. } => {

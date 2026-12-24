@@ -12,8 +12,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const FETCH_TIMEOUT_SECS: u64 = 15;
-/// Matches `pr_push::PUSH_TIMEOUT`: the push runs the repo pre-push hook.
-const PUSH_TIMEOUT_SECS: u64 = 300;
 const QUIET_TERMINAL_STATUSES: [&str; 2] = ["superseded", "deferred"];
 
 /// The class vocabulary. CLEAN and the quiet classes are informational;
@@ -273,6 +271,24 @@ pub fn sweep(repo: &Path) -> Vec<Row> {
     sweep_over(worktrees, &facts, entries, graph_ok, join_map, registry_ok)
 }
 
+/// A worker is not stranded while it holds its node. Its registry row can keep
+/// the folder it was launched in, so the join on the worktree's folder misses
+/// it, and its node carries no PR number until one is recorded.
+fn live_when_held(mut row: Row, held: impl Fn(&str) -> bool) -> Row {
+    if row.klass == STRANDED && row.node.as_deref().is_some_and(held) {
+        row.klass = LIVE.to_string();
+        row.facts.insert("live".to_string(), Value::Bool(true));
+    }
+    row
+}
+
+/// A claim that cannot be read counts as held: the sweep never acts on a guess.
+fn node_is_held(node: &str) -> bool {
+    use crate::claims::ClaimState::{Free, Stale};
+    let (state, _) = crate::claims::status(&format!("node:{node}"), None);
+    !matches!(state, Free | Stale)
+}
+
 fn sweep_over(
     worktrees: Vec<(Option<String>, String)>,
     facts: &GitFacts,
@@ -326,7 +342,7 @@ fn sweep_over(
             &age,
             remote,
         );
-        rows.push(row);
+        rows.push(live_when_held(row, node_is_held));
     }
     rows
 }
@@ -356,64 +372,62 @@ fn emit_sweep_event(row: &Row, sha: Option<&str>, acts: Vec<String>) -> bool {
     crate::event_store::append_envelope(&journal, &envelope.to_string(), None).is_ok()
 }
 
-pub fn act_on_stranded(row: &Row) -> Value {
-    let path = row.facts.get("path").and_then(Value::as_str).unwrap_or("");
-    let branch = row.facts.get("branch").and_then(Value::as_str);
-    let node = row.node.clone().unwrap_or_default();
-    let sha = git_out(Path::new(path), &["rev-parse", "HEAD"])
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
-    let (push_branch, push) = match branch {
-        Some(br) => (
-            br.to_string(),
-            git_bounded(
-                Path::new(path),
-                &["push", "-u", "origin", br],
-                PUSH_TIMEOUT_SECS,
-            ),
-        ),
-        None => {
-            let recovered = format!("recovered/{node}");
-            (
-                recovered.clone(),
-                git_bounded(
-                    Path::new(path),
-                    &["push", "origin", &format!("HEAD:refs/heads/{recovered}")],
-                    PUSH_TIMEOUT_SECS,
-                ),
-            )
-        }
+/// Keep a stranded head under a local ref, and nowhere else: a push would
+/// publish work that nobody has read. The commit hook writes the same ref, so
+/// most heads need nothing. A ref that holds other work is never moved: this
+/// head then gets a ref with its short sha. Gives the ref, and whether this
+/// call wrote it.
+fn keep_local_ref(dir: &Path, sha: &str) -> Option<(String, bool)> {
+    let git = |args: &[&str]| git_out(dir, args).filter(|out| out.status.success());
+    let write = |reference: &str, old: &str| {
+        let no_hooks = ["-c", crate::git_paths::NO_HOOKS];
+        git(&[no_hooks.as_slice(), &["update-ref", reference, sha, old]].concat())
     };
-    let push_ok = push.as_ref().map(|o| o.status.success()).unwrap_or(false);
-    let detail = push
-        .map(|o| {
-            let text = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            text.chars().take(500).collect::<String>()
-        })
-        .unwrap_or_default();
-    let acts = vec![json!({
-        "act": "push",
-        "branch": push_branch,
-        "ok": push_ok,
-        "detail": detail,
-    })];
-    if !push_ok {
-        return json!({
-            "node": row.node,
-            "class": row.klass,
-            "acts": acts,
-            "stopped_at": "push",
-        });
+    let own = crate::finalize::salvage_ref(dir, &dir.file_name()?.to_string_lossy());
+    let second = format!("{own}-{}", sha.get(..8)?);
+    for reference in [own, second] {
+        let Some(held) = git(&["rev-parse", "--verify", "-q", &reference]) else {
+            write(&reference, &"0".repeat(sha.len()))?;
+            return Some((reference, true));
+        };
+        let held = String::from_utf8_lossy(&held.stdout).trim().to_string();
+        if git(&["merge-base", "--is-ancestor", sha, &held]).is_some() {
+            return Some((reference, false));
+        }
+        if git(&["merge-base", "--is-ancestor", &held, sha]).is_some() {
+            write(&reference, &held)?;
+            return Some((reference, true));
+        }
     }
-    let ev_ok = emit_sweep_event(row, Some(&sha), vec!["push".to_string()]);
+    None
+}
+
+pub fn act_on_stranded(row: &Row) -> Value {
+    let dir = Path::new(row.facts.get("path").and_then(Value::as_str).unwrap_or(""));
+    let sha = git_out(dir, &["rev-parse", "HEAD"])
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
+    let kept = sha.as_deref().and_then(|sha| keep_local_ref(dir, sha));
+    // A head that was already kept is no news: a row each pass would only
+    // repeat it.
+    let recorded = !matches!(kept, Some((_, true)))
+        || emit_sweep_event(row, sha.as_deref(), vec!["local_ref".to_string()]);
+    let stopped_at = match (&kept, recorded) {
+        (None, _) => Some("local_ref"),
+        (_, false) => Some("event_emit"),
+        _ => None,
+    };
     json!({
         "node": row.node,
         "class": row.klass,
-        "acts": [
-            acts[0].clone(),
-            {"act": "event_emit", "ok": ev_ok},
-        ],
-        "stopped_at": if ev_ok { Value::Null } else { Value::String("event_emit".into()) },
+        "branch": row.facts.get("branch"),
+        "acts": [{
+            "act": "local_ref",
+            "ref": kept.as_ref().map(|(reference, _)| reference),
+            "made": kept.as_ref().is_some_and(|(_, made)| *made),
+            "ok": kept.is_some(),
+        }],
+        "stopped_at": stopped_at,
     })
 }
 
@@ -431,7 +445,7 @@ fn record_unknown(row: &Row) -> Value {
 ///
 /// The deleted leg's contract: the default is classify-and-print only, so
 /// without `--apply` nothing acts and `outcomes` stays empty. `--apply`
-/// implies the wake (push + file for STRANDED, record for UNKNOWN) unless
+/// implies the wake (a local ref for STRANDED, a record for UNKNOWN) unless
 /// `--no-wake` names the report posture explicitly - the shape the pr-watch
 /// leg sends, and the reason the flag survives a wake-implying apply.
 pub fn run_client(args: &[String]) -> i32 {
@@ -630,3 +644,7 @@ fn bare_hex_tier(q: &str, rows: &[Value]) -> Option<(String, Value)> {
     }
     None
 }
+
+#[cfg(test)]
+#[path = "stranded_tests.rs"]
+mod tests;

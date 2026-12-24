@@ -36,7 +36,7 @@ fn fixture_read(
     move |_, _| RungFacts {
         statuses: statuses.iter().cloned().collect(),
         merged_prs: Default::default(),
-        raw: raw.clone(),
+        raw: raw.as_str().into(),
         ..Default::default()
     }
 }
@@ -54,7 +54,7 @@ fn fixture_read_merged(
         RungFacts {
             statuses: statuses.iter().cloned().collect(),
             merged_prs,
-            raw: raw.clone(),
+            raw: raw.as_str().into(),
             ..Default::default()
         }
     }
@@ -163,7 +163,7 @@ fn a_done_node_with_a_live_pr_moves_its_question_to_the_lead_and_keeps_it_open()
     let raw = r#"{"ts":"2026-10-18T21:33:38Z","type":"operator_question","source":"target","data":{"question_id":"q-land","question":"Close PR 3212 (x-gone)?","cwd":"/repo","node":"x-gone"}}"#;
     let read = |_: &Path, _: &AgentsHome| {
         let mut facts = RungFacts {
-            raw: raw.to_string(),
+            raw: raw.into(),
             ..Default::default()
         };
         facts.statuses.insert("x-gone".into(), "done".into());
@@ -188,21 +188,32 @@ fn a_done_node_with_a_live_pr_moves_its_question_to_the_lead_and_keeps_it_open()
     );
 }
 
-/// A gone asker never answers, so its ask is mailed once. A timeout says
-/// nothing about the asker, so that one is mailed again.
+/// A gone asker never answers, so its ask is mailed once, and so is one whose
+/// copy was saved but not landed. A send that timed out or saved nothing is
+/// mailed again. The mailed ask stays open and still moves to a live lead.
 #[test]
-fn a_gone_asker_is_mailed_once_and_a_timed_out_send_again() {
+fn an_asker_is_mailed_once_and_the_ask_still_moves_to_a_live_lead() {
     static MAILED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    static WOKEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     let ladder = LadderDoors {
         mail: |argv| {
             let to = argv.get(3).cloned().unwrap_or_default();
             let code = match to.as_str() {
                 "gone" => crate::mail_arm::UNKNOWN_HANDLE_EXIT,
+                "saved" => crate::mail_receipt::NOT_LANDED_EXIT,
                 "slow" => 124,
+                "unsaved" => 12,
                 _ => 0,
             };
             MAILED.lock().unwrap().push(to);
             code
+        },
+        wake: |rung, qid, _, _| {
+            let lead = rung.get("holder_session").and_then(|v| v.as_str());
+            WOKEN
+                .lock()
+                .unwrap()
+                .push(format!("{qid} -> {}", lead.unwrap_or("")));
         },
         ..TEST_LADDER
     };
@@ -210,15 +221,38 @@ fn a_gone_asker_is_mailed_once_and_a_timed_out_send_again() {
     let emitter = crate::events::EventEmitter::new(home.events_jsonl(), "daemon");
     let ask = |who: &str| {
         json!({"ts": "2026-09-17T10:00:00Z", "type": "operator_question", "source": "target",
-               "data": {"question_id": format!("q-{who}"), "question": format!("which way, {who}?"), "asker": who}})
+               "data": {"question_id": format!("q-{who}"), "question": format!("Close PR 7, {who}?"),
+                        "asker": who, "cwd": "/repo", "node": format!("x-{who}")}})
         .to_string()
     };
-    let read = fixture_read(vec![], [ask("gone"), ask("live"), ask("slow")].join("\n"));
+    let raw = ["gone", "live", "saved", "slow", "unsaved"]
+        .map(ask)
+        .join("\n");
     let cwd = home.root().parent().unwrap().to_path_buf();
-    for now in [1_000_000, 1_000_000 + QUESTION_SWEEP_INTERVAL_SECS] {
+    // The node closes with its PR open only after the first sweep mailed.
+    for (now, status) in [
+        (1_000_000, "ready"),
+        (1_000_000 + QUESTION_SWEEP_INTERVAL_SECS, "done"),
+    ] {
+        let read = |_: &Path, _: &AgentsHome| {
+            let mut facts = RungFacts {
+                raw: raw.as_str().into(),
+                ..Default::default()
+            };
+            facts.statuses.insert("x-saved".into(), status.into());
+            facts.pr_open.insert(("/repo".into(), 7), true);
+            facts
+        };
         question_sweep_in_at(&home, &emitter, now, &cwd, &read, &ladder);
     }
-    assert_eq!(*MAILED.lock().unwrap(), ["gone", "live", "slow", "slow"]);
+    assert_eq!(
+        *MAILED.lock().unwrap(),
+        ["gone", "live", "saved", "slow", "unsaved", "slow", "unsaved"]
+    );
+    assert_eq!(*WOKEN.lock().unwrap(), ["q-saved -> lead-sid"]);
+    let index = crate::provider_cap::questions_path(&home);
+    let closed = crate::event_store::journal_text(&index, &["operator_question_closed"]);
+    assert!(!closed.contains("q-saved"), "{closed}");
     let events = crate::events::committed_journal_text(&home.events_jsonl());
     let sent_back: Vec<&str> = events
         .lines()
@@ -228,7 +262,7 @@ fn a_gone_asker_is_mailed_once_and_a_timed_out_send_again() {
     assert!(
         sent_back
             .iter()
-            .all(|line| line.contains(r#""ids":["q-live"]"#)
+            .all(|line| line.contains(r#""ids":["q-live","q-saved"]"#)
                 && line.contains(r#""asker_gone":["q-gone"]"#)),
         "{sent_back:?}"
     );

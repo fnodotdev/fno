@@ -1079,7 +1079,7 @@ if [[ ! -f "$STATE_FILE" ]]; then
         # PR still refuses, so a lagging binary never opens the guard.
         _BIND_PR="$(fno backlog get --strict "$_GUARD_NODE" --field pr_number 2>/dev/null | tr -d '[:space:]' || true)"
         if [[ "$_BIND_PR" =~ ^[0-9]+$ ]]; then
-          echo "[init-target-state] REFUSED: node $_GUARD_NODE has PR #$_BIND_PR and fno backlog target-binding gave no verdict (exit $_bind_rc). Run: fno doctor update" >&2
+          echo "[init-target-state] REFUSED: node $_GUARD_NODE has PR #$_BIND_PR and fno backlog target-binding gave no verdict (exit $_bind_rc). Run: fno update" >&2
           exit 1
         fi
         echo "target: WARNING: fno backlog target-binding answered exit $_bind_rc (verdict '${_BIND_VERDICT:-none}'); the in_review binding guard is not running for $_GUARD_NODE" >&2 ;;
@@ -1216,7 +1216,7 @@ if [[ ! -f "$STATE_FILE" ]]; then
   else
     local_session_id="$(fno-agent state mint-id 2>/dev/null || true)"
     if [[ -z "$local_session_id" ]]; then
-      echo "init-target-state: fno-agent state mint-id answered nothing, so no run id was minted. The installed fno-agent is missing or predates this command. Run: fno doctor update" >&2
+      echo "init-target-state: fno-agent state mint-id answered nothing, so no run id was minted. The installed fno-agent is missing or predates this command. Run: fno update" >&2
       exit 1
     fi
   fi
@@ -1826,7 +1826,7 @@ EOF
               | sed -n 's/.*"holder"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' || true)"
             _SELF_NAME="${FNO_WORKER_NAME:-}"
             if [[ -z "$_SELF_NAME" ]]; then
-              _SELF_NAME="$(fno agent whoami 2>/dev/null \
+              _SELF_NAME="$(fno agent registry whoami 2>/dev/null \
                 | sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' || true)"
             fi
             _OTHER_SESSION="$(printf '%s' "${_SELF_CLAIM_JSON:-}" \

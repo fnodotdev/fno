@@ -153,17 +153,29 @@ jobs:
           # release will skip, so the dry run verifies against the registry
           # copy: an API change merged without a version bump fails here,
           # not at release.
+          deps=()
+          unpublished=0
           for sib in fno-mail fno-proto fno-agent; do
             # Patch only what this crate depends on: an unused patch makes
             # cargo rewrite the lockfile, and the dry run refuses a dirty tree.
             grep -qE "^${sib} *=" "${{ matrix.dir }}/Cargo.toml" || continue
+            deps+=("$sib")
             ver="$(perl -ne 'if(/^version = "(.*)"/){print $1; exit}' "crates/${sib}/Cargo.toml")"
             # crates.io answers 403 to a request with no User-Agent.
             code="$(curl -s -o /dev/null -w '%{http_code}' -A 'fno-release (https://github.com/fnodotdev/fno)' "https://crates.io/api/v1/crates/${sib}/${ver}")"
             if [ "$code" != "200" ]; then
-              extra+=(--config "patch.crates-io.${sib}.path=\"crates/${sib}\"")
+              unpublished=1
             fi
           done
+          # A sibling built from the tree takes its own siblings from the
+          # tree, so this crate must take them from there too: two copies of
+          # one crate do not share types. The freshness step above proved
+          # each published sibling's tree matches its registry copy.
+          if [ "$unpublished" = 1 ]; then
+            for sib in "${deps[@]}"; do
+              extra+=(--config "patch.crates-io.${sib}.path=\"crates/${sib}\"")
+            done
+          fi
           cargo publish --dry-run --manifest-path "${{ matrix.dir }}/Cargo.toml" "${extra[@]}"
       - name: Packaged size gate
         # The dry run leaves the .crate in target/package. Refuse over 9.5

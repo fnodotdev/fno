@@ -3205,7 +3205,7 @@ event_types:
           type: string
 
   - name: agent_prompt_answered
-    description: "`fno agent mail ask <sid> --answer <choice>` typed the answer into a parked thread's permission dialog (control socket or host socket); a grant admits only the user at their terminal."
+    description: "`fno mail ask <sid> --answer <choice>` typed the answer into a parked thread's permission dialog (control socket or host socket); a grant admits only the user at their terminal."
     sources: [agents]
     data:
       required: [name, answer, short_id]
@@ -3468,7 +3468,7 @@ event_types:
           type: string
 
   - name: lead_dispatch_exception
-    description: "A lead spawned despite the no-dispatch rule, justified by a red dispatching arm in fno agent status. Names the arm and the node."
+    description: "A lead spawned despite the no-dispatch rule, justified by a red dispatching arm in fno agent session status. Names the arm and the node."
     sources: [loop, daemon]
     data:
       required: []
@@ -3802,7 +3802,7 @@ event_types:
         succession_id:
           type: string
   - name: agent_row_reaped
-    description: "An agent-view or roster-only row was retired by the retirement sweep, roster-reap, or `fno agent reap`: the session's WORK is done on every resolved node and its transcript has been quiet past agents.retire_grace_s. basis names that verdict. remover identifies the acting sweep when emitted. A resumable receipt is attempted before this event; receipt_staged and resumable report whether that recovery path persisted. Distinct from agent_orphan_reaped: this removes the ROW, not just flips a PID to exited."
+    description: "An agent-view or roster-only row was retired by the retirement sweep, roster-reap, or `fno agent registry reap`: the session's WORK is done on every resolved node and its transcript has been quiet past agents.retire_grace_s. basis names that verdict. remover identifies the acting sweep when emitted. A resumable receipt is attempted before this event; receipt_staged and resumable report whether that recovery path persisted. Distinct from agent_orphan_reaped: this removes the ROW, not just flips a PID to exited."
     sources: [daemon]
     data:
       required: []
@@ -4076,7 +4076,7 @@ event_types:
           type: string
 
   - name: stale_sweep
-    description: "The daemon's stale-row reconcile: `fno agent stale-escalate` ran on its 6h floor and reconciled the lane's fleet tasks (the former [watchdog-stale:*] operator question, now filed in the fleet-task channel) to the measured fleet. Report-only by construction: a lead reads open tasks on the board's fleet_task queue. Emitted for every run including outcome none and duplicate, so a quiet run is never mistaken for a sweep that did not run. `outcome` carries the verb's own word verbatim - on `refused` the stale_count is NOT a real reading and must never be read as a measured zero. `error: unreadable-summary` when the verb's Summary line could not be parsed, since a zeroed report is indistinguishable from a clean machine."
+    description: "The daemon's stale-row reconcile: `fno agent audit stale-escalate` ran on its 6h floor and reconciled the lane's fleet tasks (the former [watchdog-stale:*] operator question, now filed in the fleet-task channel) to the measured fleet. Report-only by construction: a lead reads open tasks on the board's fleet_task queue. Emitted for every run including outcome none and duplicate, so a quiet run is never mistaken for a sweep that did not run. `outcome` carries the verb's own word verbatim - on `refused` the stale_count is NOT a real reading and must never be read as a measured zero. `error: unreadable-summary` when the verb's Summary line could not be parsed, since a zeroed report is indistinguishable from a clean machine."
     sources: [daemon]
     data:
       required: []
@@ -4584,7 +4584,7 @@ event_types:
 
   - name: control_plane_tick
     retention: telemetry
-    description: "One tick of one control-plane arm (evals, lead_wake, watchdog, pr_watch_merge, active_backlog, auto_continue, stop_hook, notify_watch, reap, retire): what it did, or why it did nothing. The arms readout (`fno agent status`, `fno doctor`) folds these into one row per arm, newest first, red when the newest tick is older than 2x interval_s. Shape owned by crates/fno-agent/src/eval/tick_ledger.rs."
+    description: "One tick of one control-plane arm (evals, lead_wake, watchdog, pr_watch_merge, active_backlog, auto_continue, stop_hook, notify_watch, reap, retire): what it did, or why it did nothing. The arms readout (`fno agent session status`, `fno doctor`) folds these into one row per arm, newest first, red when the newest tick is older than 2x interval_s. Shape owned by crates/fno-agent/src/eval/tick_ledger.rs."
     sources: [daemon, loop, hook, test, pr-heal]
     data:
       required: [arm, scheduler, acted, interval_s]
@@ -4991,7 +4991,7 @@ event_types:
     consumers: [operator]
 
   - name: operator_question
-    description: "An agent asked the operator something and needs an answer to proceed. Captured AT ASK TIME rather than derived later from transcript shape: session_truth classifies from the tail (records[-1]), so a question survives only while it is the last assistant turn, and in a mail-driven mesh where fno agent mail send injects user-shaped text the agent answers the mail and its own earlier question stops existing for the detector. A fact recorded when it is true does not evaporate. Deliberately NOT a carveout --kind question: the word is wrong for a question, and routing questions through that verb would raise carve-out volume, which is the thing the last-resort rewrite exists to lower. Folded by `fno inbox outstanding` and rendered in the SessionStart block; read unchanged by the `crates/fno-agent/src/backlog/needs.rs` fold arm that maps this to NeedKind::Decision in the mux needs-me queue."
+    description: "An agent asked the operator something and needs an answer to proceed. Captured AT ASK TIME rather than derived later from transcript shape: session_truth classifies from the tail (records[-1]), so a question survives only while it is the last assistant turn, and in a mail-driven mesh where fno mail send injects user-shaped text the agent answers the mail and its own earlier question stops existing for the detector. A fact recorded when it is true does not evaporate. Deliberately NOT a carveout --kind question: the word is wrong for a question, and routing questions through that verb would raise carve-out volume, which is the thing the last-resort rewrite exists to lower. Folded by `fno inbox outstanding` and rendered in the SessionStart block; read unchanged by the `crates/fno-agent/src/backlog/needs.rs` fold arm that maps this to NeedKind::Decision in the mux needs-me queue."
     sources: [target, hook, subagent, daemon, test]
     data:
       required: [question_id, question]
@@ -5560,7 +5560,7 @@ event_types:
 
   - name: agent_raw_inject
     retention: durable
-    description: "Provenance record for an UNWRAPPED injection: a payload delivered to a live session without the <fno_mail> envelope, so the transcript no longer carries the agent-authored marker. Emitted at the transport (the mail-inject binary and the mux pane send), keyed on 'payload does not start with <fno_mail', so it covers fno agent mail send --raw, a direct fno-agent mail-inject, and any future caller. Moves greppability property from the transcript to the ledger: an unwrapped injection has no envelope to grep, so this event is the audit trail. Best-effort; an events-write failure never breaks an injection."
+    description: "Provenance record for an UNWRAPPED injection: a payload delivered to a live session without the <fno_mail> envelope, so the transcript no longer carries the agent-authored marker. Emitted at the transport (the mail-inject binary and the mux pane send), keyed on 'payload does not start with <fno_mail', so it covers fno mail send --raw, a direct fno-agent mail-inject, and any future caller. Moves greppability property from the transcript to the ledger: an unwrapped injection has no envelope to grep, so this event is the audit trail. Best-effort; an events-write failure never breaks an injection."
     sources: [daemon]
     data:
       required: [target_session, payload, harness, lane]
@@ -7586,7 +7586,7 @@ event_types:
           description: "Idle or open age in seconds; null when unmeasured."
 
   - name: stranded_sweep
-    description: "The three-way stranded-worktree classifier (git+graph+fleet join) recorded a STRANDED recovery act or a fail-open UNKNOWN row. STRANDED rows carry the push/backlog acts already taken; UNKNOWN rows carry only this event - report, never reap, and a row this cannot positively close is reported but never acted on."
+    description: "The three-way stranded-worktree classifier (git+graph+fleet join) kept a STRANDED head under a local ref, or recorded a fail-open UNKNOWN row. Nothing here reaches a remote. STRANDED rows carry the acts already taken; UNKNOWN rows carry only this event - report, never reap, and a row this cannot positively close is reported but never acted on."
     sources: [daemon]
     data:
       required: [path, class, unpushed]
@@ -7596,7 +7596,7 @@ event_types:
           description: "The worktree's absolute path."
         branch:
           type: [string, "null"]
-          description: "The worktree's branch, or the recovery branch a STRANDED push created; null for a detached UNKNOWN row."
+          description: "The worktree's branch; null for a detached row."
         class:
           type: string
           description: "STRANDED | UNKNOWN."
@@ -7608,7 +7608,7 @@ event_types:
           description: "The HEAD sha at classification time, when known."
         acts:
           type: array
-          description: "The acts already taken for this row (push, event_emit), in order; empty for UNKNOWN."
+          description: "The acts already taken for this row (local_ref; before 2026-12-24 also push), in order; empty for UNKNOWN."
         node:
           type: [string, "null"]
           description: "The resolved backlog node id for this worktree, when one resolved; null for an UNKNOWN row whose node never resolved."
@@ -7789,7 +7789,7 @@ event_types:
         failing_checks:
           type: array
           description: "The workflow names that read red; empty on a green row."
-    consumers: [fno agent feed]
+    consumers: [fno agent fleet feed]
 
   - name: failover_exhausted
     description: "Every link of a node's fallback chain has been tried or is itself known exhausted, so nothing was spawned. The terminal of the re-dispatch walk: a chain that ends is a bounded stop, a chain that loops is a worse failure."
@@ -8025,7 +8025,7 @@ event_types:
           description: "Git ref under test; absent/null for a retrospective sweep against HEAD, present for a replay batch."
 
   - name: loop_tick
-    description: "A standing loop (substrate) ran one tick. The proposer is the first live loop to emit this; fno do loops ls reads it for the last-tick column. Emitted whether or not the tick did anything (paused / no-work ticks still record)."
+    description: "A standing loop (substrate) ran one tick. The proposer is the first live loop to emit this; fno agent loop control ls reads it for the last-tick column. Emitted whether or not the tick did anything (paused / no-work ticks still record)."
     sources: [skill_diff, test]
     data:
       required: [name]
@@ -8442,7 +8442,7 @@ event_types:
           type: string
 
   - name: fno_update_started
-    description: "`fno doctor update` acquired the machine-global install claim and began. The first fact of an update: a lead no longer learns an update is running only by watching the command itself."
+    description: "`fno update` acquired the machine-global install claim and began. The first fact of an update: a lead no longer learns an update is running only by watching the command itself."
     sources: [python]
     data:
       required: [new_rev]
@@ -8473,7 +8473,7 @@ event_types:
     consumers: [operator, fno doctor]
 
   - name: fno_update_installed
-    description: "The installer exited 0 and the new rev marker landed. The terminal success fact a lead polls `fno doctor update --status` for."
+    description: "The installer exited 0 and the new rev marker landed. The terminal success fact a lead polls `fno update --status` for."
     sources: [python]
     data:
       required: [new_rev]

@@ -5,6 +5,7 @@
 //! (`list_decisions`) and the open-question fold (`read_open_questions`) and
 //! works only on rows handed to it.
 
+use crate::backlog::install_hold;
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::decision_index;
 use serde::{Deserialize, Serialize};
@@ -76,14 +77,14 @@ enum MatchRequest {
     Archive(RecordDoorRequest),
     #[serde(rename = "scope-split")]
     ScopeSplit(ScopeSplitRequest),
-    /// The decisions listing read: `argv` is the `fno backlog decisions`
+    /// The decisions listing read: `argv` is the `fno inbox decisions`
     /// command line. The door owns stdout and the exit code (0 answered,
     /// 1 unreadable index, 2 usage), like `record` and `retract`.
     #[serde(rename = "decisions")]
     Decisions(RecordDoorRequest),
     /// The decide record command, ported from `_record` + `record_decision`
     /// (cli/src/fno/decide/cli.py + decide/__init__.py, deleted): `argv` is
-    /// the `fno inbox decide` / `fno backlog decide` command line. Same
+    /// the `fno inbox decide` command line. Same
     /// ownership as `record`: the door owns stdout (the decision id) and the
     /// exit code (0 recorded, 1 failed write, 2 bad flag value, 3 refused).
     #[serde(rename = "decide")]
@@ -530,7 +531,7 @@ fn law_answer_with(req: &LawRequest, near: Vec<String>) -> LawAnswer {
         let q100 = one_line(&q.question, 100);
         let line = match q.session_id.as_deref().or(q.asker.as_deref()) {
             Some(to) => format!(
-                "decision: {law_id} may answer open {qid}{ident}: \"{q100}\" If it does, tell the asker: fno agent mail send {to} \"Decision {law_id} may answer your question {qid}. Read it: fno inbox decisions {law_id}. If it answers you, act on it and withdraw {qid}.\"",
+                "decision: {law_id} may answer open {qid}{ident}: \"{q100}\" If it does, tell the asker: fno mail send {to} \"Decision {law_id} may answer your question {qid}. Read it: fno inbox decisions {law_id}. If it answers you, act on it and withdraw {qid}.\"",
                 law_id = law_id,
                 qid = q.id,
                 ident = ident,
@@ -764,7 +765,7 @@ fn render_read_receipt(damaged: usize, unread: &[String]) -> String {
     text
 }
 
-/// `- <id> (<subject>): fno backlog decisions <id>`, cut from a full stage
+/// `- <id> (<subject>): fno inbox decisions <id>`, cut from a full stage
 /// line at its first `): `. Laws the 2000-byte cap could not summarize still
 /// get a line matching the validator's `- <id> (<subject>):` shape.
 fn short_law_line(full: &str) -> Option<String> {
@@ -772,7 +773,7 @@ fn short_law_line(full: &str) -> Option<String> {
     let cut = rest.find("): ")?;
     let head = &rest[..cut];
     let id = head.split(" (").next()?;
-    Some(format!("- {head}): fno backlog decisions {id}"))
+    Some(format!("- {head}): fno inbox decisions {id}"))
 }
 
 /// The stage answer, backed by `crate::rules::decide` on a skill event. A
@@ -840,7 +841,7 @@ fn stage_answer(req: StageRequest) -> Value {
         Err(reason) => {
             unread.push(format!("the decision index ({reason})"));
             let text = format!(
-                "The decision index could not be read ({reason}), so the rulings that govern this {stage_name} are unknown. Run fno backlog decisions --lane user --state live before you act on {stage_name} policy.\n{}",
+                "The decision index could not be read ({reason}), so the rulings that govern this {stage_name} are unknown. Run fno inbox decisions --lane user --state live before you act on {stage_name} policy.\n{}",
                 render_read_receipt(0, &unread)
             );
             return json!({
@@ -2071,7 +2072,7 @@ fn no_conflict_refusal(subject: &str, scope: &str, missing_store: bool) -> Strin
 /// graph anchor, no JSONL, no journal side-store. Absence proves the
 /// subject carries no live law; a present-but-unreadable store proves
 /// nothing and skips the gate.
-fn decision_store_absent() -> bool {
+pub(crate) fn decision_store_absent() -> bool {
     let jsonl = decision_index::default_state_path("decisions.jsonl");
     !(crate::backlog::database_path(&crate::graph_get::default_graph_path()).exists()
         || jsonl.exists()
@@ -2138,7 +2139,7 @@ fn record_door_preflight(args: &[String], stdin_text: &str) -> Result<(RecordDoo
     // The decision text: positional, a file, or stdin ('-').
     let decision: String = match door.decision_file.as_deref() {
         // '-' reads the CALLER's stdin, which the transport (the `fno inbox
-        // law set` shim) carried in the request's stdin field.
+        // decisions set` shim) carried in the request's stdin field.
         Some("-") => stdin_text.to_string(),
         Some(path) => match std::fs::read_to_string(path) {
             Ok(text) => text,
@@ -2175,6 +2176,10 @@ fn record_door_preflight(args: &[String], stdin_text: &str) -> Result<(RecordDoo
 /// sweep. `authority` is the RESOLVED caller lane (chat_attested | operator).
 pub(crate) fn record_door_write(door: RecordDoor, decision: String, caller: &Caller) -> i32 {
     let authority = caller.authority.as_str();
+    // This door states no end, and an install hold needs one.
+    if let Some(message) = install_hold::record_refusal(&door.subject, Some(authority), None) {
+        return door_refuse(&message);
+    }
     let graduation =
         match graduation_or_guidance(door.graduation.as_deref(), door.graduation_ref.as_deref()) {
             Ok(g) => g,
@@ -2380,6 +2385,9 @@ pub(crate) fn record_door_write(door: RecordDoor, decision: String, caller: &Cal
                  decision index. Run `fno backlog decide-reindex` before retrying."
             ));
         };
+        if let Some(message) = install_hold::retire_refusal(&row, || authority == "operator") {
+            return door_refuse(&message);
+        }
         if decision_index::is_law(&row) && authority != "operator" && authority != "chat_attested" {
             return door_refuse(&format!(
                 "agent {decided_by} cannot record under superuser authority"
@@ -2536,7 +2544,7 @@ pub(crate) fn record_door_write(door: RecordDoor, decision: String, caller: &Cal
         eprintln!(
             "decide: recorded {shown}, but the node projection is not \
              ported to the record door yet; the decision is durable and \
-             recoverable with `fno backlog decisions`."
+             recoverable with `fno inbox decisions`."
         );
     }
     println!("{shown}");
@@ -2810,6 +2818,13 @@ fn run_retract_labeled(label: &str, usage: &str, argv: &[String], law_only: bool
         Ok(t) => t,
         Err(message) => return door_refuse(&message),
     };
+    let lead_or_user = || {
+        caller.authority == "operator"
+            || crate::decide_door::ambient_role_covers(&caller.decided_by, install_hold::SUBJECT)
+    };
+    if let Some(message) = install_hold::retire_refusal(&target, lead_or_user) {
+        return door_refuse(&message);
+    }
     if let Err(message) = chat_quote_gate(&target, &caller.authority, &door.quote) {
         return door_refuse(&message);
     }
@@ -3423,7 +3438,7 @@ pub fn run_law_match(args: &[String]) -> i32 {
 }
 
 /// The request parser and dispatcher over an in-memory request. The `fno
-/// inbox law` commands on the fno front call this with their own text; the
+/// inbox decisions` commands on the fno front call this with their own text; the
 /// record arm owns stdout (the decision id) and returns the door's exit
 /// code, every other arm prints one JSON answer and exits 0.
 pub fn run_law_match_str(input: &str) -> i32 {

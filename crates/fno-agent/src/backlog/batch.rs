@@ -629,7 +629,7 @@ fn prepare_start(_node_id: &str, domain: &str, repo: &str, root: &Path) -> Value
     // project refuses and degrades to solo below, never launches on canonical.
     let mut cmd = vec![crate::scrape::fno_bin().to_string_lossy().into_owned()];
     cmd.extend([
-        "agents".to_string(),
+        "agent".to_string(),
         "workspace".to_string(),
         "worktree".to_string(),
         "ensure".to_string(),

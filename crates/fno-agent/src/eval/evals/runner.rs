@@ -973,7 +973,7 @@ fn spawn_argv(
     prompt: &str,
     harness_flags: &[String],
 ) -> Vec<String> {
-    let mut argv: Vec<String> = ["agents", "spawn"].iter().map(|s| s.to_string()).collect();
+    let mut argv: Vec<String> = ["agent", "spawn"].iter().map(|s| s.to_string()).collect();
     argv.push("--name".into());
     argv.push(name.into());
     argv.push("--once".into());

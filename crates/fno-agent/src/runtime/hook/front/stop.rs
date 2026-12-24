@@ -561,7 +561,7 @@ fn probe_live(transcript: &Path, session: &str, cwd: &Path) -> (String, i32) {
     }
 }
 
-/// `fno agent internal registry-json`, read in process.
+/// `fno agent internal registry json`, read in process.
 fn read_registry() -> Option<Vec<AgentRow>> {
     let home = crate::paths::AgentsHome::from_env();
     let rows = crate::client_commands::load_registry_entries(&home.registry_json()).ok()?;
@@ -888,15 +888,15 @@ fn compact_text(out: &str) -> String {
     let ask = "ask your operator to type /compact <brief-path> at your prompt, and say in one line what to preserve";
     if out.starts_with("injectable:") {
         format!(
-            "/compact is a REPL built-in your Skill tool cannot call, and this session HAS an injection path (measured just now: {out}), so fire it at your own prompt line: fno agent mail send '/compact <brief-path>' --to-self --raw   (the leading slash is load-bearing, and the brief path matters: a bare /compact at exhausted context has no headroom left to summarize). A path is not a landing - if the receipt comes back unconfirmed, read your own prompt before assuming either way, and never re-send."
+            "/compact is a REPL built-in your Skill tool cannot call, and this session HAS an injection path (measured just now: {out}), so fire it at your own prompt line: fno mail send '/compact <brief-path>' --to-self --raw   (the leading slash is load-bearing, and the brief path matters: a bare /compact at exhausted context has no headroom left to summarize). A path is not a landing - if the receipt comes back unconfirmed, read your own prompt before assuming either way, and never re-send."
         )
     } else if out.starts_with("not-injectable:") {
         format!(
-            "/compact is a REPL built-in your Skill tool cannot call, and this session has NO injection path: 'fno agent mail send /compact --to-self --raw --check' answered {out}. That means no registry row, a non-keystroke lane, a guarded mux pane (which refuses a mid-turn recipient, and you are mid-turn), or no control socket to write into. It is NOT a claim that you are dead. You cannot fire the command yourself, so {ask}. On whether /fno-me would help: it adds the registry row this check needs FIRST, and nothing else - it creates no daemon roster entry and no control socket - so it flips this answer only for a session that already had those and merely lacked a row. Read the reason above rather than guessing which case you are."
+            "/compact is a REPL built-in your Skill tool cannot call, and this session has NO injection path: 'fno mail send /compact --to-self --raw --check' answered {out}. That means no registry row, a non-keystroke lane, a guarded mux pane (which refuses a mid-turn recipient, and you are mid-turn), or no control socket to write into. It is NOT a claim that you are dead. You cannot fire the command yourself, so {ask}. On whether /fno-me would help: it adds the registry row this check needs FIRST, and nothing else - it creates no daemon roster entry and no control socket - so it flips this answer only for a session that already had those and merely lacked a row. Read the reason above rather than guessing which case you are."
         )
     } else {
         format!(
-            "/compact is a REPL built-in your Skill tool cannot call, and whether you can inject it at your own prompt line could not be measured here (the check did not run, or timed out), so this nudge will not claim you have a path. Either {ask}, or check for yourself with 'fno agent mail send /compact --to-self --raw --check' and fire it if that says injectable."
+            "/compact is a REPL built-in your Skill tool cannot call, and whether you can inject it at your own prompt line could not be measured here (the check did not run, or timed out), so this nudge will not claim you have a path. Either {ask}, or check for yourself with 'fno mail send /compact --to-self --raw --check' and fire it if that says injectable."
         )
     }
 }
@@ -1016,7 +1016,7 @@ fn session_reason(
 
 fn orphan_reason(scope: &str, b: &Buckets) -> String {
     format!(
-        "You hold the team over {scope}. The served liveness word from 'fno agent internal registry-json' says {} worker(s) you spawned are still alive ({}). Linked count: {}. {} spawned worker row(s) have unresolved liveness ({}); a broken reader never clears this guard, so they count on their own and stay out of the linked obligation above. {} active worker row(s) have no spawned_by link ({}); ownership unknown, so they cannot be excluded from this team's obligations. {} unlinked worker row(s) also have unresolved liveness ({}); same reason, they count on their own. A lead that spawns workers cannot be a pure pass: stepping down now leaves them with nobody to mail when they reach review. Pick one and act, then this stops: (1) stay as team through the wave with 'fno agent hq chart shape team'; (2) hand the team to a successor by spawning it over your own scope, which vacates yours in the same atomic write - 'fno agent spawn -k \"{scope}\" \"<seed prompt>\"'; (3) record that these workers are review-orphaned with 'fno backlog carveout add -k deferred --scope {scope} \"...\"' and they fall back to advisory self-review. Check 'fno agent internal registry-json' for spawned_by_session null to close the ownership gap.",
+        "You hold the team over {scope}. The served liveness word from 'fno agent internal registry json' says {} worker(s) you spawned are still alive ({}). Linked count: {}. {} spawned worker row(s) have unresolved liveness ({}); a broken reader never clears this guard, so they count on their own and stay out of the linked obligation above. {} active worker row(s) have no spawned_by link ({}); ownership unknown, so they cannot be excluded from this team's obligations. {} unlinked worker row(s) also have unresolved liveness ({}); same reason, they count on their own. A lead that spawns workers cannot be a pure pass: stepping down now leaves them with nobody to mail when they reach review. Pick one and act, then this stops: (1) stay as team through the wave with 'fno agent hq chart shape team'; (2) hand the team to a successor by spawning it over your own scope, which vacates yours in the same atomic write - 'fno agent spawn -k \"{scope}\" \"<seed prompt>\"'; (3) record that these workers are review-orphaned with 'fno backlog carveout add -k deferred --scope {scope} \"...\"' and they fall back to advisory self-review. Check 'fno agent internal registry json' for spawned_by_session null to close the ownership gap.",
         b.linked.count(),
         b.linked.or_none(),
         b.linked.count(),
@@ -1342,7 +1342,7 @@ fn operator_capture_nudge(args: &[String]) -> i32 {
     // A failed read is not silence.
     if rc != 0 {
         crate::hook::emit_line(&format!(
-            "## Operator capture\n\ncould not be read ({}). Run `fno inbox operator status` directly.",
+            "## Operator capture\n\ncould not be read ({}). Run `fno inbox user status` directly.",
             failure.borrow()
         ));
         return 0;
@@ -1380,7 +1380,7 @@ fn operator_capture_text(payload: &str) -> Option<String> {
     }
     let Some(p) = objs.iter().find(|o| o.contains_key("depth")) else {
         return (!objs.is_empty()).then(|| {
-            "## Operator capture\n\nread returned a JSON object with no depth key; run `fno inbox operator status` directly.".to_string()
+            "## Operator capture\n\nread returned a JSON object with no depth key; run `fno inbox user status` directly.".to_string()
         });
     };
     #[derive(Deserialize, Default)]
@@ -1428,7 +1428,7 @@ fn operator_capture_text(payload: &str) -> Option<String> {
             parts.join(", ")
         ));
     }
-    text.push_str("\nDisposition each before the tick ends: record with `fno backlog idea --audience internal --why ... --done-means ... --source-kind operator_request`, `fno backlog capture add`, or `fno inbox decide \"<subject>\" \"<decision>\" --audience internal --why \"<why>\"` (the law door `fno inbox decisions set` records only when the ruling retires a live law), then `fno inbox operator ack <turn-id> --outcome law:<id>|capture:<fu-id>|node:<id>|nothing`.");
+    text.push_str("\nDisposition each before the tick ends: record with `fno backlog idea --audience internal --why ... --done-means ... --source-kind operator_request`, `fno backlog capture add`, or `fno inbox decide \"<subject>\" \"<decision>\" --audience internal --why \"<why>\"` (the law door `fno inbox decisions set` records only when the ruling retires a live law), then `fno inbox user ack <turn-id> --outcome law:<id>|capture:<fu-id>|node:<id>|nothing`.");
     if !excerpt.is_empty() {
         text.push_str(&format!("\n\nOldest: {excerpt}"));
     }

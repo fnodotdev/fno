@@ -91,6 +91,7 @@ pub mod pr_steward;
 pub mod pr_verify;
 pub mod pr_watch;
 pub mod pr_worktree;
+pub(crate) mod predecessor;
 pub(crate) mod preflight_line;
 pub(crate) mod probe_root;
 pub mod publish_review;
@@ -139,5 +140,6 @@ pub mod trust_store;
 pub mod verify_advise;
 pub mod verify_evidence;
 pub(crate) mod wake_context;
+pub(crate) mod wip_stage;
 
 mod merge_reads;

@@ -1,6 +1,6 @@
 # Backlog current state, bounded prose, and the note history journal
 
-Every node carries ONE `current_state` object next to its `details`: `{body, revision, updated_at, source_session_id, source_harness}`, plus a thread of note rows. `fno backlog note <id> <text>` APPENDS a comment row to the thread (one feed, oldest first, stamped with the writer's session identity) and leaves `current_state` alone. The thread is the live reading: `fno backlog note comment <id> --list` renders it oldest first. The journal keeps every pre-image, and the first append rides the node's journal into the thread. The hot row stays bounded and no history is lost.
+Every node carries ONE `current_state` object next to its `details`: `{body, revision, updated_at, source_session_id, source_harness}`, plus a thread of note rows. `fno backlog note <id> <text>` APPENDS a comment row to the thread (one feed, oldest first, stamped with the writer's session identity) and leaves `current_state` alone. The thread is the live reading: `fno backlog comment <id> --list` renders it oldest first. The journal keeps every pre-image, and the first append rides the node's journal into the thread. The hot row stays bounded and no history is lost.
 
 Owner: `crates/fno-agent/src/backlog/node_state.rs` (policy), `note_history.rs` (journal), `note_migrate.rs` (inventory, migration, readback). The public writer is `fno backlog note`. The public reader is `fno backlog notes history <id>`. The public command, recipient selection, and write operation live in `crates/fno-agent/src/backlog/note_public.rs` and `crates/fno-agent/src/backlog/note_cli.rs`. The history reader lives in `crates/fno-agent/src/backlog/note_history.rs`.
 
@@ -28,4 +28,4 @@ Re-running the same manifest is idempotent. Already-migrated rows count as `unch
 
 ## Compatibility
 
-The canonical command vocabulary (11 groups) is defined once in `crates/fno-agent/src/backlog/commands.rs` and mirrored in `scripts/ci/command-collapse-map.tsv`. Legacy spellings keep working during the compatibility window. The `annotate` spellings refuse and name `note --blocking`. The final 11-group-only catalog lands after the note storage merge and compatibility removal.
+The command vocabulary is defined once in `crates/fno-agent/src/backlog/commands.rs`. Type the one-word form, such as `fno backlog done <id>`. The two-word form, such as `fno backlog move done`, still runs and goes away later. The `annotate` spellings refuse and name `note --blocking`.

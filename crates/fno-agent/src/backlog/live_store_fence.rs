@@ -73,7 +73,7 @@ fn refusal(exe: Option<&Path>, home: Option<&Path>, store: &Path) -> Result<(), 
     Err(format!(
         "refusing to open the live store {} from a feature-worktree build ({}, worktree {}): \
          this build's store code would run its open-time schema and import steps on the \
-         operator's store. Run the deployed binary (fno doctor update), or point this checkout \
+         operator's store. Run the deployed binary (fno update), or point this checkout \
          at its own store.",
         store.display(),
         exe.display(),

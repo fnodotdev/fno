@@ -24,7 +24,7 @@ use std::path::PathBuf;
 /// nothing for rows already on disk. This runs the same probe later instead,
 /// bounded to rows that still need it (a live pid, a mux ref, no session id
 /// yet -- a handful of rows, never the full registry), and NEVER from a
-/// render path: `fno agent list --json` already shells one Python
+/// render path: `fno agent session list --json` already shells one Python
 /// subprocess per row and is not getting a second.
 ///
 /// `probe` is injected so this is testable without shelling out.

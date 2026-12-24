@@ -105,8 +105,7 @@ fn every_verdict_equals_the_python_oracle() {
             pr_state_for: &pr_state_for,
             commit_count: &commit_count,
         };
-        let silence = env.get("silence").and_then(Value::as_f64);
-        let out = verdicts(&rows, &seams, now, None, silence);
+        let out = verdicts(&rows, &seams, now, None);
         let actual = serde_json::to_value(&out[0]).expect("verdict serializes");
         assert_eq!(actual, case["verdict"], "case {name}");
     }
@@ -163,7 +162,7 @@ fn stranded_verdict(agent: &str, age: f64, text: &str, flagged: bool, in_quorum:
         commit_count: &commit_count,
     };
     let outages = in_quorum.then(|| json!({"breakers": [{"row_ids": ["s-x"]}]}));
-    verdicts(&[row], &seams, now, outages.as_ref(), None)
+    verdicts(&[row], &seams, now, outages.as_ref())
         .first()
         .map(|verdict| verdict.verdict.clone())
         .unwrap_or_default()

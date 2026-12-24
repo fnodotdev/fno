@@ -4,7 +4,7 @@ A phone on the same tailnet as your Mac can read the fleet: which agents run, th
 
 The [remote gateway](remote-gateway.md) replaces this door for new devices: it also carries mux sessions, chat and HQ, and `fno config remote` sets it up. The door keeps answering the phones it paired.
 
-Three rulings govern this page. D2503 picks Noise IK through `snow`, QR pairing and the allow list. D2513 picks the tailnet and no relay. D2524 repeats the allow list. `fno backlog decisions` prints each one.
+Three rulings govern this page. D2503 picks Noise IK through `snow`, QR pairing and the allow list. D2513 picks the tailnet and no relay. D2524 repeats the allow list. `fno inbox decisions` prints each one.
 
 ## Manage a door you already run
 

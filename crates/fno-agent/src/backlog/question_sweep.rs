@@ -132,7 +132,7 @@ pub(crate) struct RungFacts {
     /// question id, or `subject:<subject>` for a subject that is no node id
     /// -> the live decision that answers it.
     pub decided: std::collections::BTreeMap<String, (String, String)>,
-    pub raw: String,
+    pub raw: std::sync::Arc<str>,
 }
 
 impl RungFacts {
@@ -200,7 +200,11 @@ pub(crate) fn read_closed_rung_facts(cwd: &Path, home: &AgentsHome) -> RungFacts
 }
 
 /// Join the raw journals, the probe readings and the live decisions.
-pub(crate) fn with_answers(mut facts: RungFacts, raw: String, home: &AgentsHome) -> RungFacts {
+pub(crate) fn with_answers(
+    mut facts: RungFacts,
+    raw: std::sync::Arc<str>,
+    home: &AgentsHome,
+) -> RungFacts {
     facts.raw = raw;
     facts.probes = crate::question_probe::cache_path_for(home)
         .map(|path| crate::question_probe::load_cache(&path))
@@ -354,7 +358,7 @@ fn fno_dir_of(home: &AgentsHome) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".fno"))
 }
 
-pub(crate) fn journals_raw(fno_dir: &Path, cwd: &Path) -> String {
+pub(crate) fn journals_raw(fno_dir: &Path, cwd: &Path) -> std::sync::Arc<str> {
     crate::needs::question_journals_raw(&crate::needs::question_journals(fno_dir, cwd))
 }
 /// Move each held question to its node's lead and wake that lead. A row whose
@@ -474,8 +478,9 @@ pub(crate) fn not_ready_asks(raw: &str) -> Vec<(String, String, String, Vec<Stri
 
 /// Mail the asker of each not-ready ask once with the fields it lacks. The
 /// ask stays open; `question-sent-back.json` records each id a send reached or
-/// whose asker is gone, so a later sweep never repeats the message. A send
-/// that failed any other way, such as a timeout, is tried on the next sweep.
+/// whose asker is gone, so a later sweep never repeats the message. NOT LANDED
+/// counts as sent: that exit means the copy is saved in the asker's mailbox. A
+/// send that saved nothing, or timed out, is tried on the next sweep.
 fn send_back_not_ready_asks(
     home: &AgentsHome,
     emitter: &crate::events::EventEmitter,
@@ -511,7 +516,7 @@ It stays open. Re-ask with every field filled: fno inbox outstanding ask.",
             "fno/questions".to_string(),
         ];
         match (ladder.mail)(&argv) {
-            0 => sent.push(qid.clone()),
+            0 | crate::mail_receipt::NOT_LANDED_EXIT => sent.push(qid.clone()),
             crate::mail_arm::UNKNOWN_HANDLE_EXIT => asker_gone.push(qid.clone()),
             _ => continue,
         }

@@ -42,7 +42,7 @@ const BACKSTOP_GRACE_S: f64 = 10.0;
 /// its whole cost inside one 150s slice and starves every phase after sweep.
 const MIN_REPOLL_TICKS: i64 = 2;
 
-pub(super) fn phase_cap(name: &str, merge_cap: f64) -> Option<f64> {
+fn phase_cap(name: &str, merge_cap: f64) -> Option<f64> {
     Some(match name {
         "settings" => 10.0,
         "sweep" => SWEEP_CAP_S,
@@ -1245,8 +1245,8 @@ fn merge_cut_token(counts: &QueueCounts) -> Option<&'static str> {
     (handled > 0).then_some("progressing")
 }
 
-/// Report, never reap: only STRANDED rows get pushed and filed; only UNKNOWN
-/// rows get recorded. The sweep always feeds the board's provenance cache;
+/// Report, never reap and never push: only STRANDED rows get a local ref; only
+/// UNKNOWN rows get recorded. The sweep always feeds the board's provenance cache;
 /// the lane's arming decides only whether it acts.
 fn phase_stranded(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
     clock::set_phase("stranded");
@@ -1487,9 +1487,10 @@ fn phase_watchdog(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
         int("recoverable_applied"),
         int("recoverable_remaining"),
     );
-    println!("watchdog report: {counts} acted={acted} recoverable_applied={applied} recoverable_remaining={remaining}");
+    let steps = text("steps");
+    println!("watchdog report: {counts} acted={acted} recoverable_applied={applied} recoverable_remaining={remaining} {steps}");
     let detail =
-        format!("{counts} recoverable_applied={applied} recoverable_remaining={remaining}");
+        format!("{counts} recoverable_applied={applied} recoverable_remaining={remaining} {steps}");
     t.live
         .emitter
         .row("watchdog", interval, acted, None, Some(&detail));

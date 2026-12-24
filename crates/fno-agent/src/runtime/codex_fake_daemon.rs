@@ -85,6 +85,11 @@ pub struct Behavior {
     pub fail_thread_resume: bool,
     /// Cold threads reject turns until resumed; history exceeds the frame cap.
     pub cold_thread: bool,
+    /// Another client takes the bounded profile off the thread during each turn.
+    pub loses_profile: bool,
+    /// The thread has had no turn, so a resume fails until the thread gets a
+    /// name. The reply then names this profile.
+    pub unsaved: Option<&'static str>,
     pub resume_history_bytes: usize,
     /// The version `initialize` reports in `serverInfo` and
     /// `thread/loaded/list` implies exists. Models the LIVE daemon's version;
@@ -148,6 +153,8 @@ impl Default for Behavior {
             thread_sandbox: None,
             fail_thread_resume: false,
             cold_thread: false,
+            loses_profile: false,
+            unsaved: None,
             resume_history_bytes: 0,
             server_version: "0.149.1-fake".to_string(),
             loaded_ids: vec!["thread-t".to_string()],
@@ -381,6 +388,7 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
     let mut steered = false;
     let mut loaded = !behavior.cold_thread;
     let mut archived = false;
+    let mut saved = behavior.unsaved.is_none();
     loop {
         let due = match (pending.as_ref(), stray) {
             (Some((_, turn_at)), Some(stray_at)) => Some(stray_at.min(*turn_at)),
@@ -478,9 +486,10 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                     }
                     _ => behavior.server_version.clone(),
                 };
-                json!({"id": id, "result": {"serverInfo": {
-                    "name": "codex", "version": version
-                }}})
+                json!({"id": id, "result": {
+                    "serverInfo": {"name": "codex", "version": version},
+                    "userAgent": format!("fake/{version} (fake)"),
+                }})
             }
             Some("initialized") => continue,
             Some("command/exec") => {
@@ -520,10 +529,17 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                 "data": loaded_ids_now(&behavior.loaded_ids, &behavior.thread_id, archived),
                 "nextCursor": null
             }}),
-            Some("thread/read") => json!({"id": id, "result": {"thread": {
-                "id": behavior.thread_id, "cwd": behavior.thread_cwd,
-                "status": {"type": behavior.thread_status}
-            }}}),
+            Some("thread/read") => {
+                let status = if loaded {
+                    behavior.thread_status.as_str()
+                } else {
+                    "notLoaded"
+                };
+                json!({"id": id, "result": {"thread": {
+                    "id": behavior.thread_id, "cwd": behavior.thread_cwd,
+                    "status": {"type": status}
+                }}})
+            }
             Some("thread/archive") => {
                 if behavior.fail_archive {
                     json!({"id": id, "error": {"message": "thread/archive refused"}})
@@ -532,11 +548,25 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                     json!({"id": id, "result": {}})
                 }
             }
+            Some("thread/name/set") => {
+                saved = true;
+                json!({"id": id, "result": {}})
+            }
+            Some("thread/resume") if !saved => json!({"id": id, "error": {
+                "message": format!("no rollout found for thread id {}", behavior.thread_id)
+            }}),
             Some("thread/start") | Some("thread/resume") => {
                 if behavior.fail_thread_resume
                     && msg.get("method").and_then(Value::as_str) == Some("thread/resume")
                 {
                     json!({"id": id, "error": {"message": "thread/resume refused"}})
+                } else if msg.pointer("/params/config/permissions").is_some()
+                    && msg.pointer("/params/config/default_permissions").is_none()
+                {
+                    // The real server takes this frame. It then fails each turn
+                    // after a change of its config file.
+                    json!({"id": id, "error": {"message":
+                        "the config has a profile table but no default_permissions"}})
                 } else {
                     loaded = true;
                     let mut result = json!({
@@ -547,6 +577,14 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                     {
                         result["thread"]["turns"] =
                             json!([{"text": "x".repeat(behavior.resume_history_bytes)}]);
+                    }
+                    let held = behavior.unsaved.map(|profile| json!(profile));
+                    let profile = msg
+                        .pointer("/params/permissions")
+                        .or(msg.pointer("/params/config/default_permissions"))
+                        .or(held.as_ref());
+                    if let (Some(profile), Some(reply)) = (profile, result.as_object_mut()) {
+                        reply.insert("activePermissionProfile".into(), json!({"id": profile}));
                     }
                     if let Some(sandbox) = &behavior.thread_sandbox {
                         result["sandbox"] = sandbox.clone();
@@ -583,6 +621,13 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                 .await
                 .is_err()
                 {
+                    return;
+                }
+                let changed = json!({"method": "thread/settings/updated", "params": {
+                    "threadId": behavior.thread_id,
+                    "threadSettings": {"activePermissionProfile": null},
+                }});
+                if behavior.loses_profile && send(&mut sink, changed).await.is_err() {
                     return;
                 }
                 for seq in 0..behavior.event_frames {

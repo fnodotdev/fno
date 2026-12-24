@@ -3,7 +3,10 @@
 //! staged envelope and its id, so the thread shows one message with a new
 //! state, never a second copy.
 
-use super::engine::{deliver_live, load_and_resolve_target, registered_family1_state};
+use super::engine::{
+    deliver_live, load_and_resolve_target, mail_inject_codex, registered_family1_state,
+};
+use crate::harness::{AsHarness, Harness};
 use fno_mail::state::{newest_state, DeliveryState};
 use serde_json::Value;
 
@@ -33,19 +36,30 @@ pub(crate) fn retry_message(id: &str) -> Result<DeliveryState, String> {
     // A stored body with no header would land headerless, so it is no turn.
     let turn = fno_mail::turn::TurnText::parse(&wrapped)
         .map_err(|e| format!("{id} has no delivered-mail header to retype: {e}"))?;
-    let (_, entry) = load_and_resolve_target(&to, &from).map_err(|(message, _)| message)?;
+    // The staged row carries no harness. The queued one does.
+    let to_codex = rows
+        .iter()
+        .any(|r| field(r, "id") == id && field(r, "to_harness").as_harness() == Harness::Codex);
     let mut reasons = Vec::new();
-    let state = deliver_live(
-        &entry,
-        &turn,
-        &from,
-        None,
-        &mut reasons,
-        &registered_family1_state(&entry),
-    );
+    let (entry, state) = match load_and_resolve_target(&to, &from) {
+        Ok((_, entry)) => {
+            let family1 = registered_family1_state(&entry);
+            let state = deliver_live(&entry, &turn, &from, None, &mut reasons, &family1);
+            (entry, state)
+        }
+        // A codex thread needs no registry row to take its mail.
+        Err(_) if to_codex => {
+            let entry = serde_json::json!({"harness": "codex", "harness_session_id": to});
+            let state = mail_inject_codex(&to, turn.as_str(), Some(&mut reasons), None);
+            (entry, state)
+        }
+        Err((message, _)) => return Err(message),
+    };
     // The ladder can stop with a bare reason while its rungs said more.
     let state = match state {
-        DeliveryState::Failed { reason } if !reasons.is_empty() && !reasons.contains(&reason) => {
+        DeliveryState::Failed { reason }
+            if !reasons.is_empty() && !reasons.iter().any(|said| reason.contains(said)) =>
+        {
             DeliveryState::failed(format!("{reason}; {}", reasons.join("; ")))
         }
         other => other,

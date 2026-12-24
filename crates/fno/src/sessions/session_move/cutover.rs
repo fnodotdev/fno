@@ -73,7 +73,7 @@ pub fn resume_cmd(plan: &MovePlan) -> Cmd {
 /// revive it. The claims moved at handover: releasing them by the shared
 /// holder string would drop the target's.
 pub fn retire_cmd(plan: &MovePlan) -> Cmd {
-    fno_local(&["agents", "session", "rm", &plan.name, "--force"])
+    fno_local(&["agent", "session", "rm", &plan.name, "--force"])
 }
 
 /// The target lists the session live under the same name and id, and its
@@ -129,7 +129,7 @@ pub(super) fn run(plan: &MovePlan, step: Step, shell: &dyn Shell) -> Result<(), 
         Step::StopSource => run_cmd(
             shell,
             step,
-            &fno_local(&["agents", "session", "stop", &plan.name]),
+            &fno_local(&["agent", "session", "stop", &plan.name]),
         )
         .map(drop),
         Step::TargetRow => run_cmds(shell, step, &target_row_cmds(plan)),

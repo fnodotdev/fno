@@ -23,7 +23,7 @@ fn answer(warnings: Value) -> String {
 fn sends(home: &AgentsHome, now: i64, open: &HashSet<u64>, reads: &[Read]) -> (usize, u32) {
     let mail: RefCell<Vec<(String, String)>> = Default::default();
     let mut deliver = |argv: &[String], _: &str| {
-        mail.borrow_mut().push((argv[8].clone(), argv[9].clone()));
+        mail.borrow_mut().push((argv[7].clone(), argv[8].clone()));
         (0, "accepted-new-turn".into(), String::new())
     };
     let phones: RefCell<u32> = Default::default();
@@ -59,7 +59,7 @@ fn sends(home: &AgentsHome, now: i64, open: &HashSet<u64>, reads: &[Read]) -> (u
 }
 
 /// One pass over these reads with a runner that records every command argv
-/// it is handed: mails, phones, and the `fno backlog decide` record calls.
+/// it is handed: mails, phones, and the `fno inbox decide` record calls.
 fn sighted_pass(
     home: &AgentsHome,
     now: i64,
@@ -71,11 +71,11 @@ fn sighted_pass(
     phones: &RefCell<u32>,
 ) {
     let mut deliver = |argv: &[String], _: &str| {
-        if argv.get(1).map(String::as_str) == Some("backlog")
+        if argv.get(1).map(String::as_str) == Some("inbox")
             && argv.get(2).map(String::as_str) == Some("decide")
         {
             decides.borrow_mut().push(argv.to_vec());
-        } else if let (Some(from), Some(to)) = (argv.get(8), argv.get(9)) {
+        } else if let (Some(from), Some(to)) = (argv.get(7), argv.get(8)) {
             mails.borrow_mut().push((from.clone(), to.clone()));
         }
         (0, "accepted-new-turn".into(), String::new())
@@ -105,7 +105,7 @@ fn a_ready_pr_alarms_every_lead_and_the_phone_at_two_hours_and_again_at_six() {
     let leads = vec!["lead-a".to_string(), "lead-b".to_string()];
     let mail: RefCell<Vec<(String, String)>> = Default::default();
     let mut deliver = |argv: &[String], _: &str| {
-        mail.borrow_mut().push((argv[8].clone(), argv[9].clone()));
+        mail.borrow_mut().push((argv[7].clone(), argv[8].clone()));
         (0, "accepted-new-turn".into(), String::new())
     };
     let phoned: RefCell<Vec<String>> = Default::default();
@@ -257,6 +257,57 @@ fn a_pr_that_is_not_green_resets_without_the_full_read() {
 
     let full = read_past_ci(7, ci("green"), || Some((ready(7, "def"), false)));
     assert_eq!(full, Some((ready(7, "def"), false)));
+    a_saved_read_answers_until_the_pr_or_a_hold_changes(&home);
+}
+
+/// A settled read answers from disk, so a restart costs no door read. A new
+/// head, a new `updated_at`, a changed or unread hold, an hour and a damaged
+/// file each read again. An unsettled read is never saved.
+fn a_saved_read_answers_until_the_pr_or_a_hold_changes(home: &AgentsHome) {
+    let path = memo_file(home, "o/r", 7);
+    let at = RAISE_AFTER_MS;
+    let listed = |head: &str, updated: &str| -> Listed {
+        serde_json::from_value(json!({"number": 7, "head": {"sha": head, "ref": "b"},
+            "updated_at": updated, "html_url": "u", "body": null}))
+        .unwrap()
+    };
+    let freeze = |lift: &str| Holds {
+        freeze: Some(lift.into()),
+        ..Holds::default()
+    };
+    // Whether a pass at `now` went to the door.
+    let reads = |now: i64, head: &str, updated: &str, holds: Option<Holds>, settled: bool| {
+        let mut asked = false;
+        let answer = memo_read_with(
+            &path,
+            now,
+            Some(&listed(head, updated)),
+            |_| holds.clone(),
+            || {
+                asked = true;
+                Some((ready(7, head), settled))
+            },
+        );
+        assert_eq!(answer, Some(ready(7, head)));
+        asked
+    };
+    let clear = || Some(Holds::default());
+    assert!(reads(at, "a", "t1", clear(), false));
+    assert!(reads(at, "a", "t1", clear(), true), "unsettled is not kept");
+    assert!(!reads(at + 1, "a", "t1", clear(), true), "a restart");
+    assert!(reads(at, "b", "t1", clear(), true), "a new head");
+    assert!(reads(at, "b", "t2", clear(), true), "a changed PR");
+    assert!(reads(at, "b", "t2", Some(freeze("f1")), true), "a freeze");
+    assert!(!reads(at, "b", "t2", Some(freeze("f1")), true));
+    assert!(reads(at, "b", "t2", clear(), true), "the freeze is lifted");
+    assert!(reads(at, "b", "t2", None, true), "a hold nobody could read");
+    assert!(reads(at, "b", "t2", clear(), true), "and it saved nothing");
+    assert!(reads(at + MEMO_MAX_MS, "b", "t2", clear(), true), "an hour");
+    std::fs::write(&path, "{\"head\": \"b\", \"upd").unwrap();
+    assert!(reads(at, "b", "t2", clear(), true), "a damaged file");
+    assert!(path.exists());
+    sends(home, at, &HashSet::new(), &[]);
+    assert!(!path.exists(), "a closed PR drops its saved read");
 }
 
 /// A PR whose body names a merge hold leaves the open set the way a draft

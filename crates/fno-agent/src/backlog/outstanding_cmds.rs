@@ -676,7 +676,7 @@ fn deliver_answer(
     } else {
         crate::numbers::display(decision_id)
     };
-    let recovery = format!("Decision {did}; recover it via: fno backlog decisions");
+    let recovery = format!("Decision {did}; recover it via: fno inbox decisions");
     if asker.is_empty() {
         return format!(
             "outstanding: {shown} answered; no asker on record (lead escalation), nobody to wake. {recovery}"
@@ -745,7 +745,7 @@ fn deliver_answer(
     let (code, detail) = mail_send_captured(&argv);
     if code != 0 {
         return format!(
-            "outstanding: {shown} answered; delivery failed ({detail}). Retry: fno agent mail send {full_id} \"<the answer>\" --style-exception \"operator answer verbatim\""
+            "outstanding: {shown} answered; delivery failed ({detail}). Retry: fno mail send {full_id} \"<the answer>\" --style-exception \"operator answer verbatim\""
         );
     }
     // The send is accepted by some lane, so the answer reaches the asker
@@ -1281,7 +1281,7 @@ fn mine_list_at(path: &std::path::Path, as_json: bool) -> i32 {
 fn live_law_rows() -> Vec<crate::law_match::LawRow> {
     let argv = vec![
         crate::mail_cli::send_raw::agents_binary(),
-        "backlog".to_string(),
+        "inbox".to_string(),
         "decisions".to_string(),
         "--lane".to_string(),
         "law".to_string(),
@@ -1727,9 +1727,17 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
     let permission_ask = subject
         .as_deref()
         .is_some_and(|s| s.contains(crate::thread_permission::SUBJECT_MARK));
+    let parsed = crate::escalation::parse(&text);
+    // Nobody is told of a blocker with no live lead: the daemon hands it to
+    // the next one.
+    let leads_only = crate::question_ladder::is_machine_blocker(
+        subject.as_deref(),
+        parsed.class.trim(),
+        !options.is_empty() || !parsed.options.is_empty(),
+    );
     let laddered = !template && !permission_ask && crate::question_ladder::ladder_on(&cwd);
     let placed = laddered.then(|| {
-        let class = crate::question_ladder::class_word(&crate::escalation::parse(&text).class);
+        let class = crate::question_ladder::class_word(&parsed.class);
         let session = ident.session_id.as_deref();
         crate::question_ladder::place_class(&cwd, node.as_deref(), session, class)
     });
@@ -1879,7 +1887,7 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
         // board: raise it through the notify table (mux clients first, then
         // the OS toast). A lead-rung ask woke its holder above, and stays
         // off the user's board unless the climb brings it there.
-        if crate::question_ladder::rung_is_user(answer.rung.as_ref()) {
+        if !leads_only && crate::question_ladder::rung_is_user(answer.rung.as_ref()) {
             let mut title = format!("Question {}", crate::numbers::display(qid));
             if let Some(s) = request.subject.as_deref().filter(|s| !s.is_empty()) {
                 title.push_str(": ");

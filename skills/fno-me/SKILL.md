@@ -9,12 +9,13 @@ metadata:
 allowed-tools: Read
 ---
 
+
 # fno-me
 
 Register THIS session in the fno roster so peer sessions can discover and message
 it. A session a human started by hand (not one `fno agent spawn` created) has no
 roster row until you run this. Afterward a peer reaches you with
-`fno agent mail send <your-handle>` - live if you are running, durable-queued and
+`fno mail send <your-handle>` - live if you are running, durable-queued and
 drained at your next SessionStart if not.
 
 Run it, then report the resulting handle back to the user:

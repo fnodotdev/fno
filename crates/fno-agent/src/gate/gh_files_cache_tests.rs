@@ -57,7 +57,7 @@ fn view_reads_memoize_only_while_a_walk_window_is_open() {
         "no walk open: nothing is memoized"
     );
     {
-        let _walk = Window::open(7);
+        let walk = Window::open(7);
         remember(Path::new("/memo-owner"), &args, (true, "[]".into()));
         assert_eq!(
             answer(Path::new("/memo-owner"), &args),
@@ -68,7 +68,27 @@ fn view_reads_memoize_only_while_a_walk_window_is_open() {
             None,
             "files and labels only"
         );
+
+        // The gates of one walk share a page. A merge on another thread of the
+        // same process does not see it, and reads its own.
+        let page = argv(&["api", "repos/o/r/pulls/7/reviews?per_page=100&page=1"]);
+        remember_page(Path::new("/memo-owner"), &page, (true, "[1]".into()));
+        let shared = Some((true, "[1]".to_string()));
+        assert_eq!(answer(Path::new("/memo-owner"), &page), shared);
+        let read = || answer(Path::new("/memo-owner"), &page);
+        std::thread::scope(|scope| {
+            let gate = scope.spawn(|| walk.enter(read)).join().unwrap();
+            assert_eq!(gate, shared);
+            assert_eq!(scope.spawn(read).join().unwrap(), None);
+        });
     }
+    let _later = Window::open(7);
+    let page = argv(&["api", "repos/o/r/pulls/7/reviews?per_page=100&page=1"]);
+    assert_eq!(
+        answer(Path::new("/memo-owner"), &page),
+        None,
+        "the next walk reads the page again"
+    );
     assert_eq!(
         answer(Path::new("/memo-owner"), &args),
         None,

@@ -73,7 +73,7 @@ mod coverage_receipt;
 mod held_refusal;
 mod holds;
 mod person_park;
-pub(crate) use person_park::{park_visitor, PARK_LEASE_MS};
+pub(crate) use person_park::{digest8, park_visitor, PARK_LEASE_MS};
 pub(crate) mod lead_deadline;
 mod lead_decide;
 mod range_tiling;
@@ -209,7 +209,7 @@ use pr_read::{read_pr_info, PrInfo, PrState};
 pub use review_coverage_command::{run_review_coverage, run_review_coverage_capture};
 use review_findings::{
     build_findings_block_reason, demote_unmeasured_coverage, open_findings_from_store,
-    review_journal_text,
+    pr_review_journal_text, review_journal_text,
 };
 pub(crate) use review_findings::{event_lines, event_lines_of};
 pub use review_findings::{unattested_reviewers_scan, UnattestedReviewer};

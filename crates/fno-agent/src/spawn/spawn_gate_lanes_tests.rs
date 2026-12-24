@@ -556,16 +556,16 @@ fn registry_schema_floor_controls_forward_read_and_latches_skew_event() {
     assert_eq!(receipt["min_writer"], min_writer);
     assert_eq!(receipt["writer_rev"], "writer-a");
     assert_eq!(receipt["reader_rev"], env!("FNO_AGENT_GIT_REV"));
-    assert_eq!(receipt["remedy"], "fno doctor update");
+    assert_eq!(receipt["remedy"], "fno update");
     assert!(warnings[0].contains("writer-a"));
     assert!(warnings[0].contains(env!("FNO_AGENT_GIT_REV")));
-    assert!(warnings[0].contains("fno doctor update"));
+    assert!(warnings[0].contains("fno update"));
 
     let err = check_registry_schema(&reg, &mut warnings).unwrap_err();
     let receipt = err.receipt.unwrap();
     assert_eq!(receipt["writer_rev"], "writer-a");
     assert_eq!(receipt["reader_rev"], env!("FNO_AGENT_GIT_REV"));
-    assert_eq!(receipt["remedy"], "fno doctor update");
+    assert_eq!(receipt["remedy"], "fno update");
     let journal = dir.join("floor/events.jsonl");
     let event_rows = crate::events::committed_journal_text(&journal)
         .lines()

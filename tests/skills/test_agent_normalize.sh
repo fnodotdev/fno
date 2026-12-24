@@ -41,7 +41,7 @@ STUB_SLUG="$TMP/stub-slug.sh"; printf '#!/usr/bin/env bash\necho dashless-spawn\
 export NODE_SLUG_RESOLVER="$STUB_EMPTY"
 
 # x-8151/d-450caaeb: family membership is answered by the Rust owner through
-# `fno agent target-family`; with the FAILING fno on PATH below, every real ask
+# `fno agent internal target family`; with the FAILING fno on PATH below, every real ask
 # would refuse the normalize (the loud fail-closed contract). Pin the answer
 # with a stub so the suite exercises normalize's own plumbing. The stub is a
 # FIXTURE table - the grammar itself is cargo-tested in
@@ -72,7 +72,7 @@ export FAMILY_RESOLVER="$STUB_FAMILY"
   && [[ "$("$STUB_FAMILY" "/think x-1")" == "other" ]] \
   || { echo "FAIL: family stub fixture drifted from the owner's table" >&2; exit 1; }
 
-# A dir with a stub `fno` on PATH answers `fno agent capabilities` from this
+# A dir with a stub `fno` on PATH answers `fno agent admit capabilities` from this
 # fixture table (x-3873: the surface read; the packaged table itself is
 # contract-tested in crates/fno-agent), so surface-dependent assertions are
 # deterministic regardless of the installed fno's freshness (x-de43: a stale
@@ -626,7 +626,7 @@ OUT="$(LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 DISPATCH_PROVIDER_RESOLVER="$STUB_EMP
 
 # --- x-3218: node-driven naming delegates to the canonical owner -------------
 # normalize.sh's node branch used to assemble <command>-<node>-<slug> itself. It now
-# calls `fno agent name`, the single owner. Overflow is not reachable HERE (the
+# calls `fno agent registry name`, the single owner. Overflow is not reachable HERE (the
 # tier-1 detector bounds a node id at ~17 chars, so the worst assembly is ~57);
 # what matters at this seam is PARITY - the same name is the spawn dedup token,
 # so two callers disagreeing would double-dispatch a node.

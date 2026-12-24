@@ -5,6 +5,7 @@ use super::verify::*;
 use super::*;
 use crate::backlog::row_facts::RowFacts;
 use crate::harness::{AsHarness, Harness};
+use crate::mail_receipt::PANE_STOPPED;
 
 // ---------------------------------------------------------------------------
 // The name lane (cli.py _name_lane_send)
@@ -503,6 +504,12 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
                 if token_reachable.is_none() {
                     if let Some(lane) = &token_lane {
                         lanes.push(lane.clone());
+                    } else if live_reason
+                        .as_deref()
+                        .is_some_and(crate::codex_inject::thread_waits)
+                    {
+                        // codex has the thread, so the message waits for it.
+                        provider = Some("codex".to_string());
                     } else {
                         release_budget(&reservation);
                         return Ok(NameLane::UnreachableToken);
@@ -531,6 +538,7 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
         }
     }
 
+    let mut pane_stopped = false;
     if args.resolved.is_some() && self_send {
         lanes.push("self-send".to_string());
     } else if staged && args.resolved.is_some() {
@@ -546,7 +554,7 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
                 match fno_mail::turn::TurnText::parse(&wrapped) {
                     Ok(turn) => {
                         let mut reasons: Vec<String> = Vec::new();
-                        let (state, _fallback) = deliver_live_lane(
+                        let (state, note) = deliver_live_lane(
                             &entry,
                             &turn,
                             &sender,
@@ -557,6 +565,7 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
                         );
                         lane_state = state;
                         injected = lane_state.reached();
+                        pane_stopped = injected && note.contains(PANE_STOPPED);
                         if !injected && !reasons.is_empty() {
                             live_reason = Some(reasons.join(";"));
                         }
@@ -606,6 +615,11 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
             crate::identity::canonical_handle(&resolved.session_id)
         ),
         None => String::new(),
+    };
+    let live = if pane_stopped {
+        format!("{live} [{PANE_STOPPED}]")
+    } else {
+        live
     };
     let corr = args
         .reply_to
@@ -741,7 +755,7 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
     let window_tail = crate::mail_receipt::window_clause(owner_ttl_hours(owner));
     let mut hint = String::new();
     if hold_note.is_some() {
-        hint = format!(" `fno agent mail withdraw {msg_id}` retracts it.");
+        hint = format!(" `fno mail admin withdraw {msg_id}` retracts it.");
     }
     if !self_send
         && !bus_only
@@ -849,7 +863,7 @@ pub(super) fn resolve_to_lead_address(
 ) -> Result<(String, String), i32> {
     if let Some(flag) = conflict {
         eprintln!(
-            "error: --to-lead and {flag} are mutually exclusive. Run `fno agent team` and address that handle for the other lane."
+            "error: --to-lead and {flag} are mutually exclusive. Run `fno agent hq` and address that handle for the other lane."
         );
         return Err(2);
     }
@@ -861,12 +875,12 @@ pub(super) fn resolve_to_lead_address(
         (Some(body), None) | (None, Some(body)) => body,
         (Some(_), Some(_)) => {
             eprintln!(
-                "error: --to-lead and a second positional (the message is the only one) are mutually exclusive. Run `fno agent team` and address that handle for the other lane."
+                "error: --to-lead and a second positional (the message is the only one) are mutually exclusive. Run `fno agent hq` and address that handle for the other lane."
             );
             return Err(2);
         }
         (None, None) => {
-            eprintln!("usage: fno agent mail send --to-lead <scope> <message>");
+            eprintln!("usage: fno mail send --to-lead <scope> <message>");
             return Err(2);
         }
     };
@@ -876,14 +890,14 @@ pub(super) fn resolve_to_lead_address(
     })?;
     if holders.is_empty() {
         eprintln!(
-            "--to-lead {} refused: no live row holds this role right now, and nothing was queued. Run `fno agent team` to see who does, or address a specific handle.",
+            "--to-lead {} refused: no live row holds this role right now, and nothing was queued. Run `fno agent hq` to see who does, or address a specific handle.",
             py_repr(scope)
         );
         return Err(16);
     }
     if holders.len() > 1 {
         eprintln!(
-            "--to-lead {} is a split role: {} live rows hold it ({}), so it went to none. Run `fno agent team` and resolve it, or address one by name.",
+            "--to-lead {} is a split role: {} live rows hold it ({}), so it went to none. Run `fno agent hq` and resolve it, or address one by name.",
             py_repr(scope),
             holders.len(),
             holders.join(", ")
@@ -975,7 +989,7 @@ pub(super) fn print_project_demotion(
             )
         );
         if note.is_some() {
-            println!("`fno agent mail withdraw {}` retracts it.", result.msg_id);
+            println!("`fno mail admin withdraw {}` retracts it.", result.msg_id);
         }
         return;
     }
@@ -1534,7 +1548,7 @@ pub(super) fn run_dispatch_then_name_lane(
                     )
                 );
                 if note.is_some() {
-                    println!("`fno agent mail withdraw {}` retracts it.", result.msg_id);
+                    println!("`fno mail admin withdraw {}` retracts it.", result.msg_id);
                 }
                 return 0;
             }

@@ -231,7 +231,7 @@ impl super::Core {
         // One rebind job per resumed member whose registry row
         // carried a native session id: the pane is running, and the row it
         // left behind names the DEAD pane, so mail, pane send, and
-        // `fno agent resume` refuse it until this lands. The jobs run
+        // `fno agent session resume` refuse it until this lands. The jobs run
         // off-loop after the walk (the tail of this fn); the dry run
         // reports nothing and spawns nothing.
         let mut rebind_jobs: Vec<RebindJob> = Vec::new();
@@ -279,7 +279,7 @@ impl super::Core {
             let harness_name = member.harness.clone();
             // a routed codex member refuses before any staging. A pane
             // spawn's only env channel is an argv prefix (visible in ps), so it
-            // cannot carry the route's key; `fno agent resume` is the door
+            // cannot carry the route's key; `fno agent session resume` is the door
             // that restores the route, and the member is marked refused here.
             if harness_name.as_deref().map(Harness::parse) == Some(Harness::Codex) {
                 let row = self.agents.iter().find(|a| {

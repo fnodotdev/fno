@@ -474,7 +474,8 @@ fn run_resume(
         .unwrap_or_default();
     let argv = vec![
         "fno".into(),
-        "agents".into(),
+        "agent".into(),
+        "session".into(),
         "resume".into(),
         sid.clone(),
         "--message".into(),
@@ -482,7 +483,7 @@ fn run_resume(
         "--from-name".into(),
         "fno/questions".into(),
     ];
-    // The offset is the PRE-resume transcript length: `fno agent resume`
+    // The offset is the PRE-resume transcript length: `fno agent session resume`
     // delivers synchronously, so a marker injected before this runner returns
     // must sit after the offset the confirm scan reads from, not before it.
     let pre_len =
@@ -520,7 +521,7 @@ fn delegate_message(state: &ReplyState, item: &AttentionItem) -> String {
         .unwrap_or("<node>");
     format!(
         "The user handed question {id} ({title}), asked by {asker}, to you. Reversible: {rev}. \
-         Decide it yourself and record it with fno backlog decide {node} if it is reversible \
+         Decide it yourself and record it with fno inbox decide {node} if it is reversible \
          (yes or costly); if you judge it irreversible after all, ask the user again with \
          fno inbox outstanding ask --question-file, carrying the same options and naming {id} \
          in the question.",
@@ -542,7 +543,6 @@ fn mail_note(
     };
     let argv = vec![
         "fno".into(),
-        "agents".into(),
         "mail".into(),
         "send".into(),
         asker.clone(),
@@ -573,7 +573,6 @@ fn mail_team(
 ) {
     let argv = vec![
         "fno".into(),
-        "agents".into(),
         "mail".into(),
         "send".into(),
         holder.to_string(),

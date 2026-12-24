@@ -31,7 +31,7 @@ fn two_sweeps_of_an_unchanged_set_send_once() {
     let mail_sends = std::cell::Cell::new(0usize);
     let resume_calls = std::cell::Cell::new(0usize);
     let mut runner: crate::burn_watch::Runner = &mut |argv: &[String], _cwd: &str| {
-        if argv.get(2).is_some_and(|step| step == "mail") {
+        if argv.get(1).is_some_and(|step| step == "mail") {
             mail_sends.set(mail_sends.get() + 1);
             let stdout = format!(
                 "{}\n{}",

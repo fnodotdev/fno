@@ -1307,7 +1307,7 @@ impl PreviewVerdict {
 /// a self-held slot whose one retest is already spent, reads none,
 /// mirroring the merge the effect path takes on the same settle.
 pub fn preview_walk<P: Probes>(probes: &P, request: &Request, facts: &PrFacts) -> PreviewVerdict {
-    preview_walk_with(probes, request, facts, None)
+    preview_walk_with(probes, request, facts, Lanes::default())
 }
 
 /// The lineage and merge-result reads, run by a caller that started them
@@ -1318,16 +1318,24 @@ pub(crate) struct GitReads {
     pub merge_result: ProbeOutcome,
 }
 
-/// A caller's handle on the git lane: called once, at the walk's step (6).
-pub(crate) type GitLane<'a> = Box<dyn FnOnce() -> GitReads + 'a>;
+/// The reads a caller started beside the walk. The walk calls each once, as
+/// late as it can, and a lane left out runs inline.
+#[derive(Default)]
+pub(crate) struct Lanes<'a> {
+    pub git: Option<Box<dyn FnOnce() -> GitReads + 'a>>,
+    pub coverage: Option<Box<dyn FnOnce() -> CoverageAnswer + 'a>>,
+}
 
-/// `preview_walk` with the git lane supplied. None runs both reads inline,
-/// in decide's order.
+/// [`crate::merge_gates::coverage_gate`]'s answer: the blocker, the waiver.
+pub(crate) type CoverageAnswer = (Option<Blocker>, Option<String>);
+
+/// `preview_walk` with its slow lanes supplied. The blocker order is decide's
+/// order, whatever order the answers arrive in.
 pub(crate) fn preview_walk_with<P: Probes>(
     probes: &P,
     request: &Request,
     facts: &PrFacts,
-    git_lane: Option<GitLane<'_>>,
+    lanes: Lanes<'_>,
 ) -> PreviewVerdict {
     let cwd = request.cwd.as_path();
     let mut blockers: Vec<Blocker> = Vec::new();
@@ -1444,31 +1452,9 @@ pub(crate) fn preview_walk_with<P: Probes>(
         ));
     }
 
-    // (6) lineage + merge result, in decide's order.
-    let (lineage_read, merge_result_read) = match git_lane {
-        Some(lane) => {
-            let reads = lane();
-            (reads.lineage, reads.merge_result)
-        }
-        None => (
-            probes.base_lineage(cwd, facts),
-            probes.merge_result(cwd, facts),
-        ),
-    };
-    if let Some(reason) = lineage_read.fail_open() {
-        blockers.push(Blocker::refused(
-            "stacked_base",
-            format!("stale base: {reason}"),
-        ));
-    }
-    // Mirrors decide's own proof below, before fail_open consumes the read.
-    let merge_proven = merge_result_read == ProbeOutcome::Clear;
-    if let Some(reason) = merge_result_read.fail_open() {
-        blockers.push(Blocker::held(
-            "red_merge_result",
-            format!("red merge result: {reason}"),
-        ));
-    }
+    // (6) lineage + merge result, in decide's order. The git lane is the
+    // longest one, so the gates below run first and its blockers land here.
+    let git_at = blockers.len();
 
     // (7) the status payload: supplied facts win, so a preview ask never
     // spawns `fno do pr status` for a fact its caller computed. The gate row
@@ -1504,7 +1490,10 @@ pub(crate) fn preview_walk_with<P: Probes>(
         entries = walk_entries(cwd);
     }
     let repo_root_path = repo_root(cwd);
-    let (coverage_blocker, waiver) = crate::merge_gates::coverage_gate(probes, cwd, facts.number);
+    let (coverage_blocker, waiver) = match lanes.coverage {
+        Some(lane) => lane(),
+        None => crate::merge_gates::coverage_gate(probes, cwd, facts.number),
+    };
     if let Some(blocker) = coverage_blocker {
         if crate::merge_gates::review_holds_merge(&blocker.code) {
             blockers.push(blocker);
@@ -1549,6 +1538,26 @@ pub(crate) fn preview_walk_with<P: Probes>(
         };
         blockers.push(Blocker::held(code, detail));
     }
+
+    // The answers to step (6), at the place it kept for them.
+    let git = match lanes.git {
+        Some(lane) => lane(),
+        None => GitReads {
+            lineage: probes.base_lineage(cwd, facts),
+            merge_result: probes.merge_result(cwd, facts),
+        },
+    };
+    // Mirrors decide's own proof below, before fail_open consumes the read.
+    let merge_proven = git.merge_result == ProbeOutcome::Clear;
+    let stacked = git
+        .lineage
+        .fail_open()
+        .map(|reason| Blocker::refused("stacked_base", format!("stale base: {reason}")));
+    let red = git
+        .merge_result
+        .fail_open()
+        .map(|reason| Blocker::held("red_merge_result", format!("red merge result: {reason}")));
+    drop(blockers.splice(git_at..git_at, stacked.into_iter().chain(red)));
 
     // (9) the CI verdict gate, same precondition as the effect path.
     if checks.verdict == "red" {
@@ -1980,7 +1989,7 @@ fn authority_refusal<P: Probes>(
         let subject =
             crate::merge_grant::head_grant_subject(&slug, facts.number as i64, &facts.head_sha);
         let args: Vec<String> = [
-            "backlog",
+            "inbox",
             "decisions",
             subject.as_str(),
             "--lane",
@@ -2508,6 +2517,21 @@ impl crate::pr_status_facts::GhProbe for RunGhProbe<'_> {
         let (ok, stdout) = self.0.run_gh(cwd, args)?;
         Ok((ok, stdout, String::new()))
     }
+
+    fn run_gh_batch(
+        &self,
+        cwd: &Path,
+        calls: &[Vec<String>],
+    ) -> Vec<crate::pr_status_facts::GhReply> {
+        // The status transport's batch: a refused token is not asked again, and
+        // the reads stop when both refuse.
+        let _step = step_timer::step("gh batch");
+        crate::pr_status_facts::GhProbe::run_gh_batch(
+            &crate::pr_status_facts::RealGhProbe,
+            cwd,
+            calls,
+        )
+    }
 }
 
 /// The merge-result probe over real git. The merge passes `Live`; only the
@@ -2593,48 +2617,50 @@ impl Probes for RealProbes {
     fn review_posted(&self, cwd: &Path, facts: &PrFacts, reviewed_head: &str) -> ProbeOutcome {
         let _step = step_timer::step("review_posted");
         let marker = crate::publish_review::round_marker(&facts.head_ref, reviewed_head);
-        // Literalized + slurped so the read rides the paged ETag door: the
-        // bare template (gh's `{owner}`/`{repo}` cwd substitution) can never
-        // qualify for a row key, and this scan repeats on every merge-decide
-        // tick. `--slurp` only wraps the pages in one array; the marker
-        // check below is a substring read, so the answer's shape is free.
-        let reviews_path = crate::gate::pr_push::literalize(
-            cwd,
-            &format!(
-                "repos/{{owner}}/{{repo}}/pulls/{}/reviews?per_page=100",
-                facts.number
-            ),
-        );
-        let args = vec![
-            "api".to_string(),
-            "--paginate".to_string(),
-            "--slurp".to_string(),
-            reviews_path,
-        ];
-        match self.run_gh(cwd, &args) {
-            Ok((true, output)) => {
-                if output.contains(&marker) {
-                    ProbeOutcome::Clear
-                } else {
-                    ProbeOutcome::Refused(format!(
-                        "the attested review round at {} has not landed as a GitHub review on #{}. \
-                         If authorized, run `fno do pr publish-review --pr-number {}`. \
-                         Do not retry a denied post.",
-                        &reviewed_head[..reviewed_head.len().min(8)],
-                        facts.number,
-                        facts.number
-                    ))
-                }
-            }
-            Ok((false, output)) => ProbeOutcome::Inconclusive(format!(
-                "could not read #{}'s reviews: {}",
-                facts.number, output
-            )),
-            Err(error) => ProbeOutcome::Inconclusive(format!(
-                "could not read #{}'s reviews: {error}",
-                facts.number
-            )),
+        #[derive(serde::Deserialize)]
+        struct Review {
+            body: Option<String>,
         }
+        let unread = |why: &str| {
+            ProbeOutcome::Inconclusive(format!("could not read #{}'s reviews: {why}", facts.number))
+        };
+        // Literalized, so each page rides the ETag door: this scan repeats on
+        // every merge-decide tick. The coverage gate spells the same pages, so
+        // one preview reads them once.
+        for page in 1..=100u32 {
+            let path = crate::gate::pr_push::literalize(
+                cwd,
+                &format!(
+                    "repos/{{owner}}/{{repo}}/pulls/{}/reviews?per_page=100&page={page}",
+                    facts.number
+                ),
+            );
+            let output = match self.run_gh(cwd, &["api".to_string(), path]) {
+                Ok((true, output)) => output,
+                Ok((false, why)) | Err(why) => return unread(&why),
+            };
+            let reviews: Vec<Review> = match serde_json::from_str(&output) {
+                Ok(reviews) => reviews,
+                Err(why) => return unread(&why.to_string()),
+            };
+            if reviews
+                .iter()
+                .any(|review| review.body.as_deref().is_some_and(|b| b.contains(&marker)))
+            {
+                return ProbeOutcome::Clear;
+            }
+            if reviews.len() < 100 {
+                break;
+            }
+        }
+        ProbeOutcome::Refused(format!(
+            "the attested review round at {} has not landed as a GitHub review on #{}. \
+             If authorized, run `fno do pr publish-review --pr-number {}`. \
+             Do not retry a denied post.",
+            &reviewed_head[..reviewed_head.len().min(8)],
+            facts.number,
+            facts.number
+        ))
     }
 
     fn dispatch_hold(&self, cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
@@ -2977,6 +3003,11 @@ impl Probes for RealProbes {
         // door does not serve (writes, --jq, gh templates) fall through to
         // the raw spawn below, unchanged.
         if let Some(answer) = crate::gh_etag::route(args, cwd, &|spawn_args: &[&str]| {
+            if let Some((ok, out, err)) =
+                crate::gate::gh_curl::get(cwd, spawn_args, crate::gate_probes::PROBE_TIMEOUT)
+            {
+                return Ok((ok, out.into_bytes(), err));
+            }
             let mut cmd = Command::new("gh");
             cmd.args(spawn_args).current_dir(cwd);
             let out = crate::gh_budget::output(cmd).map_err(|error| error.to_string())?;
@@ -2997,6 +3028,7 @@ impl Probes for RealProbes {
                 }
                 Err(why) => (false, why),
             };
+            crate::gate::gh_files_cache::remember_page(cwd, args, (ok, text.clone()));
             return Ok((ok, text));
         }
         let mut cmd = Command::new("gh");
@@ -3351,11 +3383,7 @@ pub(crate) fn pr_bound_entry(cwd: &Path, pr: u64) -> Option<Value> {
 /// owns the id universe. `None` when any leg errors, the same answer the
 /// whole-graph read gave an unreadable graph.
 fn pr_bound_rows(graph_path: &Path, pr: u64) -> Option<Vec<Value>> {
-    let mut ids: Vec<String> = crate::backlog::read_pr_entries(graph_path, Some(pr as i64))
-        .ok()?
-        .iter()
-        .filter_map(|row| RowFacts::id_of(row).map(str::to_string))
-        .collect();
+    let mut ids = crate::backlog::read_pr_entry_ids(graph_path, pr as i64).ok()?;
     ids.extend(crate::graph_store::read_pr_bound_candidate_ids(graph_path, pr).ok()?);
     ids.sort();
     ids.dedup();
@@ -3550,30 +3578,17 @@ fn node_binding_entries(graph_path: &Path, facts: &PrFacts) -> Option<Vec<Value>
     Some(entries)
 }
 
-/// The projection borrows the shared source. Exact callers require a full
-/// token match; advisory callers reuse its bounded-age rows.
+/// Exact callers get the store's current rows; advisory callers can get rows
+/// of a bounded age.
 pub(crate) fn node_projection(
     graph_path: &Path,
 ) -> Result<std::sync::Arc<Vec<Value>>, crate::graph_store::StoreError> {
-    let fields = ["id", "cwd", "project", "tags", "status"];
-    let rows = crate::gc_sweep::graph_snapshot::working_rows(graph_path).map_err(|error| {
-        crate::graph_store::StoreError::Unreadable(graph_path.display().to_string(), error.0)
-    })?;
-    Ok(std::sync::Arc::new(
-        rows.iter()
-            .map(|row| {
-                Value::Object(
-                    fields
-                        .iter()
-                        .filter_map(|field| {
-                            row.get(*field)
-                                .map(|value| ((*field).to_string(), value.clone()))
-                        })
-                        .collect(),
-                )
-            })
-            .collect(),
-    ))
+    crate::gc_sweep::graph_snapshot::binding_rows(graph_path).map_err(|error| {
+        crate::graph_store::StoreError::Unreadable(
+            graph_path.display().to_string(),
+            error.to_string(),
+        )
+    })
 }
 
 /// Full rows of every node the PR binds to: the nodes whose pull_requests
@@ -3692,7 +3707,7 @@ fn node_binding_from_entries(root: &Path, entries: &[Value], facts: &PrFacts) ->
     let Some(body) = facts.body.as_deref() else {
         return ProbeOutcome::Inconclusive(
             "PR body was not in the fetch (deployed fno predates the body field; \
-             fno doctor update); refusing to assume bound"
+             fno update); refusing to assume bound"
                 .to_string(),
         );
     };
@@ -3785,6 +3800,31 @@ pub fn facts_from_pulls(pulls: &Value, fallback_pr: Option<u64>) -> Result<PrFac
             .map(|v| !v.is_null())
             .unwrap_or(false),
     })
+}
+
+/// The same facts from GitHub's own `pulls/{n}` payload. A null body there is
+/// an empty body; a payload with no body key is no such payload.
+pub(crate) fn facts_from_rest(pulls: &Value) -> Option<PrFacts> {
+    let at = |path: &str| pulls.pointer(path).cloned().unwrap_or(Value::Null);
+    let body = match pulls.pointer("/body") {
+        Some(Value::Null) => Value::String(String::new()),
+        Some(body) => body.clone(),
+        None => Value::Null,
+    };
+    facts_from_pulls(
+        &serde_json::json!({
+            "number": at("/number"),
+            "headRefOid": at("/head/sha"),
+            "headRefName": at("/head/ref"),
+            "baseRefName": at("/base/ref"),
+            "html_url": at("/html_url"),
+            "body": body,
+            "auto_merge": at("/auto_merge"),
+            "state": crate::pr_status::cache::pr_state_word(pulls),
+        }),
+        None,
+    )
+    .ok()
 }
 
 /// Parse `fno do pr info`. An error field, a missing number, or a missing head
@@ -3927,7 +3967,7 @@ fn merges_breaker_refusal() -> Option<(i32, String)> {
             crate::spawn_gate::EXIT_FLEET_STOP,
             format!(
                 "refused: fleet incident stop holds merges (generation {}, reason: {}); \
-                 reopen with `fno agent incident clear --reason <text>`\n",
+                 reopen with `fno agent audit incident clear --reason <text>`\n",
                 r.generation, r.reason
             ),
         )),
@@ -4168,7 +4208,7 @@ mod preview_receipt;
 pub mod step_timer;
 
 pub(crate) use preview_receipt::{
-    parse_request, preview_receipt, preview_receipt_payload, read_payload,
+    parse_request, preview_receipt, preview_receipt_payload, read_payload, warm_walk,
 };
 
 /// The in-process review-activity read the merge gate makes: one shared

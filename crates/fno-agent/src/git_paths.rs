@@ -34,6 +34,11 @@ where
     })
 }
 
+/// The `git -c` value of a commit or a push that fno makes with nobody
+/// present: that one git command runs no hook. A commit or a push that a
+/// person or a worker starts never carries it.
+pub(crate) const NO_HOOKS: &str = "core.hooksPath=/dev/null";
+
 /// The common dir of `cwd` from the `git` on PATH; `None` outside a repo or on
 /// any failure.
 pub fn common_dir(cwd: &Path) -> Option<PathBuf> {

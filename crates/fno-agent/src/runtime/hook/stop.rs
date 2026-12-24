@@ -1288,7 +1288,7 @@ fn correction_gate(cwd: &Path, fire: &Fire) -> Option<String> {
     Some(format!(
         "operator turn {} reads as a {} and is undispositioned: \"{}\". {law} Record it with \
          `fno backlog idea --source-kind operator_request`, `fno backlog capture add`, or \
-         `fno inbox decisions set`, then run `fno inbox operator ack {} \
+         `fno inbox decisions set`, then run `fno inbox user ack {} \
          --outcome law:<id>|capture:<fu-id>|node:<id>|nothing` before this turn ends.",
         turn.turn_id, turn.kind, turn.excerpt, turn.turn_id
     ))
@@ -1321,7 +1321,7 @@ fn correction_law(store: Option<crate::decision_index::Index>) -> String {
         Some(row) => format!("The live law ({CORRECTION_SUBJECT}): {}", row.decision),
         None => format!(
             "The live law sits under decision {CORRECTION_SUBJECT}; read it with \
-             `fno backlog decisions {CORRECTION_SUBJECT}`."
+             `fno inbox decisions {CORRECTION_SUBJECT}`."
         ),
     }
 }

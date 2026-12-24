@@ -13,15 +13,15 @@ fn not_landed_claude_arm_names_the_pane_doors_and_attaches() {
     assert!(text.contains("fno mux pane ls"));
     assert!(text.contains("fno mux pane read <pane>"));
     assert!(text.contains("fno mux pane send <pane> --raw --submit"));
-    assert!(text.contains("fno agent attach t-worker"));
-    assert!(text.contains("fno agent peek t-worker --grep fmail-1"));
+    assert!(text.contains("fno agent session attach t-worker"));
+    assert!(text.contains("fno agent session peek t-worker --grep fmail-1"));
     // The failed-live-leg arm is the anti-held-line: FAILED with the
     // reason, the withdraw command, and the resend door, never a
     // verify-later hint over a failure.
     let failed = failed_live_leg("fmail-2", "t-worker", Some("no-pane-ref"));
     assert!(failed.contains("FAILED on the live leg (no-pane-ref)"));
-    assert!(failed.contains("fno agent mail admin withdraw fmail-2"));
-    assert!(failed.contains("fno agent mail send t-worker '<body>'"));
+    assert!(failed.contains("fno mail admin withdraw fmail-2"));
+    assert!(failed.contains("fno mail send t-worker '<body>'"));
     assert!(failed.contains("fno agent session peek t-worker"));
     assert!(failed.contains("fno agent session attach t-worker"));
     assert!(failed_live_leg("fmail-3", "t-worker", None).contains("no reason recorded"));

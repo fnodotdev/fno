@@ -1334,7 +1334,7 @@ fn request_self_review_send(harness: &str, session_id: &str, payload: &str) -> s
             return serde_json::json!({
                 "outcome": "refused",
                 "transport": harness,
-                "reason": "the fno-agent binary was not found; reinstall fno or run `fno doctor update --rust`, or set FNO_AGENT_BIN to its path",
+                "reason": "the fno-agent binary was not found; reinstall fno or run `fno update --rust`, or set FNO_AGENT_BIN to its path",
             });
         }
     };

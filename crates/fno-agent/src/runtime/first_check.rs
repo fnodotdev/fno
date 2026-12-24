@@ -450,7 +450,7 @@ pub(crate) fn run_pass(
             if progress {
                 check.finished = true;
             } else {
-                let text = format!("worker {}: no progress {}m after spawn. Evidence: {evidence}. First-check notice {} of 2. Inspect fno agent peek {}.", check.name, (now - check.born_at) / 60_000, check.notices + 1, check.name);
+                let text = format!("worker {}: no progress {}m after spawn. Evidence: {evidence}. First-check notice {} of 2. Inspect fno agent session peek {}.", check.name, (now - check.born_at) / 60_000, check.notices + 1, check.name);
                 send_notice(&mut *runner, "fno-first-check", &check.parent, &text)?;
                 notice_event(home, row, check.notices + 1);
                 if let Some((to, line)) = row.and_then(consult_worker_line) {
@@ -611,7 +611,6 @@ pub(crate) fn send_mail(
 ) -> Result<(), SendFailure> {
     let argv: Vec<String> = [
         "fno",
-        "agents",
         "mail",
         "send",
         "--from-name",

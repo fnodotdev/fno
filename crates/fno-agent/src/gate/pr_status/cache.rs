@@ -11,7 +11,7 @@ use super::compose::{serve_notes, verdict_line};
 use super::runs_fingerprint::RunsFingerprint;
 use super::RestReason;
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
-use crate::pr_status_facts::GhProbe;
+use crate::pr_status_facts::{GhProbe, GhReply};
 use serde_json::{json, Value};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -28,6 +28,11 @@ impl<P: GhProbe> GhProbe for CountingProbe<P> {
     fn run_gh(&self, cwd: &Path, args: &[String]) -> Result<(bool, String, String), String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.inner.run_gh(cwd, args)
+    }
+
+    fn run_gh_batch(&self, cwd: &Path, calls: &[Vec<String>]) -> Vec<GhReply> {
+        self.calls.fetch_add(calls.len(), Ordering::SeqCst);
+        self.inner.run_gh_batch(cwd, calls)
     }
 }
 
@@ -613,7 +618,8 @@ pub(crate) fn cached_status_in(
     }
     // Miss: the ONE live read under the per-key lock; queued pollers re-read
     // the fresh row after.
-    let _lock = match miss_lock(&dir, &key, &slug_key, pr, refresh, None) {
+    let tries = busy_tries(&dir, &slug_key, pr, refresh);
+    let _lock = match miss_lock(&dir, &key, &slug_key, pr, refresh, tries) {
         Ok(MissLock::Acquired(lock)) => Some(lock),
         Ok(MissLock::RefreshUnlocked) => None,
         Ok(MissLock::Unavailable) => {
@@ -657,6 +663,12 @@ enum MissLock {
     Acquired(crate::gh_budget::FileLock),
     RefreshUnlocked,
     Unavailable,
+}
+
+/// One try when a cached row can answer in place of the wait. With no row the
+/// wait can still end in the holder's answer, and `refresh` never takes a row.
+fn busy_tries(dir: &Path, slug_key: &str, pr: u64, refresh: bool) -> Option<u32> {
+    (!refresh && newest_row(dir, slug_key, &pr.to_string()).is_some()).then_some(1)
 }
 
 fn miss_lock(
@@ -902,6 +914,16 @@ pub(crate) fn newest_row(dir: &Path, slug_key: &str, pr: &str) -> Option<Value> 
             row.pointer("/checkout_repo").and_then(Value::as_str)?;
             Some(row)
         })
+}
+
+/// The PR's head branch, from a row young enough to serve.
+pub(crate) fn fresh_branch(cwd: &Path, pr: u64) -> Option<String> {
+    let slug =
+        crate::gate::loopcheck::pr_read::session_node_pr_repo(cwd, pr).or_else(|| git_slug(cwd))?;
+    let row = newest_row(&cache_dir(cwd)?, &slug.replace('/', "--"), &pr.to_string())?;
+    let branch = row.pointer("/branch").and_then(Value::as_str)?;
+    (now_secs() - num(&row, "ts") < row_ttl(&row, false) && !branch.is_empty())
+        .then(|| branch.to_string())
 }
 
 /// A row's head, from the payload it was written from.
@@ -1270,7 +1292,23 @@ fn live_through(
         .unwrap_or("");
     let before = crate::merge_architect::cache_material(cwd, &repo, pr, head);
     let probe = fresh_probe();
-    let (code, out, lines) = super::status_payload(&probe, cwd, pr, prior, slug, pulls, hold_state);
+    // The merge decision comes last and its git reads are the longest wait, so
+    // they start now. An unasked hold means a closed PR or another repo's: the
+    // merge decision asks git nothing there.
+    let facts = pulls
+        .filter(|_| hold_state.is_some())
+        .and_then(crate::authorized_merge::facts_from_rest);
+    let (code, out, lines) = std::thread::scope(|scope| {
+        let warm = facts.as_ref().map(|facts| {
+            scope.spawn(crate::runtime::arm_pass::inherit_work(move || {
+                crate::authorized_merge::warm_walk(cwd, facts)
+            }))
+        });
+        let answer = super::status_payload(&probe, cwd, pr, prior, slug, pulls, hold_state);
+        // Joined by hand, so a warm-up that panics costs the read nothing.
+        warm.and_then(|warm| warm.join().ok());
+        answer
+    });
     let calls = probe.calls.load(Ordering::SeqCst);
     if code == 4 && out.get("rate_limit_class").and_then(Value::as_str) == Some("secondary") {
         // The guard above already named the class. The channel is
@@ -1302,6 +1340,7 @@ fn live_through(
             "checkout_repo": git_slug(cwd).unwrap_or_default(),
             "freeze_store": crate::pr_status_facts::freeze_store_word(),
             "architect": {"repo": repo, "material": material},
+            "branch": pulls.and_then(|p| p.pointer("/head/ref")),
         });
         write_row(dir, key, &row);
         let slug_key = slug.replace('/', "--");
