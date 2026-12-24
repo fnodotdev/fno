@@ -16,7 +16,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::bounded_cmd::{output_with_timeout_result, output_with_timeout_stdin, LOCAL_SECS};
 use crate::codex_inject::{CodexDaemonAdapter, PaneClient};
 use crate::harness::Harness;
 use crate::paths::AgentsHome;
@@ -275,7 +274,7 @@ fn start_client(row: &RegistryEntry, mux: &Mux, pane: u64, thread: &str) -> Opti
     let name = row.name.as_str();
     let identity =
         crate::pane_relaunch::mesh_identity_assignments(name, row.harness_name(), node).ok()?;
-    let binary = crate::scrape::fno_bin();
+    let binary = crate::pane_stop::fno_program();
     let pane = pane.to_string();
     let mut run = vec!["--at", &pane, "--tab", "new", "--cwd", &row.cwd];
     run.extend(["--fno-id", thread, "--", "env"]);
@@ -359,15 +358,9 @@ impl Watch {
 }
 
 fn run_fno(args: &[&str], input: Option<&str>) -> Option<String> {
-    let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
-    cmd.args(args);
-    let output = match input {
-        Some(input) => output_with_timeout_stdin(cmd, LOCAL_SECS, input),
-        None => output_with_timeout_result(cmd, LOCAL_SECS),
-    }
-    .ok()?;
-    let said = String::from_utf8_lossy(&output.stdout).into_owned();
-    output.status.success().then_some(said)
+    let run = crate::pane_stop::run_fno_with(args, input).ok()?;
+    run.ok
+        .then(|| String::from_utf8_lossy(&run.stdout).into_owned())
 }
 
 fn run_tick(home: &AgentsHome, watch: &Mutex<Watch>, journal: &crate::loop_runtime::Journal) {
