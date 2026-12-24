@@ -506,7 +506,7 @@ pub(super) fn repeat_subject(blocker: &str, pr: Option<i64>, fire: &Fire<'_>) ->
     format!("{blocker}-{}-{at}", digest8(fire.session_id))
 }
 
-fn digest8(text: &str) -> String {
+pub(crate) fn digest8(text: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hex = format!("{:x}", Sha256::digest(text));
     hex.truncate(8);
@@ -564,14 +564,13 @@ fn held_by(blocker: &str, pr: Option<i64>, fire: &Fire<'_>) -> HeldBy {
     let held = on_pr.or_else(|| {
         let graph = crate::graph_get::default_graph_path();
         let hold = crate::question_intake::node_hold(fire.node_id, &graph)?;
-        // A node's hold has no id of its own, so its words stand in for one.
-        let words = [hold.reason, hold.release_when, hold.review_on].join("|");
+        let key = hold.key();
         let setter = if hold.set_by.eq_ignore_ascii_case("user") {
             HoldSetter::User
         } else {
             HoldSetter::Agent(hold.set_by)
         };
-        Some((format!("hold-{}-{}", hold.owner, digest8(&words)), setter))
+        Some((key, setter))
     });
     match held {
         Some((key, HoldSetter::User)) => HeldBy::User(key),

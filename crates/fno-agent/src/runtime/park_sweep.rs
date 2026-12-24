@@ -46,6 +46,8 @@ pub(crate) enum SweepError {
     Raise(#[from] RaiseError),
     #[error("wake receipt not stored: {0}")]
     Receipt(String),
+    #[error("a card was not closed: {0}")]
+    Close(String),
 }
 
 /// One session's newest park, with nothing after it that ended it.
@@ -524,6 +526,18 @@ impl Records {
                 at_ms: Some(*at),
             });
         }
+        // The lift says more than the close of the card about it, so it goes
+        // first.
+        let lifted = |pr| crate::merge_freeze::lifted(home, pr, park.repo.as_deref());
+        if park.on == "freeze" && park.pr.is_some_and(lifted) {
+            return Some(Over {
+                text: format!(
+                    "The merge freeze you parked on is lifted. Continue {}.",
+                    park.node
+                ),
+                at_ms: None,
+            });
+        }
         // The reply to a blocker the machine raised answers that blocker. It
         // ends a wait on a lead or a freeze, and never an open question: no
         // worker reads a lead's "resumed" as the user's yes.
@@ -535,16 +549,7 @@ impl Records {
             return Some(over);
         }
         match park.on.as_str() {
-            "lead" => None,
-            "freeze" => {
-                crate::merge_freeze::lifted(home, park.pr?, park.repo.as_deref()).then(|| Over {
-                    text: format!(
-                        "The merge freeze you parked on is lifted. Continue {}.",
-                        park.node
-                    ),
-                    at_ms: None,
-                })
-            }
+            "lead" | "freeze" => None,
             question => self.answered(question, &park.node),
         }
     }
@@ -653,16 +658,17 @@ fn run_pass_with(
     now_ms: i64,
     runner: crate::burn_watch::Runner<'_>,
 ) -> Result<(), SweepError> {
+    let closed = close_ended_holds(home, now_ms);
     let parks = current_parks(home, now_ms)?;
     if parks.is_empty() {
-        return Ok(());
+        return closed;
     }
     let registry = crate::state::load_registry(&home.registry_json())
         .map_err(|error| SweepError::Read(format!("registry: {error}")))?;
     let records = Records::read(home, &parks, now_ms)?;
     let emitter =
         crate::events::EventEmitter::new(crate::daemon::global_events_path(home), "daemon");
-    let mut first_error = None;
+    let mut first_error = closed.err();
     for park in &parks {
         let next = match seat(&registry, park, now_ms) {
             Seat::Gone => continue,
@@ -714,6 +720,45 @@ fn run_pass_with(
         }
     }
     first_error.map_or(Ok(()), Err)
+}
+
+/// Close each card about a hold of the user's that is over. The user can lift
+/// a hold in chat, and then nobody answers its card. The close carries no
+/// answer, so a new hold asks again.
+fn close_ended_holds(home: &AgentsHome, now_ms: i64) -> Result<(), SweepError> {
+    let ended: Vec<(String, String)> = crate::question_ladder::open_hold_cards(home)
+        .into_iter()
+        .filter(|(_, key)| hold_stands(home, key) == Some(false))
+        .map(|(qid, _)| (qid, "the hold ended".to_string()))
+        .collect();
+    if ended.is_empty() {
+        return Ok(());
+    }
+    let index = crate::provider_cap::questions_path(home);
+    let (_, errors) =
+        crate::question_sweep::close_questions(&index, &ended, now_ms / 1000, "park-sweep");
+    match errors.into_iter().next() {
+        Some(error) => Err(SweepError::Close(error)),
+        None => Ok(()),
+    }
+}
+
+/// Whether the hold a card's key names still stands. `None` when no record
+/// answers, and then the card stays.
+fn hold_stands(home: &AgentsHome, key: &str) -> Option<bool> {
+    if let Some(lift) = key.strip_prefix("freeze-") {
+        return crate::merge_freeze::stands(home, lift);
+    }
+    match key.strip_prefix("hold-")?.split_once('#') {
+        Some((slug, tail)) => {
+            let (pr, id) = tail.split_once('-')?;
+            crate::pr_admission::hold_stands(slug, pr.parse().ok()?, id)
+        }
+        None => {
+            let graph = crate::graph_get::default_graph_path();
+            crate::question_intake::node_hold_stands(key, &graph)
+        }
+    }
 }
 
 /// What one act on a park leaves behind.
@@ -818,7 +863,7 @@ fn raise_missed_beats(
         let lift = park
             .pr
             .and_then(|pr| crate::merge_freeze::lift_name(home, pr, park.repo.as_deref()))
-            .unwrap_or_default();
+            .ok_or_else(|| SweepError::Read("no record names the merge freeze".into()))?;
         ("a merge freeze", format!("freeze-{lift}"))
     } else {
         (

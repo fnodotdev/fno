@@ -202,6 +202,29 @@ struct Provenance {
 #[derive(Deserialize)]
 struct SetterPayload {
     decisions: Vec<SetterRow>,
+    #[serde(default)]
+    damaged: u64,
+    #[serde(default)]
+    truncated: bool,
+}
+
+/// Whether decision `id` still holds `pr`. `None` when the store does not
+/// answer in full: a row that is not readable can be the hold.
+pub(crate) fn hold_stands(slug: &str, pr: u64, id: &str) -> Option<bool> {
+    hold_stands_in(&hold_read(Path::new("."), slug, pr).ok()?, id)
+}
+
+fn hold_stands_in(stdout: &[u8], id: &str) -> Option<bool> {
+    let payload = serde_json::from_slice::<SetterPayload>(stdout).ok()?;
+    if id.is_empty() || payload.damaged > 0 || payload.truncated {
+        return None;
+    }
+    let key = |id: &str| crate::numbers::resolve('d', id).unwrap_or_else(|| id.into());
+    let want = key(id);
+    Some(payload.decisions.iter().any(|row| {
+        row.hold.is_live_hold()
+            && (row.hold.decision_id.as_deref()).is_some_and(|id| key(id) == want)
+    }))
 }
 
 /// The live hold on `pr`, or `None` when no hold or no readable setter

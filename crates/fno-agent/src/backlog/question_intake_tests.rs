@@ -309,6 +309,13 @@ fn only_a_user_set_hold_reads_as_the_users_to_lift() {
     assert!(super::holds_set_by_user("t-0001", &graph));
     assert!(!super::holds_set_by_user("t-0002", &graph));
     assert!(!super::holds_set_by_user("t-0003", &graph));
+    // The card about a hold lives as long as the hold that it names.
+    let key = super::node_hold("t-0001", &graph).unwrap().key();
+    let stands = |key: &str| super::node_hold_stands(key, &graph);
+    assert_eq!(stands(&key), Some(true));
+    assert_eq!(stands("hold-t-0001-00000000"), Some(false), "a new hold");
+    assert_eq!(stands("hold-t-0003-00000000"), Some(false), "a lifted hold");
+    assert_eq!(stands("hold-t-0009-00000000"), None, "no node answers");
 }
 
 fn junk_law() -> crate::law_match::LawRow {

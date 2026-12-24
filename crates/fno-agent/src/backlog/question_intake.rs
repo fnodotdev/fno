@@ -371,6 +371,7 @@ pub(crate) fn holds_set_by_user(node: &str, graph: &Path) -> bool {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub(crate) struct NodeHold {
+    outcome: String,
     pub owner: String,
     pub reason: String,
     pub release_when: String,
@@ -378,15 +379,39 @@ pub(crate) struct NodeHold {
     pub set_by: String,
 }
 
+impl NodeHold {
+    /// The key of the card about this hold. It has no id of its own, so its
+    /// words stand in for one.
+    pub(crate) fn key(&self) -> String {
+        let words = [&*self.reason, &*self.release_when, &*self.review_on].join("|");
+        let digest = crate::gate::loopcheck::digest8(&words);
+        format!("hold-{}-{digest}", self.owner)
+    }
+}
+
+/// Whether the user's hold that `key` names still stands on its node. `None`
+/// when the graph does not answer.
+pub(crate) fn node_hold_stands(key: &str, graph: &Path) -> Option<bool> {
+    let (owner, _) = key.strip_prefix("hold-")?.rsplit_once('-')?;
+    let hold = read_node_hold(owner, graph)?;
+    match hold.outcome.as_str() {
+        "absent" => Some(false),
+        "held" => Some(hold.key() == key && hold.set_by.eq_ignore_ascii_case("user")),
+        _ => None,
+    }
+}
+
 /// The live hold over `node`, its own or an ancestor's, when it names a setter.
 pub(crate) fn node_hold(node: &str, graph: &Path) -> Option<NodeHold> {
+    read_node_hold(node, graph).filter(|hold| !hold.set_by.is_empty())
+}
+
+fn read_node_hold(node: &str, graph: &Path) -> Option<NodeHold> {
     let raw = crate::gate::merge_hold::run(
         "hold-verdict",
         &json!({"node": node, "graph": graph.display().to_string()}),
     );
-    serde_json::from_str::<NodeHold>(&raw)
-        .ok()
-        .filter(|hold| !hold.set_by.is_empty())
+    serde_json::from_str(&raw).ok()
 }
 
 /// Explicit visual holds and PR questions asking the user to judge a look.
