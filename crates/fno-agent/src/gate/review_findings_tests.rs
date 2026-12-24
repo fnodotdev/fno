@@ -39,6 +39,37 @@ fn blocking_rule_resolver_and_line_printer() {
     assert!(v(json!({"category": "correctness", "verdict": "CONFIRMED", "pre_existing": "yes", "file": "a.py", "line": 1, "summary": "s", "failure_scenario": "f"})).blocking(&allow));
     assert!(v(json!({"pre_existing": true})).blocking(&allow));
 
+    // `repeat` sits beside `pre_existing`, same tier: nonblocking even at
+    // CONFIRMED, outside the allowlist. The item itself can never set it -
+    // only `build_record`'s own `repeat_keys` lookup does, so a caller
+    // handing in "repeat": true on the finding has no effect.
+    assert!(v(json!({"category": "correctness", "verdict": "CONFIRMED", "repeat": true, "file": "a.py", "line": 1, "summary": "s", "failure_scenario": "f"})).blocking(&allow));
+    let mut repeated = v(
+        json!({"category": "correctness", "verdict": "CONFIRMED", "file": "a.py", "line": 1, "summary": "s", "failure_scenario": "f"}),
+    );
+    assert!(repeated.blocking(&allow));
+    repeated.repeat = true;
+    assert!(!repeated.blocking(&allow));
+
+    // build_record marks a finding whose key is in repeat_keys, and only
+    // that one: it counts once in findings_blocking, the other stays fresh.
+    let mut keys = HashSet::new();
+    keys.insert("a.py:1:correctness".to_string());
+    let payload = json!({"findings": [
+        {"category": "correctness", "verdict": "CONFIRMED", "file": "a.py", "line": 1, "summary": "s", "failure_scenario": "f"},
+        {"category": "correctness", "verdict": "CONFIRMED", "file": "b.py", "line": 2, "summary": "s", "failure_scenario": "f"},
+    ]});
+    let repeat_record = build_record(&payload, &allow, &keys).unwrap();
+    assert_eq!(repeat_record.blocking, 1);
+    assert_eq!(repeat_record.nonblocking, 1);
+    assert!(repeat_record.findings[0].repeat);
+    assert!(!repeat_record.findings[1].repeat);
+    assert!(repeat_record.record_json().contains("\"repeat\": true"));
+    // The same payload with no prior keys counts both: no silent exemption.
+    let fresh_record = build_record(&payload, &allow, &HashSet::new()).unwrap();
+    assert_eq!(fresh_record.blocking, 2);
+    assert!(!fresh_record.record_json().contains("\"repeat\""));
+
     // The resolver: extend, never replace; trim and lower; a malformed
     // shape degrades to the shipped list.
     let cfg = |rows: Value| toml::Value::try_from(rows).ok();
@@ -90,6 +121,7 @@ fn blocking_rule_resolver_and_line_printer() {
             autofix_class: None,
             owner: None,
             pre_existing: Some(false),
+            repeat: false,
         }],
         truncated: false,
         dispositions: Some(vec![
