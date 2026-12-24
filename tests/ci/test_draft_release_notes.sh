@@ -100,6 +100,36 @@ check_rc "missing out dir refuses (exit 1)" "$?" "1"
 grep -q "vault checkout" "$work/e"
 check "the refusal names the vault checkout" $?
 
+# The written notes a stable publishes: release-notes.sh prints one CHANGELOG.md
+# section, or refuses and says what the section lacks.
+pub="$work/pub"
+mkdir -p "$pub/scripts/release"
+cp scripts/release/release-notes.sh "$pub/scripts/release/"
+git init -q "$pub"
+git -C "$pub" config user.name t
+git -C "$pub" config user.email t@example.invalid
+git -C "$pub" commit -q --allow-empty -m base
+for t in v0.0.9 v0.0.10 v0.0.11rc1 v0.0.11 v0.0.12; do git -C "$pub" tag "$t"; done
+written() { # written <version> <section body>; prints the script's output
+  printf '# Changelog\n\n## [Unreleased]\n\n* raw\n\n## [%s] - 2026-01-02\n%b\n## [0.0.10] - 2026-01-01\n\nOlder.\n' \
+    "$1" "$2" > "$pub/CHANGELOG.md"
+  GITHUB_REPOSITORY=test-owner/test-repo bash "$pub/scripts/release/release-notes.sh" 0.0.11 2>&1
+}
+good='\nOne line for people.\n\n### Mail\n\n- A note. (#12, #13)\n- Known issue: slow.\n'
+want="$(printf '## v0.0.11\n\nOne line for people.\n\n### Mail\n\n- A note. (#12, #13)\n- Known issue: slow.\n\n**Full changelog:** https://github.com/test-owner/test-repo/compare/v0.0.10...v0.0.11')"
+[ "$(written 0.0.11 "$good")" = "$want" ]
+check "the section prints as written, with the link from the stable before it" $?
+refused() { # refused <desc> <version> <section body> <text the refusal names>
+  local out rc
+  out="$(written "$2" "$3")"; rc=$?
+  [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -qF -- "$4"
+  check "$1" $?
+}
+refused "a version with no section is refused" 0.0.110 "$good" "no notes for 0.0.11"
+refused "notes with no summary line are refused" 0.0.11 '\n### Mail\n\n- A note. (#12)\n' "summary line"
+refused "notes with no topic are refused" 0.0.11 '\nOne line.\n\n- A note. (#12)\n' "topic"
+refused "a bullet with no PR number is named" 0.0.11 '\nOne line.\n\n### Mail\n\n- A note.\n- B. (#1)\n' "- A note."
+
 if [ "$fails" -eq 0 ]; then
   echo "test_draft_release_notes: ALL PASS"
 fi

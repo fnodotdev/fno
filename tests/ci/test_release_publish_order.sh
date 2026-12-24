@@ -249,8 +249,10 @@ cat > "$ws/scripts/release/publish-crates.sh" <<'EOF'
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 echo "$(cat source) $(cat version) $(git rev-parse HEAD)" > "$RECORD"
 EOF
-g() { git -C "$ws" -c user.name=t -c user.email=t@t "$@"; }
+g() { git -C "$ws" "$@"; }
 g init -q -b main
+g config user.name t
+g config user.email t@example.invalid
 echo candidate > "$ws/source"; echo 0.0.17 > "$ws/version"
 g add -A; g commit -qm candidate
 sha="$(g rev-parse HEAD)"
@@ -297,11 +299,17 @@ cat > "$sb/fakebin/gh" <<EOF
 #!/usr/bin/env bash
 [ "\$1 \$2" = "release view" ] && exit 1
 echo "\$1 \$2 \$3 branch=\$(git -C "$work/origin.git" rev-parse -q --verify "refs/heads/release/\$3")" >> "$work/gh-calls"
+while [ \$# -gt 0 ]; do
+  [ "\$1" = "--generate-notes" ] && [ -n "\${STABLE:-}" ] && echo generate-notes >> "$work/gh-calls"
+  [ "\$1" = "--notes-file" ] && echo "notes: \$(cat "\$2")" >> "$work/gh-calls"
+  shift
+done
 EOF
 chmod +x "$sb/fakebin/gh"
 release() { # release <channel> <tag> <sha> [dry_run]
   : > "$work/gh-calls"
   (cd "$ws" && env PATH="$sb/fakebin:$PATH" CHANNEL="$1" TAG="$2" SHA="$3" \
+    VERSION="${2#v}" RUNNER_TEMP="$work" STABLE="$([ "$1" = stable ] && echo 1)" \
     REQUIRED="" DRY_RUN="${4:-false}" STAMP_TARGET="" bash "$work/release-step.sh" >/dev/null 2>&1)
 }
 heads() { git -C "$work/origin.git" for-each-ref --format='%(refname:strip=2) %(objectname)' refs/heads; }
@@ -316,10 +324,17 @@ release rc v0.0.19rc2 "$newer"
 release rc v0.0.20rc1 "$newer"
 heads | grep -qx "release/v0.0.19rc1 $sha"
 check "a newer candidate leaves the waiting one its branch" $?
+printf 'echo "written notes $1"\n' > "$ws/scripts/release/release-notes.sh"
 release stable v0.0.19 "$sha"
 [ "$(git -C "$work/origin.git" rev-parse -q --verify refs/tags/v0.0.19)" = "$sha" ] &&
   [ "$(heads)" = "release/v0.0.20rc1 $newer" ]
 check "the stable tag clears its own candidates' branches, and no other" $?
+grep -q "^notes: written notes 0.0.19$" "$work/gh-calls" && ! grep -q generate-notes "$work/gh-calls"
+check "the stable publishes the written notes, not the commit list" $?
+printf 'exit 1\n' > "$ws/scripts/release/release-notes.sh"
+release stable v0.0.20 "$sha"
+[ $? -ne 0 ] && ! git -C "$work/origin.git" rev-parse -q --verify refs/tags/v0.0.20 >/dev/null
+check "a stable with no notes pushes no tag" $?
 g remote set-url origin "$work/no-such.git"
 release rc v0.0.20rc2 "$sha"
 [ $? -ne 0 ] && [ ! -s "$work/gh-calls" ]

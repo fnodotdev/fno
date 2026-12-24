@@ -37,7 +37,8 @@ name: release
 # one issue once a published candidate has waited 3+ days on the stable
 # promotion. Curated notes are drafted on a machine with the vault checkout:
 # scripts/release/draft-release-notes.py <tag> writes
-# internal/fno/releases/<version>.md for the user to trim.
+# internal/fno/releases/<version>.md. The trimmed text goes into CHANGELOG.md
+# as `## [<version>]`, and the stable run refuses to start without it.
 #
 # Rehearse on a fork with dry_run=true: cargo publish runs with --dry-run,
 # the tap is skipped, and the GitHub Release is created as a draft.
@@ -98,7 +99,7 @@ jobs:
       sha: ${{ steps.pick.outputs.sha }}
       version: ${{ steps.math.outputs.version }}
       tag: ${{ steps.math.outputs.tag }}
-      skip: ${{ steps.skip.outputs.skip }}
+      skip: ${{ steps.skip.outputs.skip || steps.math.outputs.skip }}
       required: ${{ steps.required.outputs.required }}
     steps:
       - name: Checkout
@@ -359,6 +360,15 @@ jobs:
             exit "$rc"
           fi
 
+      - name: Refuse a stable with no written notes
+        # Before the builds and the approval click, so nobody waits for a run
+        # that cannot publish. The notes are main's: a candidate is cut before
+        # anyone can write about it.
+        if: ${{ steps.pick.outputs.channel == 'stable' && steps.math.outputs.version != '' && inputs.dry_run != true }}
+        env:
+          VERSION: ${{ steps.math.outputs.version }}
+        run: bash scripts/release/release-notes.sh "$VERSION"
+
   binaries:
     name: build binary tarballs
     needs: resolve
@@ -614,6 +624,11 @@ jobs:
             git push origin "${SHA}:refs/heads/release/${TAG}"
           fi
 
+          notes="${RUNNER_TEMP}/release-notes.md"
+          if [ "$CHANNEL" = "stable" ]; then
+            bash scripts/release/release-notes.sh "$VERSION" > "$notes"
+          fi
+
           target="${STAMP_TARGET:-$SHA}"
           if [ "$CHANNEL" = "stable" ] && ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
             git push origin "${target}:refs/tags/${TAG}"
@@ -638,7 +653,7 @@ jobs:
             elif [ "$CHANNEL" = "rc" ]; then
               gh release create "$TAG" --prerelease --target "$SHA" --generate-notes $extra --title "$TAG" dist/*
             else
-              gh release create "$TAG" --latest --verify-tag --generate-notes $extra --title "$TAG" dist/*
+              gh release create "$TAG" --latest --verify-tag --notes-file "$notes" --title "$TAG" dist/*
             fi
           else
             gh release upload "$TAG" --clobber dist/*
