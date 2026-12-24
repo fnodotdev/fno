@@ -142,8 +142,10 @@ If `.fno/CONTEXT.md` contains a domain checklist, follow it for this step.
 
 ### Step 6: Commit
 
+Stage only the files this task changed, by name.
+
 ```bash
-git add -A
+git add path/to/file path/to/test
 git commit -m "feat(scope): description
 
 - Implements AC1-HP: [criterion]
