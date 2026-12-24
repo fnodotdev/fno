@@ -43,7 +43,7 @@ const CATCHUP_GH_LIMIT: usize = 50;
 // Cap captured output echoed in a failure receipt: a pull/update/build can
 // spew megabytes, and the receipt is a diagnostic line, not a log sink.
 const CAPTURE_TAIL_CHARS: usize = 2000;
-// Canonical-wide, NOT per-SHA: the claim's job is that two `fno agent
+// Canonical-wide, NOT per-SHA: the claim's job is that two `fno
 // restart`s never overlap in one checkout. Exactly-once-per-SHA is the
 // marker's job.
 const FLIGHT_KEY: &str = "post-merge-sync";

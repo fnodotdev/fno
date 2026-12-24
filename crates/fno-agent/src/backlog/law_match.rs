@@ -2138,7 +2138,7 @@ fn record_door_preflight(args: &[String], stdin_text: &str) -> Result<(RecordDoo
     // The decision text: positional, a file, or stdin ('-').
     let decision: String = match door.decision_file.as_deref() {
         // '-' reads the CALLER's stdin, which the transport (the `fno inbox
-        // law set` shim) carried in the request's stdin field.
+        // decisions set` shim) carried in the request's stdin field.
         Some("-") => stdin_text.to_string(),
         Some(path) => match std::fs::read_to_string(path) {
             Ok(text) => text,
@@ -3423,7 +3423,7 @@ pub fn run_law_match(args: &[String]) -> i32 {
 }
 
 /// The request parser and dispatcher over an in-memory request. The `fno
-/// inbox law` commands on the fno front call this with their own text; the
+/// inbox decisions` commands on the fno front call this with their own text; the
 /// record arm owns stdout (the decision id) and returns the door's exit
 /// code, every other arm prints one JSON answer and exits 0.
 pub fn run_law_match_str(input: &str) -> i32 {

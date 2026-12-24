@@ -4512,8 +4512,8 @@ crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(ev["da
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(ev["data"]["receipt"], "msg-1 accepted-new-turn");
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(ev["data"]["receipt"], "msg-1 queued (durable) [live-miss]");
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(ev["data"]["resume_exit"], serde_json::json!(16));
-crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(mail[1], "agents");
-crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(mail[3], "send");
+crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(mail[1], "mail");
+crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(mail[2], "send");
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(open[0].lane, "pr-nudge");
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(open[0].node, "x-node");
 crates/fno-agent/src/gate/pr_nudge.rs	clippy::indexing_slicing	assert_eq!(open[0].run, format!("fno agent resume {}", r.session_id));
@@ -6505,9 +6505,9 @@ crates/fno-agent/src/runtime/events.rs	clippy::indexing_slicing	l["data"]["size"
 crates/fno-agent/src/runtime/events_tests.rs	clippy::indexing_slicing	let l = &lines[0];
 crates/fno-agent/src/runtime/first_check_tests.rs	clippy::indexing_slicing	assert!(notices[0].contains("no progress"));
 crates/fno-agent/src/runtime/first_check_tests.rs	clippy::indexing_slicing	assert!(notices[1].contains("renamed-worker"));
-crates/fno-agent/src/runtime/first_check_tests.rs	clippy::indexing_slicing	assert_eq!(argv[8], parent);
+crates/fno-agent/src/runtime/first_check_tests.rs	clippy::indexing_slicing	assert_eq!(argv[7], parent);
 crates/fno-agent/src/runtime/first_check_tests.rs	clippy::indexing_slicing	assert_eq!(claim.metadata["dispatched_by_session"], parent);
-crates/fno-agent/src/runtime/first_check_tests.rs	clippy::indexing_slicing	notices.push(argv[9].clone());
+crates/fno-agent/src/runtime/first_check_tests.rs	clippy::indexing_slicing	notices.push(argv[8].clone());
 crates/fno-agent/src/runtime/first_check_tests.rs	clippy::indexing_slicing	r.entries[0].name = "renamed-worker".into()
 crates/fno-agent/src/runtime/first_check.rs	clippy::indexing_slicing	record_birth(journal, event_id, &value["data"], born_at)
 crates/fno-agent/src/runtime/first_check.rs	clippy::indexing_slicing	state::update_registry(&home.registry_json(), |r| r.entries[0].tool_calls = Some(1))
@@ -7975,7 +7975,7 @@ crates/fno-agent/src/runtime/mail_remote_tests.rs	clippy::indexing_slicing	asser
 crates/fno-agent/src/runtime/mail_remote_tests.rs	clippy::indexing_slicing	assert_eq!(argv[8], "-lc");
 crates/fno-agent/src/runtime/mail_remote.rs	clippy::indexing_slicing	assert_eq!(argv[9], "'exec fno \\"$@\\"'");
 crates/fno-agent/src/runtime/mail_remote_tests.rs	clippy::indexing_slicing	assert_eq!(capped[cap_at + 1], "60");
-crates/fno-agent/src/runtime/mail_remote_tests.rs	clippy::indexing_slicing	assert_eq!(floored[5], "u:mbp3/operator");
+crates/fno-agent/src/runtime/mail_remote_tests.rs	clippy::indexing_slicing	assert_eq!(floored[4], "u:mbp3/operator");
 crates/fno-agent/src/runtime/mail_remote.rs	clippy::indexing_slicing	bus_rows[0].get("from").and_then(Value::as_str),
 crates/fno-agent/src/runtime/mail_remote.rs	clippy::indexing_slicing	bus_rows[0].get("kind").and_then(Value::as_str),
 crates/fno-agent/src/runtime/mail_remote.rs	clippy::indexing_slicing	bus_rows[0].get("to").and_then(Value::as_str),
@@ -8443,8 +8443,8 @@ crates/fno-agent/src/runtime/project.rs	clippy::indexing_slicing	repo_root = Som
 crates/fno-agent/src/runtime/project.rs	clippy::let_underscore_must_use	let _ = std::fs::remove_file(&tmp);
 crates/fno-agent/src/runtime/prompt_wait_tests.rs	clippy::indexing_slicing	assert!(seen[0]
 crates/fno-agent/src/runtime/prompt_wait_tests.rs	clippy::indexing_slicing	assert_eq!(again[0].since_ms, t0 + 9 * PARK_AFTER_MS);
-crates/fno-agent/src/runtime/prompt_wait_tests.rs	clippy::indexing_slicing	if argv[8] == lead {
-crates/fno-agent/src/runtime/prompt_wait_tests.rs	clippy::indexing_slicing	sent.borrow_mut().push((argv[8].clone(), argv[9].clone()));
+crates/fno-agent/src/runtime/prompt_wait_tests.rs	clippy::indexing_slicing	if argv[7] == lead {
+crates/fno-agent/src/runtime/prompt_wait_tests.rs	clippy::indexing_slicing	sent.borrow_mut().push((argv[7].clone(), argv[8].clone()));
 crates/fno-agent/src/runtime/prompt_wait_tests.rs	clippy::indexing_slicing	sent[0].1
 crates/fno-agent/src/runtime/prompt_wait_tests.rs	clippy::indexing_slicing	sent[0].1.contains("claude attach 30d6ff6a"),
 crates/fno-agent/src/runtime/prompt_wait.rs	clippy::let_underscore_must_use	let _ = std::fs::remove_file(path);
@@ -10546,12 +10546,12 @@ crates/fno-agent/src/spawn/spawn_watch.rs	clippy::let_underscore_must_use	let _ 
 crates/fno-agent/src/spawn/spawn_watch.rs	clippy::let_underscore_must_use	let _ = std::fs::remove_file(path);
 crates/fno-agent/src/spawn/spawn_watch_tests.rs	clippy::indexing_slicing	assert!(notices[0].contains("Stuck at gate"), "{}", notices[0]);
 crates/fno-agent/src/spawn/spawn_watch_tests.rs	clippy::indexing_slicing	assert!(turns[0]["data"].get("machine").is_some());
-crates/fno-agent/src/spawn/spawn_watch_tests.rs	clippy::indexing_slicing	assert_eq!(argv[8], caller);
+crates/fno-agent/src/spawn/spawn_watch_tests.rs	clippy::indexing_slicing	assert_eq!(argv[7], caller);
 crates/fno-agent/src/spawn/spawn_watch_tests.rs	clippy::indexing_slicing	assert_eq!(turns[0]["data"]["latency_ms"], 70_000);
 crates/fno-agent/src/spawn/spawn_watch_tests.rs	clippy::indexing_slicing	assert_eq!(turns[0]["data"]["name"], "quick");
 crates/fno-agent/src/spawn/spawn_watch_tests.rs	clippy::indexing_slicing	assert_eq!(turns[0]["data"]["row_ms"], 10_000);
 crates/fno-agent/src/spawn/spawn_watch_tests.rs	clippy::indexing_slicing	assert_eq!(turns[0]["data"]["substrate"], "thread");
-crates/fno-agent/src/spawn/spawn_watch_tests.rs	clippy::indexing_slicing	notices.push(argv[9].clone());
+crates/fno-agent/src/spawn/spawn_watch_tests.rs	clippy::indexing_slicing	notices.push(argv[8].clone());
 crates/fno-agent/src/spawn/spawn_watch_tests.rs	clippy::indexing_slicing	notices[0]
 crates/fno-agent/src/spawn/spawn_watch_tests.rs	clippy::indexing_slicing	notices[0].starts_with("spawn stuck: no first turn 4m"),
 crates/fno-agent/src/spawn/stale_lane.rs	clippy::indexing_slicing	text(&holds[0], "id")

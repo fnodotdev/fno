@@ -116,7 +116,7 @@ fn relay_units_guard_their_contracts() {
         "u",
         "mbp3",
     );
-    assert_eq!(floored[5], "u:mbp3/operator");
+    assert_eq!(floored[4], "u:mbp3/operator");
     let named = SendTail {
         from_name: Some("rowan".to_string()),
         ..SendTail::default()

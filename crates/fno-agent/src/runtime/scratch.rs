@@ -72,7 +72,7 @@ const RULES: &[Rule] = &[
     //    an fno command that takes the long body. Both halves required.
     rule!("longtext_arg", [], [
         "read -r -d ''|<<-?\\s*['\"]?[A-Za-z_]|<<-?\\s*\\w",
-        "agents? mail (send|reply)|backlog (note|idea|update|encounter|add)|inbox (law|decisions|decide|outstanding|operator ack)|agents? (spawn|ask)|mux pane send",
+        "\\bmail (send|reply|ask)|backlog (note|idea|update|encounter|add)|inbox (law|decisions|decide|outstanding|(operator|user) ack)|agents? (spawn|ask)|mux pane send",
     ]),
     // 2. Wrap an fno command to parse or bound its output.
     rule!("fno_wrap_json", [
@@ -95,7 +95,7 @@ const RULES: &[Rule] = &[
     ]),
     // 6. Is this worker alive.
     rule!("liveness", [
-        "getmtime|stat -f|ps (aux|-o|-p|-ef|ax|-A|-eo)|pgrep|kill -0|os\\.kill|lsof|claude agents --json|registry\\.json|registry-json|/claims/|agents/registry|fno agents? (top|list|org|status|reap|rm|stop)",
+        "getmtime|stat -f|ps (aux|-o|-p|-ef|ax|-A|-eo)|pgrep|kill -0|os\\.kill|lsof|claude agents --json|registry\\.json|registry-json|/claims/|agents/registry|fno agents? ((session|registry|fleet|hq) )?(top|list|org|status|reap|rm|stop)",
     ]),
     // 7. Transcript search and tail.
     rule!("transcript", [
@@ -125,7 +125,7 @@ const RULES: &[Rule] = &[
     ]),
     // 13. Graph read: subtree walk or batch status, Python or Rust store seam.
     rule!("graph", [
-        "graph\\.json|graph_store|graph_json|read_graph_strict|fno\\.graph\\.store|fno backlog (get|find|ready|next|board|rank|contain|maintain|groom|reconcile|decisions|demand)|fno inbox board|_kanban_column",
+        "graph\\.json|graph_store|graph_json|read_graph_strict|fno\\.graph\\.store|fno backlog (get|find|ready|next|board|rank|contain|maintain|groom|reconcile|decisions|demand)|fno inbox (board|decisions)|_kanban_column",
     ]),
     // 14. Import fno internals to probe one function.
     rule!("fno_internal", [

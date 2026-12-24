@@ -161,7 +161,7 @@ const FEATURE_KEYS: [&str; 11] = [
 /// The four states a feature claim may DECLARE. `native` means a wired lane
 /// exists TODAY: the harness's own surface where it exposes one, otherwise a
 /// lane fno hosts itself - opencode ships no attach command and `fno agent
-/// attach` still lands, through the daemon-kept portal. Exposure and
+/// session attach` still lands, through the daemon-kept portal. Exposure and
 /// reachability are different answers, and conflating them is the defect
 /// this dimension exists to delete. `capable` is the load-bearing third
 /// state: real on the harness, and fno has NO wired arm for it - the

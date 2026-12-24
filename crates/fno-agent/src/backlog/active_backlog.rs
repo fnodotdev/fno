@@ -1324,8 +1324,8 @@ pub fn mission_drain_tick(
 
 // ── target resolution + resident supervisor ─────────────────────────────────────
 
-/// One mission drain target as resolved by the Python `fno config
-/// active-backlog --json` helper (an active mission + the epic's workspace path).
+/// One mission drain target as resolved by the Python `fno backlog
+/// active --json` helper (an active mission + the epic's workspace path).
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]
 pub struct ResolvedTarget {
     /// The mission epic's own project (for keying + cwd resolution).
@@ -1632,7 +1632,7 @@ struct FanoutTarget {
 
 /// Read the fanout targets in process from the one resolver
 /// (`status_sinks::fanout_targets_as_dicts`, the owner behind `fno config
-/// status-sinks`). Best-effort: any malformed row yields an empty list, so a
+/// remote sinks`). Best-effort: any malformed row yields an empty list, so a
 /// broken config never crashes the daemon - it just runs no fanout.
 fn resolve_fanout_targets() -> Vec<FanoutTarget> {
     fanout_targets_from_dicts(crate::status_sinks::fanout_targets_as_dicts())

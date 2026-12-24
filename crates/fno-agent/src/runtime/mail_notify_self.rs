@@ -1,7 +1,7 @@
 //! Prompt-boundary mail delivery as a native command:
 //! `mail-notify-self --bus-dir <bus> --session <sid>`.
 //!
-//! The UserPromptSubmit hook used to shell out to the Python `fno agent
+//! The UserPromptSubmit hook used to shell out to the Python `fno
 //! mail notify-self`, whose interpreter start alone outran its hook budget
 //! on a loaded machine: every run was cancelled, so nothing ever delivered. The
 //! shell layer is a cheap gate now and this command owns scan, cursors, dedup,

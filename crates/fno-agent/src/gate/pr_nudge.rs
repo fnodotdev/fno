@@ -1782,10 +1782,10 @@ mod tests {
         assert_eq!(text_runner_calls.len(), 2);
         assert!(text_runner_calls[0].contains(&"do".to_string()));
         let mail = &text_runner_calls[1];
-        assert_eq!(mail[1], "agents");
-        assert_eq!(mail[3], "send");
+        assert_eq!(mail[1], "mail");
+        assert_eq!(mail[2], "send");
         assert_eq!(
-            mail.get(4..8).unwrap_or(&[]),
+            mail.get(3..7).unwrap_or(&[]),
             &[
                 "--from-name".to_string(),
                 "fno/pr-nudge".to_string(),
@@ -1793,7 +1793,7 @@ mod tests {
                 "scheduler".to_string(),
             ][..]
         );
-        let mail_text = mail.get(9).map(String::as_str).unwrap_or("");
+        let mail_text = mail.get(8).map(String::as_str).unwrap_or("");
         assert!(mail_text.starts_with("Automatic retry from the fno daemon pr-nudge arm"));
         assert!(mail_text.contains("PR #1943"));
         assert!(mail_text.contains("green settled @ 0123456789ab"));

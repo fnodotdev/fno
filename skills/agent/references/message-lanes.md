@@ -10,7 +10,7 @@ The `handoff`, `ask`, `send`, observe and `stop` bodies, one hop from [SKILL.md]
 >
 > **`ask` is back with different semantics.** The OLD ask (one-shot Q&A via a
 > throwaway worker) stays retired. Today's `ask <name> "<question>"` is the
-> synchronous request-reply lane to an EXISTING worker: it runs `fno agent
+> synchronous request-reply lane to an EXISTING worker: it runs `fno mail
 > ask`, which delivers into the live session, waits for the reply (default
 > 600s), and prints it on stdout. Async fire-and-receipt stays on `send`
 > (`fno mail send`). See the `ask` section for the boundary.

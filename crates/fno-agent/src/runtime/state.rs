@@ -1316,7 +1316,7 @@ pub struct RegistryEntry {
     pub git_grant: Option<String>,
     /// Registration origin (v16), mirroring Python's `AgentEntry`:
     /// `Some("operator")` for a session a human started by hand (`fno agent
-    /// register`, `/fno-me`), `Some("spawn")` for a footnote-created worker,
+    /// registry register`, `/fno-me`), `Some("spawn")` for a footnote-created worker,
     /// `Some("adopted")` for one the harness-store healer found already
     /// running, `None` for a row nothing ever stamped. The reap lane reads it
     /// as a PROTECTOR: an operator row is never reaped. That makes the erasure

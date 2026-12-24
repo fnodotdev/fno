@@ -1559,7 +1559,7 @@ fn arm_row<'a>(rows: &'a [ArmStatus], name: &str) -> &'a ArmStatus {
 /// The store reduction must fold to the exact verdicts the raw-text fold
 /// produces: same newest, same newest-ok, same tie winner, same starved
 /// mark, same retry set. This is the contract that lets `fno agent
-/// status` answer from the store index instead of parsing seven days of
+/// session status` answer from the store index instead of parsing seven days of
 /// tick rows.
 #[test]
 fn store_reduced_fold_matches_raw_journal_fold() {

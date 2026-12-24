@@ -485,7 +485,7 @@ pub enum HeadGrant {
     Unreadable(String),
 }
 
-/// The rows that may carry the user's merge grant, over one `fno backlog
+/// The rows that may carry the user's merge grant, over one `fno inbox
 /// decisions --json` payload; `None` when the payload carries no `decisions`
 /// array (a shape the CLI never emits). A row qualifies when
 /// `decision_index::is_user_ruling` holds: an operator row, or a

@@ -1,4 +1,4 @@
-//! The bound around an installer child (`cargo install`) that `fno doctor
+//! The bound around an installer child (`cargo install`) that `fno
 //! update` waits on. The child leads its own process group, so one kill
 //! reaches the rustc and build-script processes under it. Three things end
 //! the wait: the child exits, the bound passes, or this process is told to

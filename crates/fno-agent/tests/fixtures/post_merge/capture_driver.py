@@ -152,13 +152,13 @@ elif len(argv) >= 2 and argv[0] == "doctor" and argv[1] == "skill-diff":
     op = "doctor-skill-diff"
 elif len(argv) >= 3 and argv[0] == "do" and argv[1] == "pr" and argv[2] == "sync-canonical":
     op = "do-pr-sync"
-elif len(argv) >= 3 and argv[0] == "agents" and argv[1] == "claim" and argv[2] == "acquire":
+elif len(argv) >= 3 and argv[0] == "agent" and argv[1] == "claim" and argv[2] == "acquire":
     op = "claim-acquire"
-elif len(argv) >= 3 and argv[0] == "agents" and argv[1] == "claim" and argv[2] == "release":
+elif len(argv) >= 3 and argv[0] == "agent" and argv[1] == "claim" and argv[2] == "release":
     op = "claim-release"
-elif len(argv) >= 2 and argv[0] == "agents" and argv[1] == "list":
+elif len(argv) >= 3 and argv[0] == "agent" and argv[1] == "session" and argv[2] == "list":
     op = "agents-list"
-elif len(argv) >= 2 and argv[0] == "agents" and argv[1] == "spawn":
+elif len(argv) >= 2 and argv[0] == "agent" and argv[1] == "spawn":
     op = "agents-spawn"
 if op is None:
     sys.stderr.write("stub fno: unhandled argv: %s\n" % " ".join(argv[:8]))

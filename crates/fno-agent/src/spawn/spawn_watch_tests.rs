@@ -132,8 +132,8 @@ fn a_spawn_reports_its_stuck_stage_once_and_its_first_turn_quietly() {
 
     let mut notices: Vec<String> = Vec::new();
     let mut deliver = |argv: &[String], _: &str| {
-        assert_eq!(argv[8], caller);
-        notices.push(argv[9].clone());
+        assert_eq!(argv[7], caller);
+        notices.push(argv[8].clone());
         (0, "accepted-new-turn".to_string(), String::new())
     };
     run_pass_with(&home, t0 + 60_000, &mut deliver, &no_roster).unwrap();
@@ -218,7 +218,7 @@ fn a_late_read_follow_up_names_both_times_and_owns_the_wrong_notice() {
     state::write_json_atomic(&watch_dir(&home).join("w.json"), &watch).unwrap();
     let mut notices: Vec<String> = Vec::new();
     let mut deliver = |argv: &[String], _: &str| {
-        notices.push(argv[9].clone());
+        notices.push(argv[8].clone());
         (0, "accepted-new-turn".to_string(), String::new())
     };
     run_pass_with(&home, t0 + 6 * 60_000, &mut deliver, &no_roster).unwrap();

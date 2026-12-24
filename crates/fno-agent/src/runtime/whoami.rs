@@ -1508,7 +1508,7 @@ fn row_harness(row: &Value) -> String {
 
 /// The registry row matching this session id, scoped to its harness; the
 /// claude short-id prefix is the second pass. The same match `fno agent
-/// whoami` makes, so "who am I" has one answer.
+/// registry whoami` makes, so "who am I" has one answer.
 pub(crate) fn find_by_session<'a>(
     rows: &'a [Value],
     session_uuid: &str,
