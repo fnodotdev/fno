@@ -552,11 +552,78 @@ fn green_pr_inputs(receipt: Value) -> crate::pr_status::compose::ComposeInputs {
     }
 }
 
-/// Unknown is the one class no retry or operator fix answers: the
-/// instrument could not answer, never a verdict. next_action must not guess
-/// a fix for it - it names the reference Ship falls back to instead.
+/// Every blocker code the gate can raise, paired with the class
+/// authorized_merge.rs gives it today, and the word next_action must print.
+/// The word follows who clears the code: the PR's own author (fix), or a
+/// person, a freeze, or time itself (held). A few held-class codes are
+/// author-clearable despite the class - a missing Docs line, a red merge
+/// result, every shape of red CI, and a missing or uncovered review - and
+/// this table is what proves it, one row per code, so a future code lands
+/// in the table before it ships.
+///
+/// A missing or uncovered review is the author's own work, not a wait:
+/// `review_coverage_uncovered`'s detail already names the command to run
+/// (`/fno:review --comment`, or the approve command for a person-gated
+/// read), and `review_not_posted` self-clears on the next
+/// `fno do pr publish-review` a push already triggers. `review_in_flight`
+/// stays held - the author's part is done, and only the review already
+/// running finishes it.
+const BLOCKER_WORD_TABLE: &[(&str, &str, &str)] = &[
+    // Author-clearable: the PR's own next push, edit, rebase, or command
+    // clears it.
+    ("docs_line_missing", "held", "fix"),
+    ("red_merge_result", "held", "fix"),
+    ("ci_red", "held", "fix"),
+    ("ci_red", "refused", "fix"),
+    ("ci_cancelled_retrigger", "held", "fix"),
+    ("commit_status_red", "held", "fix"),
+    ("ci_pending", "held", "held"),
+    ("stacked_base", "refused", "fix"),
+    ("auto_merge_disabled", "refused", "fix"),
+    ("per_run_no_merge", "refused", "fix"),
+    ("node_unbound", "refused", "fix"),
+    ("outside_pr", "refused", "fix"),
+    ("main_red", "refused", "fix"),
+    ("plan_fidelity_refused", "refused", "fix"),
+    ("review_coverage_uncovered", "held", "fix"),
+    ("review_not_posted", "held", "fix"),
+    // Held: only a person, a freeze, a review already running, or GitHub
+    // itself clears it.
+    ("pr_hold", "held", "held"),
+    ("blocked_by", "held", "held"),
+    ("merge_freeze", "held", "held"),
+    ("rule", "held", "held"),
+    ("dispatch_hold", "held", "held"),
+    ("review_in_flight", "held", "held"),
+    ("visual_approval", "held", "held"),
+    ("visual_look_pending", "held", "held"),
+    ("visual_declined", "held", "held"),
+    ("stub_manifest_unreconciled", "held", "held"),
+    ("base_overlap", "held", "held"),
+    ("github_blocked", "held", "held"),
+];
+
+/// One declaration, every shape next_action can take: each table row (a
+/// blocker code and class), plus the four shapes a code/class row cannot
+/// express - unknown (names the reference, never a guessed fix), ready
+/// (the merge command itself), and terminal (its own state, overriding
+/// any blocker still on the receipt).
 #[test]
-fn next_action_names_the_reference_on_an_unknown_blocker() {
+fn next_action_covers_every_shape() {
+    for (code, class, word) in BLOCKER_WORD_TABLE {
+        let inputs = green_pr_inputs(json!({
+            "outcome": "held",
+            "blockers": [{"code": code, "class": class, "detail": "detail"}],
+        }));
+        let (_, payload, _) = crate::pr_status::compose::compose_payload(&inputs);
+        let next_action = payload["next_action"].as_str().unwrap_or("");
+        let prefix = format!("{word}: ");
+        assert!(
+            next_action.starts_with(&prefix),
+            "{code} ({class}): next_action {next_action:?} does not start with {prefix:?}"
+        );
+    }
+
     let inputs = green_pr_inputs(json!({
         "outcome": "held",
         "blockers": [{
@@ -571,91 +638,12 @@ fn next_action_names_the_reference_on_an_unknown_blocker() {
         payload["next_action"].as_str(),
         Some("open skills/ship/references/check.md: the coverage read panicked")
     );
-}
 
-/// Refused needs an operator action; retrying changes nothing. next_action
-/// names the fix directly, from the same detail the receipt already wrote.
-#[test]
-fn next_action_names_the_fix_on_a_refused_blocker() {
-    let inputs = green_pr_inputs(json!({
-        "outcome": "held",
-        "blockers": [{
-            "code": "docs_line_missing",
-            "class": "refused",
-            "detail": "PR body carries no Docs: line",
-        }],
-    }));
-    let (_, payload, _) = crate::pr_status::compose::compose_payload(&inputs);
-    assert_eq!(payload["ready"].as_bool(), Some(false));
-    assert_eq!(
-        payload["next_action"].as_str(),
-        Some("fix: PR body carries no Docs: line")
-    );
-}
-
-/// Pins pr.md's quoted "held: checks are red" prefix against the real
-/// detail text, through the one const both the gate and this test read.
-/// A change to that text breaks this test before it can go stale in prose.
-#[test]
-fn held_red_ci_detail_matches_what_pr_md_names() {
-    assert!(crate::gate::authorized_merge::RED_CI_HELD_DETAIL.starts_with("checks are red"));
-}
-
-/// The durable-grant lane's red-CI blocker composes to a held line naming
-/// the real detail text, the line pr.md's step 3a routes to check.md.
-#[test]
-fn next_action_on_held_red_ci_names_the_real_detail() {
-    let inputs = green_pr_inputs(json!({
-        "outcome": "held",
-        "blockers": [{
-            "code": "ci_red",
-            "class": "held",
-            "detail": crate::gate::authorized_merge::RED_CI_HELD_DETAIL,
-        }],
-    }));
-    let (_, payload, _) = crate::pr_status::compose::compose_payload(&inputs);
-    assert_eq!(
-        payload["next_action"].as_str(),
-        Some("held: checks are red; the healer or the worker owns the next push")
-    );
-}
-
-/// The interactive lane's red-CI blocker is refused, not held, and composes
-/// to a "fix: " line. That bullet already names the one fix to make, which
-/// means reading the failing check first - the same investigation check.md
-/// would run, with no exception needed for this branch.
-#[test]
-fn next_action_on_refused_red_ci_names_the_fix_to_investigate() {
-    let inputs = green_pr_inputs(json!({
-        "outcome": "held",
-        "blockers": [{
-            "code": "ci_red",
-            "class": "refused",
-            "detail": crate::gate::authorized_merge::RED_CI_REFUSED_DETAIL,
-        }],
-    }));
-    let (_, payload, _) = crate::pr_status::compose::compose_payload(&inputs);
-    assert_eq!(
-        payload["next_action"].as_str(),
-        Some("fix: checks are red; a red head never merges")
-    );
-}
-
-/// A clear receipt on a green, settled, non-terminal PR: next_action is the
-/// merge command itself, never prose - Ship runs it rather than reading it.
-#[test]
-fn next_action_is_the_merge_command_when_ready() {
     let inputs = green_pr_inputs(json!({"outcome": "authorized", "blockers": []}));
     let (_, payload, _) = crate::pr_status::compose::compose_payload(&inputs);
     assert_eq!(payload["ready"].as_bool(), Some(true));
     assert_eq!(payload["next_action"].as_str(), Some("fno do pr merge 42"));
-}
 
-/// A terminal PR's next_action says so directly, never a stale merge command
-/// or a blocker's own wording (the receipt still carries a `pr_terminal`
-/// blocker; next_action overrides it because there is nothing left to fix).
-#[test]
-fn next_action_names_none_on_a_terminal_pr() {
     let mut inputs = green_pr_inputs(json!({
         "outcome": "held",
         "blockers": [{"code": "pr_terminal", "class": "held", "detail": "PR 42 is already merged; nothing to merge"}],

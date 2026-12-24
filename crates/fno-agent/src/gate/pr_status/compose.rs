@@ -682,14 +682,49 @@ fn next_action(
                 ("held".to_string(), detail.to_string())
             })
     };
-    let entries: Vec<(String, String)> = blocker_words.iter().map(|c| entry_for(c)).collect();
-    if let Some((_, detail)) = entries.iter().find(|(class, _)| class == "unknown") {
+    let entries: Vec<(String, String, String)> = blocker_words
+        .iter()
+        .map(|code| {
+            let (class, detail) = entry_for(code);
+            (code.clone(), class, detail)
+        })
+        .collect();
+    if let Some((_, _, detail)) = entries.iter().find(|(_, class, _)| class == "unknown") {
         return format!("open skills/ship/references/check.md: {detail}");
     }
-    if let Some((_, detail)) = entries.iter().find(|(class, _)| class == "refused") {
+    if let Some((_, _, detail)) = entries
+        .iter()
+        .find(|(code, class, _)| clears_by_fix(code, class))
+    {
         return format!("fix: {detail}");
     }
-    format!("held: {}", entries[0].1)
+    format!("held: {}", entries[0].2)
+}
+
+/// Which word names the one next action: `fix`, for a blocker the PR's own
+/// author clears by editing code, pushing, rebasing, or running the one
+/// named command; `held`, for one only a person, a freeze, or time itself
+/// clears. The gate's class is the default (refused clears, held waits),
+/// but a few held-class codes are author-clearable despite the class: a
+/// missing Docs line, a red merge result, every shape of red CI, and a
+/// missing or uncovered review - `review_coverage_uncovered`'s own detail
+/// already names the command (`/fno:review --comment` or the approve
+/// command), and `review_not_posted` self-clears on the next
+/// `fno do pr publish-review` a push already triggers. A review already
+/// running (`review_in_flight`) is not on this list: the author's part is
+/// done, and only the reviewer's own clock finishes it. The word follows
+/// who clears the code, not the class alone.
+fn clears_by_fix(code: &str, class: &str) -> bool {
+    const AUTHOR_CLEARABLE_DESPITE_HELD: &[&str] = &[
+        "docs_line_missing",
+        "red_merge_result",
+        "ci_red",
+        "ci_cancelled_retrigger",
+        "commit_status_red",
+        "review_coverage_uncovered",
+        "review_not_posted",
+    ];
+    class == "refused" || AUTHOR_CLEARABLE_DESPITE_HELD.contains(&code)
 }
 
 /// The finished-PR-has-no-lander report: ready with zero blockers, green,

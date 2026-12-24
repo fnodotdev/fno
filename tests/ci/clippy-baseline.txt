@@ -4626,6 +4626,7 @@ crates/fno-agent/src/gate/pr_status/cache.rs	clippy::too_many_lines	pub(crate) f
 crates/fno-agent/src/gate/pr_status/cache.rs	clippy::unwrap_used	for (k, v) in degraded.as_object().unwrap() {
 crates/fno-agent/src/gate/pr_status/cache.rs	clippy::unwrap_used	if !out.is_object() || out.as_object().unwrap().is_empty() {
 crates/fno-agent/src/gate/pr_status/cache.rs	clippy::unwrap_used	std::time::SystemTime::now()
+crates/fno-agent/src/gate/pr_status/compose.rs	clippy::indexing_slicing	format!("held: {}", entries[0].2)
 crates/fno-agent/src/gate/pr_status/compose.rs	clippy::let_underscore_must_use	let _ = prior_failures_known; // used by the live half; the golden replay injects `failures`
 crates/fno-agent/src/gate/pr_status/compose.rs	clippy::too_many_lines	pub(crate) fn compose_payload(inputs: &ComposeInputs) -> (i32, Value, Vec<String>) {
 crates/fno-agent/src/gate/pr_status/compose.rs	clippy::too_many_lines	pub(crate) fn verdict_line(payload: &Value) -> String {
@@ -4699,7 +4700,9 @@ crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	assert_eq!
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	assert_eq!(o["settled"], json!(false), "{pin:?} does not name the head");
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	assert_eq!(open["settled"], json!(true), "a match mutates nothing");
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	assert_eq!(out["optional_reviews"], json!("unknown"));
+crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	assert_eq!(payload["next_action"].as_str(), Some("fno do pr merge 42"));
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	assert_eq!(payload["ready"].as_bool(), Some(false));
+crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	assert_eq!(payload["ready"].as_bool(), Some(true));
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	assert_eq!(payload["ready_blockers"], json!(["ci_pending"]));
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	assert_eq!(payload["verdict"].as_str(), Some("pending"));
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	assert_eq!(row["log"].as_str().unwrap(), first);
@@ -4710,10 +4713,12 @@ crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	fact["desc
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	fixture["expected"]["exit"].as_i64().unwrap() as i32,
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	github_merge_blockers: fixture["inputs"]["github_merge_blockers"].clone(),
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	hold_reason: fixture["inputs"]["hold_reason"].clone(),
+crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	inputs.pr_json["state"] = json!("MERGED");
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	let expected_lines: Vec<String> = fixture["expected"]["stderr_lines"]
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	let failed = self.raw["failed_job_logs"]
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	let list = composed["optional_reviews"].as_array().unwrap();
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	let log = self.raw["job_logs"]
+crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	let next_action = payload["next_action"].as_str().unwrap_or("");
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	let pages = self.raw["check_runs_pages"].as_array().unwrap();
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	let pages = self.raw["review_pages"]
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	let rollup = generic_ci_rollup(pr_json["statusCheckRollup"].as_array().unwrap());
@@ -4725,6 +4730,7 @@ crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	merge_exec
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	merged["head_mismatch"]["expected"],
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	merged["settled"],
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	optional_reviews: fixture["inputs"]["optional_reviews"].clone(),
+crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	payload["next_action"].as_str(),
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	rate_limit_class: fixture["inputs"]["rate_limit_class"]
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	raw: fixture["inputs"]["raw"].clone(),
 crates/fno-agent/src/gate/pr_status/tests.rs	clippy::indexing_slicing	receipt: fixture["inputs"]["receipt"].clone(),
