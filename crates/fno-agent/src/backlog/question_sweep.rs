@@ -478,8 +478,9 @@ pub(crate) fn not_ready_asks(raw: &str) -> Vec<(String, String, String, Vec<Stri
 
 /// Mail the asker of each not-ready ask once with the fields it lacks. The
 /// ask stays open; `question-sent-back.json` records each id a send reached or
-/// whose asker is gone, so a later sweep never repeats the message. A send
-/// that failed any other way, such as a timeout, is tried on the next sweep.
+/// whose asker is gone, so a later sweep never repeats the message. NOT LANDED
+/// counts as sent: that exit means the copy is saved in the asker's mailbox. A
+/// send that saved nothing, or timed out, is tried on the next sweep.
 fn send_back_not_ready_asks(
     home: &AgentsHome,
     emitter: &crate::events::EventEmitter,
@@ -515,7 +516,7 @@ It stays open. Re-ask with every field filled: fno inbox outstanding ask.",
             "fno/questions".to_string(),
         ];
         match (ladder.mail)(&argv) {
-            0 => sent.push(qid.clone()),
+            0 | crate::mail_receipt::NOT_LANDED_EXIT => sent.push(qid.clone()),
             crate::mail_arm::UNKNOWN_HANDLE_EXIT => asker_gone.push(qid.clone()),
             _ => continue,
         }
