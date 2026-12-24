@@ -171,6 +171,6 @@ fn agy_refuses_chat_with_the_missing_reply_reason() {
     let error = SessionReader::open(&key("agy"), &ChatRoots::default(), 0)
         .err()
         .unwrap();
-    assert!(error.to_string().contains("unsupported"));
+    assert!(matches!(&error, ChatReadError::Refused(_)));
     assert!(error.to_string().contains("does not show agy chats yet"));
 }
