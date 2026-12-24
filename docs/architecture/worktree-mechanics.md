@@ -237,7 +237,7 @@ The cache sits at the first `SCCACHE_DIR` in the environment. `fill_sccache_env`
 
 On studio-a on 2026-11-24, the first build of `fno-app` in a fresh worktree ran with sccache on and an empty cache. At `46351cdc06` it took 1018s and stored 531 compile results (508 MiB). It is no figure for what the cache buys. The machine was not quiet: a fleet stop held 43 of its compile calls at admission. The filed figure for a cold build is 6m47s (2026-11-20). The machine gave no quiet window that day for a warm reading. The `fno-app` runs below give one from a CI runner. The machine's shared server, started with no base directories, answered 1660 compile requests between 07:20Z and 13:28Z with 86 hits and 1204 misses.
 
-A second worktree misses the workspace crates. A server reads `SCCACHE_BASEDIRS` at start and strips those directories from the paths it hashes. That does not reach the `-C metadata` hash that cargo passes for a path crate, or an `OUT_DIR` under the build dir. The wrapper sets no base directories.
+A second worktree misses the workspace crates. A server reads `SCCACHE_BASEDIRS` at start and strips those directories from the paths it hashes. Tree roots as base directories do not reach the `-C metadata` hash that cargo passes for a path crate, or an `OUT_DIR` under the build dir. The wrapper sets no base directories.
 
 On 2026-12-22 and 2026-12-24, sccache cases compared release builds in two trees, A and B. The first date built `fno-proto` and `fno-mail` in worktrees. The second built `fno-app` in two checkouts on a GitHub `macos-15` runner. Each build had a fresh build directory, and each case used one empty cache shared by both trees. The table gives the cache hits and misses of each tree-B build:
 
@@ -252,7 +252,7 @@ On 2026-12-22 and 2026-12-24, sccache cases compared release builds in two trees
 
 In the small-crate run, the case-2 server stats reported both roots, and its debug log confirmed path normalization with them. Those logs do not name the missed crates.
 
-The `fno-app` misses have two causes. `fno`, `fno-proto`, `fno-mail`, `fno-agent` and `fno-app` got a different `-C metadata` in each tree. Among registry crates, the first misses were build-script probes, `castaway`, and crates that read `env!("OUT_DIR")`, such as `serde_core` and `libsqlite3-sys`. Later misses depend on those.
+The `fno-app` logs show two causes of the misses. `fno`, `fno-proto`, `fno-mail`, `fno-agent` and `fno-app` got a different `-C metadata` in each tree. Registry crates that read `env!("OUT_DIR")`, such as `serde_core` and `libsqlite3-sys`, missed first, and their dependents missed after them. Build-script probes and `castaway` also missed first, and no cause is known for them.
 
 Tree B still took 2993 to 3264 s against 3992 to 4102 s for tree A, so a high hit rate saves little here.
 
