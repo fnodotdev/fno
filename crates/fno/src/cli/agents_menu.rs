@@ -3,7 +3,7 @@
 //! replacement notice, but no help list shows it. A nested spelling is
 //! rewritten lexically to the argv
 //! that answers today, so no command's behavior, flags or output change. An old
-//! flat spelling still answers for one release: [`moved`] names the nested
+//! flat spelling still answers for one release: [`moved_from`] names the nested
 //! form for the front door's one stderr line, then it runs as before.
 //! `fno doctor lint menu-caps` counts this table as the `agents` group.
 
@@ -885,7 +885,7 @@ fn retired_remote(words: &[OsString]) -> Option<String> {
 }
 
 /// The old spelling an `agents ...` argv holds, and the nested form it is now.
-pub fn moved(args: &[OsString]) -> Option<Moved> {
+pub fn moved_from(args: &[OsString]) -> Option<Moved> {
     let (root, rest) = args.split_first()?;
     if root != "agents" {
         return None;

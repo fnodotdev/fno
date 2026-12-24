@@ -1090,7 +1090,10 @@ fn classify_pr_stub_manifest(
     let args = if root_json { &args[1..] } else { args };
     let tail = classify_group_command(args, "do", "pr")?;
     let (leaf, rest) = tail.split_first()?;
-    (leaf == "stub-manifest").then(|| (&["stub-manifest"][..], rest.to_vec()))
+    if leaf != "stub-manifest" {
+        return None;
+    }
+    Some((&["stub-manifest"], rest.to_vec()))
 }
 
 /// `fno do research <tail>`: the whole leaf is native.
@@ -1982,7 +1985,7 @@ fn front_door_argv(mut args: Vec<OsString>) -> Vec<OsString> {
         args.insert(mail_at, OsString::from("agents"));
     }
     // One line for an old spelling, before any door can answer or exit.
-    let nested = fno::agents_menu::moved(&args);
+    let nested = fno::agents_menu::moved_from(&args);
     let moved = match (moved, nested) {
         (Some(first), Some(next)) => Some(first.then(next)),
         (first, next) => first.or(next),
