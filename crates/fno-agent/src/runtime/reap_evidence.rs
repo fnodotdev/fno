@@ -31,9 +31,27 @@ pub(crate) fn fno_skill(paths: Option<&[PathBuf]>) -> Option<bool> {
     )
 }
 
+/// The newest transcript's tail classification (`classify_tail`'s word:
+/// `"done"`, `"your-move"`, `"working"`, ...), read off the LAST non-injected
+/// user/assistant record. `None` when the harness has no parser or no
+/// transcript resolved. `tail_done`/`waiting_on_user` are single-question
+/// wrappers for tests; a caller that needs both answers for the same row
+/// (the sweep) calls this once instead of parsing the tail twice.
+pub(crate) fn tail_signal(paths: Option<&[PathBuf]>, harness: &str) -> Option<String> {
+    let parse = record_parser(harness)?;
+    let path = paths.and_then(newest)?;
+    let records = tail_records(&path, TAIL_RECORDS, parse).ok()?;
+    records
+        .iter()
+        .rev()
+        .filter(|r| !(r.role == "user" && injected_record_text(&r.text)))
+        .find(|r| matches!(r.role.as_str(), "user" | "assistant"))
+        .map(|r| classify_tail(Some(&r.role), &r.text, None, STALLED_AFTER_S))
+}
+
 /// Does the newest transcript end in a promise with no user turn after it?
 pub(crate) fn tail_done(paths: Option<&[PathBuf]>, harness: &str) -> bool {
-    tail_classifies_as(paths, harness, "done")
+    tail_signal(paths, harness).as_deref() == Some("done")
 }
 
 /// Does the newest transcript end in a pending question to the user - the
@@ -42,25 +60,7 @@ pub(crate) fn tail_done(paths: Option<&[PathBuf]>, harness: &str) -> bool {
 /// A row this answers `true` for is kept whatever its self-reported done
 /// state, because that state is exactly what the question contradicts.
 pub(crate) fn waiting_on_user(paths: Option<&[PathBuf]>, harness: &str) -> bool {
-    tail_classifies_as(paths, harness, "your-move")
-}
-
-fn tail_classifies_as(paths: Option<&[PathBuf]>, harness: &str, word: &str) -> bool {
-    let Some(parse) = record_parser(harness) else {
-        return false;
-    };
-    let Some(path) = paths.and_then(newest) else {
-        return false;
-    };
-    tail_records(&path, TAIL_RECORDS, parse).is_ok_and(|records| {
-        records
-            .iter()
-            .rev()
-            .filter(|r| !(r.role == "user" && injected_record_text(&r.text)))
-            .find(|r| matches!(r.role.as_str(), "user" | "assistant"))
-            .map(|r| classify_tail(Some(&r.role), &r.text, None, STALLED_AFTER_S) == word)
-            .unwrap_or(false)
-    })
+    tail_signal(paths, harness).as_deref() == Some("your-move")
 }
 
 fn newest(paths: &[PathBuf]) -> Option<PathBuf> {

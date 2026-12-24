@@ -2348,6 +2348,12 @@ pub(crate) fn run_with_release(
         // ends say, so only a quiet row pays the head and tail reads.
         let quiet = !matches!(age, Some(a) if a <= grace_secs);
         let reported_done = quiet && crate::reap_evidence::reported_done(e, now.max(0) as u64);
+        // One parse of the tail serves both questions below; calling
+        // `tail_done`/`waiting_on_user` separately here would read and parse
+        // the same transcript tail twice.
+        let tail_signal = quiet
+            .then(|| crate::reap_evidence::tail_signal(hits.as_deref(), e.harness_name()))
+            .flatten();
         let row = GcRow {
             origin: e.origin.clone(),
             teamed: false,
@@ -2361,13 +2367,11 @@ pub(crate) fn run_with_release(
             fno_skill: quiet
                 .then(|| crate::reap_evidence::fno_skill(hits.as_deref()))
                 .flatten(),
-            tail_done: reported_done
-                || (quiet && crate::reap_evidence::tail_done(hits.as_deref(), e.harness_name())),
+            tail_done: reported_done || tail_signal.as_deref() == Some("done"),
             // Read from the transcript only, never OR'd with `reported_done`:
             // the whole point is to catch a self-report that disagrees with
             // the row's own tail.
-            waiting_on_user: quiet
-                && crate::reap_evidence::waiting_on_user(hits.as_deref(), e.harness_name()),
+            waiting_on_user: tail_signal.as_deref() == Some("your-move"),
             live_claim: claims_by_session
                 .get(sid.to_ascii_lowercase().as_str())
                 .cloned(),
