@@ -20,7 +20,7 @@ pub(super) fn apply(
     }
     let (pane, tab) = feed::open_tab(Some(server))?;
     feed::graft_layout(target, pane, Some(server), true).map_err(|e| {
-        let _ = feed::close_tab(tab, Some(server));
+        feed::close_tab(tab, Some(server)).ok();
         e
     })
 }
