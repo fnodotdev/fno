@@ -548,6 +548,13 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                     && msg.get("method").and_then(Value::as_str) == Some("thread/resume")
                 {
                     json!({"id": id, "error": {"message": "thread/resume refused"}})
+                } else if msg.pointer("/params/config/permissions").is_some()
+                    && msg.pointer("/params/config/default_permissions").is_none()
+                {
+                    // The real server takes this frame. It then fails each turn
+                    // after a change of its config file.
+                    json!({"id": id, "error": {"message":
+                        "the config has a profile table but no default_permissions"}})
                 } else {
                     loaded = true;
                     let mut result = json!({
