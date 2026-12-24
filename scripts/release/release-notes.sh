@@ -5,9 +5,9 @@
 #
 # usage: release-notes.sh <X.Y.Z>
 #
-# Exit 1 when the section is missing or is not in the shape readers get: one
-# summary line, then `### topic` headings, then bullets that each end in their
-# PR numbers. A `Known issue:` bullet has no PR yet, so it needs no number.
+# Exit 1 when the section is missing or is not in the shape readers get: an
+# opening paragraph, then `### topic` headings with bullets. A pasted commit
+# list is refused too: GitHub's generated notes, `git log`, or commit titles.
 set -euo pipefail
 
 version="${1:?usage: release-notes.sh <X.Y.Z>}"
@@ -24,18 +24,19 @@ section="$(awk -v head="## [${version}]" '
 ' CHANGELOG.md)"
 [ -n "$section" ] || refuse "CHANGELOG.md has no notes for ${version}"
 case "$section" in
-  '#'* | '-'* | '*'*) refuse "the notes for ${version} do not open with a summary line" ;;
+  '#'* | '- '* | '* '*) refuse "the notes for ${version} do not open with a paragraph" ;;
 esac
 grep -q '^### ' <<< "$section" || refuse "the notes for ${version} have no '### topic' heading"
 grep -qE '^[-*] ' <<< "$section" || refuse "the notes for ${version} have no bullets"
-bare="$(grep -E '^[-*] ' <<< "$section" |
-  grep -vE '^[-*] Known issue: |\(#[0-9]+(, #[0-9]+)*\)$' | head -1 || true)"
-[ -z "$bare" ] || refuse "this bullet does not end in its PR number, like (#12): ${bare}"
+types='feat|fix|perf|refactor|docs|test|chore|ci|build|style|revert'
+pasted="$(grep -E "^[-*] (.* by @[^ ]+ in https://|\`?[0-9a-f]{7,40}\`? |(${types})(\([^)]*\))?!?: )" \
+  <<< "$section" | head -1 || true)"
+[ -z "$pasted" ] || refuse "this bullet is a pasted commit, not a note for readers: ${pasted}"
 
 printf '## v%s\n\n%s\n' "$version" "$section"
 prev="$({ git tag -l 'v[0-9]*' | grep -vE 'rc|dev' || true; echo "v${version}"; } | sort -uV |
   awk -v tag="v${version}" '$0 == tag { print last; exit } { last = $0 }')"
 if [ -n "$prev" ]; then
-  printf '\n**Full changelog:** https://github.com/%s/compare/%s...v%s\n' \
+  printf '\n**Full Changelog**: https://github.com/%s/compare/%s...v%s\n' \
     "${GITHUB_REPOSITORY:-fnodotdev/fno}" "$prev" "$version"
 fi

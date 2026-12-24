@@ -115,8 +115,8 @@ written() { # written <version> <section body>; prints the script's output
     "$1" "$2" > "$pub/CHANGELOG.md"
   GITHUB_REPOSITORY=test-owner/test-repo bash "$pub/scripts/release/release-notes.sh" 0.0.11 2>&1
 }
-good='\nOne line for people.\n\n### Mail\n\n- A note. (#12, #13)\n- Known issue: slow.\n'
-want="$(printf '## v0.0.11\n\nOne line for people.\n\n### Mail\n\n- A note. (#12, #13)\n- Known issue: slow.\n\n**Full changelog:** https://github.com/test-owner/test-repo/compare/v0.0.10...v0.0.11')"
+good='\n16 pull requests. Mail is new.\n\n### Mail (about 9 PRs)\n\n- One line (#12, #13). `show` reads it (#14).\n\n### Platforms\n\n- Linux and macOS.\n'
+want="$(printf '## v0.0.11\n\n16 pull requests. Mail is new.\n\n### Mail (about 9 PRs)\n\n- One line (#12, #13). `show` reads it (#14).\n\n### Platforms\n\n- Linux and macOS.\n\n**Full Changelog**: https://github.com/test-owner/test-repo/compare/v0.0.10...v0.0.11')"
 [ "$(written 0.0.11 "$good")" = "$want" ]
 check "the section prints as written, with the link from the stable before it" $?
 refused() { # refused <desc> <version> <section body> <text the refusal names>
@@ -126,9 +126,12 @@ refused() { # refused <desc> <version> <section body> <text the refusal names>
   check "$1" $?
 }
 refused "a version with no section is refused" 0.0.110 "$good" "no notes for 0.0.11"
-refused "notes with no summary line are refused" 0.0.11 '\n### Mail\n\n- A note. (#12)\n' "summary line"
+refused "notes with no opening paragraph are refused" 0.0.11 '\n### Mail\n\n- A note (#12).\n' "paragraph"
 refused "notes with no topic are refused" 0.0.11 '\nOne line.\n\n- A note. (#12)\n' "topic"
-refused "a bullet with no PR number is named" 0.0.11 '\nOne line.\n\n### Mail\n\n- A note.\n- B. (#1)\n' "- A note."
+refused "notes with no bullets are refused" 0.0.11 '\nOne line.\n\n### Mail\n\nText.\n' "no bullets"
+for pasted in '* Add mail by @someone in https://github.com/o/r/pull/12' '- 152b9077e9 Add mail' '- feat(mail)!: add mail (#12)'; do
+  refused "a pasted commit is named: $pasted" 0.0.11 "\nOne line.\n\n### Mail\n\n- A note (#1).\n$pasted\n" "$pasted"
+done
 
 if [ "$fails" -eq 0 ]; then
   echo "test_draft_release_notes: ALL PASS"

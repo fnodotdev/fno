@@ -347,6 +347,7 @@ check "the branch check runs before the builds" $?
 branch_check() { # branch_check <sha>
   (cd "$ws" && env SHA="$1" bash "$work/branch-step.sh" >"$work/branch-out" 2>&1)
 }
+mkdir -p "$work/origin.git/hooks"
 printf '#!/bin/sh\nexit 1\n' > "$work/origin.git/hooks/pre-receive"
 chmod +x "$work/origin.git/hooks/pre-receive"
 release rc v0.0.21rc1 "$sha"
