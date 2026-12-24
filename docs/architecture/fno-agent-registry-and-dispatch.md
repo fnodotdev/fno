@@ -166,7 +166,7 @@ Concurrent `emit()` calls from sibling processes interleave at JSONL line bounda
 
 `fno agent <word>` is answered by the Rust front: `crates/fno/src/cli/agents_menu.rs` rewrites the nested spelling, and `crates/fno/src/cli/agents_client_route.rs` execs the client.
 
-Each command has one spelling. An old one still runs for one release: the front door rewrites it and prints one line on stderr that names the new one. The old spellings are the `moved` rows of `crates/fno/command-names.tsv`, the older spellings of a menu row, and the `fno backlog <group> <action>` forms. `fno-agent` prints the same line for a word that has an `fno` command. A caller that is a program reads no line, because it cannot act on it: a hook (`FNO_HOOK_CONTEXT`), a process whose parent is `fno` or `fno-agent`, or `fno` on another machine over ssh. `crates/fno-agent/src/runtime/old_spelling.rs` holds that rule. `fno doctor lint menu-caps` refuses a second live path for one command.
+Each command has one spelling. An old one still runs for one release: the front door rewrites it and prints one line on stderr that names the new one. The old spellings are the `moved` rows of `crates/fno/command-names.tsv`, the older spellings of a menu row, and the `fno backlog <group> <action>` forms. `fno-agent` prints the same line for a word that has an `fno` command. A program reads no line, because it cannot act on one. That is a hook (`FNO_HOOK_CONTEXT`), a call whose parent is `fno` or `fno-agent`, or `fno` over ssh. `crates/fno-agent/src/runtime/old_spelling.rs` holds that rule. `fno doctor lint menu-caps` refuses a second live path for one command.
 
 ## Create dispatch (claude)
 

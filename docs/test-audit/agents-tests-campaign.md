@@ -1,6 +1,6 @@
 # Agents tests campaign ledger
 
-Campaign scope: `cli/tests/agents` only (an aggressive third pass under the keep rule in [README.md](README.md)). Sibling scope campaigns cut `cli/tests/unit` at the same time and share no file with this one. <!-- doc-claims-ok: audit record; the Python tests and their runner were retired after this audit -->
+Campaign scope: `cli/tests/agents` only (an aggressive third pass under the keep rule in [README.md](README.md)). Sibling scope campaigns cut `cli/tests/unit` at the same time and share no file with this one. <!-- doc-claims-ok: audit record, the Python tests and their runner were retired later -->
 
 ## Baseline
 
@@ -11,7 +11,7 @@ Pinned SHA: `2a898fbb6e7ae4831a504c5276cd38b2daf08365` (origin/main at campaign 
 | Python declarations | 2,872 | 1,251 | 56.4% |
 | Collected cases (`--collect-only -q`) | 3,252 | 1,307 | 59.8% |
 
-Declarations use the README census pattern over `cli/tests/agents`. Collected cases come from `fno doctor test cli/tests/agents --collect-only -q -p no:randomly`. Rust declarations are out of scope. The campaign changed no Rust test. The after counts are read on the branch after it merged a later main, which had retired the Python `logs` leg and its tests. <!-- doc-claims-ok: audit record; the Python tests and their runner were retired after this audit -->
+Declarations use the README census pattern over `cli/tests/agents`. Collected cases come from `fno doctor test cli/tests/agents --collect-only -q -p no:randomly`. Rust declarations are out of scope. The campaign changed no Rust test. The after counts are read on the branch after it merged a later main, which had retired the Python `logs` leg and its tests. <!-- doc-claims-ok: audit record, the Python tests and their runner were retired later -->
 
 ## Python legs retired with their tests
 
@@ -20,7 +20,7 @@ Declarations use the README census pattern over `cli/tests/agents`. Collected ca
 
 ## Kept on purpose
 
-- `test_ask_e2e_dispatch.py` and `test_rust_command_parity.py`: `cli/src/fno/test_cmd.py` runs them by path in a smoke packet. <!-- doc-claims-ok: audit record; the Python tests and their runner were retired after this audit -->
+- `test_ask_e2e_dispatch.py` and `test_rust_command_parity.py`: `cli/src/fno/test_cmd.py` runs them by path in a smoke packet. <!-- doc-claims-ok: audit record, the Python tests and their runner were retired later -->
 - `test_rust_runtime.py`: `scripts/ci/check-tests-hermetic-events.sh` names it.
 - `test_retask_live_smoke.py`: the only real-pane retask proof.
 - `test_thread_keeper_journey.py`: the only real-keeper restart journey.
