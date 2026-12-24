@@ -493,9 +493,11 @@ fn prime_plugin_root_pointer(root: &Path, home: &Path, codex_home: &Path) {
 // context-run: one runner for every fno context producer (the groups live in
 // hooks/context-hooks.json). Law D1839 pins the SessionStart budget near 2 s,
 // but a full pass measures tens of seconds on a loaded machine, so the leg is
-// stale-while-revalidate: it answers at once from the project's cached pass
-// and refreshes that cache in a detached pass for the next session (D1838:
-// background work never sits on the foreground path).
+// stale-while-revalidate: it answers at once from the session's own cached
+// pass and refreshes that cache in a detached pass for that same session's
+// next invocation - never for a different session sharing the cwd, since
+// the cache key is per-session (D1838: background work never sits on the
+// foreground path).
 // ---------------------------------------------------------------------------
 
 /// The detached refresh. The values travel as environment, never
