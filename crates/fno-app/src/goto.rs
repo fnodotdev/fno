@@ -25,7 +25,7 @@ use super::launch;
 use super::left_pane::{agent_identity, agent_row_action, agent_status_word, workspace_detail};
 use super::link::Layout;
 use super::tabs::VIEWS;
-use super::window::{Action, MainView, Root};
+use super::window::{Action, Root};
 
 use super::keys;
 use super::palette::Palette;
@@ -528,6 +528,7 @@ fn row(
 
 #[cfg(test)]
 mod tests {
+    use super::super::window::MainView;
     use super::*;
 
     fn agent(name: &str, node: Option<&str>) -> AgentRow {

@@ -28,7 +28,7 @@ use fno::app_api::lattice::{lattice_glyph, LatticeState};
 use fno::app_api::web_hq::{Board, OpenQuestion};
 use scene::Scene;
 
-pub(crate) use demo::DemoFleet;
+pub(crate) use demo::{opens, DemoFleet};
 pub use work::{Item, Section};
 
 /// The room at which a page shows two panes.
@@ -103,6 +103,11 @@ impl State {
     pub(crate) fn gate(&self, view: MainView) -> Arc<CountGate> {
         self.gate.set_on_screen(view == MainView::Orchestration);
         self.gate.clone()
+    }
+
+    /// A shot counts no tokens: its world must not read the user's files.
+    pub(crate) fn hold_count(&self) {
+        self.gate.close();
     }
 
     /// A view is about to show. HQ always opens on the map.

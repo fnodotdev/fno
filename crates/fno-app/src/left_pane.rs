@@ -2583,8 +2583,8 @@ mod tests {
         assert_eq!(
             seats,
             [
-                ("writer", "parked", "studio/writer"),
                 ("tester1", "x-88b0", "studio/s-1"),
+                ("writer", "parked", "studio/writer"),
             ]
         );
         // No machine has a session of this window, and every band renders:

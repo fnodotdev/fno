@@ -48,6 +48,7 @@ use fno::proto::chat_event::SessionKey;
 use fno::proto::{self, ClientMsg, Command, Frame, MouseEvent, MouseKind};
 use fno::tree::Rect;
 
+mod hq_shot;
 #[cfg(test)]
 mod key_tests;
 
@@ -4818,6 +4819,7 @@ pub(super) fn root_for_shot(
     harness: Option<String>,
     first_run: Option<crate::FirstRunShot>,
     diff: bool,
+    agents: Option<usize>,
     window: &mut Window,
     cx: &mut App,
 ) -> gpui::Entity<Root> {
@@ -4855,7 +4857,12 @@ pub(super) fn root_for_shot(
         // The warmed driver attach carried a stub grid, not this window's:
         // an unequal size makes the first render send the real Resize.
         root.sent_size = (0, 0);
-        root.toast_on_first_read = true;
+        // The toast would cover the detail HQ opens at the right.
+        root.toast_on_first_read = mode != MainView::Orchestration;
+        root.hq.hold_count();
+        if let Some(count) = agents {
+            root.sample_fleet(count);
+        }
         root.sheet_on_first_read = sheet;
         root.update_card = update.map(|u| match u {
             crate::UpdateShot::Ready => UpdateCard::Ready(super::update::Ready {

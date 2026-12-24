@@ -147,7 +147,7 @@ fn question(out: Div, open: &OpenQuestion, root: &Root, cx: &mut Context<Root>) 
     let mut out = out
         .child(ui::text(asked, Role::Fact, &p))
         .child(title(&q.title, root))
-        .children(answer::body_text(q).map(|b| prose(b, &p).py_1()))
+        .children(answer::body_text(q).map(|b| prose(b.to_string(), &p).py_1()))
         .child(heading("Answer", &p));
     let state = root.answers.get(&q.id);
     if let Some(AnswerState::Refused(why)) = state {

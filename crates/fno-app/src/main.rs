@@ -115,6 +115,15 @@ struct Args {
     /// Needs --shot-own-world.
     #[arg(long = "shot-keys", hide = true, requires = "shot_own_world")]
     shot_keys: Option<String>,
+    /// The shot window's size in points. Shot-only.
+    #[arg(long = "shot-size", value_name = "WxH", value_parser = parse_size, default_value = "1360x840", hide = true)]
+    shot_size: (f32, f32),
+    /// HQ state --shot opens. Shot-only.
+    #[arg(long = "shot-hq", value_enum, hide = true)]
+    shot_hq: Option<fno_app::HqShot>,
+    /// Paint a sample fleet of this many agents. Shot-only.
+    #[arg(long = "shot-agents", hide = true)]
+    shot_agents: Option<usize>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -202,6 +211,12 @@ enum ShotFind {
 fn parse_point(s: &str) -> Option<(f64, f64)> {
     let (x, y) = s.split_once(',')?;
     Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+
+/// Parse the --shot-size WxH pair.
+fn parse_size(s: &str) -> Result<(f32, f32), std::num::ParseFloatError> {
+    let (w, h) = s.split_once('x').unwrap_or((s, ""));
+    Ok((w.parse()?, h.parse()?))
 }
 
 /// The --shot-ui values.
@@ -315,6 +330,9 @@ fn main() {
             draft: args.shot_draft,
             harness: args.shot_harness,
             keys: args.shot_keys,
+            size: args.shot_size,
+            hq: args.shot_hq,
+            agents: args.shot_agents,
             first_run: args.shot_first_run.map(|f| match f {
                 ShotFirstRun::KeyCard => fno_app::FirstRunShot::KeyCard,
                 ShotFirstRun::NoServer => fno_app::FirstRunShot::NoServer,

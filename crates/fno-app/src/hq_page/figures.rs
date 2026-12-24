@@ -71,14 +71,21 @@ fn figures(board: &Board, today: NaiveDate) -> Vec<Shown> {
             out.push(Shown::new(grouped(c.n), label, large));
         }
     };
-    count(&f.prs_merged, "PRs merged".into(), true);
+    let word = |c: &Count, one: &str, many: &str| if c.n == 1 { one } else { many }.to_string();
+    count(
+        &f.prs_merged,
+        word(&f.prs_merged, "PR merged", "PRs merged"),
+        true,
+    );
     let from = since(f.sessions.since, today);
+    let sessions = word(&f.sessions, "session", "sessions");
     count(
         &f.sessions,
-        format!("sessions on backlog work{from}"),
+        format!("{sessions} on backlog work{from}"),
         false,
     );
-    count(&f.active_days, "active days".into(), false);
+    let days = word(&f.active_days, "active day", "active days");
+    count(&f.active_days, days, false);
     if f.streak > 0 {
         let days = if f.streak == 1 { "day" } else { "days" };
         out.push(Shown::new(
@@ -245,9 +252,9 @@ mod tests {
             labels(&board, 1040.0),
             [
                 "counting tokens, 24%",
-                "1 PRs merged",
-                "1 sessions on backlog work, since 16 Jul",
-                "1 active days",
+                "1 PR merged",
+                "1 session on backlog work, since 16 Jul",
+                "1 active day",
             ]
         );
         tokens.counted = 100;
@@ -255,7 +262,7 @@ mod tests {
         let narrow = labels(&board, 440.0);
         assert_eq!(
             narrow,
-            ["48B tokens, this machine, since 2 Oct", "1 PRs merged"]
+            ["48B tokens, this machine, since 2 Oct", "1 PR merged"]
         );
         assert!(labels(&board, 120.0).is_empty(), "a figure never shows cut");
     }

@@ -100,6 +100,11 @@ fn shown_items(board: &Board, all: &HashSet<Section>) -> Vec<Item> {
         .collect()
 }
 
+/// A section's first row.
+pub(super) fn first(board: &Board, section: Section) -> Option<Item> {
+    rows(board, section).first().map(Row::item)
+}
+
 /// The row an item stands for, with its section.
 pub(super) fn find<'a>(board: &'a Board, item: &Item) -> Option<(Section, Row<'a>)> {
     Section::ALL

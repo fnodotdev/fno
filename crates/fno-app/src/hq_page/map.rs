@@ -69,6 +69,13 @@ pub(super) fn read(root: &Root) -> Fleet {
     out
 }
 
+/// The agent a shot opens: one with a question first.
+pub(super) fn first_agent(root: &Root) -> Option<String> {
+    let agents = read(root).agents;
+    let asks = agents.iter().find(|a| a.asks && !a.lead);
+    asks.or(agents.first()).map(|a| a.key.clone())
+}
+
 /// This machine's agents off the live layout, for the time before the first
 /// fleet read.
 fn local(root: &Root) -> Fleet {

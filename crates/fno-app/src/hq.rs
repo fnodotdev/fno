@@ -184,6 +184,26 @@ pub async fn read(
     backlog
 }
 
+/// Send one message to the owning lead, and the verdict as a reply.
+async fn mail_lead(board: &Board, text: &str) -> Reply {
+    use fno::app_api::mail_door::{self, MailVerdict};
+    let Some(lead) = owning_lead(board.fleet()) else {
+        return Reply::Mailed {
+            ok: false,
+            text: "no lead on this machine".into(),
+        };
+    };
+    let (ok, text) = match mail_door::send(&lead, mail_door::FROM, text).await {
+        MailVerdict::Sent(receipt) | MailVerdict::Queued(receipt) => (true, receipt),
+        MailVerdict::Unknown => (
+            false,
+            "Delivery outcome unknown. Check the recipient before sending again.".into(),
+        ),
+        MailVerdict::Refused(reason) => (false, reason),
+    };
+    Reply::Mailed { ok, text }
+}
+
 /// The poll thread's handle. Dropping it stops the thread at its next wake.
 pub struct Poller {
     asks: UnboundedSender<Ask>,
@@ -265,39 +285,7 @@ impl Poller {
                                 true
                             }
                             Ok(Some(Ask::Mail { text })) => {
-                                let reply = match owning_lead(board.fleet()) {
-                                    None => Reply::Mailed {
-                                        ok: false,
-                                        text: "no lead on this machine".into(),
-                                    },
-                                    Some(lead) => {
-                                        let sent = fno::app_api::mail_door::send(
-                                            &lead,
-                                            fno::app_api::mail_door::FROM,
-                                            &text,
-                                        )
-                                        .await;
-                                        match sent {
-                                            fno::app_api::mail_door::MailVerdict::Sent(receipt)
-                                            | fno::app_api::mail_door::MailVerdict::Queued(
-                                                receipt,
-                                            ) => Reply::Mailed {
-                                                ok: true,
-                                                text: receipt,
-                                            },
-                                            fno::app_api::mail_door::MailVerdict::Unknown => Reply::Mailed {
-                                                ok: false,
-                                                text: "Delivery outcome unknown. Check the recipient before sending again.".into(),
-                                            },
-                                            fno::app_api::mail_door::MailVerdict::Refused(
-                                                reason,
-                                            ) => Reply::Mailed {
-                                                ok: false,
-                                                text: reason,
-                                            },
-                                        }
-                                    }
-                                };
+                                let reply = mail_lead(&board, &text).await;
                                 if out.send(reply).is_err() {
                                     return;
                                 }

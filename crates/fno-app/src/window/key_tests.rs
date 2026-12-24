@@ -87,6 +87,60 @@ fn a_text_key_after_the_prefix_runs_the_command(cx: &mut TestAppContext) {
     );
 }
 
+/// Work shows an open question over the message row. A pick sends nothing,
+/// and typed words go to the row until a click into the question's field.
+#[gpui::test]
+fn a_question_on_the_work_page_takes_keys_only_in_its_field(cx: &mut TestAppContext) {
+    use crate::hq_page::{Act, DemoFleet, Item};
+    use crate::window::Action;
+
+    let (root, cx) = cx.add_window_view(|window, cx| {
+        let metrics = Metrics {
+            font: gpui::font("Menlo"),
+            font_size: px(13.0),
+            cell: size(px(8.0), px(16.0)),
+        };
+        let mut root = Root::unstarted(
+            "work-test".into(),
+            MainView::Orchestration,
+            None,
+            HashSet::new(),
+            GroupBy::Workspaces,
+            None,
+            metrics,
+            window,
+            cx,
+        );
+        root.board = DemoFleet::new(10, 1_794_096_000).board;
+        window.focus(&root.focus, cx);
+        root
+    });
+    cx.run_until_parked();
+    let act = |cx: &mut gpui::VisualTestContext, act: Act| {
+        cx.update(|_, cx| root.update(cx, |root, cx| root.act(Action::Hq(act), cx)));
+        cx.run_until_parked();
+    };
+    act(cx, Act::OpenItem(Item::Question("q-0".into())));
+    act(cx, Act::Pick(2));
+    cx.simulate_keystrokes("h i");
+    cx.update(|_, cx| {
+        let root = root.read(cx);
+        assert_eq!(root.board_draft.text(), "hi");
+        let sheet = root.answer.as_ref().unwrap();
+        assert_eq!((sheet.pick, sheet.draft.text()), (Some(2), ""));
+        assert!(root.answers.is_empty(), "a pick alone sends nothing");
+    });
+    act(cx, Act::TypeAnswer);
+    cx.simulate_keystrokes("n o");
+    act(cx, Act::TypeMessage);
+    cx.simulate_keystrokes("x");
+    cx.update(|_, cx| {
+        let root = root.read(cx);
+        assert_eq!(root.answer.as_ref().unwrap().draft.text(), "no");
+        assert_eq!(root.board_draft.text(), "hix");
+    });
+}
+
 #[gpui::test]
 fn dropped_files_stay_in_order_and_all_reach_the_pane(cx: &mut TestAppContext) {
     use fno::proto::chat_event::SessionKey;
