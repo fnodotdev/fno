@@ -222,6 +222,27 @@ pub(crate) fn working_rows(
     snapshot.read_with_age(token(graph, &[]), background(), || read_working_rows(graph))
 }
 
+/// The fields a PR's node binding reads off every node, from their own light
+/// read: a one-shot command has no shared rows to borrow, and a whole-graph
+/// load costs it seconds. The rows carry no claim, so the token carries none.
+pub(crate) fn binding_rows(
+    graph: &Path,
+) -> Result<Arc<Vec<serde_json::Value>>, crate::backlog::StoreDbError> {
+    static ROWS: Snapshot<Arc<Vec<serde_json::Value>>> = Snapshot::new();
+    let token = crate::backlog::api_version(graph)
+        .ok()
+        .map(|version| SnapshotToken {
+            graph: graph.to_path_buf(),
+            version,
+            files: Vec::new(),
+            claims: 0,
+            source: None,
+        });
+    ROWS.read_with_age(token, background(), || {
+        crate::backlog::read_binding_rows(graph).map(Arc::new)
+    })
+}
+
 #[cfg(test)]
 thread_local! {
     static WHOLE_READS: Cell<usize> = const { Cell::new(0) };

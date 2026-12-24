@@ -2564,7 +2564,7 @@ pub(crate) fn repo_attestation_text(journal: &Path, repo: &str) -> String {
 }
 
 /// [`journal_text_checked`] with the degrade [`journal_text`] documents.
-fn journal_text_matching(journal: &Path, query: &EventQuery) -> String {
+pub(crate) fn journal_text_matching(journal: &Path, query: &EventQuery) -> String {
     let live = live_journal(journal);
     let routed = routed_root_journal(&live);
     journal_text_checked(journal, query).unwrap_or_else(|err| {

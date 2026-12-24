@@ -296,6 +296,15 @@ pub fn read_rows(connection: &Connection) -> Result<(Vec<Value>, usize), String>
     Ok((output, damaged))
 }
 
+/// Whether the stored text of any decision row holds `text`.
+pub(crate) fn any_names(connection: &Connection, text: &str) -> rusqlite::Result<bool> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM decisions WHERE instr(data, ?1) > 0)",
+        params![text],
+        |row| row.get(0),
+    )
+}
+
 pub fn node_decisions(connection: &Connection, node_id: &str) -> Result<Vec<Value>, String> {
     let mut statement = connection
         .prepare(
