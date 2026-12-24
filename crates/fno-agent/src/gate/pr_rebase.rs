@@ -255,9 +255,8 @@ pub(crate) fn phase_a(base: &str, cwd: &Path, git_bin: &str) -> (i32, Value) {
     }
 
     // (2) Dirty tree guard.
-    let dirty = run_git(git_bin, &["status", "--porcelain"], cwd, false)
-        .map(|(_, out, _)| !out.trim().is_empty())
-        .unwrap_or(true);
+    let status = run_git(git_bin, &["status", "--porcelain"], cwd, false);
+    let dirty = !status.is_ok_and(|(code, out, _)| code == 0 && out.trim().is_empty());
     if dirty {
         eprintln!("Error: working tree has uncommitted changes");
         return (

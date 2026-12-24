@@ -1079,12 +1079,12 @@ fn spawn_exit_timed_out(code: i32, message: &str) -> bool {
 fn tree_hash(workdir: &std::path::Path) -> Option<String> {
     let _git_step = git_step_lock();
     let git = |args: &[&str], index: Option<&std::path::Path>| {
-        let mut cmd = fno_proto::git::git_in(workdir);
-        cmd.args(args);
-        if let Some(i) = index {
-            cmd.env("GIT_INDEX_FILE", i);
-        }
-        cmd.output_bounded(LOCAL_SECS)
+        let mut cmd = match index {
+            Some(index) => fno_proto::git::git_on_index(workdir, index),
+            None => fno_proto::git::git_in(workdir),
+        };
+        cmd.args(args)
+            .output_bounded(LOCAL_SECS)
             .ok()
             .filter(|o| o.status.success())
     };

@@ -899,8 +899,8 @@ fn salvage(
     let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let index_path = temp.path().join("index");
     let run = |args: &[&str]| -> Result<String, String> {
-        let mut cmd = fno_proto::git::git_in(&tree);
-        cmd.env("GIT_INDEX_FILE", &index_path).args(args);
+        let mut cmd = fno_proto::git::git_on_index(&tree, &index_path);
+        cmd.args(args);
         let out =
             crate::bounded_cmd::output_with_timeout_result(cmd, 30).map_err(|e| e.to_string())?;
         if out.status.success() {

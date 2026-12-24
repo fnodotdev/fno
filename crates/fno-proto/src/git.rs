@@ -3,8 +3,10 @@
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// The settings travel in the environment, so an argument list stays as its
 /// caller wrote it. git older than 2.31 does not read them there.
@@ -22,6 +24,10 @@ const REPOSITORY: [&str; 4] = [
     "GIT_INDEX_FILE",
     "GIT_COMMON_DIR",
 ];
+
+/// How long the reads that prepare one command can take together. They run
+/// before the caller's own limit starts.
+const READ_LIMIT: Duration = Duration::from_secs(10);
 
 /// `git` with `dir` as its working directory.
 ///
@@ -54,6 +60,19 @@ pub fn git_only_at(dir: impl AsRef<Path>) -> Command {
     }
     settle(&mut git, dir.as_ref(), &|name| {
         std::env::var_os(name).filter(|_| !REPOSITORY.contains(&name))
+    });
+    git
+}
+
+/// [`git_in`] on an index file other than the tree's own. The settings depend on
+/// the index, so a caller names it here and not on the finished command.
+pub fn git_on_index(dir: impl AsRef<Path>, index: impl AsRef<Path>) -> Command {
+    let mut git = Command::new("git");
+    git.current_dir(dir.as_ref())
+        .env("GIT_INDEX_FILE", index.as_ref());
+    settle(&mut git, dir.as_ref(), &|name| match name {
+        "GIT_INDEX_FILE" => Some(index.as_ref().into()),
+        _ => std::env::var_os(name),
     });
     git
 }
@@ -102,7 +121,13 @@ fn settle(command: &mut Command, dir: &Path, env: &dyn Fn(&str) -> Option<OsStri
     let shared = SETTINGS.map(|(key, value)| (OsString::from(key), value));
     // A tree can name a value for one nested repository, and that one wins over
     // the shared setting. So each of them gets the shared value by its name.
-    let named = nested_names(dir, env).into_iter().map(|name| {
+    let Some(names) = nested_names(dir, env) else {
+        // git refuses to start on a count that is no number. So the caller gets
+        // an error, and never a command that has only some of the settings.
+        command.env("GIT_CONFIG_COUNT", "unread");
+        return;
+    };
+    let named = names.into_iter().map(|name| {
         let mut key = OsString::from("submodule.");
         key.push(name);
         key.push(".ignore");
@@ -127,55 +152,88 @@ fn settle(command: &mut Command, dir: &Path, env: &dyn Fn(&str) -> Option<OsStri
 }
 
 /// The names under which the tree at `dir` describes nested repositories. Most
-/// trees have none, and then this reads their index and starts nothing.
-fn nested_names(dir: &Path, env: &dyn Fn(&str) -> Option<OsString>) -> BTreeSet<OsString> {
+/// trees have none, and then this reads their index and starts nothing. `None`
+/// when the reads did not end in time.
+fn nested_names(dir: &Path, env: &dyn Fn(&str) -> Option<OsString>) -> Option<BTreeSet<OsString>> {
+    let until = Instant::now() + READ_LIMIT;
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let named = |name: &str| env(name).map(|path| dir.join(path));
+    // git skips a `.git` that holds no repository and goes on up. A name too
+    // many does no harm, so every folder that has one is asked.
+    let above = dir.ancestors().filter(|dir| dir.join(".git").exists());
+    let mut tops: Vec<PathBuf> = above.map(Path::to_path_buf).collect();
+    if named("GIT_DIR").is_some() {
+        tops.push(named("GIT_WORK_TREE").unwrap_or_else(|| dir.clone()));
+    }
     let mut names = BTreeSet::new();
-    let top = dir.canonicalize().ok().and_then(|dir| {
-        let top = dir.ancestors().find(|dir| dir.join(".git").exists());
-        top.map(Path::to_path_buf)
-    });
-    let top = top.unwrap_or_else(|| dir.to_path_buf());
-    let git_dir = env("GIT_DIR").map(|git_dir| dir.join(git_dir));
-    let index = env("GIT_INDEX_FILE")
-        .map(|index| dir.join(index))
-        .or_else(|| Some(git_dir.or_else(|| git_dir_of(&top))?.join("index")));
-    let Some(index) = index else {
-        return names;
-    };
-    if !lists_a_repository(&index) {
-        return names;
+    for top in tops {
+        let git_dir = || named("GIT_DIR").or_else(|| git_dir_of(&top));
+        let index = named("GIT_INDEX_FILE").or_else(|| Some(git_dir()?.join("index")));
+        if !index.is_some_and(|index| lists_a_repository(&index)) {
+            continue;
+        }
+        let file = top.join(".gitmodules").into_os_string();
+        for source in [
+            ["--file".into(), file],
+            ["--blob".into(), ":.gitmodules".into()],
+            ["--blob".into(), "HEAD:.gitmodules".into()],
+        ] {
+            let mut read = Command::new("git");
+            read.arg("-C").arg(&top).arg("config").args(source);
+            read.args(["-z", "--name-only", "--get-regexp", r"^submodule\."]);
+            // The same repository as the caller's command, from another folder.
+            for name in REPOSITORY {
+                match named(name) {
+                    Some(path) => read.env(name, path),
+                    None => read.env_remove(name),
+                };
+            }
+            let (_, keys) = answer(&mut read, until)?;
+            names.extend(keys.split(|byte| *byte == 0).filter_map(|key| {
+                let key = key.strip_prefix(b"submodule.")?;
+                let end = key.iter().rposition(|byte| *byte == b'.')?;
+                Some(as_path(key.get(..end)?).into_os_string())
+            }));
+        }
     }
-    let file = top.join(".gitmodules").into_os_string();
-    for source in [
-        ["--file".into(), file],
-        ["--blob".into(), ":.gitmodules".into()],
-        ["--blob".into(), "HEAD:.gitmodules".into()],
-    ] {
-        let read = Command::new("git")
-            .arg("-C")
-            .arg(&top)
-            .arg("config")
-            .args(source)
-            .args(["-z", "--name-only", "--get-regexp", r"^submodule\."])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|child| child.wait_with_output());
-        let keys = read.map(|out| out.stdout).unwrap_or_default();
-        names.extend(keys.split(|byte| *byte == 0).filter_map(|key| {
-            let key = key.strip_prefix(b"submodule.")?;
-            let end = key.iter().rposition(|byte| *byte == b'.')?;
-            Some(as_path(key.get(..end)?).into_os_string())
-        }));
+    Some(names)
+}
+
+/// Whether `command` succeeded, and its stdout. `None` when it did not start or
+/// did not end by `until`, and then it is stopped.
+fn answer(command: &mut Command, until: Instant) -> Option<(bool, Vec<u8>)> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let (send, read) = std::sync::mpsc::channel();
+    if let Some(mut pipe) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            if pipe.read_to_end(&mut out).is_ok() {
+                send.send(out).ok();
+            }
+        });
     }
-    names
+    let left = until.saturating_duration_since(Instant::now());
+    let out = read.recv_timeout(left).ok();
+    if out.is_none() {
+        child.kill().ok();
+    }
+    let ended = child.wait().ok()?;
+    Some((ended.success(), out?))
 }
 
 /// Whether the index file can list a nested repository. It looks for the mode
 /// of one, so a yes can be wrong and a no is not. git can keep the entries in a
 /// second file beside the index, and that answers yes too.
 fn lists_a_repository(index: &Path) -> bool {
+    // Only a plain file: a read of anything else can wait forever.
+    if !index.is_file() {
+        return false;
+    }
     let entries = std::fs::read(index).unwrap_or_default();
     if entries.windows(4).any(|mode| mode == [0, 0, 0xE0, 0]) {
         return true;
@@ -193,13 +251,17 @@ fn git_dir_of(folder: &Path) -> Option<PathBuf> {
     if git.is_dir() {
         return Some(git);
     }
+    if !git.is_file() {
+        return None;
+    }
     let text = std::fs::read_to_string(git).ok()?;
     Some(folder.join(text.strip_prefix("gitdir:")?.trim()))
 }
 
 /// The bare repository that `dir` is in, which git reads under these settings
 /// only by name. A layout inside another repository's tree is not one: git
-/// refuses it. A `.git` in the home folder or above it does not count as such a
+/// refuses it. Neither is an ordinary `.git` folder, where git knows its tree.
+/// A `.git` in the home folder or above it does not count as such a
 /// tree, because people keep their settings files in one.
 fn bare_root(dir: &Path, home: Option<&Path>) -> Option<PathBuf> {
     let dir = dir.canonicalize().ok()?;
@@ -213,7 +275,10 @@ fn bare_root(dir: &Path, home: Option<&Path>) -> Option<PathBuf> {
             // A folder can hold its bare repository and a `.git` file that
             // points to it. That is the same repository and not another tree.
             let points_to = git_dir_of(folder).and_then(|dir| dir.canonicalize().ok());
-            if root.is_none() || points_to != root {
+            let own = root
+                .as_ref()
+                .is_some_and(|root| *root == folder.join(".git"));
+            if root.is_none() || own || points_to != root {
                 return None;
             }
         }
@@ -233,19 +298,12 @@ fn is_bare_layout(folder: &Path) -> bool {
 /// `index` is an index file other than the tree's own.
 pub fn nested_repos(dir: &Path, index: Option<&Path>) -> Option<Vec<PathBuf>> {
     let run = |args: &[&str]| {
-        let mut git = git_in(dir);
-        if let Some(index) = index {
-            git.env("GIT_INDEX_FILE", index);
-        }
-        let out = git
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|child| child.wait_with_output())
-            .ok()?;
-        out.status.success().then_some(out.stdout)
+        let mut git = match index {
+            Some(index) => git_on_index(dir, index),
+            None => git_in(dir),
+        };
+        let (ok, out) = answer(git.args(args), Instant::now() + READ_LIMIT)?;
+        ok.then_some(out)
     };
     let top = run(&["rev-parse", "--show-toplevel"])?;
     let top = as_path(top.trim_ascii_end());
@@ -364,6 +422,7 @@ mod tests {
         };
         for folder in [
             "seed",
+            "seed/.git",
             "linked",
             "main.git",
             "main.git/refs",

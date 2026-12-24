@@ -169,11 +169,11 @@ fn on_paths<'a>(
 
 /// Nobody is present when a save runs, so no hook runs either.
 fn git(dir: &Path, index: Option<&Path>, args: &[&str]) -> Option<Vec<u8>> {
-    let mut cmd = fno_proto::git::git_in(dir);
+    let mut cmd = match index {
+        Some(index) => fno_proto::git::git_on_index(dir, index),
+        None => fno_proto::git::git_in(dir),
+    };
     cmd.args(["-c", crate::git_paths::NO_HOOKS]).args(args);
-    if let Some(index) = index {
-        cmd.env("GIT_INDEX_FILE", index);
-    }
     let out = cmd.output_bounded(LOCAL_SECS).ok()?;
     out.status.success().then_some(out.stdout)
 }

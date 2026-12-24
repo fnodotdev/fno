@@ -5,7 +5,8 @@
 # reads a repository under: git_in, git_at, and tool_in for a runner that takes
 # any program. A new Command::new("git") reads it under other settings, so it
 # fails here. Tests may start plain git. So may a build script and pr-affected.rs,
-# which CI compiles alone: neither can depend on the crate.
+# which CI compiles alone: neither can depend on the crate. The settings depend on
+# the index, so GIT_INDEX_FILE goes in through git_on_index and not afterwards.
 #
 # Run:  bash scripts/ci/check-git-constructor.sh [root]
 #       bash scripts/ci/check-git-constructor.sh --self-test
@@ -27,6 +28,7 @@ OWNER = "crates/fno-proto/src/git.rs"
 START = re.compile(
     r'\b(?:(?!Path|OsStr)\w+::new|std_command|tokio_command)\(\s*'
     r'(?:"git"|&?git|&?(?:self\.|\w+\.)?git_bin(?:_\w+)?(?:\(\))?)\s*,?\s*\)'
+    r'|\.env\(\s*"GIT_INDEX_FILE"'
 )
 TEST_ITEM = re.compile(r"#\[cfg\((?:test|all\([^\]]*\btest\b[^\]]*)\)\]|#\[(?:tokio::)?test\b")
 
@@ -44,8 +46,8 @@ def is_test(rel):
 
 
 def blank(text):
-    """The text with comments, strings and chars blanked, except a bare "git"."""
-    keep = lambda m: m[0] if m[0] == '"git"' else re.sub(r"[^\n]", " ", m[0])
+    """The text with comments, strings and chars blanked, except the two names."""
+    keep = lambda m: m[0] if m[0] in ('"git"', '"GIT_INDEX_FILE"') else re.sub(r"[^\n]", " ", m[0])
     token = r'//[^\n]*|/\*.*?\*/|r(#*)".*?"\1|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\\n])\''
     return re.sub(token, keep, text, flags=re.S)
 
@@ -86,7 +88,8 @@ if hits:
     print("\n".join(hits), file=sys.stderr)
     print(
         "  Use fno_proto::git: git_in(dir) for a working directory, git_at(dir) for\n"
-        "  `git -C dir`, tool_in(program, args, dir) in a runner.",
+        "  `git -C dir`, tool_in(program, args, dir) in a runner, git_on_index(dir, index)\n"
+        "  for an index other than the tree's own.",
         file=sys.stderr,
     )
     sys.exit(1)
@@ -111,6 +114,7 @@ if [[ "${1:-}" == "--self-test" ]]; then
   expect 1 "a variable that names git" <<< 'fn a(git_bin: &str) { Command::new(git_bin); }'
   expect 1 "a start below a test" <<< $'#[test]\nfn t() {}\nfn a() { Command::new("git"); }'
   expect 1 "a start after a brace in a string" <<< $'#[test]\nfn t() { let a = "{"; }\nfn a() { Command::new("git"); }'
+  expect 1 "an index set afterwards" <<< 'fn a() { git_in(".").env("GIT_INDEX_FILE", i); }'
   expect 0 "the constructor" <<< 'fn a() { fno_proto::git::git_in("."); }'
   expect 0 "a path" <<< 'fn a() { run(Path::new("git"), OsStr::new(git_bin)); }'
   expect 0 "another program" <<< 'fn a() { Command::new("gh"); }'

@@ -2542,9 +2542,8 @@ fn branch_token(raw: &str) -> String {
 /// Run git against a temporary index: a branch rescue must capture untracked
 /// files without staging anything in the real index.
 fn git_with_temp_index(cwd: &Path, index: &Path, args: &[&str]) -> Option<String> {
-    let out = fno_proto::git::git_in(cwd)
+    let out = fno_proto::git::git_on_index(cwd, index)
         .args(args)
-        .env("GIT_INDEX_FILE", index)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {

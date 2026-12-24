@@ -2700,7 +2700,9 @@ fn prepare_codex_native_branch(cwd: &Path, node: &str) -> Result<String, Fail> {
         )));
     }
     let switched = fno_proto::git::git_at(cwd)
-        .args(["switch", "-c", &branch, &base])
+        // --quiet: the list of local changes would read the new tree under
+        // settings that were made for the old one.
+        .args(["switch", "--quiet", "-c", &branch, &base])
         .output_bounded(LOCAL_SECS);
     match switched {
         Ok(o) if o.status.success() => {}

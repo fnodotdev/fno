@@ -44,11 +44,11 @@ _own_git_set() {
     ((n += 1))
 }
 
-# The keys under which the tree at $1 describes nested repositories.
+# The keys under which the tree around $1 describes nested repositories.
 _own_git_names() {
     local top source
     # awk reads to the end: a reader that stops early fails the pipe.
-    command git -C "$1" ls-files --stage 2>/dev/null \
+    command git -C "$1" ls-files --stage :/ 2>/dev/null \
         | awk '/^160000 / { found = 1 } END { exit !found }' || return 0
     top="$(command git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || return 0
     for source in "--file=$top/.gitmodules" --blob=:.gitmodules --blob=HEAD:.gitmodules; do

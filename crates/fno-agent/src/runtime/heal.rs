@@ -1018,9 +1018,8 @@ fn refuse_wrong_worktree(a: &Args, head_ref: &str) -> Option<String> {
     )
     .map(|(_, out, _)| out.trim().to_string())
     .unwrap_or_default();
-    let dirty = run(&a.git_bin, &["status", "--porcelain"], &a.cwd, READ_TIMEOUT)
-        .map(|(_, out, _)| !out.trim().is_empty())
-        .unwrap_or(true);
+    let status = run(&a.git_bin, &["status", "--porcelain"], &a.cwd, READ_TIMEOUT);
+    let dirty = !status.is_ok_and(|(ok, out, _)| ok && out.trim().is_empty());
     let mut reasons = Vec::new();
     if branch != head_ref {
         reasons.push(format!("on branch {branch}, the PR's head is {head_ref}"));
