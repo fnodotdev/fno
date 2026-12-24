@@ -284,7 +284,9 @@ pub(super) async fn handle_reopen_thread(ctx: &Ctx, req: &Request) -> Response {
         return refuse(format!("agent {} was stopped", entry.name));
     }
     // A connection from before the change does not know the current setting.
-    let hosted = live_handle(&ctx.codex_threads.lock().await, &entry.name);
+    let threads = ctx.codex_threads.lock().await;
+    let hosted = live_handle(&threads, &entry.name);
+    drop(threads);
     if hosted.is_some_and(|handle| handle.current_turn_id().is_some()) {
         return refuse(format!("agent {} has a turn running", entry.name));
     }

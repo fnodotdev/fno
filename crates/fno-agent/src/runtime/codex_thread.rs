@@ -2482,7 +2482,7 @@ impl ActorCtx {
         let (reply, _discard) = oneshot::channel();
         self.start_turn(
             "The previous turn ended on a backend error. Continue the assigned work from the last completed step; preserve existing changes.".into(),
-            reply, None, frames,
+            reply, frames,
         ).await;
         if let Some(driving) = self.driving.as_mut() {
             driving.waiters = previous.waiters;
