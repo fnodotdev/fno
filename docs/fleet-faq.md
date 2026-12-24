@@ -403,7 +403,7 @@ Grep the name and you can still miss one. A third copy lived in `scripts/ci/chec
 
 ## The decision allows a scoped fix-verify and the tool cannot express one
 
-**Answer.** Attest the whole branch diff or attest nothing. `emit-attestation.sh` computes its own base as the merge-base with `origin/main` and records `reviewed_line_count` for that whole range. A reviewer who read only the fix delta and emits anyway files a row claiming it read the branch.
+**Answer.** Attest the whole branch diff or attest nothing. When a Phase 0 receipt matches the reviewer, `emit-attestation.sh` reads its base from that receipt. Otherwise it falls back to the merge-base with `origin/main`. Either way it records `reviewed_line_count` for that range. A fix-verify round with no passing round ahead of it still measures the whole branch this way. A reviewer who read only the fix delta and emits anyway files a row claiming it read more.
 
 **Specimen.** The standing two-review decision says a scoped fix and its verify is not a round. A reviewer was asked to verify a three-commit fix delta and post dispositions. It verified all three fixes and then refused to emit, because the branch diff was 456 lines and it had read the delta. The script's own header says running it over unresolved findings "makes the gate the whole board trusts tell a lie, and nothing downstream can tell that apart from a real pass." The reviewer was right to refuse. The honest action and the mechanically available action were different actions.
 
