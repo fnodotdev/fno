@@ -1028,7 +1028,7 @@ fn mail_state_line(root: &Root, p: Palette) -> Option<Div> {
     let (text, color) = match &root.chat_mail.get(key)?.state {
         MailState::Sending => ("sending".to_string(), p.muted),
         MailState::Sent(v) => (v.clone(), p.ok),
-        // Delivered through the paste fallback: a real send, so it reads
+        // Armed through the paste fallback: not a refusal, so it reads
         // neutral rather than as an error.
         MailState::Pasted(v) => (v.clone(), p.muted),
         MailState::Refused(v) => (v.clone(), p.error),
