@@ -5,6 +5,7 @@
 //! record. This is what the dispatching session marks a repeat against,
 //! after the fresh reviewer returns.
 
+use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,27 @@ enum ReadError {
     Store(#[from] crate::event_store::EventStoreError),
     #[error(transparent)]
     Sql(#[from] rusqlite::Error),
+}
+
+/// One `review_attestation` row's `data.findings`, typed once at the
+/// boundary instead of a chain of bare string-keyed JSON reads: an
+/// envelope with no `data`, or `data` with no `findings`, reads as an
+/// empty list, not a parse failure.
+#[derive(Deserialize, Default)]
+struct FindingsEnvelope {
+    #[serde(default)]
+    data: FindingsData,
+}
+
+#[derive(Deserialize, Default)]
+struct FindingsData {
+    #[serde(default)]
+    findings: Vec<FindingKeyOnly>,
+}
+
+#[derive(Deserialize)]
+struct FindingKeyOnly {
+    finding_key: Option<String>,
 }
 
 /// Every `finding_key` an earlier `review_attestation` row raised on
@@ -51,16 +73,12 @@ fn branch_finding_keys(
         if !matches("branch", branch) || matches("head_sha", head) {
             continue;
         }
-        let Some(findings) = row
-            .get("data")
-            .and_then(|d| d.get("findings"))
-            .and_then(|f| f.as_array())
-        else {
+        let Ok(envelope) = serde_json::from_value::<FindingsEnvelope>(row) else {
             continue;
         };
-        for item in findings {
-            if let Some(key) = item.get("finding_key").and_then(|v| v.as_str()) {
-                keys.insert(key.to_string());
+        for item in envelope.data.findings {
+            if let Some(key) = item.finding_key {
+                keys.insert(key);
             }
         }
     }
