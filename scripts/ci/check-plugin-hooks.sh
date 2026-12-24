@@ -69,6 +69,8 @@ while IFS= read -r cmd_b64; do
     FNO_AGENT_BIN="$stubbin/fno-agent" bash -c "$payload_cmd" <<<'{}') 2>&1) && payload_rc=0 || payload_rc=$?
   if [[ "$full_rc" != "$payload_rc" || "$full_out" != "$payload_out" ]]; then
     echo "hook behavior differs without the dropped folders: $cmd" >&2
+    echo "  full:    rc=$full_rc out=$full_out" >&2
+    echo "  payload: rc=$payload_rc out=$payload_out" >&2
     mismatch=$((mismatch + 1))
   fi
 done < <(jq -r '[.. | objects | select(has("command")) | .command] | .[] | @base64' "$repo/hooks/hooks.json")
