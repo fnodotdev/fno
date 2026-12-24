@@ -2104,6 +2104,7 @@ fn base_command(
     // A server a hook lazy-started carries the hook's FNO_HOOK_CONTEXT=1; a
     // session born in its pane is no hook and must be able to join fno.
     cmd.env_remove("FNO_HOOK_CONTEXT");
+    cmd.env_remove(crate::join_marker::NO_JOIN_ENV);
     cmd.env("FNO_SERVER", session);
     cmd.env("FNO_SESSION", session);
     cmd.env("FNO_PANE", pane_id.to_string());
