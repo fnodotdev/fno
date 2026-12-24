@@ -105,20 +105,12 @@ pub fn open(
             std::fs::write(&path, bytes).map_err(|e| format!("write {}: {e}", path.display()))?;
             rels.push(rel.to_string_lossy().into_owned());
         }
-        stage(tree, &rels).map_err(|e| e.0)?;
+        let mut add = vec!["add", "--"];
+        add.extend(rels.iter().map(String::as_str));
+        run(tree, "git", &add)?;
         run(tree, "git", &["commit", "-m", title])?;
         Ok(())
     })
-}
-
-fn stage(tree: &Path, rels: &[String]) -> Result<(), BankPrError> {
-    if let Some(why) = fno_proto::git::cannot_stage(tree) {
-        return Err(BankPrError(why));
-    }
-    let mut add = vec!["add", "--"];
-    add.extend(rels.iter().map(String::as_str));
-    run(tree, "git", &add)?;
-    Ok(())
 }
 
 /// Write `edits` into the worktree and commit them as one commit. Skips the
@@ -134,7 +126,9 @@ fn commit_edits(tree: &Path, edits: &[(PathBuf, Vec<u8>)], msg: &str) -> Result<
         std::fs::write(&path, bytes).map_err(|e| format!("write {}: {e}", path.display()))?;
         rels.push(rel.to_string_lossy().into_owned());
     }
-    stage(tree, &rels)?;
+    let mut add = vec!["add", "--"];
+    add.extend(rels.iter().map(String::as_str));
+    run(tree, "git", &add)?;
     // `diff --cached --quiet` exits nonzero when staged changes exist.
     if run(tree, "git", &["diff", "--cached", "--quiet"]).is_err() {
         run(tree, "git", &["commit", "-m", msg])?;

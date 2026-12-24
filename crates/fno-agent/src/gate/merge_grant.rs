@@ -716,6 +716,12 @@ fn worktree_paths(cwd: &Path) -> Result<Vec<PathBuf>, String> {
     let out = git_cmd(cwd, &["worktree", "list", "--porcelain"])
         .ok_or_else(|| "git worktree list did not answer inside its budget".to_string())?;
     if !out.status.success() {
+        if fno_proto::git::has_repository(cwd) {
+            return Err(format!(
+                "git did not list the worktrees of {}",
+                cwd.display()
+            ));
+        }
         return Ok(Vec::new());
     }
     Ok(parse_worktree_list(&String::from_utf8_lossy(&out.stdout))
@@ -901,6 +907,10 @@ pub(crate) fn branch_bound_manifest(cwd: &Path, branch: &str) -> BoundRead {
         );
     };
     if !listed.status.success() {
+        if fno_proto::git::has_repository(cwd) {
+            let why = format!("git did not list the worktrees of {}", cwd.display());
+            return BoundRead::Unreadable(why);
+        }
         return BoundRead::None;
     }
     let matched = parse_worktree_list(&String::from_utf8_lossy(&listed.stdout))

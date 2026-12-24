@@ -1,50 +1,83 @@
-//! A repository that lies in the tree of another one. There git starts the
-//! programs of the person's own settings, and not those of that repository.
+//! A repository that lies in the tree of another one. git starts there only
+//! when each setting that the repository makes itself is known here, or is the
+//! same in the person's own settings.
 
-use super::{answer, as_path, git_dir_of, same_repository};
+use super::{answer, as_path, git_dir_of, path_in, same_repository};
 use std::ffi::OsString;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// The settings that make git start a program, as section and last word, and
-/// the value for one that the person has not set. git compares both parts
-/// without case and prints them in lower case. `None`: no later value undoes the
-/// setting, so git does not start.
-const PROGRAMS: &[(&str, &str, Option<&str>)] = &[
-    ("core", "alternaterefscommand", Some("true")),
-    ("core", "askpass", Some("")),
-    ("core", "editor", Some(":")),
-    ("core", "gitproxy", None),
-    ("core", "pager", Some("cat")),
-    ("core", "sshcommand", Some("ssh")),
-    ("credential", "helper", Some("")),
-    // A text diff then stops with an error, so a caller passes --no-ext-diff.
-    ("diff", "command", Some("")),
-    ("diff", "external", Some("")),
-    ("diff", "textconv", Some("cat")),
-    ("filter", "clean", Some("")),
-    ("filter", "process", Some("")),
-    ("filter", "required", Some("false")),
-    ("filter", "smudge", Some("")),
-    ("gc", "recentobjectshook", None),
-    ("gpg", "defaultkeycommand", Some("false")),
-    ("gpg", "program", Some("false")),
-    ("hook", "command", Some("true")),
-    ("interactive", "difffilter", Some("cat")),
-    ("merge", "driver", Some("false")),
-    ("pager", "", Some("false")),
-    ("remote", "receivepack", Some("git-receive-pack")),
-    ("remote", "uploadpack", Some("git-upload-pack")),
-    ("sequence", "editor", Some(":")),
-    ("submodule", "update", Some("none")),
-    ("tar", "command", Some("false")),
-    ("trailer", "cmd", Some("true")),
-    ("trailer", "command", Some("true")),
-    ("browser", "cmd", Some("false")),
-    ("difftool", "cmd", Some("false")),
-    ("man", "cmd", Some("false")),
-    ("mergetool", "cmd", Some("false")),
+/// The known settings, as section and last word. git compares both parts
+/// without case and prints them in lower case. None of them holds the name of a
+/// program or changes which other settings git reads, and a new one must not.
+const KNOWN: &[(&str, &[&str])] = &[
+    (
+        "branch",
+        &[
+            "merge",
+            "pushremote",
+            "rebase",
+            "remote",
+            "vscode-merge-base",
+        ],
+    ),
+    ("commit", &["gpgsign"]),
+    (
+        "core",
+        &[
+            "autocrlf",
+            "bare",
+            "eol",
+            "filemode",
+            "ignorecase",
+            "logallrefupdates",
+            "precomposeunicode",
+            "repositoryformatversion",
+            "symlinks",
+        ],
+    ),
+    ("extensions", &["objectformat", "refstorage"]),
+    ("fetch", &["prune"]),
+    ("lfs", &["repositoryformatversion"]),
+    ("pull", &["rebase"]),
+    ("push", &["autosetupremote", "default"]),
+    (
+        "remote",
+        &["fetch", "gh-resolved", "pushurl", "tagopt", "url"],
+    ),
+    ("submodule", &["active", "url"]),
+    ("user", &["email", "name", "signingkey"]),
 ];
+
+/// The known settings that hold an address.
+const ADDRESSES: &[&str] = &["pushremote", "pushurl", "remote", "url"];
+
+/// The kinds of address that git serves itself.
+const SCHEMES: &[&str] = &[
+    "file", "ftp", "ftps", "git", "git+ssh", "http", "https", "ssh", "ssh+git",
+];
+
+/// Why git does not start in a repository inside another one.
+pub(super) enum Refusal {
+    /// git gave no answer about its settings, or not in time.
+    Unread,
+    /// The repository makes a setting that is not known here.
+    Sets(String),
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refusal::Unread => write!(out, "It did not read its settings there."),
+            Refusal::Sets(key) => write!(
+                out,
+                "It is a repository inside another one, and fno does not know the setting \
+                 {key:?} that is made there. This command shows it: git config --list --show-origin"
+            ),
+        }
+    }
+}
 
 struct Entry {
     key: Vec<u8>,
@@ -85,100 +118,89 @@ pub(super) fn is_inner(dir: &Path, home: Option<&Path>) -> bool {
 /// resolve stays as written.
 fn git_dirs(folder: &Path) -> Option<Vec<PathBuf>> {
     let git_dir = git_dir_of(folder)?;
-    // git asks for this file first, and a `.git` without it is no repository.
-    git_dir.join("HEAD").symlink_metadata().ok()?;
     let shared = git_dir.join("commondir");
-    let shared = shared.is_file().then(|| std::fs::read(shared).ok());
-    let shared = shared.flatten().map(|text| {
-        let text = text.trim_ascii_end();
-        git_dir.join(as_path(text))
-    });
-    let dirs = [Some(git_dir), shared].into_iter().flatten();
+    let shared = if shared.is_file() {
+        git_dir.join(path_in(&std::fs::read(shared).ok()?))
+    } else {
+        git_dir.clone()
+    };
+    // git asks for both, and a `.git` without them is no repository.
+    git_dir.join("HEAD").symlink_metadata().ok()?;
+    shared.join("refs").symlink_metadata().ok()?;
+    let dirs = [git_dir, shared].into_iter();
     Some(dirs.map(|dir| dir.canonicalize().unwrap_or(dir)).collect())
 }
 
-/// What git gets for each program that the repository at `dir` names itself.
-/// `None` when git gave no answer, or when a setting cannot be undone.
+/// What git gets in the repository at `dir` beside the shared settings.
 pub(super) fn settings(
     dir: &Path,
     env: &dyn Fn(&str) -> Option<OsString>,
     until: Instant,
-) -> Option<Vec<(OsString, OsString)>> {
-    let entries = read(dir, env, until)?;
+) -> Result<Vec<(OsString, OsString)>, Refusal> {
+    let entries = read(dir, env, until).ok_or(Refusal::Unread)?;
     let theirs = |key: &[u8]| {
         let set = entries.iter().rev().find(|set| !set.own && set.key == key);
         set.map(|set| set.value.as_slice())
     };
-    let mut given: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-    // The hooks folder needs no setting: git looks into the repository itself.
-    let hooks = theirs(b"core.hookspath").unwrap_or(b"/dev/null");
-    given.push((b"core.hookspath".to_vec(), hooks.to_vec()));
+    // Two settings of the person's that send git into a nested repository.
+    let mut given: Vec<(&[u8], &[u8])> = Vec::new();
+    given.push((b"diff.submodule", b"short"));
+    given.push((b"submodule.recurse", b"false"));
+    // The hooks folder needs no setting: git looks into the repository itself,
+    // and so it does for a path that is not a full one.
+    let hooks = theirs(b"core.hookspath").filter(|path| matches!(path.first(), Some(b'/' | b'~')));
+    given.push((b"core.hookspath", hooks.unwrap_or(b"/dev/null")));
+    // A remote that is a folder is one more repository with settings of its own.
+    let files = theirs(b"protocol.file.allow").or_else(|| theirs(b"protocol.allow"));
+    if files.is_none() {
+        given.push((b"protocol.file.allow", b"never"));
+    }
+    let is_helper = |key: &[u8]| parts(key) == (&b"credential"[..], &b"helper"[..]);
     for set in entries.iter().filter(|set| set.own) {
-        let (section, word) = parts(&set.key);
-        if section == b"protocol" && word == b"allow" {
-            let ext = b"protocol.ext.allow";
-            given.push((ext.to_vec(), theirs(ext).unwrap_or(b"never").to_vec()));
-        }
-        let known = PROGRAMS
-            .iter()
-            .find(|(a, b, _)| a.as_bytes() == section && (b.is_empty() || b.as_bytes() == word));
-        let Some((_, _, neutral)) = known else {
-            continue;
-        };
-        let value = match (theirs(&set.key), neutral) {
+        let same = |other: &Entry| !other.own && other.key == set.key && other.value == set.value;
+        if set.key == b"core.sshcommand" {
+            given.push((&set.key, theirs(&set.key).unwrap_or(b"ssh")));
+        } else if is_helper(&set.key) {
             // An empty helper clears the list, and the person's follow below.
-            (Some(_), _) if section == b"credential" => &b""[..],
-            (Some(value), Some(_)) => value,
-            (_, neutral) => (*neutral)?.as_bytes(),
-        };
-        given.push((set.key.clone(), value.to_vec()));
-        // A filter that git must have, and that is now empty, stops git.
-        if section == b"filter" && value.is_empty() {
-            let end = set.key.len() - word.len();
-            let key = [set.key.get(..end)?, b"required"].concat();
-            given.push((key, b"false".to_vec()));
+            given.push((&set.key, b""));
+        } else if set.key != b"core.hookspath"
+            && !is_known(&set.key, &set.value)
+            && !entries.iter().any(same)
+        {
+            let key = String::from_utf8_lossy(&set.key).into_owned();
+            return Err(Refusal::Sets(key));
         }
     }
-    let helper = |key: &[u8]| {
-        let (section, word) = parts(key);
-        section == b"credential" && word == b"helper"
-    };
-    if given.iter().any(|(key, _)| helper(key)) {
-        let kept = entries.iter().filter(|set| !set.own && helper(&set.key));
-        given.extend(kept.map(|set| (set.key.clone(), set.value.clone())));
+    if given.iter().any(|(key, _)| is_helper(key)) {
+        let kept = entries.iter().filter(|set| !set.own && is_helper(&set.key));
+        given.extend(kept.map(|set| (set.key.as_slice(), set.value.as_slice())));
     }
     let given = given.into_iter();
-    Some(
-        given
-            .map(|(key, value)| (as_path(&key).into(), as_path(&value).into()))
-            .collect(),
-    )
+    Ok(given
+        .map(|(key, value)| (as_path(key).into(), as_path(value).into()))
+        .collect())
 }
 
-/// The name of a filter that the repository at `dir` sets itself and that git
-/// does not get, or `None` when there is none. The outer `None`: no answer.
-pub(super) fn lost_filter(
-    dir: &Path,
-    env: &dyn Fn(&str) -> Option<OsString>,
-    until: Instant,
-) -> Option<Option<String>> {
-    let entries = read(dir, env, until)?;
-    let last = |key: &[u8], own: bool| {
-        let mut sets = entries.iter().rev();
-        sets.find(|set| set.own == own && set.key == key)
-            .map(|set| set.value.as_slice())
+fn is_known(key: &[u8], value: &[u8]) -> bool {
+    let (section, word) = parts(key);
+    let named = |name: &&str| name.as_bytes() == word;
+    let mut known = KNOWN.iter();
+    let listed = known.any(|(a, words)| a.as_bytes() == section && words.iter().any(named))
+        // One editor's notes on a branch, under more names than one.
+        || section == b"branch" && word.starts_with(b"gk-");
+    listed && (!ADDRESSES.iter().any(named) || is_plain_address(value))
+}
+
+/// Whether git serves this address itself. For every other kind it starts a
+/// program that the address names.
+fn is_plain_address(value: &[u8]) -> bool {
+    let kind = |mark: &[u8]| {
+        let at = value.windows(mark.len()).position(|part| part == mark)?;
+        let is_word = |byte: &u8| byte.is_ascii_alphanumeric() || b"+-.".contains(byte);
+        value.get(..at).filter(|kind| kind.iter().all(is_word))
     };
-    let lost = entries.iter().filter(|set| set.own).find(|set| {
-        let (section, word) = parts(&set.key);
-        section == b"filter"
-            && [&b"clean"[..], b"process"].contains(&word)
-            && last(&set.key, true) != last(&set.key, false)
-    });
-    Some(lost.map(|set| {
-        let name = set.key.strip_prefix(b"filter.").unwrap_or(&set.key);
-        let end = name.iter().rposition(|byte| *byte == b'.');
-        String::from_utf8_lossy(name.get(..end.unwrap_or(name.len())).unwrap_or(name)).into_owned()
-    }))
+    let served = |kind: &[u8]| SCHEMES.iter().any(|name| name.as_bytes() == kind);
+    kind(b"::").is_none() && kind(b"://").is_none_or(served)
 }
 
 /// Every setting that git reads at `dir`, with the files that one includes.

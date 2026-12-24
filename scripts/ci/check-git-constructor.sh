@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 root = Path(sys.argv[1])
-OWNERS = ("crates/fno-proto/src/git.rs", "crates/fno-proto/src/git/inner.rs")
+OWNER = "crates/fno-proto/src/git.rs"
 # Command::new, an alias of it, or a crate's own wrapper, over a literal git or
 # a variable that names it.
 START = re.compile(
@@ -75,7 +75,7 @@ if not files:
 hits = []
 for path in files:
     rel = path.relative_to(root)
-    if rel.as_posix() in OWNERS or is_test(rel):
+    if rel.as_posix() == OWNER or is_test(rel):
         continue
     text = path.read_text(encoding="utf-8")
     if not START.search(text):

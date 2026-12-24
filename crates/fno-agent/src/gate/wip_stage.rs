@@ -39,10 +39,6 @@ struct NewFile {
 pub(crate) fn stage(cwd: &Path, index: Option<&Path>) -> Option<Staged> {
     let top = git(cwd, index, &["rev-parse", "--show-toplevel"])?;
     let top = Path::new(OsStr::from_bytes(top.trim_ascii_end()));
-    if let Some(why) = fno_proto::git::cannot_stage(top) {
-        eprintln!("save: {why}");
-        return None;
-    }
     let nested = fno_proto::git::nested_repos(top, index)?;
     let own = fno_proto::git::own_tree(&nested)?;
     let mut update = vec!["add", "--update", "--"];

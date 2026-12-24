@@ -55,7 +55,9 @@ A bare repository works as the main repository, and so does a `.bare` folder bes
 
 ### A repository inside another one
 
-A repository can lie in the working tree of another one without being its submodule or its worktree. There `fno` uses your own git settings for each program that git starts: filters, hooks, the SSH command and the credential helper. The ones that the inner repository names do not run. `fno` stages nothing in it while it uses a filter that your own settings do not have, and says which one. Put the filter in your own git settings, or stage the files yourself.
+A repository can lie in the working tree of another one without being its submodule or its worktree. `fno` works in such a repository only when it knows each setting that is made there, such as its remotes, branches and user name, or when your own git settings have the same value. With any other setting git does not start there, `git status` through `fno` included. One line then names the folder and the setting. `git config --list --show-origin` in that folder shows where each setting comes from. To work there with `fno`, move the setting to your own git settings, or move the repository out of the other one.
+
+In such a repository `fno` uses the hooks folder, SSH command and credential helper of your own git settings. It does not fetch from or push to a remote that is a folder on the same machine, unless your own settings allow it with `protocol.file.allow`. A submodule that keeps its own `.git` folder counts as such a repository.
 
 ## Branch names
 

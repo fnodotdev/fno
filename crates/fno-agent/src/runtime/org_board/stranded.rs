@@ -197,6 +197,7 @@ pub(crate) fn read_stranded_trees(
     spent_err: &str,
 ) -> SourceRead {
     let mut rows: Vec<Value> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
     for repo in repos {
         if Budget::spawn_bound(dl).is_zero() {
             return SourceRead::over_budget(spent_err.to_string());
@@ -212,7 +213,10 @@ pub(crate) fn read_stranded_trees(
         let listing = match run_with_timeout(&cmd, Path::new("."), Budget::spawn_bound(dl)) {
             Ok(out) => String::from_utf8_lossy(&out).into_owned(),
             Err(e) if e.over_budget() => return SourceRead::over_budget(e.message().to_string()),
-            Err(e) => return SourceRead::err(e.message().to_string()),
+            Err(e) => {
+                failed.push(e.message().to_string());
+                continue;
+            }
         };
         let trees: Vec<(PathBuf, Option<String>, String, bool)> =
             parse_worktree_porcelain(&listing)
@@ -259,7 +263,11 @@ pub(crate) fn read_stranded_trees(
             }
         }
     }
-    SourceRead::ok(Value::Array(rows))
+    // One repository without an answer does not take the others' rows away.
+    match failed.pop() {
+        Some(why) if failed.len() + 1 == repos.len() => SourceRead::err(why),
+        _ => SourceRead::ok(Value::Array(rows)),
+    }
 }
 
 /// How many trees probe at once.

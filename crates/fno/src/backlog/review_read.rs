@@ -428,7 +428,7 @@ fn print_receipt() -> i32 {
 
 pub(crate) fn serve(scope: &Scope) -> Option<Served> {
     let range = format!("{}..{}", scope.base, scope.head);
-    let diff = git_bytes(&["diff", "--no-ext-diff", &range])?;
+    let diff = git_bytes(&["diff", &range])?;
     let names = String::from_utf8(git_bytes(&["diff", "--name-only", &range])?).ok()?;
     let sha = format!("{:x}", Sha256::digest(&diff));
     let files = names.lines().map(str::to_string).collect();

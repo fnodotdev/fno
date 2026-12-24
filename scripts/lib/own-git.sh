@@ -5,16 +5,19 @@
 # The settings travel in the environment, after any that the caller holds, so an
 # argument list stays as written. As in git.rs, a bare repository is read by its
 # name, and a nested repository gets the shared value by its name. As in
-# git/inner.rs, a repository in the tree of another one gets the programs of the
-# person's own settings, and nothing is staged there without its own filter.
+# git/inner.rs, git starts in a repository in the tree of another one only when
+# each setting that this repository makes itself is known.
 #
 # `status` and `diff` do not report uncommitted work in a nested repository. A
 # script that is about to delete a tree asks fno_nested_repos too.
 git() {
-    local dir=. sub="" i=1 n="${GIT_CONFIG_COUNT:-0}" name root settings=() lost=""
+    local dir=. sub="" i=1 n="${GIT_CONFIG_COUNT:-0}" name root settings=() inner=""
     while ((i <= $#)); do
         case "${!i}" in
-            -C) ((i += 1)); dir="${!i:-.}" ;;
+            -C)
+                ((i += 1))
+                if [[ "${!i:-}" == /* ]]; then dir="${!i}"; else dir="$dir/${!i:-}"; fi
+                ;;
             -c) ((i += 1)) ;;
             -*) ;;
             *) sub="${!i}"; break ;;
@@ -22,20 +25,8 @@ git() {
         ((i += 1))
     done
     if [[ -z "${GIT_DIR:-}" ]] && _own_git_is_inner "$dir"; then
-        if ! _own_git_inner_settings "$dir"; then
-            echo "own-git: git did not read the settings of $dir" >&2
-            return 128
-        fi
-        ((i += 1))
-        case "$sub ${!i:-}" in
-            "stash list"* | "stash show"* | "stash drop"* | "stash store"*) ;;
-            "add "* | "commit "* | "stash "*)
-                if [[ -n "$lost" ]]; then
-                    echo "own-git: $dir is a repository inside another one and sets the filter $lost itself; nothing was staged" >&2
-                    return 128
-                fi
-                ;;
-        esac
+        inner=1
+        _own_git_inner_settings "$dir" || return 128
     fi
     _own_git_set core.fsmonitor false
     _own_git_set safe.bareRepository explicit
@@ -65,6 +56,8 @@ _own_git_set() {
 # The keys under which the tree around $1 describes nested repositories.
 _own_git_names() {
     local top source
+    # This runs in a subshell of its own.
+    [[ -z "${inner:-}" ]] || export GIT_NO_LAZY_FETCH=1
     # awk reads to the end: a reader that stops early fails the pipe.
     command git -C "$1" ls-files --stage :/ 2>/dev/null \
         | awk '/^160000 / { found = 1 } END { exit !found }' || return 0
@@ -79,13 +72,14 @@ _own_git_names() {
 # The bare repository that $1 is in. Exits non-zero when there is none, or when
 # it lies in the tree of another repository.
 _own_git_bare_root() {
-    local folder home root="" to
+    local folder home root="" to REPLY
     folder="$(cd "$1" 2>/dev/null && pwd -P)" || return 1
     home="$(cd "${HOME:-/}" 2>/dev/null && pwd -P)"
     while [[ -n "$folder" && "$folder" != "$home" ]]; do
         if [[ -e "$folder/.git" ]]; then
             [[ -n "$root" && -f "$folder/.git" ]] || return 1
-            to="$(sed -n 's/^gitdir: *//p' "$folder/.git")"
+            _own_git_path_in "$folder/.git"
+            to="${REPLY#gitdir: }"
             [[ "$to" == /* ]] || to="$folder/$to"
             [[ "$(cd "$to" 2>/dev/null && pwd -P)" == "$root" ]] || return 1
         fi
@@ -108,63 +102,97 @@ fno_nested_repos() {
     return "${PIPESTATUS[0]}"
 }
 
+# The path that one of git's own files holds, in REPLY, as path_in in git.rs:
+# without the line ends after it, and only up to a zero byte.
+_own_git_path_in() {
+    REPLY=""
+    if IFS= read -r -d '' REPLY < "$1"; then return 0; fi
+    while [[ "$REPLY" == *$'\n' || "$REPLY" == *$'\r' ]]; do REPLY="${REPLY%?}"; done
+}
+
+# The full path of the folder $1, in REPLY. A name can end in a line end.
+_own_git_real() {
+    REPLY="$(CDPATH='' cd -- "$1" 2>/dev/null && pwd -P && echo .)" || return 1
+    REPLY="${REPLY%??}"
+}
+
 # The git directory of the folder $1 and the one that it shares with its
-# worktrees, one a line. Exits non-zero when $1 is not the top of a repository.
+# worktrees, in dirs. Exits non-zero when $1 is not the top of a repository.
 _own_git_dirs() {
-    local dir="$1/.git" to
+    local dir="$1/.git" shared
+    dirs=()
     if [[ ! -d "$dir" ]]; then
         [[ -f "$dir" ]] || return 1
-        to="$(sed -n 's/^gitdir: *//p' "$dir")"
-        [[ "$to" == /* ]] || to="$1/$to"
-        dir="$to"
+        _own_git_path_in "$dir"
+        [[ "$REPLY" == "gitdir: "* ]] || return 1
+        dir="${REPLY#gitdir: }"
+        [[ "$dir" == /* ]] || dir="$1/$dir"
+    fi
+    shared="$dir"
+    if [[ -f "$dir/commondir" ]]; then
+        _own_git_path_in "$dir/commondir"
+        shared="$REPLY"
+        [[ "$shared" == /* ]] || shared="$dir/$shared"
     fi
     [[ -e "$dir/HEAD" || -L "$dir/HEAD" ]] || return 1
-    (cd "$dir" 2>/dev/null && pwd -P) || printf '%s\n' "$dir"
-    [[ -f "$dir/commondir" ]] || return 0
-    to="$(cat "$dir/commondir")"
-    [[ "$to" == /* ]] || to="$dir/$to"
-    (cd "$to" 2>/dev/null && pwd -P) || printf '%s\n' "$to"
+    [[ -e "$shared/refs" || -L "$shared/refs" ]] || return 1
+    for dir in "$dir" "$shared"; do
+        if _own_git_real "$dir"; then dir="$REPLY"; fi
+        dirs+=("$dir")
+    done
+}
+
+# Whether the folder $1 lies in one of dirs.
+_own_git_in_dirs() {
+    local place="$1" dir
+    while [[ -n "$place" ]]; do
+        # A folder has more than one spelling where git ignores case.
+        for dir in "${dirs[@]}"; do
+            if [[ "$place" == "$dir" || "$place" -ef "$dir" ]]; then return 0; fi
+        done
+        place="${place%/*}"
+    done
+    return 1
 }
 
 # Whether the repository that $1 is in lies in the tree of another one and is
 # not part of it, as is_inner in git/inner.rs.
 _own_git_is_inner() {
-    local folder home own="" place dirs mine outer part
-    folder="$(cd "$1" 2>/dev/null && pwd -P)" || return 1
-    home="$(cd "${HOME:-/}" 2>/dev/null && pwd -P)"
-    place="$folder"
+    local REPLY home="" place mine dirs=() own=() places=()
+    if _own_git_real "${HOME:-/}"; then home="$REPLY"; fi
+    _own_git_real "$1" || return 1
+    places=("$REPLY")
+    place="$REPLY"
     while [[ -n "$place" && "$place" != "$home" ]]; do
-        if [[ -e "$place/.git" ]] && own="$(_own_git_dirs "$place")"; then break; fi
-        own=""
+        if [[ -e "$place/.git" ]] && _own_git_dirs "$place"; then
+            own=("${dirs[@]}")
+            break
+        fi
         place="${place%/*}"
     done
-    [[ -n "$own" ]] || return 1
-    while IFS= read -r place; do
+    ((${#own[@]})) || return 1
+    for place in "${places[@]}" "${own[@]}"; do
         while [[ -n "$place" && "$place" != "$home" ]]; do
-            if [[ -e "$place/.git" ]] && dirs="$(_own_git_dirs "$place")"; then
-                while IFS= read -r mine; do
-                    part=""
-                    while IFS= read -r outer; do
-                        if [[ "$mine/" == "$outer"/* ]]; then part=1; fi
-                    done <<< "$dirs"
-                    [[ -n "$part" ]] || return 0
-                done <<< "$own"
+            if [[ -e "$place/.git" ]] && _own_git_dirs "$place"; then
+                for mine in "${own[@]}"; do
+                    _own_git_in_dirs "$mine" || return 0
+                done
             fi
             place="${place%/*}"
         done
-    done <<< "$folder"$'\n'"$own"
+    done
     return 1
 }
 
-# For the git() that calls this: what git gets for each program that the
-# repository at $1 names itself. It sets `lost` to a filter that git does not
-# get. Exits non-zero when git gave no answer or a setting cannot be undone.
+# For the git() that calls this: what git gets in the repository at $1 beside
+# the shared settings, as in git/inner.rs. Exits non-zero, with one line of
+# text, when git gave no answer or when a setting is not known.
 _own_git_inner_settings() {
-    local scope entry key value neutral theirs ended="" helpers="" ext=never i j
+    local REPLY scope entry key value theirs same ended="" helpers="" hooks=/dev/null files="" i j
     local own=() keys=() values=() own_values=()
     while IFS= read -r -d '' scope; do
         if [[ "$scope" == end ]]; then ended=1; break; fi
-        IFS= read -r -d '' entry || return 1
+        IFS= read -r -d '' entry || break
         key="${entry%%$'\n'*}"
         value=true
         [[ "$entry" == *$'\n'* ]] && value="${entry#*$'\n'}"
@@ -173,59 +201,77 @@ _own_git_inner_settings() {
             *) keys+=("$key"); values+=("$value") ;;
         esac
     done < <(command git -C "$1" config --list --show-scope -z 2>/dev/null && printf 'end\0')
-    [[ -n "$ended" ]] || return 1
-    # The hooks folder needs no setting: git looks into the repository itself.
-    own+=(core.hookspath)
-    own_values+=("")
+    if [[ -z "$ended" ]]; then
+        _own_git_real "$1" || REPLY="$1"
+        printf 'own-git: git does not start in %q. It did not read its settings there.\n' "$REPLY" >&2
+        return 1
+    fi
     for ((i = 0; i < ${#own[@]}; i++)); do
         key="${own[i]}"
-        theirs=""
-        value=""
+        value="${own_values[i]}"
+        theirs=ssh
+        same=""
         for ((j = 0; j < ${#keys[@]}; j++)); do
-            if [[ "${keys[j]}" == "$key" ]]; then theirs=1; value="${values[j]}"; fi
-            if [[ "${keys[j]}" == protocol.ext.allow ]]; then ext="${values[j]}"; fi
+            [[ "${keys[j]}" == "$key" ]] || continue
+            theirs="${values[j]}"
+            if [[ "$theirs" == "$value" ]]; then same=1; fi
         done
         case "$key" in
-            core.gitproxy | gc.recentobjectshook) return 1 ;;
-            protocol.allow | protocol.*.allow) _own_git_set protocol.ext.allow "$ext"; continue ;;
-            credential.helper | credential.*.helper) helpers=1; theirs=""; neutral="" ;;
-            core.askpass | diff.external | diff.*.command | filter.*.clean | filter.*.process | filter.*.smudge) neutral="" ;;
-            core.hookspath) neutral=/dev/null ;;
-            core.editor | sequence.editor) neutral=: ;;
-            core.pager | diff.*.textconv | interactive.difffilter) neutral="cat" ;;
-            core.sshcommand) neutral=ssh ;;
-            core.alternaterefscommand | hook.*.command | trailer.*.cmd | trailer.*.command) neutral=true ;;
-            remote.*.receivepack) neutral=git-receive-pack ;;
-            remote.*.uploadpack) neutral=git-upload-pack ;;
-            submodule.*.update) neutral=none ;;
-            filter.*.required | gpg.* | merge.*.driver | pager.* | tar.*.command | browser.*.cmd | difftool.*.cmd | man.*.cmd | mergetool.*.cmd)
-                case "$key" in
-                    gpg.*) [[ "$key" == *.program || "$key" == *.defaultkeycommand ]] || continue ;;
-                esac
-                neutral=false
-                ;;
-            *) continue ;;
-        esac
-        [[ -n "$theirs" ]] || value="$neutral"
-        _own_git_set "$key" "$value"
-        case "$key" in
-            filter.*.clean | filter.*.process)
-                if [[ "$value" != "${own_values[i]}" ]]; then
-                    lost="${key#filter.}"
-                    lost="${lost%.*}"
+            core.hookspath) ;;
+            core.sshcommand) _own_git_set "$key" "$theirs" ;;
+            # An empty helper clears the list, and the person's follow below.
+            credential.helper | credential.*.helper) helpers=1; _own_git_set "$key" "" ;;
+            *)
+                if [[ -z "$same" ]] && ! _own_git_is_known "$key" "$value"; then
+                    _own_git_real "$1" || REPLY="$1"
+                    printf 'own-git: git does not start in %q. It is a repository inside another one, and fno does not know the setting %q that is made there. This command shows it: git config --list --show-origin\n' "$REPLY" "$key" >&2
+                    return 1
                 fi
                 ;;
         esac
-        if [[ "$key" == filter.* && -z "$value" ]]; then
-            _own_git_set "${key%.*}.required" false
-        fi
     done
-    if [[ -n "$helpers" ]]; then
-        for ((j = 0; j < ${#keys[@]}; j++)); do
-            case "${keys[j]}" in
-                credential.helper | credential.*.helper) _own_git_set "${keys[j]}" "${values[j]}" ;;
+    for ((j = 0; j < ${#keys[@]}; j++)); do
+        case "${keys[j]}" in
+            core.hookspath)
+                case "${values[j]}" in
+                    /* | "~"*) hooks="${values[j]}" ;;
+                    *) hooks=/dev/null ;;
+                esac
+                ;;
+            protocol.allow | protocol.file.allow) files=1 ;;
+            credential.helper | credential.*.helper)
+                [[ -z "$helpers" ]] || _own_git_set "${keys[j]}" "${values[j]}"
+                ;;
+        esac
+    done
+    _own_git_set core.hookspath "$hooks"
+    _own_git_set diff.submodule short
+    _own_git_set submodule.recurse false
+    [[ -n "$files" ]] || _own_git_set protocol.file.allow never
+}
+
+# Whether the setting $1 with the value $2 is known, as is_known in git/inner.rs.
+_own_git_is_known() {
+    local kind
+    case "$1" in
+        branch.*.merge | branch.*.rebase | branch.*.vscode-merge-base | branch.*.gk-*) ;;
+        commit.gpgsign | fetch.prune | pull.rebase | push.autosetupremote | push.default) ;;
+        core.autocrlf | core.bare | core.eol | core.filemode | core.ignorecase) ;;
+        core.logallrefupdates | core.precomposeunicode | core.repositoryformatversion | core.symlinks) ;;
+        extensions.objectformat | extensions.refstorage | lfs.repositoryformatversion) ;;
+        remote.*.fetch | remote.*.gh-resolved | remote.*.tagopt) ;;
+        submodule.active | submodule.*.active | user.email | user.name | user.signingkey) ;;
+        branch.*.pushremote | branch.*.remote | remote.*.pushurl | remote.*.url | submodule.*.url)
+            # An address of a kind that git serves itself.
+            kind="${2%%::*}"
+            [[ "$kind" == "$2" || "$kind" == *[!a-zA-Z0-9+.-]* ]] || return 1
+            kind="${2%%://*}"
+            [[ "$kind" != "$2" && "$kind" != *[!a-zA-Z0-9+.-]* ]] || return 0
+            case "$kind" in
+                file | ftp | ftps | git | git+ssh | http | https | ssh | ssh+git) ;;
+                *) return 1 ;;
             esac
-        done
-    fi
-    return 0
+            ;;
+        *) return 1 ;;
+    esac
 }

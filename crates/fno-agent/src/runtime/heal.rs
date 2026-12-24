@@ -1514,19 +1514,18 @@ pub(crate) use crate::org_board::prs::branch_node_ids;
 /// Every worktree of this checkout's repo, as (branch, path) pairs parsed
 /// from `git worktree list --porcelain`. Detached worktrees carry no `branch`
 /// line and are skipped: the drive loop keys strictly on the PR's head ref.
-/// An unreadable answer yields an empty list, which the caller reports as
-/// `no_worktree` per PR rather than guessing.
+/// `None` when git gives no answer.
 pub(crate) fn worktrees_by_branch(
     git_bin: &str,
     cwd: &std::path::Path,
-) -> Vec<(String, std::path::PathBuf)> {
+) -> Option<Vec<(String, std::path::PathBuf)>> {
     let Ok((true, stdout, _)) = run(
         git_bin,
         &["worktree", "list", "--porcelain"],
         cwd,
         READ_TIMEOUT,
     ) else {
-        return Vec::new();
+        return None;
     };
     let mut list = Vec::new();
     let mut path: Option<std::path::PathBuf> = None;
@@ -1539,7 +1538,7 @@ pub(crate) fn worktrees_by_branch(
             }
         }
     }
-    list
+    Some(list)
 }
 
 /// The live claim holder on any node the head ref names, if one exists.
@@ -2724,7 +2723,8 @@ fn run_all_apply(a: &Args, dry_run: bool) -> i32 {
                 return EXIT_READ_ERROR;
             }
         };
-    let worktrees = worktrees_by_branch(&a.git_bin, &a.cwd);
+    // No answer reads as `no_worktree` for each PR below.
+    let worktrees = worktrees_by_branch(&a.git_bin, &a.cwd).unwrap_or_default();
     // One main-HEAD read per invocation, shared by every PR that reaches
     // classification -- computed on first need, so an all-unchanged sweep
     // (the idle-sweep case this skip exists for) never pays it.
@@ -3346,14 +3346,7 @@ fn run_one(a: &Args, pr: &str) -> (i32, Vec<String>, Vec<String>) {
     if !healed.is_empty() && dirty(a) {
         let msg = format!("style: heal {}", healed.join(", "));
         // An unread index stages nothing, and the commit below then says so.
-        let cwd = std::path::Path::new(&a.cwd);
-        let nested = match fno_proto::git::cannot_stage(cwd) {
-            Some(why) => {
-                eprintln!("pr-heal: {why}");
-                None
-            }
-            None => fno_proto::git::nested_repos(cwd, None),
-        };
+        let nested = fno_proto::git::nested_repos(std::path::Path::new(&a.cwd), None);
         if let Some(own) = nested.and_then(|nested| fno_proto::git::own_tree(&nested)) {
             let mut add = vec!["add", "-u", "--"];
             add.extend(own.iter().map(String::as_str));

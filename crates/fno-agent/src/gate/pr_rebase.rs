@@ -168,7 +168,7 @@ pub(crate) fn check_guardrails(
 }
 
 fn needs_resolver_extra(git_bin: &str, conflict_files: &[String], cwd: &Path) -> Value {
-    let diff = run_git(git_bin, &["diff", "--no-ext-diff", "--cc"], cwd, false)
+    let diff = run_git(git_bin, &["diff", "--cc"], cwd, false)
         .map(|(_, out, _)| out)
         .unwrap_or_default();
     let preview: Vec<&str> = diff.lines().take(200).collect();

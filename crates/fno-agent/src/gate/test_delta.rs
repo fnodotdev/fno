@@ -303,12 +303,7 @@ fn scope_refusal_line(net: &ScopeNet, base: &str) -> String {
 }
 
 pub fn diff_range(git_bin: &str, dir: &Path, range: &str) -> Result<String, String> {
-    let globs = ["*.py", "*.rs", "*.sh"];
-    let args = [
-        &["diff", "--no-ext-diff", "--unified=0", range, "--"][..],
-        &globs,
-    ]
-    .concat();
+    let args = ["diff", "--unified=0", range, "--", "*.py", "*.rs", "*.sh"];
     let output = fno_proto::git::tool_in(git_bin, &args, dir)
         .output_bounded(LOCAL_SECS)
         .map_err(|err| format!("could not run git diff: {err}"))?;

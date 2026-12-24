@@ -1368,9 +1368,6 @@ fn apply_and_open_pr(args: &OpenArgs) -> Result<(Option<i64>, String), OpenError
         }
         Ok(())
     };
-    if let Some(why) = fno_proto::git::cannot_stage(repo_root) {
-        return Err(OpenError::Transient(why));
-    }
     // -B resets the branch if it exists (idempotent retry).
     git(&["checkout", "-B", &branch])?;
     git(&["add"]

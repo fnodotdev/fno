@@ -1087,9 +1087,6 @@ fn spawn_exit_timed_out(code: i32, message: &str) -> bool {
 /// unknown.
 fn tree_hash(workdir: &std::path::Path) -> Option<String> {
     let _git_step = git_step_lock();
-    if fno_proto::git::cannot_stage(workdir).is_some() {
-        return None;
-    }
     let git = |args: &[&str], index: Option<&std::path::Path>| {
         let mut cmd = match index {
             Some(index) => fno_proto::git::git_on_index(workdir, index),
