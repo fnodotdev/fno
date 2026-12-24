@@ -1823,8 +1823,19 @@ pub fn read_pr_entries(graph: &Path, pr: Option<i64>) -> Result<Vec<Value>, Stor
         }
     };
     let mut entries = Vec::new();
+    for id in pr_carrier_ids(&transaction, &numbers)? {
+        if let Some(node) = nodes::load(&transaction, &id)? {
+            entries.push(node.to_json());
+        }
+    }
+    Ok(entries)
+}
+
+/// The ids of every node that carries one of these PR numbers, in ordinal
+/// order.
+fn pr_carrier_ids(connection: &Connection, numbers: &[i64]) -> Result<Vec<String>, StoreDbError> {
     if numbers.is_empty() {
-        return Ok(entries);
+        return Ok(Vec::new());
     }
     let placeholders = numbers
         .iter()
@@ -1859,18 +1870,109 @@ pub fn read_pr_entries(graph: &Path, pr: Option<i64>) -> Result<Vec<Value>, Stor
             .iter()
             .map(|n| rusqlite::types::Value::from(format!("%/pull/{n}%"))),
     );
-    let mut statement = transaction.prepare(&sql)?;
+    let mut statement = connection.prepare(&sql)?;
     let ids = statement
         .query_map(rusqlite::params_from_iter(params.iter()), |row| {
             row.get::<_, String>(0)
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    for id in ids {
-        if let Some(node) = nodes::load(&transaction, &id)? {
-            entries.push(node.to_json());
-        }
+    Ok(ids)
+}
+
+/// The ids of [`read_pr_entries`] for one PR, with no node body loaded.
+pub(crate) fn read_pr_entry_ids(graph: &Path, pr: i64) -> Result<Vec<String>, StoreDbError> {
+    pr_carrier_ids(&read_connection(graph)?, &[pr])
+}
+
+/// The number and url of every PR row on the node `id`, or None when no
+/// typed node has exactly that id.
+pub(crate) fn node_pr_links(
+    graph: &Path,
+    id: &str,
+) -> Result<Option<Vec<(i64, Option<String>)>>, StoreDbError> {
+    let connection = read_connection(graph)?;
+    let mut statement = connection.prepare(
+        "SELECT p.number, p.url FROM nodes n
+         LEFT JOIN pull_requests p ON p.node_id = n.id AND p.number IS NOT NULL
+         WHERE n.id = ?1 ORDER BY p.seq",
+    )?;
+    let rows = statement
+        .query_map(params![id], |row| {
+            Ok((row.get::<_, Option<i64>>(0)?, row.get(1)?))
+        })?
+        .collect::<Result<Vec<(Option<i64>, Option<String>)>, _>>()?;
+    if rows.is_empty() {
+        return Ok(None);
     }
-    Ok(entries)
+    Ok(Some(
+        rows.into_iter()
+            .filter_map(|(number, url)| number.map(|number| (number, url)))
+            .collect(),
+    ))
+}
+
+/// The fields a PR's node binding reads off every node.
+const BINDING_FIELDS: [&str; 5] = ["id", "cwd", "project", "tags", "status"];
+
+/// Every node's binding fields in store order, read from the columns, so no
+/// node body is built. `status` is the stored word: a live claim or an open
+/// blocker does not show, and the closed words read the same as in the full
+/// rows.
+pub(crate) fn read_binding_rows(graph: &Path) -> Result<Vec<Value>, StoreDbError> {
+    let connection = read_connection(graph)?;
+    let transaction = connection.unchecked_transaction()?;
+    if meta(&transaction, "version")?.is_none() {
+        return Err("SQLite graph has no version".into());
+    }
+    let row_of = |[id, cwd, project, tags, status]: [Value; 5]| {
+        Value::Object(
+            BINDING_FIELDS
+                .iter()
+                .map(|field| (*field).to_string())
+                .zip([id, cwd, project, tags, status])
+                .collect(),
+        )
+    };
+    let mut statement = transaction.prepare(
+        "SELECT ordinal, id, cwd, project, json_extract(extras, '$.tags'), status FROM nodes",
+    )?;
+    let mut found = statement.query([])?;
+    let mut rows: Vec<(i64, String, Value)> = Vec::new();
+    while let Some(row) = found.next()? {
+        let id: String = row.get(1)?;
+        let tags = match row.get::<_, Option<String>>(4)? {
+            Some(text) => serde_json::from_str(&text)?,
+            None => Value::Array(Vec::new()),
+        };
+        let body = row_of([
+            id.clone().into(),
+            row.get::<_, Option<String>>(2)?.into(),
+            row.get::<_, Option<String>>(3)?.into(),
+            tags,
+            row.get::<_, String>(5)?.into(),
+        ]);
+        rows.push((row.get(0)?, id, body));
+    }
+    for (id, ordinal, mut body) in nodes::raw_rows_where(&transaction, None)? {
+        let Some(object) = body.as_object_mut() else {
+            continue;
+        };
+        let mut take = |field: &str| object.remove(field).unwrap_or(Value::Null);
+        let [node_id, cwd, project, tags, status] = BINDING_FIELDS.map(&mut take);
+        let tags = if tags.is_null() {
+            Value::Array(Vec::new())
+        } else {
+            tags
+        };
+        let status = if status.is_null() {
+            "ready".into()
+        } else {
+            status
+        };
+        rows.push((ordinal, id, row_of([node_id, cwd, project, tags, status])));
+    }
+    rows.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    Ok(rows.into_iter().map(|(_, _, row)| row).collect())
 }
 
 /// The whole canonical export in store order, including raw-carried and archived rows.

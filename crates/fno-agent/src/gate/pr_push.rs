@@ -112,7 +112,7 @@ pub(crate) fn run_labeled(
 /// A `gh api` read answered by [`crate::gate::gh_curl`], or None for the
 /// caller's gh spawn. Only the bare `gh` name qualifies: a caller that names
 /// another binary (a test's staged fake) always gets that binary.
-fn curl_read(
+pub(crate) fn curl_read(
     gh_bin: &str,
     args: &[&str],
     cwd: &Path,

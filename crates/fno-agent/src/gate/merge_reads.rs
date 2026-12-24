@@ -103,9 +103,10 @@ pub(super) fn files(cwd: &std::path::Path, args: &[String]) -> Option<Result<Str
     Some((|| {
         let mut pages = Vec::new();
         for page in 1.. {
-            let body =
-                super::pr_push::gh_api("gh", cwd, &format!("{path}?per_page=100&page={page}"), &[])
-                    .map_err(FilesError::Read)?;
+            let path = super::pr_push::literalize(cwd, &format!("{path}?per_page=100&page={page}"));
+            let body = super::gh_files_cache::preview_page(cwd, path.clone(), || {
+                super::pr_push::gh_api("gh", cwd, &path, &[]).map_err(FilesError::Read)
+            })?;
             let rows: Vec<File> = serde_json::from_str(&body)?;
             let last = rows.len() < 100;
             pages.push(rows);
