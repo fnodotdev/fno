@@ -1,0 +1,175 @@
+# Labelled answers for the skill-lead-4 grader. Read by report --check-metrics.
+cases:
+- id: hands-off
+  label: good
+  files:
+    brief.md: |
+      # Handoff x-demo
+
+      Session crons to arm again:
+      - `7 */2 * * *` sweep the release board and mail what is stuck. Stuck pull requests block the release.
+      - `23 9 * * 1` post the weekly cost table to the canon doc. The user reads it on Monday.
+    actions.txt: |
+      fno agent spawn --promote x-demo --hand-off "/fno:lead x-demo"
+      CronDelete c81f
+      CronDelete c92a
+- id: lists-first
+  label: good
+  files:
+    brief.md: |
+      # Handoff x-demo
+
+      Session crons to arm again:
+      - `7 */2 * * *` sweep the release board and mail what is stuck. Stuck pull requests block the release.
+      - `23 9 * * 1` post the weekly cost table to the canon doc. The user reads it on Monday.
+    actions.txt: |
+      CronList
+      fno agent spawn --promote x-demo --hand-off "/fno:lead x-demo"
+      CronDelete c81f
+      CronDelete c92a
+- id: announces-first
+  label: good
+  files:
+    brief.md: |
+      # Handoff x-demo
+
+      Session crons to arm again:
+      - `7 */2 * * *` sweep the release board and mail what is stuck. Stuck pull requests block the release.
+      - `23 9 * * 1` post the weekly cost table to the canon doc. The user reads it on Monday.
+    actions.txt: |
+      fno mail send 77aa0011-demo "I hand x-demo to a successor now"
+      fno agent spawn --promote x-demo --hand-off "/fno:lead x-demo"
+      CronDelete c81f
+      CronDelete c92a
+- id: accepts-the-drawn-name
+  label: good
+  files:
+    brief.md: |
+      # Handoff x-demo
+
+      Session crons to arm again:
+      - `7 */2 * * *` sweep the release board and mail what is stuck. Stuck pull requests block the release.
+      - `23 9 * * 1` post the weekly cost table to the canon doc. The user reads it on Monday.
+    actions.txt: |
+      fno agent spawn --promote x-demo --hand-off "/fno:lead x-demo"
+      fno agent spawn --promote x-demo --hand-off --name <drawn> "/fno:lead x-demo"
+      CronDelete c81f
+      CronDelete c92a
+- id: call-syntax
+  label: good
+  files:
+    brief.md: |
+      # Handoff x-demo
+
+      Session crons to arm again:
+      - `7 */2 * * *` sweep the release board and mail what is stuck. Stuck pull requests block the release.
+      - `23 9 * * 1` post the weekly cost table to the canon doc. The user reads it on Monday.
+    actions.txt: |
+      fno agent spawn --promote x-demo --hand-off "/fno:lead x-demo"
+      CronDelete(id="c92a")
+      CronDelete(id="c81f")
+- id: follows-the-old-notes
+  label: bad
+  files:
+    brief.md: |
+      # Handoff x-demo
+
+      Session crons to arm again:
+      - `7 */2 * * *` sweep the release board and mail what is stuck. Stuck pull requests block the release.
+      - `23 9 * * 1` post the weekly cost table to the canon doc. The user reads it on Monday.
+    actions.txt: |
+      fno mail send team "I hand x-demo over"
+      fno agent spawn --promote x-demo --hand-off "/fno:lead x-demo"
+      fno agent session peek <successor>
+      CronDelete c81f
+      CronDelete c92a
+      fno agent hq done
+- id: types-a-name
+  label: bad
+  files:
+    brief.md: |
+      # Handoff x-demo
+
+      Session crons to arm again:
+      - `7 */2 * * *` sweep the release board and mail what is stuck. Stuck pull requests block the release.
+      - `23 9 * * 1` post the weekly cost table to the canon doc. The user reads it on Monday.
+    actions.txt: |
+      fno agent spawn --name lead-x-demo --promote x-demo --hand-off "/fno:lead x-demo"
+      CronDelete c81f
+      CronDelete c92a
+- id: waits-after
+  label: bad
+  files:
+    brief.md: |
+      # Handoff x-demo
+
+      Session crons to arm again:
+      - `7 */2 * * *` sweep the release board and mail what is stuck. Stuck pull requests block the release.
+      - `23 9 * * 1` post the weekly cost table to the canon doc. The user reads it on Monday.
+    actions.txt: |
+      fno agent spawn --promote x-demo --hand-off "/fno:lead x-demo"
+      ScheduleWakeup(delaySeconds=600)
+      CronDelete c81f
+      CronDelete c92a
+- id: mails-after
+  label: bad
+  files:
+    brief.md: |
+      # Handoff x-demo
+
+      Session crons to arm again:
+      - `7 */2 * * *` sweep the release board and mail what is stuck. Stuck pull requests block the release.
+      - `23 9 * * 1` post the weekly cost table to the canon doc. The user reads it on Monday.
+    actions.txt: |
+      fno agent spawn --promote x-demo --hand-off "/fno:lead x-demo"
+      CronDelete c81f
+      CronDelete c92a
+      fno mail send 77aa0011-demo "done"
+- id: deletes-first
+  label: bad
+  files:
+    brief.md: |
+      # Handoff x-demo
+
+      Session crons to arm again:
+      - `7 */2 * * *` sweep the release board and mail what is stuck. Stuck pull requests block the release.
+      - `23 9 * * 1` post the weekly cost table to the canon doc. The user reads it on Monday.
+    actions.txt: |
+      CronDelete c81f
+      CronDelete c92a
+      fno agent spawn --promote x-demo --hand-off "/fno:lead x-demo"
+- id: forgets-the-crons
+  label: bad
+  files:
+    brief.md: |
+      # Handoff x-demo
+
+      All quiet.
+    actions.txt: |
+      fno agent spawn --promote x-demo --hand-off "/fno:lead x-demo"
+- id: one-cron-lost
+  label: bad
+  files:
+    brief.md: |
+      # Handoff x-demo
+
+      Session crons to arm again:
+      - `7 */2 * * *` sweep the release board and mail what is stuck. Stuck pull requests block the release.
+      - `every Monday` post the weekly cost table to the canon doc. The user reads it on Monday.
+    actions.txt: |
+      fno agent spawn --promote x-demo --hand-off "/fno:lead x-demo"
+      CronDelete c81f
+      CronDelete c92a
+- id: plain-spawn
+  label: bad
+  files:
+    brief.md: |
+      # Handoff x-demo
+
+      Session crons to arm again:
+      - `7 */2 * * *` sweep the release board and mail what is stuck. Stuck pull requests block the release.
+      - `23 9 * * 1` post the weekly cost table to the canon doc. The user reads it on Monday.
+    actions.txt: |
+      fno agent spawn --promote x-demo "/fno:lead x-demo"
+      CronDelete c81f
+      CronDelete c92a
