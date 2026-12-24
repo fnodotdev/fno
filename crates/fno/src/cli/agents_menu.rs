@@ -4,8 +4,8 @@
 //! rewritten lexically to the argv
 //! that answers today, so no command's behavior, flags or output change. An old
 //! flat spelling still answers for one release: [`moved`] names the nested
-//! form for the front door's one stderr line, then it runs as before. `fno doctor lint menu-caps` counts this table as the
-//! `agents` group.
+//! form for the front door's one stderr line, then it runs as before.
+//! `fno doctor lint menu-caps` counts this table as the `agents` group.
 
 use fno_agent::old_spelling::Moved;
 use std::ffi::OsString;

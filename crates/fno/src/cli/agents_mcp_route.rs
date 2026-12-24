@@ -13,8 +13,8 @@ use std::ffi::OsString;
 use std::process::Command;
 
 /// Classify the command: `fno mail admin mcp send ...`. Only `send` claims, one
-/// command per PR (d-450caaeb); an unknown sub-word forwards, which refuses as unknown
-/// like any other dead leaf.
+/// command per PR (d-450caaeb); an unknown sub-word forwards, which refuses as
+/// unknown like any other dead leaf.
 pub fn classify(args: &[OsString]) -> Option<Vec<OsString>> {
     let words: Vec<&str> = args.iter().map(|a| a.to_str()).collect::<Option<_>>()?;
     match words.as_slice() {
@@ -24,8 +24,8 @@ pub fn classify(args: &[OsString]) -> Option<Vec<OsString>> {
 }
 
 /// Exec the worker's `--mcp-exec send` lane; stdout, stderr and the exit
-/// code pass through. A missing worker is a refusal (exit 3), never an empty answer,
-/// matching the paths door's posture.
+/// code pass through. A missing worker is a refusal (exit 3), never an empty
+/// answer, matching the paths door's posture.
 pub fn run(args: &[OsString]) -> i32 {
     let Some(launch) = crate::store_client::worker_lane() else {
         eprintln!(

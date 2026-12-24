@@ -317,8 +317,8 @@ enum Role {
     /// `fno do review read <tail>`: serve the scoped diff and record the
     /// session's receipt, native in-process.
     ReviewRead(Vec<OsString>),
-    /// `fno do review --help`: the native usage, printed
-    /// here because no Python leg remains to list the five leaves.
+    /// `fno do review --help`: the native usage, printed here because no
+    /// Python leg remains to list the five leaves.
     ReviewHelp,
     /// `fno do review <tail>` with no leaf: the assurance root, exec'd
     /// through the sibling fno-agent `review-policy assess` door. The
@@ -332,8 +332,8 @@ enum Role {
     /// `fno agent audit claude-fallback ...` (flat `agents claude-fallback`):
     /// the projects-store count the daily gate's no-fallback part reads.
     AgentsClaudeFallback(Vec<OsString>),
-    /// `fno restart ...`: exec'd as
-    /// `fno-agent restart`, the one implementation.
+    /// `fno restart ...`: exec'd as `fno-agent restart`, the one
+    /// implementation.
     AgentsRestart(Vec<OsString>),
     /// `fno agent hq chart fold ...` (forwarded as `agents org-fold`):
     /// exec'd as `fno-agent org-fold`, so the Explorer org tab's read skips
@@ -353,8 +353,9 @@ enum Role {
     /// `classify_context` and the cost/ledger leaves claim at
     /// `classify_whoami_leaf`.
     Whoami(Vec<OsString>),
-    /// `fno whoami context`: the context probe, exec'd as `context-run --probe --summary` (the Python shapes
-    /// ride the flag; exit 3 when the transcript is unreadable).
+    /// `fno whoami context`: the context probe, exec'd as `context-run --probe
+    /// --summary` (the Python shapes ride the flag; exit 3 when the transcript
+    /// is unreadable).
     ContextProbe(Vec<OsString>),
     /// `fno doctor builds [--json]`: every cargo job at the admission doors
     /// (`fno-agent test-run builds`). Native, because the doors are.
@@ -768,8 +769,8 @@ fn classify_agents_status(args: &[OsString]) -> Option<Vec<OsString>> {
 }
 
 /// `fno agent hq roles <op>`, with or without a root `-J` before it (`agents
-/// hq roles` arrives here already rewritten by the agents menu). The group options may precede the op.
-/// Every op is the Rust door's; an unknown op, and the bare group's help,
+/// hq roles` arrives here already rewritten by the agents menu). The group
+/// options may precede the op. Every op is the Rust door's; an unknown op, and the bare group's help,
 /// still forward.
 fn classify_agents_roles(args: &[OsString]) -> Option<Vec<OsString>> {
     let root_json = matches!(args.first()?.to_str()?, "-J" | "--json");
@@ -856,8 +857,8 @@ fn classify_observer(args: &[OsString]) -> Option<Vec<OsString>> {
     classify_group_command(args, "doctor", "observer")
 }
 
-/// `fno doctor skill-diff ...`: the tail execs to the native ops door. The user-facing op word maps to
-/// the name the loops door routes (a bare `tick`/`reconcile` exec'd verbatim
+/// `fno doctor skill-diff ...`: the tail execs to the native ops door. The
+/// user-facing op word maps to the name the loops door routes (a bare `tick`/`reconcile` exec'd verbatim
 /// is its "unknown action" refusal); flags ride byte-verbatim. A bare
 /// command and --help claim too (the Python leg dies in this port); an
 /// unknown op word refuses inside the op door.
@@ -899,8 +900,8 @@ fn claimed_tail(tail: &[OsString], root_json: bool) -> Vec<OsString> {
     json.into_iter().chain(tail.iter().cloned()).collect()
 }
 
-/// `fno whoami context`: the context probe, exec'd as `context-run --probe --summary ...` (the Python byte shapes
-/// ride the flag). Unknown flags refuse here so a foreign flag never execs.
+/// `fno whoami context`: the context probe, exec'd as `context-run --probe
+/// --summary ...` (the Python byte shapes ride the flag). Unknown flags refuse here so a foreign flag never execs.
 fn classify_context(args: &[OsString]) -> Option<Vec<OsString>> {
     let tail = classify_group_command(args, "whoami", "context")?;
     let mut argv = vec![OsString::from("--summary")];
@@ -1179,8 +1180,8 @@ fn classify_review_read(args: &[OsString]) -> Option<Vec<OsString>> {
     Some(rest.to_vec())
 }
 
-/// `fno do review <tail>`: the assurance root claims native when the tail names no leaf. Only the FIRST
-/// tail token names a leaf (a leaf spelled later is a flag value, exactly as
+/// `fno do review <tail>`: the assurance root claims native when the tail
+/// names no leaf. Only the FIRST tail token names a leaf (a leaf spelled later is a flag value, exactly as
 /// typer reads it); --help/-h anywhere claims the native usage, because no
 /// Python leg remains to render the leaf listing.
 fn classify_review_root(args: &[OsString]) -> Option<(bool, Vec<OsString>)> {

@@ -50,11 +50,11 @@ impl Moved {
 }
 
 /// True when a program called, not a person or an agent: a hook, an fno
-/// process, or `fno` on another machine, which arrives over ssh and execs in
-/// place, so its parent here is sshd.
+/// process, the desktop app, or `fno` on another machine, which arrives over
+/// ssh and execs in place, so its parent here is sshd.
 fn spared(hook: bool, parent: Option<&str>) -> bool {
     hook || parent.is_some_and(|name| {
-        matches!(name, "fno" | "fno-agent" | "sshd") || name.starts_with("sshd-")
+        matches!(name, "fno" | "fno-agent" | "fno-app" | "sshd") || name.starts_with("sshd-")
     })
 }
 
@@ -79,27 +79,36 @@ fn process_name(pid: libc::pid_t) -> Option<String> {
     Some(name.trim_end().to_string())
 }
 
-/// The `fno-agent` words that have an `fno` command. The other words are
-/// doors only a hook, a script or the daemon calls.
+/// The `fno-agent` words a person has an `fno` command for. The other words
+/// serve hooks, scripts and the daemon, and print nothing.
 pub const DIRECT: &[(&str, &str)] = &[
     ("adopt", "fno agent registry adopt"),
     ("announce", "fno mail announce"),
     ("ask", "fno mail ask"),
     ("attach", "fno agent session attach"),
     ("backlog", "fno backlog"),
+    ("census", "fno agent fleet census"),
     ("claim", "fno agent claim"),
+    ("digest", "fno agent fleet digest"),
     ("do", "fno do"),
+    ("feed", "fno agent fleet feed"),
     ("list", "fno agent session list"),
     ("logs", "fno agent session logs"),
+    ("loops", "fno agent loop control"),
     ("mail", "fno mail"),
+    ("needs", "fno agent fleet needs"),
     ("pr", "fno do pr"),
+    ("reap", "fno agent registry reap"),
+    ("reconcile", "fno agent registry reconcile"),
     ("recover", "fno agent session recover"),
     ("rename", "fno agent registry rename"),
     ("restart", "fno restart"),
     ("resume", "fno agent session resume"),
     ("rm", "fno agent session rm"),
     ("spawn", "fno agent spawn"),
+    ("status", "fno agent session status"),
     ("stop", "fno agent session stop"),
+    ("trace", "fno agent fleet trace"),
     ("wait", "fno agent session wait"),
 ];
 

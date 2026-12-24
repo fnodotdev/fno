@@ -3,8 +3,9 @@
 //! shape`, `chart manifest-path`, `chart ledger`, and `fno inbox board`.
 //!
 //! The agents menu rewrites every `org` spelling to `agents lead <command>`
-//! first, so this route claims that argv and `fno inbox board`. Each command execs an argument of an existing `fno-agent` action,
-//! because law d-fe66560a bars a new action.
+//! first, so this route claims that argv and `fno inbox board`. Each command
+//! execs an argument of an existing `fno-agent` action, because law d-fe66560a
+//! bars a new action.
 
 use std::ffi::OsString;
 use std::process::Command;

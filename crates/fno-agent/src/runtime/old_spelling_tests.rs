@@ -4,7 +4,7 @@ use super::*;
 fn a_typed_old_spelling_reads_one_line_and_a_program_reads_none() {
     // Each marker spares its caller alone, and a shell is never spared.
     assert!(spared(true, Some("bash")), "a hook");
-    for program in ["fno", "fno-agent", "sshd", "sshd-session"] {
+    for program in ["fno", "fno-agent", "fno-app", "sshd", "sshd-session"] {
         assert!(spared(false, Some(program)), "{program}");
     }
     for typed in [Some("zsh"), Some("fnord"), Some("launchd"), None] {
