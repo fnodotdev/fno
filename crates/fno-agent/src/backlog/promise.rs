@@ -271,7 +271,7 @@ where
             // node's `project`) to a directory that actually exists here.
             let anchor = gate_cwd_for(node)
                 .map(PathBuf::from)
-                .or_else(|| cwd.map(PathBuf::from))
+                .or_else(|| cwd.map(PathBuf::from).filter(|p| p.is_dir()))
                 .unwrap_or_else(|| PathBuf::from("."));
             match crate::plans_path::resolve_plan_fallback(plan_path, &plan_file, &anchor) {
                 Some((t, used)) => {
