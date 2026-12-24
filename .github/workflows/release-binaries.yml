@@ -147,8 +147,10 @@ jobs:
         run: |
           set -euo pipefail
           # Cargo asks the linker to drop debug info by default, and zig answers
-          # by dropping every symbol. The split step below saves them first.
-          export CARGO_PROFILE_RELEASE_STRIP=none
+          # by dropping every symbol, before the split step can save them. Linux
+          # only: the setting is part of each dependency's fingerprint, and the
+          # macOS legs share their cache with the paint build.
+          if [ "$RUNNER_OS" = Linux ]; then export CARGO_PROFILE_RELEASE_STRIP=none; fi
           if [ "$FAT_LTO" = true ]; then export CARGO_PROFILE_RELEASE_LTO=fat; fi
           # One binary at a time: fat links side by side shut a 16 GB runner
           # down. Both calls name both packages, so they resolve the same
@@ -168,7 +170,8 @@ jobs:
           release="crates/fno/target/${{ matrix.target.rust-target }}/release"
           bash "$RUNNER_TEMP/split-symbols.sh" split "${{ matrix.target.name }}" "$RUNNER_TEMP/symbols" \
             "$release/fno" "$release/fno-agent"
-          tar -czf "fno-symbols-${{ matrix.target.name }}.tar.gz" -C "$RUNNER_TEMP/symbols" .
+          # Named entries: a "./" would carry this folder's mode to the user's.
+          tar -czf "fno-symbols-${{ matrix.target.name }}.tar.gz" -C "$RUNNER_TEMP/symbols" $(ls "$RUNNER_TEMP/symbols")
 
       - name: Check macOS signing secrets
         id: signing

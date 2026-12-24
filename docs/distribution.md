@@ -30,8 +30,8 @@ The binaries ship without symbols, so a CPU sample of the daemon shows `???` for
 bin="$(dirname "$(readlink -f "$(command -v fno-agent)")")"
 # A release or an rc, by its tag:
 gh release download <tag> -R fnodotdev/fno -p 'fno-symbols-macos-arm64.tar.gz' -O symbols.tar.gz
-# A main build from `fno update`, by the commit in `fno --version`:
-gh release download bin-cache -R fnodotdev/fno -p 'fno-sym-<commit>*-macos-arm64.tar.gz' -O symbols.tar.gz
+# A main build from `fno update`, by the `crates_rev` that `fno version --json` prints:
+gh release download bin-cache -R fnodotdev/fno -p 'fno-sym-<crates_rev>-macos-arm64.tar.gz' -O symbols.tar.gz
 tar -xzf symbols.tar.gz -C "$bin"
 sample <daemon pid> 5
 ```
