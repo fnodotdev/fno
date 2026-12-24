@@ -673,8 +673,11 @@ fn gather_facts(shell: &dyn Shell, row: &Row, locate: Locate<'_>) -> Facts {
     let worktree = git_line(shell, &cwd, &["rev-parse", "--show-toplevel"]).unwrap_or(cwd.clone());
     let branch =
         git_line(shell, &worktree, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
-    let dirty =
-        git_line(shell, &worktree, &["status", "--porcelain"]).is_some_and(|s| !s.is_empty());
+    // `git status` does not say whether a nested repository holds work, and the
+    // sync takes the whole tree.
+    let nested = fno_proto::git::nested_repos(Path::new(&worktree), None);
+    let dirty = nested.is_some_and(|nested| !nested.is_empty())
+        || git_line(shell, &worktree, &["status", "--porcelain"]).is_some_and(|s| !s.is_empty());
     let transcript = row.harness_session_id.as_deref().and_then(locate);
     let canon_doc = row.role_scope.as_deref().and_then(|scope| {
         let out = shell

@@ -160,8 +160,8 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), InstallErr
 }
 
 fn git(args: &[&str]) -> Result<String, InstallError> {
-    let mut cmd = fno_proto::git::git_in(".");
-    cmd.args(args).env("GIT_TERMINAL_PROMPT", "0");
+    let mut cmd = fno_proto::git::tool_in("git", args, ".");
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
     let output = crate::bounded_cmd::output_with_timeout_result(cmd, GIT_SECONDS)
         .map_err(|e| InstallError::Fetch(format!("git: {e}")))?;
     if !output.status.success() {

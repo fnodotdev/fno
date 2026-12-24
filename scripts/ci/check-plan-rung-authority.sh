@@ -518,7 +518,7 @@ while IFS= read -r reader; do
     if [ "$reader" = "crates/fno-agent/src/gate/kill_criteria.rs" ]; then
         matches="$(
             printf '%s\n' "$matches" \
-                | grep -vE '^[0-9]+:[[:space:]]*\.args\(\["status",[[:space:]]*"--porcelain"\]\)[;]?[[:space:]]*$' \
+                | grep -vE '^[0-9]+:[[:space:]]*let out = fno_proto::git::tool_in\(git_bin, &\["status", "--porcelain"\], root\)$' \
                 || true
         )"
     fi

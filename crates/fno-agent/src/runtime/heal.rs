@@ -1028,6 +1028,11 @@ fn refuse_wrong_worktree(a: &Args, head_ref: &str) -> Option<String> {
     if dirty {
         reasons.push("the worktree has uncommitted changes".to_string());
     }
+    // `git status` does not say whether a nested repository holds work.
+    let nested = fno_proto::git::nested_repos(std::path::Path::new(&a.cwd), None);
+    if let Some(repo) = nested.as_deref().and_then(<[_]>::first) {
+        reasons.push(format!("a repository is checked out at {}", repo.display()));
+    }
     if reasons.is_empty() {
         None
     } else {
