@@ -14,7 +14,7 @@ jobs:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
-      BASE: bee3b003cf4edfe2d3d5e95243e409657e58945b
+      BASE: a6851ee27544558c5e742aca8f09e6442c2de5a3
       P: probe/x-07ce-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
