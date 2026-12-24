@@ -1,6 +1,7 @@
 //! The SessionStart legs: the using-fno preamble, the context producers'
-//! cached pass, the daemon liveness heal, the claude supervisor bootstrap
-//! check, and the unread auto-memory retire pass.
+//! cached pass and its uncached, per-session sibling, the daemon liveness
+//! heal, the claude supervisor bootstrap check, and the unread auto-memory
+//! retire pass.
 
 use super::{Leg, Payload};
 use crate::hook::emit_line;
@@ -20,6 +21,7 @@ pub(super) fn legs() -> Vec<Leg> {
             using_fno_leg,
         ),
         Leg::new("context-run", 50, context_run_leg),
+        Leg::new("context-run-live", 5, context_run_live_leg),
         Leg::new(
             "daemon-liveness-session-start",
             super::CLAUDE_DEFAULT_SECS,
@@ -492,12 +494,16 @@ fn prime_plugin_root_pointer(root: &Path, home: &Path, codex_home: &Path) {
 // ---------------------------------------------------------------------------
 // context-run: one runner for every fno context producer (the groups live in
 // hooks/context-hooks.json). Law D1839 pins the SessionStart budget near 2 s,
-// but a full pass measures tens of seconds on a loaded machine, so the leg is
-// stale-while-revalidate: it answers at once from the session's own cached
-// pass and refreshes that cache in a detached pass for that same session's
-// next invocation - never for a different session sharing the cwd, since
-// the cache key is per-session (D1838: background work never sits on the
-// foreground path).
+// but a full pass measures tens of seconds on a loaded machine, so this leg
+// is stale-while-revalidate: it answers at once from the project's cached
+// pass and refreshes that cache in a detached pass for the next session
+// (D1838: background work never sits on the foreground path). That sharing
+// is only safe because the cached group (`claude-session-start`) carries no
+// producer whose answer is bound to one session's identity - those producers
+// (mail drain, whoami, model attestation, the lead/target reinject) live in
+// the sibling `*-session-start-live` group below, which never caches: a
+// cache hit here used to replay a DIFFERENT session's answer verbatim,
+// because the group mixed identity-bearing and shared content under one key.
 // ---------------------------------------------------------------------------
 
 /// The detached refresh. The values travel as environment, never
@@ -535,7 +541,7 @@ fn context_run_leg(args: &[String]) -> i32 {
     let cache_dir = context_cache_dir(&env_nonempty);
     // A failed mkdir fails the write that needs it.
     std::fs::create_dir_all(&cache_dir).ok();
-    let key = cwd_key(&super::cwd(), &session_cache_key(&env_nonempty, &raw));
+    let key = cwd_key(&super::cwd());
     let cache = cache_dir.join(format!("{key}-{group}.json"));
 
     // A cache written within the TTL replays the previous pass's output;
@@ -578,6 +584,27 @@ fn suffixed(path: &Path, suffix: &str) -> PathBuf {
     let mut s = path.as_os_str().to_os_string();
     s.push(suffix);
     PathBuf::from(s)
+}
+
+/// `[group]`, default `claude-session-start-live`. Every producer of this
+/// group runs synchronously, every single invocation, never cached: each
+/// one answers only for the calling session (mail drain, whoami, model
+/// attestation, the lead/target post-compact reinject), so a cached answer
+/// would be a stale session's identity replayed as this one's. These
+/// producers are deliberately small, so a live run of just this subset
+/// still fits the ~2s SessionStart budget that forced the sibling group's
+/// cache in the first place.
+fn context_run_live_leg(args: &[String]) -> i32 {
+    let group = args
+        .first()
+        .map_or("claude-session-start-live", String::as_str);
+    let raw = crate::hook::read_stdin();
+    let Some(bin) = super::fno_agent_bin() else {
+        return 0;
+    };
+    let root = super::plugin_root();
+    run_sync(&bin, group, &root, &raw);
+    0
 }
 
 /// The no-cache pass: the runner's own answer, its producers kept out of
@@ -636,46 +663,20 @@ fn context_cache_dir(env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
     PathBuf::from(xdg).join("fno/context")
 }
 
-/// The per-project, per-session cache key: the first 16 hex of the sha256 of
-/// `pwd -P`, a session discriminator, and their newlines. Cwd alone used to
-/// mean two sessions sharing one cwd replayed each other's cached answer,
-/// including identity-bearing content like a lead's "You are still the
-/// lead" block - a cache HIT never runs the producer, so the resolver's own
-/// fail-closed check never gets a chance to fire.
-fn cwd_key(cwd: &Path, session: &str) -> String {
+/// The per-project cache key: the first 16 hex of the sha256 of
+/// `pwd -P` and its newline, as the shell pass keyed it. Safe to share
+/// across every session at this cwd only because the group it keys
+/// (`claude-session-start`) carries no identity-bearing producer - see
+/// `context_run_live_leg` for the ones that do.
+fn cwd_key(cwd: &Path) -> String {
     let real = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let mut line = real.as_os_str().as_bytes().to_vec();
-    line.push(b'\n');
-    line.extend_from_slice(session.as_bytes());
     line.push(b'\n');
     Sha256::digest(&line)
         .iter()
         .take(8)
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-/// The session discriminator folded into the cache key. Event sid first
-/// (`Payload::reader` also catches a subagent), then the harness env
-/// marker, matching `harness_session`'s own fallback order. Never empty: an
-/// unresolvable identity gets its own one-shot bucket (a pid-keyed marker)
-/// rather than the one shared slot every unidentifiable caller would
-/// otherwise collide in.
-fn session_cache_key(env: &dyn Fn(&str) -> Option<String>, raw: &str) -> String {
-    let payload = Payload::parse(raw);
-    if let Some(reader) = payload.reader() {
-        return reader;
-    }
-    for key in [
-        "CLAUDE_CODE_SESSION_ID",
-        "CODEX_THREAD_ID",
-        "CODEX_SESSION_ID",
-    ] {
-        if let Some(v) = env(key).filter(|v| !v.is_empty()) {
-            return v;
-        }
-    }
-    format!("unknown-{}", std::process::id())
 }
 
 // ---------------------------------------------------------------------------

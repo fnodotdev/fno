@@ -11,18 +11,24 @@
         {"id": "setup-nudge-session-start", "argv": ["${PLUGIN_ROOT}/hooks/setup-nudge-session-start.sh"]},
         {"id": "frontdoor-nudge-session-start", "argv": ["${PLUGIN_ROOT}/hooks/frontdoor-nudge-session-start.sh"]},
         {"id": "wheel-move-session-start", "argv": ["${PLUGIN_ROOT}/hooks/wheel-move-session-start.sh"]},
-        {"id": "inject-fno-agent-whoami", "argv": ["${PLUGIN_ROOT}/hooks/inject-fno-agent-whoami.sh"]},
         {"id": "worktree-peers-session-start", "argv": ["${PLUGIN_ROOT}/hooks/worktree-peers-session-start.sh"]},
-        {"id": "register-session-start", "argv": ["${PLUGIN_ROOT}/hooks/register-session-start.sh"]},
-        {"id": "inject-mail-drain-session-start", "argv": ["${PLUGIN_ROOT}/hooks/inject-mail-drain-session-start.sh"]},
         {"id": "reconcile-session-start", "argv": ["${PLUGIN_ROOT}/hooks/reconcile-session-start.sh"], "warning": true},
-        {"id": "attest-model", "argv": ["${PLUGIN_ROOT}/hooks/attest-model.sh"]},
         {"id": "eval-sweep-session-start", "argv": ["${PLUGIN_ROOT}/hooks/eval-sweep-session-start.sh"]},
         {"id": "groom-self-heal-session-start", "argv": ["${PLUGIN_ROOT}/hooks/groom-self-heal-session-start.sh"]},
         {"id": "outstanding-session-start", "argv": ["${PLUGIN_ROOT}/hooks/outstanding-session-start.sh"]},
-        {"id": "spawn-seed-provenance-session-start", "argv": ["${PLUGIN_ROOT}/hooks/spawn-seed-provenance-session-start.sh"]},
         {"id": "operator-capture-nudge", "argv": ["${PLUGIN_ROOT}/hooks/operator-capture-nudge.sh"], "audience": ["lead", "user"]},
-        {"id": "inject-announce", "argv": ["${PLUGIN_ROOT}/hooks/inject-announce.sh", "start"]},
+        {"id": "inject-announce", "argv": ["${PLUGIN_ROOT}/hooks/inject-announce.sh", "start"]}
+      ]
+    },
+    "claude-session-start-live": {
+      "harness": "claude",
+      "event": "SessionStart",
+      "producers": [
+        {"id": "inject-fno-agent-whoami", "argv": ["${PLUGIN_ROOT}/hooks/inject-fno-agent-whoami.sh"]},
+        {"id": "register-session-start", "argv": ["${PLUGIN_ROOT}/hooks/register-session-start.sh"]},
+        {"id": "inject-mail-drain-session-start", "argv": ["${PLUGIN_ROOT}/hooks/inject-mail-drain-session-start.sh"]},
+        {"id": "attest-model", "argv": ["${PLUGIN_ROOT}/hooks/attest-model.sh"]},
+        {"id": "spawn-seed-provenance-session-start", "argv": ["${PLUGIN_ROOT}/hooks/spawn-seed-provenance-session-start.sh"]},
         {"id": "target-postcompact-reinject", "argv": ["${PLUGIN_ROOT}/hooks/target-postcompact-reinject.sh"], "sources": ["compact"]},
         {"id": "lead-postcompact-reinject", "argv": ["${PLUGIN_ROOT}/hooks/lead-postcompact-reinject.sh"], "sources": ["compact"]}
       ]
