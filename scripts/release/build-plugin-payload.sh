@@ -58,7 +58,7 @@ if [[ "${#dropped[@]}" -eq 0 ]]; then
   exit 1
 fi
 
-idx="$(mktemp -t fno-plugin-payload-index)"
+idx="$(mktemp -t fno-plugin-payload-index.XXXXXX)"
 trap 'rm -f "$idx"' EXIT
 export GIT_INDEX_FILE="$idx"
 git read-tree "$rev"
@@ -166,7 +166,7 @@ fi
 # (dropped_tree_read) checks: the tree name must not continue into a
 # hyphen, underscore or alnum (so cli/src, not just cli/scripts, stays legal).
 dropped_alt="$(printf '%s\n' "${dropped[@]}" | sed -E 's/[.[\*^$()+?{}|\/]/\\&/g' | paste -sd'|' -)"
-scan_dir="$(mktemp -d -t fno-plugin-payload-scan)"
+scan_dir="$(mktemp -d -t fno-plugin-payload-scan.XXXXXX)"
 git archive "$payload_tree" -- hooks skills agents commands 2>/dev/null | tar -x -C "$scan_dir" 2>/dev/null || true
 runtime_hit="$(
   find "$scan_dir" -type f -print0 |
