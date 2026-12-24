@@ -54,16 +54,12 @@ pub(crate) fn compose_payload(inputs: &ComposeInputs) -> (i32, Value, Vec<String
     let generic_rollup = generic_ci_rollup(&rollup);
     let (verdict, code, counts) = verdict_for(&generic_rollup);
     let green = verdict == "green";
-    let is_terminal = matches!(
-        inputs
-            .pr_json
-            .get("state")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_uppercase()
-            .as_str(),
-        "MERGED" | "CLOSED"
-    );
+    let pr_state_raw = inputs
+        .pr_json
+        .get("state")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let is_terminal = matches!(pr_state_raw.to_uppercase().as_str(), "MERGED" | "CLOSED");
 
     let prior_failures_known = |payload: &Value| -> Map<String, Value> {
         let mut known = Map::new();
@@ -343,6 +339,27 @@ pub(crate) fn compose_payload(inputs: &ComposeInputs) -> (i32, Value, Vec<String
     payload.insert("merge_decision".into(), receipt.clone());
     payload.insert("ready".into(), json!(blocker_words.is_empty()));
     payload.insert("ready_blockers".into(), json!(blocker_words));
+    // The terse receipt: approval mirrors review_coverage.coverage (already
+    // computed above, terminal- and foreign-checkout-adjusted), and
+    // next_action is the one mechanical step this read authorizes - never a
+    // second copy of the rule, so a change here cannot drift from `ready`.
+    payload.insert(
+        "approval".into(),
+        crate::lenient_de::parse::<super::de::CoverageWordTail>(&coverage)
+            .coverage
+            .map(|c| json!(c))
+            .unwrap_or(Value::Null),
+    );
+    payload.insert(
+        "next_action".into(),
+        json!(next_action(
+            &inputs.pr,
+            is_terminal,
+            pr_state_raw,
+            &blocker_words,
+            &receipt,
+        )),
+    );
     // The evals gate rides beside the verdict, the way platform_incident
     // does: present only when the daemon posted the status, so the golden
     // payloads without a gate row stay untouched. A red gate is not a red
@@ -616,6 +633,63 @@ pub(crate) fn verdict_line(payload: &Value) -> String {
     format!(
         "{pr_slot} {state} {verdict} {settled_slot} {mergeable_slot} {ready} @ {head12}{coverage_at}{history_slot} - {clause_full}{fail_slot}"
     )
+}
+
+/// The one mechanical next step this read authorizes. Keyed off
+/// `blocker_words` (the same list `ready_blockers` reports, receipt codes
+/// plus the CI word `verdict_for` adds when CI itself is not green), never
+/// off the receipt's own `blockers` array alone - a receipt can read
+/// `authorized` with an empty array while CI is still settling (the
+/// 2026-11-10 in-flight-rerun shape), and next_action must not say "merge"
+/// there. A word with no matching receipt entry falls back to the same
+/// wording the CI-only blockers already carry elsewhere in this file, so
+/// the two paths never say two different things about the same code.
+/// Unknown is the one class no retry or operator fix answers (the
+/// instrument could not answer; never a verdict) - its next_action names
+/// the reference instead of guessing, which is the refusal Ship reads
+/// before it opens that same long guidance itself.
+fn next_action(
+    pr: &str,
+    is_terminal: bool,
+    pr_state: &str,
+    blocker_words: &[String],
+    receipt: &Value,
+) -> String {
+    if is_terminal {
+        return format!("none: PR {pr} is already {pr_state}");
+    }
+    if blocker_words.is_empty() {
+        return format!("fno do pr merge {pr}");
+    }
+    let receipt_blockers =
+        crate::lenient_de::parse::<super::de::ReceiptBlockersTail>(receipt).blockers;
+    let entry_for = |code: &str| -> (String, String) {
+        receipt_blockers
+            .iter()
+            .find(|b| b.code.as_deref() == Some(code))
+            .map(|b| {
+                (
+                    b.class.clone().unwrap_or_else(|| "held".to_string()),
+                    b.detail.clone().unwrap_or_else(|| code.to_string()),
+                )
+            })
+            .unwrap_or_else(|| {
+                let detail = match code {
+                    "ci_red" => "CI is red",
+                    "ci_pending" => "CI is unsettled",
+                    _ => code,
+                };
+                ("held".to_string(), detail.to_string())
+            })
+    };
+    let entries: Vec<(String, String)> = blocker_words.iter().map(|c| entry_for(c)).collect();
+    if let Some((_, detail)) = entries.iter().find(|(class, _)| class == "unknown") {
+        return format!("open skills/ship/references/check.md: {detail}");
+    }
+    if let Some((_, detail)) = entries.iter().find(|(class, _)| class == "refused") {
+        return format!("fix: {detail}");
+    }
+    format!("held: {}", entries[0].1)
 }
 
 /// The finished-PR-has-no-lander report: ready with zero blockers, green,
