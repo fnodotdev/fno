@@ -428,8 +428,10 @@ fn parse_all_agents_with(stdout: &[u8], pid_is_gone: impl Fn(u32) -> bool) -> Cl
     let mut parsed_rows = Vec::new();
     let mut warnings = Vec::new();
     let mut live_unnamed = false;
+    let mut without_pid = false;
     for (index, row) in rows.iter().enumerate() {
         let Some(object) = row.as_object() else {
+            without_pid = true;
             warnings.push(format!(
                 "claude agents row {index} is not an object, so it is ignored"
             ));
@@ -442,13 +444,15 @@ fn parse_all_agents_with(stdout: &[u8], pid_is_gone: impl Fn(u32) -> bool) -> Cl
             parsed_rows.push(row);
             continue;
         }
-        let live = row_pid(object).is_some_and(|pid| !pid_is_gone(pid));
+        let pid = row_pid(object);
+        without_pid |= pid.is_none();
+        let live = pid.is_some_and(|pid| !pid_is_gone(pid));
         live_unnamed |= live;
         warnings.push(unnamed_row_warning(index, object, live));
     }
-    // Not one row in a list of two or more has an id: the format changed, so
-    // the pid field can be gone too.
-    let unread_format = parsed_rows.is_empty() && warnings.len() > 1;
+    // No row has an id and one has no pid either: that is how a changed format
+    // looks, so nothing here proves that a session is gone.
+    let unread_format = parsed_rows.is_empty() && without_pid;
     if unread_format {
         warnings.push(format!(
             "0 of {} Claude agent rows parsed; agent list is unverified",
@@ -1927,10 +1931,9 @@ config_dir = "dir-c"
         assert_eq!(union.warning_text(), "main account: timed out");
 
         let gone = |list: &str| parse_all_agents_with(list.as_bytes(), |_| true);
-        assert!(gone(r#"[{"name":"t-x"}]"#).is_known());
-        assert!(
-            !gone(r#"[{"uid":"a"},{"uid":"b"}]"#).is_known(),
-            "a list where no row has an id is a changed format"
-        );
+        assert!(gone(r#"[{"pid":42},{"pid":43}]"#).is_known());
+        for list in [r#"[{"name":"t-x"}]"#, r#"[{"pid":42},{"uid":"b"}]"#, "[7]"] {
+            assert!(!gone(list).is_known(), "a changed format: {list}");
+        }
     }
 }
