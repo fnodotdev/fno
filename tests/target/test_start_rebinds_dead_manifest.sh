@@ -74,6 +74,12 @@ transcript() { # <timestamp of its last entry>
         > "$HOME/.claude/projects/wt/$DEAD.jsonl"
 }
 
+open_watch() { # the dead session declares a watch that ends in an hour
+    printf '{"ts":"%s","type":"loop_check_watch_idle","source":"hook","data":{"session_id":"%s","harness":"claude","node":"%s","blocker":"ci","expires_at_ms":%s000}}\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$DEAD" "$NODE" "$(($(date +%s) + 3600))" >> "$HOME/.fno/events.jsonl"
+    sleep 1
+}
+
 # reset <claim holder or empty>: a dead session's manifest, a clean tree, a
 # transcript long quiet, and no watch.
 reset() {
@@ -155,6 +161,19 @@ else
     fail "the takeover lost the uncommitted work"
 fi
 
+# A clean tree has no unfinished edits to lose, so nothing about its last
+# session holds it. Its unpushed commits stay on the branch.
+reset ""
+git commit -q --allow-empty -m "unpushed work"
+unpushed="$(git rev-parse HEAD)"
+open_watch
+rebinds "a clean tree with a free claim is taken over, open watch or not" spare
+if [[ "$(git rev-parse HEAD)" == "$unpushed" && "$(git rev-list --count origin/main..HEAD)" == 1 ]]; then
+    pass "the unpushed commit survives the takeover"
+else
+    fail "HEAD moved from $unpushed to $(git rev-parse HEAD)"
+fi
+
 # --- a predecessor that can return keeps its tree ----------------------------
 reset "spawn-handover:t-other"
 refuses "another worker's launch claim is not taken" "t-other"
@@ -166,9 +185,7 @@ refuses "a transcript that just moved holds the tree" "$DEAD"
 
 reset ""
 echo "uncommitted" >> work.txt
-printf '{"ts":"%s","type":"loop_check_watch_idle","source":"hook","data":{"session_id":"%s","harness":"claude","node":"%s","blocker":"ci","expires_at_ms":%s000}}\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$DEAD" "$NODE" "$(($(date +%s) + 3600))" >> "$HOME/.fno/events.jsonl"
-sleep 1
+open_watch
 refuses "an open watch holds the tree, however old the transcript" "open watch"
 
 reset ""
