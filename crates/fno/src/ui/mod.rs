@@ -11,6 +11,8 @@ pub(crate) mod band_remap;
 #[cfg(feature = "app")]
 pub mod chrome;
 #[cfg(feature = "app")]
+pub(crate) mod claude_feed;
+#[cfg(feature = "app")]
 pub mod client;
 #[cfg(feature = "app")]
 pub mod clipboard;

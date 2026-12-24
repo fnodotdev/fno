@@ -570,6 +570,21 @@ fn ahead_of_main(
     ahead
 }
 
+/// One subject's owner probes while the pass has time. Past the deadline it
+/// gets one probe with no evidence, which reads owner-unknown: a subject the
+/// pass did not probe is never ownerless.
+pub(super) fn probe_in_time(
+    in_time: bool,
+    skipped: &mut usize,
+    probe: impl FnOnce() -> Vec<OwnerProbe>,
+) -> Vec<OwnerProbe> {
+    if in_time {
+        return probe();
+    }
+    *skipped += 1;
+    vec![OwnerProbe::default()]
+}
+
 /// Gather every observation the classifier needs.
 fn collect_observations(roots: &[PathBuf], now_s: f64, deadline: Option<Instant>) -> Observations {
     let mut warnings: Vec<String> = Vec::new();
@@ -643,24 +658,37 @@ fn collect_observations(roots: &[PathBuf], now_s: f64, deadline: Option<Instant>
 
     // Worktree observations. The node resolver reads the store's raw rows, the
     // same read its own command makes, once per sweep rather than once per tree.
-    let resolver_rows: Vec<Value> = if entries_by_id.is_empty() {
-        Vec::new()
-    } else {
-        crate::graph_store::read_rows_strict(&crate::worktree::state_root().join("graph.db"))
-            .unwrap_or_default()
-    };
+    let resolver_rows: Vec<Value> =
+        if entries_by_id.is_empty() || budget_left().is_some_and(|left| left <= 0.0) {
+            Vec::new()
+        } else {
+            crate::graph_store::read_rows_strict(&crate::worktree::state_root().join("graph.db"))
+                .unwrap_or_default()
+        };
     let paths: Vec<&str> = repos
         .iter()
         .flat_map(|repo| repo.trees.iter().map(|(path, _)| path.as_str()))
         .collect();
     let time_left = || budget_left().is_none_or(|left| left > 0.0);
+    eprintln!(
+        "progress: report listed {} trees in {} roots",
+        paths.len(),
+        roots.len()
+    );
     let dirt = read_dirt(&paths, &position_path(), &time_left, &dirty_path_count);
+    eprintln!(
+        "progress: report read status of {} of {} trees",
+        dirt.len(),
+        paths.len()
+    );
+    let (mut skipped_trees, mut skipped_nodes) = (0usize, 0usize);
     let mut worktrees: Vec<WorktreeObs> = Vec::new();
     let trees = repos
         .iter()
         .flat_map(|repo| repo.trees.iter().map(move |tree| (&repo.main, tree)));
     for (repo, (path, branch)) in trees {
-        let node_id: Option<String> = if entries_by_id.is_empty() {
+        let in_time = time_left();
+        let node_id: Option<String> = if entries_by_id.is_empty() || !in_time {
             None
         } else {
             let resolved = crate::worktree::resolve_lenient(Path::new(path));
@@ -672,7 +700,9 @@ fn collect_observations(roots: &[PathBuf], now_s: f64, deadline: Option<Instant>
             .map(|(id, _row)| id)
         };
         let view = node_id.as_ref().and_then(|id| claim_views.get(id));
-        let owner_probes = probes.owners_of(&[path.as_str()], view);
+        let owner_probes = probe_in_time(in_time, &mut skipped_trees, || {
+            probes.owners_of(&[path.as_str()], view)
+        });
         worktrees.push(WorktreeObs {
             path: path.clone(),
             repo_root: repo.clone(),
@@ -703,7 +733,9 @@ fn collect_observations(roots: &[PathBuf], now_s: f64, deadline: Option<Instant>
             .into_iter()
             .flatten()
             .collect();
-        let owner_probes = probes.owners_of(&candidates, view);
+        let owner_probes = probe_in_time(time_left(), &mut skipped_nodes, || {
+            probes.owners_of(&candidates, view)
+        });
         nodes.push(NodeObs {
             node_id: node_id.clone(),
             status: entry
@@ -720,6 +752,19 @@ fn collect_observations(roots: &[PathBuf], now_s: f64, deadline: Option<Instant>
             owner_probes,
         });
     }
+
+    if skipped_trees + skipped_nodes > 0 {
+        warnings.push(format!(
+            "owner probes skipped past the deadline: {skipped_trees} trees, {skipped_nodes} nodes"
+        ));
+    }
+    eprintln!(
+        "progress: report probed owners of {} of {} trees and {} of {} nodes",
+        worktrees.len().saturating_sub(skipped_trees),
+        worktrees.len(),
+        nodes.len().saturating_sub(skipped_nodes),
+        nodes.len()
+    );
 
     // PR observations through the canonical reader.
     let mut prs: Vec<PrObs> = Vec::new();

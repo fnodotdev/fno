@@ -326,3 +326,13 @@ The per-turn hook keeps one `seen.json` for the user, beside `items.json`. A tur
 ## Paired-device answers
 
 The remote gateway calls the existing needs door with `--sink remote --device <id>`. Its answer row carries the device ID and `authority: sink`. The gateway checked the device key, so the door records a trusted operator decision. The `answer` grant is not a merge grant. A device answer never grants a merge, lifts a dispatch hold, retracts a ruling or supersedes one. If the question asks for a merge or a retraction, the asker is told to ask again and have the user answer on the board. Permission asks are refused. The delivery worker closes the matching question and sends the answer to its asker. A different answer cannot overwrite the standing answer. The first answer wins, and a later remote answer records a superseded marker.
+
+## Phone access on the attention door
+
+`GET /app` serves the phone page. Its client calls `/v1` routes only. `GET /hq?question=<id>` redirects to the mount-relative `app?q=<id>`. The existing bridge's `/hq` remains on its own listener.
+
+The caller is either a configured sink bearer or an invited phone login. A supplied bearer wins and an invalid bearer fails. A tokenless login needs a loopback peer and bind, exact tailnet Host, and a trusted owner invite with scope `*`. Every request reads the invite again. A sent Origin must match Host. Tokenless browser POSTs and WebSockets require Origin. Bearer requests can omit Origin and must pass token validation. `Sec-Fetch-Site: cross-site` is refused. No bearer and no login returns 401. Other login refusals return 403 and name the failed check.
+
+An answer from a phone records sink `phone` and the login as `identity`. Its authority remains `sink`, and its decision is [unproven](authorized-merge.md#which-answers-prove-the-user). The existing idempotency receipt and first-answer rules apply. A phone permission answer is refused and asks the operator to answer at the Mac. Existing sink-token answers, including deny actions, remain available.
+
+`GET /v1/fleet` returns `{v, measured_at, age_s, error, seats}`. Each seat names its machine, locality, name, role, harness, session id, title, node, state, state age, open question and chat availability. Questions sort first, then blocked seats, quiet seats by age, parked seats and writing seats. A failed read retains the last good data with its age and error. Chat availability names remote machines, unsupported readers and missing transcripts.

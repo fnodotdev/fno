@@ -33,9 +33,11 @@ pub fn run(event: &str) -> i32 {
     };
     emit_skill_invoked(&cwd, &ev);
     let mut ruling = crate::rules_source::rule(&cwd, &ev);
+    // A quiet machine shows nothing, so nothing is recorded as seen.
+    let quiet = crate::join_marker::quiet_here();
     if let Some(reader) = Payload::parse(&payload)
         .reader()
-        .filter(|_| once_only(&cwd, &ev.kind))
+        .filter(|_| !quiet && once_only(&cwd, &ev.kind))
     {
         let late = || started.elapsed() > LATE;
         drop_seen(&seen_root(), &mut ruling, &reader, &ev, late);
@@ -55,6 +57,8 @@ pub fn run(event: &str) -> i32 {
                 crate::hook::emit_block(&refusal.render())
             }
         }
+        // A block still refuses on a quiet machine. Context does not speak.
+        Rendered::Context(_) if quiet => crate::hook::emit_allow(),
         Rendered::Context(out) => {
             crate::hook::emit_line(&out.to_string());
             0

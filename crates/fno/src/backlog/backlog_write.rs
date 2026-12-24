@@ -214,7 +214,6 @@ fn last_line(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn rank_argv_always_ends_operator_and_needs_an_anchor() {
@@ -248,16 +247,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let record = dir.join("argv");
-        let stub = dir.join("stub.sh");
-        std::fs::write(
-            &stub,
-            format!(
+        let stub = crate::write_exec_stub(
+            &dir,
+            "stub.sh",
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\necho board wrote the card\n",
                 record.display()
             ),
-        )
-        .unwrap();
-        let _ = std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755));
+        );
         let previous = std::env::var_os("FNO_BIN");
         std::env::set_var("FNO_BIN", &stub);
         let (ok, notice) = run_command(

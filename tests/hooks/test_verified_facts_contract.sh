@@ -19,10 +19,12 @@ grep -Fq "name each one tried" "$LEAD_SKILL"
 grep -Fq "cannot claim that names no route tried" "$STYLE_DOC"
 grep -Fq "12. Mail prose refuses a cannot claim" "$STYLE_DOC"
 
-# The rule block must survive injection: on a fresh install (no session joined yet) the preamble is due, and the SessionStart additionalContext carries the rule.
+# The rule block must survive injection: a joined session's SessionStart additionalContext carries the rule.
 HOME_DIR="$(mktemp -d)"
 trap 'rm -rf "$HOME_DIR"' EXIT
 unset FNO_AGENT_BIN FNO_HOOK_HARNESS CODEX_PLUGIN_ROOT FNO_PLATFORM || true
+mkdir -p "$HOME_DIR/agents/sessions/claude/verified-facts-contract"
+: >"$HOME_DIR/agents/sessions/claude/verified-facts-contract/joined"
 out="$(FNO_AGENT_HOME="$HOME_DIR/agents" FNO_HOME="$HOME_DIR/fno" \
     CLAUDE_CODE_SESSION_ID=verified-facts-contract \
     CLAUDE_PLUGIN_ROOT="$ROOT" bash "$HOOK" </dev/null)"

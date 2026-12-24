@@ -42,6 +42,7 @@ The app never reads that version to judge compatibility. It reads the wire versi
 | Flag | Default | What it does |
 |---|---|---|
 | `--session <name>` | `FNO_SERVER`, then `default` | The mux session to attach to. |
+| `--remote <host>` | saved target | Open a paired remote host by name. |
 | `--font <family>` | `app.font`, then `SF Mono` | The terminal font family; overrides what the Settings page wrote. |
 | `--font-size <pt>` | `app.font_size`, then `13` | The terminal font size; overrides the Settings row. |
 | `--mode <view>` | `mux.launch_screen`, then the saved view, then `chat` | The view the window opens on: `chat`, `terminal`, `orchestration` or `mods`. |
@@ -51,6 +52,22 @@ The app never reads that version to judge compatibility. It reads the wire versi
 `--probe` attaches as an observer, so it never resizes a pane. It waits up to 5 seconds for the layout and one frame per pane. Then it prints `attached session=<s> panes=<n> frames=<m>`. Next it reads the fleet, the open questions and the backlog the way the window does, and prints `agents=<n> questions=<m> seats=<k>`. After a good attach it exits 0. With no server it prints the socket path it tried and exits 1. A failed fleet or question read prints its reason on stderr.
 
 `--probe --chat <pin>` asks the server for that session's chat stream. It counts the events until 2 seconds pass with no new batch. Then it prints `chat_events=<n> session=<id>`. If n is at least 1, it exits 0. A session the server cannot find prints the server's reason and exits 1.
+
+## Watch another Mac
+
+Both Macs must be on the same tailnet. On the Mac that runs the mux, run `fno config remote enable`, then `fno config remote pair`. Keep that terminal open.
+
+On the second Mac, open Connect a host from the globe in the footer. Paste the pairing link and press Enter. Compare the six-digit code with the first Mac, then answer `y` there. The app saves the host only after the gateway accepts it. Escape cancels pairing. A door link without a gateway path does not work here.
+
+Connect a host lists This Mac and your paired hosts. Select a paired host to watch its default mux session. You can also run `fno-app --remote <host>` or `fno-app --remote <host> --session <name>`. A plain launch restores the saved target. An explicit `--session <name>` without `--remote` opens this Mac.
+
+A remote window says `Watching <host>` in the footer and chat. It shows terminal frames and chat, but does not send typing, messages, answers, focus changes or window sizes to the other Mac. Selecting an agent changes the pane you watch. HQ, Inbox and Mods are unavailable in that window. The app skips local board, theme and diff reads for remote rows.
+
+The app keeps each paired host and its device key in `~/Library/Application Support/fno-app/remote-hosts.json`. This file must have mode 0600. The app refuses a file other users can read. Do not share or copy it. Each new pairing creates a fresh device key.
+
+A dropped link retries with a growing delay and keeps the remote target selected. A refusal, revoked key, bad certificate or unsupported server stops the retry. The app never opens the local mux as a fallback. Choose This Mac explicitly to return to it. On the first Mac, `fno config remote devices` lists devices, and `fno config remote revoke <id>` ends a device's open sessions within 5 seconds. Pair again with a new offer to restore access.
+
+Use `fno-app --probe --remote <host>` to check a paired connection without opening a window. It prints the attach result and skips the local board read. Remote compatibility comes from the first layout's wire version. When the app reports an old server, update fno and restart the mux on the remote Mac.
 
 ## The window
 
@@ -164,3 +181,5 @@ The harness is `scripts/ops/mux-client-bench.sh` in the fno repo. Its report car
 | Idle CPU / RSS, 30 agents | pending | pending | `ps` sampling at 1s for 30s against the same world. |
 
 The unmeasured cells are honest gaps, not absences of a client. The app's input and paint are observable only through macOS accessibility and screen-recording grants. The bench holds neither grant yet. A run with them fills the cells with the same p50 over p90 shape.
+
+The F[no] Mods page has four sections: Mods, Claude plugins, Connectors and Skills. Claude rows use the focused project and the default Claude account. Turning on a plugin asks for confirmation because it runs code. Install and Sign in open beside the focused pane. Connectors show names only and stay Not checked until Check is pressed. Plugin skills appear as a count on their plugin row. Skills lists project and user skills. Select a section again to refresh after a terminal action.

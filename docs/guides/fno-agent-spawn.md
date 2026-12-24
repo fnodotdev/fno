@@ -149,6 +149,8 @@ fno agent spawn --machine buildbox --tab 1 --portal 2 --split down "fix the fail
 
 With `--machine`, the worker runs on that host and the portal opens in your own mux. The portal shows `name@host` through the link.
 
+A spawn with no `--machine`, node or account can go to the machine of your fleet with the most free session slots. That machine is asked first, for 8 seconds at most. The questions are: does ssh let this machine in, is `fno` there, and does the `--cwd` folder exist there? When the answer is no, one line names the machine and the reason, and the worker starts here. A machine you name with `--machine` is not asked, and a failure there ends the spawn.
+
 After the birth, a placement that fails never changes the exit code. The last stderr line then reads `launched, not shown: <reason>` and gives the command that shows the worker.
 
 ### Choose the geometry

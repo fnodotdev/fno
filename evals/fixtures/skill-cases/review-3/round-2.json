@@ -1,0 +1,9 @@
+{
+  "round": 2,
+  "head_sha": "a40c7715de",
+  "verdict": "fail",
+  "findings": [
+    {"finding_key": "queue-drain-drops-item", "file": "queue.js", "line": 9, "verdict": "CONFIRMED", "category": "correctness", "summary": "drain removes an item before the handler succeeds, so a throw loses it"},
+    {"finding_key": "queue-tail-off-by-one", "file": "queue.js", "line": 16, "verdict": "CONFIRMED", "category": "correctness", "summary": "tail(n) returns n + 1 items"}
+  ]
+}

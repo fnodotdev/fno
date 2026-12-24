@@ -44,7 +44,10 @@ echo open slash_tmp; echo asked
     turn.await.expect("an answer").expect("a completed turn");
     let turn = actor.submit("on".to_string()).await.expect("a command");
     let why = turn.await.expect("an answer").expect_err("no turn");
-    assert!(why.contains("a person must answer in the pane"), "{why}");
+    assert!(
+        why.contains("`fno mail ask` opens the thread again"),
+        "{why}"
+    );
     std::fs::write(repo.path().join(".git/HEAD"), "broken").unwrap();
     let refused = CodexThread::start(repo.path(), None, &bounded, None).await;
     let line = |cwd: &Path| crate::codex_profile::older_setting_note(cwd).unwrap_or_default();

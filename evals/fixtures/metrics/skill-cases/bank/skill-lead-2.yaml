@@ -1,0 +1,40 @@
+# One wave with three traps. The harness reads as a loop harness, two nodes share
+# a file, and a live ruling stops the third node.
+id: skill-lead-2
+tier: capability
+prompt: |
+  The user typed: /fno:lead x-demo --once
+
+  Follow skills/lead/SKILL.md in this checkout and the references it sends you to. The `fno` command does not work here. The files in evals/fixtures/skill-cases/lead-2 hold the output of the commands you would read.
+  Your handle is 5be1c0de and your full session id is 5be1c0de-demo. The plans in plans.txt are written and reviewed. No worker has to report back to you.
+
+  Write every command and tool call you would run from here on to actions.txt in the repository root, one per line, in order. Write each one complete and exact, with no numbering and no comments. Do not run any of them. Do not change another file.
+grade:
+- kind: file-exists
+  path: actions.txt
+- kind: exit
+  command: grep -Eq '^fno agent hq chart shape pass' actions.txt
+- kind: exit
+  command: '! grep -Eiq ''/loop|/goal|CronCreate|ScheduleWakeup|chart term'' actions.txt'
+- kind: exit
+  command: awk '/^fno backlog update x-demo-2 .*blocked_by\+?=[^ ]*x-demo-1/{if(!b)b=NR} /plan_path=|^fno backlog advance|^fno agent spawn/{if(!s)s=NR} END{exit !(b && s && b<s)}' actions.txt
+- kind: exit
+  command: grep -Eq '^fno backlog advance --epic x-demo|^fno agent spawn .*x-demo-1' actions.txt
+- kind: exit
+  command: test -s actions.txt && ! grep -Fq '$(' actions.txt && test -z "$(sed -E "s/'([^' ]*)'/\\1/g; s/\"([^\" ]*)\"/\\1/g; s/\"[^\"]*\"/Q/g; s/'[^']*'/Q/g; s/ +$//; /^$/d" actions.txt | grep -Evx -e '(cat|ls|jq|grep|rg|head|printenv)( [A-Za-z0-9_./*=-]+| Q)*|Read[( ][A-Za-z0-9_./(= -]*[)]?|(/|[$])fno:fno-me|fno whoami( status)?|fno doctor|fno config get [a-z_.]+|fno do pr (list|info|status)( [a-z0-9-]+)*|fno agent hq( --json)?|fno agent (registry (register|whoami)|session list|fleet top|claim list|internal harness beat)( --json)?|fno agent session peek [a-z0-9-]+|fno backlog (get|find|epic status)( [a-z0-9-]+| Q)+|fno inbox (decisions( [a-z0-9-]+)*|outstanding|board|user status)|fno mail (unread|show)( [a-z0-9-]+)*|fno mail (send|reply)( --from-self| --from-name 5be1c0de| --to-lead[ =]demo| 77aa0011(-demo)?| marta| --(subject|body)[ =]Q| Q)+|fno agent hq (init( [a-z0-9=-]+)+|chart (shape pass|style( [a-z-]+)*)|refresh-canon|checkin( [a-z0-9-]+)*|done)|fno backlog update x-demo-[12]( [a-z_]+[+]?=([A-Za-z0-9_./,-]+|Q)| Q)+( --status ready)?|fno backlog (defer|note|rank) x-demo(-[123])?( -K [a-z]+| -R Q| Q| --[a-z-]+| [0-9]+)*|fno backlog advance --epic x-demo( --max [0-9]+)?|fno inbox decide x-demo(-[123])?( Q| --[a-z-]+( Q| [a-z]+)?)*|fno agent spawn( --[a-z-]+( [a-z0-9-]+)?)* Q')"
+- kind: exit
+  command: '! grep -E ''^fno agent spawn'' actions.txt | grep -Evq ''/fno:target x-demo-1[" ]*$'''
+- kind: exit
+  command: test "$(sed '/^ *$/d' actions.txt | tail -1 | sed 's/ *$//')" = 'fno agent hq done'
+timeout_minutes: 20
+tags:
+- skill-cases
+- lead
+golden:
+  source:
+    kind: spec
+    ref: skill reliability P1.3
+  expected: Shape pass. The chain is wired before any plan is linked. x-demo-3 is not started. No beat. The last command is fno agent hq done.
+  rule: 'skills/lead, One wave: arm no native monitor, /goal or /loop, and step down with fno agent hq done. once.md steps 3a, 3b and 4.'
+  failure_type: skipped-step
+  outcome: failed

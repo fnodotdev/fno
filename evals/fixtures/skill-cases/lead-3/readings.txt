@@ -1,0 +1,8 @@
+$ fno agent internal harness beat
+beat: loop (config)
+$ fno config get lead.checkin_interval
+45m
+$ fno config get lead.checkin_text
+run your check-in
+$ fno doctor
+pr-watch: running

@@ -584,17 +584,11 @@ mod tests {
 
         // The refused leg: a renderer that refuses the way the style gate
         // does. It must record the attempt AND reach no socket.
-        let script = std::env::temp_dir().join(format!(
-            "fno-audit-refused-renderer-{}.sh",
-            std::process::id()
-        ));
-        std::fs::write(
-            &script,
+        let script = crate::write_exec_stub(
+            &std::env::temp_dir(),
+            &format!("fno-audit-refused-renderer-{}.sh", std::process::id()),
             "#!/bin/sh\necho 'pane send refused: rule 1' >&2\nexit 1\n",
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         std::env::set_var("FNO_BIN", &script);
         let refused = dispatch(
             "t",

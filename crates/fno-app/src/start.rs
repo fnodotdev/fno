@@ -113,6 +113,9 @@ struct HeaderFacts {
 
 /// This machine's name in the fleet fold, once the board has read it.
 pub(super) fn local_machine(root: &Root) -> Option<String> {
+    if let Some(host) = root.watching_host() {
+        return Some(host.to_owned());
+    }
     root.board
         .fleet()
         .and_then(|f| f.machines.iter().find(|m| m.local))

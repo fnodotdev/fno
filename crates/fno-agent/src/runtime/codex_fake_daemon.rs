@@ -116,6 +116,8 @@ pub struct Behavior {
     /// Close the connection on `turn/start` without answering: the ack-loss
     /// shape the seed lane must read as in-flight, never as a failed delivery.
     pub unacked_turn_start: bool,
+    /// Take `turn/start` and never answer it, on a connection that stays open.
+    pub silent_turn_start: bool,
     pub failed_turns: u32,
     /// Answer `thread/archive` with an error frame: the archive-refused
     /// shape a refusal arm must read as a thread that stays active.
@@ -162,6 +164,7 @@ impl Default for Behavior {
             upgrade_marker: None,
             login: None,
             unacked_turn_start: false,
+            silent_turn_start: false,
             failed_turns: 0,
             fail_archive: false,
             approvals: Vec::new(),
@@ -607,6 +610,9 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                 }
                 if behavior.unacked_turn_start {
                     return;
+                }
+                if behavior.silent_turn_start {
+                    continue;
                 }
                 turn_n += 1;
                 steered = false;

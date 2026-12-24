@@ -60,6 +60,13 @@ pub fn run(opts: ShotOptions) -> i32 {
         return 2;
     };
     let mode = opts.mode.unwrap_or(MainView::Orchestration);
+    let mods_state = (mode == MainView::Mods).then(|| {
+        opts.out
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    });
     let find = opts.find;
     let out = opts.out.clone();
     let family = opts.font.clone();
@@ -104,9 +111,13 @@ pub fn run(opts: ShotOptions) -> i32 {
         let family = family.clone();
         let open = cx.open_window(shot_window_options(), move |window, cx| {
             configure_shot_window(cx);
-            crate::window::root_for_shot(
+            let root = crate::window::root_for_shot(
                 &session,
-                mode,
+                if mods_state.is_some() {
+                    MainView::Terminal
+                } else {
+                    mode
+                },
                 pinned,
                 warmed,
                 family,
@@ -124,7 +135,25 @@ pub fn run(opts: ShotOptions) -> i32 {
                 diff,
                 window,
                 cx,
-            )
+            );
+            if let Some(state) = mods_state {
+                let state = [
+                    "connectors",
+                    "skills",
+                    "confirm",
+                    "failed",
+                    "sign-in",
+                    "fno",
+                ]
+                .into_iter()
+                .find(|s| state.contains(s))
+                .unwrap_or("plugins");
+                root.update(cx, |root, _| {
+                    crate::mods::seed_claude_shot(&mut root.ext, state);
+                    root.main = MainView::Mods;
+                });
+            }
+            root
         });
         cx.spawn(async move |cx| {
             finish_shot(cx, open, hold, tap, ui, keys.as_deref(), &out).await;
@@ -1018,6 +1047,59 @@ impl crate::window::Root {
         cx: &mut gpui::Context<Self>,
     ) {
         match ui {
+            crate::UiShot::RemoteHosts
+            | crate::UiShot::RemoteCode
+            | crate::UiShot::RemoteChat
+            | crate::UiShot::RemoteTerminal
+            | crate::UiShot::RemoteOldServer
+            | crate::UiShot::RemoteReconnect => {
+                self.board = fno::app_api::web_hq::Board::default();
+                self.target = crate::link::Target::Remote {
+                    host: fno::app_api::gateway_dial::PairedHost {
+                        name: "demo-host".into(),
+                        host: "demo-host".into(),
+                        port: 443,
+                        path: "/gateway".into(),
+                        gateway_public: [0; 32],
+                        device_private: [0; 32],
+                        session: "demo".into(),
+                        paired_at: 0,
+                    },
+                    session: "demo".into(),
+                };
+                self.main = if ui == crate::UiShot::RemoteTerminal {
+                    crate::MainView::Terminal
+                } else {
+                    crate::MainView::Chat
+                };
+                match ui {
+                    crate::UiShot::RemoteHosts | crate::UiShot::RemoteCode => {
+                        self.open_hosts(cx);
+                        if ui == crate::UiShot::RemoteCode {
+                            if let Some(state) = self.hosts.as_mut() {
+                                state.pairing = true;
+                                state.code = Some("123456".into());
+                                state.note = None;
+                            }
+                        }
+                    }
+                    crate::UiShot::RemoteOldServer => {
+                        self.closed = Some(
+                            crate::link::ServerTooOld {
+                                session: "demo-host".into(),
+                                found: Some(130),
+                                need: 131,
+                            }
+                            .to_string(),
+                        )
+                    }
+                    crate::UiShot::RemoteReconnect => {
+                        self.closed = Some("demo-host disconnected. Reconnecting…".into());
+                        self._retry = Some(gpui::Task::ready(()));
+                    }
+                    _ => {}
+                }
+            }
             crate::UiShot::RowMenu | crate::UiShot::RowMenuNode => {
                 // The row with a session id offers the full menu.
                 let name = self

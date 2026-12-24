@@ -16,6 +16,9 @@
 //! until the daemon has been up [`MIN_UPTIME`]. The restart follows the
 //! install, so the commands and the daemon stay on one build. A failed install
 //! or a daemon that crashed waits for the publish cycle alone.
+//!
+//! `fno update` refuses this arm during an install hold. The arm reads the hold
+//! first, so its tick names the hold and the key stays open for the lift.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -23,6 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::backlog::install_hold::{self, Reading};
 use crate::signal::{self, Store, MERGED_NOT_LIVE};
 
 pub const MERGED_NOT_LIVE_INTERVAL_S: u64 = 600;
@@ -144,6 +148,8 @@ fn restart() -> Result<(), InstallError> {
 struct Outcome {
     acted: u64,
     skip: Option<&'static str>,
+    /// What the skip names beyond its reason.
+    detail: Option<String>,
     /// Set when this pass restarts the daemon, naming both builds.
     self_restart: Option<String>,
 }
@@ -155,6 +161,19 @@ impl Outcome {
             ..Self::default()
         }
     }
+}
+
+/// The skip an install hold asks for, None when nothing holds.
+fn held(reading: Reading) -> Option<Outcome> {
+    let (why, detail) = match reading {
+        Reading::Clear => return None,
+        Reading::Held(line) => ("install_hold", line),
+        Reading::Unreadable(error) => ("install_hold_unreadable", error),
+    };
+    Some(Outcome {
+        detail: Some(detail),
+        ..Outcome::skipped(why)
+    })
 }
 
 fn pass(cwd: &Path, home: &crate::paths::AgentsHome, up: Duration, now: i64) -> Outcome {
@@ -183,7 +202,13 @@ fn pass(cwd: &Path, home: &crate::paths::AgentsHome, up: Duration, now: i64) -> 
         acted: 1,
         ..Outcome::default()
     };
-    match decide(age, up, urgent) {
+    let step = decide(age, up, urgent);
+    if step == Step::Install {
+        if let Some(skip) = held(install_hold::read()) {
+            return skip;
+        }
+    }
+    match step {
         Step::Wait => return Outcome::skipped("waiting"),
         Step::Open => store.record(&cond, &[key], OPEN, OWNER, now),
         Step::Install => match install(cwd, &deployed) {
@@ -284,7 +309,10 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
             crate::tick_ledger::SCHED_DAEMON,
             outcome.acted,
             outcome.skip,
-            outcome.self_restart.as_deref(),
+            outcome
+                .self_restart
+                .as_deref()
+                .or(outcome.detail.as_deref()),
             MERGED_NOT_LIVE_INTERVAL_S,
         );
         // The row lands first: the restart ends this process.
