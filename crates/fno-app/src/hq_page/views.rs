@@ -148,9 +148,11 @@ pub(crate) fn subway(agents: &[MapAgent], hosts: &[String], f: &Frame) -> Scene 
             .collect();
         from.sort_unstable();
         from.dedup();
-        scene
-            .links
-            .extend(from.iter().map(|m| curve(machine_at(*m), start, ink)));
+        // A line leaves at the side of its ring, clear of the name below.
+        scene.links.extend(from.iter().map(|m| {
+            let ring = machine_at(*m);
+            curve(Pt::new(ring.x + t.machine_r, ring.y), start, ink)
+        }));
         scene.links.push(curve(start, end, ink));
         // Above the topmost row of stops, where the name has no room beside.
         let rows = t.rows(stops.len());
@@ -190,6 +192,7 @@ fn line_names(ends: &[(String, Pt, f32)], wide: bool, f: &Frame) -> Vec<Label> {
             w,
             h: HUB_H,
             kind: LabelKind::Hub,
+            on_line: false,
         };
         if !out.iter().any(|l| l.touches(&label)) {
             out.push(label);

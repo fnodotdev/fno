@@ -2,7 +2,7 @@
 //! Pure: a scene is a function of the agents and the box, so a repaint never
 //! moves a tap target. No gpui call is made here, so the tests need no window.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ui;
 
@@ -30,8 +30,14 @@ const ARC: f32 = 64.0;
 /// The angle between two agents of one epic, and the widest between others.
 const SIBLINGS: f32 = 1.1;
 const APART: f32 = 2.2;
+/// The angle a single ring leaves open, so the center's name has a side.
+const OPEN_SIDE: f32 = 1.9;
+/// How far over its room a ring fills before the next one starts.
+const PACK: f32 = 1.15;
 /// How many ways round a cluster is tried in its cell.
-const TURNS: usize = 12;
+const TURNS: usize = 24;
+/// Under this scale a cluster of more than one ring spreads over its cell.
+const CROWDED: f32 = 0.8;
 /// The space between two cells.
 const CELL_GAP: f32 = 8.0;
 /// A cluster grows by at most this, each way.
@@ -48,6 +54,11 @@ const HUB_GLOW_R: f32 = 58.0;
 const HUB_GLOW_NARROW_R: f32 = 36.0;
 /// The cells an agent, project or machine name shows.
 const NAME_CELLS: usize = 18;
+/// The room a line keeps from a name, and the room that looks clear.
+const LINE_GAP: f32 = 2.0;
+const LINE_CLEAR: f32 = 6.0;
+/// How many names in a row can move aside for one that found no room.
+const ASIDE: usize = 2;
 const FULL_TURN: f32 = std::f32::consts::TAU;
 
 /// The radius of a project hub's glow in a map this wide.
@@ -157,10 +168,10 @@ impl Link {
         )
     }
 
-    /// Whether the curve runs through a box, with a little room around it.
-    fn crosses(&self, area: Area) -> bool {
+    /// Whether the curve runs through a box, or nearer to it than `room`.
+    fn crosses(&self, area: Area, room: f32) -> bool {
         const STEPS: usize = 24;
-        let area = area.grown(self.clear());
+        let area = area.grown(room + self.width / 2.0);
         // The curve stays inside the box its four points span.
         let xs = [self.from.x, self.a.x, self.b.x, self.to.x];
         let ys = [self.from.y, self.a.y, self.b.y, self.to.y];
@@ -177,63 +188,6 @@ impl Link {
             let step = |i: usize| self.at(i as f32 / STEPS as f32);
             area.meets(step(i), step(i + 1))
         })
-    }
-
-    /// The room a line keeps from a name.
-    fn clear(&self) -> f32 {
-        2.0 + self.width / 2.0
-    }
-
-    /// The part of the curve between two of its points.
-    fn part(&self, from: f32, to: f32) -> Link {
-        let slope = |t: f32| {
-            let u = 1.0 - t;
-            let one = |p: f32, a: f32, b: f32, q: f32| {
-                3.0 * (u * u * (a - p) + 2.0 * u * t * (b - a) + t * t * (q - b))
-            };
-            Pt::new(
-                one(self.from.x, self.a.x, self.b.x, self.to.x),
-                one(self.from.y, self.a.y, self.b.y, self.to.y),
-            )
-        };
-        let (start, end, k) = (self.at(from), self.at(to), (to - from) / 3.0);
-        let (out, back) = (slope(from), slope(to));
-        Link {
-            from: start,
-            a: Pt::new(start.x + out.x * k, start.y + out.y * k),
-            b: Pt::new(end.x - back.x * k, end.y - back.y * k),
-            to: end,
-            ..*self
-        }
-    }
-
-    /// The curve with a break at each name it would run through.
-    fn broken(self, names: &[Area]) -> Vec<Link> {
-        const STEPS: usize = 64;
-        if !names.iter().any(|n| self.crosses(*n)) {
-            return vec![self];
-        }
-        let under = |i: usize| {
-            let at = self.at(i as f32 / STEPS as f32);
-            names.iter().any(|n| n.grown(self.clear()).holds(at))
-        };
-        let mut out = Vec::new();
-        let mut start = None;
-        for i in 0..=STEPS {
-            let hidden = under(i);
-            if !hidden && start.is_none() {
-                start = Some(i);
-            }
-            let end = if hidden { i.saturating_sub(1) } else { i };
-            if let Some(from) = start.filter(|_| hidden || i == STEPS) {
-                if end > from {
-                    let t = |i: usize| i as f32 / STEPS as f32;
-                    out.push(self.part(t(from), t(end)));
-                }
-                start = None;
-            }
-        }
-        out
     }
 }
 
@@ -256,8 +210,21 @@ impl Area {
         }
     }
 
-    fn holds(self, at: Pt) -> bool {
-        at.x >= self.x && at.x <= self.x + self.w && at.y >= self.y && at.y <= self.y + self.h
+    /// Whether a circle reaches into the box.
+    fn touches_circle(self, at: Pt, r: f32) -> bool {
+        let near = Pt::new(
+            at.x.clamp(self.x, self.x + self.w),
+            at.y.clamp(self.y, self.y + self.h),
+        );
+        near.to(at) < r
+    }
+
+    /// Whether the box keeps the map's clear space on every side.
+    fn inside(self, f: &Frame) -> bool {
+        self.x >= SIDE - 0.01
+            && self.y >= SIDE - 0.01
+            && self.x + self.w <= f.w - SIDE + 0.01
+            && self.y + self.h <= f.h - SIDE + 0.01
     }
 
     /// Whether a straight line from `p` to `q` reaches into the box.
@@ -298,6 +265,8 @@ pub(crate) struct Label {
     pub(crate) w: f32,
     pub(crate) h: f32,
     pub(crate) kind: LabelKind,
+    /// A line runs behind this name, so the ground covers it there.
+    pub(crate) on_line: bool,
 }
 
 impl Label {
@@ -323,17 +292,8 @@ impl Label {
         self.joins(other, 0.0)
     }
 
-    /// Whether a circle reaches into the name's box.
-    fn touches_circle(&self, at: Pt, r: f32) -> bool {
-        let near = Pt::new(
-            at.x.clamp(self.x, self.x + self.w),
-            at.y.clamp(self.y, self.y + self.h),
-        );
-        near.to(at) < r
-    }
-
     fn holds(&self, at: Pt) -> bool {
-        self.touches_circle(at, f32::EPSILON)
+        self.area().touches_circle(at, f32::EPSILON)
     }
 }
 
@@ -452,24 +412,17 @@ pub(super) fn clustered(
     let mut at = placed.dots;
     settle(&mut at, &scene.hubs, f, AURA);
     scene.dots = dots(agents, &at);
+    let solid: Vec<(Pt, f32)> = scene.dots.iter().map(|d| (d.at, d.r)).collect();
     let mut epic_names = Vec::new();
     for (g, hub) in groups.iter().zip(&placed.hubs) {
-        let mut epics: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-        for i in &g.members {
-            let epic = agents.get(*i).and_then(|a| a.epic.as_deref());
-            match epic.filter(|_| with_epics) {
-                Some(epic) => epics.entry(epic).or_default().push(*i),
-                None => link_agent(&mut scene, *hub, *i),
-            }
-        }
-        for (name, members) in epics {
-            let dot = epic_dot(*hub, &members, &scene.dots);
-            scene.links.push(bent(*hub, dot, 0.34, 2.0));
-            for i in members {
-                link_agent(&mut scene, dot, i);
-            }
-            epic_names.push((name.to_string(), dot));
-        }
+        let seats: Vec<Seat> = g
+            .members
+            .iter()
+            .filter_map(|i| Some((agents.get(*i)?, scene.dots.get(*i)?.at)))
+            .collect();
+        let web = web(&seats, *hub, &solid, with_epics);
+        scene.links.extend(web.links);
+        epic_names.extend(web.epics);
     }
     let hub_names = groups.iter().map(|g| g.name.clone()).collect();
     for (_, at) in &epic_names {
@@ -490,7 +443,7 @@ pub(super) fn dots(agents: &[MapAgent], at: &[Pt]) -> Vec<Dot> {
         .map(|(a, at)| Dot {
             key: a.key.clone(),
             at: *at,
-            r: if a.lead { LEAD_R } else { DOT_R },
+            r: radius(a),
             state: a.state,
             machine: a.machine,
             lead: a.lead,
@@ -499,13 +452,46 @@ pub(super) fn dots(agents: &[MapAgent], at: &[Pt]) -> Vec<Dot> {
         .collect()
 }
 
-fn link_agent(scene: &mut Scene, from: Pt, agent: usize) {
-    let Some(dot) = scene.dots.get(agent) else {
-        return;
+fn radius(agent: &MapAgent) -> f32 {
+    if agent.lead {
+        LEAD_R
+    } else {
+        DOT_R
+    }
+}
+
+/// An agent and where its dot is.
+type Seat<'a> = (&'a MapAgent, Pt);
+
+/// The lines of one cluster, and the names and places of its epics.
+#[derive(Default)]
+struct Web {
+    links: Vec<Link>,
+    epics: Vec<(String, Pt)>,
+}
+
+/// Lines from a center to its agents, through the epic of each. `solid` are
+/// the dots an epic's own dot keeps off.
+fn web(seats: &[Seat], hub: Pt, solid: &[(Pt, f32)], with_epics: bool) -> Web {
+    let to = |from: Pt, (agent, at): &Seat| {
+        let ink = if agent.state == "writing" { 0.46 } else { 0.24 };
+        bent(from, *at, ink, 1.3)
     };
-    let ink = if dot.state == "writing" { 0.46 } else { 0.24 };
-    let link = bent(from, dot.at, ink, 1.3);
-    scene.links.push(link);
+    let mut out = Web::default();
+    let mut epics: BTreeMap<&str, Vec<Seat>> = BTreeMap::new();
+    for seat in seats {
+        match seat.0.epic.as_deref().filter(|_| with_epics) {
+            Some(epic) => epics.entry(epic).or_default().push(*seat),
+            None => out.links.push(to(hub, seat)),
+        }
+    }
+    for (name, members) in epics {
+        let dot = epic_dot(hub, &members, solid);
+        out.links.push(bent(hub, dot, 0.34, 2.0));
+        out.links.extend(members.iter().map(|m| to(dot, m)));
+        out.epics.push((name.to_string(), dot));
+    }
+    out
 }
 
 /// A gentle bow from one point to another.
@@ -527,24 +513,23 @@ fn bent(from: Pt, to: Pt, ink: f32, width: f32) -> Link {
 
 /// Halfway between the hub and the middle of the epic's agents, or the
 /// nearest step along that line that touches no agent.
-fn epic_dot(hub: Pt, members: &[usize], dots: &[Dot]) -> Pt {
+fn epic_dot(hub: Pt, members: &[Seat], solid: &[(Pt, f32)]) -> Pt {
     let n = members.len().max(1) as f32;
     let sum = members
         .iter()
-        .filter_map(|i| dots.get(*i))
-        .fold(Pt::default(), |s, d| Pt::new(s.x + d.at.x, s.y + d.at.y));
+        .fold(Pt::default(), |s, (_, at)| Pt::new(s.x + at.x, s.y + at.y));
     let mut middle = Pt::new(sum.x / n, sum.y / n);
     // Agents all round the hub have no middle direction: follow the first.
     if middle.to(hub) < MIN_GAP {
-        if let Some(first) = members.first().and_then(|i| dots.get(*i)) {
-            middle = first.at;
+        if let Some((_, first)) = members.first() {
+            middle = *first;
         }
     }
     let on = |t: f32| hub.toward(middle, t);
     [0.5, 0.42, 0.58, 0.35, 0.65]
         .into_iter()
         .map(on)
-        .find(|at| dots.iter().all(|d| d.at.to(*at) > d.r + 8.0))
+        .find(|spot| solid.iter().all(|(at, r)| at.to(*spot) > r + 8.0))
         .unwrap_or_else(|| on(0.5))
 }
 
@@ -557,15 +542,15 @@ struct Placement {
 }
 
 /// Agents on rings around the center, by the epic of each, in order. Agents
-/// of one epic are neighbors, so the lines to them never pass the center.
+/// of one epic are neighbors, so the lines to them never pass the center. A
+/// single ring keeps one side open for the center's name.
 fn rings(epics: &[Option<&str>], turn: f32) -> Vec<Pt> {
     let n = epics.len();
     let on = |angle: f32, r: f32| {
         let angle = turn + angle;
         Pt::new(angle.sin() * r, -angle.cos() * r)
     };
-    let room = |r: f32| (FULL_TURN * r / ARC) as usize;
-    if n <= room(RING) {
+    if n <= one_ring() {
         let joined: Vec<bool> = epics
             .iter()
             .zip(epics.iter().skip(1))
@@ -573,8 +558,9 @@ fn rings(epics: &[Option<&str>], turn: f32) -> Vec<Pt> {
             .collect();
         let siblings = joined.iter().filter(|j| **j).count();
         let runs = (n - siblings).max(1) as f32;
-        let near = (FULL_TURN / n.max(1) as f32).min(SIBLINGS);
-        let far = ((FULL_TURN - siblings as f32 * near) / runs).min(APART);
+        let round = FULL_TURN - OPEN_SIDE;
+        let near = (round / (n as f32 - 1.0).max(1.0)).min(SIBLINGS);
+        let far = ((round - siblings as f32 * near) / (runs - 1.0).max(1.0)).min(APART);
         let mut angles = vec![0.0f32];
         let mut angle = 0.0f32;
         for joined in joined {
@@ -590,18 +576,29 @@ fn rings(epics: &[Option<&str>], turn: f32) -> Vec<Pt> {
     }
     // More rings: the agents take the seats by angle, across the rings.
     let mut seats: Vec<(f32, f32)> = Vec::with_capacity(n);
-    let (mut r, mut ring) = (RING, 0.0f32);
-    while seats.len() < n {
-        let here = room(r).min(n - seats.len());
+    let ring_r = |ring: usize| RING + ring as f32 * RING_STEP;
+    let mut rooms: Vec<f32> = Vec::new();
+    while rooms.iter().sum::<f32>() * PACK < n as f32 {
+        rooms.push(FULL_TURN * ring_r(rooms.len()) / ARC);
+    }
+    // Every ring is as full as the others, so no ring holds only one or two.
+    let mut total: f32 = rooms.iter().sum();
+    for (ring, room) in rooms.into_iter().enumerate() {
+        let left = n - seats.len();
+        let here = ((left as f32 * room / total).round() as usize).min(left);
+        total -= room;
         for k in 0..here {
-            let angle = ring * 0.45 + (k as f32 + 0.5) / here as f32 * FULL_TURN;
-            seats.push((angle.rem_euclid(FULL_TURN), r));
+            let angle = ring as f32 * 0.45 + (k as f32 + 0.5) / here as f32 * FULL_TURN;
+            seats.push((angle.rem_euclid(FULL_TURN), ring_r(ring)));
         }
-        r += RING_STEP;
-        ring += 1.0;
     }
     seats.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
     seats.into_iter().map(|(angle, r)| on(angle, r)).collect()
+}
+
+/// How many agents the first ring takes.
+fn one_ring() -> usize {
+    (FULL_TURN * RING / ARC) as usize
 }
 
 /// One cluster around its own center, unscaled.
@@ -766,66 +763,84 @@ fn place(agents: &[MapAgent], groups: &[Group], f: &Frame, with_epics: bool) -> 
     };
     for (i, area) in areas {
         let Some(g) = groups.get(i) else { continue };
-        let (epics, halves) = (epics(agents, g, with_epics), halves(agents, g, f.adv));
-        let (cluster, fit) = turned(g, &epics, &halves, area, f);
-        let (left, right) = cluster.across(fit.x, fit.names);
-        let (top, bottom) = cluster.down(fit.y);
-        let hub = Pt::new(
-            area.x + (area.w - left - right) / 2.0,
-            area.y + (area.h - top - bottom) / 2.0,
-        );
+        let cluster = turned(agents, g, area, f, with_epics);
         if let (Some(at), Some(core)) = (out.hubs.get_mut(i), out.cores.get_mut(i)) {
-            *at = hub;
-            *core = g.core(fit.x.min(fit.y));
+            *at = cluster.hub;
+            *core = cluster.core;
         }
-        for (agent, p) in g.members.iter().zip(&cluster.around) {
+        for (agent, p) in g.members.iter().zip(cluster.at) {
             if let Some(at) = out.dots.get_mut(*agent) {
-                *at = Pt::new(hub.x + p.x * fit.x, hub.y + p.y * fit.y);
+                *at = p;
             }
         }
     }
     out
 }
 
-/// The best way round for one cluster in its cell.
-fn turned<'a>(
-    g: &Group,
-    epics: &[Option<&str>],
-    halves: &'a [f32],
-    area: Area,
-    f: &Frame,
-) -> (Cluster<'a>, Fit) {
+/// One cluster in its cell, in the scene's own points.
+struct Placed {
+    hub: Pt,
+    core: f32,
+    scale: f32,
+    /// By member.
+    at: Vec<Pt>,
+}
+
+/// The best way round for one cluster in its cell: as large as it can be,
+/// with a side for its center's name that no line of its own crosses.
+fn turned(agents: &[MapAgent], g: &Group, area: Area, f: &Frame, with_epics: bool) -> Placed {
+    const FIRST: f32 = 0.26;
+    let (epics, halves) = (epics(agents, g, with_epics), halves(agents, g, f.adv));
+    let members: Vec<&MapAgent> = g.members.iter().filter_map(|i| agents.get(*i)).collect();
+    let name = hub_name_width(&g.name, f.adv);
     let try_turn = |turn: f32| {
         let cluster = Cluster {
-            around: rings(epics, turn),
-            halves,
+            around: rings(&epics, turn),
+            halves: &halves,
             reach: g.reach(f),
         };
         let fit = cluster.fit(area.w - CELL_GAP, area.h - CELL_GAP);
-        let r = g.core(fit.x.min(fit.y));
-        let w = hub_name_width(&g.name, f.adv);
-        let free = |y: f32| {
-            let name = Area {
-                x: -w / 2.0,
-                y,
-                w,
-                h: HUB_H,
-            };
-            !cluster.around.iter().any(|p| {
-                let to = Pt::new(p.x * fit.x, p.y * fit.y);
-                bent(Pt::default(), to, 0.0, 1.3).crosses(name)
+        let (left, right) = cluster.across(fit.x, fit.names);
+        let (top, bottom) = cluster.down(fit.y);
+        let hub = Pt::new(
+            area.x + (area.w - left - right) / 2.0,
+            area.y + (area.h - top - bottom) / 2.0,
+        );
+        let scale = fit.x.min(fit.y);
+        let placed = Placed {
+            hub,
+            core: g.core(scale),
+            scale,
+            at: cluster
+                .around
+                .iter()
+                .map(|p| Pt::new(hub.x + p.x * fit.x, hub.y + p.y * fit.y))
+                .collect(),
+        };
+        let seats: Vec<Seat> = members
+            .iter()
+            .copied()
+            .zip(placed.at.iter().copied())
+            .collect();
+        let solid: Vec<(Pt, f32)> = seats.iter().map(|(a, at)| (*at, radius(a))).collect();
+        let web = web(&seats, hub, &solid, with_epics);
+        let side = hub_spots(hub, placed.core, name, f)
+            .into_iter()
+            .filter(|spot| {
+                spot.inside(f)
+                    && !solid
+                        .iter()
+                        .any(|(at, r)| spot.touches_circle(*at, r + 1.0))
             })
+            .map(|spot| lines_at(&web.links, spot))
+            .min();
+        let worth = match side {
+            Some((0, 0)) => 1.0,
+            Some((0, _)) => 0.93,
+            _ => 0.6,
         };
-        let worth = if free(r + 4.0) {
-            1.0
-        } else if free(-r - 4.0 - HUB_H) {
-            0.93
-        } else {
-            0.75
-        };
-        (fit.x.min(fit.y) * worth, cluster, fit)
+        (scale * worth, placed)
     };
-    const FIRST: f32 = 0.26;
     let mut best = try_turn(FIRST);
     for k in 1..TURNS {
         let next = try_turn(FIRST + k as f32 * FULL_TURN / TURNS as f32);
@@ -833,7 +848,139 @@ fn turned<'a>(
             best = next;
         }
     }
-    (best.1, best.2)
+    let mut placed = best.1;
+    if halves.len() > one_ring() && placed.scale < CROWDED {
+        let at = spread(&placed, &halves, name, area.grown(-CELL_GAP / 2.0), f.adv);
+        if together(&epics, placed.hub, &at) {
+            placed.at = at;
+        }
+    }
+    placed
+}
+
+/// The agents of a crowded cluster, moved apart until each has room for its
+/// dot and the name under it, or the cell is full.
+fn spread(cluster: &Placed, halves: &[f32], name: f32, cell: Area, adv: f32) -> Vec<Pt> {
+    /// What an agent takes over and under its dot's middle.
+    const OVER: f32 = 13.0;
+    const UNDER: f32 = 26.0;
+    /// A move to the side is worth this much more than one up or down.
+    const SIDEWAYS: f32 = 1.5;
+    let hub = cluster.hub;
+    let widths: Vec<f32> = halves.iter().map(|h| (h + adv / 2.0).max(14.0)).collect();
+    let hub_half = (cluster.core + 2.0).max(name / 2.0 + 3.0);
+    let (hub_over, hub_under) = (cluster.core + 3.0, cluster.core + 4.0 + HUB_H);
+    let mut at = cluster.at.clone();
+    for _ in 0..120 {
+        let mut moved = false;
+        for i in 0..at.len() {
+            let (before, rest) = at.split_at_mut(i);
+            let (Some(b), Some(half)) = (rest.first_mut(), widths.get(i)) else {
+                continue;
+            };
+            let (dx, dy) = (b.x - hub.x, b.y - hub.y);
+            let x = half + hub_half - dx.abs();
+            let y = if dy < 0.0 {
+                UNDER + hub_over + dy
+            } else {
+                hub_under + OVER - dy
+            };
+            if x > 0.0 && y > 0.0 {
+                moved = true;
+                if x < y * SIDEWAYS {
+                    b.x += dx.signum() * x / 2.0;
+                } else {
+                    b.y += dy.signum() * y / 2.0;
+                }
+            }
+            for (a, other) in before.iter_mut().zip(&widths) {
+                let (dx, dy) = (b.x - a.x, b.y - a.y);
+                let (x, y) = (half + other - dx.abs(), OVER + UNDER - dy.abs());
+                if x <= 0.5 || y <= 0.5 {
+                    continue;
+                }
+                moved = true;
+                if x < y * SIDEWAYS {
+                    let step = dx.signum() * x / 4.0;
+                    a.x -= step;
+                    b.x += step;
+                } else {
+                    let step = dy.signum() * y / 4.0;
+                    a.y -= step;
+                    b.y += step;
+                }
+            }
+        }
+        for (p, half) in at.iter_mut().zip(halves) {
+            let half = half.max(AURA);
+            let (left, top) = (cell.x + half, cell.y + UNDER);
+            let (right, bottom) = (cell.x + cell.w - half, cell.y + cell.h - BELOW);
+            *p = Pt::new(
+                p.x.clamp(left, right.max(left)),
+                p.y.clamp(top, bottom.max(top)),
+            );
+        }
+        if !moved {
+            break;
+        }
+    }
+    at
+}
+
+/// Whether each epic's agents are neighbors around the center.
+fn together(epics: &[Option<&str>], hub: Pt, at: &[Pt]) -> bool {
+    let mut around: Vec<(f32, Option<&str>)> = epics
+        .iter()
+        .zip(at)
+        .map(|(epic, at)| ((at.y - hub.y).atan2(at.x - hub.x), *epic))
+        .collect();
+    around.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let before = around.iter().cycle().skip(around.len().max(1) - 1);
+    let mut seen = BTreeSet::new();
+    around
+        .iter()
+        .zip(before)
+        .filter(|(now, before)| now.1 != before.1)
+        .filter_map(|(now, _)| now.1)
+        .all(|epic| seen.insert(epic))
+}
+
+/// Where a name can go: below, above, right, left, then the four corners.
+fn spots(at: Pt, r: f32, (w, h): (f32, f32), f: &Frame) -> [Area; 8] {
+    let middle = (at.x - w / 2.0).min(f.w - SIDE - w).max(SIDE);
+    let corner = r * 0.7 + 3.0;
+    let (right, left) = (at.x + corner, at.x - corner - w);
+    let (under, over) = (at.y + corner, at.y - corner - h);
+    [
+        (middle, at.y + r + 4.0),
+        (middle, at.y - r - 4.0 - h),
+        (at.x + r + 6.0, at.y - h / 2.0),
+        (at.x - r - 6.0 - w, at.y - h / 2.0),
+        (right, under),
+        (left, under),
+        (right, over),
+        (left, over),
+    ]
+    .map(|(x, y)| Area { x, y, w, h })
+}
+
+/// The same for a center's name. A machine's ring is large enough to own a
+/// name a step away, over the line that arrives beside it.
+fn hub_spots(at: Pt, r: f32, w: f32, f: &Frame) -> Vec<Area> {
+    let mut out = spots(at, r, (w, HUB_H), f).to_vec();
+    if r > LEAD_R {
+        out.extend(out.get(1).map(|above| Area {
+            y: above.y - HUB_H,
+            ..*above
+        }));
+    }
+    out
+}
+
+/// How many lines cross a name's box, and how many come near it.
+fn lines_at(links: &[Link], area: Area) -> (usize, usize) {
+    let count = |room: f32| links.iter().filter(|k| k.crosses(area, room)).count();
+    (count(LINE_GAP), count(LINE_CLEAR))
 }
 
 /// How wide an agent's or an epic's name paints.
@@ -916,9 +1063,10 @@ fn turn(dot: &Dot, f: &Frame) -> u8 {
 
 /// Place the names: `fixed` ones a view put itself, hubs, epics where there
 /// is room, then agents by [`turn`]. A name takes the first free side with no
-/// line: below, above, right, left. An agent's name can also lie on a line,
-/// below or above; with no side free it hides. A line breaks at the name of a
-/// project or a machine that it cannot miss.
+/// line, a center's name the one with the most room. An agent's name can also
+/// lie on a line, below or above. With no side free, a name in the way moves
+/// aside, else this one hides. Every line stays whole: where one runs behind
+/// a center's name, the name is marked.
 pub(super) fn name_all(
     scene: &mut Scene,
     agents: &[MapAgent],
@@ -935,6 +1083,8 @@ pub(super) fn name_all(
         .collect();
     let mut names = Names {
         f,
+        agents,
+        dots: &scene.dots,
         solid,
         links: &scene.links,
         placed: fixed,
@@ -955,105 +1105,149 @@ pub(super) fn name_all(
         .map(|(i, d)| (turn(d, f), i, d))
         .collect();
     order.sort_by_key(|(turn, i, _)| (*turn, *i));
-    let mut hidden = 0;
+    let mut late = Vec::new();
     for (turn, i, dot) in order {
-        let r = match turn {
-            0 => OPEN_RING,
-            _ if dot.lead => LEAD_RING,
-            _ => dot.r,
-        };
         let name = agents.get(i).map_or("", |a| a.name.as_str());
+        let r = ring_around(dot, f);
         if !names.put(name, LabelKind::Agent(i), dot.at, r, turn < 2) {
-            hidden += 1;
+            late.push(i);
         }
     }
-    let placed = names.placed;
-    let hubs: Vec<Area> = placed
-        .iter()
-        .filter(|l| l.kind == LabelKind::Hub)
-        .map(Label::area)
-        .collect();
-    scene.links = std::mem::take(&mut scene.links)
+    let hidden = late
         .into_iter()
-        .flat_map(|link| link.broken(&hubs))
-        .collect();
+        .filter(|i| !names.make_room(*i, ASIDE, &[*i]))
+        .count();
+    let mut placed = names.placed;
+    for label in placed.iter_mut().filter(|l| l.kind == LabelKind::Hub) {
+        let area = label.area();
+        label.on_line = scene.links.iter().any(|k| k.crosses(area, 0.0));
+    }
     scene.hidden = hidden;
     scene.labels = placed;
+}
+
+/// The radius of what is drawn around an agent's dot, which its name clears.
+fn ring_around(dot: &Dot, f: &Frame) -> f32 {
+    match turn(dot, f) {
+        0 => OPEN_RING,
+        _ if dot.lead => LEAD_RING,
+        _ => dot.r,
+    }
 }
 
 /// The names placed so far, and what a name must keep off.
 struct Names<'a> {
     f: &'a Frame<'a>,
+    agents: &'a [MapAgent],
+    dots: &'a [Dot],
     solid: Vec<(Pt, f32)>,
     links: &'a [Link],
     placed: Vec<Label>,
 }
 
 impl Names<'_> {
-    /// Place one name. `must` lets it cover a dot when both sides are
-    /// taken, because the user asked for this one. It never covers a name.
+    /// Whether a name's box is inside the map and off every dot but its own.
+    fn off_dots(&self, area: Area, own: Pt) -> bool {
+        let covers = |(at, r): &(Pt, f32)| *at != own && area.touches_circle(*at, *r);
+        !self.solid.iter().any(covers)
+    }
+
+    /// Place one name. `must` lets it cover a dot when every side is taken,
+    /// because the user asked for this one. It never covers a name.
     fn put(&mut self, name: &str, kind: LabelKind, at: Pt, r: f32, must: bool) -> bool {
         let text = ui::cut_words(name, NAME_CELLS);
-        let (w, h) = match kind {
-            LabelKind::Hub => (hub_name_width(name, self.f.adv), HUB_H),
-            LabelKind::Epic | LabelKind::Agent(_) => (name_width(name, self.f.adv), NAME_H),
+        let (f, agent) = (self.f, matches!(kind, LabelKind::Agent(_)));
+        let sides = match kind {
+            LabelKind::Hub => hub_spots(at, r, hub_name_width(name, f.adv), f),
+            LabelKind::Epic | LabelKind::Agent(_) => {
+                let size = (name_width(name, f.adv), NAME_H);
+                spots(at, r, size, f).into_iter().take(4).collect()
+            }
         };
-        let (right, bottom) = (self.f.w - SIDE, self.f.h - SIDE);
-        let middle = (at.x - w / 2.0).min(right - w).max(SIDE);
-        let side = |x: f32, y: f32| Label {
+        let label = |area: Area| Label {
             text: text.clone(),
-            x,
-            y,
-            w,
-            h,
+            x: area.x,
+            y: area.y,
+            w: area.w,
+            h: area.h,
             kind,
+            on_line: false,
         };
-        let below = side(middle, at.y + r + 4.0);
-        let above = side(middle, at.y - r - 4.0 - h);
-        // A machine's ring is large enough to own a name a step away, over
-        // the line that arrives beside it.
-        let higher = side(middle, above.y - h);
-        let step = (matches!(kind, LabelKind::Hub) && r > LEAD_R).then_some(&higher);
-        let beside = [
-            side(at.x + r + 6.0, at.y - h / 2.0),
-            side(at.x - r - 6.0 - w, at.y - h / 2.0),
-        ];
-        let free = |l: &Label, over_dots: bool| {
-            l.x >= SIDE - 0.01
-                && l.y >= SIDE - 0.01
-                && l.x + l.w <= right + 0.01
-                && l.y + l.h <= bottom + 0.01
-                && !self.placed.iter().any(|p| p.joins(l, self.f.adv))
-                && (over_dots
-                    || !self
-                        .solid
-                        .iter()
-                        .any(|(c, r)| *c != at && l.touches_circle(*c, *r)))
-        };
-        let lines = |l: &Label| self.links.iter().filter(|k| k.crosses(l.area())).count();
-        let agent = matches!(kind, LabelKind::Agent(_));
-        // The first of the sides with the fewest lines. An agent's name goes
-        // beside its dot only where no line runs.
+        // An agent's name goes beside its dot only where no line runs.
         let pick = |over_dots: bool| {
-            let stacked = [&below, &above].into_iter().map(|l| (l, false));
-            let sides = stacked
-                .chain(beside.iter().map(|l| (l, agent)))
-                .chain(step.map(|l| (l, false)));
             sides
-                .filter(|(l, _)| free(l, over_dots))
-                .map(|(l, bare)| (lines(l), bare, l))
-                .filter(|(lines, bare, _)| *lines == 0 || !bare)
-                .min_by_key(|(lines, _, _)| if agent { (*lines).min(1) } else { *lines })
-                .map(|(_, _, l)| l.clone())
+                .iter()
+                .enumerate()
+                .filter(|(_, side)| side.inside(f) && (over_dots || self.off_dots(**side, at)))
+                .map(|(i, side)| (i, label(*side)))
+                .filter(|(_, l)| !self.placed.iter().any(|p| p.joins(l, f.adv)))
+                .map(|(i, l)| (i, lines_at(self.links, l.area()), l))
+                .filter(|(i, lines, _)| !agent || lines.0 == 0 || *i < 2)
+                .min_by_key(|(_, (on, near), _)| match kind {
+                    LabelKind::Hub => (*on, *near),
+                    LabelKind::Epic => (*on, 0),
+                    LabelKind::Agent(_) => ((*on).min(1), 0),
+                })
+                .map(|(_, _, l)| l)
         };
         let spot = pick(false).or_else(|| if must { pick(true) } else { None });
-        match spot {
-            Some(label) => {
-                self.placed.push(label);
-                true
+        let found = spot.is_some();
+        self.placed.extend(spot);
+        found
+    }
+
+    /// Place the name of an agent that found no room. One name of another
+    /// agent can move to a free side for it, and `depth` more for that one.
+    /// `path` holds the agents that wait on this move.
+    fn make_room(&mut self, agent: usize, depth: usize, path: &[usize]) -> bool {
+        let (Some(dot), Some(of)) = (self.dots.get(agent), self.agents.get(agent)) else {
+            return false;
+        };
+        let f = self.f;
+        let size = (name_width(&of.name, f.adv), NAME_H);
+        let mut sides: Vec<(usize, usize, Label, Option<usize>)> = Vec::new();
+        for side in spots(dot.at, ring_around(dot, f), size, f) {
+            if !side.inside(f) || !self.off_dots(side, dot.at) {
+                continue;
             }
-            None => false,
+            let label = Label {
+                text: ui::cut_words(&of.name, NAME_CELLS),
+                x: side.x,
+                y: side.y,
+                w: side.w,
+                h: side.h,
+                kind: LabelKind::Agent(agent),
+                on_line: false,
+            };
+            let mut taken = self.placed.iter().enumerate();
+            let mut next = || taken.find(|(_, p)| p.joins(&label, f.adv)).map(|(i, _)| i);
+            let (first, second) = (next(), next());
+            if second.is_none() {
+                let lines = lines_at(self.links, side).0;
+                sides.push((usize::from(first.is_some()), lines, label, first));
+            }
         }
+        sides.sort_by_key(|(taken, lines, _, _)| (*taken, *lines));
+        for (_, _, label, taken) in sides {
+            let Some(other) = taken else {
+                self.placed.push(label);
+                return true;
+            };
+            let Some(LabelKind::Agent(moves)) = self.placed.get(other).map(|l| l.kind) else {
+                continue;
+            };
+            if depth == 0 || path.contains(&moves) {
+                continue;
+            }
+            let was = self.placed.remove(other);
+            self.placed.push(label);
+            if self.make_room(moves, depth - 1, &[path, &[moves]].concat()) {
+                return true;
+            }
+            self.placed.pop();
+            self.placed.insert(other, was);
+        }
+        false
     }
 }
 
@@ -1061,7 +1255,6 @@ impl Names<'_> {
 mod tests {
     use super::*;
     use crate::hq_page::views;
-    use std::collections::BTreeSet;
 
     /// `n` agents over five projects of falling size, two epics and three
     /// machines, with every state in the mix.
@@ -1117,30 +1310,46 @@ mod tests {
     fn epics_stay_together(agents: &[MapAgent], s: &Scene, at: &str) {
         let projects: BTreeSet<&str> = agents.iter().map(|a| a.project.as_str()).collect();
         for (project, hub) in projects.into_iter().zip(&s.hubs) {
-            let mut around: Vec<(f32, Option<&str>)> = agents
+            let (epics, dots): (Vec<Option<&str>>, Vec<Pt>) = agents
                 .iter()
                 .zip(&s.dots)
                 .filter(|(a, _)| a.project == project)
-                .map(|(a, d)| {
-                    let angle = (d.at.y - hub.at.y).atan2(d.at.x - hub.at.x);
-                    (angle, a.epic.as_deref())
-                })
-                .collect();
-            around.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let before = around.iter().cycle().skip(around.len().max(1) - 1);
-            let starts: Vec<&str> = around
-                .iter()
-                .zip(before)
-                .filter(|(now, before)| now.1 != before.1)
-                .filter_map(|(now, _)| now.1)
-                .collect();
-            let epics: BTreeSet<&&str> = starts.iter().collect();
-            assert_eq!(
-                epics.len(),
-                starts.len(),
+                .map(|(a, d)| (a.epic.as_deref(), d.at))
+                .unzip();
+            assert!(
+                together(&epics, hub.at, &dots),
                 "{at}: an epic of {project} splits"
             );
         }
+    }
+
+    /// Forty agents with short names, half of them on one project.
+    fn crowd() -> Vec<MapAgent> {
+        let ten = [
+            ("lead1", "shop"),
+            ("builder1", "shop"),
+            ("fixer", "shop"),
+            ("builder2", "shop"),
+            ("reviewer", "shop"),
+            ("scout", "docs"),
+            ("tester1", "payments"),
+            ("porter", "payments"),
+            ("writer", "docs"),
+            ("runner", "site"),
+        ];
+        (0..4)
+            .flat_map(|round| ten.iter().map(move |of| (round, of)))
+            .map(|(round, (name, project))| MapAgent {
+                key: format!("local/{name}-{round}"),
+                name: match round {
+                    0 => name.to_string(),
+                    _ => format!("{name}-{}", round + 1),
+                },
+                state: "writing",
+                project: project.to_string(),
+                ..MapAgent::default()
+            })
+            .collect()
     }
 
     #[test]
@@ -1151,15 +1360,14 @@ mod tests {
                 for (view, s) in scenes(&agents, &frame(w, h)) {
                     let at = format!("{view}, {n} agents at {w}");
                     assert_eq!(s.dots.len(), n, "{at}");
-                    let runs_through = |name: Area| {
-                        let mut steps = s.links.iter().flat_map(|k| {
-                            (0..24)
-                                .map(move |i| (k.at(i as f32 / 24.0), k.at((i + 1) as f32 / 24.0)))
-                        });
-                        steps.any(|(p, q)| name.meets(p, q))
-                    };
-                    for l in s.labels.iter().filter(|l| l.kind == LabelKind::Hub) {
-                        assert!(!runs_through(l.area()), "{at}: a line crosses {}", l.text);
+                    if n <= 10 {
+                        for l in s.labels.iter().filter(|l| l.kind == LabelKind::Hub) {
+                            assert!(!l.on_line, "{at}: a line crosses {}", l.text);
+                        }
+                    }
+                    if view != "subway" {
+                        let epics = s.hubs.iter().filter(|h| h.kind == HubKind::Epic).count();
+                        assert_eq!(s.links.len(), n + epics, "{at}: one whole line each");
                     }
                     let inside = |p: Pt, room: f32| {
                         let near = SIDE + room - 0.1;
@@ -1213,6 +1421,9 @@ mod tests {
                 }
             }
         }
+        // A crowded cluster fills its cell, so most names show.
+        let s = projects(&crowd(), &frame(437.0, 430.0));
+        assert!(s.hidden <= 8, "{} names hide", s.hidden);
     }
 
     #[test]

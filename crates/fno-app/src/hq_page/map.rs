@@ -381,6 +381,18 @@ impl Paint {
                 paint(window, path, ink(p.fg, link.ink));
             }
         });
+        // A line passes behind a center's name: the ground covers it there,
+        // soft at the edge so no box shows on the glow.
+        window.paint_layer(|window| {
+            for name in scene.labels.iter().filter(|l| l.on_line) {
+                let area = Bounds {
+                    origin: at(Pt::new(name.x + 2.0, name.y + 4.0)),
+                    size: size(px(name.w - 4.0), px(name.h - 8.0)),
+                };
+                let ground = BoxShadow::new(px(0.0), px(0.0), ink(p.bg, 0.92)).blur_radius(px(4.0));
+                window.paint_drop_shadows(area, Corners::all(px(5.0)), &[ground]);
+            }
+        });
         window.paint_layer(|window| {
             for hub in &scene.hubs {
                 match hub.kind {
