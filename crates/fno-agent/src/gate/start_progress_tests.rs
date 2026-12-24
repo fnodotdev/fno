@@ -239,3 +239,28 @@ fn resume_receipt_distinguishes_run_from_harness_session() {
         )
     );
 }
+
+/// Init turns size S into `no_external`, and the stop gate then skips outside
+/// reviews. So only a typed size goes through, never the node's own.
+#[test]
+fn init_gets_a_typed_size_and_never_the_nodes_own() {
+    let argv = |typed: &[&str]| {
+        let typed: Vec<String> = typed.iter().map(|t| t.to_string()).collect();
+        let args = parse_args(&typed).unwrap_or_else(|f| panic!("{}", f.message));
+        init_args(&args.node, &args, Some("plan.md"), Some("m"))
+    };
+    let bare = argv(&["x-aaaa", "--no-merge", "--steps"]);
+    let want = [
+        "--input",
+        "x-aaaa",
+        "--plan-path",
+        "plan.md",
+        "--model",
+        "m",
+        "--no-merge",
+        "--steps",
+    ];
+    assert_eq!(bare, want);
+    let sized = argv(&["x-aaaa", "--size", "S"]);
+    assert!(sized.windows(2).any(|w| w == ["--size", "S"]), "{sized:?}");
+}

@@ -46,11 +46,11 @@ The fno skills ship together. At each moment in `references/toolbag.md` (a red t
 
 A person's own skill joins the loop as a registered reviewer: `references/own-skills.md`.
 
-When a backlog node or plan is already bound, that is the whole job. `fno do target start` prints a receipt on every start. `owed:` lists what is still open, and `next:` names one action. Do that action. `fno do target status` prints it again. Each phase and branch below names its reference.
+When a backlog node or plan is already bound, that is the whole job. `fno do target start` prints a receipt on every start. `owed:` lists what is still open, and `next:` names one action. Do that action. `fno do target status` prints it again.
 
 **Which path you are on is a READ, not a guess** - dispatch off the node's real state (`fno backlog get <id>`), never self-classification:
 
-- **ready node** (a plan is bound and its frontmatter reads `status: ready`): you are on the spine above. The idea-first work (think, blueprint, discovery) is already done - do not re-open it or load its references. The **size profile** (S/M/L) still sets the post-build phases. M adds docs + external. L adds adversarial, browser, clean (`references/pipeline-and-philosophy.md`). Multi-wave plans continue in this session across wave boundaries. A flat single-file plan also skips `ph_write`.
+- **ready node** (a plan is bound and its frontmatter reads `status: ready`): you are on the spine above. The idea-first work (think, blueprint, discovery) is already done - do not re-open it or load its references. A typed **size profile** still sets the post-build phases (`references/pipeline-and-philosophy.md`). Multi-wave plans continue in this session. A flat single-file plan skips `ph_write`.
 - **design-rung node** (a plan is bound, frontmatter still `status: design`): take the `/blueprint`-first branch in init-state.md, then the spine.
 - **bare idea** (no plan): take the init-state.md branch for your model (D1065), then the spine.
 
@@ -91,7 +91,7 @@ A target run that loses time to a node it does not own is exactly what the deman
 
 ## Completion: what you do
 
-When the PR is up and CI is green, emit `<promise>MISSION COMPLETE: ...</promise>`. **Promise early** (one exception: an approved auto-merge merges FIRST, see ship-and-promise.md). The external reads hold it. An unsatisfied read just blocks-and-retries naming what is missing. A premature promise never short-circuits the gate. **With nothing to do while an async check runs, arm ONE watcher and idle on a `<watching>` tag** (protocol: [How to end every turn](#how-to-end-every-turn)). Never re-read the poller and re-post the same status on a nudge. That is pure noise. **Read the manifest's resolved `auto_merge_approved` before you promise** - merge authority is config-driven, NOT bg-vs-attended, and nothing in the merge path checks attendance:
+When the PR is up and CI is green, emit `<promise>MISSION COMPLETE: ...</promise>`. **Promise early** (one exception: an approved auto-merge merges FIRST, see ship-and-promise.md). The external reads hold it. An unsatisfied read just blocks-and-retries naming what is missing. A premature promise never short-circuits the gate. **With nothing to do while an async check runs, arm ONE watcher and idle on a `<watching>` tag** (protocol: [How to end every turn](#how-to-end-every-turn)). Never re-read the poller and re-post the same status on a nudge. **Read the manifest's resolved `auto_merge_approved` before you promise** - merge authority is config-driven, NOT bg-vs-attended, and nothing in the merge path checks attendance:
 ### How to end every turn
 
 The stop hook reads your final message and makes ONE decision from it. There are exactly three clean ways to end a turn, and one to never use. The "Stop hook error: continue working" line you see is simply the hook **blocking** a turn that ended without one of the first three - it is not a failure, it is the block signal, and it never appears when you end cleanly.
@@ -115,7 +115,7 @@ The stop hook reads your final message and makes ONE decision from it. There are
 
 ## Phase loads
 
-Entering a phase, Read its reference now. A rule that a hook or refusal does not enforce lives only there.
+If the receipt prints `path: small`, read `references/small-path.md` in place of this table. Otherwise, entering a phase, Read its reference now. A rule that a hook or refusal does not enforce lives only there.
 
 | Phase | Enter when | Read now |
 |---|---|---|
@@ -129,10 +129,11 @@ Entering a phase, Read its reference now. A rule that a hook or refusal does not
 
 ## Rare branches
 
-Each fires on an argument or a state, never on a normal ready-node run.
+Each fires on an argument or a state.
 
 | Branch | Trigger | Read |
 |---|---|---|
+| small node | the receipt prints `path: small` | `references/small-path.md` |
 | cancel, usage, flags, loop wrapper | `cancel`, `override`, a size word, `resume` | `references/usage-detail.md`, `references/size-profiles.md`, `references/flag-migration.md` |
 | bg, batched | argument leads with `bg` or `batched` | `references/bg-and-batched-modes.md` |
 | reconcile | `--reconcile <manifest>` | `references/reconcile-mode.md` |

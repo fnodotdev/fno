@@ -228,6 +228,10 @@ struct NodeRow {
     pr_number: Option<i64>,
     merge_status: Option<String>,
     plan_path: Option<String>,
+    size: Option<String>,
+    difficulty: Option<String>,
+    done_means: Option<String>,
+    details: Option<String>,
 }
 
 impl NodeRow {
@@ -1183,6 +1187,103 @@ struct Start<'a> {
     advisory: bool,
     /// A blocker landed after the plan was written.
     stale: bool,
+    /// The run takes instructions the short path does not cover.
+    special_mode: bool,
+    /// Another session, or a parent node, worked in this tree before.
+    takeover: bool,
+    /// The plan, or the node when no plan is bound, names a file in this tree.
+    names_a_file: bool,
+}
+
+/// How a start reached a tree that already holds a manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entry {
+    /// This session's own tree, new or repeated.
+    Own,
+    /// Another session, or a parent node, worked in this tree before.
+    Takeover,
+}
+
+/// Whether the text names a file that exists in the tree, in backticks or not.
+/// Prose tokens such as `e.g` match the shape, so existence decides.
+fn names_a_file(text: &str, project_root: &Path) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.[A-Za-z0-9]{1,5}").expect("a literal pattern")
+    });
+    re.find_iter(text).map(|token| token.as_str()).any(|token| {
+        !token.starts_with('/') && !token.contains("..") && project_root.join(token).is_file()
+    })
+}
+
+/// Why this node takes the full path, or `None` when it takes the short one.
+/// A fact that cannot be read is a reason for the full path. The answer
+/// changes what a session reads, never what the stop gate checks, so the
+/// node's size must not reach init: a size S manifest sets `no_external`.
+fn full_path_reason(start: &Start) -> Option<String> {
+    let Ok(Some(row)) = start.row else {
+        return Some("the node could not be read".into());
+    };
+    let is = |field: &Option<String>, want: &str| {
+        field
+            .as_deref()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case(want))
+    };
+    if start.takeover {
+        return Some("another session worked in this tree".into());
+    }
+    if !is(&row.size, "S") {
+        return Some("the node's size is not S".into());
+    }
+    if is(&row.difficulty, "high") {
+        return Some("the difficulty is high".into());
+    }
+    if let Some(pr) = row.pr() {
+        return Some(format!("PR #{pr} is open"));
+    }
+    if row.status() == "done" {
+        return Some("the node is done".into());
+    }
+    if !start.held {
+        return Some("this tree does not hold the node".into());
+    }
+    if start.advisory || start.special_mode {
+        return Some("the run mode has its own rules".into());
+    }
+    if start.stale {
+        return Some("a blocker landed after the plan".into());
+    }
+    if row
+        .done_means
+        .as_deref()
+        .is_none_or(|v| v.trim().is_empty())
+    {
+        return Some("the node has no acceptance criteria".into());
+    }
+    match start.plan {
+        PlanRead::Absent => {}
+        PlanRead::Unreadable(_) => return Some("the plan could not be read".into()),
+        PlanRead::Bound { path, text, rung } => {
+            if *rung != "ready" {
+                return Some("the plan is not ready".into());
+            }
+            if crate::wave::declared_wave_count(Path::new(path)).is_some_and(|n| n > 1) {
+                return Some("the plan has more than one wave".into());
+            }
+            if !crate::pr_create::open_unknowns(text).is_empty() {
+                return Some("the plan has open unknowns".into());
+            }
+        }
+    }
+    (!start.names_a_file).then(|| "no file in this tree is named".into())
+}
+
+/// The receipt's `path` value.
+fn path_line(start: &Start) -> String {
+    match full_path_reason(start) {
+        Some(reason) => format!("full, because {reason}"),
+        None => "small: read references/small-path.md in place of the Phase loads table".into(),
+    }
 }
 
 /// `(owed, next)`. The plan gaps are the ones `fno do pr create` refuses on,
@@ -1208,8 +1309,13 @@ fn owed_and_next(start: &Start) -> (String, String) {
     let mut plan_step: Option<String> = None;
     match start.plan {
         PlanRead::Absent => {
-            plan_step =
-                Some("open references/init-state.md at the branch for a node with no plan".into());
+            plan_step = Some(if full_path_reason(start).is_none() {
+                format!(
+                    "write the ask as checkable lines with `fno backlog note {node}`, then build"
+                )
+            } else {
+                "open references/init-state.md at the branch for a node with no plan".into()
+            });
         }
         PlanRead::Unreadable(_) => {
             owed.push("unknown plan gaps | resolve: open the bound plan".into());
@@ -1271,9 +1377,11 @@ pub(crate) fn refused_lines(refusal: &str) -> String {
 /// Resolve every orientation line. Read-only; never raises.
 /// The report lines, shared by the start receipt and `target-status`. The
 /// overrides carry the python `load_orientation` contract: an
-/// explicit node or plan wins over the manifest's own.
+/// explicit node or plan wins over the manifest's own. `entry` is a start's
+/// alone: on `target-status` the run's own PR would turn a small run full.
 fn orient_lines(
     project_root: &Path,
+    entry: Option<Entry>,
     node_override: Option<String>,
     plan_override: Option<String>,
 ) -> Vec<(&'static str, String)> {
@@ -1299,14 +1407,26 @@ fn orient_lines(
         .as_deref()
         .is_none_or(|n| claim == format!("node:{n}"));
     let held = ours && manifest_liveness(&manifest_raw).0 == "live";
-    let (owed, next) = owed_and_next(&Start {
+    let named_in = match (&plan, &row) {
+        (PlanRead::Bound { text, .. }, _) => text.as_str(),
+        (_, Ok(Some(row))) => row.details.as_deref().unwrap_or_default(),
+        _ => "",
+    };
+    let start = Start {
         node: node_id.as_deref(),
         row: &row,
         plan: &plan,
         held,
         advisory: says("no_ship") || says("advisory"),
         stale: boundary.starts_with("STALE"),
-    });
+        special_mode: authority_granted(&manifest_raw)
+            || manifest_str(&manifest_raw, "turn_mode") == "steps"
+            || says("batched"),
+        takeover: entry == Some(Entry::Takeover),
+        names_a_file: names_a_file(named_in, project_root),
+    };
+    let (owed, next) = owed_and_next(&start);
+    let path = entry.map(|_| path_line(&start));
     let mut lines = vec![
         ("node", node_line(node_id.as_deref(), &row, &manifest_raw)),
         ("attended", attended_line(&manifest_raw)),
@@ -1323,13 +1443,16 @@ fn orient_lines(
             "edit only in this worktree; init has run, so never run it again; stage files by name, never `git add -A`".to_string(),
         ));
     }
+    if let Some(path) = path {
+        lines.push(("path", path));
+    }
     lines.push(("owed", owed));
     lines.push(("next", next));
     lines
 }
 
-pub fn report(project_root: &Path) -> String {
-    let lines = orient_lines(project_root, None, None);
+pub fn report(project_root: &Path, entry: Entry) -> String {
+    let lines = orient_lines(project_root, Some(entry), None, None);
     let width = lines.iter().map(|(l, _)| l.len()).max().unwrap_or(0) + 2;
     lines
         .iter()
@@ -1360,7 +1483,7 @@ pub fn run_status(args: &[String]) -> i32 {
     }
     let node = positional.first().cloned();
     let root = crate::target_gates::resolve_repo_root();
-    let lines: Vec<(String, String)> = orient_lines(&root, node, plan)
+    let lines: Vec<(String, String)> = orient_lines(&root, None, node, plan)
         .into_iter()
         .map(|(label, value)| (label.to_string(), value))
         .collect();
