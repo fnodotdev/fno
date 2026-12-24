@@ -404,8 +404,8 @@ fn count_type_suffix_since_counts_windowed_suffix_rows_and_none_without_store() 
     append(
         &live,
         &[
-            json!({"ts": at(5), "type": "spawn_gate_refused", "source": "daemon", "data": {}}),
-            json!({"ts": at(3), "type": "spawn_gate_refused", "source": "daemon", "data": {}}),
+            json!({"ts": at(5), "type": "agent_stop_refused", "source": "daemon", "data": {}}),
+            json!({"ts": at(3), "type": "agent_stop_refused", "source": "daemon", "data": {}}),
             json!({"ts": at(1), "type": "join_refused", "source": "agents", "data": {}}),
             checkin(&at(1), "x-aaaa", "not a refusal"),
         ],
