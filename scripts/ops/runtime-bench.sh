@@ -26,6 +26,10 @@ fail() { echo "runtime-bench: failed: $*" >&2; exit 1; }
 
 # ---- inside the sandbox ----------------------------------------------------
 
+# The state of the throwaway install. It is built from the bench root, so no
+# start and no delete below can reach the real home.
+BENCH_STATE="${BENCH_ROOT:-/nonexistent}/home/.fno"
+
 # Refuses unless every boundary holds. BENCH_VICTIM is a process outside.
 check_inside() {
   [[ "$HOME" == "$BENCH_ROOT"/home && "$BENCH_ROOT" == /private/tmp/fno-runtime-bench.* ]] ||
@@ -71,8 +75,8 @@ stop_pid() {
   wait "$1" 2>/dev/null || true
 }
 
-start_daemon() { timed_start "$HOME/.fno/agents/supervisor.sock" "$BENCH_ROOT/daemon.log" fno agent internal runtime daemon --home "$HOME/.fno/agents"; }
-start_mux() { timed_start "$HOME/.fno/mux/$1.sock" "$BENCH_ROOT/mux.log" fno mux server --server "$1"; }
+start_daemon() { timed_start "$BENCH_STATE/agents/supervisor.sock" "$BENCH_ROOT/daemon.log" fno agent internal runtime daemon --home "$BENCH_STATE/agents"; }
+start_mux() { timed_start "$BENCH_STATE/mux/$1.sock" "$BENCH_ROOT/mux.log" fno mux server --server "$1"; }
 
 # Ends every fno process of this run, also after a failed step. Each one names
 # the run's folder or carries its tag, and the kernel refuses any other target.
@@ -166,12 +170,12 @@ inside() {
   # macOS checks a new binary once at its first launch. That is no cold start.
   fno --version >/dev/null; fno-agent --version >/dev/null
   for i in $(seq 1 "$BENCH_RUNS"); do
-    rm -rf "$HOME/.fno"
+    rm -rf "$BENCH_STATE"
     start_daemon; echo "$STARTED_MS" >>"$BENCH_ROOT/samples/daemon-start"; stop_pid "$STARTED_PID"
     start_mux "$TAG-$i"; echo "$STARTED_MS" >>"$BENCH_ROOT/samples/mux-start"; stop_mux "$TAG-$i" "$STARTED_PID"
   done
 
-  rm -rf "$HOME/.fno"
+  rm -rf "$BENCH_STATE"
   start_daemon; daemon=$STARTED_PID
   start_mux "$TAG-zero"; mux0=$STARTED_PID
   start_mux "$TAG-eight"; mux8=$STARTED_PID
@@ -195,7 +199,7 @@ inside() {
     --argjson daemon_start "$(numbers ms <"$BENCH_ROOT/samples/daemon-start")" --argjson daemon_idle "$(idle_json daemon)" \
     --argjson mux_start "$(numbers ms <"$BENCH_ROOT/samples/mux-start")" --argjson zero "$(idle_json zero)" --argjson eight "$(idle_json eight)" \
     --argjson reconnect "$(numbers ms <"$BENCH_ROOT/samples/reconnect")" --argjson panes "$PANES" \
-    --argjson full "$(content "$HOME/.fno/install/plugin-stage/fno")" --argjson pack "$(content "$HOME/.fno/install/plugin-stage/fno-pack")" '
+    --argjson full "$(content "$BENCH_STATE/install/plugin-stage/fno")" --argjson pack "$(content "$BENCH_STATE/install/plugin-stage/fno-pack")" '
     {daemon: {cold_start: $daemon_start, idle: $daemon_idle},
      mux: {cold_start: $mux_start, zero_panes: $zero, with_panes: ($eight + {panes: $panes}), reconnect: $reconnect},
      plugin_content: {full: $full, pack: $pack}}' >"$BENCH_ROOT/result.json"
