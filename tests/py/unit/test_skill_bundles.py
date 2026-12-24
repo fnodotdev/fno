@@ -157,3 +157,36 @@ def test_generator_handles_mixed_manifest(tmp_path):
     assert "model: opus\n" in agent_text
     assert "name: target\n" not in agent_text  # original frontmatter gone
     assert "# Target body\n" in agent_text
+
+
+def test_archer_commit_step_leaves_unrelated_work_alone(tmp_path):
+    """The commit block of agents/archer.md, run as written, commits its two
+    named files. A dirty file and an untracked one stay as they were."""
+    step = (REPO_ROOT / "agents/archer.md").read_text().split("### Step 6: Commit", 1)[1]
+    block = step.split("```bash\n", 1)[1].split("```", 1)[0]
+    env = {
+        **os.environ,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        **{f"GIT_{who}_{key}": "t@example.com" for who in ("AUTHOR", "COMMITTER") for key in ("NAME", "EMAIL")},
+    }
+
+    def git(*args: str) -> str:
+        done = _run(["git", *args], cwd=tmp_path, env=env)
+        assert done.returncode == 0, done.stderr
+        return done.stdout
+
+    git("init", "-q")
+    (tmp_path / "path/to").mkdir(parents=True)
+    for name in ("path/to/file", "path/to/test", "unrelated"):
+        (tmp_path / name).write_text("old\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    for name in ("path/to/file", "path/to/test", "unrelated", "untracked"):
+        (tmp_path / name).write_text("new\n")
+
+    done = _run(["bash", "-e", "-c", block], cwd=tmp_path, env=env)
+    assert done.returncode == 0, done.stderr
+    assert git("show", "--format=", "--name-only").split() == ["path/to/file", "path/to/test"]
+    assert git("status", "--porcelain").splitlines() == [" M unrelated", "?? untracked"]
+    assert (tmp_path / "unrelated").read_text() == (tmp_path / "untracked").read_text() == "new\n"

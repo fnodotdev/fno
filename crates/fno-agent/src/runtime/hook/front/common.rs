@@ -37,12 +37,18 @@ impl Payload {
 
     /// Whose context this hook feeds. A subagent's payload carries its
     /// parent's session id beside its own `agent_id`, on claude and codex.
+    /// `None` when that is uncertain: no session id, or no agent id while the
+    /// transcript belongs to another thread than the session id names.
     pub(crate) fn reader(&self) -> Option<String> {
         let session = Some(self.session()).filter(|s| !s.is_empty())?;
-        Some(match self.agent_id.as_deref() {
-            Some(agent) if !agent.is_empty() => format!("{session}.{agent}"),
-            _ => session.to_string(),
-        })
+        if let Some(agent) = self.agent_id.as_deref().filter(|a| !a.is_empty()) {
+            return Some(format!("{session}.{agent}"));
+        }
+        let transcript = self.transcript_path.as_deref().unwrap_or("");
+        let rollout = transcript.rsplit('/').next().unwrap_or("");
+        let foreign = crate::hook::lead_guard_wire::is_subagent_transcript(transcript, session)
+            || (rollout.starts_with("rollout-") && !rollout.contains(session));
+        (!foreign).then(|| session.to_string())
     }
 
     /// The hook runs because this reader's context was just emptied. A clear

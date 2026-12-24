@@ -8,6 +8,7 @@
 use super::front::Payload;
 use crate::rules::{Decision, Event, Fire};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -32,9 +33,12 @@ pub fn run(event: &str) -> i32 {
     };
     emit_skill_invoked(&cwd, &ev);
     let mut ruling = crate::rules_source::rule(&cwd, &ev);
-    if let Some(reader) = Payload::parse(&payload).reader() {
+    if let Some(reader) = Payload::parse(&payload)
+        .reader()
+        .filter(|_| once_only(&cwd, &ev.kind))
+    {
         let late = || started.elapsed() > LATE;
-        drop_seen(&seen_root(), &mut ruling, &reader, &ev.kind, late);
+        drop_seen(&seen_root(), &mut ruling, &reader, &ev, late);
     }
     let hook_event = hook
         .get("hook_event_name")
@@ -176,41 +180,69 @@ pub(super) fn seen_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn once(f: &Fire) -> bool {
-    f.action == "inform" && f.deliver == "context"
+/// `context.repeat_rules = true` turns the once-per-context delivery off at
+/// prompts and skill calls. A tool call never repeats a rule.
+fn once_only(cwd: &Path, kind: &str) -> bool {
+    let repeat = crate::agents_config::config_lookup(cwd, &["context", "repeat_rules"]);
+    kind == "pre-tool" || repeat.and_then(|v| v.as_bool()) != Some(true)
 }
 
-/// An inform rule prints once per reader until the context is emptied
-/// ([`forget_seen`]). An unread source prints once at a pre-tool event, where
-/// it is the same on every call, and every time elsewhere. Warn and block
-/// always print. A late answer is not marked, so a drop repeats the rule and
-/// never loses it.
+/// The seen entries the inform rules own. The unread reasons and the
+/// premises notice share the file and are not theirs to clear.
+const INFORM: &str = "inform:";
+
+/// What an inform fire delivered: its rule, then a digest of the project and
+/// the words, so an edit or a project switch reads as new.
+fn inform_key(f: &Fire, project: &str) -> Option<(String, String)> {
+    if f.action != "inform" || f.deliver != "context" {
+        return None;
+    }
+    let digest = Sha256::digest(format!("{project}\0{}\0{}", f.text, f.instead));
+    let rule = format!("{INFORM}{}:", f.rule);
+    let key = format!("{rule}{digest:x}");
+    Some((rule, key))
+}
+
+/// An inform rule prints once per reader until its words or the project
+/// change, or the context is emptied ([`forget_seen`]). An unread source
+/// prints once at a pre-tool event, where it is the same on every call, and
+/// every time elsewhere. Warn and block always print. A late answer is not
+/// marked, so a drop repeats the rule and never loses it.
 fn drop_seen(
     root: &Path,
     ruling: &mut crate::rules_source::Ruling,
     reader: &str,
-    kind: &str,
+    ev: &Event,
     late: impl Fn() -> bool,
 ) {
-    let quiet_unread = kind == "pre-tool";
+    let project = ev.project.as_deref().unwrap_or("");
+    let quiet_unread = ev.kind == "pre-tool";
     let fires = &mut ruling.decision.fires;
     let unread = &mut ruling.unread;
-    if !fires.iter().any(once) && !(quiet_unread && !unread.is_empty()) {
+    let informs = fires.iter().any(|f| inform_key(f, project).is_some());
+    if !informs && (!quiet_unread || unread.is_empty()) {
         return;
     }
     crate::announce::update_cursor(root, "rules-seen", reader, |seen| {
         let unread_key = |reason: &String| format!("unread:{reason}");
-        fires.retain(|f| !once(f) || !seen.contains(&f.rule));
+        fires.retain(|f| inform_key(f, project).is_none_or(|(_, key)| !seen.contains(&key)));
         unread.retain(|r| !quiet_unread || !seen.contains(&unread_key(r)));
         if late() {
             return false;
         }
-        let before = seen.len();
-        seen.extend(fires.iter().filter(|f| once(f)).map(|f| f.rule.clone()));
+        let told: Vec<_> = fires
+            .iter()
+            .filter_map(|f| inform_key(f, project))
+            .collect();
+        // The last words win: an edit that is undone is told again.
+        seen.retain(|k| !told.iter().any(|(rule, _)| k.starts_with(rule)));
+        let mut fresh = !told.is_empty();
+        seen.extend(told.into_iter().map(|(_, key)| key));
         if quiet_unread {
+            fresh |= !unread.is_empty();
             seen.extend(unread.iter().map(unread_key));
         }
-        seen.len() != before
+        fresh
     });
 }
 
@@ -220,9 +252,9 @@ pub(super) fn forget_seen(root: &Path, payload: &Payload) {
         return;
     };
     crate::announce::update_cursor(root, "rules-seen", &reader, |seen| {
-        let had = !seen.is_empty();
-        seen.clear();
-        had
+        let before = seen.len();
+        seen.retain(|k| !k.starts_with(INFORM));
+        seen.len() != before
     });
 }
 

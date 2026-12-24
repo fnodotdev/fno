@@ -2,7 +2,7 @@
 
 # BLOCKED reasons taxonomy
 
-Canonical enum for the `blocked_reason.kind` field in `target-state.md` and the `last_blocked_reason.kind` field on graph nodes (`~/.fno/db/graph.db`). Phases 01-04 of the typed-blocker plan establish that BLOCKED can only be authored by hook-verifiable trip signals; this phase classifies *what kind* of BLOCKED was reached.
+Canonical enum for the `blocked_reason.kind` field in `target-state.md` and the `last_blocked_reason.kind` field on graph nodes. Phases 01-04 of the typed-blocker plan establish that BLOCKED can only be authored by hook-verifiable trip signals; this phase classifies *what kind* of BLOCKED was reached.
 
 When skills, hooks, preflight, or per-phase verifiers set `blocked_reason`, they read this file. Downstream consumers (eval traces, retros, postmortems) read the same enum.
 

@@ -256,7 +256,8 @@
     {
      "name": "context",
      "default": {
-      "artifacts": {}
+      "artifacts": {},
+      "repeat_rules": false
      }
     },
     {
@@ -1639,6 +1640,10 @@
     {
      "name": "artifacts",
      "default": {}
+    },
+    {
+     "name": "repeat_rules",
+     "default": false
     }
    ]
   },
@@ -4402,6 +4407,7 @@
   "mux.wheel_passthrough_rate",
   "mux.remote_hosts",
   "context.artifacts",
+  "context.repeat_rules",
   "loops",
   "parallel.max_lanes",
   "auto_merge.enabled",

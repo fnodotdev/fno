@@ -11,7 +11,7 @@ allowed-tools: Read
 
 # Triage
 
-Propose an optimal ordering for pending specs in the backlog graph (`~/.fno/db/graph.db`)
+Propose an optimal ordering for pending specs in the backlog graph
 based on dependencies, sequencing, priority versus project goals, and
 duplicate detection.
 

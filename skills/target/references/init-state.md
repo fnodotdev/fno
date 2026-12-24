@@ -60,7 +60,7 @@ Disabled (the default) is byte-for-byte the pre-feature behavior. Inspect a plan
 
 ## Step 2: Initialize State
 
-`fno do target start <node>` already did this step: it makes the worktree, writes the manifest and claims the node. When its receipt is printed, go to Step 3.
+`fno do target start <node>` already did this step: it makes the worktree, writes the manifest and claims the node. Read its receipt, then go to Step 3. Do not run init again.
 
 With no node, or in a worktree that is already yours, run init once from that worktree:
 

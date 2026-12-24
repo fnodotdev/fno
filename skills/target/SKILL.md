@@ -62,7 +62,7 @@ When a backlog node or plan is already bound, that is the whole job. `fno do tar
 ---
 
 <HARD-GATE>
-NEVER edit ~/.fno/db/graph.db directly via Edit/Write tools or `sqlite3`/`jq -i`/`sed -i`.
+NEVER edit the backlog graph's files directly via Edit/Write tools or `sqlite3`/`jq -i`/`sed -i`.
 ALWAYS use `fno backlog` commands.
 Direct edits are blocked by `hooks/write-gate.sh`.
 </HARD-GATE>

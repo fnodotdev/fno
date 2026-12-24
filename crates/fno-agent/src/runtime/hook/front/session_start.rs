@@ -78,8 +78,7 @@ const PREAMBLE_HEAD: &str = "<EXTREMELY_IMPORTANT>\nYou are in a footnote-enable
 pub(super) fn using_fno(event: &str, join: bool, trigger: &str, raw: &str) -> i32 {
     let root = using_fno_root();
     let payload = Payload::parse(raw);
-    // Before any early exit too: a joined session's preamble and every
-    // session's rules both left the context.
+    // Before any early exit too: the rules this session saw left its context.
     if payload.context_emptied(event) {
         crate::hook::rules::forget_seen(&crate::hook::rules::seen_root(), &payload);
     }
