@@ -440,6 +440,10 @@ jobs:
           # config check. See scripts/release/gemini-plugin-tarball.sh.
           bash scripts/release/gemini-plugin-tarball.sh \
             "${{ needs.resolve.outputs.sha }}" dist
+          # Every candidate ships a downloadable plugin payload with a hash,
+          # built from the same sha the binaries above came from.
+          bash scripts/release/build-plugin-payload.sh \
+            "${{ needs.resolve.outputs.sha }}" --out dist
 
       - name: Move the rolling nightly tag
         # The nightly CLI channel keeps its rolling pre-release; only the
@@ -481,7 +485,7 @@ jobs:
             --target "$stamped" \
             --title "nightly ${version}" \
             --notes "$notes" \
-            dist/*.tar.gz dist/*.tar.gz.sha256 scripts/install/fno.sh dist/fno-release.json
+            dist/*.tar.gz dist/*.tar.gz.sha256 scripts/install/fno.sh dist/fno-release.json dist/fno-plugin.json
 
           echo "nightly ${version} published at ${stamped}"
 
@@ -583,6 +587,13 @@ jobs:
           GITHUB_ENV= bash "$stamp/scripts/release/sync-version.sh" "$VERSION"
           bash "$stamp/scripts/release/sync-version.sh" --check
           git -C "$stamp" add -u
+          # The stamp commit carries the small plugin payload at
+          # plugin-dist/fno/, built from the version-bumped tree so its
+          # manifests already name this release. A build failure stops the
+          # run here, before any tag exists.
+          full_tree="$(git -C "$stamp" write-tree)"
+          payload_tree="$(cd "$stamp" && bash scripts/release/build-plugin-payload.sh "$full_tree" | jq -r .payload_tree)"
+          git -C "$stamp" read-tree -u --prefix=plugin-dist/fno/ "$payload_tree"
           if ! git -C "$stamp" diff --cached --quiet; then
             git -C "$stamp" -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
@@ -612,6 +623,11 @@ jobs:
           # <repo-url>` falls back to the source tarball and fails its
           # config check. See scripts/release/gemini-plugin-tarball.sh.
           bash scripts/release/gemini-plugin-tarball.sh "${TARGET}" dist
+          # Every candidate ships a downloadable plugin payload with a hash.
+          # For stable, TARGET already carries plugin-dist/fno/ (the stamp
+          # step built it); the builder still runs on the whole tree, so the
+          # asset is self-consistent with what the catalogs will pin.
+          bash scripts/release/build-plugin-payload.sh "${TARGET}" --out dist
           echo "publishing:"
           ls -1 dist
 
@@ -712,6 +728,10 @@ jobs:
           else
             git checkout -b "$branch" "origin/${DEFAULT_BRANCH}"
           fi
+          # Refuse before editing the catalogs if the stamp commit somehow
+          # carries no payload: a pin to a treeless path breaks every install.
+          git cat-file -e "${TARGET}:plugin-dist/fno/.codex-plugin/plugin.json" ||
+            { echo "::error::${TARGET} has no plugin-dist/fno payload; refusing to pin"; exit 1; }
           bash scripts/release/move-plugin-pin.sh "$TAG" "$TARGET"
           git add .claude-plugin/marketplace.json .agents/plugins/marketplace.json .claude-plugin/plugin.json .codex-plugin/plugin.json
           git diff --cached --quiet || git commit -m "chore(release): pin the plugin catalogs to ${TAG}"

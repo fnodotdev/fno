@@ -27,10 +27,10 @@
 # .sha256, and the same JSON as fno-plugin.json in that directory.
 #
 # Usage:
-#   scripts/release/build-plugin-payload.sh <commit-ish> [--out <dir>]
+#   scripts/release/build-plugin-payload.sh <tree-ish> [--out <dir>]
 set -euo pipefail
 
-rev_arg="${1:?usage: build-plugin-payload.sh <commit-ish> [--out <dir>]}"
+rev_arg="${1:?usage: build-plugin-payload.sh <tree-ish> [--out <dir>]}"
 shift
 out=""
 while [[ $# -gt 0 ]]; do
@@ -43,7 +43,10 @@ done
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
-rev="$(git rev-parse --verify "${rev_arg}^{commit}")"
+# A commit-ish derefs to its tree; a bare tree (e.g. a staged `git
+# write-tree` with no commit yet, as the release stamp step uses) resolves
+# as itself. Every later use of $rev is a tree-ish read, so either works.
+rev="$(git rev-parse --verify "${rev_arg}^{tree}")"
 
 dropped_list_path="crates/fno-agent/src/spawn/plugin_dropped_trees.txt"
 dropped=()
@@ -60,7 +63,13 @@ trap 'rm -f "$idx"' EXIT
 export GIT_INDEX_FILE="$idx"
 git read-tree "$rev"
 for tree in "${dropped[@]}"; do
-  git rm --cached -r -q --ignore-unmatch -- "$tree" >/dev/null
+  # -f: this index is the scratch one above, never the caller's real index
+  # or working tree, so there is no uncommitted change `git rm` could lose.
+  # Without it, a caller whose own checkout sits at a different commit than
+  # $rev (every "Drop the files that never ship" call, which builds the
+  # released sha, not whatever the job happens to have checked out) hits
+  # "staged content different from both the file and the HEAD" and refuses.
+  git rm --cached -r -q -f --ignore-unmatch -- "$tree" >/dev/null
 done
 payload_tree="$(git write-tree)"
 unset GIT_INDEX_FILE
