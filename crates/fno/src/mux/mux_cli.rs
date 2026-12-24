@@ -2473,20 +2473,20 @@ fn load_anchored_spec_file(path: &str) -> Result<crate::proto::AnchoredLayoutSpe
 }
 
 /// `fno mux layout graft --at current|<pane> (--spec <file> | --template <name>
-/// --slot <b>...) [--workspace <name>] [--focus]` (v44).
+/// --slot <b>... | --layout <pack>/<id>) [--workspace <name>] [--focus]` (v44).
 fn layout_graft_cli(
     session: Option<&str>,
     env_session: Option<&str>,
     json: bool,
     rest: &[String],
 ) -> i32 {
-    use crate::proto::{AnchoredLayoutSpec, ControlCommand, LayoutSlot};
-    use crate::templates::template_to_tree;
+    use crate::proto::ControlCommand;
 
     let mut at_raw: Option<String> = None;
     let mut template = None;
     let mut slot_bindings: Vec<crate::proto::LayoutBinding> = Vec::new();
     let mut spec_file = None;
+    let mut layout_target = None;
     let mut squad = None;
     let mut focus = false;
     let mut i = 0;
@@ -2505,6 +2505,7 @@ fn layout_graft_cli(
                 }
                 "--slot" => slot_bindings.push(graft_slot::parse_graft_slot(&val(&mut i)?)?),
                 "--spec" => spec_file = Some(val(&mut i)?),
+                "--layout" => layout_target = Some(val(&mut i)?),
                 "--workspace" | "--squad" | "-s" => squad = Some(val(&mut i)?),
                 "--focus" => focus = true,
                 other => return Err(format!("unknown flag: {other}")),
@@ -2542,49 +2543,11 @@ fn layout_graft_cli(
         },
     };
 
-    let spec = match spec_file {
-        Some(f) => {
-            if template.is_some() || !slot_bindings.is_empty() {
-                eprintln!("fno mux layout graft: --spec cannot combine with --template/--slot");
-                return EXIT_USAGE;
-            }
-            match load_anchored_spec_file(&f) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("fno mux layout graft: {e}");
-                    return EXIT_USAGE;
-                }
-            }
-        }
-        None => {
-            let Some(t) = template else {
-                eprintln!(
-                    "fno mux layout graft: needs --template <name> (+ --slot ...) or --spec <file>"
-                );
-                return EXIT_USAGE;
-            };
-            if slot_bindings.len() < 2 {
-                eprintln!("fno mux layout graft: a graft needs at least two --slot bindings");
-                return EXIT_USAGE;
-            }
-            let names: Vec<String> = (0..slot_bindings.len()).map(|i| format!("s{i}")).collect();
-            let tree = match template_to_tree(t, &names) {
-                Ok(tree) => tree,
-                Err(e) => {
-                    eprintln!("fno mux layout graft: {e}");
-                    return EXIT_USAGE;
-                }
-            };
-            let slots = names
-                .iter()
-                .zip(slot_bindings)
-                .map(|(n, b)| LayoutSlot::new(n.clone(), b))
-                .collect();
-            AnchoredLayoutSpec {
-                version: 1,
-                tree,
-                slots,
-            }
+    let spec = match graft_slot::resolve_spec(spec_file, template, slot_bindings, layout_target) {
+        Ok(spec) => spec,
+        Err(e) => {
+            eprintln!("fno mux layout graft: {e}");
+            return EXIT_USAGE;
         }
     };
 

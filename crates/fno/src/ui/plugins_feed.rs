@@ -57,6 +57,50 @@ struct Listing {
     packs: Vec<PackRow>,
 }
 
+/// One layout row of `ls --json`, typed for a graft: whether it is on, and
+/// the tree and slots a pack declared for it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct LayoutRow {
+    pub id: String,
+    pub enabled: bool,
+    pub tree: fno_proto::pack::Tree,
+    #[serde(default)]
+    pub slots: Vec<fno_proto::pack::Slot>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LayoutPackRow {
+    pack_id: String,
+    #[serde(default)]
+    layouts: Vec<LayoutRow>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LayoutListing {
+    packs: Vec<LayoutPackRow>,
+}
+
+/// Read `ls --json` fresh and find `pack/id`'s layout row.
+pub fn find_layout(target: &str) -> Result<LayoutRow, ReadFailed> {
+    layout_in_listing(&fno_read_json(&LS)?, target)
+}
+
+/// Find `pack/id`'s layout row in an already-read `ls --json` body. Pure:
+/// no subprocess, so a test fixes the bytes and checks the row.
+fn layout_in_listing(bytes: &[u8], target: &str) -> Result<LayoutRow, ReadFailed> {
+    let (pack, id) = target
+        .split_once('/')
+        .ok_or_else(|| ReadFailed(format!("--layout wants <pack>/<id>, got {target:?}")))?;
+    let listing: LayoutListing = serde_json::from_slice(bytes)
+        .map_err(|e| ReadFailed(format!("fno {} printed no listing: {e}", LS.join(" "))))?;
+    listing
+        .packs
+        .into_iter()
+        .find(|p| p.pack_id == pack)
+        .and_then(|p| p.layouts.into_iter().find(|l| l.id == id))
+        .ok_or_else(|| ReadFailed(format!("no layout {target}")))
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Published {
     pub name: String,
@@ -348,6 +392,51 @@ mod tests {
             parse_installed(Ok(br#"{"packs":[]}"#.to_vec())).unwrap(),
             []
         );
+    }
+
+    #[test]
+    fn pack_layout_tree_and_slots_round_trip_through_ls_json() {
+        const LISTING: &[u8] = br#"{"packs": [
+            {"pack_id": "fno-panels", "layouts": [
+                {"id": "review-desk", "enabled": true,
+                 "tree": {"split": {"axis": "Horizontal", "children": [
+                     {"weight": 2.0, "tree": {"slot": "caller"}},
+                     {"weight": 1.0, "tree": {"slot": "ledger"}}
+                 ]}},
+                 "slots": [
+                     {"name": "caller", "binding": "anchor"},
+                     {"name": "ledger", "binding": {"mod": "review-ledger"}}
+                 ]}
+            ]}
+        ]}"#;
+        let row = layout_in_listing(LISTING, "fno-panels/review-desk").unwrap();
+        assert!(row.enabled);
+        assert_eq!(
+            row.slots,
+            [
+                fno_proto::pack::Slot {
+                    name: "caller".into(),
+                    binding: fno_proto::pack::Binding::Anchor,
+                },
+                fno_proto::pack::Slot {
+                    name: "ledger".into(),
+                    binding: fno_proto::pack::Binding::Mod("review-ledger".into()),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn pack_layout_unknown_target_names_the_pack_and_id() {
+        let err = layout_in_listing(br#"{"packs":[]}"#, "fno-panels/missing").unwrap_err();
+        assert_eq!(err.0, "no layout fno-panels/missing");
+    }
+
+    #[test]
+    fn pack_layout_target_without_a_slash_is_a_usage_error_before_any_parse() {
+        // The malformed body is never parsed: the slash check runs first.
+        let err = layout_in_listing(b"not json", "fno-panels").unwrap_err();
+        assert!(err.0.contains("--layout wants <pack>/<id>"), "{err}");
     }
 
     #[cfg(unix)]

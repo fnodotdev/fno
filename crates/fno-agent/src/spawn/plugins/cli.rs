@@ -586,6 +586,8 @@ pub(crate) fn ui_rows(pack: &super::registry::InstalledPack) -> serde_json::Map<
                         "preview": abs(&l.preview),
                         "recipe": abs(&l.recipe),
                         "enabled": pack.enabled(&l.id, false),
+                        "tree": l.tree,
+                        "slots": l.slots,
                     })
                 })
                 .collect::<Vec<_>>(),
