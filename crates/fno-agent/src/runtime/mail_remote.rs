@@ -184,6 +184,11 @@ pub fn ssh_tty_argv(host: &str, words: &[String]) -> Vec<String> {
 /// element rides sh-quoted, including the script itself: ssh joins argv
 /// with spaces and the remote shell parses the joined line.
 pub fn ssh_argv(host: &str, words: &[String]) -> Vec<String> {
+    ssh_script_argv(host, "exec fno \"$@\"", words)
+}
+
+/// [`ssh_argv`] with another script around the words.
+pub(crate) fn ssh_script_argv(host: &str, script: &str, words: &[String]) -> Vec<String> {
     let mut argv = vec!["ssh".to_string()];
     argv.extend(SSH_FAST_OPTIONS.map(String::from));
     argv.extend([
@@ -191,7 +196,7 @@ pub fn ssh_argv(host: &str, words: &[String]) -> Vec<String> {
         "--".to_string(),
         "sh".to_string(),
         "-lc".to_string(),
-        sh_quote("exec fno \"$@\""),
+        sh_quote(script),
         "sh".to_string(),
     ]);
     argv.extend(words.iter().map(|w| sh_quote(w)));
