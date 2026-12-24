@@ -158,6 +158,9 @@ pub(crate) fn demotion(
         }
     };
     let mut status = format!("queued (durable) [{token}]");
+    if token.contains(crate::codex_inject::NO_PROFILE) {
+        status.push_str(": its sandbox setting was changed; a person must answer in the pane");
+    }
     status.push_str(&window_clause(ttl_hours));
     if let Some(p) = project {
         status.push_str(&format!(" [project {p}]"));

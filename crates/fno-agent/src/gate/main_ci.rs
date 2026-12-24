@@ -522,13 +522,25 @@ pub(crate) fn main_ci_reading(cwd: &Path) -> Result<Value, String> {
     // whole window: when the newest 100 rows end inside it, a burst has
     // pushed in-window failures onto page 2. One extra page, and no more -
     // a burst past two pages outruns the stale report, never the verdict.
+    // A busy main needs page 2 on every read and each page takes over a
+    // second, so both are asked for at once. A run that starts between the
+    // two can hide one row at the seam from the report until the next read.
     let window_start = chrono::Utc::now() - chrono::Duration::days(STALE_REPORT_WINDOW_DAYS);
     let read_main = || {
-        let mut on_main =
-            match read_runs("repos/{owner}/{repo}/actions/runs?branch=main&per_page=100") {
-                Ok(runs) => runs,
-                Err(error) => return Err(error),
-            };
+        let (first, second) = std::thread::scope(|scope| {
+            let second = scope.spawn(crate::runtime::arm_pass::inherit_work(|| {
+                read_runs("repos/{owner}/{repo}/actions/runs?branch=main&per_page=100&page=2")
+            }));
+            let first = read_runs("repos/{owner}/{repo}/actions/runs?branch=main&per_page=100");
+            let second = second
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            (first, second)
+        });
+        let mut on_main = match first {
+            Ok(runs) => runs,
+            Err(error) => return Err(error),
+        };
         let covers_window = on_main
             .iter()
             .filter_map(|run| {
@@ -542,7 +554,7 @@ pub(crate) fn main_ci_reading(cwd: &Path) -> Result<Value, String> {
         if covers_window {
             return Ok(on_main);
         }
-        read_runs("repos/{owner}/{repo}/actions/runs?branch=main&per_page=100&page=2").map(|more| {
+        second.map(|more| {
             on_main.extend(more);
             on_main
         })

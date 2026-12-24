@@ -578,6 +578,16 @@ fn younger_than(path: &Path, max: Duration) -> bool {
         .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < max))
 }
 
+/// Whether `origin/<base>` here is already the commit the remote names. Asking
+/// costs a tenth of the CPU of a fetch that changes nothing. No answer is no.
+fn base_is_current(cwd: &Path, base: &str, run: RunProbe) -> bool {
+    let name = format!("refs/heads/{base}");
+    let remote = run(&["git", "ls-remote", "origin", &name], cwd)
+        .filter(|r| r.ok)
+        .and_then(|r| r.stdout.split_whitespace().next().map(str::to_string));
+    remote.is_some_and(|sha| sha == rev(cwd, &format!("origin/{base}"), run))
+}
+
 fn fetch_base(cwd: &Path, base: &str, reads: RefReads, run: RunProbe) -> bool {
     type Fetched = std::collections::BTreeMap<(PathBuf, String), Instant>;
     static FETCHED: std::sync::Mutex<Fetched> = std::sync::Mutex::new(Fetched::new());
@@ -601,7 +611,7 @@ fn fetch_base(cwd: &Path, base: &str, reads: RefReads, run: RunProbe) -> bool {
     {
         return true;
     }
-    let ok = fetch_ref(cwd, base, run);
+    let ok = base_is_current(cwd, base, run) || fetch_ref(cwd, base, run);
     if ok {
         if let Some(stamp) = stamp {
             std::fs::write(stamp, b"").ok();

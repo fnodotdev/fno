@@ -2,7 +2,7 @@
 use super::lanes::*;
 use super::resolve::*;
 use super::*;
-use crate::codex_inject::PaneClient;
+use crate::codex_inject::{PaneClient, NO_PROFILE};
 use crate::harness::{AsHarness, Harness};
 use crate::mail_receipt::PANE_STOPPED;
 use crate::pid::Pid;
@@ -999,9 +999,14 @@ impl Lane for PaneLane<'_> {
         if let Some(sid) = &sid {
             let started = row.pointer("/pid_start_time").and_then(Value::as_u64);
             let client = crate::codex_inject::pane_client(sid, started);
-            if client == PaneClient::Silent {
-                reason_out.push(NO_SERVER_ANSWER.to_string());
-                return DeliveryState::failed(NO_SERVER_ANSWER);
+            let refused = match client {
+                PaneClient::Silent => Some(NO_SERVER_ANSWER),
+                PaneClient::NoProfile => Some(NO_PROFILE),
+                _ => None,
+            };
+            if let Some(why) = refused {
+                reason_out.push(why.to_string());
+                return DeliveryState::failed(why);
             }
             let mark = match client {
                 PaneClient::Stopped => PANE_STOPPED,
