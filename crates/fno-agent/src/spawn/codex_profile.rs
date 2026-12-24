@@ -566,12 +566,15 @@ pub(crate) fn fence_params(params: &mut Value, profile: &Profile) {
 /// codex saves no environment, so that goes along.
 pub(crate) fn resume_config(profile: &Profile) -> Map<String, Value> {
     let mut config = Map::new();
-    config.insert("default_permissions".to_string(), json!(profile.name));
     add_profile(&mut config, profile);
     config
 }
 
+/// codex builds a loaded thread's config again from this map alone, on each
+/// change of its config file. A table without the selection fails there, and
+/// then every turn of the thread fails.
 fn add_profile(config: &mut Map<String, Value>, profile: &Profile) {
+    config.insert("default_permissions".to_string(), json!(profile.name));
     let table = json!({profile.name.as_str(): profile.table});
     config.insert("permissions".to_string(), table);
     let set = format!("{SHELL_ENV}.set");

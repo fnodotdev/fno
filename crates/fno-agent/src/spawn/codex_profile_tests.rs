@@ -527,6 +527,7 @@ fn a_request_cannot_replace_the_profile_with_its_own_config() {
             "permissions": "fno-bounded-1",
             "config": {
                 "model_reasoning_effort": "high",
+                "default_permissions": "fno-bounded-1",
                 "permissions": {"fno-bounded-1": profile.table},
                 "shell_environment_policy": {"set": env},
             }
