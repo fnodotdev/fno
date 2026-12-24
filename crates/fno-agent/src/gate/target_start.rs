@@ -1883,7 +1883,7 @@ fn takeover_refusal(node: &str, wt_path: &Path, manifest: &Path) -> Option<Strin
     super::predecessor::hold(&record, &session, wt_path).map(|why| {
         format!(
             "it holds unfinished work of session {session}, and {why}. Nothing was \
-             changed. Retry when that session is gone, or ask its lead."
+             changed. Retry when that clears, or ask its lead."
         )
     })
 }
