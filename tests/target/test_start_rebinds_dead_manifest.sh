@@ -80,6 +80,19 @@ open_watch() { # the dead session declares a watch that ends in an hour
     sleep 1
 }
 
+# A read copies journal rows into events.db, so an emptied journal alone leaves
+# the last case's watch open.
+clear_events() {
+    local journal="$HOME/.fno/events.jsonl" store
+    rm -f "$journal"
+    store="$("$FNO" doctor event rows --events "$journal" --store-path-only 2>/dev/null | jq -r '.store // empty')"
+    if [[ "$store" != "$HOME"/* ]]; then
+        echo "  FAIL: fixture: event store '$store' is outside $HOME"
+        exit 1
+    fi
+    rm -f "$store" "$store-wal" "$store-shm"
+}
+
 # reset <claim holder or empty>: a dead session's manifest, a clean tree, a
 # transcript long quiet, and no watch.
 reset() {
@@ -101,7 +114,7 @@ target_claim_ttl: "2h"
 graph_node_id: $NODE
 EOF
     git checkout -q work.txt
-    : > "$HOME/.fno/events.jsonl"
+    clear_events
     transcript 2026-01-01T00:00:00Z
     "$FNO" agent claim release "node:$NODE" --force -R fixture >/dev/null 2>&1
     if [[ -n "$1" ]]; then
@@ -181,7 +194,7 @@ refuses "another worker's launch claim is not taken" "t-other"
 reset ""
 echo "uncommitted" >> work.txt
 transcript "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-refuses "a transcript that just moved holds the tree" "$DEAD"
+refuses "a transcript that just moved holds the tree" "session $DEAD, and its transcript moved"
 
 reset ""
 echo "uncommitted" >> work.txt
