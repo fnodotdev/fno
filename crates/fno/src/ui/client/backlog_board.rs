@@ -967,7 +967,7 @@ fn flow_line(flow: &Value) -> String {
 }
 
 /// The persistent filter bar's cells: Search, Status, Type, Priority,
-/// Milestone (the epic set), Labels, then Project or Scope and Lead.
+/// Milestone (the epic set), Labels, then Project and Lead.
 /// Cells join with ` │ ` and the caller wraps them by width. When no node
 /// carries a tag, the Labels cell says so.
 pub(crate) fn filter_bar_lines(b: &BoardView, board: &Board, w: usize) -> Vec<TLine> {
@@ -998,15 +998,21 @@ pub(crate) fn filter_bar_lines(b: &BoardView, board: &Board, w: usize) -> Vec<TL
         cells.push(("Labels", labels));
     }
     // An explicit project replaces the scope latched at mux startup.
-    let scoped = matches!(
-        b.inputs.as_ref().map(|inputs| &inputs.scope),
-        Some(crate::backlog_view::BoardScope::Projects(_))
-    );
-    if scoped && values("project").is_empty() {
-        cells.push(("Scope", board.scope.clone()));
-    } else {
-        cells.push(("Project", set("project")));
-    }
+    let project = match b.inputs.as_ref().map(|inputs| &inputs.scope) {
+        Some(crate::backlog_view::BoardScope::Projects(projects))
+            if values("project").is_empty() =>
+        {
+            let mut names: Vec<_> = projects.iter().map(String::as_str).collect();
+            names.sort_unstable();
+            if names.is_empty() {
+                "no project".into()
+            } else {
+                format!("{} + no project", names.join(", "))
+            }
+        }
+        _ => set("project"),
+    };
+    cells.push(("Project", project));
     cells.push(("Lead", set("lead")));
     let mut lines: Vec<TLine> = Vec::new();
     let mut line = TLine::plain(String::new());
@@ -1078,7 +1084,12 @@ fn push_lanes(
                     role: TextStyle::Item,
                 },
                 TSeg {
-                    text: lane.title.to_string(),
+                    text: if lane.key.is_empty() && b.query.lanes == backlog_model::LanesBy::Project
+                    {
+                        "no project".into()
+                    } else {
+                        lane.title.clone()
+                    },
                     role: TextStyle::Title,
                 },
             ];
