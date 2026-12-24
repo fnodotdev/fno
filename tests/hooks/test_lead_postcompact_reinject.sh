@@ -29,6 +29,11 @@ fail() { echo "  FAIL: $*"; FAIL=$((FAIL + 1)); }
 TMP="$(mktemp -d -t lead-reinject-XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 
+# Every resolve writes a diagnostic line (postcompact_log_resolution); pin it
+# to a scratch file so this suite never touches the real user's
+# ~/.fno/hook-logs.
+export FNO_POSTCOMPACT_SID_LOG="$TMP/sid-resolve.jsonl"
+
 # Stub `fno` answering `agents internal registry json` from a per-case fixture file, and
 # `agents lead faq list --scope X` from a second fixture keyed by scope, so no
 # real registry, daemon, or FAQ store is involved. $LEAD_REG_FIXTURE and
@@ -83,7 +88,16 @@ TEAMED_HARNESS_ROW='{"session_id":"short-lead","harness_session_id":"'"$SID"'","
 UNPROMOTED_ROW='{"session_id":"'"$SID"'","harness_session_id":"full-'"$SID"'","name":"worker","status":"live","role_level":null,"role_scope":null}'
 
 run_lead() { # $1 = event JSON ; FNO_PLATFORM env selects the lane
-  printf '%s' "$1" | FNO_PLATFORM="$FNO_PLATFORM" bash "$LEAD" 2>/dev/null
+  # CLAUDE_CODE_SESSION_ID now gets checked against the event, not just
+  # fallen back to (x-9141), so a case with no deliberate conflict must pin
+  # it to the event's own session_id rather than let the CALLER's ambient
+  # env (this very test, run inside a real claude session) leak in and read
+  # as a conflict. A case that WANTS a conflict sets it explicitly and calls
+  # bash "$LEAD" directly, bypassing this helper (see "two leads" below).
+  local ev_sid
+  ev_sid="$(printf '%s' "$1" | jq -r '.session_id // empty' 2>/dev/null)"
+  printf '%s' "$1" | env CLAUDE_CODE_SESSION_ID="$ev_sid" FNO_PLATFORM="$FNO_PLATFORM" \
+    bash "$LEAD" 2>/dev/null
 }
 
 # 1. Teamed row, source=compact, claude lane: the team line and a pointer
@@ -251,9 +265,9 @@ RC=$?
   && pass "no summary entry: no id section, brief intact" \
   || fail "no-summary rc=$RC payload=${OUT:0:300}"
 
-# 9. Two leads in one cwd, each compacting: every session gets its own level,
-#    scope and canon doc, whatever lead's id the ambient env still carries. A
-#    session with no registry role gets no lead block.
+# 9. Two leads in one cwd, each compacting with ITS OWN env id agreeing with
+#    its own event: each gets its own level, scope and canon doc. A session
+#    with no registry role gets no lead block either way.
 CANON_L2="$TMP/canon-l2.md"
 printf 'Recall word: 0\nlevel two canon\n' > "$CANON_L2"
 printf '%s\n' "$CANON_L2" > "$LEAD_HANDOFF_PATH_FIXTURE"
@@ -264,15 +278,25 @@ printf '{"agents":[%s,%s,%s]}\n' \
   > "$LEAD_REG_FIXTURE"
 FNO_PLATFORM=claude
 OUT="$(printf '%s' '{"source":"compact","session_id":"l2bbbbbb-0000"}' \
-  | env CLAUDE_CODE_SESSION_ID="l0aaaaaa-0000" FNO_PLATFORM=claude bash "$LEAD" 2>/dev/null)"; RC=$?
+  | env CLAUDE_CODE_SESSION_ID="l2bbbbbb-0000" FNO_PLATFORM=claude bash "$LEAD" 2>/dev/null)"; RC=$?
 [[ $RC -eq 0 ]] && echo "$OUT" | jq -e --arg c "$CANON_L2" '.hookSpecificOutput.additionalContext
     | contains("level 2 over x-1") and contains("l2bbbbbb-0000") and contains($c) and (contains("level 0") | not)' >/dev/null 2>&1 \
-  && pass "two leads one cwd: level 2 gets its own team line and canon despite a level 0 env id" \
+  && pass "two leads one cwd: level 2 gets its own team line and canon when event and env agree" \
   || fail "two-leads rc=$RC payload=${OUT:0:300}"
 OUT="$(printf '%s' '{"source":"compact","session_id":"wcccccc0-0000"}' \
-  | env CLAUDE_CODE_SESSION_ID="l0aaaaaa-0000" FNO_PLATFORM=claude bash "$LEAD" 2>/dev/null)"; RC=$?
+  | env CLAUDE_CODE_SESSION_ID="wcccccc0-0000" FNO_PLATFORM=claude bash "$LEAD" 2>/dev/null)"; RC=$?
 [[ $RC -eq 0 && -z "$OUT" ]] && pass "role-less session beside leads: no lead block" \
   || fail "role-less rc=$RC out=${OUT:0:300}"
+
+# 9c. x-9141: the event names one lead while the env marker names ANOTHER
+#     live lead (not a stale/unset env - a different session's own id). Two
+#     real incidents (2026-12-24) showed this exact shape attach a lead
+#     block to the wrong session's role and scope. Resolve to nothing - the
+#     same fail-closed answer a marker-vs-marker conflict already gets.
+OUT="$(printf '%s' '{"source":"compact","session_id":"l2bbbbbb-0000"}' \
+  | env CLAUDE_CODE_SESSION_ID="l0aaaaaa-0000" FNO_PLATFORM=claude bash "$LEAD" 2>/dev/null)"; RC=$?
+[[ $RC -eq 0 && -z "$OUT" ]] && pass "event vs a DIFFERENT live lead's env id: no lead block" \
+  || fail "lead conflict rc=$RC out=${OUT:0:300}"
 
 # 7. Byte budget: the brief is paid on every compaction of every lead.
 BRIEF_BYTES=$(wc -c < "$BRIEF" | tr -d '[:space:]')

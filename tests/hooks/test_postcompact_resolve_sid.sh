@@ -2,12 +2,17 @@
 # test_postcompact_resolve_sid.sh
 #
 # Unit tests for postcompact_resolve_sid in scripts/lib/postcompact-carrier.sh:
-# which session id a post-compaction hook attaches to when the event payload
-# carries none. Verifies: the explicit event sid wins; the transcript basename
-# fallback holds; one codex id (either marker, or both agreeing) resolves; two
-# DIFFERENT ids of one family resolve to NOTHING (the same degrade the
-# identity resolvers enforce) instead of the table-first guess; and the
-# no-harness generic branch applies the same rule across its marker set.
+# which session id a post-compaction hook attaches to. Verifies: an event sid
+# with no env marker to check it against still resolves; an event sid that
+# AGREES with its harness env marker resolves; an event sid that CONFLICTS
+# with its harness env marker attaches nothing (x-9141: two live incidents
+# where the event named a different, healthy session while the env marker
+# named the right one the whole time - trusting the event unconditionally
+# is the defect); the transcript basename fallback holds; one codex id
+# (either marker, or both agreeing) resolves; two DIFFERENT ids of one family
+# resolve to NOTHING (the same degrade the identity resolvers enforce) instead
+# of the table-first guess; the no-harness generic branch applies the same
+# rule across its marker set; and every resolve logs a comparable record.
 
 set -uo pipefail
 
@@ -17,6 +22,13 @@ LIB="$REPO_ROOT/scripts/lib/postcompact-carrier.sh"
 
 [[ -f "$LIB" ]] || { echo "FAIL: carrier lib not found at $LIB" >&2; exit 1; }
 export REPO_ROOT
+
+# Every resolve writes a diagnostic line (postcompact_log_resolution); pin it
+# to a scratch file so this suite never touches the real user's
+# ~/.fno/hook-logs, and remove it on exit whatever the verdict.
+SID_LOG="$(mktemp -t postcompact-sid-resolve.XXXXXX)"
+export FNO_POSTCOMPACT_SID_LOG="$SID_LOG"
+trap 'rm -f "$SID_LOG"' EXIT
 
 PASS=0
 FAIL=0
@@ -34,9 +46,24 @@ clean_env() {
     CODEX_SESSION_ID CLAUDE_CODE_SESSION_ID GEMINI_SESSION_ID
 }
 
-# 1. An explicit event sid wins over every marker.
+# 1. An explicit event sid with no env marker present still resolves (the
+# common codex PostCompact case: the event carries a sid, env carries none).
+OUT="$(clean_env; resolve_sid event-id '')"
+[[ "$OUT" == "event-id" ]] && pass "event sid, no env marker, resolves" || fail "event sid alone: got '$OUT'"
+
+# 1b. An explicit event sid agreeing with its harness env marker resolves.
+OUT="$(clean_env; FNO_PLATFORM=claude CLAUDE_CODE_SESSION_ID=same-id resolve_sid same-id '')"
+[[ "$OUT" == "same-id" ]] && pass "event sid agrees with env marker" || fail "event/env agree: got '$OUT'"
+
+# 1c. An explicit event sid CONFLICTING with its harness env marker attaches
+# nothing - never the event's guess, never the env's. x-9141: the event named
+# a different live session twice while the env marker was right both times.
 OUT="$(clean_env; CODEX_THREAD_ID=env-id resolve_sid event-id '')"
-[[ "$OUT" == "event-id" ]] && pass "event sid wins" || fail "event sid: got '$OUT'"
+[[ -z "$OUT" ]] && pass "event sid vs conflicting env marker: attaches nothing" || fail "event/env conflict: got '$OUT'"
+
+# 1d. That conflict is logged for comparison (the diagnostic this guards).
+grep -q '"verdict":"conflict"' "$SID_LOG" 2>/dev/null \
+  && pass "conflict logged to SID_LOG" || fail "conflict not found in $SID_LOG"
 
 # 2. Transcript basename fallback (claude session id lives in the file name).
 OUT="$(clean_env; resolve_sid '' '/tmp/0abc123-4def.jsonl')"
