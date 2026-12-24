@@ -10,11 +10,32 @@ use std::time::{Duration, Instant};
 
 const PROMPT: &str = include_str!("merge_architect/prompt.md");
 
+/// The `gather()` failure text when a bound plan is unreadable at its
+/// literal recorded path AND no file of that name sits in this project's
+/// own plans folder. `warning_blocker` keys on this prefix to turn that one
+/// failure into a blocking refusal instead of the generic advisory warning
+/// every other gather/judge failure stays: retrying answers nothing new
+/// when the plan is not merely slow to read, it is nowhere this machine
+/// looks.
+const PLAN_UNAVAILABLE: &str = "architect: bound plan not found on this machine";
+
 pub(crate) fn holds(blocker: &Blocker) -> bool {
     matches!(
         blocker.code.as_str(),
-        "architect_misses_plan" | "architect_off_vision"
+        "architect_misses_plan" | "architect_off_vision" | "architect_plan_missing"
     )
+}
+
+/// `record.warning` classified into the blocker it becomes: a plan absent
+/// everywhere this machine looks is a refusal a lead can answer, never the
+/// generic "an instrument could not answer" warning other gather/judge
+/// failures (a flaky gh call, a reader outage) stay.
+fn warning_blocker(warning: String) -> Blocker {
+    if warning.starts_with(PLAN_UNAVAILABLE) {
+        Blocker::refused("architect_plan_missing", warning)
+    } else {
+        Blocker::unknown("architect_unavailable", warning)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -123,16 +144,38 @@ fn record_path(cwd: &Path, repo: &str, pr: u64, head: &str, plan_sha: &str) -> P
         .join(format!("{}.json", blake3::hash(key.as_bytes()).to_hex()))
 }
 
-/// The bound plan body's blake3, read through the same bind and repo root
-/// `gather` reads. Empty on any leg failing: a fingerprint must never
-/// fabricate a mismatch, it must fall back to the head-only identity.
+/// The bound plan's text and the file it actually came from: the literal
+/// recorded path if readable, else the same file name inside this
+/// project's own plans folder. A node bound on another machine names a
+/// path only that machine has, but every plan lands under one `plans/`
+/// folder (`plans_path::plan_doc_filename` never encodes a path), so the
+/// basename is the portable part. `None` when neither location holds a
+/// readable file. The one lookup both of this file's plan readers share.
+fn resolve_plan_file(raw: &str, root: &Path) -> Option<(String, PathBuf)> {
+    let literal = root.join(raw);
+    if let Ok(text) = std::fs::read_to_string(&literal) {
+        return Some((text, literal));
+    }
+    let name = Path::new(raw).file_name()?;
+    let local = crate::plans_path::plans_content_dir(root)?.join(name);
+    if local == literal {
+        return None;
+    }
+    std::fs::read_to_string(&local)
+        .ok()
+        .map(|text| (text, local))
+}
+
+/// The bound plan body's blake3, read through the same lookup `gather`
+/// reads. Empty on any leg failing: a fingerprint must never fabricate a
+/// mismatch, it must fall back to the head-only identity.
 fn plan_sha_at(cwd: &Path, node: &Value) -> String {
     let Some(path) = RowFacts::of(node).and_then(|row| row.plan_path().as_str()) else {
         return String::new();
     };
     let root = crate::paths::canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
-    std::fs::read_to_string(root.join(path))
-        .map(|plan| blake3::hash(plan.as_bytes()).to_hex().to_string())
+    resolve_plan_file(path, &root)
+        .map(|(plan, _)| blake3::hash(plan.as_bytes()).to_hex().to_string())
         .unwrap_or_default()
 }
 
@@ -352,8 +395,25 @@ fn gather<P: Probes>(
         .get("plan_path")
         .and_then(Value::as_str)
         .ok_or("bound plan path unavailable")?;
-    let plan = std::fs::read_to_string(root.join(path))
-        .map_err(|e| format!("bound plan unreadable: {e}"))?;
+    let (plan, used) = resolve_plan_file(path, &root).ok_or_else(|| {
+        format!(
+            "{PLAN_UNAVAILABLE}: {} is unreadable, and the project's plans \
+             folder has no {} by that name",
+            root.join(path).display(),
+            Path::new(path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        )
+    })?;
+    if used != root.join(path) {
+        eprintln!(
+            "merge architect: bound plan unreadable at {}; judging against {} \
+             found by name in the project's plans folder",
+            root.join(path).display(),
+            used.display()
+        );
+    }
     let criteria = criteria(&plan)?;
     if criteria.is_empty() {
         return Err("bound plan has no named acceptance criteria".into());
@@ -715,7 +775,7 @@ pub(crate) fn evidence<P: Probes>(
         return None;
     }
     if let Some(warning) = record.warning {
-        return Some(Blocker::unknown("architect_unavailable", warning));
+        return Some(warning_blocker(warning));
     }
     let judgment = record.judgment?;
     let (code, quotes) = match judgment.verdict {

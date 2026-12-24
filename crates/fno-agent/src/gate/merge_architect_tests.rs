@@ -303,6 +303,63 @@ fn only_a_live_user_grant_read_for_the_exact_head_clears_judgment() {
 }
 
 #[test]
+fn plan_sha_at_finds_a_dangling_plan_by_name_in_the_project_plans_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+    let plans = dir.path().join("plans");
+    std::fs::create_dir_all(&plans).unwrap();
+    std::fs::write(
+        dir.path().join(".claude/settings.local.json"),
+        serde_json::to_vec(&json!({"plansDirectory": plans.to_string_lossy()})).unwrap(),
+    )
+    .unwrap();
+    let body = "## Acceptance Criteria\n**AC1-HP:** Find the plan by name.\n";
+    std::fs::write(plans.join("x-ac99.md"), body).unwrap();
+    // The literal path names a machine that is not this one; only the file
+    // name travels.
+    let node = json!({"plan_path": "/Users/other-machine/.fno/spaces/foo/plans/x-ac99.md"});
+    assert_eq!(
+        plan_sha_at(dir.path(), &node),
+        blake3::hash(body.as_bytes()).to_hex().to_string(),
+        "a plan found by name must fingerprint its real content, not degrade to empty"
+    );
+}
+
+#[test]
+fn plan_sha_at_degrades_to_empty_when_the_plan_is_in_neither_place() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+    std::fs::write(
+        dir.path().join(".claude/settings.local.json"),
+        serde_json::to_vec(&json!({"plansDirectory": dir.path().join("plans").to_string_lossy()}))
+            .unwrap(),
+    )
+    .unwrap();
+    let node = json!({"plan_path": "/Users/other-machine/.fno/spaces/foo/plans/nowhere.md"});
+    assert_eq!(plan_sha_at(dir.path(), &node), "");
+}
+
+#[test]
+fn a_plan_absent_everywhere_holds_the_merge_but_any_other_reason_only_warns() {
+    let transient = warning_blocker("gh api rate limited: retry later".into());
+    assert_eq!(transient.code, "architect_unavailable");
+    assert!(
+        !holds(&transient),
+        "a non-plan gather failure must stay advisory, never block the merge"
+    );
+
+    let missing = warning_blocker(format!(
+        "{PLAN_UNAVAILABLE}: /tmp/gone.md is unreadable, and the project's \
+         plans folder has no gone.md by that name"
+    ));
+    assert_eq!(missing.code, "architect_plan_missing");
+    assert!(
+        holds(&missing),
+        "a plan absent everywhere must be a refusal a lead can answer, not a warning"
+    );
+}
+
+#[test]
 #[ignore = "manual calibration uses live PR evidence and twelve bounded model judgments"]
 fn live_calibration() {
     std::env::var_os("FNO_BIN").expect("declare the installed fno front door for live calibration");
