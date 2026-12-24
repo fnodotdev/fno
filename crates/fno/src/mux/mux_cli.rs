@@ -63,8 +63,9 @@ use crate::server::lifecycle_target::pane_table_host;
 use crate::pane_send_audit::{pane_send_is_control_only, PaneSendAudit};
 use crate::proto::{
     self, err_code, read_msg_sync, write_msg_sync, BlockSel, ClientMsg, ControlCommand,
-    LayoutScope, PanePlacement, PaneTarget, PlacementFallback, ServerMsg, SquadLayout,
-    TabPaneOccupant, TabSel, WaitOutcome, BUILD_VERSION, DEFAULT_SESSION, PROTO_VERSION,
+    LayoutScope, PaneExitDetail, PanePlacement, PaneTarget, PlacementFallback, ServerMsg,
+    SquadLayout, TabPaneOccupant, TabSel, WaitOutcome, BUILD_VERSION, DEFAULT_SESSION,
+    PROTO_VERSION,
 };
 use crate::review_invocation::{append_review_invocation, review_invocation_command};
 use crate::tree::Dir;
@@ -88,7 +89,7 @@ use clap::Parser as _;
 use pane_args::resolve_run_cwd;
 pub use pane_args::{
     parse_pane_args, ParsedPane, PANE_LS_IDENTITY_HELP, PANE_REFERENCE_USAGE, PANE_RUN_WORKER_HELP,
-    PANE_SEND_RAW_HELP,
+    PANE_SEND_RAW_HELP, PANE_WAIT_EXIT_HELP,
 };
 pub(crate) use pane_keeper_list::pane_keeper_list;
 pub use server_axis::{
@@ -1790,6 +1791,18 @@ fn wait_exit_code(outcome: WaitOutcome) -> i32 {
         WaitOutcome::Timeout => EXIT_WAIT_TIMEOUT,
         WaitOutcome::PaneExited => EXIT_WAIT_EXITED,
         WaitOutcome::CommandDone { .. } => EXIT_WAIT_COMMAND_DONE,
+    }
+}
+
+/// The word (+ code, for a failure) behind a `PaneExited` outcome. A missing
+/// `exit_detail` (older server, or genuinely never learned) reads the same
+/// as an explicit `Unknown` - never as success. `wait_exit_code` is
+/// unchanged by this: every case here still exits 12.
+fn pane_exit_fields(detail: Option<PaneExitDetail>) -> (&'static str, Option<i32>) {
+    match detail {
+        Some(PaneExitDetail::Success) => ("success", None),
+        Some(PaneExitDetail::Failure(code)) => ("failure", Some(code)),
+        Some(PaneExitDetail::Unknown) | None => ("unknown", None),
     }
 }
 
@@ -3908,7 +3921,10 @@ fn render_reply(
             }
             EXIT_OK
         }
-        ServerMsg::WaitDone { outcome } => {
+        ServerMsg::WaitDone {
+            outcome,
+            exit_detail,
+        } => {
             let word = match outcome {
                 WaitOutcome::Quiet => "quiet",
                 WaitOutcome::Matched => "matched",
@@ -3920,16 +3936,27 @@ fn render_reply(
             // OSC 133 D (markerless); surface the degradation, never silently.
             let degraded =
                 command_done_requested && !matches!(outcome, WaitOutcome::CommandDone { .. });
+            let pane_exited = matches!(outcome, WaitOutcome::PaneExited);
+            let (exit_status, exit_code) = pane_exit_fields(exit_detail);
             if json {
                 let mut obj = serde_json::json!({ "outcome": word });
                 if let WaitOutcome::CommandDone { exit } = outcome {
                     obj["exit"] = serde_json::json!(exit);
+                }
+                if pane_exited {
+                    obj["exit_status"] = serde_json::json!(exit_status);
+                    obj["exit_code"] = serde_json::json!(exit_code);
                 }
                 if degraded {
                     obj["degraded"] =
                         serde_json::json!("no OSC 133 markers; settled by quiet/timeout");
                 }
                 println!("{obj}");
+            } else if pane_exited {
+                match exit_code {
+                    Some(code) => println!("{word} ({exit_status} {code})"),
+                    None => println!("{word} ({exit_status})"),
+                }
             } else {
                 println!("{word}");
             }
@@ -4673,6 +4700,11 @@ mod tests {
         assert!(group.contains("--raw"), "{group}");
         assert!(group.contains("<fno_mail>"), "{group}");
         assert!(group.contains("option prompt"), "{group}");
+        assert!(group.contains("exit_status"), "{group}");
+        assert!(
+            group.contains("thread worker"),
+            "the help names the completion surface pane wait cannot answer: {group}"
+        );
         let tail = parse_pane_args(&op_of("run"), &os(&["--help"])).unwrap_err();
         for help in [group, tail] {
             assert!(help.contains("--worker"), "{help}");
@@ -4681,6 +4713,28 @@ mod tests {
                 "the help says what the flag buys, not just that it exists: {help}"
             );
         }
+    }
+
+    #[test]
+    fn pane_exit_fields_tells_success_failure_and_unknown_apart() {
+        assert_eq!(
+            pane_exit_fields(Some(PaneExitDetail::Success)),
+            ("success", None)
+        );
+        assert_eq!(
+            pane_exit_fields(Some(PaneExitDetail::Failure(17))),
+            ("failure", Some(17))
+        );
+        assert_eq!(
+            pane_exit_fields(Some(PaneExitDetail::Unknown)),
+            ("unknown", None)
+        );
+        // A missing detail (older server, or genuinely never learned) reads
+        // the same as an explicit `Unknown` - never as success.
+        assert_eq!(pane_exit_fields(None), ("unknown", None));
+        // `wait_exit_code` stays 12 for `PaneExited` regardless of detail:
+        // no script reading the process exit code breaks.
+        assert_eq!(wait_exit_code(WaitOutcome::PaneExited), EXIT_WAIT_EXITED);
     }
 
     #[test]

@@ -43,10 +43,10 @@ use crate::proto::{
     bind_or_probe, check_attach_version, err_code, read_msg, write_msg, AgentBadge,
     AgentNoPaneReason, AnchoredLayoutSpec, BacklogCard, BindOutcome, BlockDir, BlockSel, CardState,
     ClientMsg, Command, ControlCommand, Frame, LayoutBinding, LayoutScope, LayoutSlot, LayoutSpec,
-    LayoutTreeChild, LayoutTreeSpec, MouseEvent, MouseKind, PaneInfo, PanePlacement, PaneTarget,
-    PlacementFallback, PortalSlot, ProtoError, Reach, ResolvedPlacement, RestoreRow, ServerMsg,
-    SlotBinding, SlotOutcome, SlotResult, SquadLayout, SquadMeta, TabInfo, TabLayout,
-    TabPaneOccupant, TabSel, WaitOutcome, MAX_SQUAD_NAME, MAX_TAB_NAME,
+    LayoutTreeChild, LayoutTreeSpec, MouseEvent, MouseKind, PaneExitDetail, PaneInfo,
+    PanePlacement, PaneTarget, PlacementFallback, PortalSlot, ProtoError, Reach, ResolvedPlacement,
+    RestoreRow, ServerMsg, SlotBinding, SlotOutcome, SlotResult, SquadLayout, SquadMeta, TabInfo,
+    TabLayout, TabPaneOccupant, TabSel, WaitOutcome, MAX_SQUAD_NAME, MAX_TAB_NAME,
 };
 use crate::pty::{shell_candidates, PaneChunk, PtyShell};
 use crate::restore_liveness::{
@@ -1047,6 +1047,10 @@ pub(crate) enum CoreMsg {
 #[derive(Clone)]
 struct WaitTick {
     exited: bool,
+    /// (v141) Set together with `exited`, by the same `send_modify` in
+    /// `drop_pane_entry`: success, a failing code, or unknown. `None` on
+    /// every tick before the pane actually exits.
+    exit_detail: Option<PaneExitDetail>,
     text: Arc<str>,
     /// (v6) The most recently completed OSC 133 block's `(seq, exit)`, or `None`.
     /// A `command_done` watcher resolves when this advances past its baseline.
@@ -1057,6 +1061,7 @@ impl Default for WaitTick {
     fn default() -> Self {
         WaitTick {
             exited: false,
+            exit_detail: None,
             text: Arc::from(""),
             last_done: None,
         }
@@ -10911,6 +10916,7 @@ async fn run_wait(
         if re.is_match(&initial_text) {
             let _ = reply.send(ServerMsg::WaitDone {
                 outcome: WaitOutcome::Matched,
+                exit_detail: None,
             });
             return;
         }
@@ -10918,6 +10924,10 @@ async fn run_wait(
     let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
     let quiet = quiet_ms.map(Duration::from_millis);
     let mut last_activity = tokio::time::Instant::now();
+    // Carried out of the loop only by the `tick.exited` break below; the
+    // `changed.is_err()` break (sender dropped before ever observing
+    // `exited`, e.g. an abrupt server exit) leaves this `None` (= unknown).
+    let mut exit_detail: Option<PaneExitDetail> = None;
     let outcome = loop {
         // The quiet wakeup exists only when a quiet window was requested; it
         // is recomputed every iteration so each output burst resets it.
@@ -10938,6 +10948,7 @@ async fn run_wait(
                 }
                 let tick = rx.borrow_and_update().clone();
                 if tick.exited {
+                    exit_detail = tick.exit_detail;
                     break WaitOutcome::PaneExited;
                 }
                 if let Some(re) = &pattern {
@@ -10958,7 +10969,10 @@ async fn run_wait(
             }
         }
     };
-    let _ = reply.send(ServerMsg::WaitDone { outcome });
+    let _ = reply.send(ServerMsg::WaitDone {
+        outcome,
+        exit_detail,
+    });
 }
 
 use pane_output::drain_pty_output;

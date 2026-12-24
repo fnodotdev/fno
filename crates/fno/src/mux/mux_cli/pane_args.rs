@@ -85,6 +85,18 @@ session whose server did not answer; each row's `state` reads `live`, \
 (session, pane, state, holder, ...), not the single-session PaneInfo shape, \
 so a `--json` consumer keys on the union fields alone.";
 
+/// `pane wait`'s own exit-detail line, plus the one case it cannot answer:
+/// a thread worker's pane rarely exits when ITS task finishes (the harness
+/// idles for the next turn), so an exit is never proof of a finished task
+/// there - only of the pane's own child.
+pub const PANE_WAIT_EXIT_HELP: &str = "pane wait's `exited` outcome names what it actually saw. \
+`exit_status` is `success`, `failure` (with `exit_code`), or `unknown`. `unknown` covers a closed \
+pane, a lost keeper, or a server that went away mid-wait. It is never reported as success. The \
+process exit code stays 12 in all three. Scripts keep working. The detail rides beside it in \
+--json and the plain line. A thread worker has another completion surface. Its pane's child, the \
+harness loop, usually keeps running after the worker's own task is done. So `pane wait`'s exit \
+never proves that task finished. Read `fno agent fleet feed` or the node's own state for that.";
+
 /// The pane loops' token strings: a non-UTF-8 token is the old refusal,
 /// never a silent drop.
 fn sargs_of(args: &[OsString]) -> Result<Vec<String>, String> {
