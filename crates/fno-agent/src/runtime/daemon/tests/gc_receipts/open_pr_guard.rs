@@ -197,7 +197,7 @@ fn gc_sweep_keeps_the_open_pr_driver_without_a_termination_and_alerts_a_terminat
         .find(|t| t.lane == "reap-keep" && t.node == "x-2b1c")
         .expect("reap-keep task filed");
     assert!(keep_task.text.contains("PR 4242"), "{}", keep_task.text);
-    assert_eq!(keep_task.run, "fno agent resume keep-harness-uuid");
+    assert_eq!(keep_task.run, "fno agent session resume keep-harness-uuid");
     let reaps = read_events(&home);
     assert!(
         reaps.iter().any(|e| e["type"] == "worker_reap_refused"

@@ -252,7 +252,7 @@ pub async fn codex_daemon_upgrade_transaction() -> UpgradeOutcome {
         return UpgradeOutcome::Held {
             kind: HoldKind::OutsideDesktop,
             reason: format!(
-                "this shell runs in the launchd {manager} session, and a server started here has no GitHub login; run `fno agent restart` in a terminal on this Mac's desktop"
+                "this shell runs in the launchd {manager} session, and a server started here has no GitHub login; run `fno restart` in a terminal on this Mac's desktop"
             ),
             installed: before.installed_version.clone(),
             live: before.live_version.clone(),

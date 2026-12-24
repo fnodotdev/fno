@@ -74,8 +74,8 @@ mod tests {
     fn surface_rules_answer_in_order() {
         let one = |s: &str| vec![s.to_string()];
         assert_eq!(
-            refusal_surface(Some("style_lint"), Some("fno agent mail send"), "", &[]),
-            "help:fno agent mail send"
+            refusal_surface(Some("style_lint"), Some("fno mail send"), "", &[]),
+            "help:fno mail send"
         );
         assert_eq!(
             refusal_surface(Some("usage_error"), Some("gh pr view"), "", &[]),

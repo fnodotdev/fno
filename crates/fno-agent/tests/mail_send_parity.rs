@@ -518,7 +518,7 @@ case "$1 $2 $3" in
     echo "bus-at-inject=$(cat "$FNO_BUS_DIR/messages.jsonl" 2>/dev/null | wc -l | tr -d ' ')" >> "$STUB_ROOT/calls.log"
     if [ "$3" = codex ]; then echo "${STUB_INJECT_CODEX:-$miss}"; else echo "${STUB_INJECT_CLAUDE:-$miss}"; fi
     exit 0 ;;
-  "agents resume"*) exit "${STUB_RESUME_EXIT:-1}" ;;
+  "agent session resume"*) exit "${STUB_RESUME_EXIT:-1}" ;;
   "mux pane read") echo '{"text": "ready"}'; exit 0 ;;
 esac
 exec "$STUB_REAL" "$@""#;
@@ -622,7 +622,7 @@ fn live_cases() -> Vec<Live> {
         // contract: "3a-codex-hosted-inject-short-circuits-durable"
         Live { contract: "1a-discovery-miss-still-injects", seed: |_| {}, env: &[("STUB_INJECT_CODEX", OK)],
             argv: &["f6a7b8c9-1111-2222-3333-444455556666", BODY],
-            want: vec![Exit(0), Has(Stdout, "injected"), Lacks(Stdout, "queued"), Lacks(Log, "agents resume"),
+            want: vec![Exit(0), Has(Stdout, "injected"), Lacks(Stdout, "queued"), Lacks(Log, "agent session resume"),
                 Has(Log, "mail-inject --harness claude --session f6a7b8c9-1111"), Lines(Log, "mail-inject --harness codex", 1)] },
         // Only a session that codex does not know is refused.
         Live { contract: "1a2-codex-thread-that-does-not-load-now-is-queued", seed: |_| {}, env: &[("STUB_INJECT_CODEX", WAITS)],
@@ -641,12 +641,12 @@ fn live_cases() -> Vec<Live> {
         Live { contract: "1c-asleep-session-woken-not-queued", seed: |r| asleep(r, ASLEEP_SID),
             env: &[("STUB_RESUME_EXIT", "0")], argv: &[ASLEEP_SID, BODY],
             want: vec![Exit(0), Has(Stdout, "injected (woken)"), Lacks(Stdout, "queued"), Has(Log, BODY),
-                Has(Log, "agents resume c4d5e6f7-1111-2222-3333-444455556666 --message `@a1b2c3d4 · fmail-")] },
+                Has(Log, "agent session resume c4d5e6f7-1111-2222-3333-444455556666 --message `@a1b2c3d4 · fmail-")] },
         Live { contract: "1f-ambiguous-short-id-wakes-nothing",
             seed: |r| { asleep(r, "a7b8c9d0-1111-2222-3333-444455556666"); asleep(r, "a7b8c9d0-9999-8888-7777-666655554444") },
             env: &[("STUB_RESUME_EXIT", "0")], argv: &["a7b8c9d0", BODY],
             want: vec![Exit(2), Has(Stderr, "a7b8c9d0-1111-2222-3333-444455556666"),
-                Has(Stderr, "a7b8c9d0-9999-8888-7777-666655554444"), Lacks(Log, "agents resume"), Lines(Bus, "", 0)] },
+                Has(Stderr, "a7b8c9d0-9999-8888-7777-666655554444"), Lacks(Log, "agent session resume"), Lines(Bus, "", 0)] },
         Live { contract: "1g-unreadable-store-never-injects",
             seed: |r| std::fs::write(r.join("agents-home").join("name-map.json"), "{torn").unwrap(),
             env: &[("STUB_INJECT_CLAUDE", OK)], argv: &["b8c9d0e1", BODY],
@@ -670,7 +670,7 @@ fn live_cases() -> Vec<Live> {
         Live { contract: "3c2-busy-recipient-reads-queued-not-not-landed",
             seed: |r| { pane_seed(r, "worker-1", OTHER_SID, "live"); plant_turn(r, OTHER_SID, "Running the tests now.") },
             env: &[], argv: &["worker-1", BODY],
-            want: vec![Exit(0), Has(Stdout, "within ~1h"), Has(Stdout, "queued, not landed yet"), Lacks(Stdout, "NOT LANDED"), Has(Stdout, "fno agent peek worker-1 --grep fmail-")] },
+            want: vec![Exit(0), Has(Stdout, "within ~1h"), Has(Stdout, "queued, not landed yet"), Lacks(Stdout, "NOT LANDED"), Has(Stdout, "fno agent session peek worker-1 --grep fmail-")] },
         Live { contract: "3c3-stopped-codex-pane-gets-its-mail-on-the-thread", seed: |r| bounded_pane_seed(r, true), env: &[("STUB_INJECT_CODEX", OK)],
             argv: &["codework-1", BODY],
             want: vec![Exit(0), Has(Stdout, "[pane-screen-stopped]"), Lacks(Stdout, "queued"), Lines(Log, "mail-inject --harness codex", 1),
@@ -693,7 +693,7 @@ fn live_cases() -> Vec<Live> {
         Live { contract: "3f-discovered-handle-is-session-addressed", seed: |r| plant_turn(r, LIVE_SID, "Running the tests now."),
             env: &[("STUB_INJECT_CLAUDE", OK)], argv: &[LIVE_SID, BODY],
             want: vec![Exit(0), Has(Stdout, "injected [live claude session"), Has(Log, "--session e5f6a7b8-1111"),
-                Lacks(Log, "agents resume")] },
+                Lacks(Log, "agent session resume")] },
         // G1: a regular file where the bus dir belongs fails every append
         // after the msg id is minted.
         Live { contract: "4a-send-failed-carries-msg-id",
@@ -806,7 +806,7 @@ fn mail_send_lock_timeout_names_the_grace() {
     let _ = std::fs::remove_dir_all(&root);
     let queued = stdout.contains("queued (durable)") && stdout.contains("agent-lock-timeout");
     let named = stderr.contains("Waiting for agent") && stderr.contains("lock was busy");
-    let claims_dead = stderr.contains("is not live") || stderr.contains("fno agent resume");
+    let claims_dead = stderr.contains("is not live") || stderr.contains("fno agent session resume");
     let report = format!("stdout:\n{stdout}\nstderr:\n{stderr}");
     assert!(queued && named && !claims_dead, "{report}");
 }

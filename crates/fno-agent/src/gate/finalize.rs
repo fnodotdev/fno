@@ -812,7 +812,13 @@ pub fn run_finalize(args: &[String]) -> i32 {
             .as_deref()
             .and_then(extract_operator_question);
         if let Some(q) = question {
-            if !session_already_filed(&cwd, &session_id) {
+            // An ask records the harness session id, or the run id when it
+            // could not prove one.
+            let ids: Vec<&str> = std::iter::once(session_id.as_str())
+                .chain(m.harness_session_id.as_deref())
+                .collect();
+            let store = crate::outstanding::sources(&cwd).questions;
+            if !session_already_filed(&store, &ids) {
                 outstanding_filed = file_outstanding_question(&cwd, &q, m.graph_node_id.as_deref());
             }
         }
@@ -1002,7 +1008,7 @@ pub fn run_finalize(args: &[String]) -> i32 {
         "postmortem_path": postmortem_path,
         "terminal_stop_marked": terminal_stop_marked,
         "graph_node_id": m.graph_node_id,
-        // Re-homed from `fno agent worker ship`'s return dict: the fact now
+        // Re-homed from `fno agent workspace worker ship`'s return dict: the fact now
         // belongs to the terminal that authorized it, not to PR creation.
         "auto_merge_armed": auto_merge_armed,
         // Provenance: `unknown` when the manifest predates the field,
@@ -1867,7 +1873,7 @@ fn stamp_node_pr(cwd: &Path, node: Option<&str>) {
 
 /// Whether this terminal fire should arm GitHub's native auto-merge.
 ///
-/// Auto-merge used to be armed by `fno agent worker ship` at PR-CREATION time, gated
+/// Auto-merge used to be armed by `fno agent workspace worker ship` at PR-CREATION time, gated
 /// only on the manifest's posture. That pre-authorized a merge before any gate
 /// had run: from the moment `--auto` is set GitHub owns the timing and fires the
 /// instant ITS OWN branch protections pass, so footnote is no longer in the
@@ -2298,7 +2304,7 @@ fn do_stamp_args(
 /// tests can assert `--stamp-do` without a subprocess.
 fn cancel_release_args(key: &str, holder: &str) -> Vec<String> {
     vec![
-        "agents".to_string(),
+        "agent".to_string(),
         "claim".to_string(),
         "release".to_string(),
         key.to_string(),
@@ -2735,34 +2741,24 @@ fn extract_operator_question(text: &str) -> Option<String> {
     }
 }
 
-/// Has this session already filed an open question? Read via the same `fno
-/// inbox outstanding --json` an operator would run, so dedup can never drift
-/// from what is actually on record (never re-derived state). A `blocker:` row
-/// or a permission ask is the machine's own raise about this session and
-/// carries none of its words, so it never stands in for the session's question.
-fn session_already_filed(cwd: &Path, session_id: &str) -> bool {
-    let out = match Command::new(crate::scrape::fno_bin())
-        .current_dir(cwd)
-        .args(["inbox", "outstanding", "--json"])
-        .output_bounded(LOCAL_SECS)
-    {
-        Ok(o) if o.status.success() => o,
-        _ => return false, // unreadable -> fail toward filing, never toward silence
-    };
-    let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) else {
-        return false;
-    };
-    v.get("questions")
-        .and_then(|q| q.as_array())
-        .is_some_and(|qs| {
-            qs.iter().any(|q| {
-                let text = |path: &str| q.pointer(path).and_then(Value::as_str);
-                text("/session_id") == Some(session_id)
-                    && !text("/subject").is_some_and(|s| {
-                        s.starts_with(crate::question_ladder::BLOCKER_SUBJECT)
-                            || s.contains(crate::thread_permission::SUBJECT_MARK)
-                    })
-            })
+/// Has the session `ids` name already filed an open question? Read from the
+/// question store and not from the user's board, which leaves out each row a
+/// lead holds. An unreadable store reads as none, so the question files. A
+/// `blocker:` row or a permission ask is the machine's own raise about this
+/// session and carries none of its words, so it never stands in for the
+/// session's question.
+fn session_already_filed(store: &Path, ids: &[&str]) -> bool {
+    let (asked, closed) = crate::question_intake::question_rows(store);
+    asked
+        .iter()
+        .filter(|(qid, _)| !closed.contains(*qid))
+        .any(|(_, row)| {
+            let text = |path: &str| row.pointer(path).and_then(Value::as_str);
+            text("/data/session_id").is_some_and(|id| !id.is_empty() && ids.contains(&id))
+                && !text("/data/subject").is_some_and(|s| {
+                    s.starts_with(crate::question_ladder::BLOCKER_SUBJECT)
+                        || s.contains(crate::thread_permission::SUBJECT_MARK)
+                })
         })
 }
 

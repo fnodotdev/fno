@@ -872,7 +872,7 @@ pub(crate) fn records_in(
         return Ok(records);
     }
     // One primed witness for the whole scan: a per-row verdict paid one cold
-    // `fno agent truth` interpreter per unresolved session, in series, and a
+    // `fno agent fleet truth` interpreter per unresolved session, in series, and a
     // loaded host stretched a lead check-in past half an hour on 11 rows.
     let (witness, _answer) = crate::claim_commands::session_witness_primed_for(&records);
     Ok(records

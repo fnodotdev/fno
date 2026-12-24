@@ -13,9 +13,26 @@ TEST_HOME="$(mktemp -d)"
 trap "rm -rf '$TEST_HOME'" EXIT
 
 mkdir -p "$TEST_HOME/plans"
-printf '# Auth feature\n' > "$TEST_HOME/plans/auth.md"
-printf '# Billing feature (needs auth)\n' > "$TEST_HOME/plans/billing.md"
-printf '# Dashboard feature (independent)\n' > "$TEST_HOME/plans/dashboard.md"
+write_plan() {
+    cat > "$TEST_HOME/plans/$1.md" <<EOF
+---
+created: 2026-05-05
+audience: internal
+why: "give the board a node to show"
+done_means: "the $1 card renders"
+---
+# $2
+
+## Files to Modify
+
+| File | Action |
+|---|---|
+| src/$1.rs | modify |
+EOF
+}
+write_plan auth "Auth feature"
+write_plan billing "Billing feature (needs auth)"
+write_plan dashboard "Dashboard feature (independent)"
 
 # Enable Obsidian so graph.md is rendered with the Kanban-plugin frontmatter
 # (ab-917f813e gates that scaffolding on an Obsidian vault). Without this a

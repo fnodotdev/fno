@@ -149,7 +149,7 @@ check_mux() {
 # Check 6: fno's claude roster reader lists no live rows under the env.
 check_roster() {
     local rows
-    rows="$(fno agent status --json 2>/dev/null | sed -n '/^{/,$p' | python3 -c '
+    rows="$(fno agent session status --json 2>/dev/null | sed -n '/^{/,$p' | python3 -c '
 import json, sys
 try:
     data = json.load(sys.stdin)

@@ -319,7 +319,7 @@ async fn run_server_resume(ctx: &Arc<Ctx>, req: &Request, plan: &ConvertPlan) ->
             // Put the row back on its pane shape. The pane itself is gone,
             // so the receipt names the one command that brings it back: a
             // row restored to a shape with no process is the state a later
-            // `fno agent resume` knows how to repair.
+            // `fno agent session resume` knows how to repair.
             let name = plan.name.clone();
             let restore = snapshot.clone();
             let registry_path = registry_path.clone();
@@ -348,13 +348,13 @@ async fn run_server_resume(ctx: &Arc<Ctx>, req: &Request, plan: &ConvertPlan) ->
                 None => refuse(format!(
                     "convert {}: the pane stopped and the resume refused ({resume_error}). The \
                      row is back on its pane shape and reads exited. Bring the session back \
-                     with: fno agent resume {}",
+                     with: fno agent session resume {}",
                     plan.name, plan.name
                 )),
                 Some(restore_error) => refuse(format!(
                     "convert {}: the resume refused ({resume_error}) AND the rollback failed \
                      ({restore_error}). The session is stopped. Bring it back with: fno agent \
-                     resume {}",
+                     session resume {}",
                     plan.name, plan.name
                 )),
             }
@@ -522,7 +522,7 @@ fn run_client_resume(ctx: &Ctx, req: &Request, plan: &ConvertPlan, allow_new_id:
                 Ok(()) => reason.clone(),
                 Err(error) => format!(
                     "{reason}. The session it started ({}) could not be stopped ({error}); stop \
-                     it with: fno agent stop {}",
+                     it with: fno agent session stop {}",
                     row.short_id, row.short_id
                 ),
             };
@@ -622,12 +622,12 @@ fn rolled_back(
     match restore_error {
         None => format!(
             "convert {}: {reason}. The row is back on its pane shape and reads exited. Bring the \
-             session back with: fno agent resume {}",
+             session back with: fno agent session resume {}",
             plan.name, plan.name
         ),
         Some(restore_error) => format!(
             "convert {}: {reason} AND the rollback failed ({restore_error}). The session is \
-             stopped. Bring it back with: fno agent resume {}",
+             stopped. Bring it back with: fno agent session resume {}",
             plan.name, plan.name
         ),
     }

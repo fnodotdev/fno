@@ -1,4 +1,4 @@
-//! The bound around an installer child (`cargo install`) that `fno doctor
+//! The bound around an installer child (`cargo install`) that `fno
 //! update` waits on. The child leads its own process group, so one kill
 //! reaches the rustc and build-script processes under it. Three things end
 //! the wait: the child exits, the bound passes, or this process is told to
@@ -72,7 +72,7 @@ pub(crate) fn run_group_bounded(command: &mut Command, bound: Duration) -> std::
                 if !named_holders && started.elapsed() >= HOLDER_NOTICE_AFTER {
                     named_holders = true;
                     for held in other_cargo_holders(child.id()) {
-                        eprintln!("fno doctor update: still installing; {held}");
+                        eprintln!("fno update: still installing; {held}");
                     }
                 }
                 std::thread::sleep(Duration::from_millis(100));
@@ -143,9 +143,7 @@ pub(crate) fn lock_holder_report(ended: &Ended) -> Vec<String> {
             "cargo install passed its {} minute bound and was killed",
             CARGO_INSTALL_BOUND.as_secs() / 60
         ),
-        Ended::Interrupted(_) => {
-            "cargo install was killed: fno doctor update was told to stop".into()
-        }
+        Ended::Interrupted(_) => "cargo install was killed: fno update was told to stop".into(),
         Ended::Exited(_) => return Vec::new(),
     };
     let holders = cargo_lock_holders();

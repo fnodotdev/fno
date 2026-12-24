@@ -623,7 +623,7 @@ pub fn parse_rows(stdout: &str) -> Result<Vec<Row>, Fault> {
         })
 }
 
-const LIST_ARGS: [&str; 5] = ["agents", "session", "list", "--all", "--json"];
+const LIST_ARGS: [&str; 5] = ["agent", "session", "list", "--all", "--json"];
 
 /// The rows of this host's registry, from `fno agent session list`.
 pub fn read_rows(shell: &dyn Shell) -> Result<Vec<Row>, Fault> {

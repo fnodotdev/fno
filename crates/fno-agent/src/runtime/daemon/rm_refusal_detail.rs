@@ -1,6 +1,6 @@
 //! The rm live-row refusal text, one builder for every roster verdict.
 //!
-//! Named by the question it answers: why `fno agent rm` refuses a stored-live
+//! Named by the question it answers: why `fno agent session rm` refuses a stored-live
 //! row. Since only a claude background thread can be refused: rm ends
 //! every other live row's process itself. The file-budget gate holds
 //! daemon.rs at shrink-only, so message construction lives here instead of
@@ -38,7 +38,7 @@ pub(crate) fn live_row_refusal(
              `claude agents --json --all` cannot be checked. Forcing it through \
              spends the resume handle the row still holds. If the session is \
              orphaned, the override for that case is documented in \
-             `fno agent rm --help`, not here."
+             `fno agent session rm --help`, not here."
         )
     } else if row_present {
         let mut message = format!(

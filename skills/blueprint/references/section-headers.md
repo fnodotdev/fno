@@ -77,9 +77,9 @@ print(s)
 A backlog node can target a specific wave inside a multi-wave plan by appending the slug fragment:
 
 ```bash
-fno backlog intake \
-  --plan-path "internal/etl/plans/2026-04-29-florida-ahca-etl.md#wave-1-schema-migrations" \
-  --title "FL AHCA v1: Wave 1 schema migrations"
+fno backlog update <node-id> \
+  "plan_path=internal/etl/plans/2026-04-29-florida-ahca-etl.md#wave-1-schema-migrations" \
+  "title=FL AHCA v1: Wave 1 schema migrations"
 ```
 
 The graph stores the full path verbatim, including the `#fragment`.

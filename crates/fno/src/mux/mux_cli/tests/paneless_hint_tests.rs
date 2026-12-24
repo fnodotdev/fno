@@ -33,7 +33,7 @@ fn paneless_route_hint_names_both_routes_for_a_drive_tier_row() {
         drive.contains("fno agent session peek t-live --follow"),
         "{drive}"
     );
-    assert!(drive.contains("fno agent attach t-live"), "{drive}");
+    assert!(drive.contains("fno agent session attach t-live"), "{drive}");
     assert!(drive.contains("hosts no live pane"), "{drive}");
 
     // Follow tier (a peek-capable harness, no attach id): the peek route
@@ -46,7 +46,7 @@ fn paneless_route_hint_names_both_routes_for_a_drive_tier_row() {
         follow.contains("fno agent session peek t-codex --follow"),
         "{follow}"
     );
-    assert!(!follow.contains("fno agent attach"), "{follow}");
+    assert!(!follow.contains("fno agent session attach"), "{follow}");
     assert!(follow.contains("hosts no live pane"), "{follow}");
 
     // Locate tier (no attach id, no peek reader - e.g. gemini): peek
@@ -56,7 +56,10 @@ fn paneless_route_hint_names_both_routes_for_a_drive_tier_row() {
         "fno mux where",
         &paneless_row_with_harness("t-gemini", None, Some("gemini")),
     );
-    assert!(locate.contains("fno agent attach t-gemini"), "{locate}");
+    assert!(
+        locate.contains("fno agent session attach t-gemini"),
+        "{locate}"
+    );
     assert!(!locate.contains("--follow"), "{locate}");
     assert!(locate.contains("hosts no live pane"), "{locate}");
 }

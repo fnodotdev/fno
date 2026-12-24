@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # fno hook: PermissionRequest - hand a claude prompt the holder's own answer
-# Waits up to 540 s for `fno agent ask --answer allow_once|deny` from the
+# Waits up to 540 s for `fno mail ask --answer allow_once|deny` from the
 # person who holds the session (policy:
 # crates/fno-agent/src/runtime/hook/permission_relay.rs). Never exec a
 # candidate: an old build answers "unknown entry". Run each, deployed binary

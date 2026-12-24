@@ -79,7 +79,7 @@ fn with_default_stores(args: &[OsString]) -> Vec<OsString> {
 /// Run the native reader and return its process exit code.
 pub fn run(args: &[OsString]) -> i32 {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        println!("usage: fno agent history <session|node|pr> [-- store path flags]");
+        println!("usage: fno agent fleet history <session|node|pr> [-- store path flags]");
         println!(
             "Each matching session's whole story: node, stages, models, switch, events and resume."
         );

@@ -9,8 +9,7 @@
 # Usage: check-merge-result.sh <repo-toplevel> <base-rev> <head-oid>
 # Exit: 0 the merge result is statically green, 3 red (the reason is on
 #       stdout), 4 unknown (a step could not run).
-# Env:  RUFF / MYPY override the tool commands (the caller points them at the
-#       canonical cli's uv environment; the bare tools are the default).
+# Env:  RUFF overrides the ruff command of check-python-static.sh.
 set -euo pipefail
 export NO_COLOR=1
 repo="$1"; base="$2"; head="$3"
@@ -63,26 +62,24 @@ fi
 prefix=""
 [ -n "$pre_line" ] && prefix="$pre_line - "
 
-if git cat-file -e "$tree:cli" 2>/dev/null; then
-    git archive --format=tar "$tree" cli | tar -x -C "$tmp"
-fi
-if [ ! -d "$tmp/cli" ]; then
-    echo "merge-result: ok - ${prefix}merge tree carries no cli/ - nothing for the static step to check"
+if ! git cat-file -e "$tree:tests/py" 2>/dev/null; then
+    echo "merge-result: ok - ${prefix}merge tree carries no tests/py - nothing for the static step to check"
     exit 0
 fi
-static_out="$(bash "$(cd "$(dirname "$0")" && pwd)/check-python-static.sh" "$tmp/cli" 2>&1)" && st=0 || st=$?
+git archive --format=tar "$tree" tests/py | tar -x -C "$tmp"
+static_out="$(bash "$(cd "$(dirname "$0")" && pwd)/check-python-static.sh" "$tmp/tests/py" 2>&1)" && st=0 || st=$?
 if [ "$st" -eq 0 ]; then
     ok_line="$(printf '%s\n' "$static_out" | grep '^python-static:' | tail -1 || true)"
     echo "merge-result: ok - ${prefix}${ok_line:-static step passed}"
     exit 0
 fi
-red="$(printf '%s\n' "$static_out" | grep -E '^src/' | sed 's|^src/|cli/src/|' | head -3 | paste -sd '; ' - || true)"
+red="$(printf '%s\n' "$static_out" | grep -E '^[^ :]+:[0-9]+:[0-9]+: ' | sed 's|^|tests/py/|' | head -3 | paste -sd '; ' - || true)"
 if [ -n "$red" ]; then
     echo "merge-result: red - $red"
     exit 3
 fi
-# A crashed tool (mypy internal error, uv build failure) verified nothing: a
+# A crashed tool (a ruff crash, no network for uvx) verified nothing: a
 # tail of crash prose is never a red.
 tail="$(printf '%s\n' "$static_out" | grep -v '^$' | tail -3 | paste -sd '; ' - || true)"
-echo "merge-result: static step exited $st without src/-prefixed errors: ${tail:-no output}" >&2
+echo "merge-result: static step exited $st and named no file: ${tail:-no output}" >&2
 exit 4

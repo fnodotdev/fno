@@ -492,7 +492,7 @@ fn place_bundle(meta: &BundleMeta, transcript: &[u8], origin: Option<SessionOrig
     }
     if meta.harness.as_harness() == Harness::Codex {
         println!(
-            "next: check out that branch here, then fno agent adopt {} and fno agent resume; a different harness goes through a handoff doc",
+            "next: check out that branch here, then fno agent registry adopt {} and fno agent session resume; a different harness goes through a handoff doc",
             meta.session_id
         );
     } else {
@@ -506,7 +506,7 @@ fn place_bundle(meta: &BundleMeta, transcript: &[u8], origin: Option<SessionOrig
 
 /// The native `fno agent registry transcript` entry: a fresh runtime at the
 /// binary edge, since the role dispatch is sync. The bare `fno agent
-/// transcript` alias forwards here through the deprecation shim, so this
+/// registry transcript` alias forwards here through the deprecation shim, so this
 /// door serves both spellings.
 pub fn run(rest: &[std::ffi::OsString]) -> i32 {
     let rest: Vec<String> = rest

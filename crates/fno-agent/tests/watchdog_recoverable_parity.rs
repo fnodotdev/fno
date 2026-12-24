@@ -9,6 +9,7 @@ use fno_agent::watchdog::recoverable::{
     sweep_from_scan, RecoverableRow, Scan,
 };
 use serde_json::{json, Value};
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 use std::time::{Duration, UNIX_EPOCH};
@@ -209,8 +210,8 @@ fn scan_payload_and_refusals_match_python() {
     );
 
     let spent = Fixture::new(&["complete_files"]);
-    let deny = || false;
-    let results = apply_recoverable_with(&spent.scan(), &spent.registry(), Some(&deny));
+    let none_left = Cell::new(0);
+    let results = apply_recoverable_with(&spent.scan(), &spent.registry(), Some(&none_left));
     assert_same(
         &scrubbed(&json!(results), &spent.root),
         spent.case("deferred_apply"),
@@ -221,6 +222,43 @@ fn scan_payload_and_refusals_match_python() {
         spent.case("deferred_counts"),
         "deferred_counts",
     );
+
+    // Only an adoption spends the cap. The newest rollout loses its join
+    // trigger (a law skip) and the next three are unusable, so four free
+    // outcomes come before the one adoptable session, and one slot adopts it.
+    let refused_first = Fixture::new(&["complete_files"]);
+    let newest = refused_first
+        .golden
+        .pointer("/selected")
+        .and_then(Value::as_str)
+        .unwrap()
+        .to_string();
+    let marker = refused_first
+        .sessions()
+        .join("codex")
+        .join(&newest)
+        .join("joined");
+    std::fs::remove_file(&marker).unwrap();
+    let one_left = Cell::new(1);
+    let results = apply_recoverable_with(
+        &refused_first.scan(),
+        &refused_first.registry(),
+        Some(&one_left),
+    );
+    let outcomes: Vec<&str> = results
+        .iter()
+        .map(|item| {
+            item.pointer("/outcome")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+        })
+        .collect();
+    assert_eq!(
+        outcomes,
+        ["skipped", "refused", "refused", "refused", "applied"],
+        "{results:?}"
+    );
+    assert_eq!(one_left.get(), 0, "the adoption spent the one slot");
 }
 
 #[test]

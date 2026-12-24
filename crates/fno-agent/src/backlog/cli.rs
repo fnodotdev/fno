@@ -92,8 +92,7 @@ fn resolve_head(args: &[String]) -> Result<Resolved<'_>, String> {
 }
 
 fn help_text() -> String {
-    let mut out = String::from("Usage: fno backlog <group> <action> [args...]\n");
-    out.push_str("       fno backlog <legacy-command> [args...]  (compatibility spelling)\n");
+    let mut out = String::from("Usage: fno backlog <command> [args...]\n");
     out.push_str("       --tracker-backend <graph|github|linear>  select the tracker backend for this invocation\n\n");
     out.push_str("Commands:\n");
     for g in GROUPS {
@@ -103,7 +102,9 @@ fn help_text() -> String {
             g.purpose,
             g.actions
                 .iter()
-                .map(|(a, _)| *a)
+                .map(|(_, command)| *command)
+                // `fno inbox` owns these two.
+                .filter(|command| !matches!(*command, "decide" | "decisions"))
                 .collect::<Vec<_>>()
                 .join("|")
         ));
@@ -193,13 +194,13 @@ pub fn run(args: &[String]) -> i32 {
     };
     if matches!(resolved.tail, [flag] if flag == "--help" || flag == "-h") {
         let usage = match resolved.legacy {
-            "comment" => Some("fno backlog note comment <id> [text] [--list]"),
-            "relatedness" => Some("fno backlog link relatedness <build|get> [options]"),
-            "epic" => Some("fno backlog link epic status <epic> [--json] [--verify-merges]"),
+            "comment" => Some("fno backlog comment <id> [text] [--list]"),
+            "relatedness" => Some("fno backlog relatedness <build|get> [options]"),
+            "epic" => Some("fno backlog epic status <epic> [--json] [--verify-merges]"),
             "audience-backfill" => {
-                Some("fno backlog triage audience-backfill [--apply] [--persona-retired <slug>]")
+                Some("fno backlog audience-backfill [--apply] [--persona-retired <slug>]")
             }
-            "decide-reindex" => Some("fno backlog admin decide-reindex"),
+            "decide-reindex" => Some("fno backlog decide-reindex"),
             _ => None,
         };
         if let Some(usage) = usage {

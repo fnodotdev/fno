@@ -2389,10 +2389,10 @@ pub fn stale_claim_item(claims: &[ClaimAge], now_ms: i64) -> Option<NeedItem> {
 /// Reads the live registry directly (IO layer, like [`carveout_age_item`] /
 /// [`stale_claim_item`]), never from `events.jsonl`: a refusal is a current
 /// FACT about a row, not an event that happened once. ONE batched truth probe
-/// for the whole registry -- the same probe `fno agent list` already pays for
+/// for the whole registry -- the same probe `fno agent session list` already pays for
 /// `status` -- so this leg costs one subprocess no matter how large the roster.
 /// Best-effort: an unreadable registry or a probe failure degrades to no
-/// items, never a crash of `fno agent needs`.
+/// items, never a crash of `fno agent fleet needs`.
 fn refused_worker_items(home: &AgentsHome) -> Vec<NeedItem> {
     refused_worker_items_with(home, crate::truth_probe::family1_truth_probe_many)
 }

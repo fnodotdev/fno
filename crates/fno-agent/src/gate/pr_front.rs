@@ -33,7 +33,7 @@ const HELP_ROWS: &[(&str, &str)] = &[
     ("heal [<pr>] [--apply] [--all] [--playbook]", "Classify a red check by signature, apply the mechanical fix, push once. exit 0 nothing red, 1 escalations remain, 2 a run in flight, 3 wrong branch or dirty tree, 4 read error, 127 binary missing."),
     ("base-check [--base origin/main]", "Refuse a PR whose branch base is > 24h of main history behind origin/main (phantom-deletion guard). exit 0 fresh|bypass|fail-open, 3 stale, 4 unrelated histories. Bypass with FNO_PR_BASE_OK=stale-acknowledged."),
     ("base-lineage-check <pr>", "Refuse a merge into a base branch that no longer leads to the default branch. exit 0 ok|bypassed, 3 stale (retarget the PR), 4 unknown. Bypass with FNO_PR_BASE_LINEAGE_OK=stale-acknowledged."),
-    ("merge-result-check <pr>", "Compile the merge result of <pr> against its base: git merge-tree plus the repo-wide ruff + mypy step. exit 0 ok, 3 red, 4 unknown."),
+    ("merge-result-check <pr>", "Compile the merge result of <pr> against its base: git merge-tree, the preamble budget and ruff over the merged Python. exit 0 ok, 3 red, 4 unknown."),
     ("coverage-check <pr> [--recompute]", "The merge guard's coverage predicate for callers that cannot import it. exit 0 covered, 3 uncovered, 4 unanswered."),
     ("coverage-waive <pr> --reason R", "Record the attended operator waiver for ONE PR head, pinned to the live 40-hex head, so a push voids it. exit 0 recorded, 2 no reason, 3 refused provenance, 4 unreadable slug/head, 1 failed write."),
     ("review-hold <args>...", "Register, clear, or read the hold that says a review of this PR's head is RUNNING (check/acquire/release/metadata/round). Answered by the claim command's review-hold sub-token; flags pass through unchanged."),

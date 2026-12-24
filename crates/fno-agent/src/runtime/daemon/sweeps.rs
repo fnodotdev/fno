@@ -37,7 +37,7 @@ pub struct StaleSweepReport {
     pub outcome: String,
 }
 
-/// Parse the JSON object `fno agent stale-escalate --json` prints on stdout.
+/// Parse the JSON object `fno agent audit stale-escalate --json` prints on stdout.
 ///
 /// Returns `None` rather than a zeroed report when no readable object is
 /// present. A sweep that could not read its own output must not report

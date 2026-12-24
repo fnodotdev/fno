@@ -201,7 +201,7 @@ fn footnote_thread_takes_mail_an_answer_and_a_stop_over_acp_stdio() {
     assert_eq!(answer["id"], 90);
     assert_eq!(answer["result"]["outcome"]["optionId"], "reject_once");
 
-    // What `fno agent stop` sends a footnote row's pid group.
+    // What `fno agent session stop` sends a footnote row's pid group.
     // SAFETY: the host called setsid, so its pid is its group id.
     unsafe { libc::killpg(pid as libc::pid_t, libc::SIGINT) };
     let cancel = captured(&cap, "cancel.json");

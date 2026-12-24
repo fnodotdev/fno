@@ -704,7 +704,7 @@ pub(crate) fn verdict(inp: &Inputs, marks: &Marks, leg: &LegFacts) -> Verdict {
                     (inp.now - plist_mtime) as i64,
                     streak
                 ),
-                fix: Some("fno agent status".into()),
+                fix: Some("fno agent session status".into()),
                 bounce_pending: true,
                 ..base
             };
@@ -725,7 +725,7 @@ pub(crate) fn verdict(inp: &Inputs, marks: &Marks, leg: &LegFacts) -> Verdict {
                     (inp.now - plist_mtime) as i64,
                     broke_suffix(end)
                 ),
-                fix: Some("fno agent status".into()),
+                fix: Some("fno agent session status".into()),
                 ..base
             };
         }
@@ -751,7 +751,7 @@ pub(crate) fn verdict(inp: &Inputs, marks: &Marks, leg: &LegFacts) -> Verdict {
             format!("last tick {}s ago (> 2x interval {threshold}s)", age as i64)
         };
         let fix = if broke.is_some() {
-            "fno agent status"
+            "fno agent session status"
         } else {
             "fno do pr watch install"
         };
@@ -811,7 +811,7 @@ pub(crate) fn verdict(inp: &Inputs, marks: &Marks, leg: &LegFacts) -> Verdict {
         CutReport::Unhealthy { detail, pr_lane } => Verdict {
             word: "unhealthy".into(),
             detail,
-            fix: Some("fno agent status".into()),
+            fix: Some("fno agent session status".into()),
             pr_lane_cut: pr_lane,
             ..base
         },

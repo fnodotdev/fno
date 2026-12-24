@@ -6,7 +6,7 @@
 //! reason, last_activity_age_s, last_event_at, last_activity_basis,
 //! last_message, provider_refusal, session_id, observed_model,
 //! harness_title, suggestions`. The daemon answers truth from this module in
-//! process, from one cursor per transcript; no `fno agent truth` child ever
+//! process, from one cursor per transcript; no `fno agent fleet truth` child ever
 //! starts on that path.
 //!
 //! A cursor keeps a byte offset and a derived [`TailSummary`], never
@@ -1641,7 +1641,7 @@ fn sandbox_transcript(session: &TruthSession) -> Option<PathBuf> {
 
 /// The last `n` rendered turns of one session, oldest first, resolved the
 /// way a truth read resolves its handle. The lead check-in reads a quiet
-/// worker's last report here: a `fno agent peek` per worker cost a cold
+/// worker's last report here: a `fno agent session peek` per worker cost a cold
 /// interpreter and a full discovery sweep each.
 pub(crate) fn tail_texts(handle: &str, n: usize) -> Result<Vec<String>, String> {
     let rows = crate::state::load_registry(&crate::paths::AgentsHome::from_env().registry_json())

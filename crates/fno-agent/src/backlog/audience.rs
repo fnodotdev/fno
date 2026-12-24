@@ -9,8 +9,11 @@
 //! time. Where a decision binds our sessions is a different question,
 //! called reach (decision_index.rs).
 
+use crate::backlog::create_cli::why_text_refusal;
+use crate::backlog::question_intake::str_field;
 use crate::decision_index::SpecError;
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 
 const USAGE: &str = "--scope takes internal (this project's own operation), customers (every customer) or customer:<persona> (one persona)";
@@ -291,33 +294,180 @@ pub fn personas_in_scope(scope: &str) -> Vec<&str> {
 /// names that moment in the refusal. `Some(text)` refuses; the caller adds
 /// its own prefix (`refused:` for the doors, the command name for init).
 pub fn scoping_refusal(entry: &Value, stage: &str) -> Option<String> {
-    let id = crate::backlog::question_intake::str_field(entry, "id").unwrap_or("?");
-    let done = crate::backlog::question_intake::str_field(entry, "done_means")
-        .map(str::trim)
-        .unwrap_or("");
-    let audience = stored_audience(entry)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    let mut missing = Vec::new();
-    let mut fields = Vec::new();
-    if done.is_empty() {
-        missing.push("--done-means (the acceptance a merge check can read)");
-        fields.push("'done_means=<text>'");
-    }
-    if audience.is_empty() || audience == "audience?" {
-        missing.push("--audience (internal or customer:<persona>) and --why");
-        fields.push("audience=internal 'why=<reason for this audience>'");
-    } else if audience.split(',').any(|t| t.trim() == "customers")
-        && personas_in_scope(audience).is_empty()
-    {
-        missing.push("an existing persona and job for --audience customers, plus --why");
-        fields.push("'audience=customer:<persona>' 'job=<persona>/<job-slug>' 'why=<reason for this audience>'");
-    }
-    if missing.is_empty() {
+    let id = str_field(entry, "id").unwrap_or("?");
+    let gaps = scoping_gaps(entry);
+    if gaps.is_empty() {
         return None;
     }
+    let missing: Vec<&str> = gaps.iter().map(|gap| gap.needs).collect();
+    let fields: Vec<&str> = gaps.iter().map(|gap| gap.update).collect();
     Some(format!("{id} is not scoped: {stage} requires {}. Fill in the values and run\nfno backlog update {id} {}", missing.join(", "), fields.join(" ")))
+}
+
+/// One fact a row lacks before it is scoped: what the refusal asks for, and
+/// the `fno backlog update` words that supply it.
+struct ScopingGap {
+    needs: &'static str,
+    update: &'static str,
+}
+
+fn scoping_gaps(entry: &Value) -> Vec<ScopingGap> {
+    let audience = audience_text(entry);
+    let mut gaps = Vec::new();
+    if is_blank(entry, "done_means") {
+        gaps.push(ScopingGap {
+            needs: "--done-means (the acceptance a merge check can read)",
+            update: "'done_means=<text>'",
+        });
+    }
+    if is_undecided(audience) {
+        gaps.push(ScopingGap {
+            needs: "--audience (internal or customer:<persona>) and --why",
+            update: "audience=internal 'why=<reason for this audience>'",
+        });
+    } else if is_coarse(audience) {
+        gaps.push(ScopingGap {
+            needs: "an existing persona and job for --audience customers, plus --why",
+            update: "'audience=customer:<persona>' 'job=<persona>/<job-slug>' 'why=<reason for this audience>'",
+        });
+    }
+    gaps
+}
+
+fn audience_text(row: &Value) -> &str {
+    stored_audience(row)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+}
+
+fn is_blank(row: &Value, field: &str) -> bool {
+    str_field(row, field)
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty()
+}
+
+fn is_undecided(audience: &str) -> bool {
+    audience.is_empty() || audience == "audience?"
+}
+
+/// `customers` with no persona beside it: enough to file, not to scope.
+fn is_coarse(audience: &str) -> bool {
+    audience.split(',').any(|t| t.trim() == "customers") && personas_in_scope(audience).is_empty()
+}
+
+/// The scope facts a plan's frontmatter stages for the node it lands.
+/// `done-means` is the filing flag's spelling, and plans carry both.
+#[derive(Debug, Deserialize)]
+pub(crate) struct PlanScope {
+    audience: Option<String>,
+    why: Option<String>,
+    #[serde(alias = "done-means")]
+    done_means: Option<String>,
+}
+
+impl PlanScope {
+    /// Read the facts and hold each stated one to the filing door's rules. A
+    /// blank value reads as absent. `project_id` finds the persona file.
+    pub(crate) fn read(fm: &Map<String, Value>, project_id: &str) -> Result<Self, SpecError> {
+        let raw: Self = serde_json::from_value(Value::Object(fm.clone())).map_err(|e| {
+            SpecError(format!(
+                "audience, why and done_means are each one line of text: {e}"
+            ))
+        })?;
+        let stated = |value: Option<String>| {
+            value
+                .map(|text| text.trim().to_string())
+                .filter(|text| !text.is_empty())
+        };
+        let scope = Self {
+            audience: stated(raw.audience),
+            why: stated(raw.why),
+            done_means: stated(raw.done_means),
+        };
+        if scope.audience.is_some() {
+            parse_audience_flag(scope.audience.as_deref(), project_id, "audience:")?;
+        }
+        if let Some(message) = scope
+            .why
+            .as_deref()
+            .and_then(|why| why_text_refusal("why:", why))
+        {
+            return Err(SpecError(message.trim_start_matches("Error: ").to_string()));
+        }
+        Ok(scope)
+    }
+
+    /// The scoping gate for a plan that mints its own node. No node exists to
+    /// update yet, so the remedy is the plan. Every filing door needs a why,
+    /// so a missing one refuses here too.
+    pub(crate) fn mint_refusal(&self, plan_path: &str) -> Option<String> {
+        let row = json!({"audience": self.audience, "done_means": self.done_means});
+        let mut missing: Vec<&str> = scoping_gaps(&row).iter().map(|gap| gap.needs).collect();
+        if self.why.is_none() && !missing.iter().any(|needs| needs.contains("--why")) {
+            missing.push("--why (the goal behind the ask)");
+        }
+        (!missing.is_empty()).then(|| {
+            format!(
+                "{plan_path} is not scoped: intake requires {}. {PLAN_SCOPE_REMEDY}",
+                missing.join(", ")
+            )
+        })
+    }
+
+    /// Stage the facts on a node row. What the node already names stands: the
+    /// plan fills a gap, or names the persona behind a coarse audience.
+    pub(crate) fn stage(&self, row: &mut Value) {
+        let held = audience_text(row).to_string();
+        let blank_why = is_blank(row, "why");
+        let blank_done = is_blank(row, "done_means");
+        let Some(row) = row.as_object_mut() else {
+            return;
+        };
+        if let Some(audience) = &self.audience {
+            if *audience != held && (is_undecided(&held) || is_coarse(&held)) {
+                if !held.is_empty() {
+                    let why = self.why.as_deref();
+                    let why = why.unwrap_or("named by the plan's frontmatter");
+                    record_audience_change(row, &held, audience, why);
+                }
+                row.insert("audience".into(), json!(audience));
+            }
+        }
+        if let (true, Some(why)) = (blank_why, &self.why) {
+            row.insert("why".into(), json!(why));
+        }
+        if let (true, Some(done_means)) = (blank_done, &self.done_means) {
+            row.insert("done_means".into(), json!(done_means));
+        }
+    }
+}
+
+/// How an author scopes a plan that intake refused.
+pub(crate) const PLAN_SCOPE_REMEDY: &str =
+    "Set audience: (internal or customer:<persona>), why: and done_means: in the plan's frontmatter, then run intake again";
+
+/// Append one {from, to, at, by, why} entry to the row's audience history,
+/// so a customer change is never silent.
+pub(crate) fn record_audience_change(
+    row: &mut Map<String, Value>,
+    from: &str,
+    to: &str,
+    why: &str,
+) {
+    let now = crate::claims::now_ms();
+    let at = chrono::DateTime::from_timestamp(now / 1000, 0)
+        .map(|dt| dt.to_rfc3339())
+        .unwrap_or_default();
+    let by = crate::outstanding::session_id(&std::env::current_dir().unwrap_or_default())
+        .unwrap_or_else(|| "unknown".into());
+    let history = row
+        .entry("audience_history".to_string())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if let Some(entries) = history.as_array_mut() {
+        entries.push(json!({"from": from, "to": to, "at": at, "by": by, "why": why}));
+    }
 }
 
 /// The single scope term the board score uses: the highest-impact audience a

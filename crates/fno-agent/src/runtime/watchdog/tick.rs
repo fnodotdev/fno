@@ -3,7 +3,7 @@
 //! step reads the budget left first.
 
 use super::apply::outcome_event;
-use super::recoverable::{apply_recoverable, run_recoverable_sweep};
+use super::recoverable::{apply_recoverable_with, run_recoverable_sweep};
 use super::restart::{Kind, Want};
 use super::sweep::{
     breaker_part, emit_event, fresh_non_leave, last_events_signature,
@@ -14,9 +14,10 @@ use super::tail::{facts_from_entries, tail_facts, TAIL_RECORDS};
 use super::{finished_with_the_tree, Verdict, LEAVE, QUIET_AFTER_S, RECOVERABLE, STRANDED};
 use crate::backlog::worked::FleetRow;
 use serde_json::{json, Value};
-use std::cell::LazyCell;
+use std::cell::{Cell, LazyCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 /// A budget under the roster probe's measured cost buys a guaranteed timeout.
@@ -27,6 +28,14 @@ pub(crate) const START_FLOOR_S: f64 = 5.0;
 /// One Codex recovery scan's cost over a root.
 const RECOVERY_ROOT_FLOOR_S: f64 = 3.0;
 const RECOVERY_RECENCY_S: f64 = 24.0 * 3600.0;
+/// Codex sessions one pass may adopt. The rest wait for the next pass.
+const RECOVERY_ADOPT_CAP: usize = 3;
+/// The session lanes stop with this much of the pass left, so the report
+/// keeps its time whatever the roster read costs.
+const REPORT_FLOOR_S: f64 = 8.0;
+/// The report keeps working after its own deadline (a node lookup for each
+/// tree, then the publish), so that deadline stops short of the pass's.
+const REPORT_TAIL_S: f64 = 4.0;
 
 struct Clock {
     deadline: Instant,
@@ -235,8 +244,10 @@ fn codex_lane(clock: &Clock, now: f64, roots: &[PathBuf], fresh: &BTreeSet<Strin
         }
         scans.push(scan);
     }
+    let adopt_left = Cell::new(RECOVERY_ADOPT_CAP);
+    let registry = crate::paths::AgentsHome::shared_registry_json();
     for scan in &scans {
-        for item in apply_recoverable(scan) {
+        for item in apply_recoverable_with(scan, &registry, Some(&adopt_left)) {
             let outcome = item.get("outcome").and_then(Value::as_str).unwrap_or("");
             let session = item.get("session_id").and_then(Value::as_str).unwrap_or("");
             // A non-applied candidate is refound by every tick until it ages out;
@@ -457,26 +468,119 @@ fn run_leg(clock: &Clock) -> Value {
             roots.push(root);
         }
     }
-    // The report honors the deadline by leaving late roots unscanned: their
-    // dimensions read unknown, never clean.
-    let report_deadline = Instant::now() + Duration::from_secs_f64((clock.left() / 2.0).max(0.0));
-    let snapshot =
-        super::unfinished::build_report_with_deadline(&roots, now, Some(report_deadline));
-    let mail_to = crate::agents_config::config_lookup(&cwd(), &["recovery", "watchdog", "mail_to"])
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default();
-    let log = |line: &str| eprintln!("pr-watch: {line}");
-    super::unfinished::publish_report(&snapshot, "tick", now, &mail_to, Some(&log));
-    if clock.left() < ROSTER_FLOOR_S {
-        return json!({
-            "armed": true,
+    let lane_roots = roots.clone();
+    let done = pass(
+        clock,
+        Floors::LIVE,
+        move |lanes| sessions_leg(&lanes, now, &lane_roots),
+        |deadline| {
+            // The report honors the deadline by leaving late roots unscanned:
+            // their dimensions read unknown, never clean.
+            let snapshot =
+                super::unfinished::build_report_with_deadline(&roots, now, Some(deadline));
+            let mail_to =
+                crate::agents_config::config_lookup(&cwd(), &["recovery", "watchdog", "mail_to"])
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default();
+            let log = |line: &str| eprintln!("pr-watch: {line}");
+            super::unfinished::publish_report(&snapshot, "tick", now, &mail_to, Some(&log));
+            snapshot
+        },
+    );
+    leg_answer(done)
+}
+
+/// The time rules of one pass. Seconds, so a test can shrink them.
+#[derive(Clone, Copy)]
+struct Floors {
+    roster: f64,
+    report: f64,
+    tail: f64,
+}
+
+impl Floors {
+    const LIVE: Floors = Floors {
+        roster: ROSTER_FLOOR_S,
+        report: REPORT_FLOOR_S,
+        tail: REPORT_TAIL_S,
+    };
+}
+
+struct Pass<R> {
+    sessions: Value,
+    report: R,
+    sessions_s: f64,
+    report_s: f64,
+}
+
+/// The session lanes first, on their own clock that stops `report` short of the
+/// pass, then the report with the rest. The lanes act on live sessions; the
+/// report is a slow scan that resumes where it stopped. The lanes run on a
+/// thread, so a roster read that hangs past their clock costs the report
+/// nothing: the pass moves on, and the thread ends with the process.
+fn pass<R>(
+    clock: &Clock,
+    floors: Floors,
+    sessions: impl FnOnce(Clock) -> Value + Send + 'static,
+    report: impl FnOnce(Instant) -> R,
+) -> Pass<R> {
+    let started = Instant::now();
+    let lanes = Clock {
+        deadline: clock
+            .deadline
+            .checked_sub(Duration::from_secs_f64(floors.report))
+            .unwrap_or(started),
+    };
+    let sessions = if lanes.left() < floors.roster {
+        json!({
             "skip_reason": "budget_spent",
             "detail": format!(
-                "{:.1}s left, under the {ROSTER_FLOOR_S:.0}s a roster probe costs",
-                clock.left()
+                "{:.1}s left for the session lanes, under the {:.0}s a roster probe costs",
+                lanes.left(),
+                floors.roster
             ),
+        })
+    } else {
+        let wait = Duration::from_secs_f64(lanes.left());
+        let (send, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // The pass may have moved on; then nobody reads this answer.
+            drop(send.send(sessions(lanes)));
         });
+        match answer.recv_timeout(wait) {
+            Ok(answer) => answer,
+            Err(RecvTimeoutError::Timeout) => json!({
+                "skip_reason": "budget_spent",
+                "detail": format!(
+                    "the session lanes did not finish in {:.1}s",
+                    wait.as_secs_f64()
+                ),
+            }),
+            // The thread panicked: a fault, not a spent budget.
+            Err(RecvTimeoutError::Disconnected) => json!({
+                "skip_reason": "sweep_failed",
+                "detail": "the session lanes stopped without an answer",
+            }),
+        }
+    };
+    let sessions_s = started.elapsed().as_secs_f64();
+    let report_started = Instant::now();
+    let deadline = clock
+        .deadline
+        .checked_sub(Duration::from_secs_f64(floors.tail))
+        .filter(|at| *at > report_started)
+        .unwrap_or(report_started);
+    let report = report(deadline);
+    Pass {
+        sessions,
+        report,
+        sessions_s,
+        report_s: report_started.elapsed().as_secs_f64(),
     }
+}
+
+/// The roster, the provider outages and the wake lanes, under the lanes' clock.
+fn sessions_leg(clock: &Clock, now: f64, roots: &[PathBuf]) -> Value {
     // Measured once per tick, in both modes: a breaker must be visible from a
     // plain report tick.
     let (rows, _warnings) = super::sweep::fleet_rows();
@@ -522,28 +626,28 @@ fn run_leg(clock: &Clock) -> Value {
     );
     let wake = wake_armed();
     let (acted, results) = if wake {
-        wake_mode(clock, now, &roots, &outages, &rows, &entries)
+        wake_mode(clock, now, roots, &outages, &rows, &entries)
     } else {
         (0, Vec::new())
     };
-    leg_payload(wake, acted, &results, &snapshot)
-}
-
-/// The leg's answer row: the acted counts beside the unfinished-report
-/// counts and the recovery-lane outcome split.
-fn leg_payload(
-    wake: bool,
-    acted: i64,
-    results: &[Value],
-    snapshot: &super::unfinished::Snapshot,
-) -> Value {
     let count_outcome = |word: &str| {
         results
             .iter()
             .filter(|i| i.get("outcome").and_then(Value::as_str) == Some(word))
             .count()
     };
-    let payload = super::unfinished::snapshot_payload(snapshot);
+    json!({
+        "wake_armed": wake,
+        "acted": acted,
+        "recoverable_applied": count_outcome("applied"),
+        "recoverable_remaining": count_outcome("deferred"),
+    })
+}
+
+/// The leg's answer row: the lanes' answer beside the unfinished-report counts
+/// and the time each part took.
+fn leg_answer(done: Pass<super::unfinished::Snapshot>) -> Value {
+    let payload = super::unfinished::snapshot_payload(&done.report);
     let counts: Vec<String> = payload
         .get("counts")
         .and_then(Value::as_object)
@@ -552,14 +656,21 @@ fn leg_payload(
         .filter(|(_, v)| !v.is_null())
         .map(|(k, v)| format!("{k}={v}"))
         .collect();
-    json!({
-        "armed": true,
-        "wake_armed": wake,
-        "acted": acted,
-        "counts": counts.join(" "),
-        "recoverable_applied": count_outcome("applied"),
-        "recoverable_remaining": count_outcome("deferred"),
-    })
+    let steps = format!(
+        "sessions={:.1}s report={:.1}s",
+        done.sessions_s, done.report_s
+    );
+    let mut answer = match done.sessions {
+        Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+    };
+    if let Some(Value::String(detail)) = answer.get_mut("detail") {
+        detail.push_str(&format!("; {steps}"));
+    }
+    answer.insert("armed".into(), json!(true));
+    answer.insert("counts".into(), json!(counts.join(" ")));
+    answer.insert("steps".into(), json!(steps));
+    Value::Object(answer)
 }
 
 /// `census watchdog-fleet`: the roster the claim readers index by node. The
@@ -663,3 +774,7 @@ fn harness_for_session(session_id: &str) -> String {
         .filter(|h| !h.is_empty())
         .unwrap_or_else(|| "claude".to_string())
 }
+
+#[cfg(test)]
+#[path = "tick_tests.rs"]
+mod tests;

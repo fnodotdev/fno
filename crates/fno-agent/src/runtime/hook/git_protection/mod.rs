@@ -326,7 +326,7 @@ impl Probes for RealProbes {
                 };
                 eprintln!(
                     "[fno closure trailer] could not read branch node ids ({cause}); \
-                     run fno doctor update --rust"
+                     run fno update --rust"
                 );
                 Vec::new()
             }

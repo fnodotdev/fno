@@ -656,7 +656,7 @@ fn refusal(context: &str, reason: &str, sock: &Path) -> KillOutcome {
         path: KillPath::Unrecoverable,
         note: format!(
             "fno: {context}\nfno: {reason}\n     next: kill -9 $(lsof -t -U {}) 2>/dev/null; \
-             rm -f {rm}\n     then: fno doctor update && fno agent restart && fno",
+             rm -f {rm}\n     then: fno update && fno restart && fno",
             fno_agent::client_commands::shlex_quote(&sock.to_string_lossy()),
         ),
     }
@@ -1691,7 +1691,7 @@ pub const EXIT_NO_SERVER: i32 = 24; // thread: no live mux server to drive
 
 /// The shared exit-17 line for a paneless row: the peek route every
 /// paneless row has, plus the drive route when the row's tier is Drive (an
-/// attach id on a live row - `fno agent attach` opens the dedicated thread
+/// attach id on a live row - `fno agent session attach` opens the dedicated thread
 /// pane). One builder so `where`, `view`, and `focus` cannot drift into
 /// saying different things about the same row. The absence of a pane is not
 /// evidence of headlessness and not evidence of death; the line that reports
@@ -1712,13 +1712,13 @@ fn paneless_route_hint(command: &str, row: &crate::agents_view::RegistryAgent) -
         // its own (agents_view.rs's own doc comment on attach_id) - an
         // exited Drive-tier row falls through to the plain follow hint.
         crate::proto::Reach::Drive if !row.exited => format!(
-            "{command}: {name} hosts no live pane (fno_id_state: {state}); follow it with: fno agent session peek {name} --follow, or drive it: fno agent attach {name}"
+            "{command}: {name} hosts no live pane (fno_id_state: {state}); follow it with: fno agent session peek {name} --follow, or drive it: fno agent session attach {name}"
         ),
         // Locate never has a transcript reader (that's the whole reason it's
         // Locate, not Follow) - a peek --follow hint here is a route
         // guaranteed to fail. Point at the one route that actually works.
         crate::proto::Reach::Locate => format!(
-            "{command}: {name} hosts no live pane (fno_id_state: {state}); open it with: fno agent attach {name}"
+            "{command}: {name} hosts no live pane (fno_id_state: {state}); open it with: fno agent session attach {name}"
         ),
         _ => format!(
             "{command}: {name} hosts no live pane (fno_id_state: {state}); follow it with: fno agent session peek {name} --follow"
@@ -1927,6 +1927,8 @@ pub enum PaneCmd {
         hand_off_to: Option<String>,
         expected_child_pid: Option<u32>,
     },
+    /// A pane, its child's pid, and the pane that takes its seat.
+    Replace(u64, u32, u64),
     Claim {
         pane: u64,
         pid: u32,
@@ -3441,14 +3443,11 @@ pub(crate) fn dispatch(session: &str, sock: &Path, json: bool, cmd: PaneCmd) -> 
             hand_off_to,
             expected_child_pid,
         } => (
-            match expected_child_pid {
-                Some(expected_child_pid) => ControlCommand::PaneKillChecked {
-                    pane,
-                    expected_child_pid,
-                    hand_off_to,
-                },
-                None => ControlCommand::PaneKill { pane, hand_off_to },
-            },
+            pane_args::kill_command(pane, hand_off_to, expected_child_pid),
+            CONTROL_TIMEOUT,
+        ),
+        PaneCmd::Replace(pane, child, with) => (
+            pane_args::replace_command(pane, child, with),
             CONTROL_TIMEOUT,
         ),
         PaneCmd::Claim { pane, pid } => (
@@ -5433,7 +5432,7 @@ mod tests {
         );
         let dnd = ServerMsg::Err {
             code: err_code::TARGET_DND,
-            msg: "target is DND; use fno agent mail send to queue durable".into(),
+            msg: "target is DND; use fno mail send to queue durable".into(),
         };
         assert_eq!(render_reply(dnd, false, false, None), EXIT_TARGET_DND);
         let identity = ServerMsg::Err {

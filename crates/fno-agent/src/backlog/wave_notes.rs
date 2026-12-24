@@ -12,11 +12,11 @@ use std::path::Path;
 /// out of it: nobody triaged them, so they read as a report behind `--all`.
 const WATCH_FROM: &str = "2026-11-01";
 
-const LIST_COMMAND: &str = "fno backlog list wave-notes";
+const LIST_COMMAND: &str = "fno backlog wave-notes";
 const DISPOSE_USAGE: &str =
-    "fno backlog note dispose <host> <note-ts> (--absorbed <pr> | --refiled <node>)";
+    "fno backlog wave-dispose <host> <note-ts> (--absorbed <pr> | --refiled <node>)";
 
-const LIST_HELP: &str = "Usage: fno backlog list wave-notes [--all] [--json]
+const LIST_HELP: &str = "Usage: fno backlog wave-notes [--all] [--json]
 
   List wave notes on closed hosts that no PR or node has taken.
 
@@ -27,13 +27,13 @@ Options:
 ";
 
 const DISPOSE_HELP: &str =
-    "Usage: fno backlog note dispose HOST NOTE_TS (--absorbed PR | --refiled NODE)
+    "Usage: fno backlog wave-dispose HOST NOTE_TS (--absorbed PR | --refiled NODE)
 
   Record where one wave note went. The note stays on its host.
 
 Arguments:
   HOST     The exact id of the node that holds the note.
-  NOTE_TS  The note's ts, as `fno backlog list wave-notes` prints it.
+  NOTE_TS  The note's ts, as `fno backlog wave-notes` prints it.
 
 Options:
   --absorbed PR    A merged PR handled the finding. PR is its number.
@@ -188,7 +188,7 @@ fn dispose(rows: &mut [Value], host: &str, ts: &str, taken: &Taken) -> Result<()
     Ok(())
 }
 
-/// `fno backlog list wave-notes`. Exits: 0 answered, 1 unreadable graph.
+/// `fno backlog wave-notes`. Exits: 0 answered, 1 unreadable graph.
 pub fn run_list(tail: &[String]) -> i32 {
     if tail.iter().any(|a| a == "--help" || a == "-h") {
         print!("{LIST_HELP}");
@@ -271,7 +271,7 @@ fn parse_dispose(tail: &[String]) -> Result<(String, String, Taken), String> {
     Ok((host, ts, taken))
 }
 
-/// `fno backlog note dispose`. Exits: 0 recorded, 1 refused or store error,
+/// `fno backlog wave-dispose`. Exits: 0 recorded, 1 refused or store error,
 /// 2 usage.
 pub fn run_dispose(tail: &[String]) -> i32 {
     if tail.iter().any(|a| a == "--help" || a == "-h") {

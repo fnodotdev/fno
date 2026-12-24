@@ -1,5 +1,5 @@
 //! One cached decisions read per process, answering the merge gate's
-//! repeated `fno backlog decisions` argv in process.
+//! repeated `fno inbox decisions` argv in process.
 //!
 //! Every spawned CLI re-read the whole decision store and, for a subject
 //! that is no wellformed node id (`pr-hold:`, `merge-grant:`, waiver
@@ -36,7 +36,7 @@ struct Query<'a> {
 
 fn parse_query(args: &[String]) -> Option<Query<'_>> {
     if args.len() < 2
-        || args.first().map(String::as_str) != Some("backlog")
+        || args.first().map(String::as_str) != Some("inbox")
         || args.get(1).map(String::as_str) != Some("decisions")
     {
         return None;

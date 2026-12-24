@@ -270,7 +270,7 @@ fn check_receipt(text: &str, exit: i32) -> Result<u64, String> {
         if exit != 0 {
             format!(
                 "board-render exited {exit} with an unreadable receipt; the installed \
-                 fno may predate the public board render; run `fno doctor update --rust`"
+                 fno may predate the public board render; run `fno update --rust`"
             )
         } else {
             format!(

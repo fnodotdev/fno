@@ -212,11 +212,11 @@ pub use runtime::{
 };
 pub(crate) use runtime::{
     adopt_carry, adopt_identity, agents_event, attended, cargo_builds, cargo_orphans,
-    claude_restart_watch, codex_approval, fnod, fnod_tags, footprint_cache, keeper_revival,
-    lead_checkin_batch, lead_checkin_beat_budget, lead_checkin_pick, ledger_register,
-    ledger_workers, opencode_permission, park_sweep, prompt_wait, reap_evidence, relaunch_flags,
-    resume_reroute, resume_route, retired_lead, served_liveness, session_receipt, shot_save,
-    thread_dialog, thread_permission,
+    claude_restart_watch, codex_approval, codex_restart_watch, fnod, fnod_tags, footprint_cache,
+    keeper_revival, lead_checkin_batch, lead_checkin_beat_budget, lead_checkin_pick,
+    ledger_register, ledger_workers, opencode_permission, park_sweep, prompt_wait, reap_evidence,
+    relaunch_flags, resume_reroute, resume_route, retired_lead, served_liveness, session_receipt,
+    shot_save, thread_dialog, thread_permission,
 };
 use runtime::{
     agent_lock, boot_revival, codex_thread_entry, repo_identity, state_layout_class,
@@ -1353,7 +1353,7 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     "agent_late_bind_failed",
     // Dead-row GC (daemon/reap-command-emitted): a terminal, past-grace,
     // clean agent-view row was removed from the registry by the GC sweep or
-    // `fno agent reap`. Distinct from `agent_orphan_reaped` (which flips a
+    // `fno agent registry reap`. Distinct from `agent_orphan_reaped` (which flips a
     // live-but-unowned PID to exited); this REMOVES the row entirely.
     "agent_row_reaped",
     // One row per daemon retire tick that held rows: every held id
@@ -1389,7 +1389,7 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     // so a quiet repo cannot be mistaken for a sweep that never ran.
     "worktree_sweep",
     "index_lock_sweep",
-    // Stale-question reconcile (daemon-emitted): `fno agent stale-escalate`
+    // Stale-question reconcile (daemon-emitted): `fno agent audit stale-escalate`
     // ran on its 6h floor and reconciled the lane's fleet tasks (the former
     // [watchdog-stale:*] operator question) to the measured fleet through
     // the Rust fleet-task door. Report-only: a lead reads open tasks on the
@@ -1548,7 +1548,7 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     // A team whose holder session is proven dead left its territory: the
     // dead-team sweep journals the vacate with cause holder_dead, the
     // death evidence, and the inheritor (team_reap.rs; the daemon retire
-    // arm and `fno agent reap`). Python's attended `lead done` emits the
+    // arm and `fno agent registry reap`). Python's attended `lead done` emits the
     // same kind through the shared emitter.
     "agent_team_vacated",
     // The retire arm held its vacates and row reaps: this boot's revival
@@ -1563,7 +1563,7 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     "agent_role_vacated",
     // A succession reverted: the reap sweep restored the predecessor's
     // session after a successor died unbound past the window (team_reap.rs;
-    // the daemon retire arm and `fno agent reap`).
+    // the daemon retire arm and `fno agent registry reap`).
     "team_succession_reverted",
     // The succession transaction (succession_txn.rs): announce (plus its
     // failed row), transfer, verify, release (plus the unproven row), and

@@ -153,7 +153,7 @@ pub(crate) fn run(home: &AgentsHome, entry: &Value, ask: Ask<'_>) -> i32 {
         Ok(checked) => checked,
         Err(Refusal::Said(code)) => return code,
         Err(Refusal::Line(line)) => {
-            eprintln!("fno agent resume: {line}");
+            eprintln!("fno agent session resume: {line}");
             return 13;
         }
     };
@@ -165,7 +165,7 @@ pub(crate) fn run(home: &AgentsHome, entry: &Value, ask: Ask<'_>) -> i32 {
         }
         Some(_) => {
             eprintln!(
-                "fno agent resume: the message was NOT delivered: {name} is not confirmed on {}",
+                "fno agent session resume: the message was NOT delivered: {name} is not confirmed on {}",
                 step.route
             );
             code
@@ -290,7 +290,7 @@ fn registry_row(home: &AgentsHome, session_id: &str) -> Result<RegistryEntry, Re
         .ok_or_else(|| {
             Refusal::Line(format!(
                 "resume --route: no registry row answers session {session_id}; registry {} \
-                 holds {count} row(s); adopt it first (fno agent adopt)",
+                 holds {count} row(s); adopt it first (fno agent registry adopt)",
                 path.display()
             ))
         })
@@ -345,7 +345,7 @@ fn pass_gates(
         return Err(Refusal::Said(resume_gate::gone_cwd_refusal(cwd, ask.name)));
     }
     if !crate::client_commands::which_on_path("claude") {
-        eprintln!("fno agent resume: claude CLI not on PATH");
+        eprintln!("fno agent session resume: claude CLI not on PATH");
         return Err(Refusal::Said(14));
     }
     crate::pane_relaunch::mesh_identity_assignments(&row.name, "claude", row.node.as_deref())
@@ -489,7 +489,7 @@ fn carry_out(home: &AgentsHome, step: &Move) -> i32 {
         // The process can still leave, so this is no way back and no move.
         Err(why @ StepError::StillHeld(_)) => {
             eprintln!(
-                "fno agent resume: {name} did not move to {}: {why}. Its row is unchanged. \
+                "fno agent session resume: {name} did not move to {}: {why}. Its row is unchanged. \
                  If the process leaves later, bring it back with: fno agent session resume {name}",
                 step.route,
                 name = step.name
@@ -509,7 +509,7 @@ fn carry_out(home: &AgentsHome, step: &Move) -> i32 {
         return came_up_late(step);
     }
     if let Err(e) = write_row(home, step, &step.was) {
-        eprintln!("fno agent resume: {e}");
+        eprintln!("fno agent session resume: {e}");
     }
     bring_back(home, step, &StepError::Launch(code), OldJob::Gone)
 }
@@ -518,7 +518,7 @@ fn carry_out(home: &AgentsHome, step: &Move) -> i32 {
 /// the new launch, and the row names its route.
 fn came_up_late(step: &Move) -> i32 {
     eprintln!(
-        "fno agent resume: {} runs on {}, but the start was not confirmed; look at it before \
+        "fno agent session resume: {} runs on {}, but the start was not confirmed; look at it before \
          the next resume",
         step.name, step.route
     );
@@ -531,12 +531,12 @@ fn bring_back(home: &AgentsHome, step: &Move, why: &StepError, old: OldJob) -> i
     let name = &step.name;
     if old == OldJob::Gone && is_up(step) {
         if let Err(e) = write_row(home, step, &step.now) {
-            eprintln!("fno agent resume: {e}; the row does not name the route it runs on");
+            eprintln!("fno agent session resume: {e}; the row does not name the route it runs on");
         }
         return came_up_late(step);
     }
     eprintln!(
-        "fno agent resume: {name} did not move to {}: {why}. Bringing it back on its old route",
+        "fno agent session resume: {name} did not move to {}: {why}. Bringing it back on its old route",
         step.route
     );
     // A listing that cannot be read is no proof that the job is off it.
@@ -557,11 +557,11 @@ fn bring_back(home: &AgentsHome, step: &Move, why: &StepError, old: OldJob) -> i
                 // saved flags are the new route's, and a resume beside it would
                 // start a copy.
                 if let Err(e) = step.job.act("stop") {
-                    eprintln!("fno agent resume: stop of the failed launch: {e}");
+                    eprintln!("fno agent session resume: stop of the failed launch: {e}");
                 }
                 if let Err(e) = step.job.remove() {
                     eprintln!(
-                        "fno agent resume: {name} is STOPPED: it was not moved, and the job of \
+                        "fno agent session resume: {name} is STOPPED: it was not moved, and the job of \
                          the failed launch could not be removed ({e}). A plain resume cannot \
                          start beside it. This removes it and starts the old route: {}",
                         old_route_line(step)
@@ -576,13 +576,13 @@ fn bring_back(home: &AgentsHome, step: &Move, why: &StepError, old: OldJob) -> i
     };
     if back || is_up(step) {
         eprintln!(
-            "fno agent resume: {name} is back on its old route. It was not moved. {}",
+            "fno agent session resume: {name} is back on its old route. It was not moved. {}",
             row_says(home, step)
         );
         return BACK_ON_OLD_ROUTE_EXIT;
     }
     eprintln!(
-        "fno agent resume: {name} is STOPPED: it was not moved, and the way back failed too. {}",
+        "fno agent session resume: {name} is STOPPED: it was not moved, and the way back failed too. {}",
         row_says(home, step)
     );
     LEFT_STOPPED_EXIT
@@ -688,7 +688,10 @@ fn remove_old_route_files(home: &AgentsHome, step: &Move) {
     };
     for path in unnamed_route_files(dir, &step.session_id, &named) {
         if let Err(e) = std::fs::remove_file(&path) {
-            eprintln!("fno agent resume: old route file {}: {e}", path.display());
+            eprintln!(
+                "fno agent session resume: old route file {}: {e}",
+                path.display()
+            );
         }
     }
 }

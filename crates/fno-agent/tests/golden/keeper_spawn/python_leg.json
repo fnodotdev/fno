@@ -54,7 +54,7 @@
       "once_and_headless_together": null,
       "once_refusal": "--once is not supported on the grok thread lane (it is persistent); grok's headless one-shot is unmeasured",
       "ready_marker": "Shift+Tab:mode",
-      "resume_refusal": "is not supported on the grok thread lane yet; the keeper row resumes by name (fno agent ask/resume <name>). Refusing rather than spawning a fresh session."
+      "resume_refusal": "is not supported on the grok thread lane yet; the keeper row resumes by name (fno mail ask/resume <name>). Refusing rather than spawning a fresh session."
     }
   },
   "pi": {
@@ -78,7 +78,7 @@
       "once_and_headless_together": null,
       "once_refusal": "--once is not supported on the pi thread lane (it is persistent); its one-shot lane is --substrate headless",
       "ready_marker": "(sub)",
-      "resume_refusal": "is not supported on the pi thread lane yet; the keeper row resumes by name (fno agent ask/resume <name>). Refusing rather than silently spawning a fresh session."
+      "resume_refusal": "is not supported on the pi thread lane yet; the keeper row resumes by name (fno mail ask/resume <name>). Refusing rather than silently spawning a fresh session."
     }
   },
   "receipt_fields": [

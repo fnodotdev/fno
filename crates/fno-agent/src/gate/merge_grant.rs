@@ -443,7 +443,7 @@ pub fn parse_head_grant_subject(subject: &str) -> Option<(String, i64, String)> 
 /// one remedy a per-run refusal names.
 pub fn attended_grant_command(repo_slug: &str, pr: i64, head: &str) -> String {
     format!(
-        "fno backlog decide '{}' '{}' --authority operator",
+        "fno inbox decide '{}' '{}' --authority operator",
         head_grant_subject(repo_slug, pr, head),
         MERGE_GRANT_DECISION
     )
@@ -485,7 +485,7 @@ pub enum HeadGrant {
     Unreadable(String),
 }
 
-/// The rows that may carry the user's merge grant, over one `fno backlog
+/// The rows that may carry the user's merge grant, over one `fno inbox
 /// decisions --json` payload; `None` when the payload carries no `decisions`
 /// array (a shape the CLI never emits). A row qualifies when
 /// `decision_index::is_user_ruling` holds: an operator row, or a

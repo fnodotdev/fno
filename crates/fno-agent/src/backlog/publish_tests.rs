@@ -58,7 +58,7 @@ fn the_receipt_check_fails_closed() {
     let err = check_receipt(r#"{"failed":[{"path":"/x","error":"boom"}]}"#, 0).unwrap_err();
     assert!(err.contains("boom"), "{err}");
     let err = check_receipt("not json", 2).unwrap_err();
-    assert!(err.contains("fno doctor update --rust"), "{err}");
+    assert!(err.contains("fno update --rust"), "{err}");
     let err = check_receipt(r#"{"written":[]}"#, 0).unwrap_err();
     assert!(err.contains("wrote nothing"), "{err}");
 }

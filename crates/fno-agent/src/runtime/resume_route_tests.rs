@@ -33,7 +33,7 @@ fn refuses_unsupported_and_keeper_thread_routes_with_contract_details() {
             "o-session",
             &contract
         ),
-        ResumeRoute::Refused(format!("fno agent resume: o: {refusal}"))
+        ResumeRoute::Refused(format!("fno agent session resume: o: {refusal}"))
     );
 
     // agy carries resume_session_id: the route is the revival.
@@ -102,7 +102,7 @@ fn missing_nonthread_terminal_and_unknown_harness_refuse_with_actionable_lines()
                 "o-session",
                 &contract
             ),
-            ResumeRoute::Refused("fno agent resume: o: the opencode resume form is a terminal program and this caller has no terminal; run fno agent resume o from a terminal".to_string())
+            ResumeRoute::Refused("fno agent session resume: o: the opencode resume form is a terminal program and this caller has no terminal; run fno agent session resume o from a terminal".to_string())
         );
     assert_eq!(
         resume_route("claude", None, false, false, "c", "c-session", &contract),
@@ -112,7 +112,7 @@ fn missing_nonthread_terminal_and_unknown_harness_refuse_with_actionable_lines()
     assert_eq!(
         resume_route("unknown", None, false, false, "u", "u-session", &contract),
         ResumeRoute::Refused(
-            "fno agent resume: harness 'unknown' resume not supported by this fno version."
+            "fno agent session resume: harness 'unknown' resume not supported by this fno version."
                 .to_string()
         )
     );

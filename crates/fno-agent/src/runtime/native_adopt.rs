@@ -223,7 +223,7 @@ fn stamp_request(entry: &mut RegistryEntry, r: &crate::launch_record::Record) {
 /// still inside its grace window, names the session and no launch record
 /// newer than that retirement relaunched it. The report then mints no fleet row:
 /// a reaped worker's own Stop hook reports after the sweep, and minting
-/// there put every reaped row straight back. `fno agent adopt` is the door
+/// there put every reaped row straight back. `fno agent registry adopt` is the door
 /// back for a reaped session; it reads the receipt on purpose.
 pub(crate) fn retired_session(
     home: &crate::paths::AgentsHome,

@@ -63,7 +63,7 @@ impl Shell for Fake {
             .borrow_mut()
             .push(format!("{program} {}", args.join(" ")));
         let stdout = match program {
-            "fno" if args.first().map(String::as_str) == Some("agents") => self.rows_json.clone(),
+            "fno" if args.first().map(String::as_str) == Some("agent") => self.rows_json.clone(),
             "git" if args.iter().any(|a| a == "--show-toplevel") => "/work/tree\n".into(),
             "git" if args.iter().any(|a| a == "--abbrev-ref") => "feature/x\n".into(),
             "git" if args.iter().any(|a| a == "--porcelain") => " M file\n".into(),
@@ -323,7 +323,7 @@ fn the_cutover_registers_resumes_and_retires_by_name() {
     );
     assert_eq!(
         cutover::retire_cmd(&p).args,
-        ["agents", "session", "rm", "w1", "--force"]
+        ["agent", "session", "rm", "w1", "--force"]
     );
 }
 

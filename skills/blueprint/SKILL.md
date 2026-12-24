@@ -28,7 +28,7 @@ Read the argument left to right: an optional leading `subagent` token (stripped 
 
 1. Run `fno backlog session open <node> --json`. A nonzero exit is the answer. Relay the refusal line and launch nothing. Exit 0 with `status: joined` means a claim this session owns already holds the node: plan under it. A `spawn-handover:` holder is the spawn's claim, and steps 4 and 5 read it back and release it. A `target-session:` holder is this session's own target claim. The target run keeps it after the close. Step 4 reads only the session row, and step 5 never releases it.
 2. For several nodes at once, run `fno config assert-subagent-budget --width <n>` first. A refusal means one at a time.
-3. Launch one subagent with the Agent tool and `subagent_type: fno:architect`. Its whole prompt is: `Use the Skill tool to run fno:blueprint with args "<node>". Follow the skill to its end, including the blueprint close and its readback. Do not edit source files. Report the plan path and the readback line.` Add nothing to it. The architect definition (`agents/architect.md`) carries the planner stance and writes the plan file itself. When the Agent tool refuses the type, the plugin install predates it: take step 5's release path. Then run `fno doctor update`. Never relaunch without the type. A spawned blueprint names the same agent with `--agent fno:architect` on the spawn command. A codex session selects it with `spawn_agent` and `agent_type: architect`. A rule typed into a prompt is the drift this token removes. A node-specific constraint goes on the node with `fno backlog update <node> 'dispatch_brief+=...'`, where step 2a reads it.
+3. Launch one subagent with the Agent tool and `subagent_type: fno:architect`. Its whole prompt is: `Use the Skill tool to run fno:blueprint with args "<node>". Follow the skill to its end, including the blueprint close and its readback. Do not edit source files. Report the plan path and the readback line.` Add nothing to it. The architect definition (`agents/architect.md`) carries the planner stance and writes the plan file itself. When the Agent tool refuses the type, the plugin install predates it: take step 5's release path. Then run `fno update`. Never relaunch without the type. A spawned blueprint names the same agent with `--agent fno:architect` on the spawn command. A codex session selects it with `spawn_agent` and `agent_type: architect`. A rule typed into a prompt is the drift this token removes. A node-specific constraint goes on the node with `fno backlog update <node> 'dispatch_brief+=...'`, where step 2a reads it.
 4. When it returns, and right after you stop it with TaskStop, read back two positive markers. `fno backlog get <node>` holds a `blueprint` session row with this session's id and an `ended_at`. `fno agent claim status node:<node> --json` no longer names the holder step 1's receipt printed. Skip this second marker for a `target-session:` holder, which stays held. When both markers pass and step 1's holder was a `blueprint-session:` claim, hand the plan to a build worker in the same turn. Run `fno agent spawn "/fno:target <node>"` with no `--name` and no `--model`, so `agents.profiles.target` picks the cheap lane. A spawn-gate refusal ends the step: the check-in's `plan-ready` line retries it next beat. Never spawn for a `target-session:` holder: that target run executes the plan itself.
 5. When either marker is missing, the subagent did not finish. Never release a `target-session:` holder: report the failure and stop. A stopped subagent never returns, so the stop is the trigger. The release names this session's own id, which the caller always has. It is holder-scoped: each planner holds a different `node:` key, so the parent never frees a sibling planner's node. Run `fno agent claim release node:<node> --holder <the holder step 1's receipt printed> --rollback-do` and report the failure. The failure release removes the execute row the acquire opened. The default fill records a completion, and nothing completed.
 
@@ -93,7 +93,7 @@ A batched dispatch can run this skill up to three times in sequence. Each run st
 An amend is not a rewrite. Skip discovery, the five questions, answerer enumeration, the design step, the code index audit, the collision check and intake. They ran at write time. One seated worker spent 48 minutes on an amend that re-ran them before its first source edit. A ruling that adds a route or an unknown is not an amend: re-run step 2e for that part.
 
 1. A seat order that says "build wave one, then re-blueprint" means the first source edit comes first. Make it, then amend between waves. A seated worker never amends before its first edit.
-2. Read the live rulings once: `fno backlog decisions <node> --state live --json`. Add every missing `decisions_acknowledged` entry in one edit. Change only the tasks a ruling names.
+2. Read the live rulings once: `fno inbox decisions <node> --state live --json`. Add every missing `decisions_acknowledged` entry in one edit. Change only the tasks a ruling names.
 3. Validate once: `bash "${SKILL_DIR}/scripts/validate-plan.sh" "$PLAN_PATH"`. Fix everything that one output names, then validate one more time. A third run is a blocker, not a retry.
 4. A validator line that starts with `STOP`, or a timeout, ends the amend. Name the blocker in one `<help>` or mail your lead. Do not run the validator again.
 5. Hand the plan to `/fno:execute` or `/fno:target` in the same turn. The plan stays `status: ready`. If you changed the Execution Strategy, run `--finalize`. Otherwise skip it.
@@ -173,7 +173,7 @@ Then read what already moves on the same files. Run `fno backlog collisions prs 
    - **absorb** - the other node is a wave of THIS deliverable. Record its id and a reason a later reader can check. After intake (3b), run `fno backlog supersede <this-node> --replaces <other> --cause "<inherited-cause>" --surface <repo-relative-path> --reason "<why>" --covers "<how-it-covers>"`. The door requires `--cause`, `--surface` and `--reason`, plus `--covers` or `--leftover <id>`. The old row stays active until a merged PR covers every declared surface, which is what `--surface` is for. Record the reversal (`fno backlog unsupersede <other>`) in the block.
    - **append** - THIS node's content belongs on the OTHER node. Record the id and reason, write no second plan, and stop. The validator rejects an append outcome inside a written plan, because the file contradicts the decision. The content reaches the other node through its own channel (`fno backlog update <other> details=...`).
    - **proceed_alone** - record every id considered under `proceed_alone_against:` with the reason each is not the same work. An empty candidate list is a legal `proceed_alone`.
-   - **rejected** - names a node whose proposal THIS plan rules out. Stronger than "not the same work": this plan's verdict is that the other node should not proceed. Its reason says why, and where the idea belongs instead. It sits beside any outcome - an absorb plan can still reject a third node. If that node is not deferred after intake (3b), run `fno backlog defer <id> -K wont_do -R "rejected by <this node> in <plan path>"` so the board matches the verdict. `fno backlog undefer` and `fno backlog decisions <id>` print the ruling back to whoever reverses it.
+   - **rejected** - names a node whose proposal THIS plan rules out. Stronger than "not the same work": this plan's verdict is that the other node should not proceed. Its reason says why, and where the idea belongs instead. It sits beside any outcome - an absorb plan can still reject a third node. If that node is not deferred after intake (3b), run `fno backlog defer <id> -K wont_do -R "rejected by <this node> in <plan path>"` so the board matches the verdict. `fno backlog undefer` and `fno inbox decisions <id>` print the ruling back to whoever reverses it.
 
    Whatever the outcome, also record `decisions_acknowledged:` - one entry per row in `graph.decisions`, each carrying the `decision_id` and one line saying why that ruling does not close this work. An empty list is legal only when `graph.decisions` is itself empty; a live ruling with no matching entry is the same silence `proceed_alone_against` already refuses.
 
@@ -283,12 +283,13 @@ Then read what already moves on the same files. Run `fno backlog collisions prs 
    rung: the node carries `done-means` and, for a customer node, its
    `customer:<persona>` before it dispatches. Filing staged those
    facts (the coarse audience and the why were enough at filing); blueprint
-   is where they land. For a plan bound to an existing node, the
-   move-to-ready door refuses the bind until both are set and names the
-   flag. For intake-minted nodes, set them at intake time:
-   `fno backlog update "$NODE_ID" done_means="<acceptance a merge
-   check can read>"` (and `audience=customer:<persona>` when the plan
-   serves customers). Target start refuses the node without them.
+   is where they land. Write them as `audience:`, `why:` and `done_means:`
+   in the plan's frontmatter before this step. Intake copies them to the
+   node it mints, and refuses a plan that lacks one. For a plan that claims
+   an existing node, they fill what the node lacks, and a persona replaces a
+   coarse `customers`. The node's other values stand. The bind refuses while
+   the node is still unscoped. On a refusal, add the named keys and run
+   intake again.
 
    The user-facing `no-adopt` modifier (and `--no-adopt` flag) keep their
    names: that surface is a separate breaking change (see the rename plan's
@@ -373,6 +374,9 @@ status: ready
 kind: quick-plan
 created: <YYYY-MM-DD>      # required; the consolidation gate reads it
 difficulty: <low|medium|high> # required for plans created after 2026-08-26
+audience: <internal|customer:<persona>> # who the node serves, copied to the node by intake
+why: "<the goal behind the ask>"         # required on a plan that mints its own node
+done_means: "<acceptance a merge check can read>" # intake refuses an unscoped node
 join: <manual|auto>        # who hands out the remaining waves; the join-posture gate asks
 # carveouts: forbidden     # set when the plan says one PR, no follow-up nodes; the fidelity gate refuses a PR that declares an exclusion
 # claims: ab-XXXXXXXX      # only when the input was an ab-id

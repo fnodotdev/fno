@@ -1,6 +1,6 @@
 //! The readable decision log: one markdown file beside the project's plans
 //! dir (`<plans dir>/../decision-log.md`), rewritten on every law write,
-//! retract, restore and renew. `fno backlog decisions --log` rewrites it on
+//! retract, restore and renew. `fno inbox decisions --log` rewrites it on
 //! demand and prints its path. The decision store stays the record; this file
 //! is where a person reads what was decided.
 
@@ -101,7 +101,7 @@ pub(crate) fn render(rows: &[Value], now: chrono::DateTime<chrono::Utc>) -> Stri
         .filter(|r| r.ts >= cutoff)
         .collect();
     let mut out = format!(
-        "---\ntitle: Decision log\ngenerated: {}\nsource: fno backlog decisions\nnote: generated on every decision write; regenerate with `fno backlog decisions --log`, never edit\n---\n\n# Decision log\n\n{} live ruling(s) under {} subject(s). Read one with `fno backlog decisions <id>`.\n\n## Live rulings\n",
+        "---\ntitle: Decision log\ngenerated: {}\nsource: fno inbox decisions\nnote: generated on every decision write; regenerate with `fno inbox decisions --log`, never edit\n---\n\n# Decision log\n\n{} live ruling(s) under {} subject(s). Read one with `fno inbox decisions <id>`.\n\n## Live rulings\n",
         now.format("%Y-%m-%dT%H:%M:%SZ"),
         live.len(),
         order.len()
@@ -160,7 +160,7 @@ pub(crate) fn refresh_after(code: i32) -> i32 {
     code
 }
 
-/// `fno backlog decisions --log`.
+/// `fno inbox decisions --log`.
 pub(crate) fn run_log() -> i32 {
     match write_log() {
         Ok(path) => {
@@ -168,7 +168,7 @@ pub(crate) fn run_log() -> i32 {
             0
         }
         Err(reason) => {
-            eprintln!("backlog decisions: cannot write the decision log: {reason}");
+            eprintln!("inbox decisions: cannot write the decision log: {reason}");
             1
         }
     }

@@ -721,7 +721,7 @@ const PROBE_ALIVE_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 /// Connect to an AF_UNIX SOCK_STREAM path with a bounded timeout. std's
 /// `UnixStream::connect` has no connect-timeout knob, so a live-but-wedged
 /// listener (dead accept loop, full backlog) blocks it indefinitely - the
-/// `fno agent restart --mux` hang. Nonblocking connect + `poll` for writability,
+/// `fno restart --mux` hang. Nonblocking connect + `poll` for writability,
 /// then blocking mode restored so the caller's read/write timeouts apply.
 ///
 /// The `ErrorKind::TimedOut` this returns means "wedged server" and callers

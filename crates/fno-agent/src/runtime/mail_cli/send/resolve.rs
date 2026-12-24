@@ -492,7 +492,7 @@ fn node_lead_hint(token: &str) -> Option<String> {
 
 pub(super) fn node_lead_hint_line(token: &str, node: &str, session: &str, scope: &str) -> String {
     format!(
-        "node {node} is bound to this session, and {} is not a live handle. The live lead of {scope} is {session}: fno agent mail send {session}",
+        "node {node} is bound to this session, and {} is not a live handle. The live lead of {scope} is {session}: fno mail send {session}",
         py_repr(token)
     )
 }

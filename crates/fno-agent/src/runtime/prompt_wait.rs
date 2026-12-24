@@ -492,7 +492,6 @@ fn follow_up_argv(w: &Waiting, node: &str) -> Vec<String> {
     );
     [
         "fno",
-        "agents",
         "mail",
         "send",
         "--raw",

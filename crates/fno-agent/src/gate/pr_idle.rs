@@ -876,7 +876,7 @@ fn record_comment_hold(
 ) -> Option<String> {
     let argv: Vec<String> = [
         "fno",
-        "backlog",
+        "inbox",
         "decide",
         &format!("pr-hold:{slug}#{pr}"),
         &format!(

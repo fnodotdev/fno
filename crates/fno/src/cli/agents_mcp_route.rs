@@ -1,9 +1,9 @@
-//! `fno agent mcp send`: the MCP channel family's send command, answered
+//! `fno mail admin mcp send`: the MCP channel family's send command, answered
 //! natively.
 //!
 //! The family ported whole to crates/fno-agent/src/runtime/mcp (the worker's
 //! `--mcp-exec` lanes), so the command keeps its spelling through the front
-//! door: `fno agent mcp send` (and the menu spelling `fno agent mail
+//! door: `fno mail admin mcp send` (and the menu spelling `fno mail
 //! admin mcp send`, which the menu already rewrites here) claims and execs
 //! the worker lane (`fno agent internal runtime worker --mcp-exec send`)
 //! with the tail byte-verbatim. The
@@ -14,7 +14,7 @@
 use std::ffi::OsString;
 use std::process::Command;
 
-/// Classify the command: `fno agent mcp send ...` or the deprecated root
+/// Classify the command: `fno mail admin mcp send ...` or the deprecated root
 /// `fno mcp send ...` (the bool is the root spelling; its move notice
 /// prints before the same exec). Only `send` claims, one command per PR
 /// (d-450caaeb); an unknown sub-word forwards, which refuses as unknown
@@ -35,11 +35,11 @@ pub fn classify(args: &[OsString]) -> Option<(bool, Vec<OsString>)> {
 /// matching the paths door's posture.
 pub fn run(root_alias: bool, args: &[OsString]) -> i32 {
     if root_alias {
-        eprintln!("fno mcp is now fno agent mcp");
+        eprintln!("fno mcp is now fno mail admin mcp");
     }
     let Some(launch) = crate::store_client::worker_lane() else {
         eprintln!(
-            "fno agent mcp: refused: {}.",
+            "fno mail admin mcp: refused: {}.",
             crate::store_client::WORKER_LANE_REFUSAL
         );
         return 3;
@@ -53,7 +53,7 @@ pub fn run(root_alias: bool, args: &[OsString]) -> i32 {
     {
         Ok(status) => status.code().unwrap_or(1),
         Err(e) => {
-            eprintln!("fno agent mcp: refused: cannot spawn the mcp worker: {e}");
+            eprintln!("fno mail admin mcp: refused: cannot spawn the mcp worker: {e}");
             3
         }
     }

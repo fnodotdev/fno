@@ -3499,7 +3499,7 @@ const HEAD40: &str = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
 
 /// A stub `fno` whose `backlog decisions` answers `single` for one subject
 /// pattern (shell case pattern against $3, the subject) and `none` for every
-/// other. `--json` stdout is the exact shape `fno backlog decisions --json`
+/// other. `--json` stdout is the exact shape `fno inbox decisions --json`
 /// prints when the law verdict resolves; the single row carries the
 /// affirmative decision value the coverage-waive command mints. Pass a
 /// different `row_decision` to model a note or denial recorded at the same
