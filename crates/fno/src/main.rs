@@ -947,9 +947,11 @@ fn classify_whoami(args: &[OsString]) -> Option<(Vec<OsString>, bool)> {
         // The seam runs this argv again, so the group word stays first. A
         // tail without it runs `fno guide`, or drops `status` and `--json`.
         "whoami" => Some((
-            std::iter::once(args[0].clone())
+            args.iter()
+                .take(1)
+                .cloned()
                 .chain(root_json.then(|| OsString::from("--json")))
-                .chain(args[1..].iter().cloned())
+                .chain(args.iter().skip(1).cloned())
                 .collect(),
             false,
         )),
