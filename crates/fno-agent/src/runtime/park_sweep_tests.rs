@@ -509,15 +509,17 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
     ] {
         stage(&global, park(sid, "lead", node, repo));
     }
-    for (id, node, rung) in [
-        ("q-look", "x-look", json!(null)),
+    // The user's question is older than any window the parks are read in.
+    for (id, node, asked, rung) in [
+        ("q-look", "x-look", at(40 * 24 * 60), json!(null)),
         (
             "q-ruled",
             "x-ruled",
+            at(90),
             json!({"level": "lead", "holder_session": "s-1"}),
         ),
     ] {
-        let row = json!({"ts": at(90), "type": "operator_question", "source": "target", "data": {
+        let row = json!({"ts": asked, "type": "operator_question", "source": "target", "data": {
             "question_id": id, "session_id": "s-lead", "question": "Look right?", "node": node,
             "blocks": [], "rung": rung}});
         stage(&index, row);

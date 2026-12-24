@@ -445,7 +445,7 @@ struct Records {
     closed: HashMap<String, Close>,
     asked: HashSet<String>,
     askers: HashMap<String, String>,
-    /// The nodes each question of the user's holds.
+    /// The user's questions, each with the nodes it names.
     user_asks: HashMap<String, Vec<String>>,
     /// Landed pushes: branch, sha, pusher, stamp.
     pushes: Vec<(String, String, Option<String>, i64)>,
@@ -475,10 +475,9 @@ impl Records {
             beats: RefCell::default(),
         };
         let index = crate::provider_cap::questions_path(home);
-        let questions = rows(
-            &index,
-            &since(&["operator_question", CLOSED_EVENT], now_ms - WINDOW_MS),
-        )?;
+        // A question can wait on the user for months, so no age bounds it.
+        let types = ["operator_question", CLOSED_EVENT];
+        let questions = rows(&index, &EventQuery::of_types(&types))?;
         for (_, ts_ms, mut row) in questions {
             let Some(id) = row.data.question_id.take() else {
                 continue;
