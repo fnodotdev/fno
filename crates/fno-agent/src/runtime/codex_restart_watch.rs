@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
+use crate::bounded_cmd::{output_with_timeout_result, output_with_timeout_stdin, LOCAL_SECS};
 use crate::codex_inject::{CodexDaemonAdapter, PaneClient};
 use crate::harness::Harness;
 use crate::paths::AgentsHome;
@@ -32,8 +32,8 @@ const TRIES: u32 = 3;
 /// Half seconds that a new client gets to show its composer.
 const READY_POLLS: u32 = 60;
 
-/// Runs `fno` with these arguments. `None` when it failed.
-type Fno<'a> = &'a dyn Fn(&[&str]) -> Option<String>;
+/// Runs `fno` with these arguments and this input. `None` when it failed.
+type Fno<'a> = &'a dyn Fn(&[&str], Option<&str>) -> Option<String>;
 
 /// The mux server that holds the pane of a row.
 struct Mux<'a> {
@@ -43,9 +43,13 @@ struct Mux<'a> {
 
 impl Mux<'_> {
     fn pane(&self, act: &str, args: &[&str]) -> Option<String> {
+        self.pane_with(act, args, None)
+    }
+
+    fn pane_with(&self, act: &str, args: &[&str], input: Option<&str>) -> Option<String> {
         let mut argv = vec!["mux", "pane", act, "--server", self.session];
         argv.extend(args);
-        (self.fno)(&argv)
+        (self.fno)(&argv, input)
     }
 
     fn read(&self, pane: u64) -> Option<String> {
@@ -248,7 +252,9 @@ fn look_at(
     look
 }
 
-/// Type `draft` as a paste, so that a row break is no Enter.
+/// Type `draft` as a paste, so that a row break is no Enter. Nobody sent this
+/// text, so it goes over stdin and not into an argument that `ps` shows. The
+/// audit row of this source keeps no copy of it.
 fn put_back(mux: &Mux, pane: u64, draft: &str) -> bool {
     let paste = format!("\x1b[200~{}\x1b[201~", name_what_is_lost(draft));
     let pane = pane.to_string();
@@ -257,10 +263,9 @@ fn put_back(mux: &Mux, pane: u64, draft: &str) -> bool {
         "--raw",
         "--source",
         "codex-restart",
-        "--text",
-        &paste,
+        "--stdin",
     ];
-    mux.pane("send", &send).is_some()
+    mux.pane_with("send", &send, Some(&paste)).is_some()
 }
 
 /// `fno agent session resume` in a new tab of the workspace of `pane`. Returns
@@ -353,11 +358,14 @@ impl Watch {
     }
 }
 
-fn run_fno(args: &[&str]) -> Option<String> {
-    let output = std::process::Command::new(crate::scrape::fno_bin())
-        .args(args)
-        .output_bounded(LOCAL_SECS)
-        .ok()?;
+fn run_fno(args: &[&str], input: Option<&str>) -> Option<String> {
+    let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
+    cmd.args(args);
+    let output = match input {
+        Some(input) => output_with_timeout_stdin(cmd, LOCAL_SECS, input),
+        None => output_with_timeout_result(cmd, LOCAL_SECS),
+    }
+    .ok()?;
     let said = String::from_utf8_lossy(&output.stdout).into_owned();
     output.status.success().then_some(said)
 }

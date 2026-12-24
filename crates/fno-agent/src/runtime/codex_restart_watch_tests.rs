@@ -61,7 +61,7 @@ fn look(old: &[String], new: &[String], client: PaneClient) -> (Look, Vec<String
     let calls = RefCell::new(Vec::new());
     let shown = RefCell::new((old.to_vec(), new.to_vec()));
     let fno =
-        |args: &[&str]| -> Option<String> {
+        |args: &[&str], input: Option<&str>| -> Option<String> {
             let args = args.get(2..).unwrap_or_default().join(" ");
             let args = args.replacen("--server main ", "", 1);
             let next = |screens: &mut Vec<String>| match screens.as_slice() {
@@ -79,6 +79,7 @@ fn look(old: &[String], new: &[String], client: PaneClient) -> (Look, Vec<String
             _ => {
                 let run = args.starts_with("run ");
                 calls.borrow_mut().push(args);
+                calls.borrow_mut().extend(input.map(|text| format!("stdin {text}")));
                 Some(if run { "anchor=7\n9\n".into() } else { String::new() })
             }
         }
@@ -99,17 +100,15 @@ fn a_stopped_pane_gets_a_new_client_and_loses_no_text() {
     let ready = [screen("• done", "› Ask Codex to do anything")];
     let (seen, calls) = look(&stopped, &ready, PaneClient::Stopped);
     assert_eq!(seen, Look::Relaunched);
-    let [run, swap, bound, paste] = calls.as_slice() else {
+    let [run, swap, bound, send, paste] = calls.as_slice() else {
         panic!("{calls:?}");
     };
     assert!(run.starts_with("run --at 7 --tab new --cwd /repo --fno-id thread-1 -- env "));
     assert!(run.ends_with(" agent session resume w"), "{run}");
     assert_eq!(swap, "kill 7 --seat-to 9 --expect-child-pid 70");
     assert_eq!(bound, "rebind thread-1 main 9 90");
-    assert!(
-        paste.ends_with("--text \x1b[200~half a thought\x1b[201~"),
-        "{paste}"
-    );
+    assert_eq!(send, "send 9 --raw --source codex-restart --stdin");
+    assert_eq!(paste, "stdin \x1b[200~half a thought\x1b[201~");
 
     // The resume ends, or it never gets past its first screen: only the new
     // pane goes.
