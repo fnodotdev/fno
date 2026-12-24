@@ -98,7 +98,18 @@ fn crates_paths_route_to_cargo_and_the_rest_to_pytest() {
         }
         other => panic!("{other:?}"),
     }
+    let krate = env!("CARGO_MANIFEST_DIR");
+    let manifest = format!("{krate}/Cargo.toml");
+    assert_eq!(
+        route_paths(&s(&[krate, "--lib"])),
+        PathRoute::Rust(s(&["--manifest-path", &manifest, "--lib"]))
+    );
+    assert_eq!(
+        route_paths(&s(&["/no-checkout/crates/app/tests/test_x.py"])),
+        PathRoute::Pytest
+    );
     for bad in [
+        s(&[&format!("{krate}/src/lib.rs")]),
         s(&["crates/fno", "tests/py/unit/test_x.py"]),
         s(&["crates/fno", "crates/fno-agent"]),
         s(&["crates/fno-agent/src/gate/test_command.rs"]),

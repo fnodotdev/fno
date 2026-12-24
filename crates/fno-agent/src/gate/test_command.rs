@@ -804,26 +804,8 @@ fn parse_command_flags(args: &[String]) -> ParsedFlags {
     ParsedFlags { stream, log, rest }
 }
 
-/// `fno doctor test --help`: which arguments go to which suite.
-const TEST_HELP: &str = "fno doctor test - run a test suite and print a short summary.
-
-Usage:
-  fno doctor test [pytest args...]          the Python suite (pytest)
-  fno doctor test crates/<name> [cargo args...]
-                                            that crate's Rust tests, the same door as `rust`
-  fno doctor test rust [cargo args...]      the Rust suite (cargo test or nextest)
-  fno doctor test smoke | --census-deferred the smoke and census doors
-
-A path under crates/ goes to cargo. A crates/ path beside a Python path, two crates, or a path below a crate root (crates/<name>/src/...) refuses; select tests with --lib <module>:: or --test <file stem>. Every other argument goes to pytest.
-Flags: --stream (inherit stdio), --log <path> (write the full output there).
-";
-
 /// The command entry: `fno-agent test <argv>`.
 pub fn run_test_command(args: &[String]) -> i32 {
-    if matches!(args, [a] if a == "--help" || a == "-h") {
-        print!("{TEST_HELP}");
-        return 0;
-    }
     let flags = parse_command_flags(args);
     let rest = flags.rest;
     // Scope statement, every RUN, pass or fail: a green run here is pytest's
@@ -892,7 +874,8 @@ enum PathRoute {
 }
 
 /// What an argument says about `crates/`: not a crates path, a crate
-/// directory (`crates/<name>`), or a path below a crate root. A file path
+/// directory (`crates/<name>`, absolute when the argument is), or a path below
+/// a crate root. A file path
 /// cannot pick a cargo test target without guessing, so the caller refuses a
 /// `Below` and names the flags that do.
 #[derive(Debug, PartialEq)]
@@ -903,8 +886,15 @@ pub(crate) enum CratePath {
 }
 
 pub(crate) fn crate_dir(arg: &str) -> CratePath {
-    let rel = arg.strip_prefix("./").unwrap_or(arg);
-    let Some(rel) = rel.strip_prefix("crates/") else {
+    let path = Path::new(arg);
+    // An absolute path is read against its own checkout. A `crates` folder
+    // above some other repository is not ours.
+    let root = Some(path).filter(|p| p.is_absolute()).and_then(repo_root);
+    let rel = match &root {
+        Some(root) => path.strip_prefix(root).ok().and_then(Path::to_str),
+        None => Some(arg.strip_prefix("./").unwrap_or(arg)),
+    };
+    let Some(rel) = rel.and_then(|rel| rel.strip_prefix("crates/")) else {
         return CratePath::No;
     };
     let mut parts = rel.split('/').filter(|p| !p.is_empty());
@@ -914,7 +904,8 @@ pub(crate) fn crate_dir(arg: &str) -> CratePath {
     if parts.next().is_some() {
         return CratePath::Below(name.to_string());
     }
-    CratePath::Dir(format!("crates/{name}"))
+    let dir = root.unwrap_or_default().join("crates").join(name);
+    CratePath::Dir(dir.to_string_lossy().into_owned())
 }
 
 fn looks_like_python_path(arg: &str) -> bool {

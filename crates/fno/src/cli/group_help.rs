@@ -172,7 +172,7 @@ fn basic_help(words: &[&str]) -> Option<String> {
                 "skill-diff" => "<tick|reconcile> [args]",
                 "stalls" => "[--events FILE]... [--since DATE] [--until DATE] [--json]",
                 "telemetry" => "<status|show|on|off>",
-                "test" => "[pytest-args...] | rust [cargo-args...] | <smoke|changed|census> [args]",
+                "test" => "[pytest-args...]\n       fno doctor test <crates/<name>|rust> [cargo-args...]\n       fno doctor test <smoke|--census-deferred> [args]\n\nA crates/<name> path, relative or absolute, runs that crate's Rust tests. Every other path goes to pytest.",
                 _ => return None,
             };
             return Some(format!("Usage: fno doctor {command} {usage}\n"));
@@ -310,6 +310,9 @@ mod tests {
         // Bare `fno doctor` is the health report, not the menu.
         assert!(classify(&os(&["doctor"])).is_none());
         assert!(classify(&os(&["doctor", "-h"])).is_some());
+        assert!(classify(&os(&["doctor", "test", "--help"]))
+            .unwrap()
+            .contains("<crates/<name>|rust> [cargo-args...]"));
         assert!(classify(&os(&["do", "target", "--help"]))
             .unwrap()
             .contains("  start "));

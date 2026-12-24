@@ -273,16 +273,6 @@ async fn mail_and_relay_doors(command: &str, args: &[String]) -> Option<i32> {
 /// Which hidden machine leaf answers this command before any `--help` read.
 async fn machine_leaf_doors(command: &str, args: &[String]) -> Option<i32> {
     let rest = args.get(1..).unwrap_or(&[]);
-    // `test-run doctor <argv>` is `fno doctor test`: it parses its own argv,
-    // `--help` included, so the command prints its own help and not the
-    // `test-run` row.
-    if command == "test-run" {
-        let tail = rest.get(1..).unwrap_or(&[]);
-        match rest.first().map(String::as_str) {
-            Some("doctor") => return Some(fno_agent::test_command::run_test_command(tail)),
-            _ => {}
-        }
-    }
     // `review-summary` and `review-level` are binary-direct review doors:
     // review-summary authors the display line a pre-push reviewed PR carries -
     // the /fno:ship pr create worker runs it against the attestation journal
@@ -530,6 +520,7 @@ async fn loop_and_record_doors(command: &str, args: &[String]) -> Option<i32> {
         match rest.first().map(String::as_str) {
             Some("env") => return Some(fno_agent::test_env::run_test_env(tail)),
             Some("sweep") => return Some(fno_agent::graph_keeper::run_keeper_sweep(tail)),
+            Some("doctor") => return Some(fno_agent::test_command::run_test_command(tail)),
             _ => {}
         }
         return Some(fno_agent::test_run::run_test_run(rest));

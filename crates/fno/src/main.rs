@@ -375,8 +375,8 @@ enum Role {
     DoctorBuilds(Vec<OsString>),
     /// `fno doctor test ...` and the deprecated hidden root `fno test`: the
     /// whole test command (pytest/rust/smoke/changed/census), exec'd as
-    /// `fno-agent test`. The tail rides byte-verbatim; --help answers native
-    /// help inside the command.
+    /// `fno-agent test`. The tail rides byte-verbatim; `group_help` answers
+    /// a bare --help before this route.
     DoctorTest(Vec<OsString>),
     DoctorHome(Vec<OsString>),
     /// `fno doctor -h|--help`: the family usage, answered here so help never
