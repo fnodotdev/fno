@@ -1,5 +1,15 @@
 use super::*;
 
+// Single-question wrappers over `tail_signal`, kept test-side: production
+// code reads both questions off one parsed signal instead of two.
+fn tail_done(paths: Option<&[PathBuf]>, harness: &str) -> bool {
+    tail_signal(paths, harness).as_deref() == Some("done")
+}
+
+fn waiting_on_user(paths: Option<&[PathBuf]>, harness: &str) -> bool {
+    tail_signal(paths, harness).as_deref() == Some("your-move")
+}
+
 fn transcript(tag: &str, lines: &[&str]) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("fno-reap-evidence-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
