@@ -2327,7 +2327,12 @@ pub(crate) fn record_door_write(door: RecordDoor, decision: String, caller: &Cal
                     // conflict-only. A PR door subject (merge-grant,
                     // merge-freeze lift, pr-hold) is a per-head machine
                     // contract, never a policy law, so it keeps the old path.
-                    0 if !decision_index::is_pr_door_subject(&door.subject) => {
+                    // A role-grant subject is the same kind of contract: the
+                    // first grant over a free scope has nothing to conflict
+                    // with either.
+                    0 if !decision_index::is_pr_door_subject(&door.subject)
+                        && !decision_index::is_role_grant_subject(&door.subject) =>
+                    {
                         return door_refuse(&no_conflict_refusal(
                             door.subject.trim(),
                             &scope,
@@ -2358,7 +2363,8 @@ pub(crate) fn record_door_write(door: RecordDoor, decision: String, caller: &Cal
             // blocks on a broken read.
             Err(_)
                 if decision_store_absent()
-                    && !decision_index::is_pr_door_subject(&door.subject) =>
+                    && !decision_index::is_pr_door_subject(&door.subject)
+                    && !decision_index::is_role_grant_subject(&door.subject) =>
             {
                 return door_refuse(&no_conflict_refusal(door.subject.trim(), &scope, true));
             }
