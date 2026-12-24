@@ -427,7 +427,7 @@ impl AgentsHome {
 
     /// Directory of per-session keep marks (one JSON file per harness
     /// session id, written temp-plus-rename). The user sets and clears the
-    /// mark with `fno agent reap --keep` / `--unkeep`; every reaper reads
+    /// mark with `fno agent registry reap --keep` / `--unkeep`; every reaper reads
     /// it as a named keep reason. `keep_mark.rs` owns the format.
     pub fn keep_dir(&self) -> PathBuf {
         self.root.join("keep")
@@ -771,9 +771,10 @@ static CANONICAL_ROOT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(()
 /// What the filesystem alone says about the repo around a cwd.
 enum RepoProbe {
     /// Something git may read differently (env redirect, malformed marker,
-    /// relative or missing cwd): ask git.
+    /// relative or unreadable cwd): ask git.
     Unsure,
-    /// No ancestor carries a `.git`: git would find no work tree either.
+    /// No ancestor carries a `.git`, or the cwd is gone: git would find no
+    /// work tree either.
     NoRepo,
     /// The nearest ancestor with a valid `.git`, and that marker's shape.
     Found(PathBuf, DotGit),
@@ -817,8 +818,17 @@ fn git_discovery_redirected() -> bool {
 /// saturated the per-user process table. Git stops at a filesystem boundary by
 /// default; so does this walk, handing the question back to git there.
 fn probe_repo(cwd: &Path) -> RepoProbe {
-    if !cwd.is_absolute() || !cwd.is_dir() {
+    // Git reads an empty `-C` as the current folder. A relative path needs no
+    // git: the real path below is what git would climb.
+    if cwd.as_os_str().is_empty() {
         return RepoProbe::Unsure;
+    }
+    match std::fs::metadata(cwd) {
+        Ok(meta) if meta.is_dir() => {}
+        // `git -C` fails on a folder that is gone. A claim or a cargo job can
+        // name a removed worktree for days, and each read forked git twice.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return RepoProbe::NoRepo,
+        _ => return RepoProbe::Unsure,
     }
     // Real path first: a symlinked cwd must climb its target's ancestors, not
     // the link's, or a repo above the target reads as no repo at all.
@@ -881,6 +891,75 @@ fn canonical_root_of(probe: RepoProbe) -> Option<Option<PathBuf>> {
             root.join(".git").is_dir().then(|| Some(root.to_path_buf()))
         }
     }
+}
+
+/// The origin url as the repo's own config file spells it, read with no git
+/// process. `None` sends the caller to its git read, and that covers every
+/// layout where git could answer differently: a moved discovery or config, an
+/// include, an `insteadOf` rewrite, worktree config, a second url, or a value
+/// that needs unquoting. A system config in an unusual place is not seen.
+pub(crate) fn configured_origin_url(cwd: &Path) -> Option<String> {
+    if std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("GIT_CONFIG")) {
+        return None;
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let xdg = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(|| home.join(".config"), PathBuf::from);
+    origin_url_from_files(
+        &canonical_root_from_markers(cwd)??,
+        &[
+            home.join(".gitconfig"),
+            xdg.join("git/config"),
+            PathBuf::from("/etc/gitconfig"),
+            PathBuf::from("/usr/local/etc/gitconfig"),
+            PathBuf::from("/opt/homebrew/etc/gitconfig"),
+        ],
+    )
+}
+
+/// `shared` are the config files every repo reads: one that rewrites urls or
+/// includes another file leaves the answer to git.
+fn origin_url_from_files(root: &Path, shared: &[PathBuf]) -> Option<String> {
+    let url = sole_origin_url(&std::fs::read_to_string(root.join(".git/config")).ok()?)?;
+    let plain = |file: &PathBuf| match std::fs::read_to_string(file) {
+        Ok(text) => {
+            let text = text.to_lowercase();
+            !text.contains("insteadof") && !text.contains("[include")
+        }
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    shared.iter().all(plain).then_some(url)
+}
+
+fn sole_origin_url(config: &str) -> Option<String> {
+    let mut in_origin = false;
+    let mut url: Option<&str> = None;
+    for line in config.lines().map(str::trim) {
+        let lower = line.to_ascii_lowercase();
+        if line.starts_with('[') {
+            in_origin = line == "[remote \"origin\"]";
+            let odd_origin = !in_origin && lower.starts_with("[remote") && lower.contains("origin");
+            if odd_origin || lower.starts_with("[include") || lower.starts_with("[url") {
+                return None;
+            }
+            continue;
+        }
+        if line.ends_with('\\') || lower.starts_with("worktreeconfig") {
+            return None;
+        }
+        let Some((key, value)) = line.split_once('=').filter(|_| in_origin) else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("url") {
+            let value = value.trim();
+            if url.is_some() || value.is_empty() || value.contains(['"', '\\', '#', ';']) {
+                return None;
+            }
+            url = Some(value);
+        }
+    }
+    url.map(str::to_string)
 }
 
 /// The work tree root containing `cwd`, `None` outside any work tree. Markers
@@ -1167,6 +1246,22 @@ fn space_dir_from_root(root: PathBuf, cwd: &Path) -> Option<PathBuf> {
     Some(root.join(space_slug(&space_root_for(cwd))))
 }
 
+/// The checkout `fno update` builds from, reused from one update to the
+/// next. The root is the updater's own chain, which reads no config.
+pub fn last_green_dir() -> PathBuf {
+    std::env::var_os("FNO_STATE_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dirs_home().join(".fno"))
+        .join("install")
+        .join("last-green")
+}
+
+/// Do two paths name one place, symlinks resolved?
+pub(crate) fn same_place(a: &Path, b: &Path) -> bool {
+    resolve_loose(a) == resolve_loose(b)
+}
+
 /// The per-worktree slice: `<space>/worktrees/<name>/` from a linked
 /// worktree, the space root itself from canonical. Session-keyed state
 /// (target-state.md, run-log.jsonl) resolves here; mirrors Python
@@ -1228,6 +1323,28 @@ pub fn events_path(cwd: &Path) -> PathBuf {
         &path,
     );
     path
+}
+
+/// The project event journal of the repository that holds `root`: the space
+/// journal, under the state root a sandboxed worker holds. Every linked
+/// worktree of a repo answers the same file, so a row outlives its worktree.
+/// A process with no declared state root has no space and keeps
+/// [`checkout_journal`].
+pub fn project_journal(root: &Path) -> PathBuf {
+    match space_dir_opt(root) {
+        Some(space) => space.join("events.jsonl"),
+        None => checkout_journal(root),
+    }
+}
+
+/// Where project rows landed before they moved to the space: the main
+/// checkout's own `.fno`. Read for history; new rows go to
+/// [`project_journal`].
+pub fn checkout_journal(root: &Path) -> PathBuf {
+    canonical_repo_root(root)
+        .unwrap_or_else(|| root.to_path_buf())
+        .join(".fno")
+        .join("events.jsonl")
 }
 
 /// One-shot lazy migration of a legacy `<repo>/.fno/<rel>` file onto the

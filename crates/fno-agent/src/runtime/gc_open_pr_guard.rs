@@ -234,7 +234,7 @@ pub(crate) fn hold_open_pr_reaps(
         to_retire.remove(&name);
         let sid = e.harness_session_id.clone().unwrap_or_default();
         // The resume task rides the row's own dispatch identity: a driver
-        // row names its target loop, so `fno agent resume` lands on the
+        // row names its target loop, so `fno agent session resume` lands on the
         // session that owns the PR. A helper row that merely resolves to
         // the node (a wake spawn, a keyed peer) has no loop to resume, so
         // it is kept and named in the report without a task.
@@ -255,7 +255,7 @@ pub(crate) fn hold_open_pr_reaps(
                 &e.cwd,
                 &text,
                 (!sid.is_empty())
-                    .then(|| format!("fno agent resume {sid}"))
+                    .then(|| format!("fno agent session resume {sid}"))
                     .as_deref(),
                 Some(&node),
             ) {

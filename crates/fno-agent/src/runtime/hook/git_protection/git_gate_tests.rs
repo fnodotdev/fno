@@ -165,7 +165,13 @@ fn a_stale_index_lock_is_named_on_an_index_write_and_never_outranks_a_refusal() 
     fake.stale_lock = Some(dir.path().join("index.lock"));
     let c = ctx(dir.path(), &fake);
     match judge_verdict(&bash("git commit -m x"), &c) {
-        Verdict::Warn(n) => assert!(n.contains("index.lock") && n.contains("rm '"), "{n}"),
+        Verdict::Warn(n) => {
+            assert!(
+                n.contains("index.lock") && n.contains("lsof") && n.contains("daemon"),
+                "{n}"
+            );
+            assert!(!n.contains("rm '"), "unguarded removal advice: {n}");
+        }
         v => panic!("no notice: {v:?}"),
     }
     assert!(matches!(

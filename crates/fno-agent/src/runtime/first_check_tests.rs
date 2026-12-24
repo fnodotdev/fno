@@ -132,8 +132,8 @@ fn birth_hands_over_only_the_parent_claim_and_checks_twice_across_restarts() {
     assert_eq!(armed.notices, 0);
     let mut notices = Vec::new();
     let mut deliver = |argv: &[String], _: &str| {
-        assert_eq!(argv[8], parent);
-        notices.push(argv[9].clone());
+        assert_eq!(argv[7], parent);
+        notices.push(argv[8].clone());
         (0, "accepted-new-turn".into(), String::new())
     };
     run_pass(&home, armed.deadline - 1, &mut deliver).unwrap();
@@ -447,7 +447,7 @@ fn an_idle_spare_settles_the_check_and_a_claimed_spare_still_mails() {
     state::write_json_atomic(&path, &check).unwrap();
     let mut mails: Vec<String> = Vec::new();
     let mut deliver = |argv: &[String], _: &str| {
-        mails.push(argv.get(9).cloned().unwrap_or_default());
+        mails.push(argv.get(8).cloned().unwrap_or_default());
         (0, "accepted-new-turn".into(), String::new())
     };
     run_pass(&home, claims::now_ms(), &mut deliver).unwrap();
@@ -506,7 +506,7 @@ fn a_claimed_spare_still_evaluates_progress_normally() {
     state::write_json_atomic(&path, &check).unwrap();
     let mut mails: Vec<String> = Vec::new();
     let mut deliver = |argv: &[String], _: &str| {
-        mails.push(argv.get(9).cloned().unwrap_or_default());
+        mails.push(argv.get(8).cloned().unwrap_or_default());
         (0, "accepted-new-turn".into(), String::new())
     };
     run_pass(&home, claims::now_ms(), &mut deliver).unwrap();

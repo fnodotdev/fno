@@ -227,8 +227,9 @@ fn route_rows() {
 
     // A real route change on a session a live process still holds would
     // fork it under a new id, so the resume refuses instead.
-    let mut changed = std::fs::read(&dir).unwrap();
-    changed.push(b'\n');
+    let changed = std::fs::read_to_string(&dir)
+        .unwrap()
+        .replace("repro.invalid", "other.invalid");
     std::fs::write(&alias, changed).unwrap();
     let live_home = home
         .clone()

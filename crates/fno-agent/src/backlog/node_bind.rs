@@ -184,7 +184,9 @@ fn bind_session(sid: &str, cwd: &str, node: String) -> BindOutcome {
                 .find(|e| e.harness_session_id.as_deref() == Some(sid))
             {
                 found.set(true);
-                if row.node.as_deref().is_none_or(|n| n.is_empty()) {
+                if row.is_headless_once() {
+                    held.set(true);
+                } else if row.node.as_deref().is_none_or(|n| n.is_empty()) {
                     row.node = Some(node.clone());
                     row.node_basis = Some("first-turn".to_string());
                 } else {
@@ -209,6 +211,9 @@ fn bind_session(sid: &str, cwd: &str, node: String) -> BindOutcome {
         let print_run = crate::claude_ask::hand_typed_print_run(Some("claude"));
         if let Err(e) = mint_and_upsert(&registry_path, sid, cwd, &node, print_run) {
             eprintln!("node-bind: registry write failed, no bind: {e}");
+            return BindOutcome::Silent;
+        }
+        if print_run {
             return BindOutcome::Silent;
         }
     }
@@ -249,8 +254,10 @@ fn mint_and_upsert(
     print_run: bool,
 ) -> Result<(), crate::state::StateError> {
     let mut minted = mint_for_session(sid, cwd);
-    minted.node = Some(node.to_string());
-    minted.node_basis = Some("first-turn".to_string());
+    if !print_run {
+        minted.node = Some(node.to_string());
+        minted.node_basis = Some("first-turn".to_string());
+    }
     minted.substrate = print_run.then(|| "headless".to_string());
     crate::client_commands::upsert_synthesized_row(registry_path, minted)
 }

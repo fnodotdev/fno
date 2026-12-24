@@ -71,7 +71,17 @@ struct Lane {
     paths: Vec<PathBuf>,
     bytes: u64,
     note: String,
+    /// What this lane left for a person, one line each. The run prints them
+    /// again at its end, where a caller that shows no more can find them.
+    waits: Vec<String>,
 }
+
+/// How `fno update` and a plugin install run the full cleanup: every lane but
+/// the uv cache prune, which can hold a first install for its full 120s cap.
+pub const AFTER_INSTALL: [&str; 2] = ["--apply", "--no-uv-prune"];
+
+/// How a line about work that waits for a person starts.
+pub const WAITS: &str = "fno doctor reclaim: waits: ";
 
 impl Lane {
     fn new(name: &'static str, paths: Vec<PathBuf>) -> Self {
@@ -80,6 +90,7 @@ impl Lane {
             paths,
             bytes: 0,
             note: String::new(),
+            waits: Vec::new(),
         }
     }
 }
@@ -118,6 +129,15 @@ fn temp_root() -> PathBuf {
 /// custom state roots point the gate and the receipt at the same place.
 fn receipt_path(home: &AgentsHome) -> PathBuf {
     crate::state_layout::place(&reclaim_state_root(home), "reclaim").join("last-run.json")
+}
+
+/// Where the worktree cleanup of `repo` stopped. One line, the last path it
+/// judged; a missing file starts the list at the top.
+pub(crate) fn cleanup_position_path(home: &AgentsHome, repo: &str) -> PathBuf {
+    crate::state_layout::place(&reclaim_state_root(home), "reclaim").join(format!(
+        "worktree-cleanup{}.position",
+        repo.replace('/', "-")
+    ))
 }
 
 /// The state root the reclaim surfaces read: the agents home's parent in the
@@ -588,15 +608,23 @@ fn cargo_build_dirs_lane(
     let mut lane = Lane::new("cargo_build_dirs", Vec::new());
     let mut notes: Vec<String> = Vec::new();
     for roots in roots_by_base(cargo_build_dirs_roots(home, include_cwd_root)).values() {
-        let rep = crate::cargo_build_dirs::sweep_roots_bounded(
-            roots,
+        let pass = crate::cargo_build_dirs::Pass {
             apply,
-            SystemTime::now(),
-            Some(budget),
-        );
+            now: SystemTime::now(),
+            budget: Some(budget),
+            // Always: the daemon, an update and an install all run this lane,
+            // and none of them is a person who read the list. The cut without
+            // a limit is `cargo-build-dirs --apply` alone.
+            cut_limit: Some(crate::cargo_build_dirs::CAP_CEILING_BYTES),
+        };
+        let rep = crate::cargo_build_dirs::sweep_roots_bounded(roots, &pass);
         lane.bytes += rep.projected_bytes;
         if let Some(summary) = rep.lines.last() {
             notes.push(summary.clone());
+        }
+        if let Some(line) = roots.first().and_then(|root| rep.waits_line(root)) {
+            notes.push(line.clone());
+            lane.waits.push(line);
         }
         if budget.expired() {
             notes.push("skipped: walk budget hit mid-sweep".to_string());
@@ -1571,6 +1599,9 @@ fn run_reclaim_lanes(
             eprintln!("fno doctor reclaim: receipt write failed: {e}");
         }
         println!("receipt: {}", receipt_path(home).display());
+    }
+    for line in all.iter().flat_map(|lane| &lane.waits) {
+        println!("{WAITS}{line}");
     }
     let every = all.iter().collect::<Vec<_>>();
     let top = every

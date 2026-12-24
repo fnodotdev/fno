@@ -31,6 +31,13 @@ pub fn is_wellformed_node_id(s: &str) -> bool {
     })
 }
 
+/// Whether `s` reads as a node id of any project, whatever id mode this
+/// machine runs. A subject a gate reads never does.
+pub(crate) fn names_a_node(s: &str) -> bool {
+    let prefix = s.split_once('-').map(|(prefix, _)| prefix);
+    is_wellformed_node_id(s) || crate::law_match::matches_node_id_shape_under(s, prefix)
+}
+
 fn valid_prefix(prefix: &str) -> bool {
     let mut chars = prefix.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_lowercase())

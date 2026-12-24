@@ -19,12 +19,14 @@ pub mod claude_login;
 pub mod claude_workspace_trust;
 pub mod codex_ask;
 pub(crate) mod codex_blank_slate;
+pub mod codex_daemon_login;
 pub mod codex_daemon_readiness;
 pub mod codex_daemon_upgrade;
 pub mod codex_hook_trust;
 /// Public because `codex_resume` (pub, exercised by the parity test) names
 /// [`CodexRoute`] in its signature.
 pub mod codex_posture;
+pub mod codex_profile;
 pub mod codex_route;
 pub mod codex_skills;
 pub mod component_update;

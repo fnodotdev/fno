@@ -210,7 +210,7 @@ pub enum MissionDispatch {
 /// state, recoverable via `fno backlog undefer`. Node ids are global, so the
 /// epic's cwd is a valid working dir for the child-node defer.
 /// `retry_etxtbsy` like every other shellout here - this was the one that
-/// skipped it. A transient busy binary (a concurrent `fno doctor update`, or under
+/// skipped it. A transient busy binary (a concurrent `fno update`, or under
 /// `cargo test` a sibling thread's freshly-written stub) makes the spawn fail,
 /// and `let _ =` swallows it, so a tripped breaker silently never defers its
 /// node and re-dispatches it into the same crash loop.
@@ -249,7 +249,7 @@ fn defer_node(fno_bin: &str, cwd: &Path, node: &str, reason: &str) -> bool {
 /// healthy node.
 fn node_has_pr_ref(cfg: &DrainConfig, node_id: &str) -> bool {
     // retry_etxtbsy like every other shellout here: a transient busy binary
-    // (a concurrent `fno doctor update`) must not read as "healthy, has PR" and quietly
+    // (a concurrent `fno update`) must not read as "healthy, has PR" and quietly
     // disable the guard.
     let Ok(out) = retry_etxtbsy(|| {
         fno_cmd(&cfg.fno_bin)
@@ -1324,8 +1324,8 @@ pub fn mission_drain_tick(
 
 // ── target resolution + resident supervisor ─────────────────────────────────────
 
-/// One mission drain target as resolved by the Python `fno config
-/// active-backlog --json` helper (an active mission + the epic's workspace path).
+/// One mission drain target as resolved by the Python `fno backlog
+/// active --json` helper (an active mission + the epic's workspace path).
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]
 pub struct ResolvedTarget {
     /// The mission epic's own project (for keying + cwd resolution).
@@ -1632,7 +1632,7 @@ struct FanoutTarget {
 
 /// Read the fanout targets in process from the one resolver
 /// (`status_sinks::fanout_targets_as_dicts`, the owner behind `fno config
-/// status-sinks`). Best-effort: any malformed row yields an empty list, so a
+/// remote sinks`). Best-effort: any malformed row yields an empty list, so a
 /// broken config never crashes the daemon - it just runs no fanout.
 fn resolve_fanout_targets() -> Vec<FanoutTarget> {
     fanout_targets_from_dicts(crate::status_sinks::fanout_targets_as_dicts())
@@ -1713,25 +1713,37 @@ fn fanout_tick_command(fno_bin: &str, agent: Option<PathBuf>) -> tokio::process:
     }
 }
 
+fn fanout_wait(
+    last: Option<std::time::Instant>,
+    interval: u64,
+    now: std::time::Instant,
+) -> Duration {
+    last.map(|last| Duration::from_secs(interval.max(60)).saturating_sub(now.duration_since(last)))
+        .unwrap_or(Duration::ZERO)
+}
+
 async fn fanout_loop(
     targets: Arc<std::sync::Mutex<Vec<FanoutTarget>>>,
     fno_bin: String,
     shutdown: Arc<AtomicBool>,
 ) {
+    let mut completed = HashMap::new();
     loop {
         if shutdown.load(Ordering::SeqCst) {
             break;
         }
         let current = targets.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let interval = Duration::from_secs(
-            current
-                .iter()
-                .map(|t| t.interval_seconds)
-                .min()
-                .unwrap_or(60)
-                .max(60),
-        );
-        for target in current {
+        completed.retain(|project, _| current.iter().any(|target| &target.project == project));
+        for target in &current {
+            if !fanout_wait(
+                completed.get(&target.project).copied(),
+                target.interval_seconds,
+                std::time::Instant::now(),
+            )
+            .is_zero()
+            {
+                continue;
+            }
             if shutdown.load(Ordering::SeqCst) {
                 return;
             }
@@ -1743,7 +1755,20 @@ async fn fanout_loop(
                     target.project
                 );
             }
+            completed.insert(target.project.clone(), std::time::Instant::now());
         }
+        let now = std::time::Instant::now();
+        let interval = current
+            .iter()
+            .map(|target| {
+                fanout_wait(
+                    completed.get(&target.project).copied(),
+                    target.interval_seconds,
+                    now,
+                )
+            })
+            .min()
+            .unwrap_or(Duration::from_secs(60));
         sleep_interruptible(interval, &shutdown).await;
     }
 }
@@ -2016,10 +2041,12 @@ pub async fn run_supervisor(
             missions: receipt_missions,
             skip_reason: receipt_reason,
             failure: resolve_failure,
-        } = resolve_targets_report(
-            &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-            &crate::paths::AgentsHome::from_env().registry_json(),
-        );
+        } = crate::gc_sweep::graph_snapshot::advisory(|| {
+            resolve_targets_report(
+                &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+                &crate::paths::AgentsHome::from_env().registry_json(),
+            )
+        });
         // Re-sync the cap every recheck so `fno config set` lands without a
         // daemon restart. With no targets there is nothing to gate.
         if let Some(cap) = targets.iter().map(|t| t.max_concurrent).max() {
@@ -2195,10 +2222,12 @@ async fn mission_drain_loop(
         // supervisor will not respawn it). The position in this list (already
         // scope-ordered) names the rotation in the tick's detail row; a lone
         // territory prints no `(1 of 1)` - that reads as a fault, not a count.
-        let all = resolve_targets(
-            &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-            &crate::paths::AgentsHome::from_env().registry_json(),
-        );
+        let all = crate::gc_sweep::graph_snapshot::advisory(|| {
+            resolve_targets(
+                &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+                &crate::paths::AgentsHome::from_env().registry_json(),
+            )
+        });
         let Some(pos) = all.iter().position(|t| territory_key(t) == key) else {
             break;
         };
@@ -2340,6 +2369,16 @@ mod tests {
     /// The supervisor updates one shared loop and stops it when no sinks remain.
     #[tokio::test]
     async fn the_supervisor_pass_updates_and_stops_fanout_loops() {
+        let now = std::time::Instant::now();
+        assert_eq!(fanout_wait(None, 90, now), Duration::ZERO);
+        assert_eq!(
+            fanout_wait(Some(now), 90, now + Duration::from_secs(60)),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            fanout_wait(Some(now), 5, now + Duration::from_secs(60)),
+            Duration::ZERO
+        );
         let parse = |json: &[u8]| -> Vec<FanoutTarget> { serde_json::from_slice(json).unwrap() };
         let shutdown = Arc::new(AtomicBool::new(false));
         let mut tasks: FanoutTasks = HashMap::new();
@@ -2484,6 +2523,12 @@ mod tests {
             .iter()
             .map(|r| r.line.clone())
             .collect()
+    }
+
+    /// The tick row is one the arms readout folds, and the readout reads the
+    /// global journal, never a repo's.
+    fn tick_lines(tmp: &std::path::Path) -> Vec<String> {
+        journal_lines(&tmp.join("global-events.jsonl"))
     }
 
     #[test]
@@ -2631,7 +2676,7 @@ mod tests {
         let record = tmp.path().join("fno-calls.txt");
         let fno = stub_fno_drain_recorder(&tmp.path().join("bin"), &record, tmp.path());
         let cfg = test_cfg(tmp.path(), fno, 3);
-        let (journal, project_journal) = test_journal(tmp.path());
+        let (journal, _) = test_journal(tmp.path());
         let mut breaker = CircuitBreaker::new(3);
         let mut pending: Vec<PendingDispatch> = Vec::new();
 
@@ -2653,7 +2698,7 @@ mod tests {
             None => std::env::remove_var("FNO_AGENT_HOME"),
         }
 
-        let rows: Vec<serde_json::Value> = journal_lines(&project_journal)
+        let rows: Vec<serde_json::Value> = tick_lines(tmp.path())
             .iter()
             .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
             .filter(|v| v["type"] == "control_plane_tick")
@@ -2795,7 +2840,7 @@ mod tests {
         mission_drain_tick(&cfg, &mut breaker, &mut pending, &journal);
 
         assert_eq!(pending.len(), 1, "dispatched child must enter pending");
-        let row = journal_lines(&project_journal)
+        let row = tick_lines(tmp.path())
             .iter()
             .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
             .find(|v| v["type"] == "control_plane_tick")

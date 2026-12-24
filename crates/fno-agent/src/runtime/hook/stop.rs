@@ -264,6 +264,11 @@ pub fn run(args: &[String]) -> i32 {
                 );
                 return emit_block_for_harness(&session_id, &reason);
             }
+            crate::loopcheck::park_visitor(
+                &cwd,
+                &fire.resolve_ids,
+                fire.last_assistant_message.as_deref(),
+            );
             emit_stop_decision(&cwd, &fire, None, "visitor", "none", "allow", "visitor", "");
             return 0;
         }
@@ -445,6 +450,12 @@ fn run_owned(
             driver,
             "no transcript for an active session",
         );
+    }
+
+    let _lead_deadline =
+        (driver == "lead").then(crate::loopcheck::lead_deadline::LeadDeadline::start);
+    if let Some(deadline) = &_lead_deadline {
+        deadline.mark("lead_turn");
     }
 
     // ── Lead-turn gate: an unread waiting-on-you ask, an unsent filing ───────
@@ -1277,7 +1288,7 @@ fn correction_gate(cwd: &Path, fire: &Fire) -> Option<String> {
     Some(format!(
         "operator turn {} reads as a {} and is undispositioned: \"{}\". {law} Record it with \
          `fno backlog idea --source-kind operator_request`, `fno backlog capture add`, or \
-         `fno inbox decisions set`, then run `fno inbox operator ack {} \
+         `fno inbox decisions set`, then run `fno inbox user ack {} \
          --outcome law:<id>|capture:<fu-id>|node:<id>|nothing` before this turn ends.",
         turn.turn_id, turn.kind, turn.excerpt, turn.turn_id
     ))
@@ -1310,7 +1321,7 @@ fn correction_law(store: Option<crate::decision_index::Index>) -> String {
         Some(row) => format!("The live law ({CORRECTION_SUBJECT}): {}", row.decision),
         None => format!(
             "The live law sits under decision {CORRECTION_SUBJECT}; read it with \
-             `fno backlog decisions {CORRECTION_SUBJECT}`."
+             `fno inbox decisions {CORRECTION_SUBJECT}`."
         ),
     }
 }

@@ -909,8 +909,8 @@ const token = window.fnoToken ? window.fnoToken() : "";
 const url = (nav ? nav.dataset.base : "./") + "hq/model.json?t=" + encodeURIComponent(token);
 const decUrl = (nav ? nav.dataset.base : "./") + "hq/decisions.json?t=" + encodeURIComponent(token);
 let decRows = [], decReviewed = new Set();
-const decName = (r) => r.decided_by_name || (r.decided_by && !/^[0-9a-f-]+$/.test(r.decided_by) ? r.decided_by : decWho(r));
-const decWho = (r) => ["chat_attested", "operator"].includes(r.authority_source) ? "user" : r.authority_source ? "agent" : "?";
+const decName = (r) => r.proof === "unproven" ? r.proof : (r.decided_by_name || (r.decided_by && !/^[0-9a-f-]+$/.test(r.decided_by) ? r.decided_by : decWho(r))) + (r.proof ? " (" + r.proof + ")" : "");
+const decWho = (r) => ["chat_attested", "operator"].includes(r.authority_source) ? "user" : r.authority_source && r.authority_source !== "unproven" ? "agent" : "?";
 function decSelect(id, label, values) {
   const s = document.getElementById(id);
   s.replaceChildren(...["all " + label, ...values].map((v, i) => { const o = el("option", null, v); o.value = i ? v : ""; return o; }));

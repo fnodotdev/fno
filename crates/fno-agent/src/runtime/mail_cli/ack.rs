@@ -51,7 +51,7 @@ pub fn run_ack(args: &[String]) -> i32 {
     else {
         eprintln!(
             "unknown message id '{msg_id}': not found in the retained bus log; \
-             cursor not advanced (run `fno agent mail unread --name {name}` to see ids)"
+             cursor not advanced (run `fno mail unread --name {name}` to see ids)"
         );
         return 2;
     };
@@ -97,7 +97,7 @@ pub fn run_ack(args: &[String]) -> i32 {
     let Some(&target_pos) = pos.get(msg_id) else {
         eprintln!(
             "unknown message id '{msg_id}': not found in the retained bus log; \
-             cursor not advanced (run `fno agent mail unread --name {name}` to see ids)"
+             cursor not advanced (run `fno mail unread --name {name}` to see ids)"
         );
         return 2;
     };

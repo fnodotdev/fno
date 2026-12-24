@@ -26,12 +26,12 @@ fn a_child_past_the_bound_is_killed_with_its_group() {
 
 #[test]
 fn lock_holders_come_from_cargo_lock_names_only() {
-    let lsof = "p42\ncrustc\nn/b/release/.cargo-lock\nn/b/other.rlib\np42\ncrustc\nn/b/release/.cargo-lock\np7\nccargo\nn/c/.cargo-lock\n";
+    let lsof = "p42\ncrustc\nn/b/release/.cargo-lock\nn/b/other.rlib\np42\ncrustc\nn/b/release/.cargo-lock\np7\nccargo\nn/c/.cargo-build-lock\n";
     assert_eq!(
         parse_lock_holders(lsof),
         vec![
             "pid 42 (rustc) holds /b/release/.cargo-lock".to_string(),
-            "pid 7 (cargo) holds /c/.cargo-lock".to_string(),
+            "pid 7 (cargo) holds /c/.cargo-build-lock".to_string(),
         ]
     );
 }

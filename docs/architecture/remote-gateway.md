@@ -1,6 +1,6 @@
 # The remote gateway: a paired device opens a mux session
 
-A device on your tailnet can watch this machine's mux sessions, read chat, read the fleet and read HQ. It connects to one address, `https://<tailnet-name>/gateway`. With an owner-confirmed `message` or `answer` grant, it can send mail or answer a question. Typing, launch and approval remain refused.
+A device on your tailnet can watch this machine's mux sessions, read chat, read the fleet and read HQ. It connects to one address, `https://<tailnet-name>/gateway`. With an owner-confirmed `message` or `answer` grant, it can send mail or answer a question. Devices with the matching grant can also launch and stop workers, type into one pane and select a pane prompt option.
 
 Four rulings govern this page. D2503 picks Noise IK, pairing by QR and the allow list. D2513 picks the tailnet and no relay. D2524 repeats the allow list. D4065 seats the commands at `fno config remote`. `fno inbox decisions` prints each one.
 
@@ -17,7 +17,7 @@ On Linux there is no launchd. Keep `fno mux serve --gateway` up with your init s
 
 A refused, cancelled or expired request grants nothing. A second device cannot take over a pending offer. The third reconnect from the first device closes the offer. Start `fno config remote pair` again to make a new offer.
 
-The `terminal` capability permits arbitrary typing, including answers to prompts. The confirmation prompt names this risk. This release routes only messages and question answers.
+The `terminal` capability permits arbitrary typing and can answer any prompt on screen. The confirmation prompt names this risk. A terminal link can exercise the other capabilities in practice. Grant it only to a device you trust with a shell.
 
 ## How it is built
 
@@ -45,7 +45,7 @@ The target is one of four:
 |---|---|
 | `Mux` | One mux message per frame, both ways. `first` is an `Attach` or a `ChatTail` |
 | `"Daemon"` | One daemon request per frame. The door's allow list answers |
-| `"Act"` | One typed message or answer request per frame |
+| `"Act"` | One typed message, answer, launch, stop or approval request per frame |
 | `"Hq"` | Any frame asks for the HQ model, which carries `"writable": false` |
 
 The gateway answers `{"Accepted": {...}}` or `{"Refused": {"reason": "..."}}`. A hello below the gateway's floor is refused with both versions named. A mux client below the mux floor gets the server's own refusal.
@@ -54,7 +54,7 @@ The pairing URL is `fno-remote://<tailnet-name>:443/gateway#<blob>`, with the sa
 
 ## Grants
 
-A device record holds capabilities and scopes. The words for capabilities are `observe`, `answer`, `message`, `launch`, `terminal`, `approve` and `manage_devices`. `observe`, `message` and `answer` are active. The other capabilities remain unavailable.
+A device record holds capabilities and scopes. The words for capabilities are `observe`, `answer`, `message`, `launch`, `terminal`, `approve` and `manage_devices`. `observe`, `message`, `answer`, `launch`, `terminal` and `approve` are active. Device management remains unavailable.
 
 | Scope | Covers |
 |---|---|
@@ -111,6 +111,18 @@ All of them sit under `~/.fno/agents/remote/`, a 0700 folder.
 
 Gateway protocol 2 adds the `"Act"` target and retains the version 1 compatibility floor for existing reads. Each frame carries `{"id":"request-1","act":{"Answer":{"item":"q-example","option":2}}}` or a `Message` with `harness`, `session` and `text` fields. A message is limited to 400 characters. The gateway sets its sender to `device-<id>`. The reply is `Done` with a `Delivered`, `Queued` or `Answered` receipt, `Refused` with a reason, or `Unknown`. Queued mail is durable and has not yet reached the worker.
 
-The gateway reads the live grant for each request. Message scope follows the target chat registry row. Answer scope follows the asking session. A missing registry row requires `*`. An `answer` grant never permits a permission ask. A device answer records `sink: remote` and its device ID, and never records standing law or grants merge authority. The first answer stands. Later answers are superseded.
+The gateway reads the live grant for each request. Message scope follows the target chat registry row. Answer scope follows the asking session. A missing registry row requires `*`. An `answer` grant never permits a permission ask. A device answer records `sink: remote` and its device ID. It records a [trusted decision](authorized-merge.md#which-answers-prove-the-user), and never grants a merge, lifts a dispatch hold, retracts a ruling or supersedes one. The first answer stands. Later answers are superseded.
 
 A request ID belongs to one device and one body. A retry replays its saved receipt. Reusing the ID with a changed body is refused. The private ledger records admission before running the door. If the process dies before it saves the receipt, the result is `Unknown` and the request does not run again. Finished entries expire after seven days. Unfinished entries do not expire. Revoke ends an idle session within five seconds. An act already inside its door finishes and is audited. Audit rows contain metadata, never the message or answer text.
+
+## Remote writes
+
+The `launch` capability starts a worker through the existing spawn gate and stops a worker through the existing stop door. A launch request contains only `folder`, `harness`, `model`, `effort`, `message` and `worktree`. It has no force, extra flags, permission mode or host override. The gateway resolves folder symlinks before it checks the scope. Stop names the harness and full session id of a live registry row.
+
+On the act channel, `PaneAnswer` needs `approve`. It names the mux session, pane, prompt fingerprint and option number. The gateway reads the published prompt and selects its own keystroke bytes. The mux checks the fingerprint again before it writes. A stale prompt is refused.
+
+`Approve` names a permission question and an option number. Only the published `deny` option reaches `ask <row> --answer deny`. A thread permission grant stays refused for every device, including a device with every capability. The ordinary `answer` sink continues to refuse every permission ask.
+
+On a mux channel, a device with `terminal` sends `Link` with the pane number. The gateway supplies the pane identity and uses size 0x0. Input, mouse and scroll reach only that pane. A device must never resend terminal input after reconnecting. The audit records link start, end and input byte count, without keys.
+
+Each act uses a device-scoped request id. Repeating the id and body replays the durable receipt. A started act with no known result returns `Unknown` and never runs again. The gateway reads the live device before every request. A revoke ends idle streams within 5 seconds. Keys already buffered by the mux can still land after revocation. An act already inside its door finishes and is audited.

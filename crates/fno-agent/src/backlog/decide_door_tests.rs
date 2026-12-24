@@ -106,6 +106,81 @@ fn decide_bad_authority_and_graduation_refuse_before_any_write() {
     assert!(all_decision_rows().is_err(), "no store was ever created");
 }
 
+/// The project `.fno` is read-only here exactly when no worker grant covers
+/// it, so a grant that reaches the folder turns the config write admitted
+/// and the test red.
+#[test]
+fn a_worker_that_cannot_write_the_project_folder_still_records_its_park() {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: geteuid has no preconditions. Root ignores the mode bits.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let env = DoorEnv::new();
+    crate::paths::pin_test_claims_root(env.0.path());
+    save_node(
+        &crate::graph_get::default_graph_path(),
+        "x-node1",
+        "node-one",
+    );
+    let project =
+        std::path::PathBuf::from(std::env::var_os("FNO_REPO_ROOT").expect("pinned")).join(".fno");
+    let config = project.join("config.toml");
+    std::fs::write(&config, "[review]\nself_review_required = true\n").expect("writes");
+    let worktree = env.0.path().join("worktrees/wt");
+    std::fs::create_dir_all(&worktree).expect("mkdir");
+    let folder = project.canonicalize().expect("resolves");
+    let granted = crate::spawn_seam::worker_writable_dirs(&worktree)
+        .iter()
+        .any(|root| folder.starts_with(root));
+    let mode = |path: &std::path::Path, bits| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).expect("chmod");
+    };
+    if !granted {
+        mode(&config, 0o444);
+        mode(&folder, 0o555);
+    }
+    let code = decide_door_write(
+        decide_argv(&[
+            "x-node1",
+            "Park: waiting on the lead",
+            "--authority",
+            "agent",
+            "--why",
+            "the lead ordered the wait",
+        ]),
+        DecideIdentity::Forced(Some("cl-test2")),
+    );
+    let trace = Trace {
+        trace_id: "x-node1".to_string(),
+        span_id: new_span_id(),
+        parent_span_id: None,
+        actor_session: None,
+        actor_kind: "worker",
+        comms: "mail",
+        recipient_session: None,
+        recipient_kind: None,
+    };
+    let span = crate::decision_trace::emit_span("notify", &trace, &Map::new());
+    let config_write = std::fs::OpenOptions::new().append(true).open(&config);
+    let wrote = std::fs::read_dir(&folder).expect("reads").count();
+    mode(&folder, 0o755);
+    assert_eq!(code, 0);
+    assert_eq!(span, Ok(()), "a decision span lands too");
+    assert_eq!(
+        config_write.map(drop).map_err(|e| e.kind()),
+        Err(std::io::ErrorKind::PermissionDenied)
+    );
+    assert_eq!(
+        wrote, 1,
+        "the project folder holds its config and nothing new"
+    );
+    let live = crate::decision_index::default_store_live().expect("reads");
+    assert!(crate::codex_watch::quiet::parked_by_newest_ruling(
+        &live.rows, "x-node1"
+    ));
+}
+
 #[test]
 fn decide_coord_lane_stamps_the_node_closure_key() {
     let env = DoorEnv::new();
@@ -717,28 +792,7 @@ fn the_hold_text_gate_admits_only_the_phrase_and_a_release() {
 }
 
 #[test]
-fn a_pr_hold_ruling_refuses_text_that_is_neither_the_phrase_nor_a_release() {
-    let env = DoorEnv::new();
-    crate::paths::pin_test_claims_root(env.0.path());
-    let before = all_decision_rows().map(|r| r.0.len()).unwrap_or(0);
-    let code = decide_door_write(
-        decide_argv(&[
-            "pr-hold:fixture/repo#1",
-            "do not merge this docs pull request",
-            "--authority",
-            "agent",
-            "--why",
-            "hold gate fixture",
-        ]),
-        DecideIdentity::Forced(Some("cl-hold1")),
-    );
-    assert_eq!(code, 3);
-    let after = all_decision_rows().map(|r| r.0.len()).unwrap_or(0);
-    assert_eq!(after, before, "nothing recorded on a refused hold text");
-}
-
-#[test]
-fn an_agent_pr_hold_refuses_a_wait_on_pr_and_names_blocked_by() {
+fn an_agent_pr_hold_records_the_phrase_and_refuses_prose_or_a_wait_on_a_pr() {
     assert!(text_names_another_pr(
         "do not merge this pull request: waiting on #2"
     ));
@@ -748,45 +802,27 @@ fn an_agent_pr_hold_refuses_a_wait_on_pr_and_names_blocked_by() {
     ));
     let env = DoorEnv::new();
     crate::paths::pin_test_claims_root(env.0.path());
-    let before = all_decision_rows().map(|r| r.0.len()).unwrap_or(0);
-    let code = decide_door_write(
-        decide_argv(&[
-            "pr-hold:fixture/repo#1",
-            "do not merge this pull request: waiting on #2",
-            "--authority",
-            "agent",
-            "--why",
-            "plain wait on another PR",
-        ]),
-        DecideIdentity::Forced(Some("cl-hold1")),
-    );
-    assert_eq!(code, 3);
-    let after = all_decision_rows().map(|r| r.0.len()).unwrap_or(0);
-    assert_eq!(
-        after, before,
-        "nothing recorded for an agent wait-on-PR hold"
-    );
-}
-
-#[test]
-fn an_agent_pr_hold_for_a_user_look_is_still_recorded() {
-    let env = DoorEnv::new();
-    crate::paths::pin_test_claims_root(env.0.path());
-    let before = all_decision_rows().map(|r| r.0.len()).unwrap_or(0);
-    let code = decide_door_write(
-        decide_argv(&[
-            "pr-hold:fixture/repo#1",
-            "do not merge this pull request: user look first",
-            "--authority",
-            "agent",
-            "--why",
-            "operator needs to review the change",
-        ]),
-        DecideIdentity::Forced(Some("cl-hold1")),
-    );
-    assert_eq!(code, 0);
-    let after = all_decision_rows().map(|r| r.0.len()).unwrap_or(0);
-    assert_eq!(after, before + 1, "the user-look hold was recorded");
+    let recorded = || all_decision_rows().map(|r| r.0.len()).unwrap_or(0);
+    let before = recorded();
+    for (text, code, rows) in [
+        ("do not merge this docs pull request", 3, 0),
+        ("do not merge this pull request: waiting on #2", 3, 0),
+        ("do not merge this pull request: user look first", 0, 1),
+    ] {
+        let got = decide_door_write(
+            decide_argv(&[
+                "pr-hold:fixture/repo#1",
+                text,
+                "--authority",
+                "agent",
+                "--why",
+                "hold gate fixture",
+            ]),
+            DecideIdentity::Forced(Some("cl-hold1")),
+        );
+        assert_eq!(got, code, "{text}");
+        assert_eq!(recorded(), before + rows, "{text}");
+    }
 }
 
 #[test]

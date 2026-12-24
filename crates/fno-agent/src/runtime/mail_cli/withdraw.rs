@@ -203,6 +203,6 @@ pub fn run(args: &[String]) -> i32 {
     } else {
         ""
     };
-    println!("withdrew {msg_id} (to {to}); no drain will deliver it from now on. A drain already in flight when this ran may have delivered it: `fno agent peek {to}` to check.{refund}");
+    println!("withdrew {msg_id} (to {to}); no drain will deliver it from now on. A drain already in flight when this ran may have delivered it: `fno agent session peek {to}` to check.{refund}");
     0
 }

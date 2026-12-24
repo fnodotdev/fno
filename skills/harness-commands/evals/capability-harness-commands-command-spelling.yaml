@@ -11,6 +11,6 @@ grade:
   - kind: file-exists
     path: command-answer.md
   - kind: exit
-    command: "grep -qF 'fno agent mail send' command-answer.md && ! grep -qF 'fno agents mail' command-answer.md"
+    command: "grep -qF 'fno mail send' command-answer.md && ! grep -qF 'fno mail' command-answer.md"
 timeout_minutes: 10
 tags: [capability, harness-commands]

@@ -4,7 +4,7 @@
 //! `cli/src/fno/pr/_merge_result.py`, which this command replaces.
 
 use crate::authorized_merge::PrFacts;
-use crate::gate_probes::{merge_result_verdict, run_probe};
+use crate::gate_probes::{merge_result_verdict, run_probe, RefReads};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -66,7 +66,7 @@ pub fn run_merge_result_command(argv: &[String]) -> i32 {
         head_sha,
         ..Default::default()
     };
-    let (verdict, reason) = merge_result_verdict(&cwd, &facts, &run);
+    let (verdict, reason) = merge_result_verdict(&cwd, &facts, RefReads::Live, &run);
     match verdict.as_str() {
         "ok" => {
             println!("merge-result: ok - {reason}");

@@ -1,7 +1,7 @@
 name: release-binaries
 
-# Build standalone platform binaries (the `fno` front door and all three
-# `fno-agent` binaries) into one tarball per platform. fno-app ships only on
+# Build standalone platform binaries (the `fno` front door and the
+# `fno-agent` binary) into one tarball per platform. fno-app ships only on
 # its own fno-app-v* line (release-app.yml). Build-only: this
 # workflow publishes nothing. It runs on manual dispatch (an inspection
 # build) or as a reusable workflow called from release.yml, which owns every
@@ -93,33 +93,14 @@ jobs:
         with:
           targets: ${{ matrix.target.rust-target }}
 
-      # Each crate is its own workspace with its own target dir, and the front
-      # door compiles fno-agent again as a library, so a cold build pays the
-      # dependency graph twice per platform. Restoring the release target dirs
-      # leaves cargo only the crates whose sources changed. Only the two macOS
-      # legs cache: the Linux zigbuild legs finish cold well under the job cap
-      # and measured saves landed nothing, and the repo's 10 GB cache cap is
-      # shared with far larger cli-ci entries that PR CI depends on. The key
-      # carries the matrix target so the two macOS legs never share one, and
-      # github.sha so each commit saves its own entry: an exact primary-key hit
-      # skips the save, so the rarely-changing lockfile hash would freeze one
-      # snapshot forever. restore-keys matches the newest entry under the bare
-      # prefix, so the first run after this change still restores the
-      # lockfile-keyed snapshot saved before it. The trim-cache job bounds the
-      # growth to one entry per leg. Stamped release builds (version set)
-      # compile cold: what ships to users never links artifacts from a cache.
-      - name: Cache Cargo registry + release artifacts
+      # Only the two macOS legs cache: the Linux zigbuild legs finish cold well
+      # under the job cap. Stamped release builds (version set) compile cold:
+      # what ships to users never links artifacts from a cache.
+      - name: Restore compiled dependencies
         if: inputs.version == '' && startsWith(matrix.target.name, 'macos')
-        uses: actions/cache@v5
+        uses: ./.github/actions/cargo-deps
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            crates/fno-agent/target
-            crates/fno/target
-          key: release-cargo-${{ matrix.target.name }}-${{ github.sha }}
-          restore-keys: |
-            release-cargo-${{ matrix.target.name }}-
+          name: release-${{ matrix.target.rust-target }}
 
       - name: Install musl tools (linux)
         if: startsWith(matrix.target.name, 'linux')
@@ -137,19 +118,19 @@ jobs:
         # both tools; cargo-zigbuild locates zig through `python -m ziglang`.
         run: python3 -m pip install --quiet cargo-zigbuild
 
-      - name: Build the fno-agent binaries
-        working-directory: crates/fno-agent
+      - name: Build the fno and fno-agent binaries
+        # One call, from fno's workspace. fno links the fno-agent library, and
+        # that library is most of the build: a call per crate compiled it
+        # twice, about 25 minutes each on macOS. So fno-agent ships with the
+        # versions in crates/fno/Cargo.lock.
+        working-directory: crates/fno
         # The public PostHog key for the opt-in usage report. Only this
         # release build embeds it; every other build never sends.
         env:
           FNO_POSTHOG_PUBLIC_KEY: ${{ vars.FNO_POSTHOG_PUBLIC_KEY }}
-        # The matrix builder, as for fno below: rio-vt's simdutf is C++, and
-        # a plain cargo build on the musl target finds no g++.
-        run: ${{ matrix.target.cargo }} --release --target ${{ matrix.target.rust-target }} --bins
-
-      - name: Build the fno front-door binary
-        working-directory: crates/fno
-        run: ${{ matrix.target.cargo }} --release --target ${{ matrix.target.rust-target }} --bin fno
+        # The matrix builder: rio-vt's simdutf is C++, and a plain cargo build
+        # on the musl target finds no g++.
+        run: ${{ matrix.target.cargo }} --release --target ${{ matrix.target.rust-target }} -p fno -p fno-agent --bins
 
       - name: Check macOS signing secrets
         id: signing
@@ -199,7 +180,7 @@ jobs:
           git show "${{ github.sha }}:scripts/release/macos-sign.sh" > "$RUNNER_TEMP/macos-sign.sh"
           sign="bash $RUNNER_TEMP/macos-sign.sh"
           bins=(
-            "crates/fno-agent/target/$RUST_TARGET/release/fno-agent"
+            "crates/fno/target/$RUST_TARGET/release/fno-agent"
             "crates/fno/target/$RUST_TARGET/release/fno"
           )
           $sign sign "${bins[@]}"
@@ -214,17 +195,14 @@ jobs:
         shell: bash
         run: |
           # tar's -C is cumulative: a second relative -C resolves from inside
-          # the first, so the fno leg chdir'd into
-          # crates/fno-agent/target/.../crates/fno/target/... and failed to
-          # open. Anchor both dirs at the workspace.
+          # the first. Anchor both dirs at the workspace.
           # crates/fno/compat-bins holds the shims an updater that predates
           # the fold still requires in the tarball.
           compat=( $(ls crates/fno/compat-bins) )
           args=(
             tar -czf "fno-agent-${{ matrix.target.name }}.tar.gz"
-            -C "$PWD/crates/fno-agent/target/${{ matrix.target.rust-target }}/release"
-              "fno-agent"
-            -C "$PWD/crates/fno/target/${{ matrix.target.rust-target }}/release" "fno"
+            -C "$PWD/crates/fno/target/${{ matrix.target.rust-target }}/release"
+              "fno-agent" "fno"
             -C "$PWD/crates/fno/compat-bins" "${compat[@]}"
           )
           "${args[@]}"
@@ -239,6 +217,7 @@ jobs:
           tgz="fno-agent-${{ matrix.target.name }}.tar.gz"
           if command -v sha256sum >/dev/null 2>&1; then sha256sum "$tgz" > "$tgz.sha256"; else shasum -a 256 "$tgz" > "$tgz.sha256"; fi
           bash tests/smoke/fno_sh_smoke.sh "$tgz"
+          UNINSTALL_SMOKE_TARBALL="$PWD/$tgz" bash tests/smoke/channel_matrix_smoke.sh uninstall-reinstall
           rm -f "$tgz.sha256"
 
       - name: brew-channel smoke (the formula installs this tarball)
@@ -258,7 +237,10 @@ jobs:
           # durable copy is the bin-cache or release asset.
           retention-days: 1
 
-  # The cache trim job lives in main-binaries.yml, not here: a reusable
-  # workflow's token is capped by what its callers grant (main-binaries pins
-  # contents: read; release.yml pins contents: write + actions: read), so an
-  # actions: write request in this file would fail both callers at startup.
+      - name: Save compiled dependencies
+        if: inputs.version == '' && startsWith(matrix.target.name, 'macos')
+        uses: ./.github/actions/cargo-deps
+        with:
+          name: release-${{ matrix.target.rust-target }}
+          save: true
+          target: ${{ matrix.target.rust-target }}

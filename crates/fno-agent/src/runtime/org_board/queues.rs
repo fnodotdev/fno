@@ -1564,7 +1564,7 @@ fn failed_verdict_rows(
     if inputs.outstanding.is_ok() && outstanding.get("verdicts").is_none() {
         warnings.push(
             "the outstanding read carries no verdicts leg; the installed fno Python is \
-             older than this binary (fno doctor update)"
+             older than this binary (fno update)"
                 .to_string(),
         );
     }
@@ -1572,7 +1572,7 @@ fn failed_verdict_rows(
 }
 
 fn needs_rows(inputs: &BoardInputs, scoping: &mut BoardScope<'_>) -> Vec<Value> {
-    // `fno agent needs` emits operator questions in the same list; the queue
+    // `fno agent fleet needs` emits operator questions in the same list; the queue
     // above already carries them, so this one drops the kind.
     inputs
         .needs
@@ -1862,7 +1862,7 @@ fn planning_queues(inputs: &BoardInputs, rows: PlanningRows) -> Vec<Queue> {
         ),
         queue(
             "stalled_holder",
-            format!("{SRC_CLAIMS} + {SRC_DRIVERS} + fno backlog get <id> + fno agent peek <worker>"),
+            format!("{SRC_CLAIMS} + {SRC_DRIVERS} + fno backlog get <id> + fno agent session peek <worker>"),
             &stalled_read(inputs),
             rows.stalled,
             true,

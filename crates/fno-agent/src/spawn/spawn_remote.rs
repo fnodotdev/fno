@@ -114,7 +114,7 @@ pub fn spawn_plan(args: &[String], local_host: &str) -> Result<SpawnPlan, String
     let same_host = host == normalize_host(local_host);
     // The --name value loses its @host part; the flag disappears when the
     // name is empty. Every other word keeps its order byte-verbatim.
-    let mut words: Vec<String> = vec!["agents".to_string(), "spawn".to_string()];
+    let mut words: Vec<String> = vec!["agent".to_string(), "spawn".to_string()];
     for (i, word) in args.iter().enumerate() {
         if i == idx {
             if !name.is_empty() {

@@ -604,7 +604,7 @@ fn pause_rows() {
     assert_eq!(out.len(), 1, "lines: {out:?}");
     assert!(out[0].contains("generation 5"), "line: {}", out[0]);
     assert!(
-        out[0].contains("fno agent incident status"),
+        out[0].contains("fno agent audit incident status"),
         "line: {}",
         out[0]
     );
@@ -657,7 +657,11 @@ fn pause_rows() {
         "line: {}",
         out[0]
     );
-    assert!(out[0].contains("fno do loops status"), "line: {}", out[0]);
+    assert!(
+        out[0].contains("fno agent loop control status"),
+        "line: {}",
+        out[0]
+    );
 
     let mut kw = crate::tick_ledger::ArmStatus {
         arm: "lead_wake".to_string(),

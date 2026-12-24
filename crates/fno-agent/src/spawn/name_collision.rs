@@ -80,12 +80,12 @@ pub fn holder_name_free(row: &RegistryEntry) -> bool {
 pub fn refusal_line(name: &str, row: &RegistryEntry) -> String {
     match row.pid {
         Some(pid) => format!(
-            "agent {} already exists (holder pid {pid}); use 'fno agent rm {}' first or pick another name",
+            "agent {} already exists (holder pid {pid}); use 'fno agent session rm {}' first or pick another name",
             py_repr(name),
             name
         ),
         None => format!(
-            "agent {} already exists; use 'fno agent rm {}' first or pick another name",
+            "agent {} already exists; use 'fno agent session rm {}' first or pick another name",
             py_repr(name),
             name
         ),

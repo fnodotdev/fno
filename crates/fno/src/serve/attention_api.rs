@@ -662,7 +662,15 @@ impl ApiIo for RealIo {
     fn clear(&mut self, id: &str, answer_text: &str) -> Result<(), String> {
         let (success, stderr) = run_bounded(
             crate::server::fno_bin(),
-            &["inbox", "outstanding", "clear", id, "--answer", answer_text],
+            &[
+                "inbox",
+                "outstanding",
+                "clear",
+                id,
+                "--answer",
+                answer_text,
+                "--unproven",
+            ],
             CLEAR_TIMEOUT,
         )?;
         if success {

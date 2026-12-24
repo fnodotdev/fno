@@ -5,7 +5,7 @@
 //! names the new pane, carries the new pid, and reads live in the same
 //! step its pane starts. Before this door a restored codex lead came back
 //! with its context while its row stayed orphaned on the dead pane, so
-//! mail, pane send, and `fno agent resume` all refused it.
+//! mail, pane send, and `fno agent session resume` all refused it.
 //!
 //! The caller owns the second-writer decision (its resume walk refuses a
 //! live pane before spawning); this command only joins the row.
@@ -106,7 +106,29 @@ fn parse_args(args: &[String]) -> Result<RebindArgs<'_>, (i32, String)> {
 /// The pure half, on an injected home. The receipt line is the command's own
 /// report; the caller quotes it into the restore row's notice.
 fn rebind(args: &[String], home: &AgentsHome) -> Result<String, (i32, String)> {
-    let parsed = parse_args(args)?;
+    bind(&parse_args(args)?, home)
+}
+
+/// The same join for a codex pane that this process started.
+pub(crate) fn rebind_codex(
+    home: &AgentsHome,
+    session: &str,
+    mux_session: &str,
+    pane: u64,
+    pid: u32,
+) -> bool {
+    let harness = "codex";
+    let args = RebindArgs {
+        harness,
+        session,
+        mux_session,
+        pane,
+        pid,
+    };
+    bind(&args, home).is_ok()
+}
+
+fn bind(parsed: &RebindArgs, home: &AgentsHome) -> Result<String, (i32, String)> {
     let name = state::update_registry(&home.registry_json(), |registry| {
         let matches: Vec<&mut RegistryEntry> = registry
             .entries

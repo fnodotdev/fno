@@ -292,6 +292,36 @@ fn composer_replays_the_goldens() {
         assert_eq!((verdict.as_str(), code), expected, "failed status verdict");
     }
 
+    // A run GitHub listed before its first job: the finished rows alone read
+    // green, so the run still going holds the verdict pending.
+    {
+        let mut fake = FakeGh::from_fixture("green_settled");
+        if let Some(raw) = fake.raw.as_object_mut() {
+            raw.insert(
+                "runs_listing".into(),
+                json!({"workflow_runs": [{
+                    "id": 9001, "name": "ci-required",
+                    "path": ".github/workflows/ci-required.yml",
+                    "status": "in_progress", "conclusion": null,
+                    "created_at": "2026-12-22T14:41:25Z",
+                    "html_url": "https://github.com/Owner/Repo/actions/runs/9001",
+                }]}),
+            );
+        }
+        let pr_json = read_pr(&fake, Path::new("/tmp"), "Owner/Repo", 42, None).unwrap();
+        let rollup = pr_json
+            .pointer("/statusCheckRollup")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let (verdict, code, _counts) = verdict_for(&generic_ci_rollup(&rollup));
+        assert_eq!(
+            (verdict.as_str(), code),
+            ("pending", 2),
+            "run with no job yet"
+        );
+    }
+
     {
         for (name, expected) in [
             ("green_settled", "green"),
@@ -829,5 +859,44 @@ fn rerun_recovery_reads_each_earlier_attempt_by_number() {
             "repos/o/r/actions/runs/7/attempts/1",
             "repos/o/r/actions/runs/7/attempts/1/jobs?per_page=100"
         ]
+    );
+}
+
+#[test]
+fn a_foreign_checkout_read_carries_no_local_gates() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["init"],
+        vec![
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/Code/Repo.git",
+        ],
+    ] {
+        assert!(std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success());
+    }
+    let probe = FakeGh::from_fixture("green_settled");
+    let (_, payload, _) = status_payload(&probe, dir.path(), 42, None, "Owner/Repo", None, None);
+    assert_eq!(payload.pointer("/verdict"), Some(&json!("green")));
+    assert_eq!(payload.pointer("/ready"), Some(&json!(false)));
+    assert_eq!(
+        payload.pointer("/ready_blockers"),
+        Some(&json!(["foreign_checkout"]))
+    );
+    assert!(payload
+        .pointer("/merge_authority")
+        .is_none_or(Value::is_null));
+    assert!(payload
+        .pointer("/merge_execution")
+        .is_none_or(Value::is_null));
+    assert_eq!(
+        payload.pointer("/review_coverage/coverage"),
+        Some(&json!("not_asked"))
     );
 }

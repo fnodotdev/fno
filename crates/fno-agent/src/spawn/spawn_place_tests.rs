@@ -171,10 +171,10 @@ fn local_state_and_leg_pins_table() {
     let one = args(&[
         "--route",
         "zai-flash",
-        "drain the queue: run fno inbox operator status, then ack each",
+        "drain the queue: run fno inbox user status, then ack each",
     ]);
     assert!(reads_local_state(&one));
-    let split = args(&["fno", "inbox", "operator", "status"]);
+    let split = args(&["fno", "inbox", "user", "status"]);
     assert!(reads_local_state(&split));
     let claims = args(&["reap stale rows with fno agent claim reap"]);
     assert!(reads_local_state(&claims));

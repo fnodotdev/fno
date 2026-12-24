@@ -32,9 +32,7 @@ pub(super) struct SweepCounts {
 pub(super) fn parse_sweep_receipt(action: SweepAction, receipt: &serde_json::Value) -> SweepMsg {
     let n = |key: &str| receipt[key].as_u64().map(|v| v as usize);
     let stale = || {
-        SweepMsg::Failed(
-            "prune output missing count fields - stale fno CLI? run fno doctor update".into(),
-        )
+        SweepMsg::Failed("prune output missing count fields - stale fno CLI? run fno update".into())
     };
     match action {
         SweepAction::Counts => {
@@ -315,7 +313,7 @@ fn retired_count(receipt: &serde_json::Value) -> usize {
 
 /// The daemon's reaper, so the modal's count is what the tap retires.
 fn reap_args(dry_run: bool) -> Vec<String> {
-    let mut args: Vec<String> = ["agents", "registry", "reap", "--json"]
+    let mut args: Vec<String> = ["agent", "registry", "reap", "--json"]
         .map(String::from)
         .into();
     if dry_run {

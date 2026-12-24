@@ -37,9 +37,8 @@ const SENDER: &str = "fno-spawn-watch";
 fn detached(r: &Record) -> bool {
     r.launch.harness.as_harness() == Harness::Claude
         || r.command.is_empty()
-        || ["agents spawn", "pane run"]
-            .iter()
-            .any(|w| r.command.contains(w))
+        || crate::launch_record::names_fno_spawn(&r.command)
+        || r.command.contains("pane run")
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -504,7 +503,7 @@ fn judge(
         SENDER,
         &watch.caller,
         &format!(
-            "spawn {name}: no first turn {}m after the call. Stuck at {stage}: {evidence}. Inspect `fno agent peek {name}`.",
+            "spawn {name}: no first turn {}m after the call. Stuck at {stage}: {evidence}. Inspect `fno agent session peek {name}`.",
             age / 60_000
         ),
     )?;

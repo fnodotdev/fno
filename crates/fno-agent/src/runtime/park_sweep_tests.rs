@@ -15,9 +15,11 @@ fn facts() -> Facts {
         },
         wakes: Vec::new(),
         raised: false,
+        told: false,
         holder: HolderBeat::Live(None),
         interval: BEAT,
         asked_by_itself: false,
+        user: UserAsk::Never,
     }
 }
 
@@ -30,7 +32,12 @@ fn a_park_wakes_on_its_answer_and_climbs_after_two_silent_beats() {
     };
     let lead = Park {
         on: "lead".into(),
+        lead_session: Some("s-lead".into()),
         ..question.clone()
+    };
+    let freeze = Park {
+        on: "freeze".into(),
+        ..lead.clone()
     };
     let nodeless = Park {
         node: String::new(),
@@ -94,11 +101,49 @@ fn a_park_wakes_on_its_answer_and_climbs_after_two_silent_beats() {
             Step::Hold,
         ),
         (
-            "two silent beats raise",
+            "two silent beats of a live lead tell it and raise no row",
             &lead,
             facts(),
             beats(2),
+            Step::Tell,
+        ),
+        (
+            "a live lead is told once",
+            &lead,
+            Facts {
+                told: true,
+                ..facts()
+            },
+            beats(9),
+            Step::Hold,
+        ),
+        (
+            "a told lead that is gone hands the park on",
+            &lead,
+            Facts {
+                told: true,
+                holder: HolderBeat::Gone,
+                ..facts()
+            },
+            beats(9),
             Step::Raise,
+        ),
+        (
+            "a freeze is the user's to lift, so a live lead does not hold it back",
+            &freeze,
+            facts(),
+            beats(2),
+            Step::Raise,
+        ),
+        (
+            "a freeze with no lead on record waits both beats too",
+            &freeze,
+            Facts {
+                holder: HolderBeat::Gone,
+                ..facts()
+            },
+            beats(1),
+            Step::Hold,
         ),
         (
             "a park with no node has no lead to raise to",
@@ -116,6 +161,36 @@ fn a_park_wakes_on_its_answer_and_climbs_after_two_silent_beats() {
             },
             beats(0),
             Step::Raise,
+        ),
+        (
+            "a question the user has open is the wait, and no lead can end it",
+            &lead,
+            Facts {
+                user: UserAsk::Open,
+                ..facts()
+            },
+            beats(9),
+            Step::Hold,
+        ),
+        (
+            "a lead gets two beats to act on the user's answer",
+            &lead,
+            Facts {
+                user: UserAsk::Closed(beats(9)),
+                ..facts()
+            },
+            beats(10),
+            Step::Hold,
+        ),
+        (
+            "an answer the lead let two beats pass on reaches it",
+            &lead,
+            Facts {
+                user: UserAsk::Closed(beats(9)),
+                ..facts()
+            },
+            beats(12),
+            Step::Tell,
         ),
         (
             "one park raises once",
@@ -146,12 +221,26 @@ fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
     std::env::set_var("FNO_CLAIMS_ROOT", &claims_root);
     let home = AgentsHome::at(td.path().join("agents"));
     home.ensure_root().unwrap();
-    let mut entry = crate::state::RegistryEntry::default();
-    entry.name = "t-worker".into();
-    entry.harness = Some("claude".into());
-    entry.harness_session_id = Some("s-worker".into());
     let mut registry = crate::state::Registry::default();
-    registry.entries.push(entry);
+    for sid in ["s-worker", "s-finished"] {
+        let mut entry = crate::state::RegistryEntry::default();
+        entry.name = format!("t-{sid}");
+        entry.harness = Some("claude".into());
+        entry.harness_session_id = Some(sid.into());
+        registry.entries.push(entry);
+    }
+    // The worker parked, then resumed under a new id, and its claim moved too.
+    assert!(registry
+        .entries
+        .iter_mut()
+        .any(|row| row.apply_succession("s-worker", "s-resumed")));
+    let claim = crate::claims::AcquireOpts {
+        ttl_ms: Some(2 * 60 * MINUTE),
+        identity: Some(("s-resumed".into(), "claude".into())),
+        ..Default::default()
+    };
+    let claim = crate::claims::acquire("node:x-1", "target-session:s-resumed", claim);
+    assert!(matches!(claim, crate::claims::AcquireOutcome::Acquired(_)));
     crate::registry_store::seed_raw(
         &home.registry_json(),
         serde_json::to_vec(&registry).unwrap(),
@@ -168,14 +257,33 @@ fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
         writeln!(file, "{row}").unwrap();
     };
     let global = crate::daemon::global_events_path(&home);
+    // The parks' project keeps its graph beside this test, and x-2 is done.
+    std::fs::create_dir_all(td.path().join(".fno")).unwrap();
+    std::fs::write(
+        td.path().join(".fno/config.toml"),
+        format!("state_dir = \"{}\"\n", td.path().join("state").display()),
+    )
+    .unwrap();
+    let graph = crate::graph_get::graph_path_for(td.path());
+    std::fs::create_dir_all(graph.parent().unwrap()).unwrap();
+    crate::graph_store::seed_rows(
+        &graph,
+        &[
+            json!({"id": "x-2", "slug": "shipped", "title": "shipped", "type": "feature",
+            "priority": "p2", "status": "done"}),
+        ],
+    )
+    .unwrap();
     // Parked for more than a day, the window the watch readers stop at.
-    stage(
-        &global,
-        json!({"ts": at(30), "type": GATE_EVENT, "source": "hook", "data": {
-            "session_id": "run-1", "harness_session_id": "s-worker", "gate": "person_park",
-            "held": ["D3990"], "node": "x-1", "pr": 428, "branch": "feature/x",
-            "cwd": td.path(), "lead_session": null}}),
-    );
+    for (run, sid, node) in [("run-1", "s-worker", "x-1"), ("run-2", "s-finished", "x-2")] {
+        stage(
+            &global,
+            json!({"ts": at(30), "type": GATE_EVENT, "source": "hook", "data": {
+                "session_id": run, "harness_session_id": sid, "gate": "person_park",
+                "held": ["D3990"], "node": node, "pr": 428, "branch": "feature/x",
+                "cwd": td.path(), "lead_session": null}}),
+        );
+    }
     let questions = crate::provider_cap::questions_path(&home);
     stage(
         &questions,
@@ -185,12 +293,17 @@ fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
     );
     let mut mails: Vec<(String, String)> = Vec::new();
     let mut runner = |argv: &[String], _: &str| {
-        mails.push((argv[8].clone(), argv[9].clone()));
+        mails.push((argv[7].clone(), argv[8].clone()));
         (0, "msg-1 accepted-new-turn".to_string(), String::new())
     };
     let now_ms = now.timestamp_millis() + 1_000;
     run_pass_with(&home, now_ms, &mut runner).unwrap();
-    assert_eq!(current_parks(&home, now_ms).unwrap().len(), 1);
+    let parks = current_parks(&home, now_ms).unwrap();
+    assert_eq!(parks.len(), 2);
+    assert!(
+        parks.iter().any(|park| park.is("s-worker")),
+        "a park answers to the id its session had before it resumed"
+    );
     stage(
         &questions,
         json!({"ts": at(1), "type": CLOSED_EVENT, "source": "target", "data": {
@@ -199,8 +312,10 @@ fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
     );
     run_pass_with(&home, now_ms, &mut runner).unwrap();
     run_pass_with(&home, now_ms, &mut runner).unwrap();
+    assert!(crate::gate::loopcheck::node_is_done(td.path(), "x-2"));
+    // The session on the done node gets nothing.
     assert_eq!(mails.len(), 1, "one wake for one answer: {mails:?}");
-    assert_eq!(mails[0].0, "s-worker");
+    assert_eq!(mails[0].0, "s-resumed", "the wake follows the resume");
     assert!(mails[0].1.contains("Approve, merge and deploy."));
     // The session's next stop ends the park.
     stage(
@@ -223,6 +338,7 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
     let mut registry = crate::state::Registry::default();
     for sid in [
         "s-worked", "s-codex", "s-woken", "s-frozen", "s-open", "s-copy", "s-asked", "s-told",
+        "s-iced", "s-look", "s-held", "s-ruled", "s-team",
     ] {
         let mut entry = crate::state::RegistryEntry::default();
         entry.name = format!("t-{sid}");
@@ -314,6 +430,31 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
         park.map(|park| park.event_id.clone()).unwrap()
     };
     let (woken, asked, told) = (event_of("s-woken"), event_of("s-asked"), event_of("s-told"));
+    // The card about a freeze says how long it held, and claims no read of a
+    // lead: only the user lifts it.
+    let frozen = Park {
+        node: "x-held".into(),
+        ..current
+            .iter()
+            .find(|park| park.session_id == "s-frozen")
+            .cloned()
+            .unwrap()
+    };
+    let mut card = String::new();
+    raise_missed_beats(&home, &frozen, &mut |argv, _| {
+        let at = argv
+            .iter()
+            .position(|arg| arg == "--question-file")
+            .unwrap();
+        card = std::fs::read_to_string(&argv[at + 1]).unwrap();
+        (0, "q-aa12".to_string(), String::new())
+    })
+    .unwrap();
+    assert!(card.contains("It has waited 60 min"), "{card}");
+    assert!(
+        !card.contains("beats") && !card.contains("no lead that is live"),
+        "{card}"
+    );
     let mut waiting = vec![
         "s-asked", "s-copy", "s-frozen", "s-lost", "s-open", "s-told", "s-woken",
     ];
@@ -338,6 +479,56 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
         waiting,
         "a woken session holds its seat before its turn reports in"
     );
+    // Cards about the user's holds: a live freeze, one that is over, and a
+    // node that no graph answers for.
+    let live = "freeze-merge-freeze:o/b@sha:abc123";
+    let cards = [
+        ("q-c1", live),
+        ("q-c2", "freeze-merge-freeze:o/z@sha:abc123"),
+        ("q-c3", "hold-x-9-00000000"),
+    ];
+    for (id, key) in cards {
+        let row = json!({"ts": at(90), "type": "operator_question", "source": "target", "data": {
+            "question_id": id, "session_id": "s-lead", "question": "Lift it?", "blocks": [],
+            "subject": format!("blocker:{key}")}});
+        stage(&index, row);
+    }
+    // Five orders nobody gave. The user has a question open on x-look, holds
+    // x-held and froze the PR of x-iced, so no lead is asked about those. A
+    // lead's question and another setter's hold keep nobody quiet.
+    let graph = crate::graph_get::default_graph_path();
+    std::fs::create_dir_all(graph.parent().unwrap()).unwrap();
+    let hold = |id: &str, set_by: &str| {
+        json!({"id": id, "slug": id, "title": id, "type": "feature", "priority": "p2",
+            "status": "in_progress", "dispatch_hold": {"reason": "r", "release_when": "w",
+            "set_by": set_by, "review_on": "2099-01-01"}})
+    };
+    crate::graph_store::seed_rows(&graph, &[hold("x-held", "user"), hold("x-team", "team")])
+        .unwrap();
+    for (sid, node, repo) in [
+        ("s-iced", "x-iced", "o/b"),
+        ("s-look", "x-look", "o/a"),
+        ("s-held", "x-held", "o/a"),
+        ("s-ruled", "x-ruled", "o/a"),
+        ("s-team", "x-team", "o/a"),
+    ] {
+        stage(&global, park(sid, "lead", node, repo));
+    }
+    // The user's question is older than any window the parks are read in.
+    for (id, node, asked, rung) in [
+        ("q-look", "x-look", at(40 * 24 * 60), json!(null)),
+        (
+            "q-ruled",
+            "x-ruled",
+            at(90),
+            json!({"level": "lead", "holder_session": "s-1"}),
+        ),
+    ] {
+        let row = json!({"ts": asked, "type": "operator_question", "source": "target", "data": {
+            "question_id": id, "session_id": "s-lead", "question": "Look right?", "node": node,
+            "blocks": [], "rung": rung}});
+        stage(&index, row);
+    }
     let (mut asks, mut mails) = (Vec::new(), Vec::new());
     let mut runner = |argv: &[String], _: &str| {
         let after = |flag: &str| {
@@ -348,12 +539,15 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
             asks.push(after("--node").unwrap_or_default());
             return (0, "q-aa11".to_string(), String::new());
         }
-        mails.extend(argv.get(8).cloned().zip(argv.get(9).cloned()));
+        mails.extend(argv.get(7).cloned().zip(argv.get(8).cloned()));
         (0, "msg-1 accepted-new-turn".to_string(), String::new())
     };
     run_pass_with(&home, now_ms, &mut runner).unwrap();
     run_pass_with(&home, now_ms, &mut runner).unwrap();
-    assert_eq!(asks, ["x-lost"], "a lost row is raised once");
+    assert_eq!(asks, ["x-lost", "x-ruled", "x-team"], "each is raised once");
+    let open = crate::question_ladder::open_hold_cards(&home);
+    let open: Vec<&str> = open.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(open, ["q-c1", "q-c3"], "only a hold that is over closes");
     // Only the repo with no freeze is lifted, and a lead's reply to a blocker
     // ends a wait on a lead, never the open question it was raised about.
     mails.sort();
@@ -364,10 +558,21 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
         .any(|(_, text)| text.contains("take x-9 next") && text.contains("approves nothing")));
     // The twin's answer is the copy's answer.
     stage(&index, close("q-1", json!({"answer": "Use the blue one"})));
+    let why = "withdrawn by lead c94993f1: PR 1606 was merged";
+    stage(&index, close("q-3", json!({"reason": why})));
+    // The 40-day-old question closes now, and its lead's beats count from here.
+    stage(&index, close("q-look", json!({"answer": "Looks right"})));
     let records = Records::read(&home, &current_parks(&home, now_ms).unwrap(), now_ms).unwrap();
+    let look = records.user_ask("x-look");
+    assert!(matches!(look, UserAsk::Closed(_)), "{look:?}");
     let text = records.answered("q-2", "x-1").unwrap().text;
     assert!(
         text.contains("duplicate of") && text.contains("Use the blue one"),
         "{text}"
     );
+    // A withdrawal carries the closer's reason to the parked session.
+    for over in [records.answered("q-3", "x-1"), records.lead_reply("q-3")] {
+        let text = over.unwrap().text;
+        assert!(text.contains(why), "{text}");
+    }
 }

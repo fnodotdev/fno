@@ -970,7 +970,7 @@ impl RealProbes {
         let exe = self.exe.to_string_lossy().into_owned();
         let mut argv: Vec<&str> = vec![
             exe.as_str(),
-            "agents",
+            "agent",
             "spawn",
             "-H",
             harness,

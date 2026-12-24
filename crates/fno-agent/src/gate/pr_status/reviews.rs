@@ -451,14 +451,19 @@ fn shape_review_coverage(data: &Value, head: Option<&str>, approval_satisfies: b
 }
 
 /// Latest `review_coverage` data for a PR across both journals: the project
-/// log unscoped, the global log scoped by the repo slug. Newest ts wins; a
+/// and global logs scoped by the repo slug. Newest ts wins; a
 /// same-ts tie takes the SAFER word (the uncovered one).
-fn latest_coverage_row(_cwd: &Path, inputs: &ReviewInputs, pr: u64) -> (Option<Value>, String) {
+fn latest_coverage_row(cwd: &Path, inputs: &ReviewInputs, pr: u64) -> (Option<Value>, String) {
     // A row for this PR carries its number's digits; the substring test
     // skips the JSON parse of every other PR's rows on each status read.
     let pr_digits = pr.to_string();
+    let aliases = crate::backlog::pr_link::repo_alias_map(Some(cwd));
     let scan = |journal: &Path, repo_scope: Option<&str>| -> (Option<Value>, String) {
-        let text = crate::event_store::journal_text(journal, &["review_coverage"]);
+        let query = crate::event_store::EventQuery {
+            pr_number: i64::try_from(pr).ok(),
+            ..crate::event_store::EventQuery::of_types(&["review_coverage"])
+        };
+        let text = crate::event_store::journal_text_matching(journal, &query);
         let mut latest: Option<Value> = None;
         let mut latest_ts = String::new();
         for line in text.lines() {
@@ -479,7 +484,15 @@ fn latest_coverage_row(_cwd: &Path, inputs: &ReviewInputs, pr: u64) -> (Option<V
                 continue;
             }
             if let Some(slug) = repo_scope {
-                if data.get("repo").and_then(Value::as_str) != Some(slug) {
+                if let Some(recorded) = data.pointer("/repo").and_then(Value::as_str) {
+                    if !crate::backlog::pr_link::same_repo_slug(
+                        recorded.trim_start_matches("github.com/"),
+                        slug.trim_start_matches("github.com/"),
+                        &aliases,
+                    ) {
+                        continue;
+                    }
+                } else if journal == inputs.global_events {
                     continue;
                 }
             }
@@ -492,7 +505,7 @@ fn latest_coverage_row(_cwd: &Path, inputs: &ReviewInputs, pr: u64) -> (Option<V
         }
         (latest, latest_ts)
     };
-    let (mut best, mut best_ts) = scan(&inputs.project_events, None);
+    let (mut best, mut best_ts) = scan(&inputs.project_events, Some(inputs.repo_slug.as_str()));
     let (other, other_ts) = scan(&inputs.global_events, Some(inputs.repo_slug.as_str()));
     let covered = |v: &Option<Value>| {
         v.as_ref()
@@ -538,7 +551,11 @@ fn uncovered_row_overtaken(data: &Value, row_ts: &str, inputs: &ReviewInputs, he
     }
     let row_at = crate::event_store::parse_rfc3339_ms(row_ts);
     let later = |journal: &Path, repo_scope: Option<&str>| -> bool {
-        let text = crate::event_store::journal_text(journal, &["review_attestation"]);
+        let query = crate::event_store::EventQuery {
+            head_sha: Some(head.to_string()),
+            ..crate::event_store::EventQuery::of_types(&["review_attestation"])
+        };
+        let text = crate::event_store::journal_text_matching(journal, &query);
         for line in text.lines() {
             let Ok(ev) = serde_json::from_str::<Value>(line) else {
                 continue;
@@ -680,7 +697,18 @@ pub(crate) fn read_review_coverage(
                     return finish(data, &note, &pin);
                 }
                 note = "recompute produced no row".to_string();
-                return finish(None, &note, "");
+                // GitHub answered and no row is on record: that is no review,
+                // not a failed read. Exit 4 is the failed read.
+                let absent = (code != 4).then(|| {
+                    json!({
+                        "coverage": "uncovered",
+                        "reviewed_count": 0,
+                        "stale_verdicts": [],
+                        "verdicts": [],
+                        "reason": note,
+                    })
+                });
+                return finish(absent, &note, "");
             }
             let why = stdout
                 .trim()
@@ -848,12 +876,15 @@ pub(crate) fn lane_answer(cwd: &Path, code_payload: bool) -> bool {
 /// spends nothing. A docs answer is never kept: a push between the head read
 /// and the file read could file docs under a code head and lift the floor.
 pub(crate) fn payload_is_code(cwd: &Path, pr: u64, head: Option<&str>) -> bool {
-    let Some(url) = git_origin_url(cwd) else {
-        return true;
-    };
-    let Some(slug) = crate::merge_gates::repo_slug_from_origin(&url) else {
-        return true;
-    };
+    payload_read(cwd, pr, head).unwrap_or(true)
+}
+
+/// [`payload_is_code`] with the failed read kept apart: None means the file
+/// list did not answer, so a caller can say so instead of naming a code
+/// payload nobody saw.
+pub(crate) fn payload_read(cwd: &Path, pr: u64, head: Option<&str>) -> Option<bool> {
+    let url = git_origin_url(cwd)?;
+    let slug = crate::merge_gates::repo_slug_from_origin(&url)?;
     // `@` cannot occur in a GitHub owner or repo name, so PR 7 of `o/r`
     // never shares a prefix with PR 1 of `o/r-7`.
     let prefix = super::memo::memo_prefix(&slug, pr);
@@ -868,7 +899,7 @@ pub(crate) fn payload_is_code(cwd: &Path, pr: u64, head: Option<&str>) -> bool {
         None => super::memo::any_true(cwd, PAYLOAD_MEMO, &prefix),
     };
     if kept {
-        return true;
+        return Some(true);
     }
     for page in 1..=10 {
         let mut cmd = std::process::Command::new("gh");
@@ -877,19 +908,12 @@ pub(crate) fn payload_is_code(cwd: &Path, pr: u64, head: Option<&str>) -> bool {
             &format!("repos/{slug}/pulls/{pr}/files?per_page=100&page={page}"),
         ]);
         cmd.current_dir(cwd);
-        let out = crate::gh_budget::output(cmd);
-        let Ok(out) = out else {
-            return true;
-        };
+        let out = crate::gh_budget::output(cmd).ok()?;
         if !out.status.success() {
-            return true;
+            return None;
         }
-        let Ok(rows) = serde_json::from_str::<Value>(&String::from_utf8_lossy(&out.stdout)) else {
-            return true;
-        };
-        let Some(list) = rows.as_array() else {
-            return true;
-        };
+        let rows = serde_json::from_str::<Value>(&String::from_utf8_lossy(&out.stdout)).ok()?;
+        let list = rows.as_array()?;
         let code = list
             .iter()
             .filter_map(|r| r.get("filename").and_then(Value::as_str))
@@ -898,18 +922,21 @@ pub(crate) fn payload_is_code(cwd: &Path, pr: u64, head: Option<&str>) -> bool {
             if let Some(name) = &memo {
                 super::memo::write(cwd, PAYLOAD_MEMO, name, &Value::Bool(true), Some(&prefix));
             }
-            return true;
+            return Some(true);
         }
         if list.len() < 100 {
             break;
         }
     }
-    false
+    Some(false)
 }
 
 const PAYLOAD_MEMO: &str = super::memo::PAYLOAD_CODE;
 
 pub(crate) fn git_origin_url(cwd: &Path) -> Option<String> {
+    if let Some(url) = crate::paths::configured_origin_url(cwd) {
+        return Some(url);
+    }
     let out = std::process::Command::new("git")
         .args(["remote", "get-url", "origin"])
         .current_dir(cwd)
@@ -932,6 +959,19 @@ pub(crate) fn git_origin_url(cwd: &Path) -> Option<String> {
 
 const REVIEW_IN_FLIGHT: &str = "review_in_flight";
 const REVIEW_HOLD_UNREADABLE: &str = "review_hold_unreadable";
+
+/// Does this `review_hold` reason say a review of `head` is running? A hold
+/// on an older head, a dirty worktree and an unreadable hold all answer false.
+pub(crate) fn review_runs_at(reason: &str, head: &str) -> bool {
+    !head.is_empty()
+        && reason.starts_with(REVIEW_IN_FLIGHT)
+        && reason.contains(&format!(" at {head}. "))
+}
+
+/// Did the hold record itself fail to read?
+pub(crate) fn review_hold_unread(reason: &str) -> bool {
+    reason.starts_with(REVIEW_HOLD_UNREADABLE)
+}
 const WORKTREE_DIRTY: &str = "worktree_dirty";
 const WORKTREE_HEAD_MISMATCH: &str = "worktree_head_mismatch";
 const WORKTREE_PROBE_FAILED: &str = "worktree_probe_failed";

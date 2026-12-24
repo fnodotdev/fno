@@ -214,7 +214,7 @@ pub(super) fn decide_review_coverage(args: &[String]) -> (i32, String) {
         }
     }
 
-    let inputs = resolve_review_inputs(
+    let mut inputs = resolve_review_inputs(
         &cwd,
         events_path.as_deref(),
         global_events_path.as_deref(),
@@ -224,7 +224,13 @@ pub(super) fn decide_review_coverage(args: &[String]) -> (i32, String) {
     );
     // The session node's PR repo (when the manifest binds one): every PR read
     // below pins to it, never the ambient origin's same-number PR.
-    let session_pr_repo = pr_read::session_node_pr_target(&cwd).1;
+    let session_pr_repo = match pr.as_deref().and_then(|n| n.parse::<u64>().ok()) {
+        Some(n) => pr_read::session_node_pr_repo(&cwd, n),
+        None => pr_read::session_node_pr_target(&cwd).1,
+    };
+    if let Some(slug) = session_pr_repo.as_deref() {
+        inputs.repo_slug = format!("github.com/{}", slug.trim_start_matches("github.com/"));
+    }
 
     // Authorship: --session-id, else the manifest's harness_session_id
     // (authorship::resolve_manifest_author). The historical carry-forward
@@ -426,7 +432,12 @@ pub(super) fn decide_review_coverage(args: &[String]) -> (i32, String) {
                                 &inputs.project_events,
                                 &["review_coverage"],
                             );
-                            carry_author_session_forward(&carried, pr_info.number)
+                            carry_author_session_forward(
+                                &carried,
+                                pr_info.number,
+                                &inputs.repo_slug,
+                                &crate::backlog::pr_link::repo_alias_map(Some(&cwd)),
+                            )
                         })
                         .as_deref(),
                     Some(&pr_info.range_tiling),

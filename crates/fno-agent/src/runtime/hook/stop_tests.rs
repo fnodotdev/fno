@@ -17,7 +17,7 @@ fn the_correction_refusal_quotes_the_live_law_or_names_the_read() {
     assert!(!live.contains("is a product change for every fno user"));
     let unread = correction_law(None);
     assert!(
-        unread.contains("fno backlog decisions user-corrections-are-product-fixes"),
+        unread.contains("fno inbox decisions user-corrections-are-product-fixes"),
         "{unread}"
     );
 }
@@ -680,7 +680,7 @@ fn a_non_delivery_terminal_reaches_finalize_and_allows() {
 
 /// The correction gate (law d-2d9ee096): a session holding one
 /// undispositioned user correction refuses to stop and names the turn and
-/// the three disposition commands; after `fno inbox operator ack` writes
+/// the three disposition commands; after `fno inbox user ack` writes
 /// the ledger row, the same stop passes.
 #[test]
 fn an_undispositioned_correction_blocks_the_stop_until_acked() {
@@ -727,7 +727,7 @@ fn an_undispositioned_correction_blocks_the_stop_until_acked() {
         "message: {blocked}"
     );
     assert!(
-        blocked.contains("fno inbox operator ack u-corr-1"),
+        blocked.contains("fno inbox user ack u-corr-1"),
         "message: {blocked}"
     );
 

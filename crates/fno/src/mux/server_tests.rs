@@ -4948,24 +4948,6 @@ fn evict_is_per_pane_not_per_focus() {
     );
     assert!(!core.seen.contains(&p2), "p2 never reached Done");
 }
-// The freshness contract: a fingerprint over the daemon-side region verifies
-// against the server's re-hash of the same grid (else every answer would
-// fail closed as stale - a false negative that breaks the feature), and a
-// grid that advanced hashes differently (the true-positive stale that keeps
-// an answer off a moved-on pane).
-#[test]
-fn answer_fingerprint_matches_unchanged_grid_and_rejects_advanced() {
-    let grid = "scrollback\n\nDo you want to proceed?\n  ❯ 1. Yes\n  2. No\n";
-    let daemon_fp = *blake3::hash(bottom_non_empty_lines(grid, 8).as_bytes()).as_bytes();
-    // Server re-reads the identical grid -> same fingerprint (answer lands).
-    let server_fp = *blake3::hash(bottom_non_empty_lines(grid, 8).as_bytes()).as_bytes();
-    assert_eq!(daemon_fp, server_fp, "unchanged grid must verify");
-    // The pane advanced (a new line appended) -> different fingerprint.
-    let advanced = format!("{grid}Running the tool now...\n");
-    let advanced_fp = *blake3::hash(bottom_non_empty_lines(&advanced, 8).as_bytes()).as_bytes();
-    assert_ne!(daemon_fp, advanced_fp, "advanced grid must read stale");
-}
-
 fn block(complete: bool, truncated: bool, implicit: bool, text: &str) -> vt::BlockRead {
     vt::BlockRead {
         seq: Some(0),

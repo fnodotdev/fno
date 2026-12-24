@@ -90,13 +90,13 @@ expect "AC6: patch body mentioning a redirect is not read as a Bash write" appro
     "$(jq -nc --arg cwd "$REPO" --arg cmd $'*** Begin Patch\n*** Update File: docs/hand.md\n@@\n-a\n+run make gen > docs/gen.md\n*** End Patch' '{tool_name:"apply_patch",cwd:$cwd,tool_input:{command:$cmd}}')"
 
 expect "AC7: installed plugin copy blocks" block \
-    "$(edit "/tmp/x" "/tmp/x/.fno/plugin-stage/fno/hooks/a.sh")" "hooks/a.sh" "fno doctor update"
+    "$(edit "/tmp/x" "/tmp/x/.fno/plugin-stage/fno/hooks/a.sh")" "hooks/a.sh" "fno update"
 
 PLUGIN_COPY="$TMP/stage/plugin-stage/fno"
 mkdir -p "$PLUGIN_COPY/hooks"
 ln -s "$PLUGIN_COPY" "$TMP/plugin-alias"
 expect "AC7: symlink alias to installed plugin copy blocks" block \
-    "$(edit "$TMP" "$TMP/plugin-alias/hooks/a.sh")" "hooks/a.sh" "fno doctor update"
+    "$(edit "$TMP" "$TMP/plugin-alias/hooks/a.sh")" "hooks/a.sh" "fno update"
 
 expect "AC8: repo without manifests approves" approve \
     "$(edit "$BARE" "$BARE/docs/gen.md")"
@@ -178,7 +178,7 @@ expect "Bash: fd dup 2>&1 is not a write target" approve \
 
 expect "Bash: cp over the installed plugin copy blocks" block \
     "$(jq -nc --arg cwd "$TMP" --arg cmd "cp $REPO/docs/gen.md $TMP/stage/plugin-stage/fno/hooks/a.sh" '{tool_name:"Bash",cwd:$cwd,tool_input:{command:$cmd}}')" \
-    "installed plugin copy" "fno doctor update"
+    "installed plugin copy" "fno update"
 
 expect "Bash: redirect to unlisted path approves" approve \
     "$(bashp "echo x > docs/hand.md")"

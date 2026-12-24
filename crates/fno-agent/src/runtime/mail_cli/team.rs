@@ -22,7 +22,7 @@ use std::process::{Command, Stdio};
 /// `announce send` flags that take a value.
 const WRITER_VALUE_FLAGS: [&str; 2] = ["--subject", "--expires"];
 
-const USAGE: &str = "usage: fno agent mail team --scope <all|leads|<role>|project:<p>> <message>";
+const USAGE: &str = "usage: fno mail admin team --scope <all|leads|<role>|project:<p>> <message>";
 
 /// `team`: vet, stamp, and relay one broadcast through `announce send`.
 pub fn run_team(args: &[String]) -> i32 {

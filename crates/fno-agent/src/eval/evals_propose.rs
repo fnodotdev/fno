@@ -701,8 +701,8 @@ pub(crate) fn tick(
         }
         _ => {}
     }
-    let ledger =
-        crate::evals_gate::history_rows(&ledger_path(&crate::evals_candidates::state_root()));
+    let ledger = ledger_path(&crate::evals_candidates::state_root());
+    let ledger = crate::evals_gate::history_rows(&ledger, &["cycle"]);
     let daily = cycle_usd(leg.repo);
     let lane = crate::evals_gate::config_lane(leg.repo);
     let lane_price = crate::evals_gate::lane_attempt_usd(leg.repo, &lane);
@@ -1057,9 +1057,9 @@ fn prove_candidate(
         cluster.kind.replace('_', "-")
     );
     (doors.run)(&cand, variant, &sha)?;
-    let raw = crate::evals_gate::history_rows(c.history);
+    let raw = crate::evals_gate::history_rows(c.history, &[base_cohort, &cand]);
     assert_ledger(&raw, base_cohort, std::slice::from_ref(&cand), plan)?;
-    let rows = crate::evals_trend::read_rows(&c.history.to_string_lossy(), None, None);
+    let rows = crate::evals_trend::cohort_rows(c.history, &[base_cohort, &cand]);
     let held_rows: Vec<Row> = rows
         .iter()
         .filter(|r| split(&r.task_id) == Role::HeldOut)

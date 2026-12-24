@@ -210,6 +210,7 @@ pub(super) async fn handle_status(ctx: &Ctx, req: &Request) -> Response {
                 "consecutive_failures_max_seen": 0,
             },
             "channels": { "registered": channels_registered },
+            "arm_passes": crate::runtime::arm_pass::served::passes(),
     });
     // The arms fold rides the status payload, cached: a fresh fold costs the
     // daemon one ~2 s blocking scan per tick interval; every other status
@@ -270,10 +271,28 @@ fn cpu_status(uptime: f64, graph: &std::path::Path) -> Option<crate::status_rend
         })
         .map(|(_, rate)| rate)
         .sum();
+    let jobs = top
+        .iter()
+        .map(|(name, rate)| crate::status_render::JobCpu {
+            name: name.clone(),
+            cores: (elapsed > 0.0).then_some(*rate),
+            launches: (elapsed > 0.0).then(|| {
+                latest
+                    .4
+                    .get(name.as_str())
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_sub(before.4.get(name.as_str()).copied().unwrap_or(0))
+            }),
+        })
+        .collect();
     top.sort_by(|a, b| b.1.total_cmp(&a.1));
     top.truncate(5);
     Some(crate::status_render::CpuStatus {
         cores,
+        window_seconds: elapsed,
+        jobs,
+        alarm: crate::runtime::cpu_alarm::reading(),
         lifetime,
         graph_read_cpu_ns: crate::gc_sweep::graph_snapshot::last_read_cpu_ns(graph),
         children: if elapsed > 0.0 {

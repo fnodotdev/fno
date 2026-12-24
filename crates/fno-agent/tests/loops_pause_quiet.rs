@@ -342,11 +342,11 @@ fn pause_all_refuses_to_replace_or_clear_an_incident() {
         assert!(pause["error"]
             .as_str()
             .unwrap()
-            .contains("fno agent incident"));
+            .contains("fno agent audit incident"));
         assert!(resume["error"]
             .as_str()
             .unwrap()
-            .contains("fno agent incident clear"));
+            .contains("fno agent audit incident clear"));
         assert_eq!(
             fs::read_to_string(home.join(".fno/agents/fleet-stop.json")).unwrap(),
             original
@@ -391,7 +391,7 @@ fn an_existing_unowned_mail_hold_is_kept_and_resume_leaves_it_alone() {
         assert_eq!(leg["state"], "left");
         assert_eq!(
             fs::read_to_string(calls).unwrap().trim(),
-            "agents mail hold --status"
+            "mail admin hold --status"
         );
     });
 }
@@ -416,7 +416,7 @@ fn renewing_our_mail_hold_does_not_shorten_its_remaining_window() {
         assert_eq!(code, 0, "{output}");
         assert_eq!(
             fs::read_to_string(calls).unwrap().lines().last().unwrap(),
-            "agents mail hold --for 90"
+            "mail admin hold --for 90"
         );
         let record: serde_json::Value =
             serde_json::from_slice(&fs::read(home.join(".fno/agents/fleet-stop.json")).unwrap())
