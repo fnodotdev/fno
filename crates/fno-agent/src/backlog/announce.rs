@@ -840,8 +840,9 @@ fn save_cursor(state_root: &Path, dir: &str, session_id: &str, seen: &HashSet<St
 }
 
 /// How long a cursor writer waits for another writer on the same file before
-/// proceeding unlocked (the bound merge_hold's PlanLock uses).
-const CURSOR_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+/// proceeding unlocked. A hook runs this inside 2 s, and a hook that is cut
+/// off prints nothing, so the wait stays well under that.
+const CURSOR_LOCK_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Serialized read-modify-write of one cursor file. The flock on the cursor
 /// dir's `.lock` spans load through save: without it two overlapping reads
