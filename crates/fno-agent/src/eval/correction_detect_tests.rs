@@ -167,6 +167,7 @@ fn about_fno_reads_the_two_shapes_and_the_repo_context_veto() {
         "Patch fno-app's build script before shipping.",
         "Change fno/config.toml before deploying.",
         "Change fno.dev before the next release.",
+        "Change fno.sh before the next release.",
         "Stop fno-related complaints during review.",
         "Add a footnote to the report.",
         // No recognized imperative and no modal.

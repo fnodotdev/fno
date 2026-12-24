@@ -168,10 +168,19 @@ pub(crate) fn detect_directive(text: &str) -> bool {
 }
 
 /// A turn's first sentence, lower-cased with backticks removed: the shared
-/// read [`about_fno`] and its context veto both scan.
+/// read [`about_fno`] and its context veto both scan. A sentence ends only
+/// at a mark (`.`/`!`/`;`) followed by whitespace or the end of the text,
+/// or at a bare newline - never at a mark glued to the next word, so
+/// "Change fno.dev" stays one sentence instead of splitting into "Change
+/// fno" and reading as a correction of fno itself.
 fn first_sentence_scrubbed(text: &str) -> String {
+    static RX: OnceLock<Regex> = OnceLock::new();
+    let boundary = rx(&RX, r"[.!;](?:\s|$)|\n");
     let t = text.trim_start();
-    let first = t.split(['.', '!', '\n', ';']).next().unwrap_or("");
+    let first = match boundary.find(t) {
+        Some(m) => &t[..m.start()],
+        None => t,
+    };
     first.replace('`', "").to_lowercase()
 }
 
