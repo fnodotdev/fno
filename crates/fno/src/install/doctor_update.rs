@@ -94,22 +94,11 @@ fn companion_file() -> PathBuf {
     install_dir().join("source-pin.json")
 }
 
-/// The lexically-claimed argv: `doctor update ...` (rest = flags) and the
-/// root `update ...` spelling (ruling d-5073b562 keeps both). `Some(rest)`
-/// runs natively; `None` forwards.
+/// The lexically-claimed argv: `update ...`. `Some(rest)` runs natively;
+/// `None` forwards.
 pub fn classify(args: &[std::ffi::OsString]) -> Option<Vec<std::ffi::OsString>> {
-    let a0 = args.first()?.to_str()?;
-    match a0 {
-        "doctor" => {
-            if args.get(1)?.to_str()? == "update" {
-                Some(args[2..].to_vec())
-            } else {
-                None
-            }
-        }
-        "update" => Some(args[1..].to_vec()),
-        _ => None,
-    }
+    let (root, rest) = args.split_first()?;
+    (root == "update").then(|| rest.to_vec())
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -2885,8 +2874,8 @@ pub(crate) fn release_guidance(running: &str, shells: u64, shells_known: bool) -
     format!("release install {running} - `fno update` installs the newest release; the check does not touch {shells_label}")
 }
 
-/// Run the command for one argv tail (`doctor update ...` minus the leading
-/// words, or the root `update` spelling). Returns the process exit code.
+/// Run the command for one argv tail (`update ...` minus the leading
+/// word). Returns the process exit code.
 pub fn run(rest: &[std::ffi::OsString]) -> i32 {
     let started = Instant::now();
     if rest.iter().any(|a| a == "--help" || a == "-h") {

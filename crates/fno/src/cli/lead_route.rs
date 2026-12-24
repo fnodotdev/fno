@@ -3,9 +3,7 @@
 //! shape`, `chart manifest-path`, `chart ledger`, and `fno inbox board`.
 //!
 //! The agents menu rewrites every `org` spelling to `agents lead <command>`
-//! first, so this route claims that argv, the deprecated root `fno lead
-//! <command>` (with the move notice the Python shim printed), and `fno inbox
-//! board`. Each command execs an argument of an existing `fno-agent` action,
+//! first, so this route claims that argv and `fno inbox board`. Each command execs an argument of an existing `fno-agent` action,
 //! because law d-fe66560a bars a new action.
 
 use std::ffi::OsString;
@@ -131,14 +129,12 @@ const BOARD: Route = Route {
 /// What the front door does with a claimed argv.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Claim {
-    /// The move notice for a deprecated spelling, printed on stderr.
-    pub notice: Option<String>,
     /// The `fno-agent` argv, or None to print `help` and exit 0.
     pub native: Option<Vec<OsString>>,
     pub help: &'static str,
 }
 
-fn claim(route: &Route, tail: &[OsString], notice: Option<String>) -> Claim {
+fn claim(route: &Route, tail: &[OsString]) -> Claim {
     let help = tail
         .iter()
         .any(|a| matches!(a.to_str(), Some("--help") | Some("-h")));
@@ -151,43 +147,30 @@ fn claim(route: &Route, tail: &[OsString], notice: Option<String>) -> Claim {
             .collect()
     });
     Claim {
-        notice,
         native,
         help: route.help,
     }
 }
 
-/// Claim `agents lead <command>`, `lead <command>` and `inbox board`.
+/// Claim `agents lead <command>` and `inbox board`.
 pub fn classify(args: &[OsString]) -> Option<Claim> {
     let words: Vec<&str> = args
         .iter()
         .take(3)
         .map(|a| a.to_str().unwrap_or(""))
         .collect();
-    let (root_lead, name, tail) = match words.as_slice() {
-        ["agents", "lead", name, ..] => (false, *name, &args[3..]),
-        ["inbox", "board", ..] => (false, "board", &args[2..]),
-        ["lead", name, ..] => (true, *name, &args[2..]),
-        _ => return None,
-    };
-    if name == "board" {
-        // Only the root `lead board` and `inbox board` spellings name it.
-        if words[0] == "agents" {
-            return None;
+    match words.as_slice() {
+        ["agents", "lead", name, ..] => {
+            let route = ROUTES.iter().find(|v| v.name == *name)?;
+            Some(claim(route, args.get(3..)?))
         }
-        let notice = root_lead.then(|| "fno lead board is now fno inbox board".to_string());
-        return Some(claim(&BOARD, tail, notice));
+        ["inbox", "board", ..] => Some(claim(&BOARD, args.get(2..)?)),
+        _ => None,
     }
-    let route = ROUTES.iter().find(|v| v.name == name)?;
-    let notice = root_lead.then(|| "fno lead is now fno agent lead".to_string());
-    Some(claim(route, tail, notice))
 }
 
 /// Exec the claimed command; stdout, stderr and the exit code pass through.
 pub fn run(claim: &Claim) -> i32 {
-    if let Some(notice) = &claim.notice {
-        eprintln!("{notice}");
-    }
     let Some(native) = &claim.native else {
         print!("{}", claim.help);
         return 0;
@@ -294,23 +277,6 @@ mod tests {
         }
         // Help answers at the door: the Python registrations are gone.
         assert_eq!(native(&["agents", "lead", "faq", "--help"]), None);
-    }
-
-    #[test]
-    fn the_root_lead_spelling_keeps_its_move_notice() {
-        let c = classify(&os(&["lead", "manifest-path", "--harness-session-id", "x"])).unwrap();
-        assert_eq!(c.notice.as_deref(), Some("fno lead is now fno agent lead"));
-        let c = classify(&os(&["lead", "board"])).unwrap();
-        assert_eq!(
-            c.notice.as_deref(),
-            Some("fno lead board is now fno inbox board")
-        );
-        assert_eq!(
-            classify(&os(&["agents", "lead", "history"]))
-                .unwrap()
-                .notice,
-            None
-        );
     }
 
     #[test]

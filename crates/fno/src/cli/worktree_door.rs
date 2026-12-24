@@ -1,5 +1,4 @@
-//! The worktree family's front door. `fno worktree <leaf>`, `fno workspace
-//! <leaf>`, and the `fno agent workspace` spelling all resolve here: the
+//! The worktree family's front door. `fno agent workspace` resolves here: the
 //! lifecycle leaves exec the native ops (crates/fno-agent/src/runtime/worktree/),
 //! status/cleanup/archive exec the guarded bash script, and an unknown leaf
 //! refuses here because the Python mounts died with the family port.
@@ -120,31 +119,23 @@ fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
-/// The three spellings reduce to one surface: `worktree <leaf>`,
-/// `workspace worktree <leaf> | reap | register-worker`, and the same after
-/// an `agents` prefix. Returns None for any other argv so unrelated
-/// commands fall through untouched.
+/// `agents workspace worktree <leaf> | reap | register-worker`. Returns None
+/// for any other argv so unrelated commands fall through untouched.
 pub fn classify(args: &[OsString]) -> Option<Launch> {
     let strs: Vec<String> = args
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    let tail: &[String] = match strs.first().map(String::as_str) {
-        Some("worktree") => &strs[1..],
-        Some("workspace") if strs.get(1).map(String::as_str) == Some("worktree") => &strs[2..],
-        Some("workspace") => {
-            return workspace_leaf(&strs[1..]);
-        }
-        Some("agents") if strs.get(1).map(String::as_str) == Some("workspace") => {
-            let after = &strs[2..];
-            match after.first().map(String::as_str) {
-                Some("worktree") => &after[1..],
-                _ => return workspace_leaf(after),
-            }
-        }
-        _ => return None,
+    let [root, group, after @ ..] = strs.as_slice() else {
+        return None;
     };
-    worktree_leaf(tail)
+    if root != "agents" || group != "workspace" {
+        return None;
+    }
+    match after.split_first() {
+        Some((leaf, tail)) if leaf == "worktree" => worktree_leaf(tail),
+        _ => workspace_leaf(after),
+    }
 }
 
 /// The `worktree <leaf>` table. The native ops pass flags through verbatim;
@@ -235,7 +226,7 @@ mod tests {
 
     #[test]
     fn unknown_workspace_leaf_refuses_with_the_leaf_list() {
-        let launch = classify(&args(&["workspace", "reassign"])).unwrap();
+        let launch = classify(&args(&["agents", "workspace", "reassign"])).unwrap();
         match launch {
             Launch::Refuse(msg) => {
                 assert!(msg.contains("worktree <leaf>"), "refusal said: {msg}");

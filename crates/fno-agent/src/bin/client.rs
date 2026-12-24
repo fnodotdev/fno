@@ -140,7 +140,11 @@ fn main() {
     std::env::set_var("GIT_NO_REPLACE_OBJECTS", "1");
     fno_agent::chokepoint_events::install();
     fno_agent::usage_events::take_cli_start();
+    let handed_over = fno_agent::old_spelling::take_front_door();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(moved) = fno_agent::old_spelling::direct(&args).filter(|_| !handed_over) {
+        moved.tell();
+    }
     // Debug breadcrumbs: with `debug = true` in the global config the
     // invocation names the log and records itself before any door can exit
     // early.

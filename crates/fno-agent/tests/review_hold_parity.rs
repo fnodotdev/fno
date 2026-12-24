@@ -163,6 +163,8 @@ fn run(fx: &Fixture, args: &[&str], extra_env: &[(&str, String)]) -> (i32, Strin
     let mut cmd = Command::new(&fx.bin_path());
     cmd.arg("claim").arg("review-hold");
     cmd.args(args);
+    // The test stands for the front door, so no old-spelling line prints.
+    cmd.env(fno_agent::old_spelling::FRONT_DOOR_ENV, "1");
     cmd.current_dir(&fx.repo);
     cmd.envs(fno_agent::test_run::self_owner_env());
     cmd.env("HOME", &fx.home);

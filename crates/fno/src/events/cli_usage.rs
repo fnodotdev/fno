@@ -14,6 +14,7 @@
 //! path and start time ride the exec's environment and `fno-agent` writes
 //! the row at its own exit.
 
+use fno_agent::old_spelling::FRONT_DOOR_ENV;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -78,13 +79,15 @@ pub fn start(args: &[OsString]) {
     }
 }
 
-/// The environment an exec into `fno-agent` carries, so the row is written
-/// at that process's exit.
+/// The environment an exec into `fno-agent` carries: the mark that the front
+/// door handed over, and what that process needs to write the row at its exit.
 pub fn exec_env() -> Vec<(&'static str, String)> {
-    match STARTED.get() {
-        Some((path, start)) => vec![(PATH_ENV, path.clone()), (START_ENV, start.to_string())],
-        None => Vec::new(),
+    let mut env = vec![(FRONT_DOOR_ENV, "1".to_string())];
+    if let Some((path, start)) = STARTED.get() {
+        env.push((PATH_ENV, path.clone()));
+        env.push((START_ENV, start.to_string()));
     }
+    env
 }
 
 /// The agents journal, or None for a hermetic test run that pinned no

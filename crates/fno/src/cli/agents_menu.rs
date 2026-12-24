@@ -3,11 +3,11 @@
 //! replacement notice, but no help list shows it. A nested spelling is
 //! rewritten lexically to the argv
 //! that answers today, so no command's behavior, flags or output change. An old
-//! flat spelling still answers for one release: it prints one stderr line
-//! naming the nested form, then runs as before (stderr, because callers
-//! parse stdout). `fno doctor lint menu-caps` counts this table as the
+//! flat spelling still answers for one release: [`moved`] names the nested
+//! form for the front door's one stderr line, then it runs as before. `fno doctor lint menu-caps` counts this table as the
 //! `agents` group.
 
+use fno_agent::old_spelling::Moved;
 use std::ffi::OsString;
 
 /// One entry, group or command, of the agents menu.
@@ -690,7 +690,7 @@ fn old_hit(words: &[&str]) -> Option<(Vec<&'static str>, &'static Node, usize)> 
 
 /// The one spelling of a menu path. The mailbox and the daemon restart are
 /// root commands; every other path sits under `fno agent`.
-fn spelled(words: &[&str]) -> String {
+pub fn spelled(words: &[&str]) -> String {
     match words {
         [] => "fno agent".to_string(),
         ["mail", ..] => format!("fno {}", words.join(" ")),
@@ -704,11 +704,25 @@ fn spelled(words: &[&str]) -> String {
     }
 }
 
-/// The menu of one group: every live child, one line each. A retired
-/// spelling answers but no list shows it, so the footer says so when one
-/// sits in this group.
+/// The children a group's lists show: neither a retired spelling nor a
+/// command whose one spelling sits outside the group (`fno mail`).
+fn listed<'a>(path: &[&str], node: &'a Node) -> Vec<&'a Node> {
+    let group = spelled(path);
+    let inside = |child: &Node| {
+        let mut words = path.to_vec();
+        words.push(child.name);
+        spelled(&words).starts_with(&group)
+    };
+    node.children
+        .iter()
+        .filter(|c| !c.retired && inside(c))
+        .collect()
+}
+
+/// The menu of one group: every listed child, one line each. An unlisted
+/// spelling still answers, so the footer says so when the group holds one.
 pub fn menu(path: &[&str], node: &Node) -> String {
-    let shown: Vec<&Node> = node.children.iter().filter(|c| !c.retired).collect();
+    let shown = listed(path, node);
     let width = shown.iter().map(|c| c.name.len()).max().unwrap_or(0);
     let footer = if shown.len() == node.children.len() {
         "Nothing is hidden: this list is the whole group."
@@ -737,12 +751,7 @@ pub fn menu(path: &[&str], node: &Node) -> String {
 }
 
 fn unknown(path: &[&str], node: &Node, word: &str) -> String {
-    let names: Vec<&str> = node
-        .children
-        .iter()
-        .filter(|c| !c.retired)
-        .map(|c| c.name)
-        .collect();
+    let names: Vec<&str> = listed(path, node).iter().map(|c| c.name).collect();
     format!(
         "{} {word}: unknown command. Commands: {}. `{} --help` shows them.",
         spelled(path),
@@ -751,9 +760,9 @@ fn unknown(path: &[&str], node: &Node, word: &str) -> String {
     )
 }
 
-/// Resolve the words after `agents`, returning the outcome and the one
-/// stderr notice an old spelling prints. None hands the argv on unchanged.
-fn resolve(args: &[OsString]) -> Option<(Agents, Option<String>)> {
+/// Resolve the words after `agents`, returning the outcome and the move an
+/// old spelling owes. None hands the argv on unchanged.
+fn resolve(args: &[OsString]) -> Option<(Agents, Option<Moved>)> {
     let words: Vec<&str> = args.iter().map(|a| a.to_str()).collect::<Option<_>>()?;
     let mut node: &'static Node = &ROOT;
     let mut depth = 0usize;
@@ -782,11 +791,7 @@ fn resolve(args: &[OsString]) -> Option<(Agents, Option<String>)> {
                     continue;
                 }
                 if let Some((new_path, hit, len)) = old_hit(&words) {
-                    let notice = format!(
-                        "{} is now {}; the old spelling goes after one release.",
-                        spelled(&words[..len]),
-                        spelled(&new_path)
-                    );
+                    let moved = Moved::new(spelled(&words[..len]), spelled(&new_path));
                     // The rewritten prefix is the node's own path, so the
                     // tail re-walks the table exactly as the new spelling
                     // would: an old GROUP spelling composes with every
@@ -795,10 +800,10 @@ fn resolve(args: &[OsString]) -> Option<(Agents, Option<String>)> {
                     let mut rewritten: Vec<OsString> = new_path.iter().map(|w| os(w)).collect();
                     rewritten.extend(args.iter().skip(len).cloned());
                     match resolve(&rewritten) {
-                        Some((outcome, _)) => return Some((outcome, Some(notice))),
+                        Some((outcome, _)) => return Some((outcome, Some(moved))),
                         None => {
                             let argv = forward(hit, &args[len..], rundown_out_arg());
-                            return Some((Agents::Run(argv), Some(notice)));
+                            return Some((Agents::Run(argv), Some(moved)));
                         }
                     }
                 }
@@ -879,9 +884,17 @@ fn retired_remote(words: &[OsString]) -> Option<String> {
     ))
 }
 
+/// The old spelling an `agents ...` argv holds, and the nested form it is now.
+pub fn moved(args: &[OsString]) -> Option<Moved> {
+    let (root, rest) = args.split_first()?;
+    if root != "agents" {
+        return None;
+    }
+    resolve(rest)?.1
+}
+
 /// The lexical claim on `fno agent ...` and `fno help agents ...`. Some
-/// whenever this module decides the invocation; the notice an old spelling
-/// owes is printed here, on stderr.
+/// whenever this module decides the invocation.
 pub fn classify(args: &[OsString]) -> Option<Agents> {
     match (
         args.first().and_then(|a| a.to_str()),
@@ -906,10 +919,7 @@ pub fn classify(args: &[OsString]) -> Option<Agents> {
             ));
         }
     }
-    let (outcome, notice) = resolve(&args[1..])?;
-    if let Some(notice) = notice {
-        eprintln!("{notice}");
-    }
+    let (outcome, _) = resolve(&args[1..])?;
     Some(outcome)
 }
 
@@ -958,8 +968,9 @@ mod tests {
     }
 
     fn run(texts: &[&str]) -> Option<(Agents, Option<String>)> {
-        resolve(&osv(texts))
+        resolve(&osv(texts)).map(|(outcome, moved)| (outcome, moved.map(|m| m.line())))
     }
+
     #[test]
     fn agents_menu_nested_spellings_rewrite_and_old_ones_notice() {
         // A nested command forwards the argv that answers today, tail intact.
@@ -982,6 +993,18 @@ mod tests {
             run(&["spawn", "--json"]),
             Some((Agents::Run(osv(&["agents", "spawn", "--json"])), None))
         );
+        // The words `fno-agent` names an `fno` command for spell it as here.
+        for (word, new) in fno_agent::old_spelling::DIRECT {
+            let home = walk(&ROOT)
+                .into_iter()
+                .find(|(path, node)| path.as_slice() == [*word] || node.legacy == [*word])
+                .map(|(path, _)| spelled(&path));
+            let root = match *word {
+                "pr" => "fno do pr".to_string(),
+                word => format!("fno {word}"),
+            };
+            assert_eq!(home.unwrap_or(root), *new, "fno-agent {word}");
+        }
         // An old flat spelling still answers, with one notice naming the
         // nested form; a nested old spelling rewrites to its forward.
         for (old, argv, new) in [

@@ -268,10 +268,6 @@ enum Role {
     /// `fno do resume receipt ...`: the receipts leaf, native via the
     /// binary-direct `resume-receipt` door.
     DoResumeReceipt(Vec<OsString>),
-    /// The retired root `fno scoreboard ...`: the move notice the Python
-    /// forwarder printed lands on stderr (byte-identical), then the same
-    /// exec as `fno whoami scoreboard`.
-    ScoreboardAlias(Vec<OsString>),
     /// `fno do review resolve-level ...`: the sizing leaf, exec'd through
     /// the sibling fno-agent `review-level` door. The rest of the review
     /// tree stays Python until its port.
@@ -290,7 +286,7 @@ enum Role {
     /// `fno do target|state|phase <command>` and `fno do pr
     /// stub-manifest <op>`: the target-family commands. The door names the op
     /// argv under the fno-agent binary; the tail rides byte-verbatim.
-    TargetFamily(&'static [&'static str], Vec<OsString>, Option<&'static str>),
+    TargetFamily(&'static [&'static str], Vec<OsString>),
     /// `fno do research <topic> ...`: exec'd through the sibling fno-agent
     /// `research` door. No Python leg remains.
     DoResearch(Vec<OsString>),
@@ -321,7 +317,7 @@ enum Role {
     /// `fno do review read <tail>`: serve the scoped diff and record the
     /// session's receipt, native in-process.
     ReviewRead(Vec<OsString>),
-    /// `fno do review --help` (and the alias's): the native usage, printed
+    /// `fno do review --help`: the native usage, printed
     /// here because no Python leg remains to list the five leaves.
     ReviewHelp,
     /// `fno do review <tail>` with no leaf: the assurance root, exec'd
@@ -330,18 +326,13 @@ enum Role {
     /// (resolve-level, post-dispositions and classify are native above),
     /// and --help forwards so typer still lists them.
     ReviewPolicyAssess(Vec<OsString>),
-    /// `fno review <tail>`: the deprecated root alias, its move notice
-    /// printed on stderr before the same exec. Byte-identical to the line
-    /// `command_moves` printed; the stream it printed to (stderr) and the
-    /// composition with the record are golden-frozen.
-    ReviewPolicyAlias(Vec<OsString>),
     /// `fno agent fleet top ...`: the native worker table (`fno-agent census
     /// --workers`), claimed here because the Python front alone cost seconds.
     AgentsTop(Vec<OsString>),
     /// `fno agent audit claude-fallback ...` (flat `agents claude-fallback`):
     /// the projects-store count the daily gate's no-fallback part reads.
     AgentsClaudeFallback(Vec<OsString>),
-    /// `fno restart ...` and root `fno restart ...`: exec'd as
+    /// `fno restart ...`: exec'd as
     /// `fno-agent restart`, the one implementation.
     AgentsRestart(Vec<OsString>),
     /// `fno agent hq chart fold ...` (forwarded as `agents org-fold`):
@@ -362,12 +353,7 @@ enum Role {
     /// `classify_context` and the cost/ledger leaves claim at
     /// `classify_whoami_leaf`.
     Whoami(Vec<OsString>),
-    /// The retired root `fno status ...`: the move notice the Python
-    /// forwarder printed lands on stderr (byte-identical), then the same
-    /// exec as `fno whoami status`.
-    WhoamiStatusAlias(Vec<OsString>),
-    /// `fno context` and `fno whoami context`: the retired-root context
-    /// probe, exec'd as `context-run --probe --summary` (the Python shapes
+    /// `fno whoami context`: the context probe, exec'd as `context-run --probe --summary` (the Python shapes
     /// ride the flag; exit 3 when the transcript is unreadable).
     ContextProbe(Vec<OsString>),
     /// `fno doctor builds [--json]`: every cargo job at the admission doors
@@ -410,9 +396,8 @@ enum Role {
     /// passes through byte-verbatim, re-spelled by the exec action; the
     /// cross-host lane runs inside the leaf, before local routing.
     MailReply(Vec<OsString>),
-    /// `fno mail admin hold` (alias `dnd`) and `hold-release`: the
-    /// do-not-disturb hold leaf. The command and its tail pass through
-    /// byte-verbatim, so `dnd` keeps its spelling on the native leg.
+    /// `fno mail admin hold` and `hold-release`: the do-not-disturb hold
+    /// leaf. The command and its tail pass through byte-verbatim.
     MailHold(Vec<OsString>),
     /// `fno mail admin pane-prepare`: the pane-send renderer. No aliases,
     /// so the carried tail is everything after the command name.
@@ -458,15 +443,12 @@ enum Role {
     /// The `fno agent hq` lead commands and `fno inbox board`, exec'd as
     /// arguments of existing fno-agent actions. Their Python legs are gone.
     Lead(fno::lead_route::Claim),
-    /// `fno mail admin mcp send ...` and the deprecated root `fno mcp send ...`:
-    /// the ported MCP channel family's send command, exec'd through the
-    /// worker's --mcp-exec lane with the tail byte-verbatim. The bool is the
-    /// root spelling, whose move notice prints before the same exec.
-    AgentsMcpRoot(bool, Vec<OsString>),
-    /// The fleet family's claimed command spellings (`fno agent loop control`, `fno
-    /// agent admit autonomy`, and their deprecated root forms): the ported fleet doors, exec'd with the tail byte-verbatim.
-    /// The struct carries the door, the root-alias flag, and the tail.
-    Fleet(fno::fleet_route::FleetClaim),
+    /// `fno mail admin mcp send ...`: the ported MCP channel family's send
+    /// command, exec'd through the worker's --mcp-exec lane with the tail
+    /// byte-verbatim.
+    AgentsMcp(Vec<OsString>),
+    /// `fno agent admit autonomy ...`: exec'd with the tail byte-verbatim.
+    Autonomy(Vec<OsString>),
     AccountsCli(Vec<OsString>),
     /// `fno config plugin ...`: the
     /// whole function-pack group execs `fno-agent spawn-overlay plugins`.
@@ -527,16 +509,8 @@ enum Role {
     InboxDay(Vec<OsString>),
     /// `fno inbox notify TITLE MESSAGE [--pointer P]`: the operator-notice
     /// command, answered in-process by `notify_dispatch` (the Python wheel's app
-    /// for this spelling is deleted). Also serves `fno notify` after the
-    /// deprecated-move line.
+    /// for this spelling is deleted).
     InboxNotify(Vec<OsString>),
-    /// `fno notify ...`: the deprecated root spelling; the dispatch prints the
-    /// one stderr move line, then answers as `inbox notify`.
-    NotifyDeprecated(Vec<OsString>),
-    /// `fno status-fanout ...`: the deprecated root spelling of
-    /// `fno doctor event fanout`; the dispatch prints the one stderr move
-    /// line, then runs the fanout door with the remaining args.
-    StatusFanoutDeprecated(Vec<OsString>),
     /// `fno backlog publish --local-snapshot`: the local board's snapshot writer, a native front
     /// command because the page and the read model both live in this crate.
     BoardRender(Vec<String>),
@@ -779,8 +753,8 @@ fn classify_agents_command(args: &[OsString], command: &str) -> Option<Vec<OsStr
     classify_group_command(args, "agents", command)
 }
 
-/// `fno restart ...` and its permanent root alias `fno restart ...`:
-/// the command is `fno-agent restart`, so the front door execs it directly.
+/// `fno restart ...`, and the `agents restart` the menu writes for an older
+/// spelling: the command is `fno-agent restart`, exec'd directly.
 fn classify_agents_restart(args: &[OsString]) -> Option<Vec<OsString>> {
     if args.first().and_then(|a| a.to_str()) == Some("restart") {
         return Some(args[1..].to_vec());
@@ -793,9 +767,8 @@ fn classify_agents_status(args: &[OsString]) -> Option<Vec<OsString>> {
     classify_agents_command(args, "status")
 }
 
-/// `fno agent hq roles <op>`, the deprecated root `fno roles <op>`, and a
-/// root `-J` before either (`agents hq roles` arrives here already
-/// rewritten by the agents menu). The group options may precede the op.
+/// `fno agent hq roles <op>`, with or without a root `-J` before it (`agents
+/// hq roles` arrives here already rewritten by the agents menu). The group options may precede the op.
 /// Every op is the Rust door's; an unknown op, and the bare group's help,
 /// still forward.
 fn classify_agents_roles(args: &[OsString]) -> Option<Vec<OsString>> {
@@ -803,7 +776,6 @@ fn classify_agents_roles(args: &[OsString]) -> Option<Vec<OsString>> {
     let args = if root_json { &args[1..] } else { args };
     let tail = match args.first()?.to_str()? {
         "agents" if args.get(1)?.to_str()? == "roles" => &args[2..],
-        "roles" => &args[1..],
         _ => return None,
     };
     let mut i = 0;
@@ -853,16 +825,6 @@ fn classify_whoami_leaf(args: &[OsString]) -> Option<(&'static str, Vec<OsString
     Some((leaf, json.into_iter().chain(rest).collect()))
 }
 
-/// The retired root `fno scoreboard ...`: claimed here so the move notice
-/// prints and the native door serves the call, the same shape the retired
-/// root `fno status` took when its destination went native.
-fn classify_root_scoreboard(args: &[OsString]) -> Option<Vec<OsString>> {
-    if args.first().and_then(|a| a.to_str()) == Some("scoreboard") {
-        return Some(args[1..].to_vec());
-    }
-    None
-}
-
 /// The one scoreboard exec: the front-door stats handoff rides as env, then
 /// the binary-direct door serves the call.
 fn run_scoreboard_door(rest: &[OsString]) -> i32 {
@@ -882,42 +844,25 @@ fn classify_group_command(args: &[OsString], group: &str, command: &str) -> Opti
     Some(args.get(2..).unwrap_or_default().to_vec())
 }
 
-/// `fno doctor test ...` and the deprecated hidden root `fno test`: the whole
-/// command claims itself lexically, the tail byte-verbatim. A bare command and
-/// --help claim too (the Python leg dies in this port); the native command owns
+/// `fno doctor test ...`: the whole command claims itself lexically, the tail
+/// byte-verbatim. A bare command and --help claim too; the native command owns
 /// its help and its refusals.
 fn classify_test_command(args: &[OsString]) -> Option<Vec<OsString>> {
-    let rest: &[OsString] = match args.first()?.to_str()? {
-        "doctor" if args.get(1)?.to_str()? == "test" => &args[2..],
-        "test" => &args[1..],
-        _ => return None,
-    };
-    Some(rest.to_vec())
+    classify_group_command(args, "doctor", "test")
 }
 
-/// `fno doctor observer ...` and the deprecated root `fno observer ...`: the
-/// tail rides verbatim to the native ops door.
+/// `fno doctor observer ...`: the tail rides verbatim to the native ops door.
 fn classify_observer(args: &[OsString]) -> Option<Vec<OsString>> {
-    let rest: &[OsString] = match args.first()?.to_str()? {
-        "doctor" if args.get(1)?.to_str()? == "observer" => &args[2..],
-        "observer" => &args[1..],
-        _ => return None,
-    };
-    Some(rest.to_vec())
+    classify_group_command(args, "doctor", "observer")
 }
 
-/// `fno doctor skill-diff ...` and the deprecated root `fno skill-diff ...`:
-/// the tail execs to the native ops door. The user-facing op word maps to
+/// `fno doctor skill-diff ...`: the tail execs to the native ops door. The user-facing op word maps to
 /// the name the loops door routes (a bare `tick`/`reconcile` exec'd verbatim
 /// is its "unknown action" refusal); flags ride byte-verbatim. A bare
 /// command and --help claim too (the Python leg dies in this port); an
 /// unknown op word refuses inside the op door.
 fn classify_skill_diff(args: &[OsString]) -> Option<Vec<OsString>> {
-    let rest: &[OsString] = match args.first()?.to_str()? {
-        "doctor" if args.get(1)?.to_str()? == "skill-diff" => &args[2..],
-        "skill-diff" => &args[1..],
-        _ => return None,
-    };
+    let rest = classify_group_command(args, "doctor", "skill-diff")?;
     let mapped = match rest.first().and_then(|a| a.to_str()) {
         Some("tick") => Some("skill-diff-tick"),
         Some("reconcile") => Some("skill-diff-reconcile"),
@@ -927,51 +872,25 @@ fn classify_skill_diff(args: &[OsString]) -> Option<Vec<OsString>> {
         Some(op) => std::iter::once(OsString::from(op))
             .chain(rest[1..].iter().cloned())
             .collect(),
-        None => rest.to_vec(),
+        None => rest,
     })
 }
 
 /// The leaves still owned by other families' Python legs: `fno whoami
 /// ledger|cost` forward to them. `context` answered natively when the diag
 /// family ported; `scoreboard` did when the scoreboard family did.
-/// `fno whoami ...` and the retired root `fno status ...`: the summary
-/// render and the status read, exec'd as `fno-agent spawn-overlay whoami`.
-/// The retired `fno status` root prints the move notice the Python
-/// forwarder printed, on the same stream, before the same exec. A root `-J`
-/// before either folds into the group's own `-J`, byte-for-byte what
-/// `fno -J whoami` answered before.
-fn classify_whoami(args: &[OsString]) -> Option<(Vec<OsString>, bool)> {
+/// `fno whoami ...`: the summary render and the status read, exec'd as
+/// `fno-agent spawn-overlay whoami`. A root `-J` before it folds into the
+/// group's own `-J`, byte-for-byte what `fno -J whoami` answered before.
+fn classify_whoami(args: &[OsString]) -> Option<Vec<OsString>> {
     let root_json = matches!(args.first()?.to_str()?, "-J" | "--json");
     let args = if root_json { &args[1..] } else { args };
-    match args.first()?.to_str()? {
-        "whoami" => {
-            // args[0] is `whoami` itself; the exec action re-prefixes the
-            // group name, so the tail is everything after it.
-            let tail = &args[1..];
-            let mut i = 0usize;
-            while i < tail.len() {
-                match tail[i].to_str()? {
-                    "--json" | "-J" | "--no-fleet" => {}
-                    "--state-file" => i += 1,
-                    a if a.starts_with("--state-file=") => {}
-                    "status" => return Some((claimed_tail(tail, root_json), false)),
-                    leaf if leaf.starts_with('-') => {}
-                    _ => return Some((claimed_tail(tail, root_json), false)),
-                }
-                i += 1;
-            }
-            Some((claimed_tail(tail, root_json), false))
-        }
-        "status" => {
-            let mut tail: Vec<OsString> = std::iter::once(OsString::from("status"))
-                .chain(args[1..].iter().cloned())
-                .collect();
-            let json = root_json.then(|| OsString::from("--json"));
-            let tail = json.into_iter().chain(tail.drain(..)).collect();
-            Some((tail, true))
-        }
-        _ => None,
+    if args.first()?.to_str()? != "whoami" {
+        return None;
     }
+    // args[0] is `whoami` itself; the exec action re-prefixes the group name,
+    // so the tail is everything after it.
+    Some(claimed_tail(args.get(1..)?, root_json))
 }
 
 /// The claimed tail, with a root `-J` folded into the group's own spelling.
@@ -980,15 +899,10 @@ fn claimed_tail(tail: &[OsString], root_json: bool) -> Vec<OsString> {
     json.into_iter().chain(tail.iter().cloned()).collect()
 }
 
-/// `fno context` and `fno whoami context`: the retired-root context probe,
-/// exec'd as `context-run --probe --summary ...` (the Python byte shapes
+/// `fno whoami context`: the context probe, exec'd as `context-run --probe --summary ...` (the Python byte shapes
 /// ride the flag). Unknown flags refuse here so a foreign flag never execs.
 fn classify_context(args: &[OsString]) -> Option<Vec<OsString>> {
-    let tail: &[OsString] = match args.first()?.to_str()? {
-        "context" => &args[1..],
-        "whoami" if args.get(1)?.to_str()? == "context" => &args[2..],
-        _ => return None,
-    };
+    let tail = classify_group_command(args, "whoami", "context")?;
     let mut argv = vec![OsString::from("--summary")];
     let mut i = 0usize;
     while i < tail.len() {
@@ -1081,26 +995,17 @@ fn classify_target_blast_check(args: &[OsString]) -> Option<Vec<OsString>> {
 /// `-J`/`--json` before the group peels and re-enters the tail only for the
 /// doors that parse it (status, denominator-ratio); the rest read the same
 /// accept-and-ignore the global Python flag kept.
-fn classify_target_family(
-    args: &[OsString],
-) -> Option<(&'static [&'static str], Vec<OsString>, Option<&'static str>)> {
+fn classify_target_family(args: &[OsString]) -> Option<(&'static [&'static str], Vec<OsString>)> {
     let root_json = matches!(args.first()?.to_str()?, "-J" | "--json");
     let args = if root_json { &args[1..] } else { args };
-    // The grouped form and the deprecated bare spelling both claim; the bare
-    // one announces its move once, the way the retired Python shim did.
-    let leaf_at = if args.len() >= 3 && args[0].to_str()? == "do" && args[1].to_str()? == "target" {
-        2
-    } else if args.len() >= 2 && args[0].to_str()? == "target" {
-        1
-    } else {
+    let [root, group, leaf, rest @ ..] = args else {
         return None;
     };
-    let notice = if leaf_at == 1 {
-        Some("fno target is now fno do target")
-    } else {
-        None
-    };
-    let door: &'static [&'static str] = match args[leaf_at].to_str()? {
+    if root.to_str()? != "do" || group.to_str()? != "target" {
+        return None;
+    }
+    let leaf = leaf.to_str()?;
+    let door: &'static [&'static str] = match leaf {
         "status" => &["target-status"],
         "resolve-model" => &["target-gates", "resolve-model"],
         "request-self-review" => &["target-gates", "request-self-review"],
@@ -1115,53 +1020,30 @@ fn classify_target_family(
     // A root `-J`/`--json` re-enters the tail only for the doors that parse
     // it: status (the argv mode) and denominator-ratio. The rest read the
     // same accept-and-ignore the global Python flag kept, so the flag drops.
-    if root_json && matches!(args[leaf_at].to_str()?, "status" | "denominator-ratio") {
-        let mut tail: Vec<OsString> = Vec::with_capacity(args.len() - leaf_at - 1);
-        tail.push(OsString::from("--json"));
-        tail.extend(args[leaf_at + 1..].iter().cloned());
-        return Some((door, tail, notice));
+    let mut tail = rest.to_vec();
+    if root_json && matches!(leaf, "status" | "denominator-ratio") {
+        tail.insert(0, OsString::from("--json"));
     }
-    Some((door, args[leaf_at + 1..].to_vec(), notice))
+    Some((door, tail))
 }
 
-/// `fno do state <anything>` and the deprecated bare `fno state <anything>`:
-/// the whole group claims; the tail rides to the state-cli door. The bare
-/// spelling announces its move once, the way the retired Python shim did. A
-/// root `-J`/`--json` peels and re-enters the tail, which every command parses.
-fn classify_state_family(
-    args: &[OsString],
-) -> Option<(&'static [&'static str], Vec<OsString>, Option<&'static str>)> {
+/// `fno do state <anything>`: the whole group claims; the tail rides to the
+/// state-cli door. A root `-J`/`--json` peels and re-enters the tail, which
+/// every command parses.
+fn classify_state_family(args: &[OsString]) -> Option<(&'static [&'static str], Vec<OsString>)> {
     let root_json = matches!(args.first()?.to_str()?, "-J" | "--json");
     let args = if root_json { &args[1..] } else { args };
-    let alias = args.first().and_then(|a| a.to_str()) == Some("state");
-    if !alias
-        && (args.first().and_then(|a| a.to_str()) != Some("do")
-            || args.get(1).and_then(|a| a.to_str()) != Some("state"))
-    {
-        return None;
-    }
-    let mut tail: Vec<OsString> = if alias {
-        args[1..].to_vec()
-    } else {
-        args.get(2..).unwrap_or_default().to_vec()
-    };
+    let mut tail = classify_group_command(args, "do", "state")?;
     if root_json {
         tail.insert(0, OsString::from("--json"));
     }
-    let notice = if alias {
-        Some("fno state is now fno do state")
-    } else {
-        None
-    };
-    Some((&["state-cli"], tail, notice))
+    Some((&["state-cli"], tail))
 }
 
 /// `fno do plan <anything>`: the whole group claims and the tail rides to the
 /// plan-cli door. The bare `fno plan` root stays retired. A root `-J`/`--json`
 /// peels and re-enters the tail, where validate parses it.
-fn classify_plan_family(
-    args: &[OsString],
-) -> Option<(&'static [&'static str], Vec<OsString>, Option<&'static str>)> {
+fn classify_plan_family(args: &[OsString]) -> Option<(&'static [&'static str], Vec<OsString>)> {
     let root_json = matches!(args.first()?.to_str()?, "-J" | "--json");
     let args = if root_json { &args[1..] } else { args };
     if args.first()?.to_str()? != "do" || args.get(1)?.to_str()? != "plan" {
@@ -1171,83 +1053,43 @@ fn classify_plan_family(
     if root_json {
         tail.push(OsString::from("--json"));
     }
-    Some((&["plan-cli"], tail, None))
+    Some((&["plan-cli"], tail))
 }
 
 /// `fno do runbook <anything>`: the whole group rides the runbook-cli door,
 /// the receipt door a runbook spawn's agent runs every step through.
-fn classify_runbook_family(
-    args: &[OsString],
-) -> Option<(&'static [&'static str], Vec<OsString>, Option<&'static str>)> {
+fn classify_runbook_family(args: &[OsString]) -> Option<(&'static [&'static str], Vec<OsString>)> {
     if args.first()?.to_str()? != "do" || args.get(1)?.to_str()? != "runbook" {
         return None;
     }
-    Some((&["runbook-cli"], args.get(2..)?.to_vec(), None))
+    Some((&["runbook-cli"], args.get(2..)?.to_vec()))
 }
 
-/// `fno do phase <anything>` and the deprecated bare `fno phase <anything>`:
-/// the whole group claims (kill-check is the group's one command, and it
-/// strips its own name from the tail), so the bare spelling's leaf sits one
-/// word earlier and its tail starts there. A root `-J`/`--json` peels and
-/// drops: kill-check parses no JSON flag, and the global Python flag it
-/// accepted was inert.
-fn classify_phase_family(
-    args: &[OsString],
-) -> Option<(&'static [&'static str], Vec<OsString>, Option<&'static str>)> {
+/// `fno do phase <anything>`: the whole group claims (kill-check is the
+/// group's one command, and it strips its own name from the tail). A root
+/// `-J`/`--json` peels and drops: kill-check parses no JSON flag, and the
+/// global Python flag it accepted was inert.
+fn classify_phase_family(args: &[OsString]) -> Option<(&'static [&'static str], Vec<OsString>)> {
     let root_json = matches!(args.first()?.to_str()?, "-J" | "--json");
     let args = if root_json { &args[1..] } else { args };
-    let alias = args.first().and_then(|a| a.to_str()) == Some("phase");
-    if !alias
-        && (args.first().and_then(|a| a.to_str()) != Some("do")
-            || args.get(1).and_then(|a| a.to_str()) != Some("phase"))
-    {
-        return None;
-    }
-    let tail = if alias {
-        args[1..].to_vec()
-    } else {
-        args.get(2..).unwrap_or_default().to_vec()
-    };
-    let notice = if alias {
-        Some("fno phase is now fno do phase")
-    } else {
-        None
-    };
-    Some((&["kill-check"], tail, notice))
+    Some((
+        &["kill-check"],
+        classify_group_command(args, "do", "phase")?,
+    ))
 }
 
-/// `fno do pr stub-manifest <op> ...` and the bare `fno pr stub-manifest
-/// <op> ...` legacy spelling: the manifest commands claim ahead of the do-pr
-/// lexical claims, whose handbacks narrow to watch only. The two spellings
-/// put `stub-manifest` at different offsets, so each matches its own head;
-/// a root `-J`/`--json` peels and drops (the manifest commands emit JSON by
+/// `fno do pr stub-manifest <op> ...`: the manifest commands claim ahead of
+/// the do-pr lexical claims, whose handbacks narrow to watch only. A root
+/// `-J`/`--json` peels and drops (the manifest commands emit JSON by
 /// default and ignored the global flag).
 fn classify_pr_stub_manifest(
     args: &[OsString],
-) -> Option<(&'static [&'static str], Vec<OsString>, Option<&'static str>)> {
+) -> Option<(&'static [&'static str], Vec<OsString>)> {
     let root_json = matches!(args.first()?.to_str()?, "-J" | "--json");
     let args = if root_json { &args[1..] } else { args };
-    let first = args.first()?.to_str()?;
-    let tail: &[OsString] = match (first, args.get(1)?.to_str()?, args.get(2)?.to_str()?) {
-        ("do", "pr", "stub-manifest") => &args[3..],
-        ("pr", "stub-manifest", _) => &args[2..],
-        _ => return None,
-    };
-    Some((&["stub-manifest"], tail.to_vec(), None))
-}
-
-/// The deprecated bare `fno stub-manifest <op> ...` spelling: the
-/// command_moves.py Move row redirected it to `do pr stub-manifest`; the
-/// Move row dies with the wheel, so the front door re-claims the spelling.
-fn classify_bare_stub_manifest(
-    args: &[OsString],
-) -> Option<(&'static [&'static str], Vec<OsString>, Option<&'static str>)> {
-    let root_json = matches!(args.first()?.to_str()?, "-J" | "--json");
-    let args = if root_json { &args[1..] } else { args };
-    if args.first().and_then(|a| a.to_str()) != Some("stub-manifest") {
-        return None;
-    }
-    Some((&["stub-manifest"], args[1..].to_vec(), None))
+    let tail = classify_group_command(args, "do", "pr")?;
+    let (leaf, rest) = tail.split_first()?;
+    (leaf == "stub-manifest").then(|| (&["stub-manifest"][..], rest.to_vec()))
 }
 
 /// `fno do research <tail>`: the whole leaf is native.
@@ -1337,21 +1179,12 @@ fn classify_review_read(args: &[OsString]) -> Option<Vec<OsString>> {
     Some(rest.to_vec())
 }
 
-/// `fno do review <tail>` and the root alias `fno review <tail>`: the
-/// assurance root claims native when the tail names no leaf. Only the FIRST
+/// `fno do review <tail>`: the assurance root claims native when the tail names no leaf. Only the FIRST
 /// tail token names a leaf (a leaf spelled later is a flag value, exactly as
 /// typer reads it); --help/-h anywhere claims the native usage, because no
 /// Python leg remains to render the leaf listing.
-fn classify_review_root(args: &[OsString]) -> Option<(bool, bool, Vec<OsString>)> {
-    if args.is_empty() {
-        return None;
-    }
-    let (alias, tail): (bool, &[OsString]) =
-        match (args[0].to_str()?, args.get(1).and_then(|a| a.to_str())) {
-            ("do", Some("review")) => (false, args.get(2..)?),
-            ("review", _) => (true, args.get(1..)?),
-            _ => return None,
-        };
+fn classify_review_root(args: &[OsString]) -> Option<(bool, Vec<OsString>)> {
+    let tail = classify_group_command(args, "do", "review")?;
     if matches!(
         tail.first().and_then(|a| a.to_str()),
         Some(
@@ -1368,7 +1201,7 @@ fn classify_review_root(args: &[OsString]) -> Option<(bool, bool, Vec<OsString>)
     let help = tail
         .iter()
         .any(|a| matches!(a.to_str(), Some("--help") | Some("-h")));
-    Some((alias, help, tail.to_vec()))
+    Some((help, tail))
 }
 
 fn classify_mail_show(args: &[OsString]) -> Option<Role> {
@@ -1421,7 +1254,7 @@ fn classify_mail_show(args: &[OsString]) -> Option<Role> {
                 .chain(tail.to_vec())
                 .collect(),
         )),
-        "hold" | "dnd" | "hold-release" | "ack" => Some(Role::MailHold(
+        "hold" | "hold-release" | "ack" => Some(Role::MailHold(
             std::iter::once(OsString::from(command))
                 .chain(tail.to_vec())
                 .collect(),
@@ -1558,11 +1391,11 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     if let Some(claim) = fno::lead_route::classify(args) {
         return Role::Lead(claim);
     }
-    if let Some((root_alias, rest)) = fno::agents_mcp_route::classify(args) {
-        return Role::AgentsMcpRoot(root_alias, rest);
+    if let Some(rest) = fno::agents_mcp_route::classify(args) {
+        return Role::AgentsMcp(rest);
     }
-    if let Some(claim) = fno::fleet_route::classify(args) {
-        return Role::Fleet(claim);
+    if let Some(rest) = classify_agents_command(args, "autonomy") {
+        return Role::Autonomy(rest);
     }
     if let Some(rest) = fno::accounts_route::classify(args) {
         return Role::AccountsCli(rest);
@@ -1626,9 +1459,6 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
             Role::WhoamiLedger(rest)
         };
     }
-    if let Some(rest) = classify_root_scoreboard(args) {
-        return Role::ScoreboardAlias(rest);
-    }
     if let Some(rest) = classify_review_level(args) {
         return Role::ReviewLevel(rest);
     }
@@ -1644,15 +1474,14 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     // The target-family claims: the nine `do target` commands, the
     // whole `do state` and `do phase` groups, and `do pr stub-manifest`,
     // before the do-pr lexical claim whose handback narrows to watch only.
-    if let Some((door, rest, notice)) = classify_target_family(args)
+    if let Some((door, rest)) = classify_target_family(args)
         .or_else(|| classify_state_family(args))
         .or_else(|| classify_phase_family(args))
         .or_else(|| classify_plan_family(args))
         .or_else(|| classify_runbook_family(args))
         .or_else(|| classify_pr_stub_manifest(args))
-        .or_else(|| classify_bare_stub_manifest(args))
     {
-        return Role::TargetFamily(door, rest, notice);
+        return Role::TargetFamily(door, rest);
     }
     if let Some(rest) = classify_do_research(args) {
         return Role::DoResearch(rest);
@@ -1675,12 +1504,9 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     if let Some(rest) = classify_review_read(args) {
         return Role::ReviewRead(rest);
     }
-    if let Some((alias, help, rest)) = classify_review_root(args) {
-        if help {
-            return Role::ReviewHelp;
-        }
-        return if alias {
-            Role::ReviewPolicyAlias(rest)
+    if let Some((help, rest)) = classify_review_root(args) {
+        return if help {
+            Role::ReviewHelp
         } else {
             Role::ReviewPolicyAssess(rest)
         };
@@ -1700,12 +1526,8 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     if let Some(rest) = classify_agents_status(args) {
         return Role::AgentsStatus(rest);
     }
-    if let Some((rest, alias)) = classify_whoami(args) {
-        return if alias {
-            Role::WhoamiStatusAlias(rest)
-        } else {
-            Role::Whoami(rest)
-        };
+    if let Some(rest) = classify_whoami(args) {
+        return Role::Whoami(rest);
     }
     if let Some(rest) = classify_agents_roles(args) {
         return Role::AgentsRoles(rest);
@@ -1771,12 +1593,6 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
         };
         return Role::DoResumeReceipt(args[skip..].to_vec());
     }
-    // The bare `fno pr` legacy spelling claims natively too: the wheel's
-    // hidden lazy entry points at the deleted Python pr_app, so a claim here
-    // keeps the muscle-memory spelling answering instead of a traceback.
-    if args.first().and_then(|a| a.to_str()) == Some("pr") {
-        return Role::DoPr;
-    }
     // The ci namespace claims itself lexically, the pr namespace's contract:
     // the sibling dispatcher owns its spellings and the argv passes through
     // byte-verbatim. No bare `ci` claim: the root word stays unclaimed.
@@ -1791,7 +1607,7 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
         return Role::DoFeedback;
     }
     // The docs namespace claims itself lexically, the pr/ci contract: the
-    // sibling dispatcher owns its spellings (bind, surface, gate) and the
+    // sibling dispatcher owns its spellings (link, surface, gate) and the
     // argv passes through byte-verbatim.
     if args.first().and_then(|a| a.to_str()) == Some("do")
         && args.get(1).and_then(|a| a.to_str()) == Some("docs")
@@ -1810,14 +1626,6 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     }
     if let Some(rest) = fno::notify_dispatch::classify_inbox_notify(args) {
         return Role::InboxNotify(rest);
-    }
-    if let Some(rest) = fno::notify_dispatch::classify_root_notify(args) {
-        return Role::NotifyDeprecated(rest);
-    }
-    // `fno status-fanout ...`: the deprecated root spelling, moved to
-    // `fno doctor event fanout`. Lexical claim: only the bare first token.
-    if args.first().and_then(|a| a.to_str()) == Some("status-fanout") {
-        return Role::StatusFanoutDeprecated(args.split_first().unwrap().1.to_vec());
     }
     if let Some(rest) = fno::law_cli::classify_inbox_decisions(args) {
         return Role::InboxDecisions(rest);
@@ -2161,9 +1969,7 @@ fn front_door_argv(mut args: Vec<OsString>) -> Vec<OsString> {
         eprintln!("{line}");
         fno::cli_usage::exit(2);
     }
-    if let Some(notice) = fno::command_names::rewrite_moved(&mut args) {
-        eprintln!("{notice}");
-    }
+    let moved = fno::command_names::rewrite_old(&mut args);
     fno::command_names::route_agent_root(&mut args);
     // `fno mail ...` is the agents mail group at the root: rewrite it to the
     // nested spelling so every door below sees the argv it owns.
@@ -2173,6 +1979,15 @@ fn front_door_argv(mut args: Vec<OsString>) -> Vec<OsString> {
         .count();
     if args.get(mail_at).and_then(|a| a.to_str()) == Some("mail") {
         args.insert(mail_at, OsString::from("agents"));
+    }
+    // One line for an old spelling, before any door can answer or exit.
+    let nested = fno::agents_menu::moved(&args);
+    let moved = match (moved, nested) {
+        (Some(first), Some(next)) => Some(first.then(next)),
+        (first, next) => first.or(next),
+    };
+    if let Some(moved) = moved {
+        moved.tell();
     }
     // The bridge: a wheel install that has not yet moved
     // runs the move here and execs the binary install's front door with this
@@ -2459,10 +2274,12 @@ fn run_config_whoami_role(role: Role) -> ControlFlow<(), Role> {
     match role {
         Role::PathsCli(rest) => fno::cli_usage::exit(fno::paths_route::run(&rest)),
         Role::Lead(claim) => fno::cli_usage::exit(fno::lead_route::run(&claim)),
-        Role::AgentsMcpRoot(root_alias, rest) => {
-            fno::cli_usage::exit(fno::agents_mcp_route::run(root_alias, &rest))
-        }
-        Role::Fleet(claim) => fno::cli_usage::exit(fno::fleet_route::run(claim)),
+        Role::AgentsMcp(rest) => fno::cli_usage::exit(fno::agents_mcp_route::run(&rest)),
+        Role::Autonomy(rest) => fno::cli_usage::exit(fno_agent_exec(
+            "fno agent admit autonomy",
+            &["spawn-overlay", "autonomy"],
+            &rest,
+        )),
         Role::AccountsCli(rest) => fno::cli_usage::exit(fno_agent_exec(
             "fno config accounts",
             &["spawn-overlay", "accounts"],
@@ -2548,10 +2365,6 @@ fn run_session_record_role(role: Role) -> ControlFlow<(), Role> {
         Role::AgentsTranscript(rest) => fno::cli_usage::exit(fno::transcript_transfer::run(&rest)),
         Role::AgentsSessionMove(rest) => fno::cli_usage::exit(fno::session_move::run(&rest)),
         Role::WhoamiScoreboard(rest) => fno::cli_usage::exit(run_scoreboard_door(&rest)),
-        Role::ScoreboardAlias(rest) => {
-            eprintln!("fno scoreboard is now fno whoami scoreboard");
-            fno::cli_usage::exit(run_scoreboard_door(&rest))
-        }
         other => ControlFlow::Continue(other),
     }
 }
@@ -2577,7 +2390,7 @@ fn run_mail_remote_role(role: Role) -> ControlFlow<(), Role> {
             &rest,
         )),
         Role::MailHold(rest) => {
-            let is_hold = rest.first().is_some_and(|c| c == "hold" || c == "dnd");
+            let is_hold = rest.first().is_some_and(|c| c == "hold");
             let args: Vec<String> = rest
                 .iter()
                 .skip(1)
@@ -2586,7 +2399,7 @@ fn run_mail_remote_role(role: Role) -> ControlFlow<(), Role> {
             match is_hold.then(|| fno::mail_hold_status::run(&args)).flatten() {
                 Some(code) => fno::cli_usage::exit(code),
                 None => fno::cli_usage::exit(fno_agent_exec(
-                    "fno mail admin hold|dnd|hold-release|sent|ack",
+                    "fno mail admin hold|hold-release|sent|ack",
                     &["mail"],
                     &rest,
                 )),
@@ -2707,14 +2520,6 @@ fn run_agents_role(role: Role) -> ControlFlow<(), Role> {
             &["spawn-overlay", "roles"],
             &rest,
         )),
-        Role::WhoamiStatusAlias(rest) => {
-            eprintln!("fno status is now fno whoami status");
-            fno::cli_usage::exit(fno_agent_exec(
-                "fno whoami",
-                &["spawn-overlay", "whoami"],
-                &rest,
-            ))
-        }
         Role::AgentsStatus(rest) => match fno::digest_overlay::fno_agent_bin_auto() {
             Some(bin) => fno::cli_usage::exit(fno_agent_exec_bin(
                 "fno agent session status",
@@ -2782,14 +2587,6 @@ fn run_review_role(role: Role) -> ControlFlow<(), Role> {
             &["review-policy", "assess"],
             &rest,
         )),
-        Role::ReviewPolicyAlias(rest) => {
-            eprintln!("fno review is now fno do review");
-            fno::cli_usage::exit(fno_agent_exec(
-                "fno do review",
-                &["review-policy", "assess"],
-                &rest,
-            ))
-        }
         other => ControlFlow::Continue(other),
     }
 }
@@ -2811,10 +2608,7 @@ fn run_target_think_role(role: Role) -> ControlFlow<(), Role> {
             &["target-blast-check"],
             &rest,
         )),
-        Role::TargetFamily(door, rest, notice) => {
-            if let Some(line) = notice {
-                eprintln!("{line}");
-            }
+        Role::TargetFamily(door, rest) => {
             fno::cli_usage::exit(fno_agent_exec("fno do target family", door, &rest))
         }
         Role::DoResearch(rest) => {
@@ -2870,16 +2664,6 @@ fn run_inbox_role(role: Role) -> ControlFlow<(), Role> {
             fno::cli_usage::exit(2)
         }
         Role::InboxNotify(rest) => fno::cli_usage::exit(fno::notify_dispatch::run(&rest)),
-        Role::NotifyDeprecated(rest) => {
-            eprintln!("{}", fno::notify_dispatch::DEPRECATED_MOVE_LINE);
-            fno::cli_usage::exit(fno::notify_dispatch::run(&rest))
-        }
-        Role::StatusFanoutDeprecated(rest) => {
-            eprintln!("fno status-fanout is now fno doctor event fanout");
-            let mut argv: Vec<OsString> = vec!["fanout".into()];
-            argv.extend(rest);
-            fno::cli_usage::exit(fno::event_cli::run(&argv))
-        }
         Role::InboxOutstanding(rest) => fno::cli_usage::exit(fno_agent_exec(
             "fno inbox outstanding",
             &["compaction", "outstanding"],
@@ -3138,10 +2922,6 @@ mod tests {
         assert_eq!(decide_role(&os(&["do", "pr", "--help"]), false), Role::DoPr);
         // Bare `fno do pr` claims too: the grouped help is native.
         assert_eq!(decide_role(&os(&["do", "pr"]), false), Role::DoPr);
-        // The bare `fno pr` legacy spelling claims natively as well: the
-        // wheel's hidden lazy entry died with the Python pr_app.
-        assert_eq!(decide_role(&os(&["pr", "status", "41"]), false), Role::DoPr);
-        assert_eq!(decide_role(&os(&["pr", "watch"]), false), Role::DoPr);
         assert_eq!(decide_role(&os(&["do", "pr", "watch"]), false), Role::DoPr);
         // `stub-manifest` joined the native claim: the family commands
         // route through the TargetFamily door, no longer the wheel.
@@ -3149,31 +2929,15 @@ mod tests {
             decide_role(&os(&["do", "pr", "stub-manifest", "list"]), false),
             Role::MuxUsage(_)
         ));
-        // The deprecated bare spelling re-claimed: it rides to the native
-        // door once the Move row's Python group dies with the wheel.
-        assert!(!matches!(
-            decide_role(&os(&["stub-manifest", "write", "--node", "x-1"]), false),
-            Role::MuxUsage(_)
-        ));
-        // The bare `pr stub-manifest` spelling puts the marker one word
-        // earlier than the grouped form; both claim, neither forwards.
-        assert!(!matches!(
-            decide_role(&os(&["pr", "stub-manifest", "list"]), false),
-            Role::MuxUsage(_)
-        ));
-        assert_eq!(
-            decide_role(&os(&["pr", "stub-manifest", "list"]), false),
-            decide_role(&os(&["do", "pr", "stub-manifest", "list"]), false)
-        );
         // The whole `do plan` group rides the plan-cli door; the bare
         // `plan` root stays retired, so it never reaches the door.
         assert_eq!(
             decide_role(&os(&["do", "plan", "validate", "p.md"]), false),
-            Role::TargetFamily(&["plan-cli"], os(&["validate", "p.md"]), None)
+            Role::TargetFamily(&["plan-cli"], os(&["validate", "p.md"]))
         );
         assert_eq!(
             decide_role(&os(&["do", "runbook", "close", "r.jsonl"]), false),
-            Role::TargetFamily(&["runbook-cli"], os(&["close", "r.jsonl"]), None)
+            Role::TargetFamily(&["runbook-cli"], os(&["close", "r.jsonl"]))
         );
         assert!(!matches!(
             decide_role(&os(&["plan", "validate", "p.md"]), false),
@@ -3187,35 +2951,16 @@ mod tests {
         );
         assert!(matches!(
             decide_role(&os(&["--json", "do", "state", "show"]), false),
-            Role::TargetFamily(_, _, _)
+            Role::TargetFamily(..)
         ));
-        // The bare family spellings the retired Python shims announced: each
-        // re-claims with its one-line move notice, then rides the same native
-        // doors. The bare leaf sits one word earlier, so the tail follows it.
         assert_eq!(
-            decide_role(&os(&["target", "status"]), false),
-            Role::TargetFamily(
-                &["target-status"],
-                os(&[]),
-                Some("fno target is now fno do target")
-            )
+            decide_role(&os(&["-J", "do", "target", "status", "x-1"]), false),
+            Role::TargetFamily(&["target-status"], os(&["--json", "x-1"]))
         );
-        assert!(matches!(
-            decide_role(&os(&["state", "show", "--path", "/x"]), false),
-            Role::TargetFamily(_, _, Some(_))
-        ));
-        assert!(matches!(
-            decide_role(&os(&["phase", "kill-check", "/p"]), false),
-            Role::TargetFamily(_, _, Some(_))
-        ));
-        assert!(matches!(
+        assert_eq!(
             decide_role(&os(&["do", "phase", "kill-check", "/p"]), false),
-            Role::TargetFamily(_, _, None)
-        ));
-        assert!(matches!(
-            decide_role(&os(&["phase", "kill-check", "/p"]), false),
-            Role::TargetFamily(_, _, Some(_))
-        ));
+            Role::TargetFamily(&["kill-check"], os(&["kill-check", "/p"]))
+        );
         // A non-pr `do` tree stays with its owners.
         assert_ne!(
             decide_role(&os(&["do", "wizard", "--json"]), false),
@@ -3228,8 +2973,7 @@ mod tests {
     }
     #[test]
     fn review_policy_root_claims_the_no_leaf_tail() {
-        // The no-leaf tail claims native; the root alias claims the same
-        // door under its notice-carrying variant.
+        // The no-leaf tail claims native.
         assert_eq!(
             decide_role(
                 &os(&["do", "review", "--assess-assurance", "--policy-size", "L"]),
@@ -3240,17 +2984,6 @@ mod tests {
         assert_eq!(
             decide_role(&os(&["do", "review"]), false),
             Role::ReviewPolicyAssess(os(&[]))
-        );
-        assert_eq!(
-            decide_role(
-                &os(&["review", "--assess-assurance", "--policy-size", "M"]),
-                false
-            ),
-            Role::ReviewPolicyAlias(os(&["--assess-assurance", "--policy-size", "M"]))
-        );
-        assert_eq!(
-            decide_role(&os(&["review"]), false),
-            Role::ReviewPolicyAlias(os(&[]))
         );
         // Leaves keep their role: the native leaves claim their tails, and
         // --help forwards so typer keeps listing them.
@@ -3280,10 +3013,6 @@ mod tests {
         assert_eq!(
             decide_role(&os(&["do", "review", "prior-head", "--branch", "b"]), false),
             Role::ReviewPriorHead(os(&["--branch", "b"]))
-        );
-        assert_eq!(
-            decide_role(&os(&["review", "--help"]), false),
-            Role::ReviewHelp
         );
         // A leaf spelled later is a flag value, not a subcommand: claimed.
         assert_eq!(
@@ -3319,7 +3048,10 @@ mod tests {
             Role::AgentsRoles(os(&["--root", "r", "ls", "-J"]))
         );
         assert_eq!(
-            decide_role(&os(&["-J", "roles", "--source=plan=p", "ls"]), false),
+            decide_role(
+                &os(&["-J", "agents", "roles", "--source=plan=p", "ls"]),
+                false
+            ),
             Role::AgentsRoles(os(&["--json", "--source=plan=p", "ls"]))
         );
         assert_eq!(

@@ -1,5 +1,4 @@
-//! Native `fno inbox user` commands, the hidden `fno inbox operator` spelling
-//! of the same group, and `fno inbox peers`.
+//! Native `fno inbox user` commands and `fno inbox peers`.
 //!
 //! The queue reader lives in the runtime crate as `fno-agent compaction
 //! operator-turns`, so the front classifies the command and execs that action:
@@ -18,13 +17,13 @@ const NATIVE_USER_COMMANDS: &[(&str, &[&str], &[&str])] = &[
     ("requests", &["--json", "-J"], &["--top"]),
 ];
 
-/// Classify `fno inbox user|operator <command> ...`: `Some(argv)` is the argv
+/// Classify `fno inbox user <command> ...`: `Some(argv)` is the argv
 /// tail for `fno-agent compaction`, `None` forwards to Python.
 pub fn classify_inbox_user(args: &[OsString]) -> Option<Vec<OsString>> {
     if args.len() < 3 || args[0].to_str()? != "inbox" {
         return None;
     }
-    if !matches!(args[1].to_str()?, "user" | "operator") {
+    if args[1].to_str()? != "user" {
         return None;
     }
     let command = args[2].to_str()?;
@@ -338,7 +337,6 @@ pub fn classify_inbox_menu(args: &[OsString]) -> Option<InboxMenu> {
     }
     Some(match first {
         "user" => group_menu("fno inbox user", USER_ABOUT, USER_COMMANDS, &words[1..]),
-        "operator" => group_menu("fno inbox operator", USER_ABOUT, USER_COMMANDS, &words[1..]),
         "approvals" => group_menu(
             "fno inbox approvals",
             APPROVALS_ABOUT,
@@ -362,147 +360,148 @@ mod tests {
 
     #[test]
     fn the_user_commands_run_native_and_everything_else_forwards() {
-        for group in ["user", "operator"] {
-            assert_eq!(
-                classify_inbox_user(&mk(&["inbox", group, "status", "--json"])),
-                Some(mk(&["operator-turns", "--render", "status", "--json"]))
-            );
-            assert_eq!(
-                classify_inbox_user(&mk(&["inbox", group, "status"])),
-                Some(mk(&["operator-turns", "--render", "status"]))
-            );
-            assert!(classify_inbox_user(&mk(&["inbox", group, "status", "--help"])).is_none());
-            assert!(
-                classify_inbox_user(&mk(&["inbox", group, "status", "--session", "s"])).is_none()
-            );
-            assert_eq!(
-                classify_inbox_user(&mk(&["inbox", group, "list", "-L", "2", "-J"])),
-                Some(mk(&["operator-turns", "--render", "list", "-L", "2", "-J"]))
-            );
-            assert!(classify_inbox_user(&mk(&["inbox", group, "list", "--limit", "0"])).is_none());
-            assert!(classify_inbox_user(&mk(&["inbox", group, "list", "--limit"])).is_none());
-            assert!(
-                classify_inbox_user(&mk(&["inbox", group, "status", "--limit", "1"])).is_none()
-            );
-            assert_eq!(
-                classify_inbox_user(&mk(&["inbox", group, "list", "--all"])),
-                Some(mk(&["operator-turns", "--render", "list", "--all"]))
-            );
-            assert_eq!(
-                classify_inbox_user(&mk(&["inbox", group, "list", "--all", "-L", "5"])),
-                Some(mk(&[
-                    "operator-turns",
-                    "--render",
-                    "list",
-                    "--all",
-                    "-L",
-                    "5"
-                ]))
-            );
-            assert!(classify_inbox_user(&mk(&["inbox", group, "status", "--all"])).is_none());
-            assert_eq!(
-                classify_inbox_user(&mk(&[
-                    "inbox",
-                    group,
-                    "list",
-                    "--all",
-                    "--since",
-                    "2026-08-16"
-                ])),
-                Some(mk(&[
-                    "operator-turns",
-                    "--render",
-                    "list",
-                    "--all",
-                    "--since",
-                    "2026-08-16"
-                ]))
-            );
-            assert!(
-                classify_inbox_user(&mk(&["inbox", group, "status", "--since", "2026-08-16"]))
-                    .is_none()
-            );
-            assert_eq!(
-                classify_inbox_user(&mk(&[
-                    "inbox",
-                    group,
-                    "requests",
-                    "--since",
-                    "2026-11-01",
-                    "--top",
-                    "5",
-                    "-J"
-                ])),
-                Some(mk(&[
-                    "operator-turns",
-                    "--render",
-                    "requests",
-                    "--since",
-                    "2026-11-01",
-                    "--top",
-                    "5",
-                    "-J"
-                ]))
-            );
-            assert!(classify_inbox_user(&mk(&["inbox", group, "requests", "--all"])).is_none());
-            assert_eq!(
-                classify_inbox_user(&mk(&["inbox", group, "ack", "u-1", "--outcome", "nothing"])),
-                Some(mk(&["ack", "u-1", "--outcome", "nothing"]))
-            );
-            assert!(classify_inbox_user(&mk(&["inbox", group, "ack", "u-1"])).is_none());
-            assert!(classify_inbox_user(&mk(&[
+        assert_eq!(
+            classify_inbox_user(&mk(&["inbox", "user", "status", "--json"])),
+            Some(mk(&["operator-turns", "--render", "status", "--json"]))
+        );
+        assert_eq!(
+            classify_inbox_user(&mk(&["inbox", "user", "status"])),
+            Some(mk(&["operator-turns", "--render", "status"]))
+        );
+        assert!(classify_inbox_user(&mk(&["inbox", "user", "status", "--help"])).is_none());
+        assert!(classify_inbox_user(&mk(&["inbox", "user", "status", "--session", "s"])).is_none());
+        assert_eq!(
+            classify_inbox_user(&mk(&["inbox", "user", "list", "-L", "2", "-J"])),
+            Some(mk(&["operator-turns", "--render", "list", "-L", "2", "-J"]))
+        );
+        assert!(classify_inbox_user(&mk(&["inbox", "user", "list", "--limit", "0"])).is_none());
+        assert!(classify_inbox_user(&mk(&["inbox", "user", "list", "--limit"])).is_none());
+        assert!(classify_inbox_user(&mk(&["inbox", "user", "status", "--limit", "1"])).is_none());
+        assert_eq!(
+            classify_inbox_user(&mk(&["inbox", "user", "list", "--all"])),
+            Some(mk(&["operator-turns", "--render", "list", "--all"]))
+        );
+        assert_eq!(
+            classify_inbox_user(&mk(&["inbox", "user", "list", "--all", "-L", "5"])),
+            Some(mk(&[
+                "operator-turns",
+                "--render",
+                "list",
+                "--all",
+                "-L",
+                "5"
+            ]))
+        );
+        assert!(classify_inbox_user(&mk(&["inbox", "user", "status", "--all"])).is_none());
+        assert_eq!(
+            classify_inbox_user(&mk(&[
                 "inbox",
-                group,
+                "user",
+                "list",
+                "--all",
+                "--since",
+                "2026-08-16"
+            ])),
+            Some(mk(&[
+                "operator-turns",
+                "--render",
+                "list",
+                "--all",
+                "--since",
+                "2026-08-16"
+            ]))
+        );
+        assert!(
+            classify_inbox_user(&mk(&["inbox", "user", "status", "--since", "2026-08-16"]))
+                .is_none()
+        );
+        assert_eq!(
+            classify_inbox_user(&mk(&[
+                "inbox",
+                "user",
+                "requests",
+                "--since",
+                "2026-11-01",
+                "--top",
+                "5",
+                "-J"
+            ])),
+            Some(mk(&[
+                "operator-turns",
+                "--render",
+                "requests",
+                "--since",
+                "2026-11-01",
+                "--top",
+                "5",
+                "-J"
+            ]))
+        );
+        assert!(classify_inbox_user(&mk(&["inbox", "user", "requests", "--all"])).is_none());
+        assert_eq!(
+            classify_inbox_user(&mk(&[
+                "inbox",
+                "user",
                 "ack",
                 "u-1",
-                "u-2",
                 "--outcome",
                 "nothing"
+            ])),
+            Some(mk(&["ack", "u-1", "--outcome", "nothing"]))
+        );
+        assert!(classify_inbox_user(&mk(&["inbox", "user", "ack", "u-1"])).is_none());
+        assert!(classify_inbox_user(&mk(&[
+            "inbox",
+            "user",
+            "ack",
+            "u-1",
+            "u-2",
+            "--outcome",
+            "nothing"
+        ]))
+        .is_none());
+        assert!(classify_inbox_user(&mk(&["inbox", "user"])).is_none());
+        // The ack's session-pinning flags ride native, in any position.
+        assert_eq!(
+            classify_inbox_user(&mk(&[
+                "inbox",
+                "user",
+                "ack",
+                "u-1",
+                "--outcome",
+                "nothing",
+                "--session",
+                "abc"
+            ])),
+            Some(mk(&[
+                "ack",
+                "u-1",
+                "--outcome",
+                "nothing",
+                "--session",
+                "abc"
             ]))
-            .is_none());
-            assert!(classify_inbox_user(&mk(&["inbox", group])).is_none());
-            // The ack's session-pinning flags ride native, in any position.
-            assert_eq!(
-                classify_inbox_user(&mk(&[
-                    "inbox",
-                    group,
-                    "ack",
-                    "u-1",
-                    "--outcome",
-                    "nothing",
-                    "--session",
-                    "abc"
-                ])),
-                Some(mk(&[
-                    "ack",
-                    "u-1",
-                    "--outcome",
-                    "nothing",
-                    "--session",
-                    "abc"
-                ]))
-            );
-            assert_eq!(
-                classify_inbox_user(&mk(&[
-                    "inbox",
-                    group,
-                    "ack",
-                    "--capture-dir",
-                    "/tmp/cap",
-                    "--outcome",
-                    "nothing",
-                    "u-1"
-                ])),
-                Some(mk(&[
-                    "ack",
-                    "--capture-dir",
-                    "/tmp/cap",
-                    "--outcome",
-                    "nothing",
-                    "u-1"
-                ]))
-            );
-        }
+        );
+        assert_eq!(
+            classify_inbox_user(&mk(&[
+                "inbox",
+                "user",
+                "ack",
+                "--capture-dir",
+                "/tmp/cap",
+                "--outcome",
+                "nothing",
+                "u-1"
+            ])),
+            Some(mk(&[
+                "ack",
+                "--capture-dir",
+                "/tmp/cap",
+                "--outcome",
+                "nothing",
+                "u-1"
+            ]))
+        );
         assert!(classify_inbox_user(&mk(&["inbox", "law", "status"])).is_none());
         assert_eq!(
             classify_inbox_peers(&mk(&["inbox", "peers", "--json"])),
