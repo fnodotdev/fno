@@ -446,7 +446,7 @@ impl PlanScope {
 
 /// How an author scopes a plan that intake refused.
 pub(crate) const PLAN_SCOPE_REMEDY: &str =
-    "Set audience:, why: and done_means: in the plan's frontmatter, then run intake again";
+    "Set audience: (internal or customer:<persona>), why: and done_means: in the plan's frontmatter, then run intake again";
 
 /// Append one {from, to, at, by, why} entry to the row's audience history,
 /// so a customer change is never silent.
