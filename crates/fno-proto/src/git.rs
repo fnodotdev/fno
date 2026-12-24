@@ -16,7 +16,8 @@ const SETTINGS: [(&str, &str); 3] = [
 /// `git` with `dir` as its working directory.
 ///
 /// `status` and `diff` do not report uncommitted work in a nested repository.
-/// A caller that is about to delete a tree asks [`nested_repos`] too.
+/// A caller that is about to delete a tree asks [`nested_repos`] too, and one
+/// that stages a whole tree names it with [`own_tree`].
 pub fn git_in(dir: impl AsRef<Path>) -> Command {
     command(dir.as_ref(), &|name| std::env::var_os(name))
 }
@@ -70,10 +71,14 @@ fn is_bare_layout(folder: &Path) -> bool {
 
 /// The nested repositories that the index of the tree at `dir` names and that
 /// are checked out, as paths below the top. `None` when git gives no answer.
-pub fn nested_repos(dir: impl AsRef<Path>) -> Option<Vec<PathBuf>> {
-    let dir = dir.as_ref();
+/// `index` is an index file other than the tree's own.
+pub fn nested_repos(dir: &Path, index: Option<&Path>) -> Option<Vec<PathBuf>> {
     let run = |args: &[&str]| {
-        let out = git_in(dir)
+        let mut git = git_in(dir);
+        if let Some(index) = index {
+            git.env("GIT_INDEX_FILE", index);
+        }
+        let out = git
             .args(args)
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -83,17 +88,42 @@ pub fn nested_repos(dir: impl AsRef<Path>) -> Option<Vec<PathBuf>> {
             .ok()?;
         out.status.success().then_some(out.stdout)
     };
-    let top = String::from_utf8(run(&["rev-parse", "--show-toplevel"])?).ok()?;
-    let top = Path::new(top.trim_end_matches('\n'));
+    let top = run(&["rev-parse", "--show-toplevel"])?;
+    let top = as_path(top.trim_ascii_end());
     let index = run(&["ls-files", "--stage", "--full-name", "-z", ":/"])?;
     Some(
-        String::from_utf8_lossy(&index)
-            .split('\0')
-            .filter_map(|entry| entry.strip_prefix("160000 ")?.split_once('\t'))
-            .map(|(_, path)| PathBuf::from(path))
+        index
+            .split(|byte| *byte == 0)
+            .filter(|entry| entry.starts_with(b"160000 "))
+            .filter_map(|entry| entry.splitn(2, |byte| *byte == b'\t').nth(1))
+            .map(as_path)
             .filter(|path| top.join(path).join(".git").exists())
             .collect(),
     )
+}
+
+/// git prints a path as raw bytes on unix, and as UTF-8 elsewhere.
+fn as_path(bytes: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
+    }
+    #[cfg(not(unix))]
+    PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+}
+
+/// The pathspecs that keep nested repositories out of a command on the whole
+/// tree. Without one there are none: a tree with no tracked file refuses a spec.
+/// `None` when a path is not UTF-8, because staging without it is another tree.
+pub fn own_tree(nested: &[PathBuf]) -> Option<Vec<String>> {
+    if nested.is_empty() {
+        return Some(Vec::new());
+    }
+    let exclude = |path: &PathBuf| Some(format!(":(top,exclude,literal){}", path.to_str()?));
+    std::iter::once(Some(":/".to_string()))
+        .chain(nested.iter().map(exclude))
+        .collect()
 }
 
 #[cfg(all(test, unix))]

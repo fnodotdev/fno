@@ -3337,7 +3337,13 @@ fn run_one(a: &Args, pr: &str) -> (i32, Vec<String>, Vec<String>) {
     let mut committed = false;
     if !healed.is_empty() && dirty(a) {
         let msg = format!("style: heal {}", healed.join(", "));
-        let _ = run(&a.git_bin, &["add", "-u"], &a.cwd, READ_TIMEOUT);
+        // An unread index stages nothing, and the commit below then says so.
+        let nested = fno_proto::git::nested_repos(std::path::Path::new(&a.cwd), None);
+        if let Some(own) = nested.and_then(|nested| fno_proto::git::own_tree(&nested)) {
+            let mut add = vec!["add", "-u", "--"];
+            add.extend(own.iter().map(String::as_str));
+            let _ = run(&a.git_bin, &add, &a.cwd, READ_TIMEOUT);
+        }
         let commit = ["-c", crate::git_paths::NO_HOOKS, "commit", "-m", &msg];
         let commit = if a.unattended {
             &commit[..]

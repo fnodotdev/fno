@@ -1064,7 +1064,11 @@ fn tree_hash(workdir: &std::path::Path) -> Option<String> {
     let scratch = tempfile::tempdir().ok()?;
     let index = scratch.path().join("index");
     std::fs::copy(real, &index).ok()?;
-    git(&["add", "-A"], Some(&index))?;
+    let nested = fno_proto::git::nested_repos(workdir, Some(&index))?;
+    let own = fno_proto::git::own_tree(&nested)?;
+    let mut add = vec!["add", "-A", "--"];
+    add.extend(own.iter().map(String::as_str));
+    git(&add, Some(&index))?;
     let tree = git(&["write-tree"], Some(&index))?;
     Some(String::from_utf8_lossy(&tree.stdout).trim().to_string())
 }
