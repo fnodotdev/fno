@@ -369,6 +369,26 @@ jobs:
           VERSION: ${{ steps.math.outputs.version }}
         run: bash scripts/release/release-notes.sh "$VERSION"
 
+      - name: Refuse a stable whose candidate has no branch
+        # The publish job cannot push the stable tag without it (the reason is
+        # at the rc's branch push), and it would find out after the click.
+        if: ${{ steps.pick.outputs.channel == 'stable' && steps.math.outputs.version != '' && inputs.dry_run != true }}
+        env:
+          SHA: ${{ steps.pick.outputs.sha }}
+        run: |
+          set -euo pipefail
+          heads="$(git ls-remote --heads origin 'refs/heads/release/v*rc*')"
+          if grep -q "^${SHA}[[:space:]]" <<< "$heads"; then
+            exit 0
+          fi
+          rc_tag="$(git tag -l 'v*rc*' --points-at "$SHA" --sort=-v:refname | head -1)"
+          if [ -z "$rc_tag" ]; then
+            echo "::error::${SHA} is not a candidate; stable promotes a candidate. Cut one first: gh workflow run release.yml -f channel=rc -f sha=${SHA}"
+            exit 1
+          fi
+          echo "::error::${rc_tag} has no branch, so GitHub can refuse its stable tag. Push it with your own login, then dispatch again: git fetch origin && git push origin ${SHA}:refs/heads/release/${rc_tag}"
+          exit 1
+
   binaries:
     name: build binary tarballs
     needs: resolve
@@ -620,8 +640,12 @@ jobs:
             # later, when main can have changed one, and then no push and no
             # API call gets it through. So each candidate gets its own branch
             # now: a shared one would move on under a stable that waits for its
-            # click. A candidate GitHub refuses here is never published.
-            git push origin "${SHA}:refs/heads/release/${TAG}"
+            # click. Main can have changed one already, and then GitHub refuses
+            # this push too. The rc still ships: its commit is on main, and the
+            # Releases API can tag that. The stable's stamp commit is not, so the
+            # stable refuses until a person pushes the branch.
+            git push origin "${SHA}:refs/heads/release/${TAG}" ||
+              echo "::warning::${TAG} has no branch, so it cannot become a stable yet. Push it with your own login: git fetch origin && git push origin ${SHA}:refs/heads/release/${TAG}"
           fi
 
           notes="${RUNNER_TEMP}/release-notes.md"

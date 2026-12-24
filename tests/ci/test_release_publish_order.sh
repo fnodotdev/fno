@@ -310,7 +310,7 @@ release() { # release <channel> <tag> <sha> [dry_run]
   : > "$work/gh-calls"
   (cd "$ws" && env PATH="$sb/fakebin:$PATH" CHANNEL="$1" TAG="$2" SHA="$3" \
     VERSION="${2#v}" RUNNER_TEMP="$work" STABLE="$([ "$1" = stable ] && echo 1)" \
-    REQUIRED="" DRY_RUN="${4:-false}" STAMP_TARGET="" bash "$work/release-step.sh" >/dev/null 2>&1)
+    REQUIRED="" DRY_RUN="${4:-false}" STAMP_TARGET="" bash "$work/release-step.sh" >"$work/release-out" 2>&1)
 }
 heads() { git -C "$work/origin.git" for-each-ref --format='%(refname:strip=2) %(objectname)' refs/heads; }
 release rc v0.0.19rc1 "$sha" true
@@ -335,10 +335,42 @@ printf 'exit 1\n' > "$ws/scripts/release/release-notes.sh"
 release stable v0.0.20 "$sha"
 [ $? -ne 0 ] && ! git -C "$work/origin.git" rev-parse -q --verify refs/tags/v0.0.20 >/dev/null
 check "a stable with no notes pushes no tag" $?
+
+# A refused branch costs the rc a warning, and the stable a refusal before the
+# builds. Both name the push, and that push is what lets the stable go on.
+step "Refuse a stable whose candidate has no branch" run > "$work/branch-step.sh"
+[ -s "$work/branch-step.sh" ]
+check "the stable's branch check is readable" $?
+branch_line="$(grep -n 'name: Refuse a stable whose candidate has no branch' .github/workflows/release.yml | cut -d: -f1)"
+[ "${branch_line:-99999}" -lt "$(grep -n '^  binaries:' .github/workflows/release.yml | cut -d: -f1)" ]
+check "the branch check runs before the builds" $?
+branch_check() { # branch_check <sha>
+  (cd "$ws" && env SHA="$1" bash "$work/branch-step.sh" >"$work/branch-out" 2>&1)
+}
+printf '#!/bin/sh\nexit 1\n' > "$work/origin.git/hooks/pre-receive"
+chmod +x "$work/origin.git/hooks/pre-receive"
+release rc v0.0.21rc1 "$sha"
+check_rc "a refused branch does not fail the rc" "$?" "0"
+grep -q "^release create v0.0.21rc1 " "$work/gh-calls"
+check "a refused branch does not stop the rc's release" $?
+push="git push origin ${sha}:refs/heads/release/v0.0.21rc1"
+grep "^::warning::" "$work/release-out" | grep -qF "$push"
+check "the rc warns with the push command" $?
+g tag v0.0.21rc1 "$sha"
+branch_check "$sha"
+check_rc "a stable whose candidate has no branch is refused" "$?" "1"
+grep "^::error::" "$work/branch-out" | grep -qF "$push"
+check "the refusal prints the same push command" $?
+rm "$work/origin.git/hooks/pre-receive"
+(cd "$ws" && $push 2>/dev/null) && branch_check "$sha"
+check_rc "the printed push lets the stable go on" "$?" "0"
+branch_check "$target"
+[ $? -eq 1 ] && grep -q "is not a candidate" "$work/branch-out"
+check "a commit that is no candidate is told to cut one" $?
 g remote set-url origin "$work/no-such.git"
-release rc v0.0.20rc2 "$sha"
-[ $? -ne 0 ] && [ ! -s "$work/gh-calls" ]
-check "a candidate whose branch push fails is never published" $?
+branch_check "$sha"
+[ $? -ne 0 ] && ! grep -q "has no branch" "$work/branch-out"
+check "an origin that does not answer is not read as a missing branch" $?
 
 if [ "$fails" -eq 0 ]; then
   echo "test_release_publish_order: ALL PASS"
