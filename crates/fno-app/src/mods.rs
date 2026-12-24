@@ -1613,6 +1613,7 @@ mod tests {
         assert!(rx.try_recv().is_err());
         page.layout(&[1, 2]);
         assert!(matches!(rx.try_recv(), Ok(Ask::Installed)));
+        assert!(matches!(rx.try_recv(), Ok(Ask::ShippedPacks)));
         page.layout(&[1]);
         assert!(rx.try_recv().is_err(), "the read ran twice");
 
