@@ -113,7 +113,7 @@ These five move or remove state around sessions. None stops or removes a session
 2. keep mark: `kept {id} (keep mark: ...)`. Set by `fno agent registry reap --keep <row>`, lifted by `--unkeep`
 3. graph unreadable: `kept {id} (graph unreadable: never a retirement on a failed read)`
 4. attended: `kept {id} (attended: ...)`
-5. policy `gc_decide`, in order: a live claim, an open PR the session drives, a stored exit past its guard retires outright, a pending question to the user, a brainstorm, then the idle window
+5. policy `gc_decide`, in order: live claim, open PR, exit past guard, pending question, brainstorm, idle window
 6. live descendant: `kept {id} (live descendant: {child})`, skipped for a terminal row
 7. freshness re-check, in the dry run too: `kept {id} (active: ...)` or `kept {id} (probe unread: ...)`
 8. the stop gate and receipt stage: the `needs live stop`, `stop refused` and `no resumable receipt` lines
@@ -186,7 +186,7 @@ A legacy node claim without a session stamp protects only sessions with an open 
 
 ### waiting on user
 
-`kept {id} (waiting on user: pending question in the transcript tail)`. The newest assistant turn, with no newer user turn after it, is a pending question - the same `your-move` signal `session_truth.rs` `classify_tail` reads elsewhere (ends `?`, a y/n-style prompt, or a `<help>` distress tag). This keep is unconditional and read straight from the transcript, so it holds even when the row's own inside-leg report claims the work is done; a self-report that says done is exactly what a live question contradicts. Free prose that says "waiting" with none of those markers is not caught - widening the match to lexical phrases would also catch an actively-working turn like "waiting for CI to finish".
+`kept {id} (waiting on user: pending question in the transcript tail)`. The newest assistant turn, with no newer user turn after it, is a pending question. It reads the same `your-move` signal `classify_tail` reads elsewhere: ends `?`, a y/n-style prompt, or a `<help>` distress tag. The keep is unconditional and read straight from the transcript. When the row's own inside-leg report claims the work is done, the keep still holds. A self-report that says done is exactly what a live question contradicts. Free prose that says "waiting" with none of those markers is not caught. Widening the match to lexical phrases can also catch an actively-working turn like "waiting for CI to finish".
 
 ### open pr
 
