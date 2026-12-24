@@ -50,20 +50,28 @@ source "$REPO_ROOT/tests/helpers/registry-seed.sh"
 PROMPT_TEXT="Fix the rounding in total() and add a test."
 
 # --- scratch homes, cleaned up once at the very end -------------------------
+#
+# Each case now runs in its own command-substitution subshell (below), so
+# the EXIT trap fires once for the whole script, never per-subshell - an
+# in-memory array a subshell appends to never reaches back out to the
+# parent. A file every subshell can append to, and the parent reads once
+# at the very end, survives that boundary; the filesystem is shared, a
+# bash array is not.
 
-SBX_DIRS=()
+SBX_LIST="$(mktemp "${TMPDIR:-/tmp}/fno-tracking-scope-dirs.XXXXXX")"
 cleanup_all() {
-    local d
-    for d in "${SBX_DIRS[@]:-}"; do
+    [[ -f "$SBX_LIST" ]] || return 0
+    while IFS= read -r d; do
         [[ -n "$d" ]] && rm -rf "$d"
-    done
+    done <"$SBX_LIST"
+    rm -f "$SBX_LIST"
 }
 trap cleanup_all EXIT
 
 new_sbx() {
     local d
     d="$(mktemp -d "${TMPDIR:-/tmp}/fno-tracking-scope.XXXXXX")"
-    SBX_DIRS+=("$d")
+    printf '%s\n' "$d" >>"$SBX_LIST"
     echo "$d"
 }
 
@@ -224,6 +232,16 @@ seed_echo_agent() {
 
 mail_env() { # sbx sid
     echo "HOME=$1 CLAUDE_PLUGIN_ROOT=$REPO_ROOT FNO_HARNESS=claude CLAUDE_CODE_SESSION_ID=$2"
+}
+
+# A send/reply to a REGISTERED recipient with no real live process behind
+# it (the `echo` fixture) durably queues and can exit NOT_LANDED_EXIT (14,
+# crates/fno-agent/src/runtime/mail_receipt.rs:20) - a deliberate, documented
+# non-error ("the copy exists... the daemon's pull arm reads this exit as
+# delivered"), not a failure. 0 and 14 both mean "sent"; the unknown-handle
+# refusal below is neither, so the same predicate negated still catches it.
+mail_rc_sent() { # rc
+    [[ "$1" -eq 0 || "$1" -eq 14 ]]
 }
 
 bus_has_reply_to() { # sbx msg-id -> 0 if a bus row's in_reply_to matches
@@ -429,10 +447,10 @@ setup_mail_send() {
     env="$(mail_env "$sbx" "$sid")"
     out="$(env $env "$AGENTS_BIN" mail send echo "Status update for the rounding fix." 2>&1)"
     rc=$?
-    [[ "$rc" -eq 0 ]] || fail "mail_send: sending to a known alias failed (rc=$rc): $out"
+    mail_rc_sent "$rc" || fail "mail_send: sending to a known alias failed (rc=$rc): $out"
     out="$(env $env "$AGENTS_BIN" mail send totally-unknown-handle-xyz "hi" 2>&1)"
     rc=$?
-    [[ "$rc" -ne 0 ]] || fail "mail_send: sending to an unknown handle must fail, not exit 0: $out"
+    ! mail_rc_sent "$rc" || fail "mail_send: sending to an unknown handle must not land (rc=$rc): $out"
     [[ "$out" == *"unknown agent"* ]] \
         || fail "mail_send: an unknown handle's refusal is missing its next step: $out"
 }
@@ -449,13 +467,13 @@ setup_mail_reply() {
     env="$(mail_env "$sbx" "$sid")"
     sendout="$(env $env "$AGENTS_BIN" mail send echo "First update on the rounding fix." 2>&1)"
     rc=$?
-    [[ "$rc" -eq 0 ]] || fail "mail_reply: the initial send failed (rc=$rc): $sendout"
+    mail_rc_sent "$rc" || fail "mail_reply: the initial send failed (rc=$rc): $sendout"
     first_id="$(printf '%s' "$sendout" | grep -oE '(fmail-[0-9a-f]+|msg-[0-9a-f]+)' | head -1)"
     [[ -n "$first_id" ]] || fail "mail_reply: no message id minted by the first send: $sendout"
     local replyout
     replyout="$(env $env "$AGENTS_BIN" mail reply --to "$first_id" "Thanks, tracking it." 2>&1)"
     rc=$?
-    [[ "$rc" -eq 0 ]] || fail "mail_reply: the reply failed (rc=$rc): $replyout"
+    mail_rc_sent "$rc" || fail "mail_reply: the reply failed (rc=$rc): $replyout"
     bus_has_reply_to "$sbx" "$first_id" \
         || fail "mail_reply: no durable row carries in_reply_to:$first_id"
 }
@@ -476,7 +494,7 @@ setup_mail_skill() {
     env="$(mail_env "$sbx" "$sid")"
     out="$(env $env "$AGENTS_BIN" mail send echo "Opening mail through the skill." 2>&1)"
     rc=$?
-    [[ "$rc" -eq 0 ]] || fail "mail_skill: sending through the Mail skill's join failed (rc=$rc): $out"
+    mail_rc_sent "$rc" || fail "mail_skill: sending through the Mail skill's join failed (rc=$rc): $out"
 }
 
 case_mail_skill() {
@@ -506,16 +524,28 @@ case_governed() {
     assert_tracked_case "governed" setup_governed 1
 }
 
-# --- run every case -----------------------------------------------------
+# --- run every case: a failing case keeps the others running, so one run
+# shows every fault instead of stopping at the first (lead ruling 2026-12-
+# 24). Each case runs in its own command-substitution subshell - `fail`'s
+# `exit 1` only ends that subshell, never this loop; cleanup of every
+# case's sandbox dirs still happens once, at the very end (see SBX_LIST
+# above). -------------------------------------------------------------
 
-case_install
-case_mux
-case_join
-case_mail_send
-case_mail_reply
-case_mail_skill
-case_managed
-case_governed
+CASES=(install mux join mail_send mail_reply mail_skill managed governed)
+FAILED_CASES=()
+TOTAL_OK=0
+for c in "${CASES[@]}"; do
+    out="$("case_$c")"
+    rc=$?
+    printf '%s\n' "$out"
+    TOTAL_OK=$((TOTAL_OK + $(grep -c '^ok - ' <<<"$out")))
+    [[ "$rc" -eq 0 ]] || FAILED_CASES+=("$c")
+done
 
-echo "$PASS passed, tracking stays off where nobody chose it and on where they did"
+if [[ "${#FAILED_CASES[@]}" -gt 0 ]]; then
+    echo "FAIL - ${#FAILED_CASES[@]}/${#CASES[@]} case(s) failed: ${FAILED_CASES[*]}" >&2
+    exit 1
+fi
+
+echo "$TOTAL_OK passed, tracking stays off where nobody chose it and on where they did"
 exit 0
