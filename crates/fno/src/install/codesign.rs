@@ -197,7 +197,7 @@ pub(crate) fn sign_placed(bin_dir: &Path, dry_run: bool) {
         let how = match &sign {
             Sign::Keep => {
                 println!(
-                    "fno doctor update: {} keeps its notarized signature",
+                    "fno update: {} keeps its notarized signature",
                     bin.display()
                 );
                 continue;
@@ -214,9 +214,9 @@ pub(crate) fn sign_placed(bin_dir: &Path, dry_run: bool) {
             continue;
         }
         match run_codesign(&sign_args(&sign, &stem), &bin) {
-            Ok(()) => println!("fno doctor update: signed {} ({how})", bin.display()),
+            Ok(()) => println!("fno update: signed {} ({how})", bin.display()),
             Err(e) => eprintln!(
-                "fno doctor update: WARNING: codesign failed on {}: {e}",
+                "fno update: WARNING: codesign failed on {}: {e}",
                 bin.display()
             ),
         }

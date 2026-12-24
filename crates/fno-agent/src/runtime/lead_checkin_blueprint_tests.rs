@@ -249,10 +249,7 @@ fn unscoped_node_is_skipped_and_never_offered_for_pick() {
         .and_then(Value::as_str)
         .unwrap();
     assert!(reason.contains("done_means=<text>"), "{reason}");
-    assert!(
-        reason.contains("audience=internal|customer:<persona>"),
-        "{reason}"
-    );
+    assert!(reason.contains("audience=internal 'why="), "{reason}");
     let mut data = serde_json::Map::new();
     crate::lead_checkin_pick::annotate(&mut data, Some(&reading), None, None, None, &[]);
     assert!(
@@ -825,7 +822,9 @@ fn an_open_planless_scope_root_routes_like_an_idea_child() {
         json!({"id": "x-r-lock", "project": "fno", "type": "epic", "status": "idea", "difficulty": "high",
                 "locked_by": "sess-9"}),
         json!({"id": "x-r-over", "project": "fno", "type": "epic", "status": "idea", "difficulty": "medium"}),
+        json!({"id": "x-r-out", "project": "fno", "status": "ready", "difficulty": "low"}),
     ];
+    let scope = "x-r-hi,x-r-mid,x-r-low,x-r-done,x-r-plan,x-r-lock,x-r-over";
     let mut idea_rows = vec![
         json!({"id": "x-r-mid", "project": "fno", "parent": "x-r-hi", "status": "idea",
             "difficulty": "medium"}),
@@ -849,7 +848,7 @@ fn an_open_planless_scope_root_routes_like_an_idea_child() {
         vec![],
         &idea_rows,
         &entries,
-        "x-r-hi,x-r-mid,x-r-low,x-r-done,x-r-plan,x-r-lock,x-r-over",
+        scope,
     )
     .unwrap();
     let lines = render_lines(&reading);
@@ -869,7 +868,7 @@ fn an_open_planless_scope_root_routes_like_an_idea_child() {
         assert!(lines.iter().all(|l| !l.contains(parked)), "{lines:?}");
     }
     assert!(lines.iter().all(|l| !l.contains("offer:")), "{lines:?}");
-    let skips: Vec<&String> = lines.iter().filter(|l| l.contains("skip")).collect();
+    let skips: Vec<&String> = lines.iter().filter(|l| l.starts_with("  skip ")).collect();
     assert_eq!(skips.len(), 2, "{lines:?}");
     assert!(
         skips
@@ -882,6 +881,55 @@ fn an_open_planless_scope_root_routes_like_an_idea_child() {
             .iter()
             .any(|l| l.contains("1 more contained idea children beyond the 3 idle lines")),
         "{lines:?}"
+    );
+
+    // An answered row gives its line to one the cap cut, so the lead goes
+    // outside only when each row in scope has its answer.
+    let mut answers = vec![
+        ("/blueprint", "x-r-hi"),
+        ("/target", "x-r-mid"),
+        ("/target", "x-r-low"),
+    ];
+    let beat = |answers: &[(&str, &str)], plans_ready: Option<usize>| {
+        let outside = OutsideView {
+            held: HashSet::new(),
+            answered: answers
+                .iter()
+                .map(|(command, id)| start_command(command, id, true))
+                .collect(),
+        };
+        let reading = blueprint_reading_outside(
+            &dir,
+            "",
+            unplanned_board(&[], plans_ready),
+            Some("sess-1"),
+            vec![],
+            0,
+            Ok(4),
+            "high",
+            Ok(HashMap::new()),
+            Ok(0),
+            vec![],
+            &idea_rows,
+            &entries,
+            scope,
+            &outside,
+        );
+        render_lines(&reading.unwrap()).join("\n")
+    };
+    let text = beat(&answers, Some(0));
+    assert!(
+        text.contains("fno:target x-r-over") && !text.contains("x-r-out"),
+        "{text}"
+    );
+    answers.push(("/target", "x-r-over"));
+    let text = beat(&answers, Some(0));
+    assert!(text.contains("fno:target x-r-out"), "{text}");
+    // A queue that nobody read is not an empty one.
+    let text = beat(&answers, None);
+    assert!(
+        text.contains("no outside offer: ") && !text.contains("x-r-out"),
+        "{text}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -913,7 +961,7 @@ fn a_user_only_row_prints_the_same_skip_lines_from_the_queue_and_the_scope_roots
         .unwrap();
         render_lines(&reading)
             .into_iter()
-            .filter(|l| l.contains("skip"))
+            .filter(|l| l.starts_with("  skip "))
             .collect::<Vec<_>>()
     };
     let queued = skip_lines(

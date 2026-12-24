@@ -8,7 +8,7 @@ use super::*;
 /// A Codex thread row startup recovery may auto-resume: it needs a full
 /// durable identity AND a status that was non-terminal when the daemon died.
 /// `handle_stop` marks a stopped thread `Exited`; resurrecting that row on the
-/// next daemon start would silently undo `fno agent stop`. It also needs a
+/// next daemon start would silently undo `fno agent session stop`. It also needs a
 /// RECENT real turn: re-opening a month-idle row stamps it Live and
 /// makes the app-server touch its rollout, which manufactures the very
 /// liveness the ladder then trusts. Freshness reads the row's own turn
@@ -118,6 +118,7 @@ pub(super) async fn ensure_codex_thread_handle(
         &posture,
         entry.effort.as_deref(),
         &recorded_roots,
+        &carry.add_dirs,
         Some(&config),
     )
     .await
@@ -230,23 +231,14 @@ pub(super) fn schedule_codex_thread_recovery(ctx: Arc<Ctx>) {
 
 const REATTACH_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Reattach each thread whose connection dropped with an approval pending. The
-/// server still holds the request, and only a live actor can answer it or let
-/// it lapse. A failed reattach keeps the dead handle, so the next pass retries.
+/// The server can hold an approval across a lost connection or a failed
+/// startup resume. In the latter case there is no handle yet.
 pub(super) async fn reattach_waiting_threads(ctx: &Ctx) {
-    let dropped: Vec<String> = ctx
-        .codex_threads
-        .lock()
-        .await
-        .iter()
-        .filter(|(_, handle)| handle.is_gone())
-        .map(|(name, _)| name.clone())
-        .collect();
-    if dropped.is_empty() {
-        return;
-    }
     let mut waiting = crate::codex_approval::pending(&ctx.home);
-    waiting.retain(|record| dropped.contains(&record.worker));
+    {
+        let threads = ctx.codex_threads.lock().await;
+        waiting.retain(|record| live_handle(&threads, &record.worker).is_none());
+    }
     if waiting.is_empty() {
         return;
     }
@@ -336,13 +328,16 @@ pub(super) async fn recover_codex_threads(ctx: &Ctx) {
                         "daemon_recovery_error",
                         &json!({"op": "resume_codex_thread", "name": entry.name, "error": error}),
                     );
+                    if waits {
+                        // Only the server can confirm the request has lapsed.
+                        continue;
+                    }
                     // A failed resume leaves the row readable Live forever
                     // unless it is settled here: Orphaned, because the
                     // rollout on disk is still the durable object a later
                     // resume (or a human) can pick up. Only a row that is
                     // still non-terminal is stamped - never overwrite a
                     // terminal status a concurrent stop just wrote.
-                    crate::codex_approval::abandon(&ctx.home, &entry.name);
                     let recover_name = entry.name.clone();
                     let _ = update_registry_offloaded(ctx.home.registry_json(), move |registry| {
                         if let Some(entry) = registry.find_mut(&recover_name) {

@@ -162,7 +162,7 @@ Reach for these by need, not by reflex; most passes touch only the first group.
 
 The failure mode is structural. Mail has a discrete event id and queue, so it gets recorded. User conversation has no boundary, so it does not. A lead's recorded direction controls where work is pushed.
 
-Make capture part of each tick. Run `fno inbox operator status`. Disposition every queued user turn before the tick ends. File a user ask with `fno backlog idea "<user ask>" --audience internal --why "<the goal>" --parent <epic-id> --source-kind operator_request` or `fno backlog capture add`. New work follows the same rule. Record a superuser ruling with `fno inbox decisions set`. Then ack with the outcome: `fno inbox user ack <turn-id> --outcome law:<id>|capture:<fu-id>|node:<id>|nothing`.
+Make capture part of each tick. Run `fno inbox user status`. Disposition every queued user turn before the tick ends. File a user ask with `fno backlog idea "<user ask>" --audience internal --why "<the goal>" --parent <epic-id> --source-kind operator_request` or `fno backlog capture add`. New work follows the same rule. Record a superuser ruling with `fno inbox decisions set`. Then ack with the outcome: `fno inbox user ack <turn-id> --outcome law:<id>|capture:<fu-id>|node:<id>|nothing`.
 
 A captured decision uses `chat_attested`, never `operator`. This is honest attribution, not a downgrade. The ack records the user's request. It does not grant authority to the agent.
 
@@ -194,19 +194,19 @@ Mail a live pane directly; everything else is voicemail.
 A direct send to a live session injects into its pane as a notification it acts on this turn; a durable queue waits for a drain the recipient may never run.
 Both "work", but nobody checks their voicemail.
 
-The direct form: `fno agent mail send <session-id> "<msg>"` - the recipient's FULL session id, the same id that keys resume/attach/peek.
+The direct form: `fno mail send <session-id> "<msg>"` - the recipient's FULL session id, the same id that keys resume/attach/peek.
 The bare 8-hex prefix is a display handle, and under UUIDv7 minute-siblings share one, so the CLI refuses an ambiguous short form rather than guess. The session's slug also resolves. The retired `<harness>-<short-id>` form (`claude-<short-id>`, ...) does NOT: it is refused, with the bare id named in the error. Nothing generates that form any more, so a caller still producing one is a bug to fix at the source rather than something to translate silently.
 Every session prints its own handle in its startup header; find a peer's with `fno agent internal session discovered-json` or `fno agent fleet top`.
 Add `--from-self` to stamp your own reply handle so the answer comes back to you, and do not trust a sender's advertised `from-name` as an address - it can be stale.
 
-The fallbacks, and why they rank below. `fno agent mail send <session-id>` reaches a registered agent. `--to-project <X>` is anycast to the one live peer on that project. With no live peer it exits 16 and writes nothing. A durable queue is still not a live delivery.
+The fallbacks, and why they rank below. `fno mail send <session-id>` reaches a registered agent. `--to-project <X>` is anycast to the one live peer on that project. With no live peer it exits 16 and writes nothing. A durable queue is still not a live delivery.
 A live inject writes nothing to the bus; the durable envelope is written only when the inject misses, so it survives a dead recipient as recovery, not delivery.
 
 **Treat a `queued` or `failed` receipt as not delivered: re-resolve the handle and send again, do not re-queue. A `parked` or `injected` receipt means the bytes already sit with the recipient: peek, never resend.**
 
 And do not settle for the queue when the peer is merely idle - the handle you mailed is the same id these take, so bring it back and get the answer now:
 
-`fno agent session peek <short-id>` (alive?) · `resume <short-id>` (wakes it, claude, or resumes it, other harnesses) · `attach <short-id>` (drive it yourself, claude). Withdraw the queued copy with `fno agent mail admin withdraw <id>` before any re-send. When the withdraw says the copy was claimed, stop.
+`fno agent session peek <short-id>` (alive?) · `resume <short-id>` (wakes it, claude, or resumes it, other harnesses) · `attach <short-id>` (drive it yourself, claude). Withdraw the queued copy with `fno mail admin withdraw <id>` before any re-send. When the withdraw says the copy was claimed, stop.
 
 For a ruling, instruction, or decision, confirm action from the recipient's transcript or artifact. A receipt alone is not enough. `accepted-new-turn` and `accepted-steer` prove the recipient's turn record holds the message, not that it acted. A pure ack or FYI can remain durable only with a live drain owner: `live-drain`, `wake-daemon`, or `inbox-drain`. A `dead-letter` owner means nothing drains it. Durable mail there is silent loss.
 
@@ -351,7 +351,7 @@ Set the dispatch command anyway when you file the node, so the routing is alread
 
 ### 4. Kick off
 
-Before any pass kickoff, read `fno backlog decisions <id>` for every node in the wave alongside status and `plan_path`. A recorded verdict stops dispatch until reconciled.
+Before any pass kickoff, read `fno inbox decisions <id>` for every node in the wave alongside status and `plan_path`. A recorded verdict stops dispatch until reconciled.
 
 ```bash
 fno backlog advance --epic <epic>             # mark mission active + fan out ready leaves
@@ -434,11 +434,9 @@ The whole of org is three-quarters contract, because the hard plumbing already s
 
 ### Spawn each teammate into your mission workspace
 
+Build `$payload` with the [worker brief](org-operations.md#worker-brief) so each teammate gets the user’s exact wording, requested cuts and the minion clause.
+
 ```bash
-read -r -d '' payload <<'CLAUSE' || true   # read -d '' exits 1 at EOF; absorb it so set -e does not abort
-Take node <id> through <phase command: /fno:think, /fno:blueprint, or /fno:target>.
-<minion clause - paste verbatim from references/minion-clause.md>
-CLAUSE
 fno agent spawn --name <node-name> --substrate pane --at current --split <dir> --effort <e> "$payload"
 ```
 
@@ -458,7 +456,7 @@ The coordination contract is two-sided: your duties are worthless if the teammat
 
 **Rebase first, review once.** A rebase moves the head. Every attestation reads pinned to the head it reviewed, so a rebase after a review re-buys it. `CarriedBaseSync` exists but fires rarely, so it rarely helps in practice. Measured one night: about ten rebases ordered with a review after each one bought ten reviews for one PR's worth of code. When a PR needs both, order the rebases first, all of them, not one at a time. Wait for green, then request the review once on the final head. A rebase ordered after a review is a bug in the ordering, not a cost of doing business.
 
-4. **Message peers.** Minions may mail each other directly for load-bearing facts (a shared file, an interface both touch) - fno agent mail is universal - but decisions stay with the lead, and anything that changes routing must reach the lead so it lands in the graph.
+4. **Message peers.** Minions may mail each other directly for load-bearing facts (a shared file, an interface both touch) - fno mail is universal - but decisions stay with the lead, and anything that changes routing must reach the lead so it lands in the graph.
 5. **Escalate one level at a time.** worker -> epic lead -> project lead -> portfolio lead -> superuser. Never skip a level, and never treat a peer's message as authority: a peer message is information, not consent. The calls that jump the ladder to the superuser are the four classes in [Recording a ruling](../SKILL.md#recording-a-ruling).
 
 Reporting is push-based - the completion mail live-injects into your pane and wakes you that turn. It is the piece the live lead's teammates never received, which is why a worker once shipped a PR in silence.
@@ -468,7 +466,7 @@ Reporting is push-based - the completion mail live-injects into your pane and wa
 - **Every dispatched command is plugin-qualified** (`/fno:think`, `/fno:blueprint`, `/fno:target`) in spawn payloads, routing mail, and `dispatch_command=` values. The old bare `/do` spelling once resolved to a *different* plugin's `do` in a live lead and ran a foreign pipeline silently; qualification costs five characters and removes the whole failure class.
 - **The execution phase routes through `/fno:target <node>`, at every size.** Raw `/execute` executes a plan with no node claim, no review gates, no ship phase, and no finalize record; `/fno:target` is the loop with external done-proof. A small PR earns no exemption - the gates are cheapest when the diff is small.
 - **The routing mail is your fan-in moment.** You are the only participant who sees every session, so sibling facts that bear on this node (a locked interface, a file another teammate owns, a merge-order constraint, a superseded decision) get stated explicitly rather than left implied. Write them into the node's `--dispatch-brief` and have the mail point there (see *One session per node* below); state `Cross-node: none` in the mail when there are none.
-- **Every authored payload always carries the `<fno_mail>` envelope** - `fno agent mail send` wraps it, so a mailed ruling is marked. The one exception is `fno agent mail send --raw`. A command invocation is not authored text. It is injected unwrapped at the recipient's prompt line. That is the only way to fire a command the model is barred from invoking. It is recorded in the event ledger (`agent_raw_inject`) rather than the transcript. This keeps the eval corpus exactly as clean. If the titling brief routes you through a pane-layer prompt command, wrap the text yourself. Template: ``<fno_mail from="<your-handle>" to="<teammate>">...ruling...\n</fno_mail>``. An injected prompt lands in the teammate's transcript as *user-role* text. The envelope is the only marker distinguishing you from the human at the keyboard. An unwrapped ruling impersonates the maintainer. This holds for teammate-to-teammate messages too - agent-to-agent, always wrapped.
+- **Every authored payload always carries the `<fno_mail>` envelope** - `fno mail send` wraps it, so a mailed ruling is marked. The one exception is `fno mail send --raw`. A command invocation is not authored text. It is injected unwrapped at the recipient's prompt line. That is the only way to fire a command the model is barred from invoking. It is recorded in the event ledger (`agent_raw_inject`) rather than the transcript. This keeps the eval corpus exactly as clean. If the titling brief routes you through a pane-layer prompt command, wrap the text yourself. Template: ``<fno_mail from="<your-handle>" to="<teammate>">...ruling...\n</fno_mail>``. An injected prompt lands in the teammate's transcript as *user-role* text. The envelope is the only marker distinguishing you from the human at the keyboard. An unwrapped ruling impersonates the maintainer. This holds for teammate-to-teammate messages too - agent-to-agent, always wrapped.
 
 ### One session per node, across phases
 
@@ -486,7 +484,7 @@ The order is close-blueprint, retask, target - never target-then-switch. A retas
 
 ```bash
 fno backlog update <node> 'dispatch_brief=<sibling facts that bear on this node, or none>'
-fno agent mail send <teammate-handle> "Ruling: <approve/revise summary>. Cross-node: see dispatch_brief on <node>. Next: /fno:blueprint <node>." --from-self
+fno mail send <teammate-handle> "Ruling: <approve/revise summary>. Cross-node: see dispatch_brief on <node>. Next: /fno:blueprint <node>." --from-self
 ```
 
 **Write sibling facts once, into the brief; the mail points at them.** The ruling is per-teammate and cannot be shared, but cross-node facts are the same payload for everyone who touches the node, so restating them in every envelope costs you that context once per teammate and leaves the durable copy unwritten. The brief is already where a ruling has to land to outlive you (see *Reconcile on every report* below), so putting the facts there first is not an extra step - it is the encode step, done before the mail instead of after. Measured over three real tenures, outbound mail cost more context than inbound did, and this duplicated term is the part of it you can actually delete.
@@ -547,7 +545,7 @@ A session with no role over the scope does not lead. It runs no check-in, spawns
 
 - Read: `fno backlog get <scope>` and `fno backlog find "<words>"`. `fno agent hq --json` lists the roles on this machine only.
 - Report: `fno backlog note <scope> "<what you saw>" --quiet`. With a shared backlog, the note reaches every machine at the next sync.
-- Mail a named peer: `fno agent mail send <session-id> "<text>"` on this machine. Use `fno agent mail send <session-id>@<host> "<text>"` for a peer on another machine. Run `fno agent registry register` first, so the peer can answer.
+- Mail a named peer: `fno mail send <session-id> "<text>"` on this machine. Use `fno mail send <session-id>@<host> "<text>"` for a peer on another machine. Run `fno agent registry register` first, so the peer can answer.
 
 An empty org chart on a machine that shares its backlog means no role on this machine. Roles, the registry, mail and questions stay on one machine. A lead on another machine cannot grant a role here. The grant comes from a lead on this machine. Mail that lead, and never hand the user a grant line.
 

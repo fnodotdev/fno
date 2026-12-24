@@ -2,7 +2,9 @@
 use super::lanes::*;
 use super::resolve::*;
 use super::*;
+use crate::codex_inject::PaneClient;
 use crate::harness::{AsHarness, Harness};
+use crate::mail_receipt::PANE_STOPPED;
 use crate::pid::Pid;
 use fno_mail::lane::{first_applicable, Lane, LaneKind, Target, LADDER};
 use fno_mail::turn::{NewlineRule, TurnText};
@@ -435,24 +437,31 @@ pub(super) fn lane_heal(session_id: &str) -> (String, Option<String>, Option<Val
 
 /// Python `wake_and_deliver`: revive via the native resume door with the
 /// wrapped body as the waking message. The reason tokens are the door's own.
+/// A bare text names its sender in `from_name`, and the resume heads it.
 /// The fleet-incident clear rides this same door to wake the loops its
 /// `loops` hold parked (gate/fleet_incident.rs `deliver_resume`).
 pub(crate) fn wake_and_deliver(
     session_uuid: &str,
     wrapped: &str,
     cwd: Option<&str>,
+    from_name: Option<&str>,
 ) -> (bool, String) {
     if session_uuid.is_empty() {
         return (false, "no-session-uuid".to_string());
     }
-    // argv[0] is the front-door binary itself, so the command starts at `agents`.
+    // argv[0] is the front-door binary itself, so the command starts at `agent`.
     let mut argv = vec![
-        "agents".to_string(),
+        "agent".to_string(),
+        "session".to_string(),
         "resume".to_string(),
         session_uuid.to_string(),
         "--message".to_string(),
         wrapped.to_string(),
     ];
+    if let Some(sender) = from_name {
+        argv.push("--from-name".to_string());
+        argv.push(sender.to_string());
+    }
     if let Some(cwd) = cwd.filter(|c| !c.is_empty()) {
         argv.push("--cwd".to_string());
         argv.push(cwd.to_string());
@@ -484,8 +493,12 @@ pub(super) fn wake_rung(
             Some(format!("wake=unsupported-harness({})", reachable.agent)),
         );
     }
-    let (delivered, detail) =
-        wake_and_deliver(&reachable.session_id, wrapped, reachable.cwd.as_deref());
+    let (delivered, detail) = wake_and_deliver(
+        &reachable.session_id,
+        wrapped,
+        reachable.cwd.as_deref(),
+        None,
+    );
     if delivered {
         return (true, Some(detail), None);
     }
@@ -514,33 +527,16 @@ pub(super) fn wake_rung(
 /// supervisor socket, exactly one attempt, `None` on any transport error.
 /// A down daemon demotes the lane to the durable floor, never errors.
 pub(super) fn daemon_rpc(method: &str, params: Value) -> Option<Value> {
-    let owned = method.to_string();
-    // block_on panics under an ambient runtime - the client main block_ons
-    // every command - so the one-shot current-thread runtime runs on a fresh
-    // thread there (same guard as `codex_inject`).
-    if tokio::runtime::Handle::try_current().is_ok() {
-        return std::thread::spawn(move || daemon_rpc_inner(&owned, params))
-            .join()
-            .ok()
-            .flatten();
-    }
-    daemon_rpc_inner(&owned, params)
-}
-
-fn daemon_rpc_inner(method: &str, params: Value) -> Option<Value> {
     let home = AgentsHome::from_env();
     let request = crate::protocol::Request::new(1, method, params);
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .ok()?;
-    let response = rt
-        .block_on(crate::client::call_if_running(&home, &request))
-        .ok()?;
-    match response.payload {
-        crate::protocol::ResponsePayload::Ok(value) => Some(value),
-        _ => None,
-    }
+    crate::runtime::sync_future::run(async move {
+        let response = crate::client::call_if_running(&home, &request).await.ok()?;
+        match response.payload {
+            crate::protocol::ResponsePayload::Ok(value) => Some(value),
+            _ => None,
+        }
+    })
+    .flatten()
 }
 
 pub(super) fn switchboard_identity(entry: &Value) -> Value {
@@ -933,6 +929,11 @@ pub(super) fn deliver_live_lane(
         return (DeliveryState::failed("no-lane"), String::new());
     };
     let state = lane.deliver(turn, &target, reason_out);
+    if state.reached() && reason_out.iter().any(|reason| reason == PANE_STOPPED) {
+        let note = format!(" [{PANE_STOPPED}]");
+        let receipt = fno_mail::state::receipt(&state, &note);
+        return (state, receipt);
+    }
     let pane = row
         .pointer("/mux/pane_id")
         .and_then(Value::as_i64)
@@ -972,6 +973,14 @@ fn live_target(row: &Value) -> Target {
     }
 }
 
+/// The codex server did not say whether the pane still drives its thread, so
+/// nothing was typed.
+const NO_SERVER_ANSWER: &str = "codex-server-gave-no-answer";
+
+/// The receipt's word when the message went to the thread of a pane that can
+/// be stopped.
+const SENT_TO_THREAD: &str = "sent-to-thread";
+
 struct PaneLane<'a>(LiveCtx<'a>);
 
 impl Lane for PaneLane<'_> {
@@ -985,6 +994,31 @@ impl Lane for PaneLane<'_> {
 
     fn deliver(&self, turn: &TurnText, _t: &Target, reason_out: &mut Vec<String>) -> DeliveryState {
         let row = self.0.row;
+        let sid = opt_str_field(row, "harness_session_id")
+            .filter(|_| str_field(row, "harness").as_harness() == Harness::Codex);
+        if let Some(sid) = &sid {
+            let started = row.pointer("/pid_start_time").and_then(Value::as_u64);
+            let client = crate::codex_inject::pane_client(sid, started);
+            if client == PaneClient::Silent {
+                reason_out.push(NO_SERVER_ANSWER.to_string());
+                return DeliveryState::failed(NO_SERVER_ANSWER);
+            }
+            let mark = match client {
+                PaneClient::Stopped => PANE_STOPPED,
+                _ => SENT_TO_THREAD,
+            };
+            if client != PaneClient::Takes {
+                reason_out.push(mark.to_string());
+                let sent = mail_inject_codex(sid, turn.as_str(), Some(reason_out), None);
+                // A bare reason can open the raw door, which types.
+                return match sent {
+                    DeliveryState::Failed { reason } => {
+                        DeliveryState::failed(format!("{mark}; {reason}"))
+                    }
+                    sent => sent,
+                };
+            }
+        }
         let typed = turn.render(self.newline_rule());
         let state = mail_inject_pane(row, &typed, Some(reason_out));
         if state.reached() {
@@ -992,25 +1026,17 @@ impl Lane for PaneLane<'_> {
         }
         // Heal after the pane miss: a codex row whose pane is gone but whose
         // thread is loaded in the app-server rebinds to the thread lane.
-        let sid = opt_str_field(row, "harness_session_id");
-        if str_field(row, "harness").as_harness() == Harness::Codex {
-            if let Some(sid) = sid {
-                let (verdict, _reason, _pane) = lane_heal(&sid);
-                if verdict == "rebound-thread" {
-                    let registry = AgentsHome::shared_registry_json();
-                    if let Ok(rows) = crate::client_commands::load_registry_entries(&registry) {
-                        let rebound = rows.iter().find(|r| {
-                            opt_str_field(r, "harness_session_id").as_deref() == Some(sid.as_str())
-                        });
-                        if let Some(rebound) = rebound {
-                            let fresh = opt_str_field(rebound, "harness_session_id").unwrap_or(sid);
-                            return mail_inject_codex(
-                                &fresh,
-                                turn.as_str(),
-                                Some(reason_out),
-                                None,
-                            );
-                        }
+        if let Some(sid) = sid {
+            let (verdict, _reason, _pane) = lane_heal(&sid);
+            if verdict == "rebound-thread" {
+                let registry = AgentsHome::shared_registry_json();
+                if let Ok(rows) = crate::client_commands::load_registry_entries(&registry) {
+                    let rebound = rows.iter().find(|r| {
+                        opt_str_field(r, "harness_session_id").as_deref() == Some(sid.as_str())
+                    });
+                    if let Some(rebound) = rebound {
+                        let fresh = opt_str_field(rebound, "harness_session_id").unwrap_or(sid);
+                        return mail_inject_codex(&fresh, turn.as_str(), Some(reason_out), None);
                     }
                 }
             }
@@ -1283,7 +1309,7 @@ pub(super) fn queue_durable_fallback(
             // The minted msg id joins this row to its agent_send_started row.
             emit_event(
                 "agent_send_failed",
-                json!({"stage": "envelope-write", "name": str_field(row, "name"), "msg_id": msg_id}),
+                json!({"stage": "envelope-write", "name": str_field(row, "name"), "sender": mail_ctx.from_, "msg_id": msg_id}),
             );
             let tail = if exc.contains(NO_ENVELOPE_CLAUSE) {
                 String::new()
@@ -1356,7 +1382,8 @@ pub(super) struct DispatchSendResult {
     /// What the live lane reached; `queued` when no live lane ran.
     pub(super) state: DeliveryState,
     /// The receipt status when the raw pane door carried the send after the
-    /// mail lane missed (`typed pane-raw (pane N)`); `None` otherwise.
+    /// mail lane missed (`typed pane-raw (pane N)`), or when the thread took it
+    /// for a stopped pane; `None` otherwise.
     pub(super) fallback_receipt: Option<String>,
 }
 
@@ -1447,6 +1474,7 @@ pub(super) fn validate_send_inputs(
 /// The registry load + one dispatch-address resolution.
 pub(super) fn load_and_resolve_target(
     requested_name: &str,
+    from_name: &str,
 ) -> Result<(Vec<Value>, Value), (String, i32)> {
     let registry = AgentsHome::shared_registry_json();
     let rows = match crate::client_commands::load_registry_entries(&registry) {
@@ -1454,7 +1482,7 @@ pub(super) fn load_and_resolve_target(
         Err(exc) => {
             emit_event(
                 "agent_send_failed",
-                json!({"stage": "registry-read", "name": requested_name}),
+                json!({"stage": "registry-read", "name": requested_name, "sender": from_name}),
             );
             return Err((format!("registry read failed: {exc}"), 12));
         }
@@ -1464,7 +1492,7 @@ pub(super) fn load_and_resolve_target(
         Err(_) => {
             emit_event(
                 "agent_send_failed",
-                json!({"stage": "unknown-name", "name": requested_name}),
+                json!({"stage": "unknown-name", "name": requested_name, "sender": from_name}),
             );
             return Err((
                 format!(
@@ -1558,7 +1586,7 @@ pub(super) fn dispatch_send(
             2,
         ));
     }
-    let (_, initial) = load_and_resolve_target(requested_name)?;
+    let (_, initial) = load_and_resolve_target(requested_name, from_name)?;
     let canonical_name = str_field(&initial, "name").to_string();
     let canonical_identity = recipient_identity(&initial);
     let mut discovered: Option<Vec<ReachableSession>> = None;
@@ -1612,7 +1640,7 @@ pub(super) fn dispatch_send_locked(
     _lock: &mut AgentLock,
     discovered: &mut Option<Vec<ReachableSession>>,
 ) -> Result<DispatchSendResult, (String, i32)> {
-    let (entries, existing) = load_and_resolve_target(requested_name)?;
+    let (entries, existing) = load_and_resolve_target(requested_name, from_name)?;
     if str_field(&existing, "name") != canonical_name {
         return Err((
             format!(
@@ -1933,7 +1961,7 @@ pub(super) fn dispatch_send_lock_timeout(
         Err(still_held) => {
             emit_event(
                 "agent_send_failed",
-                json!({"stage": "lock-timeout", "name": canonical_name, "reason": "unverified_recipient"}),
+                json!({"stage": "lock-timeout", "name": canonical_name, "sender": from_name, "reason": "unverified_recipient"}),
             );
             return Err((
                 format!(
@@ -1975,7 +2003,7 @@ pub(super) fn dispatch_send_lock_timeout_locked(
     timeout_err: &LockTimeout,
     grace_lock: AgentLock,
 ) -> Result<DispatchSendResult, (String, i32)> {
-    let (timeout_entries, timeout_entry) = load_and_resolve_target(requested_name)?;
+    let (timeout_entries, timeout_entry) = load_and_resolve_target(requested_name, from_name)?;
     if recipient_identity(&timeout_entry) != canonical_identity {
         return Err((
             format!(
@@ -1993,7 +2021,7 @@ pub(super) fn dispatch_send_lock_timeout_locked(
     if opt_str_field(&timeout_entry, "harness_session_id").is_none() {
         emit_event(
             "agent_send_failed",
-            json!({"stage": "durable-address", "name": canonical_name, "reason": "missing_harness_session_id", "caller_reason": LOCK_TIMEOUT_REASON}),
+            json!({"stage": "durable-address", "name": canonical_name, "sender": from_name, "reason": "missing_harness_session_id", "caller_reason": LOCK_TIMEOUT_REASON}),
         );
         return Err((
             format!(

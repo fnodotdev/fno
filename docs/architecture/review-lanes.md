@@ -89,7 +89,7 @@ This section is prose and stays prose. A gate needs a mechanical signal, and the
 
 ## Raw-inject transport
 
-`fno agent mail send --raw` is a low-level operator transport for explicitly authorized raw commands. It is not a worker self-review fallback.
+`fno mail send --raw` is a low-level operator transport for explicitly authorized raw commands. It is not a worker self-review fallback.
 
 It routes by the recipient's live lane. It either fires the requested operation or names why that lane cannot fire it.
 
@@ -109,7 +109,7 @@ The codex app-server's `review/start` takes a structured target. A `baseBranch` 
 
 When the recipient lives on the base branch, it reviews an empty diff. Canonical on main is the common shape. The review reports clean with an empty findings array and high confidence, and attests nothing. This was measured on 2026-08-30. Open PRs sat at `review_coverage_uncovered` for hours while their reviews "succeeded" at recipients that had nothing to read.
 
-Two guards close that hole. When the recipient's checkout has zero changed files against the base, the fire-side guard in `fno agent mail send --raw '/review'` refuses before the RPC fires. Under `--check` it answers `not-injectable` with the same detail. The refusal names the cwd, so the remedy is obvious. When a review still reads an empty diff, `emit-attestation.sh`'s refusal journals a `review_invocation stage=refused reason=empty_diff` row. It carries the same `invocation_id` the attempt opened, so the sent row gets a terminal instead of orphaning. A refused row never clears a gate. A later real review outranks it.
+Two guards close that hole. When the recipient's checkout has zero changed files against the base, the fire-side guard in `fno mail send --raw '/review'` refuses before the RPC fires. Under `--check` it answers `not-injectable` with the same detail. The refusal names the cwd, so the remedy is obvious. When a review still reads an empty diff, `emit-attestation.sh`'s refusal journals a `review_invocation stage=refused reason=empty_diff` row. It carries the same `invocation_id` the attempt opened, so the sent row gets a terminal instead of orphaning. A refused row never clears a gate. A later real review outranks it.
 
 One boundary on where the refused state surfaces. The row is scoped to the EXACT HEAD the attempt measured, in the reviewer's own checkout. When the attempt ran in the PR's own branch checkout at the PR's head, the coverage row mints the refused verdict. When the head moves, the refusal retires and the state returns to unreviewed: nothing has reviewed the new head. A refusal is the terminal of one attempt, not a claim about the branch. When the attempt ran in a foreign checkout, the terminal lands in the journal where the attempt ran. The incident shape is exactly that: a session on the base branch. No PR reads it as its own state, because nothing in the raw lane carries the PR's identity. The fire-side guard is what stops that shape, before the RPC. Attributing a foreign-checkout refusal to the PR it was aimed at needs the invocation-id join to the sent row. That join is future work, deliberately not guessed here. Attributing it wrongly marks every PR against that base as refused.
 
@@ -130,12 +130,12 @@ gh api graphql -f query='mutation($t: ID!){resolveReviewThread(input:{threadId: 
 Thread ids come from `reviewThreads` on the `pullRequest`.
 `fno do pr status` prints this instruction on stderr whenever the counter is non-zero, so the fix travels with the number rather than living only here.
 
-Before you tell anyone else to run one of those, ask whether they can: `fno agent mail send '<payload>' --to-self --raw --check` (or `fno agent mail send <peer> '<payload>' --raw --check`) injects nothing and reports one of THREE answers, never two: `injectable: <lane>` (exit 0), `not-injectable: <reason>` (exit 1), or `unmeasurable: <reason>` (exit 3) when the evidence needed to decide could not be read at all.
+Before you tell anyone else to run one of those, ask whether they can: `fno mail send '<payload>' --to-self --raw --check` (or `fno mail send <peer> '<payload>' --raw --check`) injects nothing and reports one of THREE answers, never two: `injectable: <lane>` (exit 0), `not-injectable: <reason>` (exit 1), or `unmeasurable: <reason>` (exit 3) when the evidence needed to decide could not be read at all.
 Branch on all three. Collapsing `unmeasurable` into `not-injectable` states a verdict about a session the run never measured, and a deployed `fno-agent` too old to carry `--probe` answers `unmeasurable: probe-unavailable`.
 It answers whether a PATH exists, never whether the turn lands, since no probe can see whether the prompt line is idle.
 See [mail-live-inject](mail-live-inject.md) for what it resolves and why the Stop hook gates its compact advice on it.
 
-`fno agent mail send --raw` routes to the right transport per recipient, and that transport is not always the same binary.
+`fno mail send --raw` routes to the right transport per recipient, and that transport is not always the same binary.
 
 A mux-hosted session injects via `fno mux pane send --raw`, regardless of harness. A mux-hosted Codex session is therefore a real prompt-line lane. It can fire `/compact`, `/review`, or any other TUI command the Codex parser accepts. `--raw` is required here: a bare send now wraps the payload in an `<fno_mail>` envelope, and an enveloped slash command is text rather than a command.
 
@@ -145,7 +145,7 @@ A Codex app-server thread has no prompt line. The Python front door routes the e
 
 Other non-keystroke daemon lanes keep the generic refusal. A slash submitted through their model-turn RPC arrives as text and does not fire.
 
-`fno agent mail send --raw` is therefore the single documented raw-payload entry point. The `mail-inject` and `review-start` binaries remain low-level structured or STDIN expert doors, not alternative raw-payload routers.
+`fno mail send --raw` is therefore the single documented raw-payload entry point. The `mail-inject` and `review-start` binaries remain low-level structured or STDIN expert doors, not alternative raw-payload routers.
 
 The `mail-inject` binary remains reachable directly for scripting against a Claude daemon session outside the Python CLI, where its STDIN form suits a pipe:
 
@@ -153,7 +153,7 @@ The `mail-inject` binary remains reachable directly for scripting against a Clau
 printf '/code-review <level> --comment' | fno agent internal mail inject --harness claude --session <full-session-uuid>
 ```
 
-It reads the turn text from STDIN and enforces the brevity cap for a direct binary call. The raw lane itself is capped in Python at the `fno agent mail send --raw` front door. The binary holds the same ceiling for callers that bypass it.
+It reads the turn text from STDIN and enforces the brevity cap for a direct binary call. The raw lane itself is capped in Python at the `fno mail send --raw` front door. The binary holds the same ceiling for callers that bypass it.
 A shared `FNO_MAIL_BODY_WARN` / `FNO_MAIL_BODY_REFUSE` knob pair keeps the threshold identical to the wrapped-mail cap, so the direct binary is not a way around it.
 The cap skips framed envelopes: a `<fno_mail>` body is already capped in Python before it reaches here, and a `<cross-session-message>` relay hop is internal traffic, not authored mail, so neither is refused here.
 An over-cap unwrapped body is refused before it is delivered; the STDIN form is for piping the turn, not for moving a verbose payload.
@@ -170,16 +170,16 @@ That direct command takes an already-structured target rather than a raw payload
 
 When the target repository has no `refs/remotes/origin/HEAD`, a bare `/review` or `/code-review` on a Codex app-server thread refuses and requires `--base`. The router derives `baseBranch` only from that authority. The `--uncommitted` flag remains the explicit working-tree target.
 
-**Discoverability note.** `mail-inject` is a `fno-agent` *binary* command, not a `fno agent mail` or `fno agent` (Python CLI) command.
+**Discoverability note.** `mail-inject` is a `fno-agent` *binary* command, not a `fno mail` or `fno agent` (Python CLI) command.
 It is matched with `matches!` in `crates/fno-agent/src/bin/client.rs`, deliberately, so the routable-command parity guard does not see it; that keeps it out of `--help` and `CLIENT_COMMAND_USAGE`.
-So `fno agent mail --help`, `fno agent --help`, and a grep of the Python tree all report nothing, and a "does this exist?" probe against any of them answers false.
+So `fno mail --help`, `fno agent --help`, and a grep of the Python tree all report nothing, and a "does this exist?" probe against any of them answers false.
 
-When its explicit structured or STDIN contract is the point, use the hidden binary command. Otherwise reach for `fno agent mail send --raw` for recipient-aware routing.
+When its explicit structured or STDIN contract is the point, use the hidden binary command. Otherwise reach for `fno mail send --raw` for recipient-aware routing.
 Do not conclude the lane is absent from an empty `--help` or an empty Python-tree search; the binary command is there.
 
 ## The target ship loop and findings
 
-The target ship step runs the review round before the PR opens. The default round is `/fno:review <size> --comment` (Codex `$fno:review <size> --comment`) on the final local HEAD, invoked in the target session itself: no mail, no paste, no turn boundary. Size is medium under 300 changed lines, high above, xhigh for risky surfaces. With no PR yet, `--comment` holds the findings on branch and HEAD in the `review_attestation` journal row. Once the PR opens, `fno do pr publish-review` posts them as one PR comment, and `fno agent loop finalize` re-runs that post as a backstop. The post is pinned to the attested sha. A history rewrite before the first push leaves that sha out of the PR. GitHub then refuses the pin with a 4xx. The round re-posts once at the PR head and names both shas. A named 5xx means GitHub is failing, so the round keeps its failure and posts nowhere. The inline lane surfaces findings and emits a head-pinned attestation. A rebase with an unchanged code delta carries the attestation. Other HEAD changes require another review. Fixes take a new review while the round budget lasts. The flow uses no lead, daemon stream, or external reader. The ledger is machine-local, so another machine cannot read the attestation.
+The target ship step runs the review round before the PR opens. The default round is `/fno:review <size> --comment` (Codex `$fno:review <size> --comment`) on the final local HEAD, invoked in the target session itself: no mail, no paste, no turn boundary. Size is medium under 300 changed lines, high above, xhigh for risky surfaces. With no PR yet, `--comment` holds the findings on branch and HEAD in the `review_attestation` journal row. Once the PR opens, `fno do pr publish-review` posts the authorized round as a formal review. The post is pinned to the attested sha. A history rewrite before the first push leaves that sha out of the PR. GitHub then refuses the pin with a 4xx. The round re-posts once at the PR head and names both shas. A named 5xx means GitHub is failing, so the round keeps its failure and posts nowhere. The inline lane surfaces findings and emits a head-pinned attestation. A rebase with an unchanged code delta carries the attestation. Other HEAD changes require another review. Fixes take a new review while the round budget lasts. The flow uses no lead, daemon stream, or external reader. The ledger is machine-local, so another machine cannot read the attestation.
 
 ## Worker self-review
 
@@ -187,7 +187,7 @@ Workers run the fno review skill inline in the session and worktree that built t
 
 ## Why (wrapped) mail cannot carry a command
 
-A wrapped `fno agent mail send` cannot carry a command. It writes an `<fno_mail ...>` envelope at character 0 of the input. The slash command therefore never sits at the start and never parses. Mail carries instructions, while `--raw` is a low-level command transport. Worker self-review uses the inline fno review skill and does not fall back to either mail form.
+A wrapped `fno mail send` cannot carry a command. It writes an `<fno_mail ...>` envelope at character 0 of the input. The slash command therefore never sits at the start and never parses. Mail carries instructions, while `--raw` is a low-level command transport. Worker self-review uses the inline fno review skill and does not fall back to either mail form.
 
 ## Do not assert a cause for a refusal
 
@@ -261,7 +261,7 @@ Four separate places ask "has this reviewer reviewed this code".
 
 All four go through the predicate: the coverage count, the attestation scan, the presence check behind `missing_bots`, and `finalize`'s arming check.
 
-The Python merge gate's recheck (`_verdicts_with_current_freshness`) was the fifth answerer, and it is retired. It mirrored the predicate in a second language: identity construction, cache discipline, decision for decision. That is principle 9's exact shape, one question with two implementations. The divergence was measured, not hypothetical: `fno do pr status` computed a local rounds floor of 3 on a PR where the gate's own row said 1. Python now READS the freshness label the Rust producer wrote at emit time. It recomputes nothing. A row whose head no longer matches is the recompute arm's input. When the `fno-agent` binary is absent, the freshness answer is `unmeasurable`. It names the remedy (`install it or run fno doctor update`) and never guesses in Python. The round budget reads the same way. `rounds_used`, the budget, and exhaustion arrive on the gate's own `review_coverage` row. The attestation and GitHub-review axes share one head set. So a bot review and a local attestation at one commit are one round, as decision D1050 says.
+The Python merge gate's recheck (`_verdicts_with_current_freshness`) was the fifth answerer, and it is retired. It mirrored the predicate in a second language: identity construction, cache discipline, decision for decision. That is principle 9's exact shape, one question with two implementations. The divergence was measured, not hypothetical: `fno do pr status` computed a local rounds floor of 3 on a PR where the gate's own row said 1. Python now READS the freshness label the Rust producer wrote at emit time. It recomputes nothing. A row whose head no longer matches is the recompute arm's input. When the `fno-agent` binary is absent, the freshness answer is `unmeasurable`. It names the remedy (`install it or run fno update`) and never guesses in Python. The round budget reads the same way. `rounds_used`, the budget, and exhaustion arrive on the gate's own `review_coverage` row. The attestation and GitHub-review axes share one head set. So a bot review and a local attestation at one commit are one round, as decision D1050 says.
 
 Fix one and leave the others on a bare equality, and the gate stays exactly as tight as before.
 The softening is then purely decorative.
@@ -510,11 +510,11 @@ Each harness row now carries a `fresh_review` field (`native`, `package`, or `no
 
 ## The pass condition and the four verdict states
 
-The review classifier reports whether the recorded ranges cover the head and whether findings have dispositions. Those facts remain in the review ledger. Missing coverage, unfinished review and a posture mismatch are process evidence, so the merge owner carries them as warnings.
+The review classifier reports whether the recorded ranges cover the head and whether findings have dispositions. Those facts remain in the review ledger. The merge owner holds a PR whose record does not cover the head, and a PR whose review still runs at the head. An unreadable record and a review-posture floor mismatch stay warnings. See [The review hold](authorized-merge.md#the-review-hold).
 
 A rebase replaces every sha on the branch, so a tiling keyed by sha alone resets coverage on every rebase the merge gate forces. When `review_freshness` proves the attestation's pinned head still is the current head by content identity, the producer carries the tile. The proof is git content on both sides, base divided out. Only a whole-range verdict grants the carry: `fresh`, `carried_base_sync`, `carried_docs_only`, `carried_subset`, or `carried_interdiff` at zero lines. `carried_interdiff` above zero still counts as a review under decision D1050, and still grants no tile: a tile asserts every shipping line was read. Each carry is named on the row as `{head, freshness}` in `range_tiling.carried`.
 
-`fno do pr coverage-check` retains its classification states: COVERED is exit 0, REFUSED is exit 3 and UNANSWERED is exit 4. There is no exit 5. The merge command and raw hook treat missing or unreadable coverage as warning evidence. The review phase still observes its configured round budget. When that budget is spent, findings remain visible.
+`fno do pr coverage-check` retains its classification states: COVERED is exit 0, REFUSED is exit 3 and UNANSWERED is exit 4. There is no exit 5. The merge command holds on REFUSED. It reads an UNANSWERED record once more, then warns and names the unreadable record. The raw hook does not read coverage. The review phase still observes its configured round budget. When that budget is spent, findings remain visible.
 
 The round budget is `config.review.max_rounds` (default 2). A round is one reviewed HEAD, counted across the whole life of the PR, so two verdicts at one unchanged head are one round. A pass is one round like any other and refunds nothing, though it still satisfies coverage. CI failures, lint failures and rebases are not rounds. A PR merges after one to three reviews and never waits for a clean round. The full statement, with the honest-limits contract, is [review-coverage-termination.md](review-coverage-termination.md). That contract covers what class-gating does and does not close, the CONFIRMED axis, and GitHub's per-identity limit.
 
@@ -539,7 +539,7 @@ worker; a role table cannot enforce it.
 
 ## The in-flight review hold
 
-The review-hold claim records a running review. Status reports registration, worktree edits and read failures as warning evidence. A running review does not veto merging or disarm the queue. Review coverage describes verdicts already recorded for a head. It also contributes evidence rather than merge permission.
+The review-hold claim records a running review. A hold that names the PR head holds the merge, and `ready` reads false. A hold on an older head, worktree edits and read failures are warning evidence. A running review does not disarm a queue that is already armed. Review coverage describes verdicts already recorded for a head.
 
 Dispatch still registers `review:branch:<branch>`. Attestation releases that registration. The existing TTL and reaper handle abandoned registrations, and expiry records retain the holder and expiry. The raw hook reports a registration without denying every merge in the repository.
 
@@ -572,7 +572,7 @@ A bare `gh pr merge` from an agent tool call used to be a fourth reader of the s
 
 ### The GitHub status is a projection, not a latch
 
-The local `review_coverage` event is the computed verdict. The `fno/review-coverage` commit status is its GitHub projection. When an existing status disagrees with the verdict, `fno pr status` republishes it. Polling is silent after one correction. An absent context remains pending, so the status reader never becomes the first writer. Both stale directions are defects. PR 966 stayed green after its computed count became zero. PR 1003 stayed red after fresh covered evidence existed. The Rust publisher retries unreadable override-label queries. It protects an existing `coverage-override` description and otherwise posts the computed verdict instead of preserving stale state.
+The local `review_coverage` event is the computed verdict. The `fno/review-coverage` commit status is its GitHub projection. When an existing status disagrees with the verdict, `fno do pr status` republishes it. Polling is silent after one correction. An absent context remains pending, so the status reader never becomes the first writer. Both stale directions are defects. PR 966 stayed green after its computed count became zero. PR 1003 stayed red after fresh covered evidence existed. The Rust publisher retries unreadable override-label queries. It protects an existing `coverage-override` description and otherwise posts the computed verdict instead of preserving stale state.
 
 ### Zero rows vs a frozen streak: the discriminator
 
@@ -580,19 +580,21 @@ Two symptoms read alike and are different defects. Count `loop_check` rows in th
 
 ## The bot identity: posting a verdict GitHub can count
 
-Every local review verdict lands in one place: `fno event emit -t review_attestation`. The script `skills/review/scripts/emit-attestation.sh` ends in that call. The same emit now also mirrors the verdict to GitHub under a second identity: `config.review.bot_identity`. A clean pass can then carry `APPROVED`.
+Every local review verdict lands in one place: `fno doctor event emit -t review_attestation`. The script `skills/review/scripts/emit-attestation.sh` ends in that call. The same emit now also mirrors the verdict to GitHub under a second identity: `config.review.bot_identity`. A clean pass can then carry `APPROVED`.
 
 GitHub refuses an approving review from the PR author. With one account authoring and reviewing, `reviewDecision` reads empty. No number of review objects changes that.
 
 The mirror is fail-closed inside the producer (`crates/fno-agent/src/gate/publish_review.rs`), which the emit chokepoint and the hidden command drive through one JSON contract. An unconfigured lane or token skips. A bot that is the PR author refuses. A stale head pin refuses. An unmappable verdict refuses. The result carries the `reviewDecision` GitHub reports back, never the POST receipt. One stderr receipt line prints on every branch: `bot-review: posted ...`, `bot-review: skipped (...)`, `bot-review: refused (...)`. The backfill door is the hidden command `fno do pr publish-review --pr-number N`. Its verdict defaults to the newest head-pinned attestation for HEAD.
 
-One ordering fact: the first review of a branch runs BEFORE its PR exists, so the emit-time mirror skips with no open PR. The `/fno:ship pr create` flow closes that gap. Its step 2d runs `fno do pr publish-review --pr-number <n>` the moment the PR opens, and it mirrors only a verdict the local gate already accepted. This doc once claimed branch protection makes the miss visible, and that claim is false. `config.review.bot_identity` is this project's own unconfigured default, with posture `self_review` and no bot identity or token set. The mirror above skips on every PR here, and nothing enforces its absence. A 2026-10-16 measurement of PRs 3490 through 3509 found 10 of 20 carried zero GitHub reviews, including merged PRs 3497, 3499, and 3500.
+One ordering fact: the first review of a branch runs BEFORE its PR exists, so the emit-time mirror skips with no open PR. The `/fno:ship pr create` flow closes that gap. Its step 2c runs `fno do pr publish-review --pr-number <n>` the moment the PR opens, and it mirrors only a verdict the local gate already accepted. This doc once claimed branch protection makes the miss visible, and that claim is false. `config.review.bot_identity` is this project's own unconfigured default, with posture `self_review` and no bot identity or token set. The mirror above skips on every PR here, and nothing enforces its absence. A 2026-10-16 measurement of PRs 3490 through 3509 found 10 of 20 carried zero GitHub reviews, including merged PRs 3497, 3499, and 3500.
 
 ### The identity-independent leg: `publish_round`
 
-The bot-identity mirror above is one leg, and it needs operator setup most installs never do. A second, identity-independent leg, `publish_review.rs::publish_round`, rides the same `fno do pr publish-review` call and the same `finalize` backstop. It posts under the caller's own `gh` auth, so no `bot_identity` is required. It reads the newest `review_attestation` for the PR's branch and posts a formal `pulls/{n}/reviews` review with `event=COMMENT`. The review always summarizes level, round, finding count, verdict, and head, even on a clean zero-finding pass. `event=COMMENT` is what makes an author-authored post land correctly. GitHub only silently demotes an approving review from the PR's own author, never a comment-type one. A best-effort second pass then anchors each finding as its own inline `pulls/{n}/comments` comment. One finding's anchor failing never undoes the review post that already landed.
+The bot-identity mirror above is one leg, and it needs operator setup most installs never do. A second, identity-independent leg, `publish_review.rs::publish_round`, rides the same `fno do pr publish-review` call. It posts under the caller's own `gh` auth, so no `bot_identity` is required. It reads the newest `review_attestation` for the PR's branch and posts a formal `pulls/{n}/reviews` review with `event=COMMENT`. The review always summarizes level, round, finding count, verdict, and head, even on a clean zero-finding pass. `event=COMMENT` is what makes an author-authored post land correctly. GitHub only silently demotes an approving review from the PR's own author, never a comment-type one. A best-effort second pass then anchors each finding as its own inline `pulls/{n}/comments` comment. One finding's anchor failing never undoes the review post that already landed.
 
-This leg does not depend on bot-identity setup. When an attestation exists at HEAD but no review carries its marker, the merge receipt reports a `review_not_posted` warning. An unreadable publication check also warns. Publication status does not hold the merge or change what the attestation ledger counts as reviewed. `publish-review` still runs at PR creation and at each finalize terminal decision, so the warning normally clears without operator action. Review coverage and a review in flight remain separate warning evidence. The architect judges their substantive findings against the plan and project.
+A finding that predates the PR describes code that is live on main, so a public PR shows only how many there are. `held_findings.rs` decides this for all three routes: the review body, the inline comments and the per-round disposition comment. A finding with `pre_existing` true is held. So is a `security` finding with no tag. The category does not decide, because reviewers file most security faults as `correctness`. Only a repo that GitHub answers `"private": true` for shows an older finding in full. A failed read holds. The publisher files each held finding as a backlog node under the key `review-finding:<finding_key>`, and the `round:` receipt says how many it filed. When a filing fails, the text stays held and the receipt says `NOT filed`. Run the same command again: it posts nothing twice and files what has no node. The legacy `peer --post` helper, `post-peer-review.sh`, applies the same split to the peer's prose, line by line. The attestation row keeps every finding, so the merge gate counts the same ones.
+
+This leg does not depend on bot-identity setup. When an attestation exists at HEAD but no review carries its marker, the merge receipt reports a `review_not_posted` warning. An unreadable publication check also warns. Publication status does not hold the merge or change what the attestation ledger counts as reviewed. Only the create flow requests publication of the held round. Finalization cannot distinguish an interrupted post from a permission denial, so it leaves an unpublished round pending. After an interruption, an authorized operator can run `fno do pr publish-review --pr-number <n>`. Review coverage and a review in flight remain separate warning evidence. The architect judges their substantive findings against the plan and project.
 
 ### Operator setup, in order
 
@@ -608,3 +610,9 @@ Verify live before you rely on it. Run `fno do pr publish-review --pr-number <n>
 ### Sequencing: after, never with
 
 Branch protection with required approving reviews goes on AFTER this feature lands and is verified live on a real PR. Never turn both on in the same change. If the identity is misconfigured, turning both on at once wedges the repository. No merge path is left to fix it. Required status checks are independent of this and must not wait for it.
+
+`fno do review read` resolves the open PR’s base branch, fetches it, and computes the merge base from that branch. If the branch has no PR, it reads the remote default branch with `git ls-remote --symref origin HEAD`. A failed PR lookup refuses the read. The local `origin/HEAD` symbolic ref cannot select the review range. The receipt records the resolved base branch. Emit verifies that receipt against the local fetched ref without a network read. Older receipts without a base branch require a new read. Repositories without an origin keep the local `origin/main` fallback.
+
+When the head of the PR on GitHub is the reviewed head, the read compares the whole range with the file list on GitHub. If the two differ, the read refuses, names both counts and serves nothing. No PR, an unpushed head or a list that did not read never refuses.
+
+The attestation record measures from the same base. `emit-attestation.sh` asks `fno do review read --base`, and a receipt for the head answers that with no network read. The local `origin/HEAD` cannot select the base of the record either. A clone made from another checkout points that ref at the branch the checkout was on.

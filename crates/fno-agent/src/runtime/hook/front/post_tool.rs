@@ -775,7 +775,15 @@ fn bind_reason(output: &str, rc: i32) -> String {
 /// A raw `gh pr create` bypasses the fno PR path, but its successful URL
 /// passes here. Bind only one unambiguous PR URL; the binder then checks the
 /// branch names exactly one real node. Every refusal is non-fatal.
-fn bind_created_pr(command: &str, response: Option<&Value>, cwd: &str) {
+///
+/// The URL is the worker's own output. A codex worker is sandboxed and this
+/// hook may not be, so for `codex_session` the daemon checks the trusted link.
+fn bind_created_pr(
+    command: &str,
+    response: Option<&Value>,
+    cwd: &str,
+    codex_session: Option<&str>,
+) {
     match crate::hook::pr_attribution::attribution(command) {
         "bare" => {}
         word @ ("compound" | "invalid") => {
@@ -803,7 +811,9 @@ fn bind_created_pr(command: &str, response: Option<&Value>, cwd: &str) {
         }
     };
     let secs = env_secs("FNO_PR_BIND_CREATED_TIMEOUT", 2);
-    let payload = json!({"url": url, "repo": cwd, "node": Value::Null});
+    let payload = json!({
+        "url": url, "repo": cwd, "node": Value::Null, "brokered": codex_session.is_some(),
+    });
     let (mut rc, mut output) = (1, String::new());
     for _ in 0..2 {
         let p = payload.clone();
@@ -814,6 +824,9 @@ fn bind_created_pr(command: &str, response: Option<&Value>, cwd: &str) {
             None => (124, String::new()),
         };
         if rc == 0 {
+            if let Some(session) = codex_session {
+                ask_for_link(secs, &output, &url, session);
+            }
             return;
         }
     }
@@ -821,6 +834,24 @@ fn bind_created_pr(command: &str, response: Option<&Value>, cwd: &str) {
         "claim-heartbeat: PR binding failed after 2 attempts: {}; run: fno do pr bind-created --url {url} --repo {cwd}",
         bind_reason(&output, rc)
     );
+}
+
+/// The daemon finishes a request whose caller has gone, so the bound here
+/// costs the hook its receipt and not the row.
+fn ask_for_link(secs: u64, bound: &str, url: &str, session: &str) {
+    #[derive(serde::Deserialize)]
+    struct Bound {
+        claimed_ids: Vec<String>,
+    }
+    let nodes = serde_json::from_str::<Bound>(bound.trim()).map(|bound| bound.claimed_ids);
+    for node in nodes.unwrap_or_default() {
+        let ask = crate::trust_broker::Ask::Link {
+            session: session.to_string(),
+            node,
+            url: url.to_string(),
+        };
+        within(secs, move || ask.record());
+    }
 }
 
 /// Before target init there is no manifest, but an explicit spawn already
@@ -989,7 +1020,13 @@ fn claim_heartbeat(_args: &[String]) -> i32 {
         && tool_command.contains("pr")
         && tool_command.contains("create")
     {
-        bind_created_pr(&tool_command, Some(&hook.tool_response), &cwd);
+        let codex_session = codex.then_some(codex_thread.as_str());
+        bind_created_pr(
+            &tool_command,
+            Some(&hook.tool_response),
+            &cwd,
+            codex_session,
+        );
     }
 
     handover_heartbeat(&cwd, live.as_deref());

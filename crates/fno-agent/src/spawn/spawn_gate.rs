@@ -256,11 +256,59 @@ pub(crate) fn verdict_line(r: &Refusal) -> String {
     }
 }
 
+/// What a refusal's verdict line says, read back by a caller that only holds
+/// the spawn's stderr. The inverse of [`verdict_line`]: both live here so the
+/// writer and the reader of the line change together.
+#[derive(Debug, PartialEq)]
+pub struct Verdict {
+    pub reason: String,
+    pub exit_code: i32,
+    figures: Vec<(String, String)>,
+}
+
+impl Verdict {
+    /// A figure the line printed, as a number. Absent when the receipt
+    /// carried none (a null figure is skipped by `verdict_line`).
+    pub fn figure_f64(&self, key: &str) -> Option<f64> {
+        self.figures
+            .iter()
+            .find(|(k, _)| k == key)
+            .and_then(|(_, v)| v.parse().ok())
+    }
+}
+
+/// The last `spawn-gate: refused on ...` line of `text`, parsed. The gate
+/// warns before it refuses and a spawn adds its own diagnostics, so only the
+/// last verdict line counts. None when no such line exists.
+pub fn parse_verdict_line(text: &str) -> Option<Verdict> {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .rfind(|l| l.starts_with("spawn-gate: refused on "))?;
+    let rest = line.strip_prefix("spawn-gate: refused on ")?;
+    let (_axis, rest) = rest.split_once(" (")?;
+    let (reason, rest) = rest.split_once(", exit ")?;
+    let (code, rest) = rest.split_once(')')?;
+    let figures = rest
+        .strip_prefix(": ")
+        .map(|f| f.split_once("; remedy: ").map_or(f, |(figs, _)| figs))
+        .unwrap_or("")
+        .split(", ")
+        .filter_map(|kv| kv.split_once('='))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    Some(Verdict {
+        reason: reason.to_string(),
+        exit_code: code.parse().ok()?,
+        figures,
+    })
+}
+
 /// The first admission boundary of the native gate: a durable
 /// incident stop that holds spawns (or an unreadable incident state)
 /// refuses before the `FNO_SPAWN_GATE=0` operator bypass, before `--force`,
 /// and before any capacity math. Mail stays ungated so the incident can be
-/// announced and explained; `fno agent incident clear` reopens admission.
+/// announced and explained; `fno agent audit incident clear` reopens admission.
 fn fleet_incident_gate() -> Result<(), Refusal> {
     // A caller with no worker identity is the human's own typed command: their
     // call is the recovery path, so the stop holds agent fan-out only.
@@ -273,7 +321,7 @@ fn fleet_incident_gate() -> Result<(), Refusal> {
             eprintln!(
                 "refused: fleet incident stop is active (generation {}, reason: {}); \
                  in-flight workers continue, no new spawn is admitted. \
-                 Reopen with `fno agent incident clear --reason <text>`",
+                 Reopen with `fno agent audit incident clear --reason <text>`",
                 record.generation, record.reason
             );
             Err(Refusal::code(EXIT_FLEET_STOP)
@@ -817,7 +865,7 @@ fn node_occupied_refusal(node: &str, names: &[String]) -> Refusal {
             "node": node,
             "workers": names.join(", "),
             "remedy": format!(
-                "a live worker holds this node; peek it with `fno agent peek {peek}` and retask or reap it before spawning here"
+                "a live worker holds this node; peek it with `fno agent session peek {peek}` and retask or reap it before spawning here"
             ),
         }),
     )
@@ -2467,7 +2515,7 @@ fn decide_gate(
             } else {
                 eprintln!(
                     "spawn-gate: {reason} after {}s held on {held_on}; \
-                     inspect live workers with `fno agent top`, or retry with --no-wait/--force",
+                     inspect live workers with `fno agent fleet top`, or retry with --no-wait/--force",
                     QUEUE_TIMEOUT.as_secs()
                 );
                 if held_on_cpu {
@@ -2748,7 +2796,7 @@ fn held_progress_line(admission: &AdmissionPayload, waited_secs: u64) -> String 
 #[derive(Debug, Default, Deserialize)]
 pub struct FootprintCausePayload {
     /// The Claude Code background daemon's idle pre-warm pool, for the
-    /// `fno agent status` machine line.
+    /// `fno agent session status` machine line.
     #[serde(default)]
     spare_pool_process_count: u64,
     #[serde(default)]

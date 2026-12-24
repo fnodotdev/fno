@@ -2,7 +2,7 @@
 # bootstrap.sh - the zero-binary install doctor for the fno plugin.
 #
 # The plugin tree is the only thing guaranteed present after `/plugin install`,
-# and the repair command (`fno doctor update`) refuses to run until `fno-agent`
+# and the repair command (`fno update`) refuses to run until `fno-agent`
 # exists. This script closes that gap: it needs no fno binary, no jq, no
 # python3 - only bash and the standard POSIX tools every harness host has.
 #

@@ -48,6 +48,9 @@ use fno::proto::chat_event::SessionKey;
 use fno::proto::{self, ClientMsg, Command, Frame, MouseEvent, MouseKind};
 use fno::tree::Rect;
 
+#[cfg(test)]
+mod key_tests;
+
 actions!(fno_app, [KeyboardShortcuts, GoTo, OpenSettings, ShowHosts]);
 
 /// What fills the main area.
@@ -59,7 +62,7 @@ pub enum MainView {
     Terminal,
     /// The command center board.
     Orchestration,
-    /// The mods and layouts from `fno config plugins ls`.
+    /// The mods and layouts from `fno config plugin ls`.
     Mods,
     /// The navigation for questions and decisions: Open and Answered.
     Inbox,
@@ -130,6 +133,9 @@ pub enum Action {
     CloseSheet,
     Copy(String),
     SendChat,
+    AttachChat,
+    RemoveChatFile(usize),
+    RemoveChatImage,
     /// Move the open question's pick to one row.
     PickChoice(usize),
     /// Answer the open question with the picked row.
@@ -190,6 +196,9 @@ fn click_id(action: &Action) -> &'static str {
         Action::CloseSheet => "close_sheet",
         Action::Copy(_) => "copy",
         Action::SendChat => "send_chat",
+        Action::AttachChat => "attach_chat",
+        Action::RemoveChatFile(_) => "remove_chat_file",
+        Action::RemoveChatImage => "remove_chat_image",
         Action::PickChoice(_) => "pick_choice",
         Action::AnswerChoice => "answer_choice",
         Action::SubmitLaunch => "submit_launch",
@@ -539,8 +548,6 @@ impl Root {
     /// The shot path's constructor: `prewarmed` hands a link already
     /// connected and drained to the world's first layout, so the one
     /// frame gpui paints synchronously at open carries the world's data.
-    // One struct literal; shorter means regrouping Root's fields.
-    #[allow(clippy::too_many_lines)]
     fn new_with_link(
         session: String,
         main: MainView,
@@ -556,13 +563,48 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Self {
         Self::write_pid_file(&session);
+        let mut root = Self::unstarted(
+            session.clone(),
+            main,
+            pinned,
+            folds,
+            group_by,
+            left_w,
+            board_next_w,
+            board_feed_w,
+            metrics,
+            window,
+            cx,
+        );
+        let sent_size = root.sent_size;
+        Self::start(&mut root, &session, sent_size, prewarmed, window, cx);
+        root
+    }
+
+    /// The root built but not started: no session, link, poll or plugin
+    /// yet. The window's key tests drive this one.
+    // One struct literal; shorter means regrouping Root's fields.
+    #[allow(clippy::too_many_lines)]
+    fn unstarted(
+        session: String,
+        main: MainView,
+        pinned: Option<SessionKey>,
+        folds: HashSet<String>,
+        group_by: GroupBy,
+        left_w: Option<f32>,
+        board_next_w: Option<f32>,
+        board_feed_w: Option<f32>,
+        metrics: Metrics,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // A drag from an earlier run resumes where it left off; the
         // constants stand in when the state file carries no widths.
         let left_w = left_w.unwrap_or(pane_seam::default_width(pane_seam::SeamKind::LeftPane));
         let board_next_w = board_next_w.unwrap_or(orchestration::NEXT_W);
         let board_feed_w = board_feed_w.unwrap_or(orchestration::QUESTIONS_W);
         let prelude = window_prelude(left_w, &metrics, window);
-        let mut root = Root {
+        Root {
             main,
             link: None,
             layout: Layout::default(),
@@ -605,7 +647,7 @@ impl Root {
             hosts: None,
             light: prelude.light,
             theme_cwd: prelude.theme_cwd,
-            session: session.clone(),
+            session,
             ext: mods::Page::default(),
             adv: px(ui::BODY * 0.6),
             width: px(1360.0),
@@ -656,16 +698,7 @@ impl Root {
             // app; the activation observer only reports changes, so the
             // first read happens here.
             window_active: window.is_window_active(),
-        };
-        Self::start(
-            &mut root,
-            &session,
-            prelude.sent_size,
-            prewarmed,
-            window,
-            cx,
-        );
-        root
+        }
     }
 
     /// The theme folder, its palette, and the startup notice. The key layer
@@ -1356,6 +1389,15 @@ impl Root {
                 self.say(format!("copied {n} characters"), cx);
             }
             Action::SendChat => self.submit_chat(cx),
+            Action::AttachChat => self.pick_chat_attachment(cx),
+            Action::RemoveChatFile(index) => {
+                self.chat.draft.remove_file(index);
+                self.chat_moved(cx);
+            }
+            Action::RemoveChatImage => {
+                self.chat.draft.take_attachment();
+                self.chat_moved(cx);
+            }
             Action::PickChoice(i) => {
                 // A second click on the picked row answers with it.
                 if self.chat.pick == i {
@@ -1738,44 +1780,6 @@ impl Root {
         cx.notify();
     }
 
-    /// Send the draft as the TUI reply path does: a paste addressed to the
-    /// session's own pane, then Enter to that same pane once the harness has
-    /// taken it. Focus moving in between changes nothing. The draft leaves
-    /// the composer only after the pane resolved, so a refused send keeps it.
-    fn submit_chat(&mut self, cx: &mut Context<Self>) {
-        if self.chat.closed.is_some() {
-            return;
-        }
-        let attach_now = self.chat.draft.attachment().cloned();
-        if self.chat.draft.text().trim().is_empty() && attach_now.is_none() {
-            return;
-        }
-        let Some(key) = self.chat.key.clone() else {
-            self.say(Self::PANE_SEND_REFUSAL.into(), cx);
-            return;
-        };
-        let Some(((pane, identity), link)) = chat::target_pane(self, &key).zip(self.link.clone())
-        else {
-            self.say(Self::PANE_SEND_REFUSAL.into(), cx);
-            return;
-        };
-        let attachment = self.chat.draft.take_attachment();
-        let text = self.chat.draft.take();
-        let sent = text.clone();
-        self.deliver_feedback(
-            pane,
-            identity,
-            link,
-            text,
-            attachment,
-            key.harness.clone(),
-            cx,
-        );
-        if !sent.is_empty() {
-            self.chat.pending.push(sent);
-        }
-    }
-
     /// Answer the open question with the picked row. Where the mux already
     /// read the harness's own menu off the pane and pinned a keystroke per
     /// row, the answer goes through `PaneAnswer`, which the server checks
@@ -1877,6 +1881,7 @@ impl Root {
                         return;
                     }
                     self.chat.draft.attach(Attachment {
+                        path: None,
                         format: image.format,
                         bytes: image.bytes.into(),
                     });
@@ -2759,7 +2764,7 @@ impl Root {
     }
 
     /// The caret moved or the text changed: repaint and scroll the caret in.
-    fn chat_moved(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn chat_moved(&mut self, cx: &mut Context<Self>) {
         self.chat.field.reveal.set(true);
         // The draft lives here, not in the pane, until submit_chat pastes
         // it: while text sits unsent, the hint opens the pane's USER draft
@@ -4784,13 +4789,18 @@ pub fn run(
                 })
             },
         );
-        if let Err(e) = opened {
-            eprintln!("fno-app: cannot open a window: {e}");
-            cx.quit();
-            return;
-        }
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        cx.activate(true);
+        cx.spawn(async move |cx| {
+            if let Err(e) = opened.await {
+                eprintln!("fno-app: cannot open a window: {e}");
+                cx.update(|cx| cx.quit());
+                return;
+            }
+            cx.update(|cx| {
+                cx.on_window_closed(|cx, _| cx.quit()).detach();
+                cx.activate(true);
+            });
+        })
+        .detach();
     });
 }
 
@@ -4906,6 +4916,11 @@ pub(super) fn root_for_shot(
                 notes: "The app now checks for new releases in the background and downloads a signed build. When one is ready, a card offers Restart.".to_string(),
             },
         });
+        if root.main == MainView::Chat && !empty_chat {
+            for name in ["design-notes.pdf", "screenshot.png", "report.csv", "draft.txt", "archive.zip", "A very long attachment name that wraps beyond the composer width.pdf"] {
+                root.chat.draft.attach(Attachment::file(std::path::PathBuf::from(name)));
+            }
+        }
         root.first_run = first_run == Some(crate::FirstRunShot::KeyCard);
         if empty_chat {
             root.shot_empty_chat = true;

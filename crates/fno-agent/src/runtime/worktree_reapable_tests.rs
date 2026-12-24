@@ -271,7 +271,7 @@ impl FakeReaders {
     /// Run the gate with this fixture's truth. The closures live in this
     /// frame beside the struct they feed, so the borrows compile.
     fn reap(&self, wt: &str, done_node: bool) -> Verdict {
-        let read_rows = || Some(self.rows.clone());
+        let read_rows = || Some(std::sync::Arc::new(self.rows.clone()));
         let claim_live = |id: &str| self.claims.iter().any(|c| c == id);
         let session_live = |_: &str| false;
         let readers = DoneNodeReaders {
@@ -285,7 +285,7 @@ impl FakeReaders {
     /// Arm a hand-built porcelain through the arm with the same injected
     /// truth, for a state git cannot be talked into printing here.
     fn reap_arm(&self, wt: &Path, porcelain: &str) -> Verdict {
-        let read_rows = || Some(self.rows.clone());
+        let read_rows = || Some(std::sync::Arc::new(self.rows.clone()));
         let claim_live = |id: &str| self.claims.iter().any(|c| c == id);
         let session_live = |_: &str| false;
         let readers = DoneNodeReaders {
@@ -297,6 +297,58 @@ impl FakeReaders {
         let base = classify(porcelain, Some(&discount));
         done_node_arm(wt, porcelain, base, &discount, &readers)
     }
+}
+
+#[test]
+fn a_list_reads_the_backlog_once_and_answers_like_single_checks() {
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let done = done_node_fixture(one.path(), "x-abc123");
+    let open = done_node_fixture(two.path(), "x-def456");
+    let gone = one.path().join("gone");
+    let fakes = FakeReaders {
+        rows: vec![
+            value_row("x-abc123", "done"),
+            value_row("x-def456", "ready"),
+        ],
+        claims: vec![],
+    };
+    let reads = std::cell::Cell::new(0);
+    let read_rows = || {
+        reads.set(reads.get() + 1);
+        Some(std::sync::Arc::new(fakes.rows.clone()))
+    };
+    let readers = DoneNodeReaders {
+        read_rows: &read_rows,
+        claim_live: &|_: &str| false,
+        session_live: &|_: &str| false,
+    };
+    let paths: Vec<String> = [&done, &open, &gone, &done]
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let mut lines = Vec::new();
+    judge_all(paths.iter().cloned(), false, true, &readers, &mut |line| {
+        lines.push(line);
+        true
+    });
+
+    let single: Vec<String> = paths
+        .iter()
+        .map(|p| format!("{p}\t{}", receipt_line(p, &fakes.reap(p, true))))
+        .collect();
+    assert_eq!(lines, single);
+    assert_eq!(reads.get(), 1);
+    assert!(single
+        .iter()
+        .any(|line| line.contains("reapable=yes reason=done-node")));
+
+    // A reader that went away ends the list.
+    let mut seen = 0;
+    judge_all(paths.into_iter(), false, true, &readers, &mut |_| {
+        seen += 1;
+        false
+    });
+    assert_eq!(seen, 1);
 }
 
 #[test]
@@ -330,7 +382,7 @@ fn done_node_rows() {
         "session_id: \"sess-live-1\"\ngraph_node_id: x-abc123\n",
     )
     .unwrap();
-    let read_rows = || Some(vec![value_row("x-abc123", "done")]);
+    let read_rows = || Some(std::sync::Arc::new(vec![value_row("x-abc123", "done")]));
     let claim_live = |_: &str| false;
     let session_live = |s: &str| s == "sess-live-1";
     let readers = DoneNodeReaders {
@@ -403,11 +455,19 @@ fn done_node_rows() {
         claims: vec![],
     };
 
-    let porcelain = "UU conflicted.py\n";
+    // Git prints by path, so an edited file can come before the conflict.
+    let porcelain = " M also.py\nUU conflicted.py\n";
     let v = fakes.reap_arm(wt.as_path(), porcelain);
 
     assert!(!v.reapable);
     assert_eq!(v.reason, "unmerged");
+
+    assert!(machine_checkout(&crate::paths::last_green_dir()));
+    let history = crate::evals::history_path();
+    let gate = history.parent().unwrap().join("evals-gate");
+    assert!(machine_checkout(&gate.join("ref-main")));
+    assert!(!machine_checkout(&gate.join("other")));
+    assert!(!machine_checkout(&wt));
 
     use crate::agents_config::{worktree_prune_done, WorktreePruneDone};
     let tmp = tempfile::tempdir().unwrap();
@@ -422,7 +482,12 @@ fn done_node_rows() {
     write_prune_cfg(&wt, "balanced");
     assert_eq!(worktree_prune_done(&wt), WorktreePruneDone::Balanced);
 
-    for status in ["in_progress", "deferred", "blocked", "triage"] {
+    for (status, reason) in [
+        ("in_progress", "node-open"),
+        ("in_review", "node-open"),
+        ("deferred", "untracked"),
+        ("blocked", "untracked"),
+    ] {
         let tmp = tempfile::tempdir().unwrap();
         let wt = done_node_fixture(tmp.path(), "x-abc123");
         let fakes = FakeReaders {
@@ -433,7 +498,32 @@ fn done_node_rows() {
         let v = fakes.reap(wt.to_str().unwrap(), true);
 
         assert!(!v.reapable, "status {status} must not reap");
-        assert_eq!(v.reason, "untracked", "status {status}");
+        assert_eq!(v.reason, reason, "status {status}");
+    }
+
+    // A parked worker's tree can be clean and hold no commit yet. The claim
+    // keeps it in every state; without one, only a deferred node lets it go.
+    for (status, claimed, reason) in [
+        ("deferred", true, "claim-live"),
+        ("in_progress", true, "claim-live"),
+        ("in_progress", false, "node-open"),
+        ("deferred", false, "clean"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let wt = done_node_fixture(tmp.path(), "x-abc123");
+        fs::remove_file(wt.join("scratch.py")).unwrap();
+        let fakes = FakeReaders {
+            rows: vec![value_row("x-abc123", status)],
+            claims: claimed
+                .then(|| "x-abc123".to_string())
+                .into_iter()
+                .collect(),
+        };
+
+        let v = fakes.reap(wt.to_str().unwrap(), true);
+
+        assert_eq!(v.reason, reason, "status {status} claimed {claimed}");
+        assert_eq!(v.reapable, reason == "clean");
     }
 
     let tmp = tempfile::tempdir().unwrap();

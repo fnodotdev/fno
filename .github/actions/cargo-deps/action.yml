@@ -1,0 +1,91 @@
+name: cargo-deps
+description: >
+  Restore the compiled third-party crates one build shape needs, and with
+  `save`, write them back from main.
+
+# What is cached, measured 2026-12-23 on ubuntu-24.04: a debug build of fno
+# plus fno-agent spends about 75 s on third-party crates and 5 to 8 minutes on
+# this repo's own. Checkout gives every source file a new mtime, so cargo
+# rebuilds our crates whatever a cache holds. The old whole-tree caches were
+# 7 GB, took 230 to 350 s to restore, and saved those same 75 s. So this one
+# drops our crates before it saves.
+#
+# Who writes: main only, one job per name (tests/ci/test_cache_writers.sh). A
+# cache a pull request saves is readable by that pull request alone, and it
+# evicts main's from the repo's 10 GB.
+#
+# A name stands for one build shape: profile, RUSTFLAGS, toolchain, target and
+# build-dir layout. Jobs that agree on all of them share a name; a job that
+# differs in one restores crates cargo then recompiles.
+
+inputs:
+  name:
+    description: The build shape. Part of the key.
+    required: true
+  save:
+    description: "'true' prunes and saves instead of restoring. Make it the job's last step: it deletes this repo's build output."
+    default: ""
+  target:
+    description: The --target triple of a cross build, so the prune finds its directory.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - id: rustc
+      if: inputs.save != 'true'
+      shell: bash
+      # The rustc release joins the key: a new stable recompiles every crate,
+      # and an exact hit on the old set would never be replaced. The debug
+      # level is part of the shape, so it is set here for every sharer. Line
+      # tables keep file:line in a panic backtrace at a fraction of the disk
+      # (full debug info filled the smoke and integration runners). DEV and
+      # TEST must match, or cargo builds every dependency twice.
+      run: |
+        echo "release=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+        {
+          echo "CARGO_PROFILE_DEV_DEBUG=line-tables-only"
+          echo "CARGO_PROFILE_TEST_DEBUG=line-tables-only"
+        } >> "$GITHUB_ENV"
+
+    - id: restore
+      if: inputs.save != 'true'
+      uses: actions/cache/restore@v5
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          ~/.cargo/build
+          crates/*/target
+        key: deps-${{ inputs.name }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.rustc.outputs.release }}-${{ hashFiles('crates/*/Cargo.lock') }}
+        # Main takes an exact hit or builds from nothing, so the set it saves
+        # never carries crates an older lockfile named.
+        restore-keys: ${{ github.ref != 'refs/heads/main' && format('deps-{0}-{1}-{2}-{3}-', inputs.name, runner.os, runner.arch, steps.rustc.outputs.release) || '' }}
+
+    - if: inputs.save != 'true'
+      shell: bash
+      env:
+        KEY: ${{ steps.restore.outputs.cache-primary-key }}
+        HIT: ${{ steps.restore.outputs.cache-hit }}
+      run: |
+        {
+          echo "CARGO_DEPS_KEY=$KEY"
+          echo "CARGO_DEPS_HIT=$HIT"
+        } >> "$GITHUB_ENV"
+
+    - name: Drop this repo's own crates
+      if: inputs.save == 'true' && github.ref == 'refs/heads/main' && env.CARGO_DEPS_HIT != 'true'
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: bash scripts/ci/cargo-deps-prune.sh ${TARGET:+"$TARGET"}
+
+    - if: inputs.save == 'true' && github.ref == 'refs/heads/main' && env.CARGO_DEPS_HIT != 'true'
+      uses: actions/cache/save@v5
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          ~/.cargo/build
+          crates/*/target
+        key: ${{ env.CARGO_DEPS_KEY }}

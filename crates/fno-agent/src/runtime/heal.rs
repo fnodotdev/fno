@@ -748,6 +748,10 @@ struct Args {
     /// One control_plane_tick arm row per invocation; the 30s tick slice only
     /// ever pays the spawn, so the drive loop's own timeouts never bound it.
     detach: bool,
+    /// Set by [`run_detached`] on its child: nobody is present, so the commits
+    /// and pushes of this run take no hook. It covers those git writes only.
+    /// Whatever else the run starts, a worker included, keeps its hooks.
+    unattended: bool,
     /// `--status`: print one `Heal:` line and exit. The journal, pid files
     /// and arm state are this command's reads; Python shells it rather than
     /// re-reading the journal itself.
@@ -797,6 +801,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         playbook: false,
         dry_run: false,
         detach: false,
+        unattended: false,
         status: false,
         armed: false,
         gh_bin: "gh".to_string(),
@@ -823,6 +828,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--playbook" => a.playbook = true,
             "--dry-run" => a.dry_run = true,
             "--detach" => a.detach = true,
+            "--unattended" => a.unattended = true,
             "--status" => a.status = true,
             "--armed" => a.armed = true,
             "--gh-bin" => {
@@ -1791,6 +1797,15 @@ fn heal_pid_file(a: &Args) -> std::path::PathBuf {
 
 // Test-only reader since the guard switched to live pids.
 
+/// The push a refresh runs.
+fn push_args(a: &Args) -> &'static [&'static str] {
+    if a.unattended {
+        &["do", "pr", "push", "--unattended"]
+    } else {
+        &["do", "pr", "push"]
+    }
+}
+
 /// Spawn `argv` as the leader of a new session with stdio on /dev/null (the
 /// `evals_arm.rs` shape), and answer the child pid.
 fn spawn_detached(argv: &[String]) -> std::io::Result<u32> {
@@ -1855,6 +1870,7 @@ fn run_detached(
     let mut child: Vec<String> = Vec::with_capacity(argv.len() + 2);
     child.push(crate::evals_arm::self_exe());
     child.push("pr-heal".to_string());
+    child.push("--unattended".to_string());
     child.extend(argv.iter().filter(|s| s.as_str() != "--detach").cloned());
     match spawn(&child) {
         Ok(pid) => {
@@ -1934,6 +1950,7 @@ pub(crate) fn status_readout(armed: bool, events_file: &std::path::Path) -> Stri
         playbook: false,
         dry_run: false,
         detach: false,
+        unattended: false,
         status: false,
         armed,
         gh_bin: "gh".to_string(),
@@ -2151,6 +2168,9 @@ fn detect_flakes(
     };
     let slug_key = origin_slug_key(a).unwrap_or_default();
     for run in run_ids {
+        let Some(failed) = failed_jobs_for_rerun(a, &run) else {
+            continue;
+        };
         let run_rows: Vec<&Value> = rows
             .iter()
             .filter(|r| run_id(r["link"].as_str().unwrap_or("")).as_deref() == Some(&run))
@@ -2158,13 +2178,19 @@ fn detect_flakes(
         if run_rows.is_empty()
             || run_rows
                 .iter()
-                .any(|r| matches!(r["bucket"].as_str(), Some("fail") | Some("cancel")))
+                .any(|r| !matches!(r["bucket"].as_str(), Some("pass" | "skipping")))
         {
             continue;
         }
         for row in run_rows {
+            if row["bucket"].as_str() != Some("pass") {
+                continue;
+            }
             let check = row["name"].as_str().unwrap_or("").to_string();
-            if check.is_empty() {
+            let Some(failed_job) = failed.get(&check) else {
+                continue;
+            };
+            if check.is_empty() || check == "ci-required" {
                 continue;
             }
             let key_guard = format!("{head}:{run}:{check}");
@@ -2174,10 +2200,7 @@ fn detect_flakes(
             // Where the log named a failing test, the key is the test; else
             // the key is the check name. One best-effort log read, once per
             // (sha, run id, check) -- the guard above keeps it rare.
-            let log = match crate::pr_push::job_id(row["link"].as_str().unwrap_or("")) {
-                Some(id) => strip_timestamps(&cached_job_log(a, &slug_key, &id)),
-                None => String::new(),
-            };
+            let log = strip_timestamps(&cached_job_log(a, &slug_key, failed_job));
             let test = [
                 pytest_nodeids(&log).into_iter().next(),
                 cargo_test_names(&log).into_iter().next(),
@@ -2199,6 +2222,81 @@ fn detect_flakes(
     }
 }
 
+fn failed_jobs_for_rerun(a: &Args, run: &str) -> Option<std::collections::HashMap<String, String>> {
+    let Ok(current) =
+        gh_api_pages_conditional(a, &format!("repos/{{owner}}/{{repo}}/actions/runs/{run}"))
+    else {
+        return None;
+    };
+    let Some(previous) = current
+        .into_iter()
+        .next()
+        .and_then(|v| serde_json::from_value::<FlakeRun>(v).ok())
+        .filter(|r| r.status == "completed" && r.conclusion.as_deref() == Some("success"))
+        .and_then(|r| r.run_attempt.checked_sub(1))
+        .filter(|attempt| *attempt > 0)
+    else {
+        return None;
+    };
+    let Ok(attempts) = gh_api_pages_conditional(
+        a,
+        &format!("repos/{{owner}}/{{repo}}/actions/runs/{run}/attempts/{previous}"),
+    ) else {
+        return None;
+    };
+    let Some(attempt) = attempts
+        .into_iter()
+        .next()
+        .and_then(|v| serde_json::from_value::<FlakeAttempt>(v).ok())
+    else {
+        return None;
+    };
+    if !matches!(attempt.conclusion.as_deref(), Some("failure" | "timed_out")) {
+        return None;
+    }
+    let Ok(pages) = gh_api_pages_conditional(
+        a,
+        &format!(
+            "repos/{{owner}}/{{repo}}/actions/runs/{run}/attempts/{previous}/jobs?per_page=100"
+        ),
+    ) else {
+        return None;
+    };
+    Some(
+        pages
+            .into_iter()
+            .filter_map(|page| serde_json::from_value::<FlakeJobs>(page).ok())
+            .flat_map(|page| page.jobs)
+            .filter(|job| matches!(job.conclusion.as_deref(), Some("failure" | "timed_out")))
+            .map(|job| (job.name, job.id.to_string()))
+            .collect(),
+    )
+}
+
+#[derive(serde::Deserialize)]
+struct FlakeRun {
+    run_attempt: u64,
+    status: String,
+    conclusion: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct FlakeAttempt {
+    conclusion: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct FlakeJobs {
+    jobs: Vec<FlakeJob>,
+}
+
+#[derive(serde::Deserialize)]
+struct FlakeJob {
+    name: String,
+    id: u64,
+    conclusion: Option<String>,
+}
+
 /// Every `(sha, run id, check)` the flake ledger already recorded, read once
 /// per drive-loop run and consulted in memory.
 fn journal_flake_guards(path: &std::path::Path) -> std::collections::HashSet<String> {
@@ -2208,6 +2306,7 @@ fn journal_flake_guards(path: &std::path::Path) -> std::collections::HashSet<Str
         .filter(|row| row.get("type").and_then(Value::as_str) == Some("pr_heal_flake"))
         .filter_map(|row| {
             row.get("data")
+                .filter(|d| d["failure_evidence"].as_bool() == Some(true))
                 .and_then(|d| d.get("key_guard"))
                 .and_then(Value::as_str)
                 .map(|s| s.to_string())
@@ -2223,7 +2322,9 @@ fn journal_flake_rows_for_key(path: &std::path::Path, key: &str) -> Vec<Option<S
         .filter(|row| row.get("type").and_then(Value::as_str) == Some("pr_heal_flake"))
         .filter_map(|row| {
             let data = row.get("data")?;
-            if data.get("key").and_then(Value::as_str) == Some(key) {
+            if data.get("key").and_then(Value::as_str) == Some(key)
+                && data["failure_evidence"].as_bool() == Some(true)
+            {
                 Some(
                     data.get("node_id")
                         .and_then(Value::as_str)
@@ -2284,6 +2385,7 @@ fn emit_flake_row(
     fields.insert("sha".to_string(), serde_json::json!(sha));
     fields.insert("run_id".to_string(), serde_json::json!(run));
     fields.insert("check".to_string(), serde_json::json!(check));
+    fields.insert("failure_evidence".to_string(), serde_json::json!(true));
     // Readers scope flake evidence per repo: a check name like `unit` in one
     // repo says nothing about the same name in another.
     if let Some(repo) = origin_slug_key(a) {
@@ -2830,7 +2932,7 @@ fn run_all_apply(a: &Args, dry_run: bool) -> i32 {
                 continue;
             }
             let bin = seam_bin(a, "fno");
-            let push = run(&bin, &["do", "pr", "push"], wt, remedy_timeout(a));
+            let push = run(&bin, push_args(a), wt, remedy_timeout(a));
             match push {
                 // A push that moved nothing restarted no CI: the current
                 // sha's checks stay live, so classification reads them
@@ -3236,8 +3338,17 @@ fn run_one(a: &Args, pr: &str) -> (i32, Vec<String>, Vec<String>) {
     if !healed.is_empty() && dirty(a) {
         let msg = format!("style: heal {}", healed.join(", "));
         let _ = run(&a.git_bin, &["add", "-u"], &a.cwd, READ_TIMEOUT);
-        let (ok, _, err) = run(&a.git_bin, &["commit", "-m", &msg], &a.cwd, READ_TIMEOUT)
-            .unwrap_or((false, String::new(), String::new()));
+        let commit = ["-c", crate::git_paths::NO_HOOKS, "commit", "-m", &msg];
+        let commit = if a.unattended {
+            &commit[..]
+        } else {
+            &commit[2..]
+        };
+        let (ok, _, err) = run(&a.git_bin, commit, &a.cwd, READ_TIMEOUT).unwrap_or((
+            false,
+            String::new(),
+            String::new(),
+        ));
         committed = ok;
         // A fix that could not be committed was not applied, whatever the
         // remedy's own exit code said. A pre-commit hook, a signing failure
@@ -3277,6 +3388,7 @@ fn run_one(a: &Args, pr: &str) -> (i32, Vec<String>, Vec<String>) {
         lease: None,
         remote_branch: None,
         source: None,
+        unattended: a.unattended,
     };
     match crate::pr_push::guarded_push(&ctx, &head) {
         crate::pr_push::PushOutcome::Pushed { remote_branch, .. } => {

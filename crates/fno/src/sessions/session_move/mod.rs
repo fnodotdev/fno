@@ -623,7 +623,7 @@ pub fn parse_rows(stdout: &str) -> Result<Vec<Row>, Fault> {
         })
 }
 
-const LIST_ARGS: [&str; 5] = ["agents", "session", "list", "--all", "--json"];
+const LIST_ARGS: [&str; 5] = ["agent", "session", "list", "--all", "--json"];
 
 /// The rows of this host's registry, from `fno agent session list`.
 pub fn read_rows(shell: &dyn Shell) -> Result<Vec<Row>, Fault> {
@@ -680,7 +680,7 @@ fn gather_facts(shell: &dyn Shell, row: &Row, locate: Locate<'_>) -> Facts {
         let out = shell
             .run(
                 "fno",
-                &strings(&["config", "paths", "handoff", "--scope", scope]),
+                &strings(&["config", "doctor", "--paths", "handoff", "--scope", scope]),
             )
             .ok()?;
         let path = out.stdout.trim();

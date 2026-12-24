@@ -1339,6 +1339,47 @@
       "title": "FleetBlock",
       "type": "object"
     },
+    "FnodBlock": {
+      "properties": {
+        "judge": {
+          "$ref": "#/$defs/FnodJudgeBlock"
+        },
+        "questions": {
+          "additionalProperties": true,
+          "default": {},
+          "description": "Question overrides keyed by question id.",
+          "title": "Questions",
+          "type": "object"
+        },
+        "timeout_ms": {
+          "default": 500,
+          "description": "Timeout in milliseconds for fnod scoring.",
+          "minimum": 0,
+          "title": "Timeout Ms",
+          "type": "integer"
+        },
+        "url": {
+          "default": "http://127.0.0.1:8008",
+          "description": "URL of the fnod service. An empty value disables scoring.",
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "title": "FnodBlock",
+      "type": "object"
+    },
+    "FnodJudgeBlock": {
+      "properties": {
+        "tags_file": {
+          "default": "",
+          "description": "Path to the judge decision tags file.",
+          "title": "Tags File",
+          "type": "string"
+        }
+      },
+      "title": "FnodJudgeBlock",
+      "type": "object"
+    },
     "FrictionBlock": {
       "description": "Friction folding (nested under 'config.friction').",
       "properties": {
@@ -1693,7 +1734,7 @@
       "type": "object"
     },
     "LeadBlock": {
-      "description": "The lead loop (config.lead). Field detail is in registry.py's Meta\ntext, surfaced by `fno config schema`.\n\nThe wake arm runs inside the fno-agent daemon, so a machine without the\ndaemon has no waker; ``wake_enabled`` does not change that.",
+      "description": "The lead loop (config.lead). Field detail is in registry.py's Meta\ntext, surfaced by `fno doctor schema`.\n\nThe wake arm runs inside the fno-agent daemon, so a machine without the\ndaemon has no waker; ``wake_enabled`` does not change that.",
       "properties": {
         "autonomous_merge": {
           "default": false,
@@ -1879,6 +1920,7 @@
         "routes": {
           "default": [
             "claude-opus-5-5",
+            "claude-opus-5-6",
             "claude-opus",
             "codex-sol"
           ],
@@ -1916,6 +1958,7 @@
             "enabled": true,
             "routes": [
               "claude-opus-5-5",
+              "claude-opus-5-6",
               "claude-opus",
               "codex-sol"
             ],
@@ -2015,6 +2058,15 @@
           ],
           "default": null,
           "title": "Engine"
+        },
+        "extra_env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Provider environment overrides applied after built-in defaults and model_routing.extra_env.",
+          "title": "Extra Env",
+          "type": "object"
         },
         "haiku_model": {
           "anyOf": [
@@ -4990,6 +5042,9 @@
     },
     "fleet": {
       "$ref": "#/$defs/FleetBlock"
+    },
+    "fnod": {
+      "$ref": "#/$defs/FnodBlock"
     },
     "friction": {
       "$ref": "#/$defs/FrictionBlock"

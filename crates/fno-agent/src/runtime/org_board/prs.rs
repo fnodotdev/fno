@@ -452,6 +452,32 @@ pub(crate) fn retarget_binding_refusal(
     }
 }
 
+/// What the binding keys read from the graph: the real node ids, and the
+/// nodes that point back at each PR number with the URL they hold.
+struct BindingIndex<'a> {
+    real_ids: HashSet<&'a str>,
+    backrefs: HashMap<i64, Vec<(&'a str, Option<String>)>>,
+}
+
+impl<'a> BindingIndex<'a> {
+    fn new(entries: &'a [Value]) -> Self {
+        let mut index = BindingIndex {
+            real_ids: HashSet::new(),
+            backrefs: HashMap::new(),
+        };
+        for entry in entries {
+            let Some(nid) = s_str(entry, "id") else {
+                continue;
+            };
+            index.real_ids.insert(nid);
+            for (number, url) in node_pr_refs(entry) {
+                index.backrefs.entry(number).or_default().push((nid, url));
+            }
+        }
+        index
+    }
+}
+
 /// Compute the three binding keys of one PR against graph `entries`. The one
 /// predicate behind both readers: the board's `pr_node_binding_untracked`
 /// warning and the merge owner's refusal.
@@ -462,7 +488,17 @@ pub(crate) fn pr_binding_keys(
     body: Option<&str>,
     entries: &[Value],
 ) -> PrBinding {
-    let real_ids: HashSet<&str> = entries.iter().filter_map(|e| s_str(e, "id")).collect();
+    binding_keys_in(&BindingIndex::new(entries), number, head_ref, url, body)
+}
+
+fn binding_keys_in(
+    index: &BindingIndex,
+    number: i64,
+    head_ref: &str,
+    url: Option<&str>,
+    body: Option<&str>,
+) -> PrBinding {
+    let real_ids = &index.real_ids;
     // An approved Retarget line hands the branch's node away: one filter here
     // covers the board, `fno do pr list`, the dispatch-hold probe, the
     // main-repair probe and the merge owner.
@@ -483,17 +519,9 @@ pub(crate) fn pr_binding_keys(
     let key = url.map(normalized_pr_url).unwrap_or_default();
     let mut backrefs: Vec<String> = Vec::new();
     if !key.is_empty() {
-        for entry in entries {
-            let Some(nid) = s_str(entry, "id") else {
-                continue;
-            };
-            let hits = node_pr_refs(entry).iter().any(|(n, u)| {
-                *n == number
-                    && u.as_deref()
-                        .map(normalized_pr_url)
-                        .is_some_and(|u| u == key)
-            });
-            if hits {
+        for (nid, held) in index.backrefs.get(&number).into_iter().flatten() {
+            let held = held.as_deref().map(normalized_pr_url);
+            if held.is_some_and(|held| held == key) {
                 backrefs.push(nid.to_string());
             }
         }
@@ -553,6 +581,7 @@ pub(crate) fn pr_binding_verdicts<'a>(
         .iter()
         .filter_map(|e| s_str(e, "id").map(|i| (i, e)))
         .collect();
+    let index = BindingIndex::new(entries);
     // First pass: which nodes have exactly one open PR. A trailer-resolved
     // row competes for its node like a branch-resolved one, so one node named
     // by a branch PR and a trailer PR reads ambiguous on both.
@@ -569,12 +598,12 @@ pub(crate) fn pr_binding_verdicts<'a>(
         if row.get("isCrossRepository").and_then(Value::as_bool) == Some(true) {
             continue;
         }
-        let keys = pr_binding_keys(
+        let keys = binding_keys_in(
+            &index,
             number,
             head,
             row.get("url").and_then(Value::as_str),
             row.get("body").and_then(Value::as_str),
-            entries,
         );
         if keys.branch.len() == 1 {
             open_prs_by_node

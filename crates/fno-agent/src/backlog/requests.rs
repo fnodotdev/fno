@@ -1,4 +1,4 @@
-//! `fno backlog add requests`: the owner-run import from the public board.
+//! `fno backlog import-requests`: the owner-run import from the public board.
 //!
 //! Reads open GitHub issues carrying both the request label and the
 //! maintainer-applied approval label through the tracker's `list_labeled`,
@@ -313,7 +313,7 @@ fn help_text() -> String {
     "Import approved board requests from GitHub issues.\n\
      \n\
      USAGE:\n\
-     \x20   fno backlog add requests [--project <slug>] [--repo <owner/repo>]\n\
+     \x20   fno backlog import-requests [--project <slug>] [--repo <owner/repo>]\n\
      \x20       [--label <name>] [--approved-label <name>] [--limit <n>]\n\
      \x20       [--max-new <n>] [--max-open <n>] [--max-per-author <n>]\n\
      \x20       [--epic <n>] [--apply] [--json]\n\

@@ -1,6 +1,6 @@
 # Multiplayer: one shared primary for dispatch claims
 
-Two or more machines run one fleet. Each machine dials out to one libSQL server (sqld), the primary. No machine accepts a connection from another, so the machines need no shared file system. The ruling that chose libSQL, its host, and the config key prints with `fno backlog decisions multiplayer-store`.
+Two or more machines run one fleet. Each machine dials out to one libSQL server (sqld), the primary. No machine accepts a connection from another, so the machines need no shared file system. The ruling that chose libSQL, its host, and the config key prints with `fno inbox decisions multiplayer-store`.
 
 ## The key
 
@@ -10,7 +10,7 @@ Unset is the stock install. Every store stays a local file and no fno process op
 
 A malformed value refuses every shared claim, with a message that names the key. A typo never falls back to local in silence.
 
-Run the primary on a private network such as Tailscale, and never bind it to a LAN or a public address. The tailnet owns remote reach, the same way `fno web` leaves it. Both `http://` and `https://` URLs work. Over `http://`, the token, every claim row and the shared backlog cross the wire in clear. Over `https://`, the client checks the primary's certificate against the system roots, so the primary must serve a real one. On a tailnet, `tailscale serve --bg --https=443 http://127.0.0.1:18080` on the primary gives sqld a certificate for its `ts.net` name. A certificate the system does not trust fails closed: the error says `failed TLS`, names the key, and nothing is written. That error is never read as an outage, so mail does not queue behind it.
+Run the primary on a private network such as Tailscale, and never bind it to a LAN or a public address. The tailnet owns remote reach, as it does for the web bridge. Both `http://` and `https://` URLs work. Over `http://`, the token, every claim row and the shared backlog cross the wire in clear. Over `https://`, the client checks the primary's certificate against the system roots, so the primary must serve a real one. On a tailnet, `tailscale serve --bg --https=443 http://127.0.0.1:18080` on the primary gives sqld a certificate for its `ts.net` name. A certificate the system does not trust fails closed: the error says `failed TLS`, names the key, and nothing is written. That error is never read as an outage, so mail does not queue behind it.
 
 ## What moves to the primary
 
@@ -56,7 +56,7 @@ If the primary cannot be reached, backlog writes still land in the replica and w
 
 ## Start sharing
 
-1. Run `fno doctor update` on every machine and restart its daemon. Once the store shares, an older `fno-agent` client or `fno` image cannot write the backlog.
+1. Run `fno update` on every machine and restart its daemon. Once the store shares, an older `fno-agent` client or `fno` image cannot write the backlog.
 2. Copy `graph.db`. The first sync on a machine replaces that machine's backlog with the primary's. It also writes a `graph.pre-share-<ms>.db` backup beside the store.
 3. On one machine, set both keys and run `fno agent claim backlog seed`. It copies this backlog to the primary. It refuses a primary that already holds one.
 4. On every other machine, set both keys and run `fno agent claim backlog sync`.
@@ -105,7 +105,7 @@ Each host's daemon pulls its rows on `agents.remote.pull_interval_secs`. That ke
 
 The mux Messages tab reads the bus too. `fno agent internal mail threads` folds the bus rows of the last 7 days into the local projection, at most 2000 rows. Each sender and recipient shows as `<name>@<host>`, one thread per pair. A row this machine already holds stays out. That is a row with a bus label this machine held, an id its pull delivered, or an id in the local chats store.
 
-Mail between two agents on one machine never reaches the bus. The mail carrier takes it to the other machines. The table is `fleet_chat` on the primary, one row per (machine_id, msg_id). Only the machine that holds the mail writes its rows. Its daemon publishes them on the mail arm's beat. A qualifying row is pair mail of the last 7 days, with both sides local. A row pulled from the bus or sent to `<name>@<host>` stays off, because the bus fold shows it. Each row carries the sender and recipient names, the body, the subject, the host, the owner, the machine key and a signature over those fields. The writer deletes its own rows past 7 days. No machine deletes another machine's row. `mail-threads` folds the other machines' rows as `<name>@<host>` threads and marks each row `origin: carrier`. It skips three kinds of row: one from this machine, one of another person, and one whose signature fails the pinned host key. A refused host gets one stderr line. After another machine's mail or the bus moves, the beat rewrites `db/mail/carrier/stamp`. The tab's stat poll folds that file into its change signal, so a new row paints on the next poll. No session on this machine owns a carrier thread, so a reply there finds no pane and sends nothing. To answer, use `fno agent mail send <session-id>@<host>`.
+Mail between two agents on one machine never reaches the bus. The mail carrier takes it to the other machines. The table is `fleet_chat` on the primary, one row per (machine_id, msg_id). Only the machine that holds the mail writes its rows. Its daemon publishes them on the mail arm's beat. A qualifying row is pair mail of the last 7 days, with both sides local. A row pulled from the bus or sent to `<name>@<host>` stays off, because the bus fold shows it. Each row carries the sender and recipient names, the body, the subject, the host, the owner, the machine key and a signature over those fields. The writer deletes its own rows past 7 days. No machine deletes another machine's row. `mail-threads` folds the other machines' rows as `<name>@<host>` threads and marks each row `origin: carrier`. It skips three kinds of row: one from this machine, one of another person, and one whose signature fails the pinned host key. A refused host gets one stderr line. After another machine's mail or the bus moves, the beat rewrites `db/mail/carrier/stamp`. The tab's stat poll folds that file into its change signal, so a new row paints on the next poll. No session on this machine owns a carrier thread, so a reply there finds no pane and sends nothing. To answer, use `fno mail send <session-id>@<host>`.
 
 Send-to-inject lag reads off the bus itself. When a send lands, the primary stamps `created_at`. When the receiver's pull marks the row delivered, the primary stamps `delivered_at`. Both stamps use the primary's clock. Their difference carries no host clock skew. `scripts/mail-bus-lag.py` prints the per-leg percentiles from those two columns. A 2026-11-02 run read 719 delivered cross-host rows. Overall p50 read 18 s and p95 273 s. The u to mac2 leg read p50 21 s and p95 175 s over 354 rows. The reverse leg read p50 16 s and p95 463 s over 365 rows. The median sits near one pull beat, the default 15 s. The tail is rows that waited for their host. 32 rows took over 5 minutes. The worst took 65.7 hours, still inside the 7-day TTL.
 
@@ -157,7 +157,7 @@ fno agent internal mail remote key cert <line>
 
 A certified machine signs each decision and retraction it records. The row carries the certificate and the machine key's signature. The signature covers every field except `subject`, because a node rename rewrites the subject in place. The decision door lets a certified machine record a wide decision, and refuses one on a machine with no certificate.
 
-A certified machine also checks the wide decision it reads. A wide row recorded since 2026-11-03 needs proof from its own user key to bind there. It withholds a peer's unsigned row and a row another user key signed, and `fno backlog decisions` names the withheld count on stderr. A retraction or a supersession of a proven wide decision needs the same proof, so an unsigned row cannot retire signed law. A project decision needs no proof (operator ruling D2296). An older row reads as legacy and binds as it always did. A machine with no certificate reads every row as before.
+A certified machine also checks the wide decision it reads. A wide row recorded since 2026-11-03 needs proof from its own user key to bind there. It withholds a peer's unsigned row and a row another user key signed, and `fno inbox decisions` names the withheld count on stderr. A retraction or a supersession of a proven wide decision needs the same proof, so an unsigned row cannot retire signed law. A project decision needs no proof (operator ruling D2296). An older row reads as legacy and binds as it always did. A machine with no certificate reads every row as before.
 
 Know the limits. The certificate trusts one user key, so a second person's wide decision never binds a certified machine. It cannot revoke one machine: a new user key and a new certificate on every machine revoke them all. A forger can still write a row dated before 2026-11-03, because every store token has full write access. A chat-attested decision proves that the machine owner's key signed it, not that the user typed it. After `key rotate`, the certificate names the old machine key. Wide writes then refuse until a new certificate is installed, and the read check keeps the same user key. A wide decision recorded here after 2026-11-03 but before the certificate carries no signature, so the machine withholds it once the certificate installs. Record it again.
 
@@ -266,7 +266,7 @@ Team mode lets a second person work the same backlog with no shared store. Each 
 
 1. The owner shares an epic. The heal pass opens the issue and keeps its checklist.
 2. The teammate comments `/claim <title>` on the issue. A title that matches an owner child takes that node. The line shows the teammate's login, and the owner's fleet stops getting the node.
-3. The teammate runs `fno backlog add requests --epic <n>` in a checkout of the repo. The command first lists the nodes it will file. Add `--apply` to write them.
+3. The teammate runs `fno backlog import-requests --epic <n>` in a checkout of the repo. The command first lists the nodes it will file. Add `--apply` to write them.
 4. The teammate builds the node from the teammate's own graph.
 5. The teammate's PR carries `Fixes <id>` and `Refs #<n>`.
 

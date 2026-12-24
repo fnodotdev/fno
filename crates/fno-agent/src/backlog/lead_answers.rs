@@ -9,7 +9,7 @@
 //! lead reads by how long ago its transcript last moved. Only a failed
 //! read says READER FAILED; a row never blanks.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use crate::lead_checkin::OwnTranscript::*;
@@ -638,7 +638,10 @@ fn held_rows_for(scope: &str) -> Result<Vec<Value>, HeldReadError> {
     let items = serde_json::from_value::<CachedItems>(index)
         .unwrap_or_default()
         .items;
-    Ok(held_from_pages(&pages, scope, &items, now as i64))
+    let home = crate::paths::AgentsHome::from_env();
+    let (_, closed) =
+        crate::question_intake::question_rows(&crate::provider_cap::questions_path(&home));
+    Ok(held_from_pages(&pages, scope, &items, &closed, now as i64))
 }
 
 /// The fields of the arm's cached items that the held fold reads.
@@ -688,19 +691,26 @@ fn team_within(team: &str, scope: &str) -> bool {
 /// arm's cached item by id: `quiet` is `snoozed` or `deadline` while the
 /// question waits on either, and `overdue` names what a past deadline means
 /// (the words the escalation reader uses). A page with no cached item reads
-/// as due, so a missing join never hides a question.
+/// as due, so a missing join never hides a question. A page keeps
+/// `status: open` until a sweep rewrites it, so `closed` (the store's closed
+/// ids, `q-<hex>@<host>`) drops a question the store already closed.
 pub(crate) fn held_from_pages(
     pages: &[(String, String)],
     scope: &str,
     items: &[CachedItem],
+    closed: &HashSet<String>,
     now: i64,
 ) -> Vec<Value> {
+    let closed: HashSet<&str> = closed
+        .iter()
+        .map(|id| crate::numbers::canonical(id))
+        .collect();
     let mut rows: Vec<(u64, Value)> = Vec::new();
     for (stem, text) in pages {
         let Some((front, _)) = crate::attention_file::parse_page(text) else {
             continue;
         };
-        if front.status != "open" {
+        if front.status != "open" || closed.contains(front.question_id.as_str()) {
             continue;
         }
         if !crate::attention_arm::stem_names_id(stem, &front.question_id) {
@@ -768,7 +778,7 @@ pub(crate) fn held_from_pages(
     rows.into_iter().map(|(_, v)| v).collect()
 }
 
-/// The workers payload, the `fno agent top --json --subagents` answer read
+/// The workers payload, the `fno agent fleet top --json --subagents` answer read
 /// in process, shared by the workers and quiet readings.
 pub(crate) fn fetch_workers_payload() -> Result<Value, String> {
     Ok(crate::agents_top::payload(true, false))
@@ -989,7 +999,7 @@ pub(crate) fn held_lines(readings: &[crate::lead_checkin::Reading]) -> Vec<Strin
             .filter(|n| !n.is_empty() && *n != "none");
         match node {
             Some(n) => lines.push(format!(
-                "  {n} on question {shown}; answer with: fno backlog decide {n} \"<ruling>\" --question-id {shown}{suffix}"
+                "  {n} on question {shown}; answer with: fno inbox decide {n} \"<ruling>\" --question-id {shown}{suffix}"
             )),
             None => lines.push(format!(
                 "  question {shown}: {} If this team asked it: fno inbox outstanding clear {shown} --answer \"<answer>\" --authority role{suffix}",

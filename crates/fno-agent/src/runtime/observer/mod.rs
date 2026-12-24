@@ -27,6 +27,13 @@ use crate::events::EventEmitter;
 /// The op door: `fno doctor observer <sweep|judge|replay> [flags]` execs
 /// here through `fno-agent spawn-overlay observer <op> [flags]`.
 pub fn run(args: &[String]) -> i32 {
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--help" || arg == "-h")
+    {
+        println!("usage: fno doctor observer <sweep|judge|replay> [flags]");
+        return 0;
+    }
     let Some(cmd) = args.first() else {
         eprintln!("usage: fno doctor observer <sweep|judge|replay> [flags]");
         return 2;
@@ -806,7 +813,7 @@ fn load_corpus(
 fn judge_via_rust(argv: &[String]) -> Option<Value> {
     use std::os::unix::process::CommandExt;
     let Ok(exe) = std::env::current_exe() else {
-        eprintln!("judge fault: fno-agent binary not found; run `fno doctor update --rust`");
+        eprintln!("judge fault: fno-agent binary not found; run `fno update --rust`");
         return None;
     };
     let timeout: u64 = if argv.iter().any(|a| a == "--labels") {
@@ -1086,7 +1093,7 @@ fn read_scratch_cost(scratch: &Path) -> f64 {
 }
 
 /// `_write_workdir_settings` (cli.py:911): preventive isolation - redirect
-/// all mutable fno config paths into the scratch worktree's own throwaway
+/// all mutable fno config doctor --paths into the scratch worktree's own throwaway
 /// `.fno/`.
 fn write_workdir_settings(workdir: &Path) {
     let fno_dir = workdir.join(".fno");
@@ -1379,7 +1386,7 @@ fn replay_run(
     let scratch_str = scratch.display().to_string();
     let spawned = std::process::Command::new(crate::scrape::fno_bin())
         .args([
-            "agents",
+            "agent",
             "spawn",
             "--name",
             &spawn_name,

@@ -228,7 +228,7 @@ impl Gate {
         let node: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
         self.expect("read", code == 0 && node["title"] == json!(title), out);
 
-        let (code, out) = self.fno("list-next", &["backlog", "list", "next", "--json"], None);
+        let (code, out) = self.fno("list-next", &["backlog", "next", "--json"], None);
         self.expect("list-next", code == 0 && out.contains(&id), out);
 
         let clone = self.clone_dir();
@@ -285,7 +285,7 @@ impl Gate {
         let (code, out) = self.step(
             "done-bad-credential",
             &fno,
-            &["backlog", "move", "done", &id],
+            &["backlog", "done", &id],
             None,
             name,
             true,
@@ -322,12 +322,12 @@ impl Gate {
         let number = pr_url.rsplit('/').next().unwrap_or("").to_string();
         self.fno("pr-merged", &["do", "pr", "merged", &number], Some(&clone));
         if self.remote_state(&id) != Some("closed") {
-            self.fno("done", &["backlog", "move", "done", &id], None);
+            self.fno("done", &["backlog", "done", &id], None);
         }
         let closed = self.remote_state(&id) == Some("closed");
         self.expect("closed", closed, "the remote issue still reads open");
 
-        let (code, out) = self.fno("board", &["backlog", "board", "open", "--json"], None);
+        let (code, out) = self.fno("board", &["backlog", "view", "--json"], None);
         self.expect("board", code == 0 && !out.contains(&id), out);
 
         let (code, out) = self.step(

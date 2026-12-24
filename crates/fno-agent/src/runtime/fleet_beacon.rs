@@ -30,6 +30,12 @@
 //! groups and prices a row on: the session's workspace name, whether it needs
 //! input, whether the user pinned it, and the cost, token and compaction counts
 //! its own machine's mux serves. The text goes only to the user's own primary.
+//!
+//! The full beat reads every transcript, so under the daemon's CPU budget it
+//! can run half an hour apart. Between two of them a small beat ([`touch`])
+//! writes the machine row alone and moves the side rows along with it, so a
+//! machine that is up reads fresh. `fleet_sessions_read` then says how old the
+//! session facts are.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,6 +45,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::backlog::api::ApiError;
 use crate::paths::AgentsHome;
 use crate::store_remote::{Remote, SqlValue};
 
@@ -48,6 +55,10 @@ pub const INTERVAL: Duration = Duration::from_secs(60);
 
 /// A machine whose newest beat is older than this reads `fresh: false`.
 pub const DEFAULT_FRESH_S: i64 = 300;
+
+/// The cadence of the small beat, inside [`DEFAULT_FRESH_S`]. The daemon's
+/// CPU limiter holds the same bound (`arm_pass::ceiling`).
+const TOUCH_INTERVAL: Duration = Duration::from_secs(240);
 
 pub const NO_REMOTE_NOTICE: &str = "fleet map needs store.remote_url: this machine shows alone";
 
@@ -141,7 +152,23 @@ CREATE TABLE IF NOT EXISTS fleet_machine_facts (
     display_name TEXT,
     lanes TEXT,
     beat_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS fleet_sessions_read (
+    machine_id TEXT PRIMARY KEY,
+    read_at INTEGER NOT NULL,
+    beat_at INTEGER NOT NULL
 );";
+
+/// Every table whose rows attach to the machine row by an equal `beat_at`.
+const SIDE_TABLES: [&str; 7] = [
+    "fleet_seat",
+    "fleet_turn",
+    "fleet_mark",
+    "fleet_card",
+    "fleet_route",
+    "fleet_machine_facts",
+    "fleet_sessions_read",
+];
 
 const MACHINE_COLUMNS: &str = "machine_id, host, owner, role, beat_at, cpu, mem_used, \
      mem_pressure, watts, gpu, verdict, cap, ceiling, takes_work";
@@ -157,6 +184,7 @@ const CARD_COLUMNS: &str = "machine_id, name, badge, seen, pr, build, \
      activity, bindings, beat_at";
 const ROUTE_COLUMNS: &str = "machine_id, name, route, beat_at";
 const FACTS_COLUMNS: &str = "machine_id, display_name, lanes, beat_at";
+const READ_COLUMNS: &str = "machine_id, read_at, beat_at";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Machine {
@@ -178,6 +206,9 @@ pub struct Machine {
     /// the host.
     pub display_name: Option<String>,
     pub lanes: Vec<Lane>,
+    /// When the last full beat read the sessions, from `fleet_sessions_read`.
+    /// Null for a daemon older than that table.
+    pub sessions_read_at: Option<i64>,
 }
 
 /// One provider lane as the spawn gate counts it. `count` is null when the
@@ -377,6 +408,7 @@ pub fn local_machine(home: &AgentsHome, now: i64) -> Machine {
         takes_work: takes_work(home),
         display_name: config_text("name"),
         lanes: Vec::new(),
+        sessions_read_at: None,
     }
 }
 
@@ -585,33 +617,71 @@ fn opt_text(v: &Option<String>) -> SqlValue {
     v.clone().map_or(SqlValue::Null, SqlValue::Text)
 }
 
+fn machine_row(machine: &Machine) -> (String, Vec<SqlValue>) {
+    (
+        format!(
+            "INSERT OR REPLACE INTO fleet_machine ({MACHINE_COLUMNS}) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
+        ),
+        vec![
+            SqlValue::Text(machine.machine_id.clone()),
+            SqlValue::Text(machine.host.clone()),
+            SqlValue::Text(machine.owner.clone()),
+            SqlValue::Text(machine.role.clone()),
+            SqlValue::Integer(machine.beat_at),
+            opt_real(machine.cpu),
+            opt_real(machine.mem_used),
+            opt_int(machine.mem_pressure),
+            opt_real(machine.watts),
+            opt_real(machine.gpu),
+            opt_text(&machine.verdict),
+            opt_int(machine.cap),
+            opt_int(machine.ceiling),
+            SqlValue::Integer(i64::from(machine.takes_work)),
+        ],
+    )
+}
+
+/// Write this machine's row alone, and move the side rows of its last beat
+/// along, so they stay attached. A side row from an older beat stays behind.
+pub fn touch(remote: &Remote, machine: &Machine) -> Result<(), ApiError> {
+    remote.script(SCHEMA).map_err(ApiError)?;
+    // Before the machine row: each step reads the beat this one replaces.
+    let mut steps: Vec<_> = SIDE_TABLES
+        .iter()
+        .map(|table| {
+            (
+                format!(
+                    "UPDATE {table} SET beat_at = ?2 WHERE machine_id = ?1 AND beat_at = \
+                     (SELECT beat_at FROM fleet_machine WHERE machine_id = ?1)"
+                ),
+                vec![
+                    SqlValue::Text(machine.machine_id.clone()),
+                    SqlValue::Integer(machine.beat_at),
+                ],
+            )
+        })
+        .collect();
+    steps.push(machine_row(machine));
+    remote
+        .transaction(&steps)
+        .map(drop)
+        .map_err(|(_, e)| ApiError(e))
+}
+
 /// Write this machine's row and replace its session rows, all or nothing.
 /// Only rows keyed on `machine.machine_id` are touched.
 pub fn publish(remote: &Remote, machine: &Machine, sessions: &[Session]) -> Result<(), String> {
     remote.script(SCHEMA)?;
     let id = SqlValue::Text(machine.machine_id.clone());
     let mut steps = vec![
+        machine_row(machine),
         (
             format!(
-                "INSERT OR REPLACE INTO fleet_machine ({MACHINE_COLUMNS}) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
+                "INSERT OR REPLACE INTO fleet_sessions_read ({READ_COLUMNS}) \
+                 VALUES (?1, ?2, ?2)"
             ),
-            vec![
-                id.clone(),
-                SqlValue::Text(machine.host.clone()),
-                SqlValue::Text(machine.owner.clone()),
-                SqlValue::Text(machine.role.clone()),
-                SqlValue::Integer(machine.beat_at),
-                opt_real(machine.cpu),
-                opt_real(machine.mem_used),
-                opt_int(machine.mem_pressure),
-                opt_real(machine.watts),
-                opt_real(machine.gpu),
-                opt_text(&machine.verdict),
-                opt_int(machine.cap),
-                opt_int(machine.ceiling),
-                SqlValue::Integer(i64::from(machine.takes_work)),
-            ],
+            vec![id.clone(), SqlValue::Integer(machine.beat_at)],
         ),
         (
             "DELETE FROM fleet_session WHERE machine_id = ?1".to_string(),
@@ -898,6 +968,21 @@ pub fn read(remote: &Remote) -> Result<Fleet, String> {
         }
         Err(error) => errors.push(error),
     }
+    match remote.execute(
+        &format!("SELECT {READ_COLUMNS} FROM fleet_sessions_read"),
+        &[],
+    ) {
+        Ok(reply) => {
+            for r in &reply.rows {
+                let beat = r.get(2).and_then(SqlValue::integer);
+                let at = current(&fleet.machines, &r.first().and_then(text), beat);
+                if let Some(m) = at.and_then(|i| fleet.machines.get_mut(i)) {
+                    m.sessions_read_at = r.get(1).and_then(SqlValue::integer);
+                }
+            }
+        }
+        Err(error) => errors.push(error),
+    }
     match remote.execute(&format!("SELECT {TURN_COLUMNS} FROM fleet_turn"), &[]) {
         Ok(reply) => {
             for r in &reply.rows {
@@ -1029,6 +1114,10 @@ fn map_json_as(
             let mut row = serde_json::to_value(m).unwrap_or_else(|_| json!({}));
             row["fresh"] = json!(age <= fresh_s);
             row["age_s"] = json!(age);
+            if let Some(obj) = row.as_object_mut() {
+                let age = m.sessions_read_at.map(|at| (now - at).max(0));
+                obj.insert("sessions_age_s".into(), json!(age));
+            }
             row["local"] = json!(m.machine_id == local_id);
             if m.machine_id == local_id {
                 if let (Some(demo), Some(obj)) = (&demo, row.as_object_mut()) {
@@ -1095,8 +1184,16 @@ pub fn machine_line(m: &Value) -> String {
     let watts = m["watts"]
         .as_f64()
         .map_or("-".into(), |w| format!("{w:.0}W"));
+    // A small beat keeps the machine fresh over older session facts.
+    let read = m
+        .pointer("/sessions_age_s")
+        .and_then(Value::as_i64)
+        .filter(|age| *age > DEFAULT_FRESH_S)
+        .map_or(String::new(), |age| {
+            format!(" · sessions read {}m ago", age / 60)
+        });
     format!(
-        "{host} ({owner}, {role}) {online} · cpu {cpu} · mem {mem} · {watts} · {verdict} · {cap} · {takes}",
+        "{host} ({owner}, {role}) {online} · cpu {cpu} · mem {mem} · {watts} · {verdict} · {cap} · {takes}{read}",
         host = s("host"),
         owner = s("owner"),
         role = s("role"),
@@ -1136,28 +1233,61 @@ pub fn session_line(s: &Value) -> String {
 #[derive(Default)]
 pub struct Arm {
     last_tick: Mutex<Option<Instant>>,
+    last_touch: Mutex<Option<Instant>>,
     in_flight: Arc<AtomicBool>,
     rings: Arc<Mutex<std::collections::HashMap<String, BeatRing>>>,
 }
 
-pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
-    let remote = match crate::store_remote::configured() {
-        Ok(Some(remote)) => remote,
-        Ok(None) => return,
-        Err(error) => {
-            static WARNED: std::sync::Once = std::sync::Once::new();
-            WARNED.call_once(|| eprintln!("fleet-beacon: {error}"));
-            return;
-        }
-    };
+fn primary() -> Option<Remote> {
+    crate::store_remote::configured().unwrap_or_else(|error| {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| eprintln!("fleet-beacon: {error}"));
+        None
+    })
+}
+
+fn report(error: &str) {
+    // An unreachable primary repeats every beat; say it once.
+    static UNREACHABLE: std::sync::Once = std::sync::Once::new();
+    if crate::store_remote::is_unreachable(error) {
+        UNREACHABLE.call_once(|| eprintln!("fleet-beacon: {error}"));
+    } else {
+        eprintln!("fleet-beacon: {error}");
+    }
+}
+
+/// Take the turn of a beat: its interval has passed and no other beat runs.
+/// The two beats share `in_flight`, because both write the machine row.
+fn take_turn(last: &Mutex<Option<Instant>>, interval: Duration, in_flight: &AtomicBool) -> bool {
+    let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_some_and(|tick| tick.elapsed() < interval) || in_flight.swap(true, Ordering::SeqCst)
     {
-        let mut last = arm.last_tick.lock().unwrap_or_else(|e| e.into_inner());
-        if last.is_some_and(|tick| tick.elapsed() < INTERVAL)
-            || arm.in_flight.swap(true, Ordering::SeqCst)
-        {
-            return;
+        return false;
+    }
+    *last = Some(Instant::now());
+    true
+}
+
+/// The small beat, for the time between two full ones.
+pub fn maybe_touch(arm: &Arm, home: AgentsHome) {
+    let Some(remote) = primary() else { return };
+    if !take_turn(&arm.last_touch, TOUCH_INTERVAL, &arm.in_flight) {
+        return;
+    }
+    let flag = Arc::clone(&arm.in_flight);
+    std::thread::spawn(move || {
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "fleet_touch", TOUCH_INTERVAL);
+        let machine = local_machine(&home, chrono::Utc::now().timestamp());
+        if let Err(error) = touch(&remote, &machine) {
+            report(&error.0);
         }
-        *last = Some(Instant::now());
+    });
+}
+
+pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
+    let Some(remote) = primary() else { return };
+    if !take_turn(&arm.last_tick, INTERVAL, &arm.in_flight) {
+        return;
     }
     let flag = Arc::clone(&arm.in_flight);
     let rings = Arc::clone(&arm.rings);
@@ -1172,13 +1302,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
             sample_beat_rings(&mut rings, &mut sessions);
         }
         if let Err(error) = publish(&remote, &machine, &sessions) {
-            // An unreachable primary repeats every beat; say it once.
-            static UNREACHABLE: std::sync::Once = std::sync::Once::new();
-            if crate::store_remote::is_unreachable(&error) {
-                UNREACHABLE.call_once(|| eprintln!("fleet-beacon: {error}"));
-            } else {
-                eprintln!("fleet-beacon: {error}");
-            }
+            report(&error);
         }
     });
 }

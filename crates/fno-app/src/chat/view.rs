@@ -1021,6 +1021,52 @@ fn send_button(root: &Root, p: Palette, cx: &mut Context<Root>) -> Stateful<Div>
         })
 }
 
+fn attachment_chips(root: &Root, mut bar: Stateful<Div>, cx: &mut Context<Root>) -> Stateful<Div> {
+    let p = root.palette;
+    let mut chips = div()
+        .id("attachment-chips")
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap_1()
+        .max_h(px(112.0))
+        .overflow_y_scroll();
+    for (index, att) in root.chat.draft.files().iter().enumerate() {
+        chips = chips.child(
+            clickable(
+                format!("chat-file-{index}").into(),
+                Action::RemoveChatFile(index),
+                p,
+                cx,
+            )
+            .debug_selector(move || format!("chat-file-{index}"))
+            .max_w(px(220.0))
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().min_w_0().truncate().child(att.label()))
+            .child("×"),
+        );
+    }
+    bar = bar.child(chips);
+    if let Some(att) = root.chat.draft.attachment() {
+        bar = bar.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .text_color(rgb(p.muted))
+                .child(att.label())
+                .child(
+                    clickable("chat-image-remove".into(), Action::RemoveChatImage, p, cx)
+                        .child("×"),
+                ),
+        );
+    }
+    bar
+}
+
 fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div> {
     let p = root.palette;
     root.chat.key.as_ref()?;
@@ -1072,6 +1118,13 @@ fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div>
         .child(text);
     let send = send_button(root, p, cx);
     let mut bar = div()
+        .id("chat-attachment-drop")
+        .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(rgb(p.hover)))
+        .on_drop(cx.listener(|root, paths: &gpui::ExternalPaths, _, cx| {
+            for path in paths.paths() {
+                root.attach_chat_path(path.clone(), cx);
+            }
+        }))
         .relative()
         .flex()
         .flex_col()
@@ -1079,17 +1132,7 @@ fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div>
         .py_2()
         .rounded(px(8.0))
         .bg(rgb(p.raised));
-    if let Some(att) = root.chat.draft.attachment() {
-        bar = bar.child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .text_color(rgb(p.muted))
-                .child(format!("[img {} KB]", att.bytes.len() / 1024)),
-        );
-    }
+    bar = attachment_chips(root, bar, cx);
     if let Some(pop) = root.chat.skill_view().and_then(|v| {
         crate::launch::skill_popover(
             v,
@@ -1108,6 +1151,19 @@ fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div>
             .flex_row()
             .items_end()
             .gap_2()
+            .child(
+                clickable("chat-attach".into(), Action::AttachChat, p, cx)
+                    .size(px(36.0))
+                    .self_start()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::left_pane::plus_mark(&p).top(
+                        px(9.0)
+                            + window.text_style().line_height_in_pixels(window.rem_size()) / 2.0
+                            - px(18.0),
+                    )),
+            )
             .child(field)
             .child(send),
     );

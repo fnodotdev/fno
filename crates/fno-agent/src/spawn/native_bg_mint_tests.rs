@@ -377,3 +377,46 @@ fn a_routed_launch_record_stamps_the_request_before_the_transcript_speaks() {
     assert_eq!(row.model.as_deref(), Some("qwen4-35b-a3b-infernix"));
     assert_eq!(row.model_basis.as_deref(), Some("requested"));
 }
+
+#[test]
+fn a_listing_pair_restores_the_job_id_and_transcript() {
+    sandbox(|home| {
+        let session = "9dd72851-aab5-4517-9cbc-a1f2e62017f4";
+        let projects = crate::claude_roster::config_dir()
+            .join("projects")
+            .join("kept-job");
+        std::fs::create_dir_all(&projects).unwrap();
+        let transcript = projects.join(format!("{session}.jsonl"));
+        std::fs::write(&transcript, "").unwrap();
+        crate::state::update_registry(&home.registry_json(), |reg| {
+            reg.entries.push(RegistryEntry {
+                name: "arlo".into(),
+                short_id: "9dd72851".into(),
+                harness: Some("claude".into()),
+                harness_session_id: Some(session.into()),
+                transcript_path: Some("/old/436aaa74.jsonl".into()),
+                ..Default::default()
+            });
+        })
+        .unwrap();
+        let mut job = ClaudeAgentRow::new("436aaa74", Some("working"));
+        job.session_id = Some(session.into());
+        job.pid = Some(30062);
+        assert_eq!(
+            mint_missing_native_bg(
+                home,
+                &ClaudeAgentsSnapshot::known(vec![job]),
+                &emitter(home)
+            ),
+            0
+        );
+        let reg = crate::state::load_registry(&home.registry_json()).unwrap();
+        assert_eq!(reg.entries.len(), 1);
+        assert_eq!(reg.entries.first().unwrap().short_id, "436aaa74");
+        assert_eq!(reg.entries.first().unwrap().pid, Some(30062));
+        assert_eq!(
+            reg.entries.first().unwrap().transcript_path.as_deref(),
+            transcript.to_str()
+        );
+    });
+}

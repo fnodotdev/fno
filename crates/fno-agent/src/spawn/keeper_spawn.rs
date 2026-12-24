@@ -417,7 +417,7 @@ pub(crate) fn dispatch_with(
             return refused(SpawnRefusal::err(
                 format!(
                     "another keeper still holds {} and answered session_id {answered}; our \
-                     keeper refused to bind. Stop the old keeper (or 'fno agent rm {name}') \
+                     keeper refused to bind. Stop the old keeper (or 'fno agent session rm {name}') \
                      and retry",
                     sock.display()
                 ),
@@ -661,7 +661,7 @@ fn seed_submit(
         SpawnRefusal::err(
             format!(
                 "keeper thread for {name:?} never painted its idle composer within 60s; \
-                 the seed was not delivered. Inspect with 'fno agent peek {name}' and \
+                 the seed was not delivered. Inspect with 'fno agent session peek {name}' and \
                  send the prompt by mail. (socket: {e})"
             ),
             1,
@@ -730,7 +730,7 @@ fn seed_submit(
             return Err(SpawnRefusal::err(
                 format!(
                     "keeper thread for {name:?} never painted its idle composer within 60s; \
-                     the seed was not delivered.{answered} Inspect with 'fno agent peek \
+                     the seed was not delivered.{answered} Inspect with 'fno agent session peek \
                      {name}' and send the prompt by mail."
                 ),
                 1,
@@ -803,7 +803,7 @@ fn seed_submit(
     Err(SpawnRefusal::err(
         format!(
             "the seed for keeper thread {name:?} never repainted after submit; the worker \
-             may be idle. Send it by mail: fno agent mail send {name}"
+             may be idle. Send it by mail: fno mail send {name}"
         ),
         1,
     ))

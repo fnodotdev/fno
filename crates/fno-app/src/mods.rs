@@ -1,4 +1,4 @@
-//! Mods mode: the mods and layouts `fno config plugins ls --json`
+//! Mods mode: the mods and layouts `fno config plugin ls --json`
 //! lists, split into what you have (Installed) and what you could add
 //! (Available), each with its preview image and rendered recipe, plus an
 //! install row and the published gallery. A panel shows state, never a
@@ -46,9 +46,9 @@ pub(super) enum Ask {
     /// resolved view path).
     View(String),
     Switch(String, bool),
-    /// Uninstall a pack through `fno config plugins remove`.
+    /// Uninstall a pack through `fno config plugin remove`.
     Remove(String),
-    /// Run `fno config plugins <args>` in a pane split beside `anchor` on
+    /// Run `fno config plugin <args>` in a pane split beside `anchor` on
     /// `server`, and wait for the launcher to answer.
     Pane {
         args: Vec<String>,
@@ -158,7 +158,7 @@ pub(super) enum Act {
     CancelUrl,
     /// Drop the armed confirm; the URL field stays.
     CancelConfirm,
-    /// Show `pack/mod` in a pane through `fno config plugins open`.
+    /// Show `pack/mod` in a pane through `fno config plugin open`.
     Open(String),
     Install,
     Browse,
@@ -327,6 +327,10 @@ impl Page {
         if !self.reading && self.ask(Ask::Installed) {
             self.reading = true;
         }
+    }
+
+    fn can_show_everything_in_use(&self) -> bool {
+        self.read && self.error.is_none() && self.gallery == Gallery::Idle
     }
 
     /// Store what the plugins thread sent.
@@ -909,7 +913,7 @@ fn list(root: &Root, cx: &mut Context<Root>) -> Div {
     }
     if have == order.len() {
         out = out.child(ui::section("Available", &p).px_3());
-        if page.read && page.gallery == Gallery::Idle {
+        if page.can_show_everything_in_use() {
             out = out.child(ui::quiet("Everything installed is in use", &p).px_3());
         }
     }
@@ -1427,7 +1431,7 @@ mod tests {
     fn a_failed_read_keeps_the_last_good_rows() {
         let (mut page, _rx) = page();
         page.apply(Reply::Installed(Err(ReadFailed(
-            "`fno config plugins ls --json` exited 1: boom".into(),
+            "`fno config plugin ls --json` exited 1: boom".into(),
         ))));
         assert_eq!(page.rows.len(), 7);
         assert!(page
@@ -1445,14 +1449,27 @@ mod tests {
         let (mut page, _rx) = page();
         page.reading = true;
         page.apply(Reply::Installed(Err(ReadFailed(
-            "fno config plugins ls --json gave no answer in 1s".into(),
+            "fno config plugin ls --json gave no answer in 1s".into(),
         ))));
         assert!(!page.reading);
         assert!(page.read);
         assert_eq!(
             page.error.as_ref().map(|error| error.0.as_str()),
-            Some("fno config plugins ls --json gave no answer in 1s")
+            Some("fno config plugin ls --json gave no answer in 1s")
         );
+    }
+
+    #[test]
+    fn everything_in_use_requires_a_successful_installed_read() {
+        let (tx, _rx) = channel();
+        let mut page = Page::new(tx);
+        page.apply(Reply::Installed(Ok(Vec::new())));
+        assert!(page.can_show_everything_in_use());
+
+        page.apply(Reply::Installed(Err(ReadFailed("list failed".into()))));
+        assert!(page.read);
+        assert!(page.error.is_some());
+        assert!(!page.can_show_everything_in_use());
     }
 
     #[test]

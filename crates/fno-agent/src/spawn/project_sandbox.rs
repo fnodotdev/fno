@@ -256,8 +256,8 @@ fn parse_create(args: &[String]) -> Option<(String, Option<String>)> {
 
 /// The commands the first-fleet recipe runs, in order, from the demo repo
 /// under the sandbox env. Every spawn goes through `fno agent spawn` on the
-/// default thread lane: a headless one-shot keeps no registry row and blocks
-/// until the agent stops, so the mail step could never reach the worker.
+/// default thread lane: a headless one-shot blocks until the agent stops, so
+/// the mail step could never reach the worker.
 fn first_fleet_steps() -> Vec<Vec<String>> {
     let step = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
     vec![
@@ -304,7 +304,6 @@ fn first_fleet_steps() -> Vec<Vec<String>> {
         ]),
         step(&[
             "fno",
-            "agent",
             "mail",
             "send",
             "worker",
@@ -346,7 +345,7 @@ fn run_first_fleet(manifest: &Manifest) -> i32 {
         let mut cmd = Command::new(program);
         cmd.args(rest).current_dir(&demo);
         apply_env(&mut cmd, manifest);
-        if !step_succeeds(&mut cmd, words.get(2).is_some_and(|w| w == "mail")) {
+        if !step_succeeds(&mut cmd, words.get(1).is_some_and(|w| w == "mail")) {
             eprintln!(
                 "recipe {RECIPE_FIRST_FLEET}: step failed: {}",
                 words.join(" ")
@@ -359,7 +358,7 @@ fn run_first_fleet(manifest: &Manifest) -> i32 {
         "  read in the sandbox: fno config project sandbox shell {}",
         manifest.name
     );
-    println!("    mail        fno agent mail unread worker");
+    println!("    mail        fno mail unread worker");
     println!("    board       fno backlog list");
     println!("    provenance  fno agent session list");
     println!(

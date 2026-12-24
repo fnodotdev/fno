@@ -302,8 +302,8 @@ pub enum ArmBind {
         reason: String,
     },
     /// The pane was confirmed dead before any id bound (the arm's death
-    /// oracle saw it absent from a non-empty listing): the row records the
-    /// failure the Python leg records, never a still-spawning pane.
+    /// oracle saw it absent from a non-empty listing): the spawn fails with
+    /// the reason and writes no registry row.
     Died {
         reason: String,
     },
@@ -692,21 +692,23 @@ fn spawn_pane(home: &AgentsHome, ctx: &PaneContext, name: &str, arm: &dyn PaneAr
         Err(refusal) => return refuse(&refusal),
     };
 
-    if let Err(exc) = write_pane_row(
-        home,
-        name,
-        ctx,
-        &pane,
-        &bind,
-        replacing,
-        &spawn_trigger,
-        plan.delivered_seed.as_deref(),
-    ) {
-        return refuse(&PaneRefusal {
-            line: format!("registry row write failed: {exc}"),
-            exit_code: 12,
-            after_pane: Some(pane),
-        });
+    if should_write_pane_row(&bind) {
+        if let Err(exc) = write_pane_row(
+            home,
+            name,
+            ctx,
+            &pane,
+            &bind,
+            replacing,
+            &spawn_trigger,
+            plan.delivered_seed.as_deref(),
+        ) {
+            return refuse(&PaneRefusal {
+                line: format!("registry row write failed: {exc}"),
+                exit_code: 12,
+                after_pane: Some(pane),
+            });
+        }
     }
 
     // The spawn-time late-bind pass: one more chance for a bind that landed
@@ -727,12 +729,21 @@ fn spawn_pane(home: &AgentsHome, ctx: &PaneContext, name: &str, arm: &dyn PaneAr
         }
     }
 
+    if let ArmBind::Died { reason } = &bind {
+        eprintln!("agent {name} failed during harness boot: {reason}");
+        return EXIT_SPAWN_FAILED;
+    }
+
     let receipt = PaneReceipt::new(name, ctx, &pane, &bind);
     println!("{}", receipt.to_json());
     // The unfiltered channel: the plain twin rides stderr even when a filter
     // rewrites or truncates stdout, so the spawn name survives.
     eprintln!("{}", receipt.plain_line());
     0
+}
+
+fn should_write_pane_row(bind: &ArmBind) -> bool {
+    !matches!(bind, ArmBind::Died { .. })
 }
 
 fn refuse(refusal: &PaneRefusal) -> i32 {
@@ -1486,7 +1497,7 @@ fn race_checked_append(
 fn race_refusal_line(name: &str) -> String {
     format!(
         "agent {} was reclaimable when checked but is not now (a concurrent writer changed its \
-         status or claimed the spare); nothing was updated - re-run, or 'fno agent rm {name}' first",
+         status or claimed the spare); nothing was updated - re-run, or 'fno agent session rm {name}' first",
         py_repr(name)
     )
 }
@@ -1669,8 +1680,8 @@ impl PaneReceipt {
         PaneReceipt {
             obj,
             plain: format!(
-                "spawn receipt: {name} {status_word} (pane {} in {}) - read: fno mux pane read {name}",
-                pane.pane_id, pane.session
+                "spawn receipt: {name} {status_word} (pane {} in {}) - read: fno mux pane read {}",
+                pane.pane_id, pane.session, pane.pane_id
             ),
         }
     }
@@ -1701,3 +1712,18 @@ mod requested_model_tests;
 #[cfg(test)]
 #[path = "tab_cap_tests.rs"]
 mod tab_cap_tests;
+
+#[cfg(test)]
+mod boot_death_tests {
+    use super::{should_write_pane_row, ArmBind};
+
+    #[test]
+    fn boot_death_does_not_leave_a_registry_row() {
+        assert!(!should_write_pane_row(&ArmBind::Died {
+            reason: "pane exited".into(),
+        }));
+        assert!(should_write_pane_row(&ArmBind::Unbound {
+            reason: "still starting".into(),
+        }));
+    }
+}

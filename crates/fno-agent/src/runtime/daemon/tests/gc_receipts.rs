@@ -1194,6 +1194,7 @@ fn a_graph_obligation_opened_after_the_decision_holds_before_the_effects() {
             &|_| None,
         )
     };
+    let reads = gc_sweep::graph_snapshot::whole_reads();
     let dry = run_once(
         true,
         std::rc::Rc::clone(&stop_calls),
@@ -1203,6 +1204,11 @@ fn a_graph_obligation_opened_after_the_decision_holds_before_the_effects() {
         false,
         std::rc::Rc::clone(&stop_calls),
         std::rc::Rc::clone(&surface_calls),
+    );
+    assert_eq!(
+        gc_sweep::graph_snapshot::whole_reads(),
+        reads,
+        "the re-check reads one session, never the whole graph"
     );
     for (mode, summary) in [("dry", dry), ("apply", acting)] {
         assert!(summary.retired.is_empty(), "{mode}: {:?}", summary.retired);
@@ -1341,6 +1347,8 @@ fn a_live_claim_keeps_a_quiet_row_the_sweep_would_retire() {
         }
     }
     let _claims_root_guard = ClaimsRootGuard(std::env::var_os("FNO_CLAIMS_ROOT"));
+    let _boot = crate::claims::EnvVarGuard::set("FNO_TEST_BOOT_EPOCH_MS", "1");
+    let _codex = crate::claims::EnvVarGuard::unset("CODEX_HOME");
     let mut failures = Vec::new();
     for (case, claim_sid, status, row_sid, open_do, scope, expected) in [
         (
@@ -1360,6 +1368,15 @@ fn a_live_claim_keeps_a_quiet_row_the_sweep_would_retire() {
             true,
             "none",
             "live",
+        ),
+        (
+            "idle shared host",
+            Some("s-main"),
+            "in_progress",
+            "s-main",
+            false,
+            "idle-codex",
+            "retired",
         ),
         ("done node", None, "done", "s-main", true, "none", "retired"),
         (
@@ -1457,6 +1474,24 @@ fn a_live_claim_keeps_a_quiet_row_the_sweep_would_retire() {
         std::env::set_var("FNO_CLAIMS_ROOT", dir.path());
         let emitter = EventEmitter::new(home.events_jsonl(), "daemon");
         let quiet = quiet_transcript(home.root(), "q.jsonl", 7200);
+        if scope == "idle-codex" {
+            let codex_home = dir.path().join("codex");
+            let sessions = codex_home.join("sessions");
+            std::fs::create_dir_all(&sessions).unwrap();
+            let at =
+                chrono::DateTime::from_timestamp(crate::claims::now_ms() / 1000 - 25 * 3600, 0)
+                    .unwrap()
+                    .to_rfc3339();
+            std::fs::write(
+                sessions.join("rollout-s-main.jsonl"),
+                format!(
+                    "{}\n",
+                    json!({"type":"response_item", "timestamp":at, "payload":{"type":"message"}})
+                ),
+            )
+            .unwrap();
+            std::env::set_var("CODEX_HOME", codex_home);
+        }
         let mut execution = json!({"phase":"execute", "harness":"claude", "session_id":"s-main", "started_at":"2026-09-01T00:00:00Z"});
         if !open_do {
             execution
@@ -1474,7 +1509,14 @@ fn a_live_claim_keeps_a_quiet_row_the_sweep_would_retire() {
         std::fs::write(&bad, "regular file, not a claim root").unwrap();
         let mut row = ask_row("row-claim", None);
         row.short_id = "t-claim".into();
-        row.harness = Some("claude".into());
+        row.harness = Some(
+            if scope == "idle-codex" {
+                "codex"
+            } else {
+                "claude"
+            }
+            .into(),
+        );
         row.harness_session_id = Some(row_sid.into());
         row.node = Some("N1".into());
         row.origin = Some("spawn".into());
@@ -1515,9 +1557,17 @@ fn a_live_claim_keeps_a_quiet_row_the_sweep_would_retire() {
                 pid: Some(std::process::id() as i32),
                 host: crate::claims::hostname(),
                 pid_unavailable: false,
-                expires_at: None,
+                expires_at: (scope == "idle-codex")
+                    .then(|| crate::claims::now_ms() - 2 * 3600 * 1000),
                 reason: Some("resume reserve".into()),
-                harness: claim_sid.map(|_| "claude".into()),
+                harness: claim_sid.map(|_| {
+                    if scope == "idle-codex" {
+                        "codex"
+                    } else {
+                        "claude"
+                    }
+                    .into()
+                }),
                 session_id: claim_sid.map(str::to_string),
                 pid_provenance: None,
                 machine_id: None,

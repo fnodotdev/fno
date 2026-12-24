@@ -16,6 +16,7 @@ fn roster_with(workers: Vec<RosterWorker>, supervisor_pid: u32) -> ClaudeRoster 
 
 fn worker(session_id: &str, pid: u32, proc_start: u64, version: &str) -> RosterWorker {
     RosterWorker {
+        job_id: String::new(),
         session_id: session_id.to_string(),
         pid: Some(pid),
         repl_pid: None,

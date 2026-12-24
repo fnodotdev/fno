@@ -45,7 +45,7 @@ What remains:
 
 Claude Code treats a message from another agent as data. A script prompt in a workflow is not a user request for the auto-mode classifier. A teammate's message is never consent. Only the person answers a permission prompt.
 
-footnote labels sandbox mail by origin and records decisions as `chat_attested` only. One gap remains. `fno agent mail ask <id> --answer allow_once` answers a Muse approval for whoever runs it, so a session that can run that command can answer another session's prompt. Treat it as an operator door, and never run it for another session.
+footnote labels sandbox mail by origin and records decisions as `chat_attested` only. One gap remains. `fno mail ask <id> --answer allow_once` answers a Muse approval for whoever runs it, so a session that can run that command can answer another session's prompt. Treat it as an operator door, and never run it for another session.
 
 The review lane's workflow path adds no new consent door. If the settings already grant `Workflow(fno:panel)`, it launches `/fno:panel`. Otherwise it runs inline. It never writes a settings file.
 
@@ -82,7 +82,7 @@ What the guard does not cover: an effect hidden inside a script or a raw `curl` 
 
 ## Installing a pack from a URL
 
-`fno config plugins install <git-url>` runs third-party content, so it stages before anything runs. The clone points hooks at `/dev/null` and fetches no submodules. The pack must verify on the staged tree, and it can carry only mods and layouts. Roles, skills, agents, adapters, workflows and evaluators install from a local path only. A sha256 over every file binds the consent. An attended terminal says yes, or a principal approves the `local.plugin-install` request for that digest with `fno inbox approvals decide`. A mod that runs its own program starts off, and every launch hashes the pack again and refuses on a change. The gallery lists repos and never installs one. Every row reads "not reviewed by fno". Full contract: [mods-and-layouts](architecture/mods-and-layouts.md).
+`fno config plugin install <git-url>` runs third-party content, so it stages before anything runs. The clone points hooks at `/dev/null` and fetches no submodules. The pack must verify on the staged tree, and it can carry only mods and layouts. Roles, skills, agents, adapters, workflows and evaluators install from a local path only. A sha256 over every file binds the consent. An attended terminal says yes, or a principal approves the `local.plugin-install` request for that digest with `fno inbox approvals decide`. A mod that runs its own program starts off, and every launch hashes the pack again and refuses on a change. The gallery lists repos and never installs one. Every row reads "not reviewed by fno". Full contract: [mods-and-layouts](architecture/mods-and-layouts.md).
 
 ## The web bridge and the attention door
 
@@ -117,7 +117,7 @@ CodeQL runs through advanced setup (`.github/workflows/codeql.yml` with `.github
 - **`js/xss` (2 alerts) and `js/xss-through-dom` (1 alert), dismissed.** False positive. The mux web pages set `innerHTML` only from `renderRow` output: text passes the `esc()` escape helper and colors are numeric. The backlog link href is built from server-rendered data and `encodeURIComponent`.
 - **`js/polynomial-redos` (1 alert) and `py/redos` (1 alert), fixed in code.** The lazy regexes went quadratic on nested-unclosed input. Both promise readers and the graphql inventory gate now use a linear scan or first-character-disjoint value tokens.
 - **`actions/missing-workflow-permissions` (25 alerts), fixed in code.** The five workflows the alerts name carry top-level `permissions:` blocks now.
-- **`rust/hard-coded-cryptographic-value` (8 alerts, 447-454).** False positive. The query reads the parameter name `nonce` in `verify_child_promise` as key material. The value is a session promise token that the code compares by equality with a stored journal string. No cipher, key or MAC consumes it. All eight hits are test literals (`crates/fno-agent/tests/verify_evidence_parity.rs`, and the `#[cfg(test)]` module in `crates/fno-agent/src/gate/verify_evidence.rs`). Dismissal reason: `used in tests`.
+- **`rust/hard-coded-cryptographic-value` (8 alerts, 447-454).** False positive. The query reads the parameter name `nonce` in `verify_child_promise` as key material. The value is a session promise token that the code compares by equality with a stored journal string. No cipher, key or MAC consumes it. The flagged specimens were test literals in the retired verification parity suite and the verification module. Dismissal reason: `used in tests`.
 - **`rust/command-line-injection` (1 alert, 446).** False positive. The attention API clears an item with an argv vector, never a shell. The `id` must match an open item from `fno agent fleet needs --items --json`. The `--answer` value is taken verbatim by the clear command. The route needs a bearer sink token and binds to 127.0.0.1. Dismissal reason: `false positive`.
 
 Critical-severity alerts are held for the maintainer's decision and stay out of these dispositions.

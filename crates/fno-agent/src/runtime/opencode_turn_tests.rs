@@ -262,7 +262,7 @@ fn a_lapsed_hold_shows_the_whole_command_and_closes_its_question() {
         assert!(a.evidence.contains(&a.shown), "{}", a.evidence);
         assert!(a
             .evidence
-            .ends_with("fno agent ask w1 --answer allow_once|deny --approval per_1"));
+            .ends_with("fno mail ask w1 --answer allow_once|deny --approval per_1"));
         Answer::HoldForUser {
             question_id: Some("q-1".into()),
         }
@@ -353,6 +353,11 @@ fn an_edit_shows_its_diff_and_a_shell_its_command_line_or_takes_deny_only() {
     let long = "y".repeat(9000);
     for (permission, hidden) in [
         ("edit", json!({})),
+        ("edit", json!({"metadata":{"files":[]}})),
+        (
+            "edit",
+            json!({"metadata":{"files":[{"patch":"+ok"},{"patch":" "}]}}),
+        ),
         ("edit", json!({"metadata": {"diff": long}})),
         ("bash", json!({"metadata": {}})),
         ("shell", json!({"metadata": {"command": " "}})),

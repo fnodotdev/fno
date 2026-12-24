@@ -45,6 +45,7 @@
 //! waited over an hour for a tick with room. Both graders take the state-dir settle lock, so one finished
 //! run grades exactly once; an idle gate costs the sweep one state read.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::os::unix::io::AsRawFd;
@@ -56,7 +57,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::evals_trend::{is_scored, read_rows, Row};
+use crate::evals::failure_types::{unproved_among, KeptProofs};
+use crate::evals_trend::{cohort_rows, is_scored, Row};
 use crate::gate_probes::RunProbe;
 use crate::pr_status_facts::GhProbe;
 
@@ -244,7 +246,8 @@ const BUDGET_PREFIX: &str = "budget:";
 /// spend the day. The cap keeps a broken run from looping.
 const MAIN_MAX_TRIES: u32 = 3;
 const MAIN_RETRY_S: i64 = 3600;
-const ADMISSION_RETRY_S: i64 = 600;
+/// A slot that failed its checkout fails it for every head, so one try an hour.
+const SLOT_RETRY_S: i64 = 3600;
 const MAIN_LOG: &str = "main.log";
 const HEAD_LOG: &str = "head.log";
 const CAUSE_MAX: usize = 300;
@@ -264,9 +267,6 @@ struct HeadRun {
     /// Changed skill, agent, hook or command files no golden `covers:`.
     #[serde(default)]
     uncovered: Vec<String>,
-    /// The run built the head first, so a slow build can read as the cause.
-    #[serde(default)]
-    built: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -299,10 +299,6 @@ struct SeatState {
     /// The cohort whose fallback run was launched. One fallback per cohort.
     #[serde(default)]
     fallback_tried: Option<String>,
-    /// The epoch second a run that admission stopped may relaunch. It
-    /// spends no try, so the cap stays for real failures.
-    #[serde(default)]
-    admission_retry: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -340,6 +336,12 @@ struct State {
     streak_paged: bool,
     #[serde(default)]
     stall_paged: bool,
+    /// The epoch second the head slot may try a checkout again. Set by a failed
+    /// checkout, cleared by one that lands.
+    #[serde(default)]
+    slot_retry: Option<i64>,
+    #[serde(default)]
+    slot_paged: bool,
 }
 
 impl State {
@@ -546,12 +548,67 @@ fn route_hash(repo: &Path) -> String {
     format!("{:08x}", hash >> 32)
 }
 
-pub(crate) fn history_rows(history: &Path) -> Vec<Value> {
-    std::fs::read_to_string(history)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect()
+/// One history row without its `reason`. That text is two thirds of a history
+/// past 100 MB, and no reader of these rows looks at it.
+struct HistoryLine(Value);
+
+impl<'de> Deserialize<'de> for HistoryLine {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Fields;
+        impl<'de> serde::de::Visitor<'de> for Fields {
+            type Value = HistoryLine;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a history row")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<HistoryLine, A::Error> {
+                let mut row = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "reason" {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    } else {
+                        row.insert(key, map.next_value()?);
+                    }
+                }
+                Ok(HistoryLine(Value::Object(row)))
+            }
+        }
+        deserializer.deserialize_map(Fields)
+    }
+}
+
+/// The rows whose line holds one of `names`: a cohort, a task or a day.
+pub(crate) fn history_rows(history: &Path, names: &[&str]) -> Vec<Value> {
+    let mut rows = Vec::new();
+    crate::evals_trend::lines_naming(history, names, |line| {
+        rows.extend(serde_json::from_str::<HistoryLine>(line).map(|row| row.0));
+    });
+    rows
+}
+
+/// The last row in the file that `wanted` accepts among the cohorts starting
+/// with `cohort`. It reads back from the end, so a pass that asks what ran
+/// last never parses the whole history.
+pub(crate) fn newest_row(
+    history: &Path,
+    cohort: &str,
+    wanted: impl Fn(&Value) -> bool,
+) -> Option<Value> {
+    let mut found = None;
+    crate::node_route::walk_lines_backward(history, u64::MAX, |line| {
+        if line.contains(cohort) {
+            found = serde_json::from_str::<HistoryLine>(line)
+                .ok()
+                .map(|row| row.0)
+                .filter(|row| row_cohort(row).starts_with(cohort) && wanted(row));
+        }
+        found.is_some()
+    });
+    found
 }
 
 fn row_cohort(row: &Value) -> &str {
@@ -633,6 +690,15 @@ fn repo_relative_task(source: &std::path::Path) -> String {
     tail(if skill_local { 4 } else { 3 })
 }
 
+/// True for a task that only a build can grade: its grader runs cargo, or it
+/// covers `crates/` and so judges the head's own binary. The gate compiles
+/// nothing on this machine, and the deployed binary would answer for the
+/// wrong code. CI builds every such head, so the check belongs in a CI test.
+fn needs_build(task: &crate::evals::bank::TaskSpec) -> bool {
+    task.covers.iter().any(|c| c.starts_with("crates/"))
+        || crate::evals::runner::grades_through_cargo(task)
+}
+
 /// The goldens a head grades. A skill, agent, hook or command change selects
 /// the whole `gate` tier; a crate-only diff selects the tasks whose `covers:`
 /// it touches; a bank edit changes the measurement, not the system under
@@ -656,7 +722,7 @@ fn gate_tasks(
         .collect();
     tasks
         .iter()
-        .filter(|t| !t.is_demoted())
+        .filter(|t| !t.is_demoted() && !needs_build(t))
         .filter(|t| {
             (gated && tier && t.tags.iter().any(|tag| tag == GATE_TAG))
                 || files.iter().any(|f| is_covered(f, &t.covers))
@@ -984,9 +1050,14 @@ fn is_covered(file: &str, covers: &[String]) -> bool {
 /// The `covers:` prefixes of main's bank, read once per pass. The map is the
 /// bank's contract at main, so a head that edits it also touches `evals/bank/`.
 fn main_covers(p: &Paths) -> Vec<String> {
-    crate::evals::bank::discover_bank(&ref_bank(p, "main"))
+    bank_covers(&ref_bank(p, "main"))
+}
+
+fn bank_covers(bank: &Path) -> Vec<String> {
+    crate::evals::bank::discover_bank(bank)
         .unwrap_or_default()
         .into_iter()
+        .filter(|t| !needs_build(t))
         .flat_map(|t| t.covers)
         .collect()
 }
@@ -1014,11 +1085,7 @@ pub(crate) fn head_owes_status(repo: &Path, history: &Path, files: &[String]) ->
     } else {
         repo.join("evals").join("bank")
     };
-    let covers = crate::evals::bank::discover_bank(&bank)
-        .unwrap_or_default()
-        .into_iter()
-        .flat_map(|t| t.covers)
-        .collect::<Vec<_>>();
+    let covers = bank_covers(&bank);
     touches_gated_path(&files.iter().map(String::as_str).collect::<Vec<_>>())
         || files.iter().any(|f| is_covered(f, &covers))
 }
@@ -1057,6 +1124,23 @@ fn commit_present(p: &Paths, d: &Deps, sha: &str) -> bool {
     (d.slot_run)(&["git", "cat-file", "-e", &spec], p.repo).is_some_and(|r| r.ok)
 }
 
+const REF_PREFIX: &str = "ref-";
+
+fn ref_dir(p: &Paths, slot: &str) -> PathBuf {
+    p.state_dir.join(format!("{REF_PREFIX}{slot}"))
+}
+
+/// True for a checkout the gate keeps for itself (`ref_dir`), whatever the slot.
+pub(crate) fn owns_checkout(tree: &Path) -> bool {
+    let named = tree
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with(REF_PREFIX));
+    named
+        && tree.parent().is_some_and(|parent| {
+            crate::paths::same_place(parent, &state_dir(&crate::evals::history_path()))
+        })
+}
+
 /// The checkout of `sha` the gate reads the bank at: a detached worktree
 /// under the state dir, one fixed slot per leg, reused when the slot already
 /// sits at that sha. The repo the daemon runs from can sit behind the ref,
@@ -1077,7 +1161,7 @@ fn ref_checkout(
     sha: &str,
     refspec: Option<&str>,
 ) -> Option<PathBuf> {
-    let dir = p.state_dir.join(format!("ref-{slot}"));
+    let dir = ref_dir(p, slot);
     let bank = dir.join("evals").join("bank");
     let dir_str = dir.to_string_lossy().into_owned();
     let _ = std::fs::create_dir_all(&p.state_dir);
@@ -1110,6 +1194,14 @@ fn ref_checkout(
         p.repo,
     );
     (d.slot_run)(&["git", "worktree", "prune"], p.repo);
+    // An add killed before it wrote `HEAD` leaves a folder the remove refuses
+    // and a locked record the prune skips. The folder is the gate's own, so it
+    // goes by hand, and the forced add takes over the record.
+    if dir.exists() {
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            log_ref_failure(p, d, &format!("leftover {slot} folder stays: {e}"));
+        }
+    }
     // Both legs fetch the ref they grade before this point; the guard keeps a
     // sha only GitHub knows from failing the add anyway.
     if !commit_present(p, d, sha) {
@@ -1120,7 +1212,9 @@ fn ref_checkout(
         }
     }
     let added = (d.slot_run)(
-        &["git", "worktree", "add", "--detach", &dir_str, sha],
+        &[
+            "git", "worktree", "add", "--force", "--force", "--detach", &dir_str, sha,
+        ],
         p.repo,
     );
     match &added {
@@ -1170,76 +1264,10 @@ fn run_argv(
     argv
 }
 
-/// Builds the ref's `fno-agent` pair into a target dir that outlives the ref
-/// slot, so a repeat build is incremental, then runs the rest of argv with the
-/// grader pointed at it. `set -e`: a failed build runs nothing and grades nothing.
-const BUILD_SCRIPT: &str = r#"set -e
-root=$1; shift
-cargo build --quiet --manifest-path "$root/crates/fno-agent/Cargo.toml" --bins
-FNO_EVALS_HEAD_BIN="$CARGO_TARGET_DIR/debug" exec "$@""#;
-
-/// `argv` behind a build of the checkout `root`. The build runs inside the
-/// detached run, so the tick still never waits on it.
-/// The cargo doors append a row to the slot's receipt when a signal stops
-/// this build at admission.
-fn with_build(p: &Paths, slot: &str, root: &Path, argv: Vec<String>) -> Vec<String> {
-    let target = p.state_dir.join(format!("target-{slot}"));
-    let receipt = receipt_path(p, slot);
-    let mut wrapped: Vec<String> = vec![
-        "env".into(),
-        format!("CARGO_TARGET_DIR={}", target.display()),
-        format!(
-            "{}={}",
-            crate::test_run::ADMISSION_RECEIPT_ENV,
-            receipt.display()
-        ),
-        "sh".into(),
-        "-c".into(),
-        BUILD_SCRIPT.into(),
-        "gate-build".into(),
-        root.to_string_lossy().into_owned(),
-    ];
-    wrapped.extend(argv);
-    wrapped
-}
-
-fn receipt_path(p: &Paths, slot: &str) -> PathBuf {
-    p.state_dir.join(format!("admission-{slot}.jsonl"))
-}
-
-/// Why this launch's build measured nothing, when a cargo door's receipt
-/// proves a signal stopped it at admission in the slot's own checkout. A
-/// compiler error in the log outranks the receipt, and a missing,
-/// unreadable or foreign receipt is no stop: a bare SIGTERM proves nothing.
-fn build_stopped(p: &Paths, slot: &str, log: &str) -> Option<String> {
-    let root = checkout_of(&ref_bank(p, slot)).and_then(|r| std::fs::canonicalize(r).ok())?;
-    let text = std::fs::read_to_string(receipt_path(p, slot)).ok()?;
-    let row = text
-        .lines()
-        .filter_map(|l| serde_json::from_str::<AdmissionReceipt>(l).ok())
-        .find(|r| Path::new(&r.worktree) == root.as_path())?;
-    let log_text = std::fs::read_to_string(p.state_dir.join(log)).unwrap_or_default();
-    if log_text.lines().any(|l| l.starts_with("error[E")) {
-        return None;
-    }
-    Some(format!(
-        "build stopped at cargo admission ({} wait, signal {})",
-        row.wait, row.signal
-    ))
-}
-
-/// One row the cargo doors append to the admission receipt.
-#[derive(Deserialize)]
-struct AdmissionReceipt {
-    worktree: String,
-    wait: String,
-    signal: i32,
-}
-
 /// Tasks whose worker the machine refused at least once and that hold fewer
 /// than [`REPEATS`] grades: their sample is incomplete, not failed.
 fn short_tasks(p: &Paths, cohort: &str, tasks: &[String]) -> Vec<String> {
-    let rows = read_rows(&p.history.to_string_lossy(), None, None);
+    let rows = cohort_rows(p.history, &[cohort]);
     tasks
         .iter()
         .filter(|task| {
@@ -1261,11 +1289,6 @@ fn short_cause(short: &[String]) -> Option<String> {
             short.join(", ")
         )
     })
-}
-
-/// The checkout a bank dir sits in: `<root>/evals/bank`.
-fn checkout_of(bank: &Path) -> Option<&Path> {
-    bank.parent()?.parent()
 }
 
 /// TOML writes the budget as a float or an integer; a string read alone missed both.
@@ -1329,11 +1352,12 @@ fn seat_lane(repo: &Path, seat: &Seat) -> Result<String, String> {
 fn compare(
     bank: &Path,
     history: &Path,
+    gate_dir: &Path,
     a: &str,
     b: &str,
     tasks: Option<&[String]>,
 ) -> Result<Value, String> {
-    let mut rows = read_rows(&history.to_string_lossy(), None, None);
+    let mut rows = cohort_rows(history, &[a, b]);
     if let Some(tasks) = tasks {
         rows.retain(|r| tasks.contains(&r.task_id));
         // A stale baseline holds no rows for the kept tasks (its own main run
@@ -1352,18 +1376,35 @@ fn compare(
             }));
         }
     }
+    // A proof can move only a task that a list already names, so the rest of
+    // the bank is not proved here.
+    let view = crate::evals_compare::fold(&rows, a, b, REPEATS, &BTreeSet::new())?;
+    let listed: BTreeSet<String> = [
+        "fixed",
+        "regressions",
+        "now_flaky",
+        "still_failing",
+        "errors",
+    ]
+    .iter()
+    .flat_map(|key| compare_names(&view, key, &|_| true))
+    .collect();
+    if listed.is_empty() {
+        return Ok(view);
+    }
+    let mut kept = KeptProofs::open(gate_dir.join("proofs.json"));
     // An unreadable catalog proves nothing unproved, so a regression stays red.
-    let unproved = crate::evals::failure_types::unproved_tasks(bank).unwrap_or_default();
+    let unproved = unproved_among(bank, &listed, &mut kept).unwrap_or_default();
+    kept.grade_done();
+    if unproved.is_empty() {
+        return Ok(view);
+    }
     crate::evals_compare::fold(&rows, a, b, REPEATS, &unproved)
 }
 
 /// The bank the compares read: the ref slot's copy when one exists, else the checkout's.
 fn ref_bank(p: &Paths, slot: &str) -> PathBuf {
-    let bank = p
-        .state_dir
-        .join(format!("ref-{slot}"))
-        .join("evals")
-        .join("bank");
+    let bank = ref_dir(p, slot).join("evals").join("bank");
     if bank.is_dir() {
         bank
     } else {
@@ -1448,12 +1489,6 @@ fn main_seat(
     let cohort = format!("{day}{}", seat.suffix);
     let s = state.seat(seat);
     let mut fallback = false;
-    if s.admission_retry.is_some_and(|at| d.now.timestamp() < at) {
-        return (
-            format!("main {cohort} waits to retry after an admission stop"),
-            false,
-        );
-    }
     if s.main_tried.as_deref() == Some(cohort.as_str()) {
         match s.main_failure.as_ref().filter(|f| f.cohort == cohort) {
             None => return (format!("main {cohort} tried"), true),
@@ -1488,7 +1523,8 @@ fn main_seat(
             Err(cause) => return (main_failed(d, state, seat, &cohort, cause), false),
         }
     };
-    let rows = history_rows(p.history);
+    let today = d.now.format("%Y-%m-%d").to_string();
+    let rows = history_rows(p.history, &[&today]);
     let price = |l: &str| lane_attempt_usd(p.repo, l);
     let spent = spent_today(&rows, d.now, &price);
     if spent > daily_usd {
@@ -1551,7 +1587,7 @@ fn main_seat(
         let note = format!("main {cohort} held: {cost:.2} USD over the daily budget");
         return (note, false);
     }
-    let mut argv = run_argv(
+    let argv = run_argv(
         p,
         ("--tag", seat.tag),
         MAIN_WORKERS,
@@ -1560,21 +1596,11 @@ fn main_seat(
         &sha,
         arg_bank.as_ref(),
     );
-    // The baseline of a CLI golden must grade main's own build, never the deployed one.
-    if selected.iter().any(|t| !t.covers.is_empty()) {
-        let Some(root) = arg_bank.as_deref().and_then(checkout_of) else {
-            let cause = "no checkout of the ref to build".to_string();
-            return (main_failed(d, state, seat, &cohort, cause), false);
-        };
-        argv = with_build(p, "main", root, argv);
-    }
     if fallback {
         state.seat(seat).fallback_tried = Some(cohort.clone());
     } else {
         state.seat(seat).main_tried = Some(cohort.clone());
     }
-    // Emptied at every launch, build or not, so no receipt outlives its run.
-    let _ = std::fs::remove_file(receipt_path(p, "main"));
     match (d.spawn)(&argv, p.repo, &p.state_dir.join(MAIN_LOG)) {
         Ok(pid) => {
             state.main_run = Some(MainRun {
@@ -1612,22 +1638,6 @@ fn main_failed(d: &Deps, state: &mut State, seat: &Seat, cohort: &str, cause: St
         cause,
     });
     note
-}
-
-/// A main run whose build admission stopped measured nothing about the bank:
-/// the cohort stays due and spends no try or fallback. It relaunches after [`ADMISSION_RETRY_S`], and the brake hold at
-/// launch keeps it parked while the brake holds.
-fn admission_wait(d: &Deps, state: &mut State, seat: &Seat, cohort: &str, cause: String) -> String {
-    let s = state.seat(seat);
-    if let Some(day) = cohort.strip_suffix(FALLBACK_SUFFIX) {
-        if s.fallback_tried.as_deref() == Some(day) {
-            s.fallback_tried = None;
-        }
-    } else if s.main_failure.as_ref().is_none_or(|f| f.cohort != cohort) {
-        s.main_tried = None;
-    }
-    s.admission_retry = Some(d.now.timestamp() + ADMISSION_RETRY_S);
-    format!("main {cohort} {cause}; it retries without spending a try")
 }
 
 /// The last line a run printed, which names why a run that wrote no grade quit.
@@ -1679,18 +1689,13 @@ fn bank_moved(p: &Paths, d: &Deps, rows: &[Value], older: &str, newer: &str) -> 
 /// bank changed between the two, the new cohort starts a fresh baseline and no
 /// compare runs: every golden the harder bank fails would file a regression.
 fn finish_main(p: &Paths, d: &Deps, state: &mut State, seat: &Seat, cohort: &str) -> String {
-    let rows = read_rows(&p.history.to_string_lossy(), None, None);
+    let rows = cohort_rows(p.history, &[cohort]);
     let graded: Vec<&crate::evals_trend::Row> = rows
         .iter()
         .filter(|r| r.experiment_id.as_deref() == Some(cohort) && crate::evals_trend::is_scored(r))
         .collect();
     if cohort.ends_with(FALLBACK_SUFFIX) {
         // A fallback lane measures a different seat: it is never a baseline.
-        if graded.is_empty() {
-            if let Some(cause) = build_stopped(p, "main", MAIN_LOG) {
-                return admission_wait(d, state, seat, cohort, cause);
-            }
-        }
         let tail = log_tail(&p.state_dir.join(MAIN_LOG));
         return if !graded.is_empty() {
             format!("main {cohort} graded on the fallback lane; no baseline, no compare")
@@ -1712,14 +1717,8 @@ fn finish_main(p: &Paths, d: &Deps, state: &mut State, seat: &Seat, cohort: &str
                 .collect::<Vec<_>>()
         })
         .filter(|tasks| !tasks.is_empty());
-    // A build admission stopped spends no try. A run whose workers were
-    // refused is no baseline either, but it spends a try: a spawn failure
-    // that never clears must not relaunch the cohort all day.
-    if graded.is_empty() {
-        if let Some(cause) = build_stopped(p, "main", MAIN_LOG) {
-            return admission_wait(d, state, seat, cohort, cause);
-        }
-    }
+    // A run whose workers were refused is no baseline, and it spends a try: a
+    // spawn failure that never clears must not relaunch the cohort all day.
     if let Some(cause) = short_cause(&short_tasks(p, cohort, expected.as_deref().unwrap_or(&[]))) {
         return main_failed(d, state, seat, cohort, format!("wrote no grade: {cause}"));
     }
@@ -1767,12 +1766,19 @@ fn finish_main(p: &Paths, d: &Deps, state: &mut State, seat: &Seat, cohort: &str
     let Some(previous) = previous else {
         return format!("main {cohort} is the first baseline");
     };
-    if bank_moved(p, d, &history_rows(p.history), &previous, cohort) {
+    if bank_moved(
+        p,
+        d,
+        &history_rows(p.history, &[&previous, cohort]),
+        &previous,
+        cohort,
+    ) {
         return format!(
             "main {cohort}: the bank changed since {previous}; new baseline, no compare"
         );
     }
-    let Ok(view) = compare(&ref_bank(p, "main"), p.history, &previous, cohort, None) else {
+    let bank = ref_bank(p, "main");
+    let Ok(view) = compare(&bank, p.history, &p.state_dir, &previous, cohort, None) else {
         return format!("main {cohort} compare failed");
     };
     let _ = std::fs::create_dir_all(&p.state_dir);
@@ -1780,7 +1786,7 @@ fn finish_main(p: &Paths, d: &Deps, state: &mut State, seat: &Seat, cohort: &str
         p.state_dir.join(format!("compare-{cohort}.json")),
         serde_json::to_string_pretty(&view).unwrap_or_default(),
     );
-    let rows = read_rows(&p.history.to_string_lossy(), None, None);
+    let rows = cohort_rows(p.history, &[&previous]);
     let (regressed, unstable): (Vec<String>, Vec<String>) =
         compare_names(&view, "regressions", &|_| true)
             .into_iter()
@@ -1829,6 +1835,7 @@ fn queue_head(state: &mut State, sha: &str, at: i64) {
     state.queued_at.insert(sha.to_string(), at);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn head_leg(
     p: &Paths,
     d: &Deps,
@@ -1898,6 +1905,8 @@ fn head_leg(
     // stamp this build could write, so it sorts oldest.
     due_heads.sort_by_key(|pr| state.queued_at.get(&pr.sha).copied().unwrap_or(i64::MIN));
     let mut note = "no head queued".to_string();
+    // One parse serves every due head, and a pass with none skips it.
+    let rows = OnceCell::new();
     for pr in due_heads {
         note = launch_head(
             p,
@@ -1905,6 +1914,10 @@ fn head_leg(
             state,
             slug,
             pr,
+            rows.get_or_init(|| {
+                let baseline = baseline.as_deref().unwrap_or(&today);
+                history_rows(p.history, &[&today, baseline])
+            }),
             baseline.as_deref(),
             daily_usd,
             &today,
@@ -1916,16 +1929,11 @@ fn head_leg(
     note
 }
 
-fn wrote_rows(p: &Paths, cohort: &str) -> bool {
-    history_rows(p.history)
-        .iter()
-        .any(|r| row_cohort(r) == cohort)
-}
-
 /// True when the baseline cohort has grade rows for every selected task. The
 /// compare folds rows to the run's tasks first, so a baseline that predates a
 /// golden the head graded errs the compare against the head.
-fn baseline_covers(rows: &[Value], baseline: &str, tasks: &[String]) -> bool {
+fn baseline_covers(history: &Path, baseline: &str, tasks: &[String]) -> bool {
+    let rows = history_rows(history, &[baseline]);
     tasks.iter().all(|task| {
         rows.iter().any(|r| {
             row_cohort(r) == baseline
@@ -1939,7 +1947,7 @@ fn baseline_covers(rows: &[Value], baseline: &str, tasks: &[String]) -> bool {
 /// grades for refused workers. A task every scored run fails is red, a task
 /// with no scored row is no result, and everything else passes.
 fn own_grade(p: &Paths, cohort: &str, tasks: &[String], sha: &str) -> (&'static str, String) {
-    let rows = read_rows(&p.history.to_string_lossy(), None, None);
+    let rows = cohort_rows(p.history, &[cohort]);
     let mine: Vec<&crate::evals_trend::Row> = rows
         .iter()
         .filter(|r| r.experiment_id.as_deref() == Some(cohort))
@@ -2036,27 +2044,9 @@ fn settle_head_run(p: &Paths, d: &Deps, state: &mut State, slug: &str, prs: &[Pr
             "failure",
             no_result(
                 &run.sha,
-                &format!(
-                    "{}over the {}-minute limit",
-                    if run.built { "build and run " } else { "" },
-                    HEAD_LIMIT_S / 60
-                ),
+                &format!("over the {}-minute limit", HEAD_LIMIT_S / 60),
             ),
         ),
-        // A run that wrote no row quit early: a failed build names itself in
-        // the log, and a build admission stopped measured nothing.
-        (_, false) if run.built && !wrote_rows(p, &run.cohort) => {
-            match build_stopped(p, "head", HEAD_LOG) {
-                Some(cause) => ("pending", format!("{cause}; the gate re-runs it")),
-                None => (
-                    "failure",
-                    no_result(
-                        &run.sha,
-                        &format!("no grade: {}", log_tail(&p.state_dir.join(HEAD_LOG))),
-                    ),
-                ),
-            }
-        }
         (_, false) => {
             // Refused workers are the machine's gap, not the head's: a task
             // short of its grades reads pending, and the requeue re-runs the
@@ -2065,12 +2055,12 @@ fn settle_head_run(p: &Paths, d: &Deps, state: &mut State, slug: &str, prs: &[Pr
             if let Some(cause) = short_cause(&short_tasks(p, &run.cohort, &run.tasks)) {
                 ("pending", format!("the run {cause}; the gate re-runs it"))
             } else {
-                let rows = history_rows(p.history);
                 match &state.worker.baseline {
-                    Some(baseline) if baseline_covers(&rows, baseline, &run.tasks) => {
+                    Some(baseline) if baseline_covers(p.history, baseline, &run.tasks) => {
                         match compare(
                         &ref_bank(p, "head"),
                         p.history,
+                        &p.state_dir,
                         baseline,
                         &run.cohort,
                         Some(&run.tasks),
@@ -2096,13 +2086,13 @@ fn settle_head_run(p: &Paths, d: &Deps, state: &mut State, slug: &str, prs: &[Pr
                                         .to_string(),
                                 )
                             } else {
-                                let rows = read_rows(&p.history.to_string_lossy(), None, None);
+                                let rows = cohort_rows(p.history, &[baseline]);
                                 verdict(&view, &rows, baseline, &run.sha)
                             }
                         }
                         // The covers read and the compare read the history at
                         // different instants; a drift between them requeues.
-                        Err(_) if !baseline_covers(&history_rows(p.history), baseline, &run.tasks) => (
+                        Err(_) if !baseline_covers(p.history, baseline, &run.tasks) => (
                             "pending",
                             "waiting for a gate-main baseline that covers the tasks at this head"
                                 .to_string(),
@@ -2144,22 +2134,33 @@ fn launch_head(
     state: &mut State,
     slug: &str,
     pr: &Pr,
+    rows: &[Value],
     baseline: Option<&str>,
     daily_usd: f64,
     today: &str,
 ) -> String {
+    let held = state.slot_retry.is_some_and(|at| d.now.timestamp() < at);
+    // A sha never changes, so one the repo holds needs no fetch. One a fetch
+    // cannot bring is that head's failure, never the slot's.
     let refspec = format!("pull/{}/head", pr.number);
-    if !fetch(p, d, &refspec) {
+    if !commit_present(p, d, &pr.sha) && !(fetch(p, d, &refspec) && commit_present(p, d, &pr.sha)) {
         return format!("head {} fetch failed", short(&pr.sha));
     }
     // The gate-tagged set is read at the head sha: the checkout can sit behind it.
-    let arg_bank = ref_checkout(p, d, "head", &pr.sha, Some(&refspec))
-        .map(|root| root.join("evals").join("bank"));
+    let root = if held {
+        None
+    } else {
+        let root = ref_checkout(p, d, "head", &pr.sha, Some(&refspec));
+        state.slot_retry = root.is_none().then(|| d.now.timestamp() + SLOT_RETRY_S);
+        // Saved here: a pass killed at its deadline never reaches the last save.
+        save_state(&p.state_dir, state);
+        root
+    };
+    let arg_bank = root.map(|root| root.join("evals").join("bank"));
     let bank_dir = arg_bank
         .clone()
         .unwrap_or_else(|| p.repo.join("evals").join("bank"));
-    let rows = history_rows(p.history);
-    let slow = baseline.map(|b| slow_tasks(&rows, b)).unwrap_or_default();
+    let slow = baseline.map(|b| slow_tasks(rows, b)).unwrap_or_default();
     // An unreadable bank at the head is red, never green: a PR that broke
     // its bank file must not pass for want of tasks. A check kind newer
     // than this binary is the one exception: the readable tasks still run,
@@ -2202,7 +2203,7 @@ fn launch_head(
     }
     let lane = config_lane(p.repo);
     let price = |l: &str| lane_attempt_usd(p.repo, l);
-    let spent = spent_today(&rows, d.now, &price);
+    let spent = spent_today(rows, d.now, &price);
     if spent > daily_usd {
         finish(
             "failure",
@@ -2230,10 +2231,6 @@ fn launch_head(
     };
     let workers = tasks.iter().filter(|t| t.prompt.is_some()).count();
     let cost = (workers * REPEATS) as f64 * lane_attempt_usd(p.repo, &lane);
-    // A covering task grades the head's own build. A `cli/`-only head needs no
-    // build: its covering tasks call `uv run` from the tree.
-    let builds = tasks.iter().any(|t| !t.covers.is_empty())
-        && files.iter().any(|f| f.starts_with("crates/"));
     let tasks: Vec<String> = tasks.into_iter().map(|t| t.id).collect();
     if spent + cost > daily_usd {
         finish(
@@ -2246,7 +2243,7 @@ fn launch_head(
         return format!("head {} over budget", short(&pr.sha));
     }
     let cohort = format!("gate-head-{}", short(&pr.sha));
-    let mut argv = run_argv(
+    let argv = run_argv(
         p,
         ("--task", &tasks.join(",")),
         HEAD_WORKERS,
@@ -2255,17 +2252,6 @@ fn launch_head(
         &pr.sha,
         arg_bank.as_ref(),
     );
-    if builds {
-        let Some(root) = arg_bank.as_deref().and_then(checkout_of) else {
-            // A failed slot swap heals by the next tick: skip instead of
-            // spending a terminal red on plumbing.
-            return format!(
-                "head {} has no checkout to build; the next tick retries",
-                short(&pr.sha)
-            );
-        };
-        argv = with_build(p, "head", root, argv);
-    }
     // Every launch posts pending, so a re-queued head (gate-retry, an
     // unavailable requeue) never keeps an older red while it re-runs. It
     // sits after the checkout resolves, so a tick that seats no run posts
@@ -2280,7 +2266,6 @@ fn launch_head(
         "pending",
         &format!("run in flight{skip_note}{cover_note}"),
     );
-    let _ = std::fs::remove_file(receipt_path(p, "head"));
     match (d.spawn)(&argv, p.repo, &p.state_dir.join(HEAD_LOG)) {
         Ok(pid) => {
             state.head_run = Some(HeadRun {
@@ -2292,7 +2277,6 @@ fn launch_head(
                 tasks,
                 skipped: skipped.clone(),
                 uncovered,
-                built: builds,
             });
             save_state(&p.state_dir, state);
             format!("head {} launched", short(&pr.sha))
@@ -2312,6 +2296,7 @@ const DROUGHT_LANE: &str = "evals";
 const DROUGHT_KEY: &str = "gate-grade-drought";
 const STREAK_KEY: &str = "gate-no-result-streak";
 const STALL_KEY: &str = "gate-state-stall";
+const SLOT_KEY: &str = "gate-head-slot";
 /// Heads in a row that post no result before the gate pages.
 const NO_RESULT_PAGE: usize = 3;
 /// A head leg holding the same shape this long, with a head still owed a
@@ -2319,22 +2304,22 @@ const NO_RESULT_PAGE: usize = 3;
 const STALL_S: i64 = 30 * 60;
 
 /// Epoch seconds of the newest graded gate row.
-fn last_gate_grade(rows: &[Value]) -> Option<i64> {
-    rows.iter()
-        .filter(|r| row_cohort(r).starts_with("gate-"))
-        .filter(|r| r.get("status").and_then(Value::as_str) == Some("graded"))
-        .filter_map(|r| r.get("ts").and_then(Value::as_str))
-        .filter_map(|ts| DateTime::parse_from_rfc3339(ts).ok())
-        .map(|t| t.timestamp())
-        .max()
+fn last_gate_grade(history: &Path) -> Option<i64> {
+    let graded_at = |row: &Value| {
+        let ts = row.get("ts").and_then(Value::as_str)?;
+        let graded = row.get("status").and_then(Value::as_str) == Some("graded");
+        graded.then(|| DateTime::parse_from_rfc3339(ts).ok())?
+    };
+    let row = newest_row(history, "gate-", |row| graded_at(row).is_some())?;
+    Some(graded_at(&row)?.timestamp())
 }
 
 /// Advances the drought clock. Returns the epoch the drought began once it
 /// passes `DROUGHT_S`, and whether a grade just cleared one.
-fn drought(state: &mut State, rows: &[Value], now: i64) -> (Option<i64>, bool) {
+fn drought(state: &mut State, history: &Path, now: i64) -> (Option<i64>, bool) {
     let mut cleared = false;
-    if let (Some(since), Some(graded)) = (state.ungraded_since, last_gate_grade(rows)) {
-        if graded >= since {
+    if let Some(since) = state.ungraded_since {
+        if last_gate_grade(history).is_some_and(|graded| graded >= since) {
             state.ungraded_since = None;
             cleared = true;
         }
@@ -2417,7 +2402,8 @@ fn head_shape(state: &State) -> String {
 }
 
 /// Pages a streak of no-result heads, and a head leg that owes a verdict
-/// but has held one shape for `STALL_S`. Each clears when the cause does.
+/// but has held one shape for `STALL_S`, and a head slot that cannot be
+/// checked out. Each clears when the cause does.
 fn alarms(store: &Path, p: &Paths, state: &mut State, now: i64) {
     let streak = state.no_result_heads.len() >= NO_RESULT_PAGE;
     if streak {
@@ -2460,6 +2446,21 @@ fn alarms(store: &Path, p: &Paths, state: &mut State, now: i64) {
         close_page(store, p.repo, STALL_KEY, "the head leg moved");
     }
     state.stall_paged = stalled;
+    let stuck = state.slot_retry.is_some();
+    if stuck {
+        page(
+            store,
+            p.repo,
+            SLOT_KEY,
+            &format!(
+                "evals gate: git cannot rebuild the head checkout at {}, so each head is graded with the bank in the daemon checkout. The gate tries again once an hour. The git error is in {REF_LOG} beside that folder.",
+                ref_dir(p, "head").display()
+            ),
+        );
+    } else if state.slot_paged {
+        close_page(store, p.repo, SLOT_KEY, "the head checkout landed");
+    }
+    state.slot_paged = stuck;
 }
 
 fn tick_with(p: &Paths, d: &Deps, can_launch: bool) -> String {
@@ -2488,7 +2489,7 @@ fn tick_with(p: &Paths, d: &Deps, can_launch: bool) -> String {
         note.push_str("; ");
         note.push_str(&disarm_notes.join("; "));
     }
-    let (overdue, cleared) = drought(&mut state, &history_rows(p.history), d.now.timestamp());
+    let (overdue, cleared) = drought(&mut state, p.history, d.now.timestamp());
     if let Some(since) = overdue {
         page_drought(p.repo, since, d.now.timestamp());
     } else if cleared {
@@ -2744,6 +2745,7 @@ fn run_head_with(
             &mut state,
             &slug,
             pr,
+            &history_rows(p.history, &[&today, baseline.as_deref().unwrap_or(&today)]),
             baseline.as_deref(),
             daily_usd,
             &today,
@@ -2827,7 +2829,6 @@ fn clear_main(state: &mut State, seat: &Seat) -> Result<String, GateRunError> {
     s.main_failure = None;
     s.main_tried = None;
     s.fallback_tried = None;
-    s.admission_retry = None;
     Ok(note)
 }
 

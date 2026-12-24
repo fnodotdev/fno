@@ -294,12 +294,20 @@ fn provider_count_counts_live_rows_of_the_provider_only() {
             live_row("c", "zai", Some(4_194_321)),
             // other provider: not this lane
             live_row("d", "codex", Some(std::process::id())),
+            // live pid, no incarnation token, no pane: it holds its seat
+            format!(
+                r#"{{"name":"e","provider":"zai","cwd":"/tmp","status":"live","created_at":"2026-01-01T00:00:00Z","pid":{}}}"#,
+                std::process::id()
+            ),
         ],
     );
     let mut warnings = Vec::new();
     let reading = provider_live_count(&reg, "zai", None, &mut warnings).unwrap();
-    assert_eq!(reading.count, 2, "two live zai rows");
-    assert_eq!(reading.counted, vec!["a".to_string(), "b".to_string()]);
+    assert_eq!(reading.count, 3, "three live zai rows");
+    assert_eq!(
+        reading.counted,
+        vec!["a".to_string(), "b".to_string(), "e".to_string()]
+    );
     assert!(
         reading.parked.is_empty(),
         "no parked rows in the plain fixture"
@@ -548,16 +556,16 @@ fn registry_schema_floor_controls_forward_read_and_latches_skew_event() {
     assert_eq!(receipt["min_writer"], min_writer);
     assert_eq!(receipt["writer_rev"], "writer-a");
     assert_eq!(receipt["reader_rev"], env!("FNO_AGENT_GIT_REV"));
-    assert_eq!(receipt["remedy"], "fno doctor update");
+    assert_eq!(receipt["remedy"], "fno update");
     assert!(warnings[0].contains("writer-a"));
     assert!(warnings[0].contains(env!("FNO_AGENT_GIT_REV")));
-    assert!(warnings[0].contains("fno doctor update"));
+    assert!(warnings[0].contains("fno update"));
 
     let err = check_registry_schema(&reg, &mut warnings).unwrap_err();
     let receipt = err.receipt.unwrap();
     assert_eq!(receipt["writer_rev"], "writer-a");
     assert_eq!(receipt["reader_rev"], env!("FNO_AGENT_GIT_REV"));
-    assert_eq!(receipt["remedy"], "fno doctor update");
+    assert_eq!(receipt["remedy"], "fno update");
     let journal = dir.join("floor/events.jsonl");
     let event_rows = crate::events::committed_journal_text(&journal)
         .lines()
@@ -1139,4 +1147,39 @@ fn a_server_lane_limit_caps_it_unless_an_explicit_row_names_it() {
         None => std::env::remove_var("FNO_CONFIG"),
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pane_liveness_reads_the_listing_and_an_unread_mux_never_reads_dead() {
+    let listing = |ids: &[u64]| -> Option<Vec<fno_proto::PaneInfo>> {
+        Some(
+            ids.iter()
+                .map(|id| {
+                    serde_json::from_value(serde_json::json!({
+                        "pane_id": id, "squad_id": 1, "tab_id": 1, "cwd": "/w",
+                        "child_pid": null, "title": null
+                    }))
+                    .unwrap()
+                })
+                .collect(),
+        )
+    };
+    assert_eq!(pane_alive_in(listing(&[3, 7]), 7), Ok(true));
+    assert_eq!(pane_alive_in(listing(&[3]), 7), Ok(false));
+    assert_eq!(
+        pane_alive_in(listing(&[]), 7),
+        Err(()),
+        "an empty listing proves nothing"
+    );
+    assert_eq!(pane_alive_in(None, 7), Err(()));
+
+    // With FNO_MUX_DIR unset the in-process client answers nothing, so the
+    // probe stays undecidable and the caller keeps the row.
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let _home = crate::claims::EnvVarGuard::set("FNO_AGENT_HOME", home.path().to_str().unwrap());
+    let _mux = crate::claims::EnvVarGuard::unset("FNO_MUX_DIR");
+    assert_eq!(mux_pane_alive("main", 7), Err(()));
 }

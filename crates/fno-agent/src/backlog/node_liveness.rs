@@ -12,7 +12,7 @@
 //! balanced-auto restart posture, the first filing also resumes the node's
 //! registry worker in place, so uncommitted work in its worktree survives.
 //! The task closes the first sweep the node reads covered.
-//! `fno agent status --liveness --nodes` reads the served file and probes
+//! `fno agent session status --liveness --nodes` reads the served file and probes
 //! nothing.
 //!
 //! An `in_review` node with no claim is out of scope: a PR waiting on a
@@ -449,7 +449,7 @@ fn file_recovery(home: &AgentsHome, store: &Path, id: &str, v: &Verdict, f: &Fac
 /// no live claim must never take one. An unreadable listing reads as running:
 /// a skipped restart is recoverable, a killed lead is not.
 fn claude_job_runs(job: &str) -> bool {
-    listing_shows_running(&crate::claude_roster::read_all_agents_union(), job)
+    listing_shows_running(&crate::claude_roster::read_all_agents_union_fresh(), job)
 }
 
 fn listing_shows_running(listing: &crate::claude_roster::ClaudeAgentsSnapshot, job: &str) -> bool {
@@ -486,7 +486,7 @@ fn restartable_worker(home: &AgentsHome, id: &str) -> Option<(String, Option<Str
         })
 }
 
-/// `fno agent status --liveness --nodes [--json]`: read the served verdict.
+/// `fno agent session status --liveness --nodes [--json]`: read the served verdict.
 /// Exit 0 every node covered, 1 a node Uncovered with no open recovery,
 /// 2 the verdict is missing or older than [`STALE_S`].
 pub fn run_reader(rest: &[String], home: &AgentsHome) -> i32 {

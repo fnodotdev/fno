@@ -1,6 +1,6 @@
-# How-to: send an async message to a peer agent with `fno agent mail send`
+# How-to: send an async message to a peer agent with `fno mail send`
 
-`fno agent mail send <session-id> "<message>"` is the async sibling of `ask`.
+`fno mail send <session-id> "<message>"` is the async sibling of `ask`.
 It attempts a live inject first and falls back to a durable envelope only when that misses, returning without waiting for a reply.
 
 A live delivery writes nothing to the bus. A durable one is the recovery copy, not delivery. So read the receipt, not the exit code: a live state such as `accepted-new-turn`, or `queued (durable)`.
@@ -22,7 +22,7 @@ Use this guide when a script or LLM session needs to hand off work to a peer wit
 ## Basic send
 
 ```bash
-fno agent mail send 6bf63c59 "run the failing tests and open a PR"
+fno mail send 6bf63c59 "run the failing tests and open a PR"
 ```
 
 On success, stdout is exactly one line and the command exits 0:
@@ -59,7 +59,7 @@ A target-loop session can run hours between boundaries, so a parked answer to it
 ## Identify yourself to the recipient
 
 ```bash
-fno agent mail send 0aa11bb2 "review my PR diff" --from-name "orchestrator-alpha"
+fno mail send 0aa11bb2 "review my PR diff" --from-name "orchestrator-alpha"
 ```
 
 The recipient sees the body inside the `<fno_mail from="..."[ harness="..."][ from_rank="..."][ to="..."][ to_rank="..."][ id="..."]>` envelope. When one is proven, `from` holds the sender's full session id. The framing marks the sender as a peer, not the operator. The receiving model responds in a directed style rather than treating the injection as a user interrupt. See [docs/architecture/mail-live-inject.md](../architecture/mail-live-inject.md) for the envelope and delivery model.
@@ -110,6 +110,7 @@ The body cap (1 MiB) is enforced BEFORE any inbox store write, so a rejected ove
 
 ## The injection gate
 
+<!-- docs-drift-ok -->
 The per-provider injection gate guarded the daemon PTY-inject lane. That lane was deleted when agent panes moved to the mux, and its `fno agent gate` command went with it. There is no gate to probe or record.
 
 ## See also

@@ -123,8 +123,8 @@ One marker gates dispatch: `user-only` marks work only the user can perform (the
 ```bash
 fno backlog find --tag area:mail --tag audience:user   # every tag must match
 fno backlog find --related <id>                        # rank related nodes across epics
-fno backlog admin backfill-tags                        # dry run: the guesses and the review list
-fno backlog admin backfill-tags --apply                # write the high-confidence guesses
+fno backlog backfill-tags                        # dry run: the guesses and the review list
+fno backlog backfill-tags --apply                # write the high-confidence guesses
 ```
 
 `find --related` ranks on shared title and details words, shared `area`, `harness` and `topic` tags, and a shared epic. The board's `tag` filter widens inside one facet and narrows across facets. `area:mail` plus `area:mux` shows both areas. `area:mail` plus `audience:user` shows only nodes that carry both.
@@ -187,7 +187,10 @@ Pass `--quiet` to note without mailing. Delivery is the default on purpose. A fo
 
 ### Blocking findings hold the gate
 
-`fno backlog note <id> "<finding>" --blocking` records the body as a review finding instead of a progress note. An open finding denies the session's terminal-allow until someone runs `fno backlog note --resolve <finding-id>`. With no live reader the finding still writes: the receipt says it gates the next worker. `fno backlog notes findings [<id>] [--open]` reads them back: one count line first, then one line per finding, and a store read error exits 1 instead of printing zero. The retired `fno backlog annotate` spellings refuse with one line naming these replacements.
+`fno backlog note <id> "<finding>" --blocking` records the body as a review finding instead of a progress note. An open finding denies the session's terminal-allow until someone runs `fno backlog note --resolve <finding-id>`. With no live reader the finding still writes: the receipt says it gates the next worker. `fno backlog notes findings [<id>] [--open]` reads them back: one count line first, then one line per finding, and a store read error exits 1 instead of printing zero.
+
+<!-- docs-drift-ok -->
+The retired `fno backlog annotate` spellings refuse with one line naming these replacements.
 
 ## Moving cards
 
@@ -274,7 +277,7 @@ Two facts hold a reopen against the children rollup, which otherwise re-derives 
 
 ### Lift a met dispatch hold
 
-`fno backlog move release-hold <id> --evidence <decision-id> [--why "<text>"]` clears a node's `dispatch_hold` once its `release_when` is met. A lead can run it for a hold an agent set. Some holds need a ruling first: a hold the user set, and a hold that names a question. For these, `--evidence` must name a live operator or chat_attested ruling at the node or the question. The command posts one `ruling` row on the node's thread. The row names who lifted the hold, the evidence, and the old `reason` and `release_when`. `fno backlog update` still refuses `dispatch_hold` as a field.
+`fno backlog release-hold <id> --evidence <decision-id> [--why "<text>"]` clears a node's `dispatch_hold` once its `release_when` is met. A lead can run it for a hold an agent set. Some holds need a ruling first: a hold the user set, and a hold that names a question. For these, `--evidence` must name a live operator or chat_attested ruling at the node or the question. The command posts one `ruling` row on the node's thread. The row names who lifted the hold, the evidence, and the old `reason` and `release_when`. `fno backlog update` still refuses `dispatch_hold` as a field.
 
 ## Deferred kinds
 
@@ -319,7 +322,7 @@ The same count reads before any write, on the `epics:` line of `fno agent hq che
 
 Machine-filed, unplanned idea rows use `backlog.max_open_ideas` in each nearest-epic scope. Rows without an epic use `project:<project>`. The default is 400. The cap warns and never refuses: a finding is not dropped for count. `0` turns the cap off. Rows with a plan, epic type, decompose group, or `source_kind = operator_request` are not capped. The over-cap warning reports the count, cap, oldest rows, and fold path (`--wave-of`). It suggests an epic parent or closing stale ideas. Setting this key prints the Python loader's unknown-key warning until the config model carries it. Rust still reads the key at the publication seams.
 
-A wave note folds a finding onto a live node and mints no id. File one with `fno backlog idea --wave-of <node>`, which takes the same --scope/--why/--done-means flags. Nothing acts on it, so it stays open until someone records where it went. `fno backlog find` searches its text. `fno backlog list wave-notes` lists the undisposed notes on closed hosts, with each note's `ts`. `--all` adds notes on hosts that closed before 2026-11-01. Nobody triaged those older notes, so they stay out of the working list. `fno backlog note dispose <host> <note-ts> --absorbed <pr>` or `--refiled <node>` records the outcome, and the note stays on its host. `fno backlog done` and `fno backlog reconcile` name a closing host's undisposed notes on stderr. They never refuse a close over them, because a merged PR has nothing left to stop. A `done` with completion flags (`--pr`, `--note`) and a `supersede` print no line. `find --fts` does not read wave text. The list still holds every such note.
+A wave note folds a finding onto a live node and mints no id. File one with `fno backlog idea --wave-of <node>`, which takes the same --scope/--why/--done-means flags. Nothing acts on it, so it stays open until someone records where it went. `fno backlog find` searches its text. `fno backlog wave-notes` lists the undisposed notes on closed hosts, with each note's `ts`. `--all` adds notes on hosts that closed before 2026-11-01. Nobody triaged those older notes, so they stay out of the working list. `fno backlog wave-dispose <host> <note-ts> --absorbed <pr>` or `--refiled <node>` records the outcome, and the note stays on its host. `fno backlog done` and `fno backlog reconcile` name a closing host's undisposed notes on stderr. They never refuse a close over them, because a merged PR has nothing left to stop. A `done` with completion flags (`--pr`, `--note`) and a `supersede` print no line. `find --fts` does not read wave text. The list still holds every such note.
 
 ## Finding work by meaning: find --fts
 
@@ -377,7 +380,7 @@ fno backlog idea "co-delivered work" --audience customers --why "the goal" --don
 fno backlog update x-aaaa related=null            # clears both sides
 ```
 
-Not to be confused with `fno backlog relatedness`, which builds a *computed* similarity sidecar from token overlap and shared domain/epic. That sidecar is regenerable and rebuilt from scratch on every `relatedness build`; `related` is an assertion and lives on the node so it survives.
+`fno backlog relatedness` builds a similarity sidecar from token overlap and shared domain or epic. Each `relatedness build` rebuilds it. By contrast, `related` is an assertion stored on the node.
 
 ### Reading the edges back
 
@@ -388,13 +391,13 @@ fno backlog provenance <id> --spawned    # invert the origin edge: what did this
 
 `--spawned` walks transitively with traversal-derived depth. A cycle truncates the walk and says so, keeping the descendants it already found.
 
-`fno backlog epic status <epic>` reports **scope growth**: follow-ups the epic accumulated after decomposition (reachable by `source_node_id`, not already children by `parent`). The figure is withheld when origin-capture coverage across the epic's window sits below 50%, since at low capture a small number is indistinguishable from a missed one. Coverage counts only origins that still resolve to a live node, because an origin naming a deleted node joins nothing and would otherwise inflate coverage while contributing no growth; any such danglers are reported separately. Realized node and PR counts print either way, so a withheld figure explains itself.
+`fno backlog epic status <epic>` reports each child's status, worker, PR, and dispatch receipt. It flags a done child whose PR has no confirmed merge. Add `--verify-merges` to check flagged rows against GitHub.
 
 ### Request origin: who asked for this
 
 `request_origin` names who requested the work. The native decision in `crates/fno-agent/src/backlog/node_origin.rs` decides it once at birth. Later edits, re-intakes, and rulings never rewrite it. The buckets:
 
-- `operator_request`: a human asked, via `--source-kind operator_request`. Birth requires an unacked operator turn in the filing session (`fno inbox operator status` above 0). File the ask before you ack the turn.
+- `operator_request`: a human asked, via `--source-kind operator_request`. Birth requires an unacked operator turn in the filing session (`fno inbox user status` above 0). File the ask before you ack the turn.
 - `agent_discovery`: an agent found it. Declare it with `--source-kind from_observation` or `from_supervisor` plus `--origin-evidence`.
 - `automated_followup`: a machine follow-up. Retro landings and decomposed children.
 - `unknown`: everything else.
@@ -499,7 +502,7 @@ When the graph changes, the daemon re-renders the page within about five minutes
 
 The page follows your OS light or dark setting by default. The theme button at the right end of the filter bar forces light or dark instead. The choice stays in that browser until you click back to auto. The graph view needs the live board, so this embedded page disables its graph button and shows `graph view needs the live board (fno mux serve --web)`.
 
-`fno backlog board open` renders the page and opens it in your default browser. `fno backlog view` is the same command. Set `FNO_NO_OPEN=1` to print the path only.
+`fno backlog view` renders the page and opens it in your default browser. `fno backlog view` is the same command. Set `FNO_NO_OPEN=1` to print the path only.
 
 To keep more boards current, add rows to `backlog.render_targets` (see [configuration-guide.md](configuration-guide.md)). Each row is a `path`, a `scope`, and a `projection`. The `scope` is one project slug, or `all` for every project. The `projection` is `local`, which is the default. The `backlog` and `roadmap` projections are retired and skip with a warning.
 
@@ -509,7 +512,7 @@ fno config set backlog.render_targets '[{"path": "~/notes/fno/backlog.html", "sc
 
 `fno config set` writes the global config by default. Keep these rows there. The renderer reads the global config only and warns about a project-local list.
 
-Set `backlog.render_path` in the global config to get one board per project with no rows to maintain. The daemon expands `{project}` for every project in `work.workspaces` that carries nodes, and renders `~/.fno/render/{project}/backlog.html`. Keep the boards out of a synced vault: each render rewrites the whole page, and Obsidian Sync keeps every version. A workspace project with no nodes yet renders no board. Its page appears with the first node. A `render_targets` row scoped to a project overrides the template row for that project. When the Obsidian vault is on, `fno setup` offers the key. A malformed shape warns at render time and the config-set door refuses it at write time. The refused shapes: not a string, no `{project}`, a relative or glob path, an unknown template.
+Set `backlog.render_path` in the global config to get one board per project with no rows to maintain. The daemon expands `{project}` for every project in `work.workspaces` that carries nodes, and renders `~/.fno/render/{project}/backlog.html`. Keep the boards out of a synced vault: each render rewrites the whole page, and Obsidian Sync keeps every version. A workspace project with no nodes yet renders no board. Its page appears with the first node. A `render_targets` row scoped to a project overrides the template row for that project. When the Obsidian vault is on, `fno config setup run` offers the key. A malformed shape warns at render time and the config-set door refuses it at write time. The refused shapes: not a string, no `{project}`, a relative or glob path, an unknown template.
 
 ```bash
 fno config set backlog.render_path '~/.fno/render/{project}/backlog.html'
@@ -531,13 +534,13 @@ The path must be absolute or start with `~/`. A row with an unknown key, an empt
 
 Do not point a row at the state root, for example `~/.fno/graph.html`. The daemon already writes the canonical page under `pages/` in the cache home, so a state-root row only adds a stray file.
 
-`fno backlog admin render-views` runs one render pass now. It writes `graph.md` and every configured board target. It is the same pass the daemon runs.
+`fno backlog render-views` runs one render pass now. It writes `graph.md` and every configured board target. It is the same pass the daemon runs.
 
 ### Served on the web
 
 `fno mux serve --web` starts the web bridge on `127.0.0.1:8722`. It prints the URL with a token once. The page's backlog link opens `/backlog` through the same token. The board reads the store live, needs no render step, and never caches. Its graph button draws the selected node's family from the same model answer. Clicking a graph node opens its existing detail panel. On a loopback bind the page can also write. It runs the same backlog commands an agent runs. Writes run only from a browser on the machine that serves the board. A launch shows a confirm first and starts the node through `fno agent spawn --node`. A node with no stored `dispatch_command` runs the command its lifecycle derives, and `launch target` always runs target. [guides/web-view.md](guides/web-view.md) covers the token, remote access, and the JSON routes.
 
-For a board anyone can open, use `fno backlog publish` (also `fno backlog board publish`). It renders the public projection: open, public rows only, with titles gated for leaks. [Publish a public board](#publish-a-public-board) covers the targets and the schedule.
+For a board anyone can open, use `fno backlog publish` (also `fno backlog publish`). It renders the public projection: open, public rows only, with titles gated for leaks. [Publish a public board](#publish-a-public-board) covers the targets and the schedule.
 
 ## Delivery flow panel
 
@@ -585,7 +588,9 @@ An open do row wedges its node `in_progress`. The in-progress status hides the r
    Best-effort: one failing leg is named in the receipt and does not cost you the other three.
    A leg is `ok` only on exit 0; exit 4 is recorded as `partial` (in this CLI it always means a degraded result, such as PR queries `reconcile` could not resolve, never "nothing to do").
    If any leg comes back other than `ok` the receipt status is `degraded` and the command exits non-zero, and the worker names the leg in its report - a scheduler log nobody reads is not a signal.
-2. One Sonnet worker for the judgment calls, working from a fixed allowlist of reversible levers, finishing by mailing a one-screen report that leads with the mechanical outcomes.
+2. One worker makes judgment calls from a fixed list of reversible actions. The one-screen report starts with the mechanical outcomes.
+
+If exactly one live lead holds the `fno` scope, the worker mails that lead the report. Otherwise, the worker prints the report in its final message. If lookup or delivery fails, the final message includes the report and the error.
 
 The maintain pass carries a repo-rename sweep. An open node's PR url recorded under the repo's former name rewrites in place, primary or additional. The alias comes from config `[repo_aliases]` or GitHub's own redirect answer, cached in gh-facts. Closed rows keep their history.
 
@@ -607,7 +612,7 @@ fno backlog groom --install-agent          # daily LaunchAgent at 2am local (mac
 fno backlog groom --install-agent --hour 3 # pick another hour
 ```
 
-After an update, `fno doctor update` re-renders the agent onto the fresh binary through `--refresh-agent`. This automatic tail step preserves the installed hour and working directory.
+After an update, `fno update` re-renders the agent onto the fresh binary through `--refresh-agent`. This automatic tail step preserves the installed hour and working directory.
 Without that, an update replaces the binary the plist points at and a migration that breaks the old entry point leaves the agent wedged with no self-heal.
 The command is a no-op when no agent is installed, so it costs nothing if you schedule grooming another way.
 
@@ -720,7 +725,7 @@ Spam control is a second label. Create an approval label, `fno-approved` by defa
 
 Never list the approval label in any issue template, yours or your organization's. A template that applies it lets a visitor approve their own issue. If a template file names the label, the import refuses to run.
 
-The import command is `fno backlog add requests`. It is a dry run by default and prints each filing before anything is written. Pass `--apply` to write. It reads the local graph, the claim store and GitHub. It writes only to the graph and, for takes, the claim store. It never writes to GitHub: no comment, no label, no close.
+The import command is `fno backlog import-requests`. It is a dry run by default and prints each filing before anything is written. Pass `--apply` to write. It reads the local graph, the claim store and GitHub. It writes only to the graph and, for takes, the claim store. It never writes to GitHub: no comment, no label, no close.
 
 The same command has a second mode for a teammate. `--epic <n>` reads a shared epic issue and files the nodes you claimed on it, as [Team mode](architecture/multiplayer.md#team-mode) describes. That mode ignores the labels and limits on this page.
 

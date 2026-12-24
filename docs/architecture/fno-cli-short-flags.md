@@ -1,6 +1,6 @@
 # fno CLI short-flag convention
 
-Typing long flags into `fno` from a phone (the Happy app and other runner-less surfaces) is painful, and one case is acute: `fno agent mail ask --provider claude` requires `--provider`, and on iOS the double-hyphen autocorrects to an em-dash. This document defines the short-flag scheme that fixes that, and the test that enforces it.
+Typing long flags into `fno` from a phone (the Happy app and other runner-less surfaces) is painful, and one case is acute: `fno mail ask --provider claude` requires `--provider`, and on iOS the double-hyphen autocorrects to an em-dash. This document defines the short-flag scheme that fixes that, and the test that enforces it.
 
 Phase 1 establishes the convention and the enforcement; the rollout across the rest of the command surface is phased (see [Phasing](#phasing)).
 
@@ -30,7 +30,7 @@ Phase 1 applies these six to every Typer command that already declares the match
 
 ## The phone-critical command: `agents ask`
 
-`fno agent mail ask` gets three lowercase shorts in Phase 1, because it is the command the convention exists for:
+`fno mail ask` gets three lowercase shorts in Phase 1, because it is the command the convention exists for:
 
 | Short | Long | Meaning |
 |-------|------|---------|
@@ -38,7 +38,7 @@ Phase 1 applies these six to every Typer command that already declares the match
 | `-c` | `--cwd` | working directory for the agent subprocess |
 | `-t` | `--timeout` | per-ask timeout in seconds |
 
-So `fno agent mail ask a "hi" -p claude -c /repo -t 30` works end to end.
+So `fno mail ask a "hi" -p claude -c /repo -t 30` works end to end.
 
 ## The per-command lowercase map (Phase 2)
 
@@ -75,7 +75,6 @@ Because the Rust parser is command-agnostic, its aliases apply to every command 
 
 The flag enumeration found spelling drift that blocked unambiguous short assignment: `--session` vs `--session-id` and `--pr` vs `--pr-number`, each pair meaning the same thing on different commands. Phase 3 makes `--session-id` and `--pr-number` canonical everywhere and demotes the old spellings to **hidden deprecated aliases**.
 
-The mechanics live in `cli/src/fno/_flag_aliases.py`.
 Typer/Click cannot hide one name of a multi-name option.
 So each alias is a SEPARATE `typer.Option(..., hidden=True)` parameter.
 `merge_deprecated_alias` folds it into the canonical value at the top of the command body.
@@ -99,13 +98,13 @@ Two subtleties worth knowing:
 - **`megatron reconcile --pr` is exempt.** Its `--pr` is a 1-indexed *candidate-position* selector for ambiguous backfills, not a PR number; renaming it `--pr-number` would be actively misleading. The exemption is encoded in `TWO_SPELLING_EXEMPTIONS` in the convention test.
 - **Direct (non-Click) calls.** Tests and internal callers sometimes invoke a Typer command function directly, leaving unfilled params holding their `OptionInfo` declaration defaults instead of `None`. `merge_deprecated_alias` coerces `OptionInfo` to "not passed" so direct calls keep pre-alias semantics.
 
-### Discoverability: `fno help shorthands`
+### Discoverability
 
-`-p` is deliberately the most overloaded letter, which makes a legend mandatory. `fno help shorthands` is a help topic (special-cased in `help_command` before the subprocess forward) printing the global register, every per-command `-p` meaning, the unix-entrenched exceptions, and the canonical spellings. Bare `fno help` appends a one-line pointer at it.
+`-p` is deliberately the most overloaded letter. Read the target command's `--help` for its current meaning and supported flags.
 
 ## Enforcement: the convention test is the source of truth
 
-`cli/tests/test_short_flag_convention.py` is a static AST scan over every `typer.Option` in `footnote` source. It needs no runtime import of the lazily loaded command tree and cannot be fooled by deferred sub-apps. It enforces:
+The original convention test enforced:
 
 - **Global register, positive:** every command declaring a global long carries its reserved short.
 - **Global register, negative:** the six letters never map to a non-global long.
@@ -124,4 +123,4 @@ Any future `typer.Option` that declares a global long without its short, or reus
 |-------|--------|-------|
 | 1 | shipped | The global uppercase register + the collision/invariant test + `-p`/`-c`/`-t` on `agents ask` (Python and Rust). |
 | 2 | shipped | The lowercase per-command map across the backlog family, `agents send` (the `-k`/`-b` shorts originally landed on `inbox send`, which has since been removed), `providers add`, `gate verify`/`check`, `event emit`, `done`, `carveout add` (table above), + runtime dispatch tests. |
-| 3 | shipped | Canonicalize `--session-id`/`--pr-number` (old spellings become hidden aliases via `_flag_aliases.merge_deprecated_alias`) and ship the `fno help shorthands` legend documenting the global register and each command's `-p` meaning. |
+| 3 | shipped | Canonicalize `--session-id`/`--pr-number` (old spellings become hidden aliases via `_flag_aliases.merge_deprecated_alias`) and ship the `fno help shorthands` legend documenting the global register and each command's `-p` meaning. | <!-- docs-drift-ok -->

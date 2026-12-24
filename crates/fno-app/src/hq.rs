@@ -144,12 +144,17 @@ impl Poller {
                                         )
                                         .await;
                                         match sent {
-                                            fno::app_api::mail_door::MailVerdict::Sent(receipt) => {
-                                                Reply::Mailed {
-                                                    ok: true,
-                                                    text: receipt,
-                                                }
-                                            }
+                                            fno::app_api::mail_door::MailVerdict::Sent(receipt)
+                                            | fno::app_api::mail_door::MailVerdict::Queued(
+                                                receipt,
+                                            ) => Reply::Mailed {
+                                                ok: true,
+                                                text: receipt,
+                                            },
+                                            fno::app_api::mail_door::MailVerdict::Unknown => Reply::Mailed {
+                                                ok: false,
+                                                text: "Delivery outcome unknown. Check the recipient before sending again.".into(),
+                                            },
                                             fno::app_api::mail_door::MailVerdict::Refused(
                                                 reason,
                                             ) => Reply::Mailed {

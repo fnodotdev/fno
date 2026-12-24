@@ -20,7 +20,6 @@
 //! still leaving `detail` the remainder of the line.
 
 use crate::backlog::row_facts::RowFacts;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
@@ -327,6 +326,14 @@ pub(crate) fn branch_merged(cwd: &str) -> Option<bool> {
 pub(crate) fn classify(porcelain: &str, discount: Option<&dyn Fn(&str) -> bool>) -> Verdict {
     let mut deletions: u32 = 0;
     let mut discounted: Vec<String> = Vec::new();
+    // Read first over the whole list: git prints by path, so an edited file
+    // can come before the conflict, and a conflicted index cannot be saved.
+    if let Some(raw) = porcelain
+        .lines()
+        .find(|l| l.get(..2).is_some_and(|code| UNMERGED.contains(&code)))
+    {
+        return Verdict::block("unmerged", path_of(raw));
+    }
     for raw in porcelain.lines() {
         if raw.trim().is_empty() {
             continue;
@@ -335,9 +342,6 @@ pub(crate) fn classify(porcelain: &str, discount: Option<&dyn Fn(&str) -> bool>)
             continue;
         }
         let code = &raw[..2];
-        if UNMERGED.contains(&code) {
-            return Verdict::block("unmerged", path_of(raw));
-        }
         if code == "??" {
             let path = path_of(raw).to_string();
             if discount.is_some_and(|d| d(&path)) {
@@ -383,8 +387,8 @@ pub(crate) fn classify(porcelain: &str, discount: Option<&dyn Fn(&str) -> bool>)
 pub(crate) struct DoneNodeReaders<'a> {
     /// Working graph plus archive rows, or None when the store cannot be
     /// read (every node then reads unknown -> fail closed).
-    pub(crate) read_rows: &'a dyn Fn() -> Option<Vec<serde_json::Value>>,
-    /// Does a live or suspect `node:<id>` claim exist?
+    pub(crate) read_rows: &'a dyn Fn() -> Option<std::sync::Arc<Vec<serde_json::Value>>>,
+    /// Is `node:<id>` claimed? A claim that cannot be read counts as held.
     pub(crate) claim_live: &'a dyn Fn(&str) -> bool,
     /// Is the tree's own session live per its registry row
     /// (`row_verdict::fno_verdict`)? The claim lapsed for the
@@ -399,12 +403,12 @@ pub(crate) fn production_readers() -> DoneNodeReaders<'static> {
     DoneNodeReaders {
         read_rows: &|| {
             let home = crate::paths::AgentsHome::from_env_opt()?;
-            crate::gc_sweep::read_graph_rows(&home).map(|rows| rows.to_vec())
+            crate::gc_sweep::read_graph_rows(&home)
         },
         claim_live: &|id: &str| {
-            matches!(
+            !matches!(
                 crate::claims::status(&format!("node:{id}"), None).0,
-                crate::claims::ClaimState::Live | crate::claims::ClaimState::Suspect
+                crate::claims::ClaimState::Free | crate::claims::ClaimState::Stale
             )
         },
         session_live: &|session: &str| {
@@ -450,6 +454,16 @@ pub(crate) fn production_readers() -> DoneNodeReaders<'static> {
     }
 }
 
+/// Does a claim hold any node this tree names? An unreadable claim holds.
+pub(crate) fn claim_holds(tree: &Path) -> bool {
+    let claim_live = production_readers().claim_live;
+    let mut ids = resolve_node_ids(tree, None);
+    if ids.is_empty() {
+        ids = resolve_node_ids(tree, branch_show_current(tree).as_deref());
+    }
+    ids.iter().any(|id| claim_live(id))
+}
+
 /// The done-node arm: with the flag, a tree whose node reads done or
 /// superseded (or, node-less, whose branch is merged) may be removed with
 /// its branch kept, untracked files salvaged by the caller first. Only
@@ -465,6 +479,9 @@ fn done_node_arm(
     // worker mid-setup, and an unanswerable probe.
     if matches!(base.reason.as_str(), "unmerged" | "unborn" | "probe-failed") {
         return base;
+    }
+    if machine_checkout(target) {
+        return Verdict::block("machine-owned", "a machine job keeps this checkout");
     }
     // A modified tracked file keeps the tree under `balanced` (the default):
     // the diff is uncommitted work nobody named. Under `aggressive`
@@ -506,34 +523,40 @@ fn done_node_arm(
     let ids = resolve_node_ids(target, branch.as_deref());
     let evidence;
     if !ids.is_empty() {
-        let rows = (readers.read_rows)().unwrap_or_default();
-        // Working-graph rows come before archive rows; first writer wins so
-        // the live store outranks its own archive.
-        let mut status: HashMap<String, String> = HashMap::new();
-        for row in &rows {
-            if let Some(id) = RowFacts::id_of(row) {
-                status.entry(id.to_string()).or_insert_with(|| {
-                    row.get("status")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or_default()
-                        .to_string()
-                });
-            }
-        }
-        for id in &ids {
-            match status.get(id) {
-                None => {
-                    return Verdict::block("node-unknown", format!("no store knows {id}"));
-                }
-                Some(s) if s == "done" || s == "superseded" => {}
-                // open or blocked still owns its tree (blocked treated as open)
-                Some(_) => return base,
-            }
-        }
+        // Before the status read: a parked worker's tree can be clean and hold
+        // no commit yet, whatever its node reads.
         for id in &ids {
             if (readers.claim_live)(id) {
                 return Verdict::block("claim-live", format!("node:{id} holds a live claim"));
             }
+        }
+        let rows = (readers.read_rows)().unwrap_or_default();
+        let mut open = false;
+        for id in &ids {
+            // Working-graph rows come before archive rows; the first match
+            // wins so the live store outranks its own archive.
+            let row = rows
+                .iter()
+                .find(|row| RowFacts::id_of(row) == Some(id.as_str()));
+            match row.map(|row| row.get("status").and_then(serde_json::Value::as_str)) {
+                None => {
+                    return Verdict::block("node-unknown", format!("no store knows {id}"));
+                }
+                Some(Some("done" | "superseded")) => {}
+                Some(Some(status @ ("in_progress" | "in_review"))) => {
+                    return Verdict::block("node-open", format!("{id} is {status}"));
+                }
+                // open or blocked still owns its tree (blocked treated as open)
+                Some(_) => open = true,
+            }
+        }
+        if open {
+            // The caller judges a branch against main. A detached tree has no
+            // branch to judge, so nothing shows its commits are on main.
+            if detached && base.reapable {
+                return Verdict::block("node-open", "detached HEAD of an open node");
+            }
+            return base;
         }
         // The grace window on the NODE path: a tree younger than 30 minutes
         // stays whatever its node reads. An unreadable mtime reads as young.
@@ -574,10 +597,25 @@ fn done_node_arm(
     }
 }
 
+/// A checkout some machine job keeps and rebuilds for itself. Each place comes
+/// from the job's own path function, so a moved folder stays covered.
+fn machine_checkout(target: &Path) -> bool {
+    crate::paths::same_place(target, &crate::paths::last_green_dir())
+        || crate::evals_gate::owns_checkout(target)
+}
+
+/// The target manifest of a tree: in the repo's space, or inside a tree older
+/// than that move.
+fn manifest_text(target: &Path) -> Option<String> {
+    crate::paths::worktree_space_dir_opt(target)
+        .and_then(|space| std::fs::read_to_string(space.join("target-state.md")).ok())
+        .or_else(|| std::fs::read_to_string(target.join(".fno").join("target-state.md")).ok())
+}
+
 /// The tree's node ids: `graph_node_id` from the target manifest, else every
 /// node-id token in the branch name, else in the directory basename.
 fn resolve_node_ids(target: &Path, branch: Option<&str>) -> Vec<String> {
-    if let Ok(content) = std::fs::read_to_string(target.join(".fno").join("target-state.md")) {
+    if let Some(content) = manifest_text(target) {
         let fields = crate::finalize::parse_manifest_fields(&content);
         if let Some(id) = fields.graph_node_id {
             let id = id.trim().trim_matches('"').to_string();
@@ -605,7 +643,7 @@ fn resolve_node_ids(target: &Path, branch: Option<&str>) -> Vec<String> {
 /// resolve the registry row whose verdict holds the tree (the claim
 /// lapsed but the worker lived).
 fn resolve_manifest_sessions(target: &Path) -> Vec<String> {
-    let Ok(content) = std::fs::read_to_string(target.join(".fno").join("target-state.md")) else {
+    let Some(content) = manifest_text(target) else {
         return Vec::new();
     };
     let fields = crate::finalize::parse_manifest_fields(&content);
@@ -688,18 +726,62 @@ pub(crate) fn reapable_opts_with(
     verdict
 }
 
+/// The receipt line a caller parses. An aggressive done-node receipt names
+/// the policy, the one channel the bash salvage pass reads, so the caller
+/// knows a tracked diff must be salvaged to a ref before removal. Balanced
+/// is the default and says nothing.
+fn receipt_line(path: &str, verdict: &Verdict) -> String {
+    let mut line = verdict.line();
+    if verdict.reason == "done-node"
+        && crate::agents_config::worktree_prune_done(Path::new(path))
+            == crate::agents_config::WorktreePruneDone::Aggressive
+    {
+        line.push_str(" prune_done=aggressive");
+    }
+    line
+}
+
+/// One `<path>\t<receipt>` per path, in order, with one backlog read for the
+/// whole list. The answers age while the list runs, so they are advice: a
+/// caller that removes a tree asks about that tree again first. `emit`
+/// returns false when nobody reads any more.
+fn judge_all(
+    paths: impl Iterator<Item = String>,
+    allow_unborn: bool,
+    done_node: bool,
+    readers: &DoneNodeReaders,
+    emit: &mut dyn FnMut(String) -> bool,
+) {
+    let rows = std::cell::OnceCell::new();
+    let read_rows = || rows.get_or_init(|| (readers.read_rows)()).clone();
+    let once = DoneNodeReaders {
+        read_rows: &read_rows,
+        claim_live: readers.claim_live,
+        session_live: readers.session_live,
+    };
+    for path in paths {
+        let verdict = reapable_opts_with(&path, allow_unborn, done_node, &once);
+        if !emit(format!("{path}\t{}", receipt_line(&path, &verdict))) {
+            return;
+        }
+    }
+}
+
 /// The direct client command: `fno-agent worktree-reapable <path>
 /// [--allow-unborn] [--done-node]`. Prints the receipt line; exit 0 yes,
-/// 1 no. Beside `reclaim` in `bin/client.rs`, the same daemon-free direct
+/// 1 no. With `--batch` the paths come on stdin, one a line, and the exit is
+/// 0. Beside `reclaim` in `bin/client.rs`, the same daemon-free direct
 /// dispatch.
 pub fn run_client(args: &[String]) -> i32 {
     let mut path: Option<&String> = None;
     let mut allow_unborn = false;
     let mut done_node = false;
+    let mut batch = false;
     for a in args {
         match a.as_str() {
             "--allow-unborn" => allow_unborn = true,
             "--done-node" => done_node = true,
+            "--batch" => batch = true,
             other => {
                 if other.starts_with('-') {
                     eprintln!("fno-agent worktree-reapable: unknown flag {other}");
@@ -713,23 +795,27 @@ pub fn run_client(args: &[String]) -> i32 {
             }
         }
     }
-    let Some(path) = path else {
-        eprintln!("usage: fno-agent worktree-reapable <path> [--allow-unborn] [--done-node]");
+    if batch && path.is_none() {
+        use std::io::{BufRead, Write};
+        let paths = std::io::stdin().lock().lines().map_while(Result::ok);
+        let mut out = std::io::stdout();
+        judge_all(
+            paths,
+            allow_unborn,
+            done_node,
+            &production_readers(),
+            &mut |line| writeln!(out, "{line}").is_ok(),
+        );
+        return 0;
+    }
+    let (Some(path), false) = (path, batch) else {
+        eprintln!(
+            "usage: fno-agent worktree-reapable (<path> | --batch) [--allow-unborn] [--done-node]"
+        );
         return 2;
     };
     let verdict = reapable_opts(path, allow_unborn, done_node);
-    // The one channel the bash salvage pass reads: an aggressive done-node
-    // receipt names the policy, so the caller knows a tracked diff must be
-    // salvaged to a ref before removal. Balanced is the default and says
-    // nothing.
-    let mut line = verdict.line();
-    if verdict.reason == "done-node"
-        && crate::agents_config::worktree_prune_done(Path::new(path))
-            == crate::agents_config::WorktreePruneDone::Aggressive
-    {
-        line.push_str(" prune_done=aggressive");
-    }
-    println!("{line}");
+    println!("{}", receipt_line(path, &verdict));
     if verdict.reapable {
         0
     } else {

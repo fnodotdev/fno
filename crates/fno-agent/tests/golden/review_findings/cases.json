@@ -550,6 +550,21 @@
     "detached": false
   },
   {
+    "label": "post old finding held",
+    "action": "post",
+    "args": [
+      "--findings-file",
+      "findings.json",
+      "--head",
+      "1111111111111111111111111111111111111111",
+      "--pr",
+      "7"
+    ],
+    "env": {},
+    "origin": "github",
+    "detached": false
+  },
+  {
     "label": "post pr-number flag",
     "action": "post",
     "args": [

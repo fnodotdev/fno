@@ -18,6 +18,9 @@
 
 #![allow(rustdoc::broken_intra_doc_links)]
 
+#[cfg(feature = "async")]
+pub mod session_link;
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -886,7 +889,7 @@ pub enum ControlCommand {
     /// third ("your mux is not running") is the CLI's own connect failure.
     PaneFocus { pane: u64 },
     /// Reach a row through the ONE dedicated thread pane: the
-    /// outside-the-TUI door behind `fno agent attach <name>`. `name` is the
+    /// outside-the-TUI door behind `fno agent session attach <name>`. `name` is the
     /// registry name or the 8-hex attach id. The reply is the landing
     /// (`Notice` carrying where it opened/repointed/focused) or an `Err`
     /// naming the refusal. Runs the exact command path a TUI reach runs, so
@@ -2375,14 +2378,14 @@ pub enum Command {
     /// queues durable; an external row is refused - it is not in the fno
     /// registry), sanitizes `text` (strip control chars, trim, cap
     /// [`MAX_MAIL_TEXT`] - blank-after-sanitize or over-cap is refused with a
-    /// notice, never truncated), then shells `fno agent mail send <name> <text>`
+    /// notice, never truncated), then shells `fno mail send <name> <text>`
     /// OFF-loop and surfaces the CLI's one-line stdout verdict as the notice. The
     /// argv is an array (never a shell string); the client stays shell-free.
     MailAgent {
         name: String,
         text: String,
     },
-    /// (v34) Run `fno agent resume <name>` for a row selected by the mux
+    /// (v34) Run `fno agent session resume <name>` for a row selected by the mux
     /// Resume gesture. The door owns harness routing and race-time refusals;
     /// its result returns as the gesture's notice.
     RespawnAgent {
@@ -2653,7 +2656,7 @@ pub enum GraftOutcome {
     Fno,
     /// A freshly spawned shell.
     Shell,
-    /// A pane running `fno config plugins open <pack>/<mod>` (v128).
+    /// A pane running `fno config plugin open <pack>/<mod>` (v128).
     Mod,
 }
 
@@ -3000,6 +3003,15 @@ where
     R: tokio::io::AsyncRead + Unpin,
     T: DeserializeOwned,
 {
+    decode_body(&read_frame(r).await?)
+}
+
+/// One message's JSON body, undecoded: a relay forwards it as it came.
+#[cfg(feature = "async")]
+pub async fn read_frame<R>(r: &mut R) -> Result<Vec<u8>, ProtoError>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
     let mut len_buf = [0u8; 4];
     match r.read_exact(&mut len_buf).await {
         Ok(_) => {}
@@ -3013,7 +3025,7 @@ where
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Err(ProtoError::Closed),
         Err(e) => return Err(e.into()),
     }
-    decode_body(&body)
+    Ok(body)
 }
 
 /// Sync twin of [`write_msg`] for plain `std` streams (tests, simple tools).

@@ -87,7 +87,7 @@ pub(crate) fn session_rows() -> Result<Vec<SessionRow>, String> {
 }
 
 /// One `fno mux ls --json` row. The `state` string is the stable contract
-/// `fno agent restart --mux` reads (a `wedged` row is what makes restart report a
+/// `fno restart --mux` reads (a `wedged` row is what makes restart report a
 /// non-zero exit); a wedged row also carries its `log` path so the operator can
 /// find the stuck server. Pure, so the state contract is unit-testable.
 pub(crate) fn session_row_json(row: &SessionRow) -> serde_json::Value {
@@ -167,9 +167,9 @@ pub fn ls(json: bool) -> i32 {
                 // one; a server holding panes needs the --mux lever.
                 let tail = if stale {
                     if *panes > 0 {
-                        " [incompatible wire - spared; `fno agent restart --mux` restarts it]"
+                        " [incompatible wire - spared; `fno restart --mux` restarts it]"
                     } else {
-                        " [incompatible wire - `fno agent restart` auto-heals it]"
+                        " [incompatible wire - `fno restart` auto-heals it]"
                     }
                 } else {
                     ""
@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn mux_ls_json_state_contract() {
-        // The `state` string is the contract `fno agent restart --mux` reads; a wedged
+        // The `state` string is the contract `fno restart --mux` reads; a wedged
         // row is what flips restart to a non-zero exit, split from the
         // (still-live) unqueryable old-build row. The serialized form is the
         // assertion surface: the ratchet holds `["field"]` indexing and

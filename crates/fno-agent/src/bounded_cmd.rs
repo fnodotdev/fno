@@ -171,6 +171,7 @@ fn run_unadmitted(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()?;
+    crate::runtime::arm_pass::note_launch();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let reader = std::thread::spawn(move || {
@@ -274,6 +275,7 @@ pub(crate) fn output_with_timeout_stdin(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()?;
+    crate::runtime::arm_pass::note_launch();
     if let Some(mut pin) = child.stdin.take() {
         let _ = pin.write_all(input.as_bytes());
         let _ = pin.flush();

@@ -1,12 +1,12 @@
-Usage: fno agent roles context [OPTIONS]
+Usage: fno agent hq roles context [OPTIONS]
 
   Emit honest ContextReference observations for configured artifacts.
 
   Reads the generic ``[context.artifacts]`` map and produces one observation
   per entry: a real sha256 and byte size for a readable file, or
   ``readable=false`` with a naming reason for an unreadable one. Composes with
-  ``resolve``: ``fno agent roles resolve --snapshot <rev> --context <(fno
-  agents roles context --json --snapshot <rev>) ...``.
+  ``resolve``: ``fno agent hq roles resolve --snapshot <rev> --context <(fno
+  agent hq roles context --json --snapshot <rev>) ...``.
 
 Options:
   --snapshot TEXT  Alignment revision stamped on every reference (pass to

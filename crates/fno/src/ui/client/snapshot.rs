@@ -95,6 +95,8 @@ pub enum ViewKind {
     ComposerPicker,
     /// The rest card with `+op` typed: the completion list under the prompt.
     ComposerComplete,
+    /// The branch chip's source picker on one tab, with fixture rows.
+    ComposerSource(super::agent_launcher::source_picker::SourceTab),
     /// The mode chip's sandbox list, on codex.
     ComposerMode,
     /// The approval list after a sandbox pick.
@@ -398,6 +400,18 @@ const VIEW_TABLE: &[(&str, ViewKind)] = &[
     ("composer-unfolded", ViewKind::ComposerChip(1)),
     ("composer-complete", ViewKind::ComposerComplete),
     (
+        "composer-source-pr",
+        ViewKind::ComposerSource(super::agent_launcher::source_picker::SourceTab::Pr),
+    ),
+    (
+        "composer-source-branch",
+        ViewKind::ComposerSource(super::agent_launcher::source_picker::SourceTab::Branch),
+    ),
+    (
+        "composer-source-node",
+        ViewKind::ComposerSource(super::agent_launcher::source_picker::SourceTab::Node),
+    ),
+    (
         "composer-open-as",
         ViewKind::ComposerOpens(super::agent_launcher::placement::Shot::List),
     ),
@@ -416,6 +430,10 @@ const VIEW_TABLE: &[(&str, ViewKind)] = &[
     (
         "composer-default",
         ViewKind::ComposerOpens(super::agent_launcher::placement::Shot::NoPick),
+    ),
+    (
+        "composer-empty",
+        ViewKind::ComposerOpens(super::agent_launcher::placement::Shot::Empty),
     ),
     (
         "composer-shell-running",
@@ -2720,6 +2738,7 @@ pr_number (scripts/ops/mux-demo-snapshot.sh seeds one)",
             | ViewKind::ComposerOpens(_)
             | ViewKind::ComposerPicker
             | ViewKind::ComposerComplete
+            | ViewKind::ComposerSource(_)
             | ViewKind::ComposerMode
             | ViewKind::ComposerApproval,
         ) => composer_shot(view, kind),
@@ -2766,6 +2785,7 @@ fn hq_shot(view: &mut View, kind: Option<&ViewKind>) -> Result<(), ShotError> {
                 efforts: Some(Vec::new()),
                 permission_modes: Some(Vec::new()),
                 launch_flags: None,
+                attach: Default::default(),
             }],
             None,
             Vec::new(),
@@ -2792,13 +2812,27 @@ fn composer_shot(view: &mut View, kind: Option<&ViewKind>) {
     }
     if let Some(l) = view.launcher.as_mut() {
         l.draft.message = "fix the mux composer cursor and paste".to_string();
+        if matches!(
+            kind,
+            Some(ViewKind::ComposerOpens(
+                super::agent_launcher::placement::Shot::Empty
+            ))
+        ) {
+            l.draft.harnesses = vec!["claude".to_string()];
+            l.draft.harness_idx = 0;
+            l.draft.message.clear();
+        }
         l.draft.cursor_chars = if matches!(
             kind,
             Some(ViewKind::ComposerChip(_) | ViewKind::ComposerComplete)
         ) {
             l.draft.message.chars().count()
         } else {
-            "fix the mux composer ".chars().count()
+            l.draft
+                .message
+                .chars()
+                .count()
+                .min("fix the mux composer ".chars().count())
         };
         if matches!(kind, Some(ViewKind::ComposerRefused)) {
             l.phase = super::agent_launcher::Phase::Refused {
@@ -2821,6 +2855,9 @@ fn composer_shot(view: &mut View, kind: Option<&ViewKind>) {
         }
         Some(ViewKind::ComposerComplete) => {
             super::agent_launcher::focus_chip_for_snapshot(view, 0, 4);
+        }
+        Some(ViewKind::ComposerSource(tab)) => {
+            super::agent_launcher::source_picker::for_snapshot(view, *tab);
         }
         Some(ViewKind::ComposerMode) => {
             super::agent_launcher::focus_chip_for_snapshot(view, 0, 2);

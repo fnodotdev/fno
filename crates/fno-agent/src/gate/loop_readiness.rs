@@ -383,7 +383,7 @@ fn stop_leg_from_events(
         ReadinessLeg::ready()
     } else {
         ReadinessLeg::blocked(format!(
-            "session-refresh-unverified: no correlated Stop fire after the newest context snapshot for {session}"
+            "session-refresh-unverified: End this turn, then run `fno agent hq init` again. No correlated Stop fire after the newest context snapshot for {session}"
         ))
     }
 }

@@ -5,13 +5,13 @@ The plugin installs from the filtered stage of your checkout: git-tracked files 
 
 ## Plugin Install
 
-`fno config plugin install codex` is the dev channel. It converges Codex onto your local checkout in one step. The checkout is the one `fno doctor update` pinned, else the current folder. `--source <dir>` names another one, for example a feature worktree for local plugin work.
+`fno config plugin install codex` is the dev channel. It converges Codex onto your local checkout in one step. The checkout is the one `fno update` pinned, else the current folder. `--source <dir>` names another one, for example a feature worktree for local plugin work.
 
 ```bash
 fno config plugin install codex
 ```
 
-The release channel installs `fno@fno` from the `stable` branch of `fnodotdev/fno`. `fno.sh` wires it after a verified install, through `fno config setup auto-wire`. That step runs `fno agent internal harness plugin-install codex --release`, which leaves a fresh install and any dev-channel install alone and converges anything else onto release. When the channel marker reads `release`, the dev install refuses with exit 3 and names the channel. Pass `--dev` to switch to your local checkout. To repair a release install, run `fno config setup run --only harness-wiring`.
+The release channel installs `fno@fno` at the release tag the catalog in `fnodotdev/fno` pins (`.agents/plugins/marketplace.json`). The marketplace is added sparse, so Codex clones the catalog and not the whole repo. `fno.sh` wires it after a verified install, through `fno config setup auto-wire`. That step runs `fno agent internal harness plugin-install codex --release`, which leaves a fresh install and any dev-channel install alone and converges anything else onto release. When the channel marker reads `release`, the dev install refuses with exit 3 and names the channel. Pass `--dev` to switch to your local checkout. To repair a release install, run `fno config setup run --only harness-wiring`.
 
 Codex caches plugins by version, so local edits at the same manifest version require an explicit refresh.
 `--force` removes and re-adds the copy through Codex, which deterministically rebuilds its cache.
@@ -98,7 +98,17 @@ state without modifying either hook layer:
 fno doctor --codex-hooks
 ```
 
-The presence of a `[hooks.state]` `trusted_hash` user-level layer is reported as `recorded-unverified`, not as proof that the current command is trusted. That leg reads the user-level fallback layer only. For the plugin hooks codex actually runs, the report carries a `plugin_hooks` verdict read from the codex daemon (`hooks/list`), and `fno doctor --codex-hooks --fix` refreshes plugin-hook trust by writing each fno hook's current hash back through codex's own `config/batchWrite`, the same write the Codex TUI's trust flow performs. A codex without `hooks/list`, or with the daemon down, reports the skip and the remedy; a user-disabled fno hook is never re-enabled.
+The presence of a `[hooks.state]` `trusted_hash` user-level layer is reported as `recorded-unverified`, not as proof that the current command is trusted. That leg reads the user-level fallback layer only. For the plugin hooks codex actually runs, the report carries a `plugin_hooks` verdict read from the codex daemon (`hooks/list`), and `fno doctor --codex-hooks --fix` refreshes plugin-hook trust by writing each fno hook's current hash back through codex's own `config/batchWrite`, the same write the Codex TUI's trust flow performs. A codex without `hooks/list`, or with the daemon down, reports the skip and the remedy; a user-disabled fno hook is never re-enabled. <!-- doc-claims-ok: a Codex RPC method -->
+
+Codex fingerprints the whole installed plugin directory each time a hook runs. One new file in it makes Codex refuse every fno hook with `plugin contents changed; hook approval required`. So no fno hook writes beside itself, and a Claude worker never loads the plugin from the Codex cache. A session start records the cached copy in `~/.fno/install/plugin-root` only when that file names no other live copy, as on a machine where Codex's own marketplace is the only install.
+
+Each install records a digest of the bytes it staged in `$CODEX_HOME/footnote/plugin-channel.json`. The trust refresh writes `fno@fno` rows only, and only while the installed bundle still matches that digest. A bundle that differs stays refused, and the message names the command that installs it again.
+
+A Claude session that started on the Codex cache keeps loading it. Claude Code writes type files into the folder of a plugin whose `hooks/hooks.json` has a `modules` key. The Codex dev stage leaves that key out. Such a session keeps every fno hook and loses the mail pane. A release install is cloned by Codex and keeps the key.
+
+Every 5 minutes the daemon compares the installed bundle and its trust rows with what it last saw. If they changed, it asks the running Codex whether it still trusts the hooks. A refusal that still stands on the next pass sends one mail to the head lead from `fno/codex-trust`. The daemon never refreshes the trust itself, because that approves a change nobody read. If Codex does not answer, it asks again on the next pass.
+
+The install and `fno update` refresh trust after every stage. If Codex still refuses a hook, `fno config plugin install codex` and the update both exit 1 and print `codex hook trust FAILED`. Plain `fno doctor` counts the refused hooks too.
 
 Codex may report `loading hooks from both ... hooks.json and ... config.toml` when the
 legacy `$CODEX_HOME/hooks.json` and preferred TOML layer both contain SessionStart hooks.
@@ -224,7 +234,7 @@ Claude lifecycle event in `hooks/hooks.json`; `WorktreeCreate`, `CwdChanged`,
 In a Codex task, `CODEX_THREAD_ID` is the durable session identity. footnote prefers it
 when creating target manifests, node claims, graph provenance, and follow-on dispatch
 context. The shared SessionStart wrapper also registers that thread for addressable
-`fno agent mail` delivery. If Codex does not provide it, the shared harness resolver falls
+`fno mail` delivery. If Codex does not provide it, the shared harness resolver falls
 back to the other supported session markers and finally the existing generated
 target-session id.
 

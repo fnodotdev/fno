@@ -488,7 +488,12 @@ fn judge(cwd: &Path, bundle: &Bundle, timeout: u64) -> Result<Judgment, String> 
     for name in strings(
         cwd,
         "routes",
-        &["claude-opus-5-5", "claude-opus", "codex-sol"],
+        &[
+            "claude-opus-5-5",
+            "claude-opus-5-6",
+            "claude-opus",
+            "codex-sol",
+        ],
     ) {
         let remaining = timeout.saturating_sub(started.elapsed().as_secs());
         if remaining == 0 {
@@ -653,7 +658,7 @@ fn compute_once(
 
 fn user_granted<P: crate::merge_gates::GateReads>(probes: &P, cwd: &Path, subject: &str) -> bool {
     let args = [
-        "backlog",
+        "inbox",
         "decisions",
         subject,
         "--lane",

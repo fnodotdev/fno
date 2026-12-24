@@ -1,4 +1,4 @@
-//! The process-end legs `fno agent rm` owns since (law d-81c6da7e:
+//! The process-end legs `fno agent session rm` owns since (law d-81c6da7e:
 //! remove needs no prior stop).
 //!
 //! Two legs moved out of daemon.rs so the lifecycle commands share them: the
@@ -201,7 +201,7 @@ pub(crate) struct StopLegResult {
     pub(crate) snapshot: crate::claude_roster::ClaudeAgentsSnapshot,
 }
 
-/// The stop leg `fno agent rm` runs for a stored-live claude background
+/// The stop leg `fno agent session rm` runs for a stored-live claude background
 /// thread (law d-81c6da7e: rm runs the one exception's stop itself), moved
 /// out of daemon.rs under the file budget with the glm escalation, gate
 /// and short-id resolution included. `Ok(None)` is the gate answering no.

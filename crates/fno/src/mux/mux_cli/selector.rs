@@ -436,26 +436,7 @@ fn node_tier_resolve(
     let Some(node) = node else {
         return None;
     };
-    let mut ids: Vec<String> = Vec::new();
-    if let Some(holder) = claims.get(&node.id) {
-        ids.push(holder.clone());
-    }
-    ids.extend(node.session_ids.iter().cloned());
-    sort_dedup(&mut ids);
-    let joined: Vec<&RegistryAgent> = rows
-        .iter()
-        .filter(|a| {
-            let row_ids = [
-                a.session_id.as_deref(),
-                a.harness_session_id.as_deref(),
-                a.attach_id.as_deref(),
-            ];
-            row_ids
-                .iter()
-                .flatten()
-                .any(|id| ids.iter().any(|other| other == id))
-        })
-        .collect();
+    let joined = node_join(&node_identities(node, claims), rows);
     if joined.is_empty() {
         return Some(NodeTier::Rowless {
             id: node.id.clone(),
@@ -469,6 +450,87 @@ fn node_tier_resolve(
             id: node.id.clone(),
             slug: node.slug.clone(),
         }),
+    }
+}
+
+/// The session identities a node joins on: the live claim holder's
+/// `session_id` first, then the node's own ids.
+fn node_identities(node: &NodeRef, claims: &HashMap<String, String>) -> Vec<String> {
+    let mut ids: Vec<String> = claims.get(&node.id).into_iter().cloned().collect();
+    ids.extend(node.session_ids.iter().cloned());
+    sort_dedup(&mut ids);
+    ids
+}
+
+/// The registry rows whose session, harness session or attach id is one of
+/// `ids`.
+fn node_join<'a>(ids: &[String], rows: &'a [RegistryAgent]) -> Vec<&'a RegistryAgent> {
+    rows.iter()
+        .filter(|a| {
+            [
+                a.session_id.as_deref(),
+                a.harness_session_id.as_deref(),
+                a.attach_id.as_deref(),
+            ]
+            .iter()
+            .flatten()
+            .any(|id| ids.iter().any(|other| other == id))
+        })
+        .collect()
+}
+
+/// The `--fzf <token>` seed: the live rows the node tier joins for EVERY
+/// node the token matches, so several matches become picker rows instead of
+/// a refusal. Exited rows drop: their stored pane id may since have been
+/// reused by another worker. `None` = no node matched.
+fn node_tier_seed(
+    selector: &str,
+    rows: &[RegistryAgent],
+    nodes: &[NodeRef],
+    claims: &HashMap<String, String>,
+) -> Option<Vec<RegistryAgent>> {
+    let idxs = match match_nodes(selector, nodes) {
+        NodeMatch::One(idx) => vec![idx],
+        NodeMatch::Many(idxs) => idxs,
+        NodeMatch::None => return None,
+    };
+    let mut ids: Vec<String> = idxs
+        .iter()
+        .filter_map(|i| nodes.get(*i))
+        .flat_map(|n| node_identities(n, claims))
+        .collect();
+    sort_dedup(&mut ids);
+    Some(
+        node_join(&ids, rows)
+            .into_iter()
+            .filter(|a| !a.exited)
+            .cloned()
+            .collect(),
+    )
+}
+
+/// The `--fzf` picker's roster: every registry row, or with a node token
+/// only the rows [`node_tier_seed`] keeps. Prints its own refusals.
+pub(crate) fn picker_roster(
+    command: &str,
+    seed: Option<&str>,
+) -> Result<(Vec<RegistryAgent>, u64), i32> {
+    let (rows, now) = registry_rows_or(command)?;
+    let Some(token) = seed else {
+        return Ok((rows, now));
+    };
+    let Some((nodes, claims)) = node_tier_inputs() else {
+        eprintln!(
+            "{command}: backlog graph or claim sweep unreadable; cannot seed --fzf from {token:?}"
+        );
+        return Err(EXIT_REGISTRY_UNAVAILABLE);
+    };
+    match node_tier_seed(token, &rows, &nodes, &claims) {
+        Some(seeded) => Ok((seeded, now)),
+        None => {
+            eprintln!("{command}: no node matches {token:?}");
+            Err(EXIT_NOT_FOUND)
+        }
     }
 }
 
@@ -832,6 +894,32 @@ mod tests {
             }
             other => panic!("expected Rowless, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn node_tier_seed_unions_every_matched_node_and_drops_exited_rows() {
+        // A slug fragment matching two nodes seeds the rows of both (the
+        // plain selector refuses this as ambiguous); an exited row and a row
+        // joined to no matched node stay out; no node match is None.
+        let mut one = reg_row("t-gate-one", Some("u1"));
+        one.mux = Some(("work".into(), 1));
+        let mut two = reg_row("t-gate-two", Some("u2"));
+        two.mux = Some(("work".into(), 2));
+        let mut dead = reg_row("t-gate-old", Some("u3"));
+        dead.exited = true;
+        dead.mux = Some(("work".into(), 3));
+        let other = reg_row("t-unrelated", Some("u4"));
+        let nodes = vec![
+            node_ref("x-a0011", "pane-gate-one", "in_progress", &[]),
+            node_ref("x-a0022", "pane-gate-two", "done", &["u2", "u3"]),
+            node_ref("x-b0011", "unrelated", "ready", &["u4"]),
+        ];
+        let rows = [one, two, dead, other];
+        let claims = claims(&[("x-a0011", "u1")]);
+        let seeded = node_tier_seed("pane-gate", &rows, &nodes, &claims).expect("nodes match");
+        let names: Vec<&str> = seeded.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["t-gate-one", "t-gate-two"]);
+        assert!(node_tier_seed("zzz-nothing", &rows, &nodes, &claims).is_none());
     }
 
     #[test]

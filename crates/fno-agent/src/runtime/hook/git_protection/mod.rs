@@ -326,7 +326,7 @@ impl Probes for RealProbes {
                 };
                 eprintln!(
                     "[fno closure trailer] could not read branch node ids ({cause}); \
-                     run fno doctor update --rust"
+                     run fno update --rust"
                 );
                 Vec::new()
             }
@@ -354,25 +354,7 @@ impl Probes for RealProbes {
     }
 
     fn stale_index_lock(&self) -> Option<PathBuf> {
-        let dir = self.git(&["rev-parse", "--absolute-git-dir"], 1)?;
-        let lock = PathBuf::from(dir.trim()).join("index.lock");
-        if std::fs::metadata(&lock).ok()?.len() != 0 {
-            return None;
-        }
-        let out = crate::loopcheck::bounded_read_unadmitted(
-            "ps".as_ref(),
-            &["-axo", "comm="],
-            &self.cwd,
-            "git-protection",
-            Duration::from_secs(2),
-        )
-        .ok()?;
-        // An unreadable process table proves nothing about a holder.
-        let procs = String::from_utf8_lossy(&out.stdout);
-        let live_git = procs
-            .lines()
-            .any(|l| l.trim().rsplit('/').next() == Some("git"));
-        (out.status.success() && !live_git).then_some(lock)
+        crate::runtime::index_lock::stale_lock(&self.cwd)
     }
 
     fn emit_push_bypass(&self, branch: &str) {

@@ -16,6 +16,7 @@
 //! retired Rust flat `{"kind",...}`) are both read, same as digest. Read-only:
 //! the command writes nothing and is rerunnable at will.
 
+use crate::attention_arm::Lane;
 use crate::paths::AgentsHome;
 use serde::Serialize;
 use serde_json::json;
@@ -40,6 +41,13 @@ pub const DEFAULT_FIRES_FLOOR: u64 = 2;
 /// should look at this pile" signals, read from durable on-disk state rather
 /// than a recent event, so neither is windowed by `since` at all.
 const DECISION_STALE_FLOOR_SECS: u64 = 7 * 24 * 60 * 60;
+
+const WINDOWED_EVENT_TYPES: &[&str] = &[
+    "loop_check",
+    "termination",
+    "loop_terminated",
+    "mail_escalation",
+];
 
 /// One reason a session needs a human, resolved and ready to render. `kind` is
 /// a stable string (`review_wedged` | `budget_stop`) the client maps to its own
@@ -526,6 +534,7 @@ struct NeedsArgs {
     archive: Vec<String>,
     sink: Option<String>,
     email: Option<String>,
+    device: Option<String>,
     events_override: Vec<PathBuf>,
 }
 
@@ -543,6 +552,7 @@ fn parse_args(rest: &[String]) -> Result<NeedsArgs, String> {
     let mut archive: Vec<String> = Vec::new();
     let mut sink: Option<String> = None;
     let mut email: Option<String> = None;
+    let mut device = None;
     let mut events_override: Vec<PathBuf> = Vec::new();
 
     let mut it = expand_eq(rest).into_iter();
@@ -578,6 +588,7 @@ fn parse_args(rest: &[String]) -> Result<NeedsArgs, String> {
             "--delegate" => delegate = true,
             "--archive" => archive.push(it.next().ok_or("--archive needs an item id")?),
             "--sink" => sink = Some(it.next().ok_or("--sink needs a sink name")?),
+            "--device" => device = Some(it.next().ok_or("--device needs an id")?),
             "--email" => email = Some(it.next().ok_or("--email needs a login")?),
             "--events" => {
                 events_override.push(PathBuf::from(it.next().ok_or("--events needs a path")?))
@@ -599,6 +610,7 @@ fn parse_args(rest: &[String]) -> Result<NeedsArgs, String> {
         archive,
         sink,
         email,
+        device,
         events_override,
     })
 }
@@ -644,6 +656,29 @@ fn default_sources(home: &AgentsHome, cwd: &Path) -> (Vec<PathBuf>, PathBuf) {
     (events, fno_dir.join("events.jsonl"))
 }
 
+fn needs_event_paths(
+    home: &AgentsHome,
+    cwd: &Path,
+    overrides: &[PathBuf],
+) -> (Vec<PathBuf>, PathBuf) {
+    let (default_events, runs_journal) = default_sources(home, cwd);
+    let mut event_paths = if overrides.is_empty() {
+        default_events
+    } else {
+        overrides.to_vec()
+    };
+    if overrides.is_empty() {
+        if let Some(root) = crate::paths::canonical_repo_root(cwd) {
+            let canonical_events = crate::paths::space_dir(&root).join("events.jsonl");
+            let cwd_events = crate::paths::space_dir(cwd).join("events.jsonl");
+            if canonical_events != cwd_events && !event_paths.contains(&canonical_events) {
+                event_paths.push(canonical_events);
+            }
+        }
+    }
+    (event_paths, runs_journal)
+}
+
 /// The two kinds that mark a question open or answered, wherever the family
 /// of question readers folds them.
 pub(crate) const QUESTION_TYPES: &[&str] = &["operator_question", "operator_question_closed"];
@@ -673,24 +708,60 @@ pub(crate) const ITEMS_TYPES: &[&str] = &[
 /// One store's read outcome for the `--items` sources readout. A store that
 /// exists and fails to read is `readable: false`; the output never shows an
 /// empty `items` as a clean read.
-#[derive(Serialize)]
-struct SourceRead {
-    store: String,
-    readable: bool,
+#[derive(Clone, Serialize)]
+pub(crate) struct SourceRead {
+    pub(crate) store: String,
+    pub(crate) readable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
+    pub(crate) error: Option<String>,
+}
+
+/// One `--items` answer, with the facts a holder needs to tell when it is old.
+#[derive(Clone, Default, Serialize)]
+pub(crate) struct ItemsRead {
+    pub(crate) as_of: u64,
+    pub(crate) sources: Vec<SourceRead>,
+    pub(crate) items: Vec<crate::attention::AttentionItem>,
+    pub(crate) answered: Vec<crate::attention::Answered>,
+    /// Every node an open row names.
+    #[serde(skip)]
+    pub(crate) nodes: Vec<String>,
+    /// The rungs of `nodes` this answer was built on.
+    #[serde(skip)]
+    pub(crate) rungs: std::sync::Arc<crate::question_sweep::RungFacts>,
+}
+
+impl ItemsRead {
+    /// The first store that did not read, with its error.
+    pub(crate) fn unreadable(&self) -> Option<String> {
+        let bad = self.sources.iter().find(|source| !source.readable)?;
+        Some(match bad.error.as_deref().filter(|e| !e.is_empty()) {
+            Some(error) => format!("{}: {error}", bad.store),
+            None => bad.store.clone(),
+        })
+    }
+
+    /// The answer as it goes out, with each asker's reach as of now.
+    pub(crate) fn payload(mut self, home: &AgentsHome) -> Value {
+        if let Ok(registry) = crate::state::load_registry(&home.registry_json()) {
+            crate::attention::attach_reach(&mut self.items, &registry);
+        }
+        json!(self)
+    }
 }
 
 /// The `--items` leg: the attention projection with named sources. Every
 /// surface that delivers or answers an item reads this one projection, so a
 /// store an operator cannot read is a named source, never a silent empty list.
 fn run_items(home: &AgentsHome, cwd: &Path) -> i32 {
-    let fno_dir = home
-        .root()
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from(".fno"));
-    let mut sources: Vec<SourceRead> = Vec::new();
+    let read = read_items(home, cwd);
+    let status = i32::from(read.unreadable().is_some());
+    println!("{}", read.payload(home));
+    status
+}
+
+/// Every question and delivery row the projection folds, as journal text.
+fn items_journals(fno_dir: &Path, cwd: &Path, sources: &mut Vec<SourceRead>) -> String {
     let mut journals_raw = String::new();
     // Deliveries older than the answered panel's TTL can never surface in
     // the fold, so the read bounds them by TTL plus slack instead of pulling
@@ -698,7 +769,7 @@ fn run_items(home: &AgentsHome, cwd: &Path) -> i32 {
     // store measured 2026-09-28).
     let delivery_since_ms =
         crate::claims::now_ms() - (crate::attention::ANSWERED_TTL_S as i64 + 900) * 1000;
-    for path in question_journals(&fno_dir, cwd) {
+    for path in question_journals(fno_dir, cwd) {
         let store = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -742,7 +813,11 @@ fn run_items(home: &AgentsHome, cwd: &Path) -> i32 {
             }),
         }
     }
-    // Escalation notes: the (slug, text) pairs the projection folds.
+    journals_raw
+}
+
+/// Escalation notes: the (slug, text) pairs the projection folds.
+fn items_notes(cwd: &Path, sources: &mut Vec<SourceRead>) -> Vec<(String, String)> {
     let notes_dir = crate::escalation::dir(cwd);
     let mut notes: Vec<(String, String)> = Vec::new();
     match std::fs::read_dir(&notes_dir) {
@@ -787,9 +862,13 @@ fn run_items(home: &AgentsHome, cwd: &Path) -> i32 {
             error: Some(e.to_string()),
         }),
     }
-    // The user lane file.
+    notes
+}
+
+/// The user lane file.
+fn items_lane(cwd: &Path, sources: &mut Vec<SourceRead>) -> String {
     let lane_path = crate::org_board::scope::operator_lane_path(cwd);
-    let lane_text = match std::fs::read_to_string(&lane_path) {
+    match std::fs::read_to_string(&lane_path) {
         Ok(text) => {
             sources.push(SourceRead {
                 store: "lane".to_string(),
@@ -814,16 +893,25 @@ fn run_items(home: &AgentsHome, cwd: &Path) -> i32 {
             });
             String::new()
         }
-    };
+    }
+}
+
+pub(crate) fn read_items(home: &AgentsHome, cwd: &Path) -> ItemsRead {
+    let fno_dir = home
+        .root()
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from(".fno"));
+    let mut sources: Vec<SourceRead> = Vec::new();
+    let journals_raw = items_journals(&fno_dir, cwd, &mut sources);
+    let notes = items_notes(cwd, &mut sources);
+    let lane_text = items_lane(cwd, &mut sources);
     let mut items = crate::attention::project(
         &journals_raw,
         &notes,
         &lane_text,
         crate::claims::now_ms() as u64 / 1000,
     );
-    if let Ok(registry) = crate::state::load_registry(&home.registry_json()) {
-        crate::attention::attach_reach(&mut items, &registry);
-    }
     crate::attention_arm::attach_numbers(&mut items);
     // An ask waiting for the primary has no id to answer by, but it shows.
     let db = crate::backlog::database_path(&crate::graph_get::default_graph_path());
@@ -843,7 +931,15 @@ fn run_items(home: &AgentsHome, cwd: &Path) -> i32 {
     }
     // The settled flag shares the sweep's question fold, rules and all. An
     // unreadable graph closes nothing.
-    let facts = crate::question_sweep::read_closed_rung_facts(cwd, home);
+    let raw = crate::question_sweep::journals_raw(&fno_dir, cwd);
+    let mut nodes: Vec<String> = items.iter().filter_map(|item| item.node.clone()).collect();
+    let (asked, closed) = open_question_rows(&raw);
+    let open = asked.iter().filter(|(qid, _)| !closed.contains(*qid));
+    nodes.extend(open.flat_map(|(_, data)| question_nodes(data)));
+    nodes.sort();
+    nodes.dedup();
+    let rungs = crate::question_sweep::statuses_among(cwd, &nodes);
+    let facts = crate::question_sweep::with_answers(rungs, raw, home);
     let settled: std::collections::HashSet<String> = settled_questions(&facts.raw, &facts)
         .into_iter()
         .map(|(id, _)| id)
@@ -856,25 +952,19 @@ fn run_items(home: &AgentsHome, cwd: &Path) -> i32 {
         }
     }
     let as_of = now_secs();
-    let answered = crate::attention::answered(&journals_raw, as_of);
-    let payload = json!({
-        "as_of": as_of,
-        "sources": sources,
-        "items": items,
-        "answered": answered,
-    });
-    println!(
-        "{}",
-        serde_json::to_string(&payload).expect("serializing an owned value never fails")
-    );
-    let any_unreadable = payload["sources"]
-        .as_array()
-        .map(|a| a.iter().any(|s| s.get("readable") == Some(&json!(false))))
-        .unwrap_or(false);
-    if any_unreadable {
-        return 1;
+    ItemsRead {
+        as_of,
+        sources,
+        items,
+        answered: crate::attention::answered(&journals_raw, as_of),
+        nodes,
+        rungs: std::sync::Arc::new(crate::question_sweep::RungFacts {
+            statuses: facts.statuses,
+            titles: facts.titles,
+            merged_prs: facts.merged_prs,
+            ..Default::default()
+        }),
     }
-    0
 }
 
 /// Mark only open question/pin items the canonical node-closed fold returned.
@@ -950,7 +1040,20 @@ fn run_answer(home: &AgentsHome, cwd: &Path, args: &NeedsArgs, item_id: &str) ->
     }
     // The mux stamps no login. The command page stamps the invited login it
     // authenticated, and a login is legal only there.
+    if args.device.is_some() && args.sink.as_deref() != Some("remote") {
+        eprintln!("fno-agent: needs --device is legal only with --sink remote");
+        return 2;
+    }
     let (sink, email) = match (args.sink.as_deref(), args.email.as_deref()) {
+        (Some("remote"), None)
+            if args.device.as_deref().is_some_and(|d| !d.is_empty()) && !args.delegate =>
+        {
+            ("remote", None)
+        }
+        (Some("remote"), _) => {
+            eprintln!("fno-agent: needs --sink remote requires --device <id> and accepts no --email or --delegate");
+            return 2;
+        }
         (Some("mux"), None) => ("mux", None),
         (Some("mux"), Some(_)) => {
             eprintln!("fno-agent: needs --email is legal only with --sink command_page");
@@ -969,12 +1072,26 @@ fn run_answer(home: &AgentsHome, cwd: &Path, args: &NeedsArgs, item_id: &str) ->
         }
         (other, _) => {
             eprintln!(
-                "fno-agent: needs --answer accepts only --sink mux or command_page (got {})",
+                "fno-agent: needs --answer accepts only --sink mux, command_page or remote (got {})",
                 other.unwrap_or("none")
             );
             return 2;
         }
     };
+    // The command page serves any request from this machine, so the login it
+    // stamps is a claim. The board and the paired device's gateway run this
+    // door themselves, and the operating system refuses `trust/` to a
+    // sandboxed worker that runs it.
+    let lane = match sink {
+        "mux" | "remote" => Lane::Proven,
+        _ => Lane::Unproven,
+    };
+    if lane == Lane::Proven {
+        if let Some(refusal) = crate::trust_store::ruling_refusal(Some("operator")) {
+            eprintln!("fno-agent: needs --sink {sink}: {refusal}");
+            return 2;
+        }
+    }
     let fno_dir = home
         .root()
         .parent()
@@ -996,7 +1113,11 @@ fn run_answer(home: &AgentsHome, cwd: &Path, args: &NeedsArgs, item_id: &str) ->
         }
         return 2;
     };
-    if item.state != "open" {
+    if sink == "remote" && item.is_permission_ask() {
+        eprintln!("fno-agent: permission asks require approve");
+        return 2;
+    }
+    if item.state != "open" && !(sink == "remote" && item.state == "answered") {
         eprintln!("fno-agent: not open: {item_id} (state {})", item.state);
         return 2;
     }
@@ -1031,6 +1152,11 @@ fn run_answer(home: &AgentsHome, cwd: &Path, args: &NeedsArgs, item_id: &str) ->
         crate::attention_file::FileAnswer::Words(args.words.clone().unwrap_or_default())
     };
     let attested_by = email.map_or_else(|| "mux".to_string(), |e| format!("command_page:{e}"));
+    let attested_by = if let Some(device) = &args.device {
+        format!("device:{device}")
+    } else {
+        attested_by
+    };
     // A notes value rides beside an --option pick as trimmed free text;
     // whitespace-only notes are no notes.
     let notes = args
@@ -1048,7 +1174,7 @@ fn run_answer(home: &AgentsHome, cwd: &Path, args: &NeedsArgs, item_id: &str) ->
         "needs_door",
         &attested_by,
         email,
-        true,
+        lane,
     ) {
         Ok((_, superseded)) => {
             println!(
@@ -1140,6 +1266,7 @@ fn run_archive(
             ground: None,
             caller,
             home: Some(home.clone()),
+            proven: false,
             journal_path: crate::paths::space_dir(cwd).join("events.jsonl"),
             index_path: fno_dir.join("questions.jsonl"),
             decisions_path: fno_dir.join("decisions.jsonl"),
@@ -1195,7 +1322,9 @@ pub(crate) fn held_map(fno_dir: &Path, cwd: &Path) -> std::collections::BTreeMap
 
 /// One shared answer for the held-node read and the question sweep.
 struct QuestionSnapshot {
-    raw: String,
+    raw: std::sync::Arc<str>,
+    /// The asks no close names, in the same line shape as `raw`.
+    open: std::sync::Arc<str>,
     held: Vec<HeldRow>,
 }
 
@@ -1212,7 +1341,11 @@ struct QuestionJournal {
 struct QuestionCache {
     revisions: Vec<u64>,
     answer: Option<std::sync::Arc<QuestionSnapshot>>,
+    read_at: Option<std::time::Instant>,
 }
+
+/// How long an answer set stays cached with no read asking for it.
+const ANSWER_IDLE: std::time::Duration = std::time::Duration::from_secs(600);
 
 #[derive(Default)]
 struct QuestionCaches {
@@ -1232,9 +1365,30 @@ fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
     };
     // A background rebuild never makes a foreground reader wait for it.
     let caches = shared.as_deref_mut().unwrap_or(&mut local);
+    question_snapshot_in(caches, journals, std::time::Instant::now())
+}
+
+fn question_snapshot_in(
+    caches: &mut QuestionCaches,
+    journals: &[PathBuf],
+    now: std::time::Instant,
+) -> std::sync::Arc<QuestionSnapshot> {
     // A daemon visits many checkout paths over its lifetime.
     if caches.answers.len() >= 32 && !caches.answers.contains_key(journals) {
         *caches = QuestionCaches::default();
+    }
+    // A set no read asked for lately drops out, with every journal only it named.
+    let sets = caches.answers.len();
+    caches.answers.retain(|set, cache| {
+        set.as_slice() == journals
+            || cache
+                .read_at
+                .is_some_and(|at| now.duration_since(at) < ANSWER_IDLE)
+    });
+    if caches.answers.len() < sets {
+        let named: std::collections::BTreeSet<&PathBuf> =
+            caches.answers.keys().flatten().chain(journals).collect();
+        caches.journals.retain(|path, _| named.contains(path));
     }
     let mut readable = true;
     for path in journals {
@@ -1253,6 +1407,7 @@ fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
         })
         .collect();
     let cache = caches.answers.entry(journals.to_vec()).or_default();
+    cache.read_at = Some(now);
     let changed = cache.answer.is_none() || cache.revisions != revisions;
     if changed {
         let mut fold = HeldFold::default();
@@ -1277,15 +1432,16 @@ fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
                 recovery_raw.push('\n');
             }
         }
-        let raw = if recovery {
+        let (raw, open) = if recovery {
             let mut active = HeldFold::default();
             active.absorb(&crate::event_store::activity_text(&recovery_raw));
-            active.question_text()
+            (active.question_text(), active.open_text())
         } else {
-            fold.question_text()
+            (fold.question_text(), fold.open_text())
         };
         let answer = std::sync::Arc::new(QuestionSnapshot {
-            raw,
+            raw: raw.into(),
+            open: open.into(),
             held: fold.finish(),
         });
         if !readable {
@@ -1387,8 +1543,13 @@ impl QuestionJournal {
     }
 }
 
-pub(crate) fn question_journals_raw(journals: &[PathBuf]) -> String {
-    question_snapshot(journals).raw.clone()
+pub(crate) fn question_journals_raw(journals: &[PathBuf]) -> std::sync::Arc<str> {
+    std::sync::Arc::clone(&question_snapshot(journals).raw)
+}
+
+/// The open asks alone, for a reader that has no use for the closed history.
+pub(crate) fn open_questions_raw(journals: &[PathBuf]) -> std::sync::Arc<str> {
+    std::sync::Arc::clone(&question_snapshot(journals).open)
 }
 
 fn held_rows(journals: &[PathBuf]) -> Vec<HeldRow> {
@@ -1405,9 +1566,13 @@ struct HeldFold {
 }
 
 impl HeldFold {
-    fn question_text(&self) -> String {
+    fn open_text(&self) -> String {
+        self.asked_text(|id| !self.closed.contains(id))
+    }
+
+    fn asked_text(&self, keep: impl Fn(&str) -> bool) -> String {
         let mut text = String::new();
-        let mut asked: Vec<_> = self.asked.iter().collect();
+        let mut asked: Vec<_> = self.asked.iter().filter(|(id, _)| keep(id)).collect();
         asked.sort_by_key(|(id, _)| *id);
         for (_, (_, ts, data)) in asked {
             text.push_str(
@@ -1415,6 +1580,11 @@ impl HeldFold {
             );
             text.push('\n');
         }
+        text
+    }
+
+    fn question_text(&self) -> String {
+        let mut text = self.asked_text(|_| true);
         let mut closed: Vec<_> = self.closed.iter().collect();
         closed.sort();
         for id in closed {
@@ -1563,7 +1733,9 @@ fn decided_reason(
 /// 3. `node-closed` - every node in the set reads done or superseded (one
 ///    done node of two holds the ask: the still-open node may still need
 ///    the answer), and every PR the question names is merged or read
-///    closed. A user-class ask never closes here: it is the filing
+///    closed. Worker blockers wait only on their nodes and ignore quoted
+///    PRs. The reason includes each node's merged PRs when known.
+///    A user-class ask never closes here: it is the filing
 ///    node's deliverable, and only the user's answer settles it. A
 ///    merge_status stamp alone is never a terminal rung: a multi-ship
 ///    node or a reopened node can carry one while work remains.
@@ -1666,7 +1838,7 @@ pub(crate) fn settled_questions(
                 {
                     let detail = rungs
                         .iter()
-                        .map(|(n, s)| format!("{n} {s}"))
+                        .map(|&(n, s)| closed_node_detail(n, s, facts))
                         .collect::<Vec<_>>()
                         .join(", ");
                     reason = Some(format!("node-closed: {detail}"));
@@ -1695,6 +1867,22 @@ pub(crate) fn settled_questions(
         }
     }
     out
+}
+
+fn closed_node_detail(
+    node: &str,
+    status: &str,
+    facts: &crate::question_sweep::RungFacts,
+) -> String {
+    let Some(prs) = facts.merged_prs.get(node).filter(|prs| !prs.is_empty()) else {
+        return format!("{node} {status}");
+    };
+    let listed = prs
+        .iter()
+        .map(|pr| format!("PR {pr}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{node} {status} ({listed} merged)")
 }
 
 /// One question the node-closed rule holds because a PR it names reads open.
@@ -1851,10 +2039,14 @@ fn closed_node<'a>(
 /// asker decides alone whose rung reads the user's board (no rung yet counts
 /// as the board). The node closing cannot answer it, so the sweep keeps it
 /// open and asks the node's lead whether it still stands. A row with no class
-/// is a legacy ask and keeps the old reading.
+/// is a legacy ask and keeps the old reading. A machine blocker uses a
+/// gate class for routing but needs no answer once its nodes close.
 fn user_owed(data: &Value) -> bool {
     if user_only(data) || live_request(data) {
         return true;
+    }
+    if crate::question_ladder::machine_blocker(data) {
+        return false;
     }
     let rules = crate::question_ladder::Rules::default();
     crate::question_judge::row_class(data).is_some_and(|class| !rules.asker_decides(class))
@@ -1891,6 +2083,9 @@ fn row_cwd(data: &Value) -> &str {
 /// The PRs a question names. A subject can be absent, so the text counts too,
 /// but only as `PR P`: a bare `#2` in prose can mean an option or an issue.
 fn question_prs(data: &Value) -> Vec<u64> {
+    if crate::question_ladder::machine_blocker(data) {
+        return Vec::new();
+    }
     let field = |key: &str| data.get(key).and_then(Value::as_str).unwrap_or("");
     let mut prs = named_prs(field("subject"), true);
     prs.extend(named_prs(field("question"), false));
@@ -2194,10 +2389,10 @@ pub fn stale_claim_item(claims: &[ClaimAge], now_ms: i64) -> Option<NeedItem> {
 /// Reads the live registry directly (IO layer, like [`carveout_age_item`] /
 /// [`stale_claim_item`]), never from `events.jsonl`: a refusal is a current
 /// FACT about a row, not an event that happened once. ONE batched truth probe
-/// for the whole registry -- the same probe `fno agent list` already pays for
+/// for the whole registry -- the same probe `fno agent session list` already pays for
 /// `status` -- so this leg costs one subprocess no matter how large the roster.
 /// Best-effort: an unreadable registry or a probe failure degrades to no
-/// items, never a crash of `fno agent needs`.
+/// items, never a crash of `fno agent fleet needs`.
 fn refused_worker_items(home: &AgentsHome) -> Vec<NeedItem> {
     refused_worker_items_with(home, crate::truth_probe::family1_truth_probe_many)
 }
@@ -2339,14 +2534,8 @@ pub fn collect_needs_items(
 ) -> Vec<NeedItem> {
     let mut events_raw = String::new();
     for p in event_paths {
-        // Every source journal — questions.jsonl included — answers from
-        // committed rows in commit order now; the import inside `event_lines`
-        // pulls any journal bytes a pre-cutover writer (or fixture) left.
-        if let Ok(lines) = crate::loopcheck::event_lines(p) {
-            for line in lines {
-                events_raw.push_str(&line);
-                events_raw.push('\n');
-            }
+        if let Some(lines) = needs_event_lines(p, since) {
+            events_raw.push_str(&lines);
         }
     }
     let runs = crate::loopcheck::run_rows(runs_journal);
@@ -2376,6 +2565,38 @@ pub fn collect_needs_items(
     items.extend(refused_worker_items(home));
 
     stamp_liveness(items)
+}
+
+pub(crate) fn window_items(
+    home: &AgentsHome,
+    cwd: &Path,
+    since: u64,
+    fires_floor: u64,
+) -> Vec<NeedItem> {
+    let (event_paths, runs_journal) = needs_event_paths(home, cwd, &[]);
+    collect_needs_items(home, &event_paths, &runs_journal, since, fires_floor, cwd)
+}
+
+fn needs_event_lines(journal: &Path, since: u64) -> Option<String> {
+    crate::event_store::import_all(journal).ok()?;
+    let mut windowed = crate::event_store::EventQuery::of_types(WINDOWED_EVENT_TYPES);
+    windowed.since_ms = Some(since.saturating_mul(1000).min(i64::MAX as u64) as i64);
+    let windowed = crate::event_store::query_events(journal, &windowed).ok()?;
+    let questions = crate::event_store::query_events(
+        journal,
+        &crate::event_store::EventQuery::of_types(QUESTION_TYPES),
+    )
+    .ok()?;
+    let mut rows = windowed;
+    rows.extend(questions);
+    rows.sort_by_key(|row| row.seq);
+    rows.dedup_by(|next, prior| next.event_id == prior.event_id);
+    let mut text = String::new();
+    for row in rows {
+        text.push_str(&row.line);
+        text.push('\n');
+    }
+    Some(text)
 }
 
 /// The `fno-agent needs` command. Read-only; exits 0 on empty/corrupt input (only
@@ -2412,27 +2633,7 @@ pub async fn run_needs(rest: &[String], home: &AgentsHome) -> i32 {
     if args.items {
         return run_items(home, &cwd);
     }
-    let (default_events, runs_journal) = default_sources(home, &cwd);
-    let explicit_events = !args.events_override.is_empty();
-    let mut event_paths = if explicit_events {
-        args.events_override
-    } else {
-        default_events
-    };
-    // One journal per space: the cwd journal and the canonical journal are the
-    // same file now (the worktree fork is what the spaces move retired), so
-    // this push collapses to a no-op and stays only as the shape's record.
-    let canonical = crate::paths::canonical_repo_root(&cwd);
-    if let Some(root) = &canonical {
-        let canonical_events = crate::paths::space_dir(root).join("events.jsonl");
-        let cwd_events = crate::paths::space_dir(&cwd).join("events.jsonl");
-        if !explicit_events
-            && canonical_events != cwd_events
-            && !event_paths.contains(&canonical_events)
-        {
-            event_paths.push(canonical_events);
-        }
-    }
+    let (event_paths, runs_journal) = needs_event_paths(home, &cwd, &args.events_override);
     let since = args
         .since_epoch
         .unwrap_or_else(|| now_secs().saturating_sub(DEFAULT_WINDOW_SECS));

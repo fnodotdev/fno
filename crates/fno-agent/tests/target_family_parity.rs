@@ -41,7 +41,7 @@ target_claim_key: node:NODE
 target_claim_holder: review-session:SID
 "#;
 
-/// A plan whose frontmatter carries the dispatch_hold block the gate reads.
+/// A plan whose frontmatter carries the dispatch_hold block init prints.
 const HOLD_PLAN: &str = r#"---
 status: ready
 dispatch_hold:
@@ -53,6 +53,10 @@ dispatch_hold:
 
 # Fixture plan
 "#;
+
+/// A plan whose hold block is not a mapping: the merge gate refuses on it, and
+/// init warns.
+const INVALID_HOLD_PLAN: &str = "---\nstatus: ready\ndispatch_hold: 42\n---\n\n# Fixture plan\n";
 
 /// The hermetic env block, the capture driver's `base_env` verbatim: temp
 /// HOME/state roots, the claude session pins, the other harness markers
@@ -240,7 +244,7 @@ struct Case {
     git_init: bool,
     seed: Option<&'static str>,
     contain: bool,
-    hold_plan: bool,
+    hold_plan: Option<&'static str>,
     preset_stub: bool,
     preset_stub_drift: bool,
     node_arg: bool,
@@ -366,7 +370,14 @@ fn cases() -> Vec<Case> {
             label: "target check dispatch hold held",
             argv: &["do", "target", "check-dispatch-hold"],
             seed: Some("fixture held node"),
-            hold_plan: true,
+            hold_plan: Some(HOLD_PLAN),
+            ..Default::default()
+        },
+        Case {
+            label: "target check dispatch hold invalid",
+            argv: &["do", "target", "check-dispatch-hold"],
+            seed: Some("fixture invalid hold node"),
+            hold_plan: Some(INVALID_HOLD_PLAN),
             ..Default::default()
         },
         Case {
@@ -601,10 +612,10 @@ fn play_case(case: &Case) -> Result<(), String> {
         );
         env.push(("TARGET_INPUT".into(), child));
     }
-    if case.hold_plan {
+    if let Some(plan) = case.hold_plan {
         let plans = root.join("plans");
         std::fs::create_dir_all(&plans).unwrap();
-        std::fs::write(plans.join("hold.md"), HOLD_PLAN).unwrap();
+        std::fs::write(plans.join("hold.md"), plan).unwrap();
         let args = vec![
             "backlog".to_string(),
             "update".to_string(),

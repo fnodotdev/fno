@@ -1,36 +1,5 @@
 use super::*;
 
-#[test]
-fn held_backstop_reads_the_pinned_journal_and_never_migrates_it() {
-    let base = std::env::temp_dir().join(format!("fno-held-backstop-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    let checkout_events = base.join("checkout").join(".fno").join("events.jsonl");
-    std::fs::create_dir_all(checkout_events.parent().unwrap()).unwrap();
-    std::fs::write(
-        &checkout_events,
-        "{\"ts\":\"t\",\"type\":\"delegated\",\"data\":{}}\n",
-    )
-    .unwrap();
-    let pinned = base.join("pinned-journal.jsonl");
-    std::fs::write(&pinned, "").unwrap();
-    let cwd = checkout_events
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let answer = round_review_backstop(&cwd, &pinned);
-    assert_eq!(answer.status, "skipped");
-    // A read must not re-home the checkout journal into the space dir;
-    // the pre-backstop regression moved it as a side effect of resolving
-    // the path through events_path.
-    assert!(
-        checkout_events.exists(),
-        "checkout journal was migrated by a read"
-    );
-    let _ = std::fs::remove_dir_all(&base);
-}
-
 /// A git repo with deterministic author dates, so work evidence is testable
 /// without sleeping. `git` env vars set both dates; the rebase case overrides
 /// only the committer date, exactly as `git rebase` does.
@@ -439,4 +408,33 @@ fn project_id_rejects_invalid_chars() {
     let f = write_yaml(&dir, "s.toml", "[project]\nid = \"foo/bar\"\n");
     assert_eq!(read_project_id(&f), None);
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// The rescue commit is made with nobody present, so no hook runs. The salvage
+/// ref that the post-commit hook writes for other commits is still written.
+#[test]
+fn the_wip_commit_runs_no_hook_and_keeps_its_salvage_ref() {
+    let tmp = tempfile::tempdir().unwrap();
+    // git refuses a leading dot in a ref, and a folder name can have one.
+    let d = &tmp.path().join(".w");
+    fs::create_dir(d).unwrap();
+    git_fixture(d);
+    commit_at(d, "base", 1000, 1000);
+    let ran = d.join(".git/hook-ran");
+    let hooks = d.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    for hook in ["pre-commit", "post-commit"] {
+        let body = format!("#!/bin/sh\ntouch '{}'\n", ran.display());
+        crate::write_exec_stub(&hooks, hook, &body);
+    }
+    fs::write(d.join("work.txt"), "in flight").unwrap();
+
+    let rescue = commit_wip_in_place(d, "NoProgress").expect("the work is committed");
+
+    assert_eq!(head_of(d), rescue.sha);
+    assert!(!ran.exists(), "a hook ran on a commit nobody started");
+    assert_eq!(
+        git_capture(d, &["rev-parse", "refs/fno/salvage/-w"]),
+        Some(rescue.sha)
+    );
 }

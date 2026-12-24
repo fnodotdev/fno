@@ -23,7 +23,7 @@ Before calling a newly declared lane supported, run `fno doctor harness <name> -
 
 The **Rust client** (`fno-agent`) serves the surface: you type `fno agent <command>` and the front execs the client.
 
-Messaging note: `send` / `inbox` / `ack` are not direct lifecycle actions. They live under the `fno agent mail` subgroup.
+Messaging note: `send` / `inbox` / `ack` are not direct lifecycle actions. They live under the `fno mail` subgroup.
 
 ## The harness model
 
@@ -46,7 +46,7 @@ The pane substrate (the default) is the great equalizer: all eight declared harn
 
 `fno agent spawn -H <name> --as pane "<seed>" -- <init flags>` hosts any CLI binary on PATH under a name no capability row carries. The name must match `^[a-z][a-z0-9._-]{0,31}$` and must resolve on PATH, and each failed check refuses by naming it. fno is the viewport for the result. The harness gets a mux pane, a registry row, mail by pane-send, and the Drive viewport the moment `.fno/config.toml` declares `[harness.<name>.attach]`. That config block is the only further step. No code change, no roster edit.
 
-The lane withholds what needs the vendor's own protocol: a thread lane, steering, and `fno agent mail ask`. Capability lookups answer "undeclared" by name through `capabilities_or_undeclared`. The strict reader `capabilities()` still raises, so an unmeasured harness never inherits claude's defaults. The one default that is not a measurement is `submit_keys=enter`. A harness that submits on something else produces a visibly unsubmitted pane, which mux reports. It never produces a wrong answer attributed to the worker.
+The lane withholds what needs the vendor's own protocol: a thread lane, steering, and `fno mail ask`. Capability lookups answer "undeclared" by name through `capabilities_or_undeclared`. The strict reader `capabilities()` still raises, so an unmeasured harness never inherits claude's defaults. The one default that is not a measurement is `submit_keys=enter`. A harness that submits on something else produces a visibly unsubmitted pane, which mux reports. It never produces a wrong answer attributed to the worker.
 
 A claude re-entry door resolves the row's recorded account and route before launch, on every command above (`attach`, `resume`, `recover`). A row whose binding evidence is missing or stale refuses with the field named. A claude row can hold two valid session ids after a fork. `recover` is the command that restores one. With two ids recorded it requires `--session <id>` to name the chosen one. `--print-command` prints the inspection form without launching.
 
@@ -150,7 +150,7 @@ Retired creation commands (each prints a pointer and exits non-zero, never a sil
 | Command | claude | codex | gemini | agy | opencode | What it does |
 |------|:---:|:---:|:---:|:---:|:---:|---|
 | `ask <name> <msg>` | id-bearing rows | id-bearing rows | id-bearing rows | no | no | Continue a registered session. A mux follow-up requires a pinned submit contract. Claude has one. Codex does not. Unsupported panes receive no bytes. |
-| `fno agent mail send <session-id> "<text>"` | yes | daemon or durable | yes | mux pane | mux pane | Send asynchronously. Confirmed live delivery skips the bus. Unsupported or unconfirmed panes use the durable queue. |
+| `fno mail send <session-id> "<text>"` | yes | daemon or durable | yes | mux pane | mux pane | Send asynchronously. Confirmed live delivery skips the bus. Unsupported or unconfirmed panes use the durable queue. |
 | `watch <name>` | yes | no | no | no | no | Observe a held stream-json thread's turns in real time. claude-only transport. |
 | `peek <name>` | yes | yes | mux scrollback or status | mux scrollback or status | mux scrollback or status | Read-only. Pane rows use mux scrollback. Paneless rows use transcript or normalized status events. |
 | `attach <name>` | yes | no | no | no | no | Re-exec your terminal into the running session's own TUI (`claude attach <short_id>`). Requires the session to be **live**. |
@@ -236,7 +236,7 @@ You rarely type these by hand - hooks and drivers do - but they live under `fno 
 | `drive` | `fno mux pane send <pane> --raw ...`, or type into the pane in `fno mux`. `--raw` sends keystrokes verbatim; without it the payload is wrapped in an `<fno_mail>` envelope. `--text` fills the composer without submitting - see [Submitting a pane send](#submitting-a-pane-send). |
 | `host` | `fno agent spawn --name <n> --as pane`. |
 | `promote` | Same - the mux hosts agent panes now. |
-| `send` / `inbox` / `ack` | The `fno agent mail` namespace (`fno agent mail send`, `fno agent mail inbox`, ...). |
+| `send` / `inbox` / `ack` | The `fno mail` namespace (`fno mail send`, `fno mail unread`, ...). |
 
 Retired commands print these pointers and exit non-zero, so scripts fail loud rather than silently succeeding.
 
@@ -250,7 +250,7 @@ The internal delivery path uses this primitive. Agy seeds are submitted after tr
 
 ## Sending a raw command to a worker
 
-`fno agent mail send <full-session-id> --raw <payload>` types any single-line payload verbatim. `/fno:<command>` and `$fno:<command>` both name an fno command, and the lane rewrites the command to the form the receiving harness reads. The codex app-server lane sends a non-review payload over `turn/start`. The code is in `mail_inject.rs` and `mux_cli.rs`. Today the send returns no receipt that names the command codex accepted, so confirm the turn in the worker's transcript.
+`fno mail send <full-session-id> --raw <payload>` types any single-line payload verbatim. `/fno:<command>` and `$fno:<command>` both name an fno command, and the lane rewrites the command to the form the receiving harness reads. The codex app-server lane sends a non-review payload over `turn/start`. The code is in `mail_inject.rs` and `mux_cli.rs`. Today the send returns no receipt that names the command codex accepted, so confirm the turn in the worker's transcript.
 
 ## Pointing the operator at a pane
 
@@ -295,7 +295,7 @@ A node link has two forms: `fno://node/<id>` and the board link `<board base>/ba
 
 ## Why the asymmetries exist
 
-- **claude** is the only harness with a supervisor-managed detached thread (`claude --bg`). It enables the thread substrate, `attach`, `watch`, and dead-session revival (`fno agent resume` off the persisted state). A supervisor death kills the short jobId. Only the full session UUID survives on disk. That is why revival and attach key on different IDs. A `claude --bg` session is fully interactive. It has a pane (`fno mux pane read`, `fno mux pane send`). It takes replies into its message queue. Attach with `fno agent session attach`. A mail `NOT LANDED` receipt for a claude target names those doors. Only the `headless` substrate is one-shot.
+- **claude** is the only harness with a supervisor-managed detached thread (`claude --bg`). It enables the thread substrate, `attach`, `watch`, and dead-session revival (`fno agent session resume` off the persisted state). A supervisor death kills the short jobId. Only the full session UUID survives on disk. That is why revival and attach key on different IDs. A `claude --bg` session is fully interactive. It has a pane (`fno mux pane read`, `fno mux pane send`). It takes replies into its message queue. Attach with `fno agent session attach`. A mail `NOT LANDED` receipt for a claude target names those doors. Only the `headless` substrate is one-shot.
 - **codex / gemini** run as mux-hosted PTY panes or through their own one-shot/resume CLIs. Codex also has a daemon-hosted thread lane: fno's daemon lane drives Codex's shared app-server over newline-delimited JSON. Its provider controller owns `thread/goal/get`, `thread/goal/set`, and `thread/compact/start`. Raw mail does not emulate those actions. Gemini has no equivalent provider-action receipt, so its looping lane remains refused.
 - A **codex** pane's full thread ID is the row's `harness_session_id`. It drives discovery handles, requested-name resolution, and session-keyed node claims. The row also carries its own minted `fno_id`, and both ids resolve.
 - Codex recovery uses that full thread ID as its only join.
@@ -306,14 +306,14 @@ A node link has two forms: `fno://node/<id>` and the board link `<board base>/ba
 ```bash
 repo=$(git rev-parse --show-toplevel)
 sid="<full UUID from the disposable seed receipt>"
-probe=$(fno agent watchdog --only recoverable --since 24h --cwd "$repo" --session-id "$sid" --json)
+probe=$(fno agent fleet watchdog --only recoverable --since 24h --cwd "$repo" --session-id "$sid" --json)
 jq -e '.complete == true and .recoverable_count == 1 and .usable_recoverable_count == 1' <<<"$probe"
-apply=$(fno agent watchdog --only recoverable --since 24h --cwd "$repo" --session-id "$sid" --apply --json)
+apply=$(fno agent fleet watchdog --only recoverable --since 24h --cwd "$repo" --session-id "$sid" --apply --json)
 jq -e --arg sid "$sid" '.results | length == 1 and .[0].session_id == $sid and .[0].outcome == "applied" and .[0].transcript_usable == true and .[0].registry_row_count == 1' <<<"$apply"
 marker="RECOVERY-RESUME-OK-$(uuidgen | tr -d '-')"
-reply=$(fno agent ask "$sid" "Reply exactly $marker")
+reply=$(fno mail ask "$sid" "Reply exactly $marker")
 test "$reply" = "$marker"
-fno agent list --json | jq -e --arg sid "$sid" '.agents | any(.harness == "codex" and .harness_session_id == $sid and .last_message_at != null)'
+fno agent session list --json | jq -e --arg sid "$sid" '.agents | any(.harness == "codex" and .harness_session_id == $sid and .last_message_at != null)'
 ```
 - **agy** emits plain text with no parseable session ID, so it is **stateless**: the live pane works while attached, but there is nothing to re-enter after it settles. `ask`-by-name is refused; use a fresh `--once`.
 - **opencode** is pane-hostable with a readiness detector and badge manifest. Its `ses_` session id is captured at spawn through a best-effort store lookup. An ambiguous or missed capture leaves the row live-only. The row is probed for store membership and resumable via `opencode --session <id>`. The fno install registers the footnote commands as `fno:<command>.md` command files in opencode's global config dir. The names appear in the command palette AND headlessly. Dispatch renders the native `/fno:command`, not a prose brief. The headless spawn routes it through `opencode run --command fno:command <args>`. A bare `run <message>` treats a leading slash as prose (verified against opencode v1.14.50). The routing makes a rendered slash command actually invoke the command.

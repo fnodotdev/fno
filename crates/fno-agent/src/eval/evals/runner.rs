@@ -33,26 +33,23 @@ pub struct SeatRefusal {
 /// How long a refusal that names no reset time holds its seat.
 const UNKNOWN_RESET_HOLD_SECS: f64 = 900.0;
 
-/// The gate's quota refusal from a failed spawn's stdout, None for any other
-/// failure. The receipt is one JSON object; a line scan covers a noisy stream.
-fn seat_refusal(code: i32, stdout: &str) -> Option<SeatRefusal> {
-    #[derive(serde::Deserialize)]
-    struct Receipt {
-        reason: String,
-        resets_at: Option<f64>,
-    }
+/// The gate's quota refusal from a failed spawn's output, None for any other
+/// failure. The gate prints its verdict line on stderr, so the runner reads
+/// it through the gate's own parser.
+fn seat_refusal(code: i32, stderr: &str, stdout: &str) -> Option<SeatRefusal> {
     if code != crate::spawn::spawn_gate::EXIT_PROVIDER_CAP {
         return None;
     }
-    let receipt = |t: &str| serde_json::from_str::<Receipt>(t.trim()).ok();
-    let r = receipt(stdout).or_else(|| stdout.lines().find_map(receipt))?;
+    let verdict = [stderr, stdout]
+        .into_iter()
+        .find_map(crate::spawn::spawn_gate::parse_verdict_line)?;
     matches!(
-        r.reason.as_str(),
+        verdict.reason.as_str(),
         "provider_meter_low" | "provider_quota_lock"
     )
-    .then_some(SeatRefusal {
-        reason: r.reason,
-        resets_at: r.resets_at,
+    .then(|| SeatRefusal {
+        resets_at: verdict.figure_f64("resets_at"),
+        reason: verdict.reason,
     })
 }
 
@@ -976,7 +973,7 @@ fn spawn_argv(
     prompt: &str,
     harness_flags: &[String],
 ) -> Vec<String> {
-    let mut argv: Vec<String> = ["agents", "spawn"].iter().map(|s| s.to_string()).collect();
+    let mut argv: Vec<String> = ["agent", "spawn"].iter().map(|s| s.to_string()).collect();
     argv.push("--name".into());
     argv.push(name.into());
     argv.push("--once".into());
@@ -1211,7 +1208,7 @@ fn default_spawn(
                         refusal: None,
                     };
                 }
-                let refusal = seat_refusal(code, &out_text);
+                let refusal = seat_refusal(code, &err_text, &out_text);
                 let tail = if err_text.trim().is_empty() {
                     out_text
                 } else {
@@ -1407,7 +1404,7 @@ fn seat_harness<'a>(
 /// the `tests` kind. Only cargo parks at the fleet tests-hold, so only
 /// these grades gate on it; a grep or file-exists grade stays honest
 /// during a stop.
-fn grades_through_cargo(task: &super::bank::TaskSpec) -> bool {
+pub(crate) fn grades_through_cargo(task: &super::bank::TaskSpec) -> bool {
     task.grade.iter().any(|c| {
         c.kind == "tests"
             || (c.kind == "exit" && c.command.as_deref().is_some_and(|s| s.contains("cargo")))

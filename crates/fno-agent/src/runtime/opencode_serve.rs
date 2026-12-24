@@ -441,7 +441,7 @@ fn ensure_serve_with_provider(
             "the shared opencode serve was booted without the declared server {:?}, and \
              {live} director{} still hold live sessions on it; a restart would end them. \
              Wait for those workers to finish, then spawn again (the serve restarts when it \
-             is idle), or run `fno agents restart`",
+             is idle), or run `fno restart`",
             local.provider,
             if live == 1 { "y" } else { "ies" },
         )));
@@ -474,7 +474,7 @@ fn stop_recorded_serve(home: &AgentsHome, serve: &ServeHandle) -> Result<(), Ser
         }
         if crate::daemon::pid_is_ours(serve.pid, serve.pid_start) {
             return Err(ServeError::Transport(format!(
-                "the opencode serve (pid {}) did not stop within 10s; run `fno agents restart`",
+                "the opencode serve (pid {}) did not stop within 10s; run `fno restart`",
                 serve.pid
             )));
         }
@@ -1452,7 +1452,7 @@ pub fn steer_registered_session(
     )
 }
 
-/// `fno agent ask <name> --answer allow_once|deny --approval <token>` on a
+/// `fno mail ask <name> --answer allow_once|deny --approval <token>` on a
 /// serve row: reply to the permission ask the token names. Exit 2 when that
 /// ask is not pending, so the user learns nothing was sent.
 pub fn answer_registered_session(
@@ -1538,7 +1538,7 @@ pub(crate) fn answer_registered_session_with_caller(
     }
 }
 
-/// Handle `fno agent ask` for a serve row. Steering confirms the new stored
+/// Handle `fno mail ask` for a serve row. Steering confirms the new stored
 /// message, then this wrapper waits for a new assistant message and returns its
 /// text so ask callers receive the reply rather than the writer receipt.
 pub fn ask_registered_session(

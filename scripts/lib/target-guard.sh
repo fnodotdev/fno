@@ -14,9 +14,19 @@
 #   target_is_active [state_file] [caller_session_id]
 #                                          — 0 if active and session-owned, else 1
 #   target_state_field <field> [file]    — emit a YAML field value (strips quotes)
+#   target_state_path <tree>             — the state file of a checkout
 #
 # No side effects. Pure reads. Stop-hook is the only thing that should archive
 # stale state.
+
+# target_state_path <tree>: the target state file of a checkout. It lives in the
+# repo's space. A checkout older than that move still holds its own.
+target_state_path() {
+    local tree="$1" found=""
+    found="$("${FNO_AGENT_BIN:-fno-agent}" state path target-state --root "$tree" 2>/dev/null)" || found=""
+    [[ -f "$found" ]] || found="$tree/.fno/target-state.md"
+    printf '%s\n' "$found"
+}
 
 # The claim's own `state`, never a substring match on the whole payload.
 #

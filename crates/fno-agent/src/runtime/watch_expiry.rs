@@ -7,7 +7,7 @@
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -107,6 +107,28 @@ impl Watch {
             || row.run_id() == Some(self.run_id.as_str())
     }
 
+    fn is_before(&self, row: &Evidence) -> bool {
+        (row.ts_ms, row.seq) > (self.ts_ms, self.seq)
+    }
+
+    /// Whether a later row of this watch's own session ends it.
+    fn ended_by(&self, row: &Evidence) -> bool {
+        match row.kind.as_str() {
+            WATCH_IDLE
+            | "termination"
+            | "mission_complete"
+            | "agent_stopped"
+            | "agent_exited"
+            | "inside_leg_completed" => true,
+            "loop_check" => row.data.get("intent").and_then(Value::as_str) != Some("watching"),
+            "ci_tier_wake" => {
+                self.blocker == "ci_tier"
+                    && row.data.pointer("/via").and_then(Value::as_str) != Some("durable")
+            }
+            _ => false,
+        }
+    }
+
     /// The stamps of the wake receipts this watch already has.
     pub(crate) fn wakes<'a>(&'a self, evidence: &'a [Evidence]) -> impl Iterator<Item = i64> + 'a {
         evidence
@@ -124,7 +146,7 @@ pub(crate) fn should_wake(watch: &Watch, now_ms: i64, evidence: &[Evidence]) -> 
     if now_ms < watch.expires_at_ms && !build_finished(watch, evidence) {
         return false;
     }
-    is_current_watch(watch, evidence) && watch.wakes(evidence).next().is_none()
+    watch.wakes(evidence).next().is_none() && is_current_watch(watch, evidence)
 }
 
 /// What the daemon's journal says about the host behind one claude session.
@@ -169,8 +191,9 @@ fn session_watches(watch: &Watch) -> bool {
     )
 }
 
-/// `host` is `None` for a session that runs no watcher of its own; such a
-/// watch keeps the plain bound rule.
+/// The caller passes a watch from [`current_watches`]. `host` is `None` for a
+/// session that runs no watcher of its own; such a watch keeps the plain
+/// bound rule.
 pub(crate) fn due(
     watch: &Watch,
     now_ms: i64,
@@ -180,9 +203,6 @@ pub(crate) fn due(
     let Some(host) = host else {
         return should_wake(watch, now_ms, evidence).then_some(Due::Bound);
     };
-    if !is_current_watch(watch, evidence) {
-        return None;
-    }
     let restarted = host
         .started_ms
         .filter(|at| session_watches(watch) && *at > watch.ts_ms);
@@ -305,29 +325,35 @@ fn build_finished(watch: &Watch, evidence: &[Evidence]) -> bool {
 }
 
 pub(crate) fn is_current_watch(watch: &Watch, evidence: &[Evidence]) -> bool {
-    !evidence.iter().any(|row| {
-        if !watch.owns(row) {
-            return false;
+    !evidence
+        .iter()
+        .any(|row| watch.is_before(row) && watch.owns(row) && watch.ended_by(row))
+}
+
+/// Every session's current watch: [`is_current_watch`] over all of them, with
+/// the rows grouped by owner once in place of one full scan per watch.
+fn current_watches(evidence: &[Evidence]) -> Vec<Watch> {
+    let mut by_session = HashMap::<&str, Vec<&Evidence>>::new();
+    let mut by_run = HashMap::<&str, Vec<&Evidence>>::new();
+    for row in evidence {
+        if let Some(id) = row.session_id.as_deref() {
+            by_session.entry(id).or_default().push(row);
         }
-        let is_later = (row.ts_ms, row.seq) > (watch.ts_ms, watch.seq);
-        match row.kind.as_str() {
-            WATCH_IDLE => is_later,
-            "loop_check" => {
-                is_later && row.data.get("intent").and_then(Value::as_str) != Some("watching")
-            }
-            "termination"
-            | "mission_complete"
-            | "agent_stopped"
-            | "agent_exited"
-            | "inside_leg_completed" => is_later,
-            "ci_tier_wake" => {
-                is_later
-                    && watch.blocker == "ci_tier"
-                    && row.data.pointer("/via").and_then(Value::as_str) != Some("durable")
-            }
-            _ => false,
+        if let Some(id) = row.run_id() {
+            by_run.entry(id).or_default().push(row);
         }
-    })
+    }
+    watches(evidence)
+        .into_iter()
+        .filter(|watch| {
+            !by_session
+                .get(watch.session_id.as_str())
+                .into_iter()
+                .chain(by_run.get(watch.run_id.as_str()))
+                .flatten()
+                .any(|row| watch.is_before(row) && watch.ended_by(row))
+        })
+        .collect()
 }
 
 pub(crate) fn millis_now() -> i64 {
@@ -358,9 +384,8 @@ pub(crate) fn watch_blockers(
 ) -> BTreeMap<String, String> {
     let worked = |sid: &str, at: i64| hosts.get(sid).is_some_and(|host| host.worked_since(at));
     let mut out = BTreeMap::new();
-    for watch in watches(evidence) {
+    for watch in current_watches(evidence) {
         if (!SEAT_WAIT_BLOCKERS.contains(&watch.blocker.as_str()) && watch.blocker != "ci_tier")
-            || !is_current_watch(&watch, evidence)
             // A delivered wake ends the park even before the session's next
             // loop_check row: the seat is about to work again, and a wake
             // whose session never resumes must not hold the seat either.
@@ -623,9 +648,8 @@ pub(crate) fn current_watch_bounds(
     now_ms: i64,
 ) -> Result<std::collections::HashMap<String, i64>, String> {
     let evidence = read_evidence(home, now_ms)?;
-    Ok(watches(&evidence)
+    Ok(current_watches(&evidence)
         .into_iter()
-        .filter(|watch| is_current_watch(watch, &evidence))
         .map(|watch| (watch.session_id, watch.expires_at_ms))
         .collect())
 }
@@ -633,20 +657,23 @@ pub(crate) fn current_watch_bounds(
 pub(crate) fn overdue(home: &AgentsHome) -> Result<Vec<OverdueWatch>, String> {
     let now_ms = millis_now();
     let evidence = read_evidence(home, now_ms)?;
-    let due = watches(&evidence)
+    let due = current_watches(&evidence)
         .into_iter()
-        .filter(|watch| now_ms >= watch.expires_at_ms && is_current_watch(watch, &evidence))
+        .filter(|watch| now_ms >= watch.expires_at_ms)
         .collect::<Vec<_>>();
     if due.is_empty() {
         return Ok(Vec::new());
     }
-    let claims = current_node_claims(home)?;
+    let claims = current_node_claims(
+        home,
+        &due.iter().map(|watch| watch.session_id.as_str()).collect(),
+    )?;
     let mut overdue = Vec::new();
     for watch in due {
-        let Some(node) = claims.get(&watch.session_id).cloned().unwrap_or(Ok(None))? else {
+        let Some(owned) = claims.get(&watch.session_id) else {
             continue;
         };
-        if !watch.node.is_empty() && node != watch.node {
+        if owned.is_empty() || (!watch.node.is_empty() && !owned.contains(&watch.node)) {
             continue;
         }
         overdue.push(OverdueWatch {
@@ -657,14 +684,22 @@ pub(crate) fn overdue(home: &AgentsHome) -> Result<Vec<OverdueWatch>, String> {
     Ok(overdue)
 }
 
+/// Each live session in `wanted` with its live node claims, sorted. A lead
+/// holds several at once. Every
+/// call reads the registry and the claims again, because the answer decides a
+/// wake.
 pub(crate) fn current_node_claims(
     home: &AgentsHome,
-) -> Result<std::collections::HashMap<String, Result<Option<String>, String>>, String> {
+    wanted: &HashSet<&str>,
+) -> Result<HashMap<String, Vec<String>>, String> {
+    if wanted.is_empty() {
+        return Ok(HashMap::new());
+    }
     let registry = crate::state::load_registry(&home.registry_json())
         .map_err(|error| format!("registry read failed: {error}"))?;
-    let mut sessions = std::collections::HashMap::<String, bool>::new();
+    let mut sessions = HashMap::<String, bool>::new();
     for row in &registry.entries {
-        let Some(session_id) = registry_session_id(row) else {
+        let Some(session_id) = registry_session_id(row).filter(|id| wanted.contains(id)) else {
             continue;
         };
         sessions.entry(session_id.to_string()).or_insert(!matches!(
@@ -675,63 +710,84 @@ pub(crate) fn current_node_claims(
                 | crate::AgentStatus::Orphaned
         ));
     }
-    let live_sessions: std::collections::HashSet<String> = sessions
+    let live_sessions: HashSet<String> = sessions
         .into_iter()
         .filter_map(|(session_id, live)| live.then_some(session_id))
         .collect();
     if live_sessions.is_empty() {
-        return Ok(std::collections::HashMap::new());
+        return Ok(HashMap::new());
     }
-    let records = crate::claims::list_strict(Some("node:"), None, false)
+    // Unjudged rows: a verdict costs a liveness read, so only the rows of a
+    // wanted session get one, and one witness answers for all of them.
+    let mut records = crate::claims::list_strict(Some("node:"), None, true)
         .map_err(|error| format!("node claim read failed: {error}"))?;
-    let mut owned = std::collections::HashMap::<String, Vec<String>>::new();
-    let mut errors = std::collections::HashMap::<String, String>::new();
+    records.retain(|record| {
+        let session_id = record.session_id.as_deref();
+        session_id.is_some_and(|id| live_sessions.contains(id))
+    });
+    let (witness, _answer) = crate::claim_commands::session_witness_primed_for(&records);
+    let mut owned = HashMap::<String, Vec<String>>::new();
     for record in &records {
-        let Some(session_id) = record
-            .session_id
-            .as_deref()
-            .filter(|session_id| live_sessions.contains(*session_id))
-        else {
+        let (state, _) = crate::claims::classify_with_basis_and_exclusivity(
+            record,
+            None,
+            &|pid| crate::claims::probe_pid(pid),
+            None,
+            Some(&witness),
+        );
+        if state != crate::claims::ClaimState::Live {
             continue;
-        };
-        match crate::claims::status(&record.key, None).0 {
-            crate::claims::ClaimState::Live => {
-                if let Some(node) = record.key.strip_prefix("node:") {
-                    owned
-                        .entry(session_id.to_string())
-                        .or_default()
-                        .push(node.to_string());
-                }
-            }
-            crate::claims::ClaimState::Corrupted => {
-                errors
-                    .entry(session_id.to_string())
-                    .or_insert_with(|| format!("node claim {} is unreadable", record.key));
-            }
-            crate::claims::ClaimState::Free
-            | crate::claims::ClaimState::Suspect
-            | crate::claims::ClaimState::Stale => {}
+        }
+        if let (Some(session_id), Some(node)) =
+            (&record.session_id, record.key.strip_prefix("node:"))
+        {
+            owned
+                .entry(session_id.clone())
+                .or_default()
+                .push(node.to_string());
         }
     }
-    let mut claims = std::collections::HashMap::new();
+    let mut claims = HashMap::new();
     for session_id in live_sessions {
-        if let Some(error) = errors.remove(&session_id) {
-            claims.insert(session_id, Err(error));
-            continue;
-        }
         let mut nodes = owned.remove(&session_id).unwrap_or_default();
         nodes.sort();
-        let claim = match nodes.as_slice() {
-            [node] => Ok(Some(node.clone())),
-            [] => Ok(None),
-            _ => Err(format!(
-                "session {session_id} owns multiple live node claims: {}",
-                nodes.join(", ")
-            )),
-        };
-        claims.insert(session_id, claim);
+        claims.insert(session_id, nodes);
     }
     Ok(claims)
+}
+
+/// A watch that names no node, on a session holding several live claims.
+#[derive(Debug, PartialEq)]
+pub(crate) struct AmbiguousClaims(pub(crate) Vec<String>);
+
+impl std::fmt::Display for AmbiguousClaims {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "a watch naming no node cannot pick among live node claims: {}",
+            self.0.join(", ")
+        )
+    }
+}
+
+/// The node a wake for `watch_node` may name: that node while the session
+/// still owns it live, or the session's sole live claim for a watch that
+/// named none.
+pub(crate) fn claimed_node(
+    owned: &[String],
+    watch_node: &str,
+) -> Result<Option<String>, AmbiguousClaims> {
+    if !watch_node.is_empty() {
+        return Ok(owned
+            .iter()
+            .any(|n| n == watch_node)
+            .then(|| watch_node.to_string()));
+    }
+    match owned {
+        [node] => Ok(Some(node.clone())),
+        [] => Ok(None),
+        _ => Err(AmbiguousClaims(owned.to_vec())),
+    }
 }
 
 pub(crate) fn registry_session_id(entry: &crate::state::RegistryEntry) -> Option<&str> {
@@ -796,10 +852,7 @@ pub(crate) fn run_pass_with(
     let mut runner = runner;
     let now_ms = millis_now();
     let evidence = read_evidence(home, now_ms)?;
-    let current = watches(&evidence)
-        .into_iter()
-        .filter(|watch| is_current_watch(watch, &evidence))
-        .collect::<Vec<_>>();
+    let current = current_watches(&evidence);
     if current.is_empty() {
         return Ok(());
     }
@@ -817,7 +870,12 @@ pub(crate) fn run_pass_with(
     if due.is_empty() {
         return Ok(());
     }
-    let claims = current_node_claims(home)?;
+    let claims = current_node_claims(
+        home,
+        &due.iter()
+            .flat_map(|(watch, _)| [watch.session_id.as_str(), watch.run_id.as_str()])
+            .collect(),
+    )?;
     let emitter =
         crate::events::EventEmitter::new(crate::daemon::global_events_path(home), "daemon");
     let mut failures = PassFailures::default();
@@ -825,8 +883,8 @@ pub(crate) fn run_pass_with(
         let claim = claims
             .get(&watch.session_id)
             .or_else(|| claims.get(&watch.run_id))
-            .cloned()
-            .unwrap_or(Ok(None));
+            .map_or(Ok(None), |owned| claimed_node(owned, &watch.node))
+            .map_err(|e| e.to_string());
         let node = match claim {
             Ok(Some(node)) => node,
             Ok(None) => continue,
@@ -836,9 +894,6 @@ pub(crate) fn run_pass_with(
                 continue;
             }
         };
-        if !watch.node.is_empty() && node != watch.node {
-            continue;
-        }
         let mut claimed_watch = watch.clone();
         claimed_watch.node = node;
         let (delivered, via) = match act(&claimed_watch, why, &mut runner) {
@@ -895,8 +950,13 @@ fn act(
         return Ok((false, "durable"));
     }
     let text = message_for(watch, why);
-    let (delivered, via) =
-        crate::burn_watch::wake_with_text(&watch.session_id, false, &text, "burn-watch", runner);
+    let (delivered, via) = crate::burn_watch::wake_with_text(
+        &watch.session_id,
+        false,
+        &text,
+        crate::burn_watch::SENDER,
+        runner,
+    );
     if crate::burn_watch::wake_reached(delivered, via) && (watch.blocker != "ci_tier" || delivered)
     {
         Ok((delivered, via))

@@ -13,10 +13,10 @@
 //! do-not-merge order there records the documented `pr-hold` row, so the
 //! merge door and the GitHub label hold the PR too, and the alarm carries
 //! no clock while the order stands. The status `ready` verdict answers
-//! one question only: does the merge decision list a blocker. Missing review
-//! coverage and a missing `Docs:` line are warnings there, though the merge
-//! door holds on the Docs line and review law holds on coverage. The alarm
-//! reads those warnings itself and stays quiet while one stands. `green`
+//! one question only: does the merge decision list a blocker. An unread
+//! review record and a missing `Docs:` line are warnings there, though the
+//! merge door holds on the Docs line. The alarm reads those warnings itself
+//! and stays quiet while one stands. `green`
 //! keeps an unmeasured head out, because ready stays true while CI sits
 //! queued (unmeasured CI warns, never blocks). The first clear sighting of a
 //! head starts the clock under `pr-idle/<repo>-<pr>.json`. At 2 hours mail
@@ -64,7 +64,7 @@ struct Seen {
 }
 
 /// One status-door answer for one open PR.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Read {
     pub pr: u64,
     pub head: String,
@@ -302,17 +302,13 @@ pub(crate) fn run_repo(
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
             let rest = name.strip_prefix(&prefix);
-            // The cursor file dies with the PR: a closed PR loses its
-            // consumed order, and a reopen starts fresh.
-            let pr = rest
-                .and_then(|rest| rest.strip_suffix(".json"))
-                .and_then(|n| n.parse::<u64>().ok())
-                .or_else(|| {
-                    rest.and_then(|rest| {
-                        rest.strip_suffix("-order.json")
-                            .and_then(|n| n.parse::<u64>().ok())
-                    })
-                });
+            // The cursor and the saved read die with the PR: a closed PR loses
+            // its consumed order, and a reopen starts fresh.
+            let pr = rest.and_then(|rest| {
+                ["-order.json", "-read.json", ".json"]
+                    .iter()
+                    .find_map(|suffix| rest.strip_suffix(suffix)?.parse::<u64>().ok())
+            });
             if pr.is_some_and(|pr| !open.contains(&pr)) {
                 let _ = std::fs::remove_file(entry.path());
             }
@@ -377,13 +373,11 @@ pub(crate) fn route_recipients(
 }
 
 /// The decision warnings that hold the alarm though `ready` reads true: the
-/// merge door holds the first, and review law holds the two coverage codes,
-/// which the merge door only warns on.
+/// merge door holds the first, and nobody could read the review record behind
+/// the second. A review that does not cover the head is a blocker, so it
+/// already reads not ready.
 fn warning_holds(code: &str) -> bool {
-    matches!(
-        code,
-        "docs_line_missing" | "review_coverage_uncovered" | "review_coverage_unknown"
-    )
+    matches!(code, "docs_line_missing" | "review_coverage_unknown")
 }
 
 /// The status door's verdict for one PR, or None when the door did not answer.
@@ -395,7 +389,9 @@ fn status_read(root: &Path, pr: u64) -> Option<(Read, bool)> {
         settled: bool,
     }
     let payload = json!({"cwd": root.display().to_string(), "pr": pr});
-    let (code, stdout, _) = crate::pr_status::cache::run_door("status-read", &payload);
+    let (code, stdout, _) = crate::gc_sweep::graph_snapshot::advisory(|| {
+        crate::pr_status::cache::run_door("status-read", &payload)
+    });
     if code > 3 {
         return None;
     }
@@ -403,73 +399,191 @@ fn status_read(root: &Path, pr: u64) -> Option<(Read, bool)> {
     Some((read_answer(pr, &stdout)?, settled))
 }
 
-/// The longest a settled read is reused. A CI rerun, or a hold recorded only
-/// in fno's own journal, can change a verdict without moving the PR; this
+/// The longest a settled read is reused. A CI rerun or a review recorded only
+/// in fno's own journal can change a verdict without moving the PR. This
 /// bounds how late the alarm sees it, well inside its 2 hour threshold.
-const MEMO_MAX: Duration = Duration::from_secs(3_600);
+const MEMO_MAX_MS: i64 = 3_600_000;
 
-/// The listing facts a memoized read is keyed on.
+/// The listing facts a saved read is keyed on, and the ones a hold binds by.
 #[derive(Deserialize)]
 struct Listed {
     number: u64,
     head: ListedHead,
     updated_at: String,
+    html_url: String,
+    body: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct ListedHead {
     sha: String,
+    #[serde(rename = "ref")]
+    name: String,
 }
 
-/// The last settled read of one PR, and the listing facts it was taken at.
+/// What fno itself holds a PR with. No such hold moves the PR on GitHub, so a
+/// saved read of a green PR names the holds it was taken under.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Holds {
+    /// The decision id of the live `pr-hold` row.
+    row: Option<String>,
+    /// The dispatch hold of the PR's node or an ancestor.
+    node: Option<String>,
+    /// The subject that lifts the merge freeze.
+    freeze: Option<String>,
+}
+
+/// The holds on one listed PR now. `None` when a source does not answer: a
+/// saved read is not reused on an unknown hold.
+fn holds_on(home: &AgentsHome, root: &Path, slug: &str, listed: &Listed) -> Option<Holds> {
+    use crate::authorized_merge::{PrFacts, ProbeOutcome};
+    let row = hold_row(slug, listed.number)?;
+    let facts = PrFacts {
+        number: listed.number,
+        head_sha: listed.head.sha.clone(),
+        head_ref: listed.head.name.clone(),
+        url: listed.html_url.clone(),
+        body: Some(listed.body.clone().unwrap_or_default()),
+        state: "OPEN".into(),
+        ..PrFacts::default()
+    };
+    let probe = crate::gc_sweep::graph_snapshot::advisory(|| {
+        crate::gate_probes::dispatch_hold_read(root, &facts)
+    });
+    let node = match probe {
+        ProbeOutcome::Clear => None,
+        ProbeOutcome::Refused(reason) => Some(reason),
+        ProbeOutcome::Inconclusive(_) => return None,
+    };
+    let freeze = if crate::merge_freeze::lifted(home, listed.number, Some(slug)) {
+        None
+    } else {
+        Some(crate::merge_freeze::lift_name(
+            home,
+            listed.number,
+            Some(slug),
+        )?)
+    };
+    Some(Holds { row, node, freeze })
+}
+
+/// The last settled read of one PR and the facts it was taken at. It lives on
+/// disk beside the clock, so a daemon restart does not read every green PR in
+/// full again.
+#[derive(Serialize, Deserialize)]
 struct Memo {
     head: String,
     updated_at: String,
-    at: Instant,
+    at_ms: i64,
+    holds: Option<Holds>,
     read: Read,
 }
 
-static MEMO: std::sync::OnceLock<Mutex<HashMap<(String, u64), Memo>>> = std::sync::OnceLock::new();
+impl Memo {
+    /// Whether this read still answers for the listed PR. The holds are asked
+    /// last, and only for a green PR: no hold can make another one alarm.
+    fn answers(&self, listed: &Listed, now: i64, holds: impl Fn() -> Option<Holds>) -> bool {
+        self.head == listed.head.sha
+            && self.updated_at == listed.updated_at
+            && (0..MEMO_MAX_MS).contains(&now.saturating_sub(self.at_ms))
+            && (!self.read.green || holds().is_some_and(|held| self.holds.as_ref() == Some(&held)))
+    }
+}
+
+fn memo_file(home: &AgentsHome, slug: &str, pr: u64) -> PathBuf {
+    dir(home).join(format!("{}-{pr}-read.json", stem(slug)))
+}
+
+/// A PR that is not green cannot alarm: its read only drops the clock. So the
+/// full read, which builds the whole merge preview, runs for a green PR alone.
+fn read_past_ci(
+    pr: u64,
+    ci: crate::pr_status::cache::CiRead,
+    full: impl FnOnce() -> Option<(Read, bool)>,
+) -> Option<(Read, bool)> {
+    if ci.verdict == "green" {
+        return full();
+    }
+    let read = Read {
+        pr,
+        head: ci.head,
+        ready: false,
+        green: false,
+        held: false,
+    };
+    Some((read, ci.settled))
+}
 
 /// The status read the alarm clocks, reused while the PR is unchanged. Each
 /// door read walks the whole merge decision, and every pass re-read every open
 /// PR whose cache row had long expired: most of the daemon's idle CPU. A push,
 /// review, comment, label or body edit moves `updated_at` in the listing the
 /// pass already holds, so only an unsettled or changed PR reads again.
-fn memo_read(slug: &str, root: &Path, pr: u64, listed: Option<&(String, String)>) -> Option<Read> {
-    let key = (slug.to_string(), pr);
-    let memo = MEMO.get_or_init(Default::default);
-    if let Some((head, updated_at)) = listed.filter(|(_, updated_at)| !updated_at.is_empty()) {
-        if let Ok(map) = memo.lock() {
-            if let Some(hit) = map.get(&key) {
-                if hit.head == *head && hit.updated_at == *updated_at && hit.at.elapsed() < MEMO_MAX
-                {
-                    return Some(hit.read.clone());
-                }
-            }
+fn memo_read(
+    home: &AgentsHome,
+    now: i64,
+    slug: &str,
+    root: &Path,
+    pr: u64,
+    listed: Option<&Listed>,
+) -> Option<Read> {
+    memo_read_with(
+        &memo_file(home, slug, pr),
+        now,
+        listed.filter(|listed| !listed.updated_at.is_empty()),
+        |listed| holds_on(home, root, slug, listed),
+        || {
+            let ci = crate::pr_status::cache::ci_read(root, slug, pr, None)?;
+            read_past_ci(pr, ci, || status_read(root, pr))
+        },
+    )
+}
+
+/// [`memo_read`] over an injected hold read and door read. A file that does not
+/// parse is no saved read.
+fn memo_read_with(
+    path: &Path,
+    now: i64,
+    listed: Option<&Listed>,
+    holds: impl Fn(&Listed) -> Option<Holds>,
+    fresh: impl FnOnce() -> Option<(Read, bool)>,
+) -> Option<Read> {
+    let saved = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Memo>(&bytes).ok());
+    if let (Some(memo), Some(listed)) = (saved, listed) {
+        if memo.answers(listed, now, || holds(listed)) {
+            return Some(memo.read);
         }
     }
-    let (read, settled) = status_read(root, pr)?;
-    if let Ok(mut map) = memo.lock() {
-        match listed {
-            Some((head, updated_at)) if settled && read.head == *head => {
-                if map.len() >= 1_000 {
-                    map.clear();
-                }
-                map.insert(
-                    key,
-                    Memo {
-                        head: head.clone(),
-                        updated_at: updated_at.clone(),
-                        at: Instant::now(),
-                        read: read.clone(),
-                    },
-                );
-            }
-            _ => {
-                map.remove(&key);
-            }
-        }
+    // The holds are read before the door: a hold set between the two then
+    // differs from the saved one, and the next pass reads again.
+    let held = listed.and_then(&holds);
+    let (read, settled) = fresh()?;
+    let keep = listed.filter(|listed| {
+        settled && read.head == listed.head.sha && (!read.green || held.is_some())
+    });
+    let stored = match keep {
+        Some(listed) => state::write_json_atomic(
+            path,
+            &Memo {
+                head: listed.head.sha.clone(),
+                updated_at: listed.updated_at.clone(),
+                at_ms: now,
+                holds: held,
+                read: read.clone(),
+            },
+        ),
+        None => match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        },
+    };
+    if let Err(e) = stored {
+        eprintln!(
+            "pr-idle: PR {}: the saved read did not change: {e}",
+            read.pr
+        );
     }
     Some(read)
 }
@@ -729,17 +843,24 @@ fn newest_order_id(pages: Vec<Value>) -> Option<i64> {
         .max()
 }
 
-/// Whether a live hold row already stands for this PR, so the sight consumes
-/// a fresh order without recording a duplicate. The read rides the decisions
-/// cache in process; any unreadable arm reads as live, the fail-closed
-/// direction a notification system owes its readers.
-fn live_hold_row(slug: &str, pr: u64) -> bool {
+/// The decision id of the hold row that stands for this PR, and `None` when the
+/// decision store does not answer. The read rides the decisions cache in
+/// process.
+fn hold_row(slug: &str, pr: u64) -> Option<Option<String>> {
     let args = crate::pr_admission::hold_read_args(slug, pr);
-    let bytes = match crate::backlog::decisions_cache::payload(&args) {
-        Some(crate::backlog::decisions_cache::Answer::Bytes(bytes)) => Some(bytes),
+    match crate::backlog::decisions_cache::payload(&args) {
+        Some(crate::backlog::decisions_cache::Answer::Bytes(bytes)) => {
+            crate::pr_admission::held(Some(&bytes)).ok()
+        }
         _ => None,
-    };
-    crate::pr_admission::held(bytes.as_deref()).map_or(true, |hold| hold.is_some())
+    }
+}
+
+/// Whether a live hold row already stands for this PR, so the sight consumes
+/// a fresh order without recording a duplicate. An unreadable store reads as
+/// live, the fail-closed direction a notification system owes its readers.
+fn live_hold_row(slug: &str, pr: u64) -> bool {
+    hold_row(slug, pr).is_none_or(|hold| hold.is_some())
 }
 
 /// Record the documented pr-hold row for one sighted order, through the
@@ -755,7 +876,7 @@ fn record_comment_hold(
 ) -> Option<String> {
     let argv: Vec<String> = [
         "fno",
-        "backlog",
+        "inbox",
         "decide",
         &format!("pr-hold:{slug}#{pr}"),
         &format!(
@@ -809,10 +930,10 @@ pub(crate) fn run_pass(home: &AgentsHome, now: i64) -> Result<(), String> {
                 continue;
             }
         };
-        let listed: HashMap<u64, (String, String)> = pulls
+        let listed: HashMap<u64, Listed> = pulls
             .iter()
             .filter_map(|row| Listed::deserialize(row).ok())
-            .map(|l| (l.number, (l.head.sha, l.updated_at)))
+            .map(|listed| (listed.number, listed))
             .collect();
         // A draft is not open for merging, and neither is a PR whose body
         // names a merge hold: leaving either out of the set drops its clock,
@@ -835,7 +956,7 @@ pub(crate) fn run_pass(home: &AgentsHome, now: i64) -> Result<(), String> {
         );
         let reads: Vec<Read> = open
             .iter()
-            .filter_map(|pr| memo_read(&slug, root, *pr, listed.get(pr)))
+            .filter_map(|pr| memo_read(home, now, &slug, root, *pr, listed.get(pr)))
             .collect();
         // The comment sight, gathered only for the reads the alarm would
         // clock: the newest order-bearing comment id through the etag door

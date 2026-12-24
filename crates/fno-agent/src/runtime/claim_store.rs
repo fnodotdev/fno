@@ -459,7 +459,6 @@ fn retire_directory(dir: &Path) -> Result<Option<PathBuf>, String> {
         ));
     }
     let backup = parent.join("backups/claims-table");
-    std::fs::create_dir_all(&backup).map_err(|e| e.to_string())?;
     if metadata.is_none() {
         if let Some((temporary, source)) = interrupted_handoff(&backup)? {
             // A crash fell between retiring the directory and publishing the
@@ -476,6 +475,7 @@ fn retire_directory(dir: &Path) -> Result<Option<PathBuf>, String> {
         // existing root.
         return Ok(None);
     }
+    std::fs::create_dir_all(&backup).map_err(|e| e.to_string())?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())?
@@ -537,6 +537,11 @@ fn retire_directory(dir: &Path) -> Result<Option<PathBuf>, String> {
 }
 
 fn interrupted_handoff(backup: &Path) -> Result<Option<(PathBuf, PathBuf)>, String> {
+    // No backup folder means no handoff was cut short. Making one to look in
+    // needs a write at the state root, which a sandboxed worker lacks.
+    if !backup.is_dir() {
+        return Ok(None);
+    }
     for entry in std::fs::read_dir(backup).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
         if !path
@@ -867,7 +872,7 @@ pub(crate) fn records_in(
         return Ok(records);
     }
     // One primed witness for the whole scan: a per-row verdict paid one cold
-    // `fno agent truth` interpreter per unresolved session, in series, and a
+    // `fno agent fleet truth` interpreter per unresolved session, in series, and a
     // loaded host stretched a lead check-in past half an hour on 11 rows.
     let (witness, _answer) = crate::claim_commands::session_witness_primed_for(&records);
     Ok(records

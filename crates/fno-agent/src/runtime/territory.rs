@@ -8,7 +8,7 @@
 //! team list from the registry cache, the workspace project map, the
 //! mission's root project from the graph, and the `active_backlog` config
 //! block. Python reads the territory receipt only
-//! through `fno config active-backlog*`, which prints this module's output.
+//! through `fno backlog active*`, which prints this module's output.
 //!
 //! Fail-closed shape: an unreadable source is `TerritoryUnknown` naming the
 //! source, never an empty territory list and never a silently-drained scope.
@@ -933,7 +933,7 @@ pub(crate) fn graph_entries(config_cwd: &Path) -> Result<Vec<Value>, TerritoryUn
     type Projection = (Weak<Vec<Value>>, Arc<Vec<Value>>);
     static PROJECTED: Mutex<Option<Projection>> = Mutex::new(None);
     let path = graph_json_path(config_cwd);
-    if crate::runtime::arm_pass::current_lane().is_none() {
+    if !crate::gc_sweep::graph_snapshot::background() {
         return CLI.get_or_read(crate::gc_sweep::graph_snapshot::token(&path, &[]), || {
             read_territory_rows(&path)
         });
@@ -1089,7 +1089,7 @@ pub fn run_territory_rows(args: &[String]) -> i32 {
 /// `fno-agent active-backlog-receipt`: the drain reading as JSON on stdout,
 /// the object shape (`targets`/`missions`/`skip_reason`). Exit 1 with
 /// the reason on stderr when a source is unreadable - `unknown` must never
-/// print as an empty list. Invoked by the `fno config active-backlog`
+/// print as an empty list. Invoked by the `fno backlog active`
 /// passthrough and rank's dispatcher note.
 pub fn run_active_backlog_receipt(args: &[String]) -> i32 {
     // The status-fanout target resolver nests here as an argv op

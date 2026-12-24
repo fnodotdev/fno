@@ -13,6 +13,7 @@
 
 use crate::graph_store::BoundedLock;
 use crate::org_board::queues::parse_lane;
+use crate::question_clear::Caveat;
 use serde_json::{json, Value};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -268,7 +269,11 @@ const STYLE_EXCEPTION: &str = "operator answer verbatim: quoted decision text, n
 /// produced whenever no session resolved.
 const DELIVERY_SENDER: &str = "fno/questions";
 
-const CLEAR_USAGE: &str = "usage: fno inbox outstanding clear <qid>... [--answer <text>] [--authority <source>] [--quote <words>] [--origin <origin>] [--expiry node|pr|date:<when>|never] [--supersedes d-x|D<n>] [--keep d-x|D<n>]...\n       fno inbox outstanding clear <qid>... --duplicate-of <qid>\n       fno inbox outstanding clear <qid>... --expired --evidence \"<what you checked>\"\nThe last two withdraw a question with no answer: its asker, the user, or a lead whose scope holds its node.";
+/// The caller replays an answer from a page or a `db/` row, so the decision
+/// records as unproven. A clear without the flag answers in its own process.
+pub(crate) const UNPROVEN_FLAG: &str = "--unproven";
+
+const CLEAR_USAGE: &str = "usage: fno inbox outstanding clear <qid>... [--answer <text>] [--unproven] [--authority <source>] [--quote <words>] [--origin <origin>] [--expiry node|pr|date:<when>|never] [--supersedes d-x|D<n>] [--keep d-x|D<n>]...\n       fno inbox outstanding clear <qid>... --duplicate-of <qid>\n       fno inbox outstanding clear <qid>... --expired --evidence \"<what you checked>\"\nThe last two withdraw a question with no answer: its asker, the user, or a lead whose scope holds its node.";
 
 /// The withdrawal the flags state, or the line that refuses them. A
 /// withdrawal never rides with an answer.
@@ -306,6 +311,7 @@ pub(crate) fn run_clear_cmd(args: &[String]) -> i32 {
     let mut supersedes: Option<String> = None;
     let mut keep: Vec<String> = Vec::new();
     let (mut duplicate_of, mut expired, mut evidence) = (None, false, None);
+    let mut proven = true;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -344,6 +350,7 @@ pub(crate) fn run_clear_cmd(args: &[String]) -> i32 {
                 }
             },
             "--expired" => expired = true,
+            UNPROVEN_FLAG => proven = false,
             flag @ ("--duplicate-of" | "--evidence") => match args.get(index + 1) {
                 Some(value) => {
                     let slot = if flag == "--evidence" {
@@ -527,6 +534,7 @@ pub(crate) fn run_clear_cmd(args: &[String]) -> i32 {
         ground,
         caller: None,
         home: Some(home.clone()),
+        proven,
         journal_path: crate::paths::events_path(&cwd),
         index_path: crate::provider_cap::questions_path(&home),
         decisions_path: crate::decision_index::default_state_path("decisions.jsonl"),
@@ -558,6 +566,7 @@ pub(crate) fn deliver(delivery: &crate::question_clear::Delivery, answer: &str) 
             delivery.session_id.as_deref(),
             &delivery.decision_id,
             answer,
+            delivery.caveat,
         ),
     }
 }
@@ -657,6 +666,7 @@ fn deliver_answer(
     session_id: Option<&str>,
     decision_id: &str,
     answer: &str,
+    caveat: Option<Caveat>,
 ) -> String {
     // Every message names the question and its decision by their sequential
     // numbers; the hashes stay input forms.
@@ -666,7 +676,7 @@ fn deliver_answer(
     } else {
         crate::numbers::display(decision_id)
     };
-    let recovery = format!("Decision {did}; recover it via: fno backlog decisions");
+    let recovery = format!("Decision {did}; recover it via: fno inbox decisions");
     if asker.is_empty() {
         return format!(
             "outstanding: {shown} answered; no asker on record (lead escalation), nobody to wake. {recovery}"
@@ -711,8 +721,12 @@ fn deliver_answer(
     } else {
         "--steer"
     };
-    let body = format!("Answer to your question {shown} \"{question}\": {answer}.");
-    let argv = vec![
+    let mut body = format!("Answer to your question {shown} \"{question}\": {answer}.");
+    if let Some(caveat) = caveat {
+        body.push(' ');
+        body.push_str(caveat.note());
+    }
+    let mut argv = vec![
         crate::mail_cli::send_raw::agents_binary(),
         "mail".to_string(),
         "send".to_string(),
@@ -720,16 +734,18 @@ fn deliver_answer(
         body,
         "--style-exception".to_string(),
         STYLE_EXCEPTION.to_string(),
-        "--origin".to_string(),
-        "operator".to_string(),
         "--from-name".to_string(),
         DELIVERY_SENDER.to_string(),
         transport.to_string(),
     ];
+    // The operator origin tells the asker the user spoke.
+    if caveat != Some(Caveat::Unproven) {
+        argv.extend(["--origin".to_string(), "operator".to_string()]);
+    }
     let (code, detail) = mail_send_captured(&argv);
     if code != 0 {
         return format!(
-            "outstanding: {shown} answered; delivery failed ({detail}). Retry: fno agent mail send {full_id} \"<the answer>\" --style-exception \"operator answer verbatim\""
+            "outstanding: {shown} answered; delivery failed ({detail}). Retry: fno mail send {full_id} \"<the answer>\" --style-exception \"operator answer verbatim\""
         );
     }
     // The send is accepted by some lane, so the answer reaches the asker
@@ -1265,7 +1281,7 @@ fn mine_list_at(path: &std::path::Path, as_json: bool) -> i32 {
 fn live_law_rows() -> Vec<crate::law_match::LawRow> {
     let argv = vec![
         crate::mail_cli::send_raw::agents_binary(),
-        "backlog".to_string(),
+        "inbox".to_string(),
         "decisions".to_string(),
         "--lane".to_string(),
         "law".to_string(),
@@ -1711,9 +1727,17 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
     let permission_ask = subject
         .as_deref()
         .is_some_and(|s| s.contains(crate::thread_permission::SUBJECT_MARK));
+    let parsed = crate::escalation::parse(&text);
+    // Nobody is told of a blocker with no live lead: the daemon hands it to
+    // the next one.
+    let leads_only = crate::question_ladder::is_machine_blocker(
+        subject.as_deref(),
+        parsed.class.trim(),
+        !options.is_empty() || !parsed.options.is_empty(),
+    );
     let laddered = !template && !permission_ask && crate::question_ladder::ladder_on(&cwd);
     let placed = laddered.then(|| {
-        let class = crate::question_ladder::class_word(&crate::escalation::parse(&text).class);
+        let class = crate::question_ladder::class_word(&parsed.class);
         let session = ident.session_id.as_deref();
         crate::question_ladder::place_class(&cwd, node.as_deref(), session, class)
     });
@@ -1785,7 +1809,11 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
     let ask_scope: String = if node_scope.as_deref() == Some("ask") {
         "audience?".to_string()
     } else {
-        match crate::backlog::audience::parse_audience(node_scope.as_deref(), &project_id) {
+        match crate::backlog::audience::parse_audience_flag(
+            node_scope.as_deref(),
+            &project_id,
+            "--audience",
+        ) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("ask: refused. {}. Nothing was asked.", e.0);
@@ -1859,7 +1887,7 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
         // board: raise it through the notify table (mux clients first, then
         // the OS toast). A lead-rung ask woke its holder above, and stays
         // off the user's board unless the climb brings it there.
-        if crate::question_ladder::rung_is_user(answer.rung.as_ref()) {
+        if !leads_only && crate::question_ladder::rung_is_user(answer.rung.as_ref()) {
             let mut title = format!("Question {}", crate::numbers::display(qid));
             if let Some(s) = request.subject.as_deref().filter(|s| !s.is_empty()) {
                 title.push_str(": ");

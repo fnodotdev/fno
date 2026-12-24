@@ -454,7 +454,7 @@ fn shell_fno(argv: &[&str], what: &str, secs: u64) -> Option<Vec<u8>> {
 fn claim_state(node: &str, task: &str) -> (Option<bool>, String) {
     let key = format!("task:{node}:{task}");
     let Some(out) = shell_fno(
-        &["agents", "claim", "status", &key, "--json"],
+        &["agent", "claim", "status", &key, "--json"],
         &format!("task claim read for {node}/{task}"),
         15,
     ) else {
@@ -915,10 +915,73 @@ fn run_constraints() -> i32 {
     0
 }
 
+fn run_start(args: &[String]) -> i32 {
+    let (Ok(Some(state)), Ok(Some(wave))) = (flag(args, "--state"), flag(args, "--wave")) else {
+        eprintln!("wave start requires --state <STATE.md> --wave <positive integer> [--node <id>]");
+        return 2;
+    };
+    let Ok(wave) = wave.parse::<u64>() else {
+        return 2;
+    };
+    if wave == 0 {
+        return 2;
+    }
+    let node = match flag(args, "--node") {
+        Ok(node) => node,
+        Err(error) => {
+            eprintln!("{error}");
+            return 2;
+        }
+    };
+    let path = Path::new(state);
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => {
+            eprintln!("wave start: {error}");
+            return 1;
+        }
+    };
+    let updated = stamp_state_wave(&text, wave);
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Err(error) = std::fs::create_dir_all(parent) {
+            eprintln!("wave start: {error}");
+            return 1;
+        }
+    }
+    if let Err(error) = std::fs::write(path, updated) {
+        eprintln!("wave start: {error}");
+        return 1;
+    }
+    if let Some(node) = node.filter(|n| !n.is_empty()) {
+        return crate::backlog::patch::run_update(&[
+            node.to_string(),
+            "--set".into(),
+            format!("current_wave={wave}"),
+        ]);
+    }
+    0
+}
+
+fn stamp_state_wave(text: &str, wave: u64) -> String {
+    if let Some(rest) = text.strip_prefix("---\n") {
+        if let Some((header, body)) = rest.split_once("\n---\n") {
+            let header = header
+                .lines()
+                .filter(|line| !line.starts_with("current_wave:"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            return format!("---\n{header}\ncurrent_wave: {wave}\n---\n{body}");
+        }
+    }
+    format!("---\ncurrent_wave: {wave}\n---\n{text}")
+}
+
 /// `Some(exit)` when `command` is one of this module's leaves.
 pub(crate) fn dispatch(command: &str, rest: &[String]) -> Option<i32> {
     match command {
         "ready" => Some(run_ready(rest)),
+        "start" => Some(run_start(rest)),
         "emit-boundary" => Some(run_emit_boundary(rest)),
         "product-gate" => Some(run_product_gate(rest)),
         "constraints" => Some(run_constraints()),

@@ -251,7 +251,7 @@ function waiting(model) {
 const PLAN_GLYPH = {in_progress: "▶", ready: "□", blocked: "■", in_review: "◐"};
 const PLAN_HUE = {in_progress: "green", blocked: "red", in_review: "yellow"};
 const planState = (p) => p.status === "in_progress" ? (p.holder ? "running " + p.holder : "running") : String(p.status || "no status").replace(/_/g, " ");
-const waveCell = (n) => !n ? "no waves" : n === 1 ? "1 wave" : n + " waves";
+const waveCell = (n, current) => n && current > 0 && current <= n ? `wave ${current}/${n}` : !n ? "no waves" : n === 1 ? "1 wave" : n + " waves";
 function planOpen(p) {
   const href = p.plan_uri && p.plan_uri.startsWith("obsidian://") ? p.plan_uri : p.plan_file && p.plan_file.startsWith("file://") ? p.plan_file : null;
   if (!href) return null;
@@ -276,7 +276,7 @@ function planning(model) {
   for (const p of rows) {
     const r = el("div", "plan"), head = el("div", "phead"), g = el("span", "pg", PLAN_GLYPH[p.status] || "◌");
     g.style.color = "var(--" + (PLAN_HUE[p.status] || "overlay1") + ")";
-    head.append(g, el("span", null, p.id), el("span", "pstate", planState(p)), el("span", null, waveCell(p.waves)));
+    head.append(g, el("span", null, p.id), el("span", "pstate", planState(p)), el("span", null, waveCell(p.waves, p.current_wave)));
     const open = planOpen(p);
     if (open) head.append(open);
     r.append(head, el("div", "ptitle", p.title || "untitled"));
@@ -908,8 +908,8 @@ const token = window.fnoToken ? window.fnoToken() : "";
 const url = (nav ? nav.dataset.base : "./") + "hq/model.json?t=" + encodeURIComponent(token);
 const decUrl = (nav ? nav.dataset.base : "./") + "hq/decisions.json?t=" + encodeURIComponent(token);
 let decRows = [], decReviewed = new Set();
-const decName = (r) => r.decided_by_name || (r.decided_by && !/^[0-9a-f-]+$/.test(r.decided_by) ? r.decided_by : decWho(r));
-const decWho = (r) => ["chat_attested", "operator"].includes(r.authority_source) ? "user" : r.authority_source ? "agent" : "?";
+const decName = (r) => r.proof === "unproven" ? r.proof : (r.decided_by_name || (r.decided_by && !/^[0-9a-f-]+$/.test(r.decided_by) ? r.decided_by : decWho(r))) + (r.proof ? " (" + r.proof + ")" : "");
+const decWho = (r) => ["chat_attested", "operator"].includes(r.authority_source) ? "user" : r.authority_source && r.authority_source !== "unproven" ? "agent" : "?";
 function decSelect(id, label, values) {
   const s = document.getElementById(id);
   s.replaceChildren(...["all " + label, ...values].map((v, i) => { const o = el("option", null, v); o.value = i ? v : ""; return o; }));

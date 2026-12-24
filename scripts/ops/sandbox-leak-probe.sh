@@ -149,7 +149,7 @@ check_mux() {
 # Check 6: fno's claude roster reader lists no live rows under the env.
 check_roster() {
     local rows
-    rows="$(fno agent status --json 2>/dev/null | sed -n '/^{/,$p' | python3 -c '
+    rows="$(fno agent session status --json 2>/dev/null | sed -n '/^{/,$p' | python3 -c '
 import json, sys
 try:
     data = json.load(sys.stdin)
@@ -247,7 +247,8 @@ main() {
     # STATE_DIR names the default state root; the sandbox registry lives
     # under it. Sourced before the sandbox env exists, so the read is the
     # real one.
-    stub="$("$FNO_BIN" config paths shell-stub)"
+    # retired-ok: fallback supports the preceding binary release
+    stub="$("$FNO_BIN" config doctor --paths shell-stub 2>/dev/null || "$FNO_BIN" config paths shell-stub)"
     [[ -n "$stub" && -f "$stub" ]] && source "$stub"
     : "${STATE_DIR:?sandbox-leak-probe: STATE_DIR did not resolve}"
     MARKER="fno-sandbox-probe-$(date +%s)"

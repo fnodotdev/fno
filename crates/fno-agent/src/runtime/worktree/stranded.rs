@@ -4,15 +4,14 @@
 //! acts. Characterized by the `stranded_classify_*`, `resolve_node_*`,
 //! `sweep_*` and `apply_*` goldens.
 
+use super::heads::Heads;
 use super::{git_bounded, git_out, sorted_json};
 use crate::AgentStatus;
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 const FETCH_TIMEOUT_SECS: u64 = 15;
-/// Matches `pr_push::PUSH_TIMEOUT`: the push runs the repo pre-push hook.
-const PUSH_TIMEOUT_SECS: u64 = 300;
 const QUIET_TERMINAL_STATUSES: [&str; 2] = ["superseded", "deferred"];
 
 /// The class vocabulary. CLEAN and the quiet classes are informational;
@@ -207,78 +206,43 @@ fn state_file_arm(path: &str, rows: &[Value]) -> Option<(String, Value)> {
 
 // --- the sweep driver -------------------------------------------------------
 
-static REMOTE_REFS_FRESH: AtomicBool = AtomicBool::new(false);
-static REMOTE_REFS_STALE: AtomicBool = AtomicBool::new(false);
-
-/// (count, ok); ok false means the read itself is untrustworthy. FAIL TOWARD
-/// KEEP: only a literal 0 says "nothing unique"; a failed fetch caches too.
-fn wt_unpushed_count(path: &str) -> (i64, bool) {
-    if path.is_empty() || !Path::new(path).is_dir() {
-        return (1, false);
-    }
-    if !REMOTE_REFS_FRESH.load(Ordering::SeqCst) {
-        if REMOTE_REFS_STALE.load(Ordering::SeqCst) {
-            return (1, false);
-        }
-        let fetch = git_bounded(
-            Path::new(path),
-            &["fetch", "--all", "--prune"],
-            FETCH_TIMEOUT_SECS,
-        );
-        let ok = fetch.map(|o| o.status.success()).unwrap_or(false);
-        if !ok {
-            REMOTE_REFS_STALE.store(true, Ordering::SeqCst);
-            return (1, false);
-        }
-        REMOTE_REFS_FRESH.store(true, Ordering::SeqCst);
-    }
-    let rev = git_out(
-        Path::new(path),
-        &["rev-list", "--count", "HEAD", "--not", "--remotes"],
-    );
-    match rev {
-        Some(out) if out.status.success() => {
-            let text = String::from_utf8_lossy(&out.stdout);
-            match text.trim().parse::<i64>() {
-                Ok(n) => (n, true),
-                Err(_) => (1, false),
-            }
-        }
-        _ => (1, false),
-    }
+/// What git answers about every worktree of a repo.
+struct GitFacts {
+    heads: Heads,
+    /// Commits on no remote, by worktree path. An absent path is an
+    /// untrustworthy read. FAIL TOWARD KEEP: only a literal 0 says "nothing
+    /// unique", so after a failed fetch every path is absent.
+    unpushed: HashMap<String, i64>,
+    /// The branches `origin` has; None when the read failed.
+    on_origin: Option<HashSet<String>>,
 }
 
-/// Some(true/false) resolving/absent; None when the probe itself fails.
-fn has_remote(branch: Option<&str>, path: &str) -> Option<bool> {
-    let branch = branch?;
-    let out = git_out(
-        Path::new(path),
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("refs/remotes/origin/{branch}"),
-        ],
-    )?;
-    match out.status.code() {
-        Some(0) => Some(true),
-        Some(1) => Some(false),
-        _ => None,
-    }
-}
-
-/// git log -1 --format=%cr stripped, or "unknown".
-fn commit_age(path: &str) -> String {
-    match git_out(Path::new(path), &["log", "-1", "--format=%cr"]) {
-        Some(out) if out.status.success() => {
-            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if text.is_empty() {
-                "unknown".to_string()
-            } else {
-                text
-            }
-        }
-        _ => "unknown".to_string(),
+fn git_facts(repo: &Path, listing: &str) -> GitFacts {
+    let fetched = git_bounded(repo, &["fetch", "--all", "--prune"], FETCH_TIMEOUT_SECS)
+        .is_some_and(|out| out.status.success());
+    let heads = Heads::read(repo, listing);
+    let unpushed = if fetched {
+        heads.beyond(repo, "--remotes")
+    } else {
+        HashMap::new()
+    };
+    let refs = [
+        "for-each-ref",
+        "--format=%(refname:lstrip=3)",
+        "refs/remotes/origin/",
+    ];
+    let on_origin = git_out(repo, &refs)
+        .filter(|out| out.status.success())
+        .map(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::to_string)
+                .collect()
+        });
+    GitFacts {
+        heads,
+        unpushed,
+        on_origin,
     }
 }
 
@@ -303,11 +267,31 @@ pub fn sweep(repo: &Path) -> Vec<Row> {
         Err(_) => graph_ok = false,
     }
     let (join_map, registry_ok) = super::status::registry_join();
-    sweep_over(worktrees, entries, graph_ok, join_map, registry_ok)
+    let facts = git_facts(repo, &listing);
+    sweep_over(worktrees, &facts, entries, graph_ok, join_map, registry_ok)
+}
+
+/// A worker is not stranded while it holds its node. Its registry row can keep
+/// the folder it was launched in, so the join on the worktree's folder misses
+/// it, and its node carries no PR number until one is recorded.
+fn live_when_held(mut row: Row, held: impl Fn(&str) -> bool) -> Row {
+    if row.klass == STRANDED && row.node.as_deref().is_some_and(held) {
+        row.klass = LIVE.to_string();
+        row.facts.insert("live".to_string(), Value::Bool(true));
+    }
+    row
+}
+
+/// A claim that cannot be read counts as held: the sweep never acts on a guess.
+fn node_is_held(node: &str) -> bool {
+    use crate::claims::ClaimState::{Free, Stale};
+    let (state, _) = crate::claims::status(&format!("node:{node}"), None);
+    !matches!(state, Free | Stale)
 }
 
 fn sweep_over(
     worktrees: Vec<(Option<String>, String)>,
+    facts: &GitFacts,
     entries: Vec<Value>,
     graph_ok: bool,
     join_map: super::status::JoinMap,
@@ -315,9 +299,16 @@ fn sweep_over(
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     for (branch, path) in worktrees {
-        let (unpushed, unpushed_ok) = wt_unpushed_count(&path);
-        let remote = has_remote(branch.as_deref(), &path);
-        let age = commit_age(&path);
+        // A folder that is gone answers nothing, though git still lists it.
+        let exists = Path::new(&path).is_dir();
+        let counted = facts.unpushed.get(&path).filter(|_| exists);
+        let (unpushed, unpushed_ok) = counted.map_or((1, false), |n| (*n, true));
+        let on_origin = facts.on_origin.as_ref().filter(|_| exists);
+        let remote = branch
+            .as_deref()
+            .and_then(|b| on_origin.map(|names| names.contains(b)));
+        let age = facts.heads.age(&path).filter(|_| exists);
+        let age = age.unwrap_or("unknown").to_string();
         let Some((node_id, node_entry)) = resolve_node_id(&path, branch.as_deref(), &entries)
         else {
             let registry_status = join_map.get(&path).map(|(_, s)| s.clone());
@@ -351,7 +342,7 @@ fn sweep_over(
             &age,
             remote,
         );
-        rows.push(row);
+        rows.push(live_when_held(row, node_is_held));
     }
     rows
 }
@@ -381,64 +372,62 @@ fn emit_sweep_event(row: &Row, sha: Option<&str>, acts: Vec<String>) -> bool {
     crate::event_store::append_envelope(&journal, &envelope.to_string(), None).is_ok()
 }
 
-pub fn act_on_stranded(row: &Row) -> Value {
-    let path = row.facts.get("path").and_then(Value::as_str).unwrap_or("");
-    let branch = row.facts.get("branch").and_then(Value::as_str);
-    let node = row.node.clone().unwrap_or_default();
-    let sha = git_out(Path::new(path), &["rev-parse", "HEAD"])
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
-    let (push_branch, push) = match branch {
-        Some(br) => (
-            br.to_string(),
-            git_bounded(
-                Path::new(path),
-                &["push", "-u", "origin", br],
-                PUSH_TIMEOUT_SECS,
-            ),
-        ),
-        None => {
-            let recovered = format!("recovered/{node}");
-            (
-                recovered.clone(),
-                git_bounded(
-                    Path::new(path),
-                    &["push", "origin", &format!("HEAD:refs/heads/{recovered}")],
-                    PUSH_TIMEOUT_SECS,
-                ),
-            )
-        }
+/// Keep a stranded head under a local ref, and nowhere else: a push would
+/// publish work that nobody has read. The commit hook writes the same ref, so
+/// most heads need nothing. A ref that holds other work is never moved: this
+/// head then gets a ref with its short sha. Gives the ref, and whether this
+/// call wrote it.
+fn keep_local_ref(dir: &Path, sha: &str) -> Option<(String, bool)> {
+    let git = |args: &[&str]| git_out(dir, args).filter(|out| out.status.success());
+    let write = |reference: &str, old: &str| {
+        let no_hooks = ["-c", crate::git_paths::NO_HOOKS];
+        git(&[no_hooks.as_slice(), &["update-ref", reference, sha, old]].concat())
     };
-    let push_ok = push.as_ref().map(|o| o.status.success()).unwrap_or(false);
-    let detail = push
-        .map(|o| {
-            let text = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            text.chars().take(500).collect::<String>()
-        })
-        .unwrap_or_default();
-    let acts = vec![json!({
-        "act": "push",
-        "branch": push_branch,
-        "ok": push_ok,
-        "detail": detail,
-    })];
-    if !push_ok {
-        return json!({
-            "node": row.node,
-            "class": row.klass,
-            "acts": acts,
-            "stopped_at": "push",
-        });
+    let own = crate::finalize::salvage_ref(dir, &dir.file_name()?.to_string_lossy());
+    let second = format!("{own}-{}", sha.get(..8)?);
+    for reference in [own, second] {
+        let Some(held) = git(&["rev-parse", "--verify", "-q", &reference]) else {
+            write(&reference, &"0".repeat(sha.len()))?;
+            return Some((reference, true));
+        };
+        let held = String::from_utf8_lossy(&held.stdout).trim().to_string();
+        if git(&["merge-base", "--is-ancestor", sha, &held]).is_some() {
+            return Some((reference, false));
+        }
+        if git(&["merge-base", "--is-ancestor", &held, sha]).is_some() {
+            write(&reference, &held)?;
+            return Some((reference, true));
+        }
     }
-    let ev_ok = emit_sweep_event(row, Some(&sha), vec!["push".to_string()]);
+    None
+}
+
+pub fn act_on_stranded(row: &Row) -> Value {
+    let dir = Path::new(row.facts.get("path").and_then(Value::as_str).unwrap_or(""));
+    let sha = git_out(dir, &["rev-parse", "HEAD"])
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
+    let kept = sha.as_deref().and_then(|sha| keep_local_ref(dir, sha));
+    // A head that was already kept is no news: a row each pass would only
+    // repeat it.
+    let recorded = !matches!(kept, Some((_, true)))
+        || emit_sweep_event(row, sha.as_deref(), vec!["local_ref".to_string()]);
+    let stopped_at = match (&kept, recorded) {
+        (None, _) => Some("local_ref"),
+        (_, false) => Some("event_emit"),
+        _ => None,
+    };
     json!({
         "node": row.node,
         "class": row.klass,
-        "acts": [
-            acts[0].clone(),
-            {"act": "event_emit", "ok": ev_ok},
-        ],
-        "stopped_at": if ev_ok { Value::Null } else { Value::String("event_emit".into()) },
+        "branch": row.facts.get("branch"),
+        "acts": [{
+            "act": "local_ref",
+            "ref": kept.as_ref().map(|(reference, _)| reference),
+            "made": kept.as_ref().is_some_and(|(_, made)| *made),
+            "ok": kept.is_some(),
+        }],
+        "stopped_at": stopped_at,
     })
 }
 
@@ -456,7 +445,7 @@ fn record_unknown(row: &Row) -> Value {
 ///
 /// The deleted leg's contract: the default is classify-and-print only, so
 /// without `--apply` nothing acts and `outcomes` stays empty. `--apply`
-/// implies the wake (push + file for STRANDED, record for UNKNOWN) unless
+/// implies the wake (a local ref for STRANDED, a record for UNKNOWN) unless
 /// `--no-wake` names the report posture explicitly - the shape the pr-watch
 /// leg sends, and the reason the flag survives a wake-implying apply.
 pub fn run_client(args: &[String]) -> i32 {
@@ -655,3 +644,7 @@ fn bare_hex_tier(q: &str, rows: &[Value]) -> Option<(String, Value)> {
     }
     None
 }
+
+#[cfg(test)]
+#[path = "stranded_tests.rs"]
+mod tests;

@@ -359,7 +359,11 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
             .find(|e| e.get("id").and_then(Value::as_str) == Some(node.as_str()))
             .cloned()
     });
-    note_merge_hold(start_node.as_ref(), entries.as_deref());
+    note_merge_hold(
+        "fno do target start",
+        start_node.as_ref(),
+        entries.as_deref(),
+    );
     // Redirect a contained node BEFORE `worktree ensure`: by init's gate the
     // worktree and branch would already exist beside the refusal.
     redirect_if_contained(start_node.as_ref(), entries.as_deref())?;
@@ -407,7 +411,7 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
     let ambient_harness = crate::claims::resolve_identity().1;
     let mut ensure_cmd = Command::new("fno");
     ensure_cmd
-        .args(["agents", "workspace", "worktree", "ensure", "--repo"])
+        .args(["agent", "workspace", "worktree", "ensure", "--repo"])
         .arg(&repo_root)
         .args(["--name", &name]);
     if let Some(harness) = ambient_harness.filter(|h| !h.is_empty()) {
@@ -864,6 +868,18 @@ fn worktree_manifest(wt_path: &Path) -> Option<PathBuf> {
         return Some(legacy);
     }
     None
+}
+
+fn manifest_identity(manifest: &Path) -> String {
+    let text = std::fs::read_to_string(manifest).unwrap_or_default();
+    let field =
+        |key| crate::hook::stop::first_raw_field(&text, &[key]).unwrap_or_else(|| "?".into());
+    format!(
+        "manifest={}  session_id={}  harness_session_id={}",
+        manifest.display(),
+        field("session_id"),
+        field("harness_session_id")
+    )
 }
 
 /// The manifest's claimed `graph_node_id`, or None if absent/null/unreadable.
@@ -1327,6 +1343,122 @@ fn rebind_manifest_for_child(manifest: &Path, child: &str, holder: &str) {
     }
 }
 
+fn rebind_manifest_content_for_successor(
+    content: &str,
+    predecessor: &str,
+    successor: &str,
+    legacy: &str,
+    pid: u32,
+    started: &str,
+) -> Option<String> {
+    if crate::hook::stop::first_raw_field(content, &["harness_session_id"]).as_deref()
+        != Some(predecessor)
+    {
+        return None;
+    }
+    let (harness, other) = if legacy == "codex_thread_id" {
+        ("codex", "claude_session_id")
+    } else {
+        ("claude", "codex_thread_id")
+    };
+    let mut fields = vec![
+        ("harness", harness.to_string()),
+        (other, "null".to_string()),
+        ("harness_session_id", successor.to_string()),
+        (legacy, successor.to_string()),
+        ("owner_pid", pid.to_string()),
+        ("owner_started_at", started.to_string()),
+        (
+            "target_claim_holder",
+            format!("\"target-session:{successor}\""),
+        ),
+    ];
+    let mut out = String::with_capacity(content.len() + 128);
+    for line in content.split_inclusive('\n') {
+        let key = line.split_once(':').map(|(key, _)| key.trim());
+        if let Some(index) = fields.iter().position(|(field, _)| Some(*field) == key) {
+            let (key, value) = fields.remove(index);
+            out.push_str(&format!("{key}: {value}"));
+            if line.ends_with('\n') {
+                out.push('\n');
+            }
+        } else {
+            out.push_str(line);
+        }
+    }
+    if !fields.is_empty() {
+        let missing = fields
+            .into_iter()
+            .map(|(key, value)| format!("{key}: {value}\n"))
+            .collect::<String>();
+        let insert = if out.starts_with("---\n") { 4 } else { 0 };
+        out.insert_str(insert, &missing);
+    }
+    Some(out)
+}
+
+fn rebind_manifest_for_successor(manifest: &Path, node: &str) {
+    let Some(holder) = session_holder() else {
+        return;
+    };
+    let Some(successor) = holder.strip_prefix("target-session:") else {
+        return;
+    };
+    let Ok(before) = std::fs::read_to_string(manifest) else {
+        return;
+    };
+    let Some(predecessor) = crate::hook::stop::first_raw_field(&before, &["harness_session_id"])
+    else {
+        return;
+    };
+    if predecessor == successor {
+        return;
+    }
+    let Some(_lock) = crate::claim_cli::manifest_refresh::lock_manifest(manifest) else {
+        eprintln!("target start: successor rebind skipped: manifest stayed locked");
+        return;
+    };
+    // Re-read the claim under the manifest lock: identity changes are legal
+    // only while this session still owns the requested node.
+    let (verdict, _, record) = classify_node_claim(node);
+    if verdict != "ours" || record.as_ref().map(|r| r.holder.as_str()) != Some(holder.as_str()) {
+        eprintln!("target start: successor rebind skipped: node claim changed");
+        return;
+    }
+    let (pid, harness) = crate::spawn_context::session_identity_ambient(std::process::id());
+    let legacy = match harness {
+        Some("codex") => "codex_thread_id",
+        Some("claude") => "claude_session_id",
+        _ => {
+            eprintln!("target start: successor rebind skipped: unsupported harness identity");
+            return;
+        }
+    };
+    let Some(pid) = pid else {
+        eprintln!("target start: successor rebind skipped: no durable owner pid");
+        return;
+    };
+    let result = std::fs::read_to_string(manifest).and_then(|content| {
+        let Some(out) = rebind_manifest_content_for_successor(
+            &content,
+            &predecessor,
+            successor,
+            legacy,
+            pid,
+            &crate::daemon::now_rfc3339_like(),
+        ) else {
+            eprintln!("target start: successor rebind skipped: predecessor changed");
+            return Ok(());
+        };
+        crate::claim_cli::manifest_refresh::atomic_write(manifest, &out)?;
+        println!("successor rebind: manifest re-pointed from {predecessor}");
+        Ok(())
+    });
+    if let Err(error) = result {
+        eprintln!("target start: successor rebind failed: {error}");
+    }
+}
+
 /// `(verdict, state word, record)` for `node:<id>` from THIS session's view:
 /// verdict in {ours, foreign_live, dead_predecessor, free}. Liveness is
 /// pid-based, so a busy owner whose TTL lapsed still reads live. Read-only;
@@ -1462,15 +1594,17 @@ fn bind_worktree(
         }
     }
     if verdict == "ours" {
+        rebind_manifest_for_successor(&manifest, node);
         let holder = claim_info
             .as_ref()
             .map(|r| r.holder.clone())
             .filter(|h| !h.is_empty())
             .unwrap_or_else(|| "?".to_string());
         println!(
-            "worktree={}  base={}  node=already-claimed holder={holder} state={state_word}",
+            "worktree={}  base={}  node=already-claimed holder={holder} state={state_word}  {}",
             wt_path.display(),
             truthful_base(wt_path, base_label, false),
+            manifest_identity(&manifest),
         );
         if beastmode {
             warn_if_authority_not_granted(wt_path);
@@ -1485,7 +1619,7 @@ fn bind_worktree(
         if occupancy != "available" {
             let remedy = if occupancy == "unknown" {
                 " No automatic path re-marks this worktree available; a human must \
-                 clear it (fno agent watchdog for the fleet sweep, fno agent \
+                 clear it (fno agent fleet watchdog for the fleet sweep, fno agent \
                  workspace worktree cleanup for merged leftovers) and retry."
             } else {
                 ""
@@ -1502,6 +1636,7 @@ fn bind_worktree(
     // A successor inheriting a predecessor's worktree, or a stale-free claim:
     // re-acquire under this session so the lockfile names a live holder.
     reacquire_node_claim(node, wt_path)?;
+    rebind_manifest_for_successor(&manifest, node);
     let prior = match claim_info.as_ref() {
         Some(r) => format!(
             "prior holder {} (state={state_word})",
@@ -1790,8 +1925,9 @@ fn warn_if_authority_not_granted(project_root: &Path) {
 /// notice exists so the worker learns the hold here instead of at the merge.
 /// An external tracker backend carries no graph-resident hold, so the
 /// notice skips there, and a declared-but-invalid block still warns: the
-/// merge gate fails closed on it later.
-fn note_merge_hold(node: Option<&Value>, entries: Option<&[Value]>) {
+/// merge gate fails closed on it later. Init prints the same notice through
+/// this one reader, under its own `door` name.
+pub(crate) fn note_merge_hold(door: &str, node: Option<&Value>, entries: Option<&[Value]>) {
     let Some(node) = node else {
         return;
     };
@@ -1813,14 +1949,14 @@ fn note_merge_hold(node: Option<&Value>, entries: Option<&[Value]>) {
     };
     if verdict.held {
         eprintln!(
-            "fno do target start: merge hold on {} (set_by {}): {}. Release when: {}. \
+            "{door}: merge hold on {} (set_by {}): {}. Release when: {}. \
              The start proceeds; the hold binds the merge gate. Nothing was lifted.",
             verdict.owner, verdict.set_by, verdict.reason, verdict.release_when
         );
         return;
     }
     eprintln!(
-        "fno do target start: merge hold on {} is invalid ({}); the merge gate \
+        "{door}: merge hold on {} is invalid ({}); the merge gate \
          will refuse until the block is fixed or removed. The start proceeds.",
         verdict.owner, verdict.detail
     );
@@ -2329,6 +2465,7 @@ fn start_codex_native(
             }
         }
         if verdict == "ours" {
+            rebind_manifest_for_successor(&manifest, node);
             let holder = info
                 .as_ref()
                 .map(|r| r.holder.clone())
@@ -2336,10 +2473,11 @@ fn start_codex_native(
                 .unwrap_or_else(|| "?".to_string());
             println!(
                 "worktree={}  app-owned=codex  .fno=ok  base={}  node=already-claimed \
-                 holder={holder} state={}",
+                 holder={holder} state={}  {}",
                 cwd.display(),
                 truthful_base(cwd, &base, true),
                 codex_resume_state_word(node),
+                manifest_identity(&manifest),
             );
             if args.beastmode {
                 warn_if_authority_not_granted(cwd);
@@ -2347,6 +2485,7 @@ fn start_codex_native(
             return Ok(0);
         }
         reacquire_node_claim(node, cwd)?;
+        rebind_manifest_for_successor(&manifest, node);
         println!(
             "worktree={}  app-owned=codex  .fno=ok  base={}  node=reacquired",
             cwd.display(),

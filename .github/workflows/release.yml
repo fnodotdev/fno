@@ -507,10 +507,12 @@ jobs:
       - name: Restore freshness tarball cache
         # The publish step's freshness check fetches each published crate's
         # tarball from the /download endpoint, and crates.io counts every
-        # serve as a public download. Same rationale as crates-publish.yml.
+        # serve as a public download. Same rationale as crates-publish.yml,
+        # whose pull request runs read what the save below writes.
         # fno's version is stamped later, inside the publish step, so it
         # cannot join this key; its tarball is file-keyed inside the dir.
-        uses: actions/cache@v5
+        id: freshness-cache
+        uses: actions/cache/restore@v5
         with:
           path: ${{ runner.temp }}/fno-publish-freshness
           key: ${{ runner.os }}-publish-freshness-${{ hashFiles('crates/fno-mail/Cargo.toml', 'crates/fno-proto/Cargo.toml', 'crates/fno-agent/Cargo.toml') }}
@@ -757,6 +759,13 @@ jobs:
           CRATES_UA: fno-release (https://github.com/fnodotdev/fno)
           FRESHNESS_CACHE_DIR: ${{ runner.temp }}/fno-publish-freshness
         run: bash scripts/release/publish-crates.sh
+
+      - name: Save freshness tarball cache
+        if: github.ref == 'refs/heads/main' && steps.freshness-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/fno-publish-freshness
+          key: ${{ steps.freshness-cache.outputs.cache-primary-key }}
 
   plugin-install-proof:
     name: "container proof: a plugin install lands the candidate binary"

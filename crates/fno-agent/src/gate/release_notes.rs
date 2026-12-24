@@ -1,12 +1,12 @@
 //! Release notes for the update modal: one line per merged PR between the
 //! installed rev and source HEAD (first-parent merge commits), grouped by
 //! user-facing area, with test/docs/ci/chore hidden behind a count. Python's
-//! `fno doctor update --check` resolver calls [`run_release_notes`] through
+//! `fno update --check` resolver calls [`run_release_notes`] through
 //! the command seam (`fno.rust_binary.command_call`), the same bridge
 //! `sandbox_probe` uses: `cli/src/fno` bars new Python, so the notes builder
 //! lives here and Python only forwards. The TUI still renders only the
 //! payload (Locked Decision 6, installed-fno-staleness.md): it reads these
-//! rows out of `fno doctor update --check`'s JSON, never git.
+//! rows out of `fno update --check`'s JSON, never git.
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Value};

@@ -1,4 +1,4 @@
-//! Tests for the native `fno doctor update` command. Unit-shaped: pure parsing,
+//! Tests for the native `fno update` command. Unit-shaped: pure parsing,
 //! marker IO, guard parsing, and verdict-row folding. Anything that shells to
 //! cargo/uv belongs to the manual verify pass on a scratch CARGO_INSTALL_ROOT.
 
@@ -129,8 +129,8 @@ fn parse_args_reads_every_flag() {
     let f = parse_args(&os(&["--published", "a3670af2", "-N"])).expect("parses");
     assert_eq!(f.published_rev.as_deref(), Some("a3670af2"));
     assert!(f.published && f.dry_run);
-    let f = parse_args(&os(&["--published", "-N"])).expect("parses");
-    assert!(f.published && f.dry_run && f.published_rev.is_none());
+    let f = parse_args(&os(&["--published", "--no-restart"])).expect("parses");
+    assert!(f.published && f.no_restart && f.published_rev.is_none());
 
     assert!(parse_args(&os(&["--bogus"])).is_err());
     assert!(parse_args(&os(&["--source"])).is_err());
@@ -201,22 +201,6 @@ fn marker_write_read_round_trip_is_atomic_and_trimmed() {
 }
 
 #[test]
-fn file_eq_compares_bytes_not_metadata() {
-    let tmp = std::env::temp_dir().join(format!("fno-du-fileeq-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
-    let a = tmp.join("a");
-    let b = tmp.join("b");
-    std::fs::write(&a, b"same bytes").unwrap();
-    std::fs::write(&b, b"same bytes").unwrap();
-    assert!(file_eq(&a, &b));
-    std::fs::write(&b, b"other bytes").unwrap();
-    assert!(!file_eq(&a, &b));
-    assert!(!file_eq(&a, &tmp.join("missing")));
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-#[test]
 fn component_lines_extract_only_non_fresh_rows() {
     let report: Value = serde_json::json!({
         "converged": false,
@@ -226,16 +210,13 @@ fn component_lines_extract_only_non_fresh_rows() {
             {"component": "fno-app", "status": "absent", "line": "app absent"}
         ]
     });
-    let lines = component_lines(Some(&report), "fno doctor update");
+    let lines = component_lines(Some(&report), "fno update");
     assert_eq!(
         lines,
-        vec![
-            "fno doctor update: image is stale",
-            "fno doctor update: app absent"
-        ]
+        vec!["fno update: image is stale", "fno update: app absent"]
     );
     // A None report carries no rows: the call site names the path instead.
-    assert!(component_lines(None, "fno doctor update").is_empty());
+    assert!(component_lines(None, "fno update").is_empty());
 }
 const REV_A: &str = "2e55d52aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const REV_B: &str = "19bbc27bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -555,30 +536,54 @@ fn the_check_readback_skips_a_corrupt_row_after_the_install() {
 }
 
 #[test]
-fn last_green_is_the_newest_rev_carrying_the_published_crates_rev() {
+fn the_plugin_stages_from_the_build_of_the_binary_left_installed() {
+    let _g = crate::model_catalog::state_env_lock();
     let tmp = tempfile::tempdir().unwrap();
+    let prior = std::env::var_os("FNO_STATE_DIR");
+    std::env::set_var("FNO_STATE_DIR", tmp.path().join("state"));
     let repo = tmp.path().join("r");
+    let source = repo.join("cli");
     git_ok(
         tmp.path(),
         &["init", "-q", "-b", "main", &repo.to_string_lossy()],
     );
     std::fs::create_dir_all(repo.join("crates")).unwrap();
-    let mut revs = Vec::new();
-    // Crates change, python-only, crates change, python-only.
-    for (n, file) in ["crates/a", "cli", "crates/a", "cli"].iter().enumerate() {
-        std::fs::write(repo.join(file), n.to_string()).unwrap();
+    std::fs::create_dir_all(&source).unwrap();
+    let commit = |file: &str, text: &str| {
+        std::fs::write(repo.join(file), text).unwrap();
         git_ok(&repo, &["add", "-A"]);
-        git_ok(&repo, &["commit", "-q", "-m", &format!("c{n}")]);
-        revs.push(git_ok(&repo, &["rev-parse", "HEAD"]));
+        git_ok(&repo, &["commit", "-q", "-m", text]);
+        git_ok(&repo, &["rev-parse", "HEAD"])
+    };
+    let older_build = commit("crates/a", "older build");
+    let skill_after_it = commit("cli/skill", "for the older build");
+    let newer_build = commit("crates/a", "newer build");
+    let tip = commit("cli/skill", "for the newer build");
+    let trailing = plugin_source(&source, false, &older_build);
+    let level = plugin_source(&source, false, &newer_build);
+    let built_here = plugin_source(&source, true, &older_build);
+    let foreign = plugin_source(&source, false, "0123456789abcdef");
+    match prior {
+        Some(v) => std::env::set_var("FNO_STATE_DIR", v),
+        None => std::env::remove_var("FNO_STATE_DIR"),
     }
-    // CI published only the older crates rev: the python-only rev after it
-    // shares those bins and is the newest that does.
-    assert_eq!(last_green_rev(&repo, &revs[0]).unwrap(), revs[1]);
-    // The tip's own crates rev published: the tip is the last green.
-    assert_eq!(last_green_rev(&repo, &revs[2]).unwrap(), revs[3]);
-    // A published rev off this line is named, never guessed.
-    let err = last_green_rev(&repo, "0123456789abcdef").unwrap_err();
-    assert!(err.contains("0123456789ab"), "{err}");
+
+    // The fallback installed the older build. The skill-only commit after it
+    // runs on the same bins, so the stage takes that commit, not the tip.
+    let trailing = trailing.unwrap();
+    assert_eq!(git_ok(&trailing, &["rev-parse", "HEAD"]), skill_after_it);
+    assert_eq!(
+        std::fs::read_to_string(trailing.join("skill")).unwrap(),
+        "for the older build"
+    );
+    // The developer's checkout never moves.
+    assert_eq!(git_ok(&repo, &["rev-parse", "HEAD"]), tip);
+    // A binary with the source's crates/ rev, or one built from the source,
+    // takes the source itself.
+    assert_eq!(level.unwrap(), source);
+    assert_eq!(built_here.unwrap(), source);
+    // A commit this checkout does not hold has no plugin source.
+    assert!(foreign.is_err());
 }
 
 #[test]
@@ -739,4 +744,62 @@ fn path_winner_outside_the_deploy_reach_refuses_and_reached_admits() {
         PathBuf::from("/real/bin"),
     ];
     assert!(unreached_path_winner(winner, install, &reached).is_none());
+}
+
+#[test]
+fn a_restart_that_never_finishes_fails_the_closing_verdict_of_a_fresh_daemon() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let verdict_after = |restart: &str, limit: Duration| {
+        let bin = dir.path().join("fno-agent");
+        let script = format!(
+            "#!/bin/sh\ncase \"$1\" in\nrestart) {restart} ;;\nversion) echo '{{\"git_rev\":\"abc123\"}}' ;;\nstatus) echo '{{\"daemon\":{{\"pid\":7}},\"drift\":\"fresh\"}}' ;;\nesac\n"
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let args = ["restart".to_string(), "--if-drifted".to_string()];
+        daemon_verdict(&bin, restart_failure(&bin, &args, limit).as_ref())
+    };
+    let ample = Duration::from_secs(60);
+
+    let line = verdict_after("exec sleep 30", Duration::from_millis(300)).unwrap_err();
+    assert!(line.contains("timed out"), "{line}");
+    assert!(line.contains("run `fno restart`"), "{line}");
+
+    let line = verdict_after("echo 'a keeper is busy' >&2; exit 1", ample).unwrap();
+    assert!(line.contains("exited 1: a keeper is busy"), "{line}");
+
+    let line = verdict_after("exit 0", ample).unwrap();
+    assert_eq!(line, "daemon pid 7 runs the build on disk (abc123)");
+}
+
+/// The update's own cleanup call: the argv the full cleanup limits, and the
+/// one line about a cut that waits reaches the person who updates.
+#[test]
+fn the_update_cleanup_shows_only_what_waits_for_a_person() {
+    use std::os::unix::fs::PermissionsExt;
+    let _lock = crate::model_catalog::state_env_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let stub = dir.path().join("fno-agent");
+    let waits = format!(
+        "{}25.0 GB of cargo build folders",
+        fno_agent::reclaim::WAITS
+    );
+    std::fs::write(
+        &stub,
+        format!("#!/bin/sh\necho \"$*\" > \"$0.argv\"\necho '  0.0 GB  a lane'\necho '{waits}'\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let before = std::env::var_os("FNO_AGENT_BIN");
+    std::env::set_var("FNO_AGENT_BIN", &stub);
+    let lines = run_janitor();
+    match before {
+        Some(v) => std::env::set_var("FNO_AGENT_BIN", v),
+        None => std::env::remove_var("FNO_AGENT_BIN"),
+    }
+    assert_eq!(lines, [waits]);
+    let argv = std::fs::read_to_string(dir.path().join("fno-agent.argv")).unwrap();
+    let want = format!("reclaim {}", fno_agent::reclaim::AFTER_INSTALL.join(" "));
+    assert_eq!(argv.trim(), want);
 }

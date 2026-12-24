@@ -53,7 +53,7 @@ pub(super) async fn run_resume_argv(
         ResumeArgvError::Refused(first_line_or(
             &String::from_utf8_lossy(&o.stderr),
             "resume argv: the codex route cannot ride this door; \
-             resume it with `fno agent resume <row>`",
+             resume it with `fno agent session resume <row>`",
         ))
     };
     let mut command = mux_command(crate::digest_overlay::fno_agent_bin());
@@ -191,6 +191,23 @@ fn render_agent_command(command: &str, name: &str, r: &AgentCommandResult) -> St
     }
 }
 
+#[cfg(feature = "web")]
+pub(crate) async fn stop_remote(name: &str) -> crate::proto::session_link::ActReply {
+    use crate::proto::session_link::{ActReceipt, ActReply};
+    let result = run_agent_command("stop", name, Duration::from_secs(20)).await;
+    if result.ok {
+        ActReply::Done {
+            receipt: ActReceipt::Stopped(name.to_owned()),
+        }
+    } else if result.timed_out || result.unavailable {
+        ActReply::Unknown
+    } else {
+        ActReply::Refused {
+            reason: render_agent_command("stop", name, &result),
+        }
+    }
+}
+
 pub(super) async fn run_agent_action(command: &str, name: &str) -> String {
     render_agent_command(
         command,
@@ -217,7 +234,7 @@ pub(super) async fn run_agent_peek(name: &str) -> Vec<String> {
     let bin = fno_bin();
     let mut command = crate::process_admission::tokio_command(&bin);
     command
-        .args(["agents", "session", "peek", name, "-n", PEEK_LINES])
+        .args(["agent", "session", "peek", name, "-n", PEEK_LINES])
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     let fut = crate::process_admission::tokio_output(&mut command);
@@ -623,7 +640,7 @@ pub(crate) fn sanitize_mail_text(text: &str) -> Result<String, String> {
     Ok(clean.to_string())
 }
 
-/// Shell `fno agent mail send --from-name <from_name> <name> <text>` off-loop,
+/// Shell `fno mail send --from-name <from_name> <name> <text>` off-loop,
 /// bounded + capturing: the CLI's one-line stdout verdict (`msg-<id>
 /// delivered|queued`) becomes the notice verbatim; a nonzero exit surfaces the
 /// first stderr line. Never silent (Locked Decision 6). Uses the `fno`
@@ -635,16 +652,7 @@ pub(crate) async fn run_mail_send(name: &str, from_name: &str, text: &str) -> St
     let bin = fno_bin();
     let mut command = mux_command(&bin);
     command
-        .args([
-            "agents",
-            "mail",
-            "send",
-            "--from-name",
-            from_name,
-            "--",
-            name,
-            text,
-        ])
+        .args(["mail", "send", "--from-name", from_name, "--", name, text])
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     let fut = crate::process_admission::tokio_output(&mut command);
@@ -764,7 +772,7 @@ impl super::Core {
 
     /// The single-row gesture's post-resume rebind: the resume just spawned
     /// the row's pane, and the registry row still names the dead one, so
-    /// mail, pane send and `fno agent resume` refuse the row until the next
+    /// mail, pane send and `fno agent session resume` refuse the row until the next
     /// full restore. Fires the same bounded [`run_pane_rebind`] the restore
     /// walk fires, off-loop, the receipt riding the gesture's own notice
     /// channel (`DispatchResult`). Best effort: every skip or failure
@@ -1287,7 +1295,7 @@ mod tests {
             (RowGesture::Remove, "agents|mux|rm agent"),
             (
                 RowGesture::Mail,
-                "fno|mux|agents mail send --from-name mux-peek -- agent hello",
+                "fno|mux|mail send --from-name mux-peek -- agent hello",
             ),
             (RowGesture::Reap, "agents|mux|reap --json --no-mux"),
         ];

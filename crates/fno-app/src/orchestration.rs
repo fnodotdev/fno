@@ -463,7 +463,12 @@ fn plan_state(status: &str, holder: Option<&str>) -> String {
 }
 
 /// The wave cell: how many waves the plan declares.
-fn wave_cell(waves: Option<u64>) -> String {
+fn wave_cell(waves: Option<u64>, current: Option<u64>) -> String {
+    if let (Some(total), Some(current)) = (waves, current) {
+        if current > 0 && current <= total {
+            return format!("wave {current}/{total}");
+        }
+    }
     match waves {
         None | Some(0) => "no waves".into(),
         Some(1) => "1 wave".into(),
@@ -531,7 +536,11 @@ fn plans_column(root: &Root, cx: &mut Context<Root>) -> Div {
                 root,
                 adv,
             )))
-            .child(ui::text(wave_cell(row["waves"].as_u64()), Role::Hint, &p));
+            .child(ui::text(
+                wave_cell(row["waves"].as_u64(), row["current_wave"].as_u64()),
+                Role::Hint,
+                &p,
+            ));
         if let Some(url) = link {
             head = head.child(
                 div()
@@ -796,6 +805,8 @@ mod tests {
 
     #[test]
     fn plan_rows_read_their_own_glyphs_state_and_wave_count() {
+        assert_eq!(wave_cell(Some(3), Some(2)), "wave 2/3");
+        assert_eq!(wave_cell(None, Some(2)), "no waves");
         let cases = [
             (
                 "in_progress",
@@ -812,7 +823,7 @@ mod tests {
                 (
                     plan_glyph(status),
                     plan_state(status, holder),
-                    wave_cell(waves)
+                    wave_cell(waves, None)
                 ),
                 (glyph, state.to_string(), wave.to_string()),
                 "{status}"

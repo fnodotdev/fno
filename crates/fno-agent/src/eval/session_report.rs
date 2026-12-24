@@ -375,7 +375,10 @@ pub(crate) fn handle_session_report(
     // the one case that needs it: an existing claude row.
     let bg_refresh: Option<(String, u32)> =
         if harness.as_harness() == Harness::Claude && pending_mint.is_none() {
-            let short = crate::client_commands::derived_short_id(&session_id);
+            let short = job_short
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| crate::client_commands::derived_short_id(&session_id));
             // The union reader, not the ambient-only one: a row launched under an
             // isolated `--account` never shows up in `~/.claude`'s own roster, so
             // the ambient read alone would leave such a row's stale substrate/pid
@@ -443,6 +446,16 @@ pub(crate) fn handle_session_report(
     // did. A deferred in-place correction stays silent, as in Python.
     let mut applied_transition: Option<(String, String, String, &'static str)> = None;
     if let Err(e) = state::update_registry(&home.registry_json(), |r| {
+        if harness.as_harness() == Harness::Claude && source.as_deref() == Some("resume") {
+            if let Some(job) = job_short.as_deref().filter(|job| !job.is_empty()) {
+                let _ = crate::claude_adopt::follow_job_session(
+                    &mut r.entries,
+                    job,
+                    &session_id,
+                    transcript_path.as_deref(),
+                );
+            }
+        }
         let Some(mut find) = find_row(&r.entries, &harness, &session_id, agent_self.as_deref())
         else {
             if let Some(i) = fork_parent.as_ref().and_then(|(parent, pid)| {
@@ -708,7 +721,10 @@ pub(crate) fn handle_session_report(
         // the worker's first report, hex-guarded, never over a taken address
         // (the same guard the operator register's fresh row applies).
         let short_backfill: Option<String> = {
-            let derived = crate::client_commands::derived_short_id(&session_id);
+            let derived = job_short
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| crate::client_commands::derived_short_id(&session_id));
             let hex_guarded = harness.as_harness() == Harness::Claude
                 && derived.chars().count() == 8
                 && derived
@@ -1507,15 +1523,20 @@ fn stamp_row_words(params: &mut Value, claimed: bool) {
             harness.as_deref(),
             std::env::var("CLAUDE_CODE_ENTRYPOINT").ok().as_deref(),
         );
-    // A row a person asked to watch keeps its sideline place.
+    // A row a person asked to watch keeps its sideline place. A headless
+    // lane keeps every row but takes the watch opt-in off its claude child,
+    // so the substrate word with no opt-in names an unwatched run.
+    let show_row = std::env::var(crate::claude_ask::SHOW_ROW_ENV)
+        .ok()
+        .as_deref()
+        == Some("1");
+    let unwatched_headless =
+        !show_row && std::env::var("FNO_AGENT_SUBSTRATE").ok().as_deref() == Some("headless");
     let watch_row = crate::claude_ask::watch_row_run(
         agent_self,
         harness.as_deref(),
-        std::env::var(crate::claude_ask::SHOW_ROW_ENV)
-            .ok()
-            .as_deref()
-            == Some("1"),
-        no_row,
+        show_row,
+        no_row || unwatched_headless,
     );
     // A print run typed by hand files as headless, so its row stays off the
     // sideline: nobody types into it, and it prints in the shell that started

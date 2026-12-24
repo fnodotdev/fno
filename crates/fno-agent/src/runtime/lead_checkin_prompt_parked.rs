@@ -137,7 +137,7 @@ pub(crate) fn reading() -> Result<Value, String> {
     let home = crate::paths::AgentsHome::from_env();
     let reg = crate::state::load_registry(&home.registry_json())
         .map_err(|e| format!("registry unreadable: {e}"))?;
-    let mut value = reading_with(&reg, &crate::scrape::fno_bin(), Some(&home.manifests_dir()))?;
+    let mut value = reading_with(&reg, Some(&home.manifests_dir()))?;
     let now = crate::claims::now_ms();
     let snapshot = crate::claude_roster::read_all_agents_union();
     // A failed thread read never hides the pane rows already read.
@@ -200,14 +200,13 @@ fn add_codex_rows(
         };
         for approval in record.pending {
             let line = format!(
-                "WAITING ON APPROVAL: {} (codex thread {}) asks {} in turn {} item {}, offers {} - a person answers: {}",
+                "WAITING ON APPROVAL: {} (codex thread {}) asks {} in turn {} item {}, offers {} - answer in the owning session",
                 entry.name,
                 approval.thread_id,
                 approval.headline(home),
                 approval.turn_id,
                 approval.item_id,
-                approval.offered(),
-                approval.answer_command(&entry.name)
+                approval.offered()
             );
             rows.push(json!({
                 "holder": entry.name,
@@ -233,14 +232,13 @@ fn pane_workers(reg: &crate::state::Registry) -> HashMap<&str, (&str, &str)> {
 }
 
 /// The injected core of [`reading`], so the composition is testable without
-/// env races over `FNO_AGENT_HOME`/`FNO_BIN`.
+/// env races over `FNO_AGENT_HOME`.
 fn reading_with(
     reg: &crate::state::Registry,
-    bin: &std::ffi::OsStr,
     override_dir: Option<&std::path::Path>,
 ) -> Result<Value, String> {
     let by_fno = pane_workers(reg);
-    let Some(panes) = crate::scrape::mux_pane_ls(bin, None) else {
+    let Some(panes) = crate::scrape::mux_pane_ls(None) else {
         return Ok(json!({"server_reachable": false, "rows": []}));
     };
     let mut manifests: BTreeMap<String, Option<Manifest>> = BTreeMap::new();
@@ -269,7 +267,7 @@ fn reading_with(
         let Some(manifest) = manifest else {
             continue;
         };
-        let Some(text) = crate::scrape::mux_pane_read(bin, None, row.pane_id) else {
+        let Some(text) = crate::scrape::mux_pane_read(None, row.pane_id) else {
             continue;
         };
         if let Some(parked) = classify_pane(holder, harness, row.pane_id, manifest, &text) {

@@ -53,7 +53,8 @@ event="$(printf '%s' "$input" | jq -r '.hook_event_name // empty' 2>/dev/null ||
 # emit nothing and call no classifier.
 findings_payload=""
 record_review_subagent_marker() {
-  local cwd branch hold_json invocation_id marker_dir marker_name
+  local cwd branch hold_json marker_name
+  invocation_id=""; marker_dir=""
   cwd="$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null || true)"
   [[ -n "$cwd" && -d "$cwd" ]] || return 0
   branch="$(git -C "$cwd" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
@@ -73,6 +74,40 @@ record_review_subagent_marker() {
   [[ -n "$marker_name" ]] || marker_name="pid-$$"
   mkdir -p "$marker_dir" 2>/dev/null || return 0
   : > "$marker_dir/$marker_name" 2>/dev/null || true
+}
+# Structural check on a Skill fork's own transcript, read at attest time. A fork
+# that starts empty has a first row with parentUuid null; a fork that replayed
+# the builder's context would not. Measured over 1069 code-review fork
+# transcripts on one machine (2026-12-19): 1069 carried the null first row, so
+# the observed false-positive rate is 0 of 1069. The sensitivity is NOT
+# measured: no inherited fork exists in that corpus to test against.
+#
+# Until a harness change shows one, this is RECORD-ONLY. It prints one status
+# line and appends one JSON row to the invocation's ledger. It never changes
+# reviewer_context, never exits non-zero, and never blocks a merge. An
+# unreadable transcript reads as "unreadable", not as a violation.
+fork_signature_state() {
+  local transcript="$1" first
+  [[ -n "$transcript" && -r "$transcript" ]] || { echo unreadable; return 0; }
+  first="$(jq -Rrn '
+    first(inputs | fromjson? | select(type == "object"))
+    | if has("parentUuid") and .parentUuid == null then "ok" else "violated" end
+  ' "$transcript" 2>/dev/null || true)"
+  case "$first" in
+    ok|violated) echo "$first" ;;
+    *) echo unreadable ;;
+  esac
+}
+record_fork_signature() {
+  local state ledger_dir
+  state="$(fork_signature_state "$agent_transcript")"
+  echo "code-review-attest: fork_signature=$state (record-only; reviewer_context stays fresh)" >&2
+  [[ -n "${invocation_id:-}" ]] || return 0
+  ledger_dir="$(dirname "${marker_dir:-/nonexistent/x}")"
+  [[ -d "$ledger_dir" ]] || return 0
+  jq -cn --arg id "$invocation_id" --arg state "$state" \
+    '{invocation_id:$id, fork_signature:$state}' \
+    >> "$ledger_dir/${invocation_id}.fork-signature.jsonl" 2>/dev/null || true
 }
 reviewer_context="unknown"
 execution_context="inline"
@@ -181,6 +216,7 @@ case "$event" in
     if [[ "$forked" == "1" ]]; then
       execution_context="fork"
       output_contract="json_block"
+      record_fork_signature
     fi
 
     # The clean-pass verdict, positively enumerated over every shape observed
@@ -302,7 +338,7 @@ cwd="$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null || true)"
 session="$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null || true)"
 held_claim=""
 if [[ -n "$session" ]]; then
-  if ! claims_json="$("${FNO:-fno}" agents claim list --prefix review:branch: --json 2>/dev/null)"; then
+  if ! claims_json="$("${FNO:-fno}" agent claim list --prefix review:branch: --json 2>/dev/null)"; then
     echo "code-review-attest: review target claim could not be read; refusing attestation; retry from the PR's worktree" >&2
     exit 2
   fi

@@ -88,11 +88,7 @@ is that contested or ambiguous liveness degrades to **skip**, never to
 - **dispatch** (`fno agent admit guard`, `dispatch-node.sh`, `backlog next`
   selection) skips a `suspect`-claimed node with a `skipped-contested` outcome
   and advances to the next unblocked ready node - it does not park the lane.
-- **lease renewal** rides `fno agent loop check`: on every stop, if the
-  manifest holder matches the lockfile holder it extends `expires_at` by the
-  claim TTL, so a respawned worker keeps its claim alive under any pid with no
-  separate heartbeat. Renewal is best-effort; a missed renewal only shortens
-  the lease, never blocks the loop.
+- **lease renewal** rides `fno agent loop check`. On every stop, a matching manifest holder extends `expires_at` by the claim TTL. With a shared primary, the daemon heartbeat also renews live local holders between stops. A shared-host node or task claim stops receiving heartbeat renewal after one awake day without turn activity. Bookkeeping rows do not count. An open tool call counts through its declared timeout. Missing activity evidence keeps renewal. The session witness answers unresolved for idle holders. An explicit park or watch lease still holds until expiry and the unresolved grace. Renewal is best-effort. A missed renewal only shortens the lease, never blocks the loop.
 - **`fno do target init`** may archive-and-reclaim a prior manifest only when the
   lockfile is `free`/`stale`/`corrupted` AND the worktree shows no fresh activity
   within `config.claims.activity_window` (default 15m, env override
@@ -108,7 +104,7 @@ manifest fields are an init-time snapshot and graph `status: claimed` names no
 holder, so all guidance compares `fno agent claim status` against the session's own
 id, never a snapshot.
 
-**A held claim proves a holder, never a worker.** A hand `fno agent claim acquire` takes `node:<id>` with nothing launched. A `spawn-handover:` claim covers a launch window whose worker can die before it boots. So the guard reports four reasons, not two. `live-claim` means a holder AND a `fno target init` behind it. `unproven-claim` means a holder and nothing more. That is what `spawn.sh` and `dispatch-node.sh` render as "no worker has reached target init" instead of the old "live worker holds node". `suspect-claim` is unchanged. `worker-row` is the inverse case. A worker ROW occupies the node while the claim does not hold it. The receipt names the row, carries a peek-then-stop remedy, and omits the claim holder. Naming the claim there sent an operator to a claim `fno agent claim status` read as UNCLAIMED. Releasing it frees nothing. An overlay that cannot measure that row's liveness says so on the receipt. It sends the reader to the claim too, because peek can come back showing nothing. The discriminator is `init_reached` in `crates/fno-agent/src/spawn/spawn_guard.rs`. It reads two markers. The `target-session:` holder prefix is a convention, not proof, since a hand acquire writes the same string. The manifest under the dispatcher's cwd must bind `target_claim_key: node:<id>` AND name the observed holder. That holder match is the non-forgeable half. A read fault answers unproven, because an unreadable manifest must never manufacture a worker. `fno backlog next --claim H --external` needs two things to protect the node it hands out, and it had neither. It now routes through `claims_root_for`, because a `node:` lock in the cwd-default tree reads free to every dispatch surface. It also carries `EXTERNAL_SELECTION_TTL`, because selection exits as soon as it prints the node. A pid-liveness claim from a process that exits reads `stale`, and `stale` does not block a dispatch. A free/stale node claim is still not enough to take over a dirty worktree. Match the exact worktree to one registry row. Its transcript must read positively stale. Dirty plus recent transcript is `occupied_worktree`. Any unreadable or non-unique evidence is `unknown`. Both refuse takeover.
+**A held claim proves a holder, never a worker.** A hand `fno agent claim acquire` takes `node:<id>` with nothing launched. A `spawn-handover:` claim covers a launch window whose worker can die before it boots. So the guard reports four reasons, not two. `live-claim` means a holder AND a `fno do target init` behind it. `unproven-claim` means a holder and nothing more. That is what `spawn.sh` and `dispatch-node.sh` render as "no worker has reached target init" instead of the old "live worker holds node". `suspect-claim` is unchanged. `worker-row` is the inverse case. A worker ROW occupies the node while the claim does not hold it. The receipt names the row, carries a peek-then-stop remedy, and omits the claim holder. Naming the claim there sent an operator to a claim `fno agent claim status` read as UNCLAIMED. Releasing it frees nothing. An overlay that cannot measure that row's liveness says so on the receipt. It sends the reader to the claim too, because peek can come back showing nothing. The discriminator is `init_reached` in `crates/fno-agent/src/spawn/spawn_guard.rs`. It reads two markers. The `target-session:` holder prefix is a convention, not proof, since a hand acquire writes the same string. The manifest under the dispatcher's cwd must bind `target_claim_key: node:<id>` AND name the observed holder. That holder match is the non-forgeable half. A read fault answers unproven, because an unreadable manifest must never manufacture a worker. `fno backlog next --claim H --external` needs two things to protect the node it hands out, and it had neither. It now routes through `claims_root_for`, because a `node:` lock in the cwd-default tree reads free to every dispatch surface. It also carries `EXTERNAL_SELECTION_TTL`, because selection exits as soon as it prints the node. A pid-liveness claim from a process that exits reads `stale`, and `stale` does not block a dispatch. A free/stale node claim is still not enough to take over a dirty worktree. Match the exact worktree to one registry row. Its transcript must read positively stale. Dirty plus recent transcript is `occupied_worktree`. Any unreadable or non-unique evidence is `unknown`. Both refuse takeover.
 
 **The reservation is taken after the launch is proven.** The Python spawn command (now deleted) ran its node guard below the resume-provider resolution. An exit on that stretch now strands neither `dispatch:<id>` nor the handover `node:<id>`. Below it the only exit is `run_gate`, whose `except BaseException` releases both. On the way out, the reservation is released whenever the substrate is a one-shot (`--once` or `--substrate headless`), as well as on a failed spawn. When the call returns, a one-shot's worker has already exited, so nobody is left to inherit it. `pane` and `bg` keep it, because their worker outlives the caller.
 
@@ -161,8 +157,7 @@ recreate.
 
 ### Audit trail
 
-Seven event types route through the existing `events.jsonl` validator
-(see `cli/src/fno/events/schema.yaml`):
+Seven event types route through the existing `events.jsonl` validator (see `crates/fno-agent/src/runtime/event_store/schema.yaml`):
 
 | Event | When |
 |-------|------|
@@ -181,7 +176,7 @@ state; the events log is for observability and forensics.
 
 The mux workspace store (`squads.json`) uses the exact worker identity pair `(harness, harness_session_id)` for non-Claude members. `attach_id` is a display or legacy Claude roster identity, not a cross-harness binding key, and a short session-id prefix is never sufficient for restore.
 
-The agents lifecycle store at `~/.fno/agents/events.jsonl` owns `agent_spawned` receipts. The repository-local `.fno/events.jsonl` is a project event journal and is not a spawn-receipt source. Persistent thread receipts emit `substrate: thread`; `bg` remains an input alias during the compatibility window, while pane receipts continue to emit `substrate: pane`.
+The agents lifecycle store at `~/.fno/agents/events.jsonl` owns `agent_spawned` receipts. The project event journal in the repo's space is not a spawn-receipt source. Persistent thread receipts emit `substrate: thread`. `bg` remains an input alias during the compatibility window. Pane receipts continue to emit `substrate: pane`.
 
 ### The registry is keyed by identity. Harness facts are served, never stored
 
@@ -236,17 +231,17 @@ The cap refuses (never queues) at `territory_cap`. It stays enforced under `--fo
 
 A node counts for the deepest live role whose scope holds it, then the lowest canonical scope on a tie (`territory::node_owners`). A node that no live role holds counts for its project's loose territory. The org's owned counts read the same rule. A spawn refusal and the org readout can never disagree about whose node a worker is on. Where the L1 fno role and live L2 roles coexist, an L2 node's worker counts for that L2 territory. It never counts for the fno root.
 
-Two CLI commands read the same Rust territory projection so no two surfaces disagree. `fno config active-backlog` (native door in `crates/fno/src/config/config_cli/leaves.rs`) renders the `active-backlog-receipt` binary call: territories resolved from the graph, the role registry, the workspace map, and `config.active_backlog`. It is read-only and exit 1 names the unreadable source. `fno config active-backlog-territories` (hidden) passes through `territory-rows`: one row per scope, with its missions, lead or leadless state, and live count against the cap. Both commands are read-only.
+Two CLI commands read the same Rust territory projection so no two surfaces disagree. `fno backlog active` (native door in `crates/fno/src/config/config_cli/leaves.rs`) renders the `active-backlog-receipt` binary call: territories resolved from the graph, the role registry, the workspace map, and `config.active_backlog`. It is read-only and exit 1 names the unreadable source. `fno agent internal backlog territory-rows`: one row per scope, with its missions, lead or leadless state, and live count against the cap. Both commands are read-only.
 
 ## A dispatch outcome is dispatched, skipped, or failed
 
-Every dispatcher verdict answers one question: is the condition a property of the node, or of the machine? A dispatch failure records `advance_failed` and charges the node's failure budget. A dispatch refusal records `advance_skipped` and leaves the row ready. The discriminator is the spawn gate's own exit code, read once in `cli/src/fno/backlog/advance.py` (`gate_refusal`). Exits 75 to 80 are capacity conditions true for every caller equally: queue timeout, no-wait, RAM, provider cap, load, lead share. They skip as `capacity-refused`. Exit 81 (registry schema) is a spawn path no row can pass, so it skips as `gate-unavailable`. Exit 82 comes from the codex sandbox probe at the spawn seam. The sandbox blocks a tool that every code payload on that lane needs, so it skips as `sandbox-unreachable`. Its provenance marker is `sandbox-probe:`, not `spawn-gate:`. Nothing outside that closed family is machine-scoped. A node fault can only enter it through a gate change.
+Every dispatcher verdict answers one question: is the condition a property of the node, or of the machine? A dispatch failure records `advance_failed` and charges the node's failure budget. A dispatch refusal records `advance_skipped` and leaves the row ready. The discriminator is the spawn gate's own exit code, read once in `crates/fno-agent/src/backlog/advance.rs` (`gate_refusal`). Exits 75 to 80 are capacity conditions true for every caller equally: queue timeout, no-wait, RAM, provider cap, load, lead share. They skip as `capacity-refused`. Exit 81 (registry schema) is a spawn path no row can pass, so it skips as `gate-unavailable`. Exit 82 comes from the codex sandbox probe at the spawn seam. The sandbox blocks a tool that every code payload on that lane needs, so it skips as `sandbox-unreachable`. Its provenance marker is `sandbox-probe:`, not `spawn-gate:`. Nothing outside that closed family is machine-scoped. A node fault can only enter it through a gate change.
 
 The sandbox probe (`crates/fno-agent/src/spawn/sandbox_probe.rs`, called by the spawn seam) runs each check through `codex sandbox`, under the worker's own seatbelt policy, `config.toml`, and git grant. `gh api rate_limit` must print a positive limit. A `git update-ref --stdin` transaction must print `prepare: ok`. It takes the lock a commit takes and then aborts, so it never creates a ref. Two controls keep a refusal honest. A sandboxed echo must return its nonce, or the probe never ran. A tool that fails inside the sandbox runs again outside it. Only a tool that answers outside and fails inside is blocked by the sandbox. A tool that fails in both places, gh logged out or GitHub down, says nothing about the sandbox. It reads unknown and the spawn launches with a note.
 
 The refusal must name its own cause. The gate prints warnings before its verdict, so the last human-readable line before a bare exit code can name an unrelated condition. The consumer therefore carries the gate's own refusal sentence (the last `spawn-gate:` line) beside the code. A reader of the arm output or the journal sees the axis and the numbers, never the warning.
 
-The failure streak follows the same rule in both legs. `cli/src/fno/graph/failure.py` owns the durable streak. Only a node failure counts, only a node close or undefer resets. A dispatch refusal never touches it either way. Charging it parks healthy rows. Resetting it lets a broken node launder its streak by waiting for a busy minute. The in-memory breaker in `crates/fno-agent/src/backlog/active_backlog.rs` reads the `skipped` decision the Python dispatcher emits and leaves the streak alone. A tripped breaker names the last failure in its defer reason.
+The failure streak follows the same rule across dispatch. `crates/fno-agent/src/backlog/advance.rs` owns the durable streak. Only a node failure counts, only a node close or undefer resets. A dispatch refusal never touches it either way. Charging it parks healthy rows. Resetting it lets a broken node launder its streak by waiting for a busy minute. The in-memory breaker in `crates/fno-agent/src/backlog/active_backlog.rs` reads the `skipped` dispatch decision and leaves the streak alone. A tripped breaker names the last failure in its defer reason.
 
 When in doubt, fail toward leaving the row ready. A node fault misread as capacity retries every pass in plain sight. The journal fills with skips and the row sits at the top of the queue. The reverse misreading parks the row and quiets the board, and nobody sees the loss. The exit-code family is closed and every member is emitted before any node work begins, so the visible failure is bounded.
 
@@ -386,7 +381,7 @@ A pid, a transcript age or a note is evidence, never liveness. A dead pid inside
 
 After a node reads Uncovered for 30 minutes, the arm files one `node-liveness` fleet task for it. The task names the command that clears it. The default restart posture is balanced auto. On that first filing, the arm also resumes the node's own registry worker in place. It uses the door that boot revival uses. Uncommitted work in the worktree survives. The arm never restarts a worker for a claim from another machine. It never resumes a row that a stop through fno still holds down. The task closes on the first sweep where the node reads Live or Waiting, or reaches a terminal rung.
 
-`fno agent status --liveness --nodes [--json]` reads the verdict the arm serves at `<agents home>/node-liveness.json` and probes nothing. If every node is covered, it exits 0. If a node is Uncovered past the grace window with no young recovery task, it exits 1. If the verdict is missing or older than 15 minutes, it exits 2.
+`fno agent session status --liveness --nodes [--json]` reads the verdict the arm serves at `<agents home>/node-liveness.json` and probes nothing. If every node is covered, it exits 0. If a node is Uncovered past the grace window with no young recovery task, it exits 1. If the verdict is missing or older than 15 minutes, it exits 2.
 
 ## Operator runbook
 
@@ -446,17 +441,24 @@ Four funnels carry it and each is tested on its own lane. Three are Python token
 
 The seam publishes the computed set on `FNO_WORKER_ADD_DIRS`, which `os.execv` carries into the binary. An env var carries it rather than a repeated flag. `--add-dir` is scalar in both runtimes: typer types it `str | None`, and the Rust arg parser's `params.insert` overwrites. Widening it on both sides plus its parity mirror buys nothing the env channel does not, and the resolver stays in one language either way. A grant on one of several reachable paths is decorative.
 
+### What a worker can write
+
+The grant names folders, never the state root (`~/.fno`). The root holds `config.toml`, the installed hooks and the device keys, and a worker that writes those can change its own gates. `WORKER_STATE_DIRS` and `WORKER_AGENTS_DIRS` in `crates/fno-agent/src/spawn/spawn_seam.rs` hold the list. A new state-root folder stays refused until someone adds it there. The spawn creates a missing folder first, because a sandbox cannot grant a path that does not exist.
+
+- `PROTECTED_STATE` and `PROTECTED_AGENTS` name what no grant reaches. A named folder that is a symlink into one of them is dropped, with one line on stderr.
+- The agents event store (`~/.fno/agents/events.db`) sits beside protected files, so the Codex lanes grant the store and its side files by name.
+- A thread that still carries the old whole-root grant is cut to the list on its next turn.
+- A bounded worker cannot run `fno config set`. Its lead runs it.
+
+The list stops writes only. A sandboxed worker can still read every file in the state root.
+
 **The provider with no additive grant.** opencode's `--dir` sets the working directory rather than adding one, so there is no cell to carry the set. An explicit operator `--add-dir` keeps its hard refusal there. The computed set is skipped with one named line on stderr instead. Fail-closed is right for something a human typed. For a default the caller never asked for, it is wrong: it refuses every opencode spawn.
 
 **The half a spawn cannot reach.** A per-spawn grant says nothing about a session the operator started by hand, or one that joined by `/fno-me`. The first session on any machine cannot come from `fno agent spawn`. So `fno doctor` probes it. It writes a real file into the claim store and removes it. On failure it prints the remedy for the detected harness and exits nonzero. It advises and never writes. The probe writes rather than parsing settings files. Doctor runs inside the session being asked about, so it is the sample. An absence has two explanations. A completed write has one.
 
 ## Reference implementation
 
-PID-liveness + `O_CREAT|O_EXCL` + idempotent re-acquire is a standard
-file-locking pattern for single-host mutual exclusion. Tests in
-`cli/tests/integration/test_claims_concurrency.py` exercise the race
-shapes (concurrent acquire, stale recovery, and the TOCTOU window on
-archive-then-recreate).
+PID-liveness + `O_CREAT|O_EXCL` + idempotent re-acquire is a standard file-locking pattern for single-host mutual exclusion.
 
 ## Coordination today
 
@@ -487,7 +489,7 @@ not folklore, and records why the limb cannot be made fully addressable.
 ### The two primitives
 
 A **citizen** is what `fno agent spawn` produces: a row in the fno agent
-registry, discoverable by `fno agent session peek`, addressable by `fno agent mail`,
+registry, discoverable by `fno agent session peek`, addressable by `fno mail`,
 holding its own `node:` claim, surviving its spawner's death, and
 handoff-able to a successor lead.
 Its transcript sits beside its peers at the project root as
@@ -527,7 +529,7 @@ orphans anything that must outlive its parent.
 
 The honest ceiling for a limb is **read-only visibility**, not
 addressability.
-A subagent has no input stream of its own: `fno agent mail send` injects as
+A subagent has no input stream of its own: `fno mail send` injects as
 user-shaped text into a session's input, and a limb has no input to inject
 into.
 Inventing a second delivery path for subagent mail would be exactly the
@@ -551,7 +553,7 @@ the spawn gate's `slot_count` denominator.
 
 ## Two axes: reachability and progress
 
-`fno.agents.reachability` (`cli/src/fno/agents/reachability.py`) answers two separate questions. It writes each answer to a separate field.
+`crates/fno-agent/src/runtime/session_truth.rs` answers two separate questions. It writes each answer to a separate field.
 
 **`reachability`** answers: "Can the system reach this process?" Its values are `reachable` | `unreachable` | `unknown`. The `basis` field names the evidence: `transcript` | `process-gone` | `pane-gone` | `silent` | `no-evidence`. `fno agent session list --status` filters the rendered values `live` | `orphaned` | `unknown`.
 

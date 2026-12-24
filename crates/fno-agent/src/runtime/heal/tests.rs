@@ -236,6 +236,57 @@ fn args_for(dir: &Path, extra: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn flake_ledger_requires_an_earlier_failed_job() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    write_exec(
+        d,
+        "gh",
+        r##"#!/bin/sh
+case "$*" in
+  *attempts/1/jobs*) cat "$PWD/jobs.json" ;;
+  *attempts/1*) cat "$PWD/attempt.json" ;;
+  *actions/runs/1*) echo '{"run_attempt":2,"status":"completed","conclusion":"success"}' ;;
+  *check-runs*) echo '{"check_runs":[{"name":"unit","status":"completed","conclusion":"success","html_url":"https://github.com/o/r/actions/runs/1/job/11"},{"name":"fmt","status":"completed","conclusion":"success","html_url":"https://github.com/o/r/actions/runs/1/job/12"}]}' ;;
+  *actions/runs?*) echo '{"workflow_runs":[]}' ;;
+  *status*) echo '{"statuses":[]}' ;;
+  *) echo '[]' ;;
+esac
+"##,
+    );
+    stub_git(d, "feature/x", false);
+    let a = parse_args(&args_for(d, &[])).unwrap();
+    let keys = vec!["aaa:1".to_string()];
+    let guards = Default::default();
+    let mut legacy = serde_json::Map::new();
+    legacy.insert("key".into(), serde_json::json!("unit"));
+    legacy.insert("sha".into(), serde_json::json!("aaa"));
+    legacy.insert("run_id".into(), serde_json::json!("1"));
+    legacy.insert("check".into(), serde_json::json!("unit"));
+    legacy.insert("key_guard".into(), serde_json::json!("aaa:1:unit"));
+    crate::events::EventEmitter::new(journal_path(&a), "pr-heal")
+        .emit_fields("pr_heal_flake", legacy)
+        .unwrap();
+    assert!(journal_flake_guards(&journal_path(&a)).is_empty());
+    std::fs::write(d.join("attempt.json"), r#"{"conclusion":"cancelled"}"#).unwrap();
+    std::fs::write(
+        d.join("jobs.json"),
+        r#"{"jobs":[{"name":"unit","id":9,"conclusion":"failure"}]}"#,
+    )
+    .unwrap();
+    detect_flakes(&a, "aaa", &keys, &guards);
+    assert!(journal_flake_rows_for_key(&journal_path(&a), "unit").is_empty());
+    std::fs::write(d.join("attempt.json"), r#"{"conclusion":"failure"}"#).unwrap();
+    std::fs::write(d.join("jobs.json"), r#"{"jobs":[{"name":"unit","id":9,"conclusion":"failure"},{"name":"fmt","id":10,"conclusion":"success"}]}"#).unwrap();
+    detect_flakes(&a, "aaa", &keys, &guards);
+    assert_eq!(
+        journal_flake_rows_for_key(&journal_path(&a), "unit").len(),
+        1
+    );
+    assert!(journal_flake_rows_for_key(&journal_path(&a), "fmt").is_empty());
+}
+
+#[test]
 fn remedy_rows() {
     let tmp = tempfile::tempdir().unwrap();
     let d = tmp.path();
@@ -625,6 +676,33 @@ fn rerun_holds_for_runnerless_incident() {
 // ── the rebase triggers ───────────────────────────────────────────────
 
 // ── the detached drive loop ───────────────────────────────────────────
+
+/// Only the detached run counts as unattended, and it says so with a flag on
+/// itself. The flag reaches its push and nothing else it starts, so a worker
+/// that the run dispatches keeps its hooks.
+#[test]
+fn a_detached_run_marks_itself_and_its_push_unattended() {
+    let tmp = tempfile::tempdir().unwrap();
+    let argv = drive_args(tmp.path(), &["--detach"]);
+    let typed = parse_args(&argv).unwrap();
+    assert!(!typed.unattended);
+    assert_eq!(push_args(&typed), ["do", "pr", "push"]);
+
+    let started = std::cell::RefCell::new(Vec::new());
+    let clear = || crate::loops_pause::DispatchPause::Clear;
+    run_detached(&typed, &argv, &clear, &|child| {
+        started.borrow_mut().extend(child.to_vec());
+        Ok(1)
+    });
+    let started = started.into_inner();
+    let [_, command, rest @ ..] = &started[..] else {
+        panic!("a detached run starts one child: {started:?}");
+    };
+    assert_eq!(command, "pr-heal");
+    let child = parse_args(rest).unwrap();
+    assert!(child.unattended && !child.detach);
+    assert_eq!(push_args(&child), ["do", "pr", "push", "--unattended"]);
+}
 
 /// The drive-loop gh with PR 1 red on the closure gate. The branch rides
 /// `stub_git_drive`'s worktree branch (x-1111 is letter-free but never

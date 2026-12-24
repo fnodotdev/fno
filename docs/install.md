@@ -21,9 +21,9 @@ The catalog pins the fno entry to the newest release tag with its commit sha, an
 
 The add clones the repository, so a slow connection can hit the 120-second "Add marketplace" timeout. Retrying usually lands it.
 
-The add can refuse with `Cannot add marketplace "fno": its source doesn't match its extraKnownMarketplaces entry`. That means an older dev install registered your local stage under the name `fno`. Run `fno doctor update` or `fno config plugin install claude` once. Each moves the stage to its own name, `fno-dev`. Then the add works.
+The add can refuse with `Cannot add marketplace "fno": its source doesn't match its extraKnownMarketplaces entry`. That means an older dev install registered your local stage under the name `fno`. Run `fno update` or `fno config plugin install claude` once. Each moves the stage to its own name, `fno-dev`. Then the add works.
 
-The previous stage path, `~/.fno/plugin-stage`, remains readable during migration. `fno doctor update` rebuilds the new stage, repoints configured harnesses, and keeps the old stage until earlier sessions exit and no config names that old path.
+The previous stage path, `~/.fno/plugin-stage`, remains readable during migration. `fno update` rebuilds the new stage, repoints configured harnesses, and keeps the old stage until earlier sessions exit and no config names that old path.
 
 `fno config plugin install claude` is the dev channel: it installs your local checkout for development. It registers the stage at `~/.fno/install/plugin-stage/fno` as the marketplace `fno-dev`, and installs `fno@fno-dev`. The public `fno` name stays free for the GitHub catalog, so both installs can sit side by side. Only one copy loads. If `fno@fno` is installed, the dev install turns it off. Its receipt names the command that turns it back on. For Codex, both channels share the one id `fno@fno`, so a Codex dev install refuses with exit 3 over a release install. Pass `--dev` to switch.
 
@@ -46,7 +46,7 @@ Every other harness has its own page under [harnesses/](harnesses/). [HARNESSES.
 
 ### The CLI alone
 
-`curl -fsSL fno.sh | sh` installs the release tarball into `~/.fno/install/bin`. The tarball holds the Rust binaries: the `fno` front door and the `fno-agent` client. The tarball does not carry `fno-app`. The desktop app ships only on its own `fno-app-v*` release line (`release-app.yml`). On a real terminal of a machine fno has not set up, the install stops after the binaries and prints `next: run fno`. The first bare `fno` opens the setup wizard. Its first screen lists the agent CLIs on PATH, and Enter wires them all with the recommended settings. The second choice walks through setup and wires the CLIs at its end. Ctrl-X skips the questions, still wires the CLIs, and marks the wizard done. Ctrl-C cancels it, and the next bare `fno` offers the wizard again. An agent install (`sh -s -- --yes`, or `FNO_YES`/`FNO_NO_WIRE` set) and CI keep the non-interactive setup. A wizard that already finished or was skipped never runs twice. Its marker at `~/.fno/db/sidecar/wizard-done` proves it. The first bare `fno` after a Homebrew or `--yes` install is where a person answers the questions. After that, bare `fno` opens the mux straight away. On macOS, `brew install fnodotdev/fno/fno` installs the same tarball. The formula refuses Linux. The PyPI wheel (`uv tool install fno` or `pip install fno`) is a bridge for old installs. It is frozen at 0.4.8: PyPI no longer takes new releases. An update moves the wheel install to the tarball install. The crates `fno` and `fno-agent` are on crates.io, so `cargo install fno fno-agent` installs them. Never repair a dev or cargo install with the wheel. `uv tool install fno` installs the frozen 0.4.8 binary again. Use `fno doctor update`, or rebuild with `cargo install fno fno-agent`. To build from source instead, clone the repo and run `cargo install --path crates/fno` and `cargo install --path crates/fno-agent`. They put the front door and the `fno-agent` client into the cargo bin dir with your Rust toolchain.
+`curl -fsSL fno.sh | sh` installs the release tarball into `~/.fno/install/bin`. The tarball holds the Rust binaries: the `fno` front door and the `fno-agent` client. The tarball does not carry `fno-app`. The desktop app ships only on its own `fno-app-v*` release line (`release-app.yml`). On a real terminal of a machine fno has not set up, the install stops after the binaries and prints `next: run fno`. The first bare `fno` opens the setup wizard. Its first screen lists the agent CLIs on PATH, and Enter wires them all with the recommended settings. The second choice walks through setup and wires the CLIs at its end. Ctrl-X skips the questions, still wires the CLIs, and marks the wizard done. Ctrl-C cancels it, and the next bare `fno` offers the wizard again. An agent install (`sh -s -- --yes`, or `FNO_YES`/`FNO_NO_WIRE` set) and CI keep the non-interactive setup. A wizard that already finished or was skipped never runs twice. Its marker at `~/.fno/db/sidecar/wizard-done` proves it. The first bare `fno` after a Homebrew or `--yes` install is where a person answers the questions. After that, bare `fno` opens the mux straight away. On macOS, `brew install fnodotdev/fno/fno` installs the same tarball. The formula refuses Linux. The PyPI wheel (`uv tool install fno` or `pip install fno`) is a bridge for old installs. It is frozen at 0.4.8: PyPI no longer takes new releases. An update moves the wheel install to the tarball install. The crates `fno` and `fno-agent` are on crates.io, so `cargo install fno fno-agent` installs them. Never repair a dev or cargo install with the wheel. `uv tool install fno` installs the frozen 0.4.8 binary again. Use `fno update`, or rebuild with `cargo install fno fno-agent`. To build from source instead, clone the repo and run `cargo install --path crates/fno` and `cargo install --path crates/fno-agent`. They put the front door and the `fno-agent` client into the cargo bin dir with your Rust toolchain.
 
 ### Local clone
 
@@ -126,7 +126,7 @@ fno config doctor                                    # what resolved, and any su
 
 ### The settings to touch first
 
-These are real keys in `config.toml`. Run `fno config get <key>` to read any of them, or `fno config schema --markdown` for the complete reference:
+These are real keys in `config.toml`. Run `fno config get <key>` to read any of them, or `fno doctor schema --markdown` for the complete reference:
 
 | Key | What it does | Default |
 |-----|--------------|---------|
@@ -227,13 +227,13 @@ From the clone, pull the changes and rebuild:
 
 ```bash
 git pull
-fno doctor update             # rebuild the Rust binaries from the clone
-fno agent audit restart       # restart the daemon on the new build
+fno update             # rebuild the Rust binaries from the clone
+fno restart       # restart the daemon on the new build
 ```
 
-A running process keeps its old code until it restarts. `fno agent audit restart` restarts the agents daemon. It also restarts each mux server that has an old protocol version and shows no live pane. Your workers keep running.
+A running process keeps its old code until it restarts. `fno restart` restarts the agents daemon. It also restarts each mux server that has an old protocol version and shows no live pane. Your workers keep running.
 
-> **Warning:** `fno agent audit restart --mux` restarts every live mux server, including those that show live panes. Each attached screen disconnects, so attach again afterward. The panes keep running, and the command refuses to end a pane that cannot survive the restart. If `fno doctor` reports that a running mux server is older than the installed binary, use it. Otherwise, leave it out.
+> **Warning:** `fno restart --mux` restarts every live mux server, including those that show live panes. Each attached screen disconnects, so attach again afterward. The panes keep running, and the command refuses to end a pane that cannot survive the restart. If `fno doctor` reports that a running mux server is older than the installed binary, use it. Otherwise, leave it out.
 
 In a running Claude Code session, update the plugin or start a new session to load new skills and hooks.
 

@@ -268,7 +268,10 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
         let journal = state.join("events.jsonl");
         let dir = drafts_dir(&state);
         match pass(&journal, &dir, SystemTime::now()) {
-            Ok(_) => crate::golden_drafter::daily(&dir),
+            Ok(_) => match crate::evals::daemon_repo_root() {
+                Ok(repo) => crate::golden_drafter::daily(&dir, &repo),
+                Err(error) => eprintln!("golden drafts: {error}"),
+            },
             Err(e) => eprintln!("golden drafts: {e}"),
         }
     });

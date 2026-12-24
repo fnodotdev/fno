@@ -260,7 +260,7 @@ fn blocked(
         let unmeasured = seen.worker.contains(UNMEASURABLE_LABEL_MARK);
         let rows = crate::backlog::worked::open_execute_row_ids(req.node_id);
         let mut remedy =
-            format!("fno agent peek {first}; if its run is finished, fno agent stop {first}");
+            format!("fno agent session peek {first}; if its run is finished, fno agent session stop {first}");
         if unmeasured {
             remedy.push_str(&format!(
                 "; liveness was never measured for this row, so read \
@@ -925,16 +925,22 @@ fn open_session_row(graph: &Path, hold: &SpawnHold, name: &str) {
     let effort = row.as_ref().and_then(|r| r.effort.clone());
     let started = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let store = crate::backlog::api::Store::new(graph);
-    match crate::backlog::api::session_open_parked(
+    let opened = crate::backlog::api::session_open_parked(
         &store,
         node,
         &hold.phase,
         &harness,
         &session,
         effort.as_deref(),
-        grant,
+        grant.clone(),
         &started,
-    ) {
+    );
+    // The grant is this spawner's own word. A graph too busy to take the row
+    // does not take the grant back.
+    if let Some(grant) = grant.as_ref().filter(|_| !matches!(opened, Ok(false))) {
+        crate::trust_store::record_grant(node, &harness, &session, grant);
+    }
+    match opened {
         Ok(true) => {}
         Ok(false) => eprintln!(
             "spawn: session row open skipped for {node} (node not in graph); the row was \

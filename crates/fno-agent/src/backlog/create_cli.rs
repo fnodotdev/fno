@@ -134,6 +134,7 @@ fn flag_name(arg: &str) -> Option<&str> {
         "-c" => Some("--cwd"),
         "-d" => Some("--details"),
         "-e" => Some("--evidence"),
+        "--scope" => Some("--audience"),
         _ => None,
     }
 }
@@ -1102,28 +1103,59 @@ fn record_id_tombstone_in(dir: &Path, id: &str) {
     std::fs::write(&home, &body).ok();
 }
 
-/// Every id a plan frontmatter names in the configured plans dir:
-/// `claims:` and `node:` scalars, plus inline `[a, b]` lists. Best-effort
+/// Every id a plan names in any registered project's plans dir: the
+/// `claims:` and `node:` frontmatter scalars (inline `[a, b]` lists too) and
+/// the `-<id>` tail of the file name. A template `plans_dir` such as
+/// `~/c3po/internal/{project}/plans` has no single dir, so the pool reads
+/// every registered project's, whatever cwd the mint runs from. Best-effort
 /// per file: no frontmatter, an unreadable file, or a missing dir all
 /// contribute nothing.
 fn plan_frontmatter_ids() -> std::collections::BTreeSet<String> {
     let cwd = std::env::current_dir().unwrap_or_default();
-    match crate::paths_cli::plans_dir_for(&cwd) {
-        Some(dir) => plan_frontmatter_ids_in(&dir),
-        None => Default::default(),
+    let mut dirs = super::plans_dirs::plans_dirs(&cwd);
+    dirs.extend(crate::paths_cli::plans_dir_for(&cwd));
+    dirs.sort();
+    dirs.dedup();
+    let mut out = std::collections::BTreeSet::new();
+    for dir in dirs {
+        out.extend(plan_frontmatter_ids_in(&dir));
     }
+    out
+}
+
+/// The id a plan file name ends with: `<date>-<slug>-ab-12f3.md` names `ab-12f3`.
+fn id_from_plan_file_name(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    let mut tail = stem.rsplitn(3, '-');
+    let (hex, prefix) = (tail.next()?, tail.next()?);
+    let hex_ok = hex.len() >= 3 && hex.chars().all(|c| c.is_ascii_hexdigit());
+    let prefix_ok = !prefix.is_empty()
+        && prefix.len() <= 7
+        && prefix
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    (hex_ok && prefix_ok).then(|| format!("{prefix}-{hex}"))
 }
 
 fn plan_frontmatter_ids_in(dir: &Path) -> std::collections::BTreeSet<String> {
     let mut out = std::collections::BTreeSet::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return out;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return out,
+        Err(err) => {
+            eprintln!(
+                "warning: plans dir {} is unreadable ({err}); minting without its claimed ids",
+                dir.display()
+            );
+            return out;
+        }
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("md") {
             continue;
         }
+        out.extend(id_from_plan_file_name(&path));
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
@@ -1694,7 +1726,11 @@ pub(crate) fn create_node(
     let scope: String = if undecided {
         "audience?".to_string()
     } else {
-        match crate::backlog::audience::parse_audience(effective_scope.as_deref(), project_id) {
+        match crate::backlog::audience::parse_audience_flag(
+            effective_scope.as_deref(),
+            project_id,
+            "--audience",
+        ) {
             Ok(s) => s,
             Err(e) => {
                 // The tester path: name the prompt door when no audience was
@@ -1704,7 +1740,13 @@ pub(crate) fn create_node(
                 } else {
                     ""
                 };
-                return Err(refused(format!("Error: {}{hint}", e.0), 1));
+                return Err(refused(
+                    format!(
+                        "Error: {}{hint} --scope is an accepted alias of --audience.",
+                        e.0
+                    ),
+                    1,
+                ));
             }
         }
     };
@@ -2667,7 +2709,7 @@ fn file_wave(
             }))
         );
     } else {
-        println!("wave note appended to {target_id} progress_notes ({char_count} chars); no node minted. Read it: fno backlog get {target_id}. It stays open until disposed, and lists once the host closes: fno backlog list wave-notes");
+        println!("wave note appended to {target_id} progress_notes ({char_count} chars); no node minted. Read it: fno backlog get {target_id}. It stays open until disposed, and lists once the host closes: fno backlog wave-notes");
     }
     Ok(())
 }

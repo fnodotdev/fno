@@ -34,7 +34,7 @@ PyPI stopped taking fno releases. The last wheel is 0.4.8, and none was built af
 fno agent spawn --name worker-A --harness codex
 fno agent session list --json
 fno agent session stop worker-A
-fno agent mail ask worker-A "hello" --harness codex
+fno mail ask worker-A "hello" --harness codex
 ```
 
 ## Release channels (the runbook)

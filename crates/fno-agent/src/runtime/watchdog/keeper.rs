@@ -350,7 +350,7 @@ impl KeeperLaneResult {
         } else {
             let pids: Vec<String> = reapable.iter().map(|obs| obs.pid.to_string()).collect();
             lines.push(format!(
-                "reapable: {}  (dry run; `fno agent watchdog --only keeper --apply-all` collects: {})",
+                "reapable: {}  (dry run; `fno agent fleet watchdog --only keeper --apply-all` collects: {})",
                 reapable.len(),
                 pids.join(", ")
             ));

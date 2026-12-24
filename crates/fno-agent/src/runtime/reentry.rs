@@ -1,6 +1,6 @@
 //! The one resolver of a Claude re-entry.
 //!
-//! Every door that re-enters a Claude session (`fno agent attach`, the dead
+//! Every door that re-enters a Claude session (`fno agent session attach`, the dead
 //! and live resume arms, the mux attach/ResumeAgent gestures, the recovery
 //! command) must restore the SAME launch context the worker was spawned with or
 //! refuse before launching anything. Before this module each door rebuilt its
@@ -231,7 +231,7 @@ pub(crate) fn resolve_resume_cwd(
         let slug = crate::claude_ask::claude_cwd_slug(cand);
         if projects.join(&slug).join(&transcript).exists() {
             eprintln!(
-                "fno agent resume: cwd resolved from the transcript's project dir ({})",
+                "fno agent session resume: cwd resolved from the transcript's project dir ({})",
                 cand.display()
             );
             return cand.clone();
@@ -284,7 +284,7 @@ pub(crate) fn resolve_resume_cwd(
             if let Some(cwd) = v.get("cwd").and_then(Value::as_str) {
                 if Path::new(cwd).is_dir() {
                     eprintln!(
-                        "fno agent resume: cwd resolved from the transcript's own cwd record ({})",
+                        "fno agent session resume: cwd resolved from the transcript's own cwd record ({})",
                         cwd
                     );
                     return std::path::PathBuf::from(cwd);
@@ -293,7 +293,7 @@ pub(crate) fn resolve_resume_cwd(
         }
     }
     eprintln!(
-        "fno agent resume: no transcript found under any candidate for {uuid}; \
+        "fno agent session resume: no transcript found under any candidate for {uuid}; \
          using the recorded cwd ({})",
         recorded
     );
@@ -431,18 +431,15 @@ fn resolve_reentry_inner(
             "row {name:?} records no harness session id; nothing to re-enter"
         ));
     }
-    // The claude jobId IS sessionId[:8] by construction, so a SELECTED id
-    // derives its own short id: on a two-id row, `recover --session <related>`
-    // must resolve the RELATED transport key, not the primary's cached one.
-    // `entry.short_id` is only a cache of the primary's derivation.
-    let short_id = if select_session.is_some_and(|s| Some(s) != entry.harness_session_id.as_deref())
-    {
-        derived_short_id(&session_id)
-    } else if !entry.short_id.is_empty() {
-        entry.short_id.clone()
-    } else {
-        derived_short_id(&session_id)
-    };
+    // A resumed background job keeps its transport id when its session changes.
+    let mut short_id =
+        if select_session.is_some_and(|s| Some(s) != entry.harness_session_id.as_deref()) {
+            derived_short_id(&session_id)
+        } else if !entry.short_id.is_empty() {
+            entry.short_id.clone()
+        } else {
+            derived_short_id(&session_id)
+        };
     // Route evidence: a recorded path must still hold a route.
     if let Some(path) = entry.route_settings_path.as_deref() {
         if !path.is_empty() {
@@ -476,7 +473,10 @@ fn resolve_reentry_inner(
         JobListing::Unread
     } else {
         let root = binding.clone().and_then(|b| b.ok().flatten());
-        claude_home.listed_job(&short_id, root.as_deref().map(Path::new))
+        let (job, listing) =
+            claude_home.resolve_job(&session_id, &short_id, root.as_deref().map(Path::new));
+        short_id = job;
+        listing
     };
     // fno's rows decide a revive; the vendor listing is a check. An Unread
     // listing refused unconditionally, so a cold `claude agents` daemon hung
@@ -648,7 +648,7 @@ fn resolve_reentry_inner(
                 None => true,
                 Some(route) => {
                     saved_job_settings(&claude_home.jobs_dir_for(&short_id).join("state.json"))
-                        .is_some_and(|saved| same_route_file(&saved, route))
+                        .is_some_and(|saved| crate::relaunch_flags::same_route_file(&saved, route))
                 }
             };
             // `claude --bg --resume` on a session a live process still holds
@@ -716,7 +716,7 @@ fn resolve_reentry_inner(
     // default, so the resume arms ask resume_pin which model the session
     // comes back on: the row's request, else the transcript's birth identity.
     // A routed plan never pins (the route owns the argv); an unresolvable row
-    // leaves the argv as today - `fno agent resume` carries no model flag to
+    // leaves the argv as today - `fno agent session resume` carries no model flag to
     // override a refusal with, so a pin that cannot resolve cannot block an
     // attended resume. The explicit-token guard keeps a `--model`/`--effort`
     // an earlier arm added first (the pane-to-thread transition on this same
@@ -791,34 +791,11 @@ fn resolve_reentry_inner(
 }
 
 /// The `--settings <path>` a saved claude job replays, read from
-/// `jobs/<short>/state.json`'s `respawnFlags`. `None` on any read or parse
-/// miss, or when the saved flags name no settings file.
+/// `jobs/<short>/state.json`. `None` on any read or parse miss, or when the
+/// saved flags name no settings file.
 pub(crate) fn saved_job_settings(state: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(state).ok()?;
-    let v = serde_json::from_str::<serde_json::Value>(&text).ok()?;
-    let flags = v.get("respawnFlags")?.as_array()?;
-    let mut it = flags.iter().filter_map(|f| f.as_str());
-    while let Some(tok) = it.next() {
-        if tok == "--settings" {
-            return it.next().map(str::to_string);
-        }
-    }
-    None
-}
-
-/// Whether a job's saved `--settings` file applies the plan's route. Claude
-/// reads only the file's bytes, so two paths with the same bytes are the same
-/// route: a lane alias (`lane-zai-flash.json`) and the hashed file it was
-/// written from both qualify. Comparing path strings sent such a revive to
-/// `claude --bg --resume`, which copies a session that is still held.
-fn same_route_file(saved: &str, route: &str) -> bool {
-    if saved == route {
-        return true;
-    }
-    match (std::fs::read(saved), std::fs::read(route)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
+    let flags = crate::relaunch_flags::saved_flags(state)?;
+    crate::relaunch_flags::flag_value(&flags, "--settings").map(str::to_string)
 }
 
 /// The revive pane's script. A relaunch can take seconds, so the pane says
@@ -930,7 +907,19 @@ pub(crate) fn revival_identity(
         }
         return carried;
     }
-    if let Some(carried) = crate::wake_name::lookup_beside(registry_path, session_id) {
+    if let Some(mut carried) = crate::wake_name::lookup_beside(registry_path, session_id)
+        .filter(|carried| !crate::wake_name::is_session_id_name(&carried.name, session_id))
+    {
+        if registry.entries.iter().any(|entry| {
+            entry.status.is_drive_eligible()
+                && (entry.harness_session_id.as_deref() == Some(session_id)
+                    || entry
+                        .predecessor_session_ids
+                        .iter()
+                        .any(|p| p == session_id))
+        }) {
+            carried.fno_id = None;
+        }
         return carried;
     }
     if let Some(name) =
@@ -955,6 +944,7 @@ fn named_row<'a>(
 ) -> Option<&'a crate::state::RegistryEntry> {
     registry.entries.iter().rev().find(|e| {
         !e.name.is_empty()
+            && !crate::wake_name::is_session_id_name(&e.name, session_id)
             && (e.harness_session_id.as_deref() == Some(session_id)
                 || e.predecessor_session_ids.iter().any(|p| p == session_id))
     })

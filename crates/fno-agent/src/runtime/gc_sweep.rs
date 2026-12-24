@@ -21,10 +21,10 @@
 //! Retirement removes the session from its harness's ACTIVE surface only
 //! (the agent list, the session index); the native history is never deleted,
 //! and neither is a branch. The node's `sessions[]` row and the transcript
-//! survive the retirement, so `fno agent resume` still opens the session
+//! survive the retirement, so `fno agent session resume` still opens the session
 //! afterwards.
 
-use crate::backlog::row_facts::RowFacts;
+use crate::backlog::row_facts::{RowFacts, SessionFacts};
 use crate::harness::Harness;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -52,7 +52,7 @@ use crate::state;
 
 pub(crate) use crate::gc_inventory::HarnessStoreIndex;
 
-/// Outcome of one retirement pass, for the `fno agent reap` report and
+/// Outcome of one retirement pass, for the `fno agent registry reap` report and
 /// tests. Every row the pass judged lands in exactly one bucket, zero
 /// counts included - a pass that names nothing is indistinguishable from a
 /// pass that never ran.
@@ -95,7 +95,7 @@ pub struct GcSummary {
     /// account for the total.
     pub kept_other: Vec<(String, String)>,
     /// `(id, detail)`: the user set a keep mark on this session (`fno
-    /// agents reap --keep`); one command lifts it.
+    /// agent registry reap --keep`); one command lifts it.
     pub kept_marked: Vec<(String, String)>,
     /// `(id, detail)`: the fresh truth probe answered nothing within its
     /// bound and the in-process quiet witness could not lift the row either.
@@ -580,14 +580,18 @@ fn snapshot_token(home: &AgentsHome) -> Option<graph_snapshot::SnapshotToken> {
     graph_snapshot::token(&graph, &extra).map(|token| token.with_source(rows))
 }
 
-fn read_graph_rows_uncached(home: &AgentsHome) -> Result<Vec<Value>, ()> {
+/// With no archive rows the answer is the working rows' own Arc, so the
+/// daemon holds one copy of the graph, not two.
+fn read_graph_rows_uncached(home: &AgentsHome) -> Result<std::sync::Arc<Vec<Value>>, ()> {
     let state_root = home.root().parent().unwrap_or(home.root());
-    let mut entries = graph_snapshot::working_rows(&graph_path(home))
-        .map_err(|_| ())?
-        .as_ref()
-        .clone();
-    entries.extend(crate::graph_store::archive_rows(state_root));
-    Ok(entries)
+    let working = graph_snapshot::working_rows(&graph_path(home)).map_err(|_| ())?;
+    let archive = crate::graph_store::archive_rows(state_root);
+    if archive.is_empty() {
+        return Ok(working);
+    }
+    let mut entries = working.as_ref().clone();
+    entries.extend(archive);
+    Ok(std::sync::Arc::new(entries))
 }
 
 /// Read the working graph plus the archive and build the reverse-join index
@@ -1695,6 +1699,57 @@ pub fn provenance_verdict(
         merge_note,
         merged_but_open,
     }
+}
+
+/// What [`obligation`] reads, for one session, straight from the store at
+/// this moment: `open_do` and `statuses`, every other field empty. `None`
+/// when the store cannot be read.
+fn read_session_obligations(home: &AgentsHome, sid: &str) -> Option<GraphRead> {
+    let path = graph_path(home);
+    let ids = graph_store::read_session_node_ids(&path, sid).ok()?;
+    let mut entries = if ids.is_empty() {
+        Vec::new()
+    } else {
+        let query = crate::backlog::RowQuery {
+            filter: crate::backlog::api::NodeFilter {
+                id_in: Some(ids),
+                ..Default::default()
+            },
+            with_blockers: true,
+            ..Default::default()
+        };
+        graph_store::read_rows_where(&path, &query).ok()?
+    };
+    entries.extend(graph_store::archive_rows(
+        home.root().parent().unwrap_or(home.root()),
+    ));
+    let mut graph = GraphRead::default();
+    let mut nodes = Vec::new();
+    for facts in entries.iter().filter_map(RowFacts::of) {
+        let Some(node_id) = facts.id().as_str() else {
+            continue;
+        };
+        let open = facts
+            .sessions()
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|row| {
+                graph_store::is_open_do_row(row)
+                    && SessionFacts::of(row)
+                        .and_then(|session| session.session_id.as_str())
+                        .is_some_and(|named| named.trim().eq_ignore_ascii_case(sid))
+            });
+        if open {
+            let status = facts.status().as_str().unwrap_or_default();
+            graph
+                .statuses
+                .insert(node_id.to_string(), status.to_string());
+            nodes.push(node_id.to_string());
+        }
+    }
+    graph.open_do.insert(sid.to_string(), nodes);
+    Some(graph)
 }
 
 /// The open do row that still obliges a session to stay. Past the idle
@@ -3011,10 +3066,10 @@ pub(crate) fn stage_session_retirement(
     // The obligation re-check runs HERE, before any effect: an open do row
     // naming this session that opened since the decision means fresh work
     // was assigned, and stopping the session would kill it while the commit
-    // gate "holds" a corpse. One graph read per staged row; staging only
-    // happens on rows already classified would-retire, so steady state pays
-    // nothing. The commit-level re-check remains as the second belt for the
-    // effects-to-registry-drop span, where holding is harmless.
+    // gate "holds" a corpse. Each staged row reads the store for its own
+    // session only, never a snapshot. The commit-level re-check remains as
+    // the second belt for the effects-to-registry-drop span, where holding
+    // is harmless.
     // the re-check yields to a session-shaped release - a session
     // released by terminal harness state, a live newer peer, a parked node,
     // or a recorded merge has finished its own story on this node. Its open
@@ -3028,16 +3083,16 @@ pub(crate) fn stage_session_retirement(
         // promises retirements the real run refuses on the very row the
         // obligation names. An unreadable read is its own refusal, never a
         // silent no-obligation.
-        let graph = match read_graph_entries(home) {
-            Some(graph) => graph,
-            None => return Err(RetireRefusal::GraphUnreadable),
-        };
         let sid = e
             .harness_session_id
             .as_deref()
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
+        let graph = match read_session_obligations(home, &sid) {
+            Some(graph) => graph,
+            None => return Err(RetireRefusal::GraphUnreadable),
+        };
         if let Some(node) = obligation(&graph, &sid, idle_hour_past) {
             return Err(RetireRefusal::GraphObligation(node));
         }

@@ -12,8 +12,8 @@ Learn how to separate merge permission from review and CI evidence. Allow about 
 ## Quick start
 
 1. Read `fno do pr status <pr-number>`. Replace `<pr-number>` with the PR number. `verdict` describes CI. `ready` describes the current merge decision.
-2. Read `merge_decision.warnings`. Missing looks, running reviews, missing coverage and pending or unreadable CI are evidence. They do not independently veto a merge.
-3. Read `ready_blockers`. Resolve real code failures and explicit authority holds. If you have merge authority and the decision allows it, use `fno do pr merge <pr-number>`.
+2. Read `merge_decision.warnings`. Missing looks, an unreadable review record and pending or unreadable CI are evidence. They do not independently veto a merge.
+3. Read `ready_blockers`. Resolve real code failures, unfinished reviews and explicit authority holds. If you have merge authority and the decision allows it, use `fno do pr merge <pr-number>`.
 
 ## Respect an explicit stop
 
@@ -24,6 +24,12 @@ A user's decline of a named PR head remains a hold at that head. Status reports 
 When merge or arm needs a judgment for the current head, the final architect pass runs by default. `architect_misses_plan` names an unmet acceptance criterion. `architect_off_vision` names a project conflict. Each negative judgment quotes its source. Fix the change or use a user-authorized grant for that exact head.
 
 Status only reads the stored judgment. `architect_not_run` and `architect_unavailable` are warnings. To disable the pass, set `merge.architect.enabled` to `false` in your configuration.
+
+## Merge time and another running flow
+
+The merge receipt names the stages and the slow steps inside `decide`. The flow ceiling counts active work. Lock waiting and the architect reader have separate bounds. The reader runs with the repository merge lock released, and the flow checks current gates again before the merge.
+
+If another merge flow already owns this PR, the command answers `held` with exit 2 and names its pid. Wait for that flow to finish before trying again.
 
 ## Troubleshooting
 
@@ -36,6 +42,10 @@ The two fields answer different questions. A pending or unknown CI verdict remai
 The missing look produces warning evidence. It does not cancel CI or automatically file another approval question. Screenshots and design critiques remain useful for the work and for any explicit user request.
 
 An asked look is different. When an open question page names the PR in its title and carries its screens, the user was asked and has not answered. The merge decision then reads the hold `visual_look_pending`, which names the question. If the user answers, or the page closes as stale, the hold clears. It never cancels CI. The hold applies in every repo, with or without `merge.visual_paint_paths`.
+
+### The review is not finished
+
+`review_coverage_uncovered` means the record does not cover the code that merges. `review_in_flight` means a review of that code still runs. The reason names the one command that clears the hold. A PR that changes only documentation needs no review.
 
 ### A warning appears beside a refusal
 

@@ -111,12 +111,12 @@ fn setup(session_id: &str) -> Env {
          \x20       sys.stdout.write(open(p).read())\n\
          \x20       sys.exit(0)\n\
          \x20   sys.exit(1)\n\
-         if args[:3] == ['agents', 'claim', 'release']:\n\
+         if args[:3] == ['agent', 'claim', 'release']:\n\
          \x20   sys.exit(1 if os.environ.get('FNO_STUB_CLAIM_RELEASE_FAIL') else 0)\n\
-         if args[:2] == ['backlog', 'decisions'] and '--json' in args:\n\
+         if args[:2] == ['inbox', 'decisions'] and '--json' in args:\n\
          \x20   sys.stdout.write(json.dumps({'decisions': []}))\n\
          \x20   sys.exit(0)\n\
-         if args[:2] == ['agents', 'spawn']:\n\
+         if args[:2] == ['agent', 'spawn']:\n\
          \x20   if os.environ.get('FNO_STUB_SPAWN_FAIL'):\n\
          \x20       sys.stderr.write('advisory exploded\\n')\n\
          \x20       sys.exit(1)\n\
@@ -896,7 +896,7 @@ fn finalize_files_outstanding_question_on_stuck_terminal() {
 }
 
 /// Same as `run_finalize`, plus the `fno` stub's env vars so the test can
-/// assert (and fail) the `fno agents claim release` invocation itself.
+/// assert (and fail) the `fno agent claim release` invocation itself.
 fn run_finalize_with_stub(
     env: &Env,
     reason: &str,
@@ -966,9 +966,7 @@ fn finalize_cancel_releases_claim_with_stamp_do() {
     assert!(out.status.success());
     let c = fno_calls(&env);
     assert!(
-        c.contains(
-            "fno agents claim release node:ab-testnode --holder session:e4138ef9 --stamp-do"
-        ),
+        c.contains("fno agent claim release node:ab-testnode --holder session:e4138ef9 --stamp-do"),
         "cancel must release the claim with --stamp-do: {c}"
     );
 }
