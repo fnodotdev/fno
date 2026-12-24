@@ -280,14 +280,12 @@ fn hold(home: &AgentsHome, want: &Want, now_s: f64) -> Option<String> {
             row: &|session| registry_row(home, session),
             typed: &|row| crate::attended::typed_within(home, row, TYPED_WINDOW_S),
             park: &|session| {
-                crate::park_sweep::current_parks(home, (now_s * 1000.0) as i64)
-                    .map(|parks| {
-                        parks
-                            .into_iter()
-                            .find(|park| park.session_id == session)
-                            .map(|park| park.on)
-                    })
-                    .map_err(|error| error.to_string())
+                crate::park_sweep::current_parks(home, (now_s * 1000.0) as i64).map(|parks| {
+                    parks
+                        .into_iter()
+                        .find(|park| park.session_id == session)
+                        .map(|park| park.on)
+                })
             },
             halt: &|row, want| {
                 let subject = crate::fleet_incident::Subject {
@@ -312,7 +310,7 @@ pub(crate) struct HoldReads<'a> {
     pub(crate) last_turn: &'a dyn Fn(&Want) -> Option<Option<f64>>,
     pub(crate) row: &'a dyn Fn(&str) -> Option<RegistryEntry>,
     pub(crate) typed: &'a dyn Fn(&RegistryEntry) -> Option<i64>,
-    pub(crate) park: &'a dyn Fn(&str) -> Result<Option<String>, String>,
+    pub(crate) park: &'a dyn Fn(&str) -> Result<Option<String>, crate::park_sweep::SweepError>,
     pub(crate) halt: &'a dyn Fn(&RegistryEntry, &Want) -> Option<&'static str>,
     pub(crate) node: &'a dyn Fn(&str) -> Option<String>,
 }

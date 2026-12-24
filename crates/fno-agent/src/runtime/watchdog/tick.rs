@@ -675,12 +675,8 @@ fn leg_answer(done: Pass<super::unfinished::Snapshot>) -> Value {
         Value::Object(map) => map,
         _ => serde_json::Map::new(),
     };
-    if let Some(detail) = answer
-        .get("detail")
-        .and_then(Value::as_str)
-        .map(|detail| format!("{detail}; {steps}"))
-    {
-        answer.insert("detail".into(), json!(detail));
+    if let Some(Value::String(detail)) = answer.get_mut("detail") {
+        detail.push_str(&format!("; {steps}"));
     }
     answer.insert("armed".into(), json!(true));
     answer.insert("counts".into(), json!(counts.join(" ")));

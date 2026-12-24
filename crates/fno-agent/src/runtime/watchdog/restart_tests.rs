@@ -117,6 +117,7 @@ fn a_start_is_proved_by_a_later_pass_and_no_session_is_started_twice() {
 /// asleep; only a clear read lets the restart go.
 #[test]
 fn a_parked_or_held_session_stays_asleep() {
+    type Parks = dyn Fn(&str) -> Result<Option<String>, crate::park_sweep::SweepError>;
     let w = want("s1");
     let row = RegistryEntry {
         node: Some("n-1".into()),
@@ -125,30 +126,30 @@ fn a_parked_or_held_session_stays_asleep() {
             crate::state::Lineage::captured((None, None, None)),
         )
     };
-    let hold = |park: Result<Option<String>, String>, node: Option<&str>| {
+    let hold = |park: &Parks, node: Option<&str>| {
         hold_with(
             &w,
             &HoldReads {
                 last_turn: &|w| Some(w.last_turn),
                 row: &|_| Some(row.clone()),
                 typed: &|_| None,
-                park: &|_| park.clone(),
+                park,
                 halt: &|_, _| None,
                 node: &|_| node.map(str::to_string),
             },
         )
     };
+    let clear: &Parks = &|_| Ok(None);
+    let parked: &Parks = &|_| Ok(Some("lead".into()));
+    let unreadable: &Parks = &|_| Err(crate::park_sweep::SweepError::Read("bad json".into()));
+    assert_eq!(hold(parked, None).as_deref(), Some("parked on lead"));
     assert_eq!(
-        hold(Ok(Some("lead".into())), None).as_deref(),
-        Some("parked on lead")
+        hold(unreadable, None).as_deref(),
+        Some("parks unreadable: the park records could not be read: bad json")
     );
     assert_eq!(
-        hold(Err("bad json".into()), None).as_deref(),
-        Some("parks unreadable: bad json")
-    );
-    assert_eq!(
-        hold(Ok(None), Some("the node is blocked")).as_deref(),
+        hold(clear, Some("the node is blocked")).as_deref(),
         Some("the node is blocked")
     );
-    assert_eq!(hold(Ok(None), None), None);
+    assert_eq!(hold(clear, None), None);
 }
