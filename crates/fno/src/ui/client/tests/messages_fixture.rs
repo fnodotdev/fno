@@ -978,12 +978,17 @@ async fn message_body_paints_inline_bold_and_code_without_marks() {
     );
     let role_at = |span: &str| {
         let byte = row.text.find(span).expect("preview span");
-        row.roles[row.text[..byte].chars().count()]
+        let at = row
+            .text
+            .char_indices()
+            .take_while(|(i, _)| *i < byte)
+            .count();
+        row.roles.get(at).copied()
     };
-    assert_eq!(role_at("Settings:"), TextStyle::Title);
-    assert_eq!(role_at("fno doctor"), TextStyle::Badge);
-    assert_eq!(role_at(" use"), TextStyle::Meta);
-    assert_eq!(role_at(" \u{b7} "), TextStyle::Meta);
+    assert_eq!(role_at("Settings:"), Some(TextStyle::Title));
+    assert_eq!(role_at("fno doctor"), Some(TextStyle::Badge));
+    assert_eq!(role_at(" use"), Some(TextStyle::Meta));
+    assert_eq!(role_at(" \u{b7} "), Some(TextStyle::Meta));
     b.sel_thread = Some("chat-md".into());
     let (lines, _) = b.thread_lines(50);
     let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
