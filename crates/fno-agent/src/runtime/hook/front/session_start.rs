@@ -112,10 +112,15 @@ pub(super) fn using_fno(event: &str, join: bool, trigger: &str, raw: &str) -> i3
     } else {
         check_due(&harness, &sid, transcript, compacted)
     };
-    if !due {
+    let tracked_text = tracked_section(&root, &harness, &sid, transcript, &payload);
+    if !due && tracked_text.is_none() {
         return noop();
     }
-    let text = preamble(&body);
+    let text = match (due, tracked_text.as_deref()) {
+        (true, extra) => preamble(&body, extra),
+        (false, Some(extra)) => tracked_wrap(extra),
+        (false, None) => return noop(),
+    };
     let answer = render(
         &harness,
         event,
@@ -250,12 +255,94 @@ fn check_due(harness: &str, sid: &str, transcript: Option<&str>, compacted: bool
 
 /// The skill body framed so it reads as load-bearing at the top of the
 /// conversation. The body is the stub; the framing names the full guide's
-/// door.
-fn preamble(body: &str) -> String {
+/// door. `tracked` is the tracked-work addition, appended inside the same
+/// block when this due check also owes it.
+fn preamble(body: &str, tracked: Option<&str>) -> String {
+    let mut text = body.trim_end_matches('\n').to_string();
+    if let Some(extra) = tracked {
+        text.push_str("\n\n");
+        text.push_str(extra.trim_end_matches('\n'));
+    }
+    format!("{PREAMBLE_HEAD}{text}\n</EXTREMELY_IMPORTANT>")
+}
+
+/// The tracked-work addition alone, framed the same way, for a due check
+/// that owes the tracked section but not the stub (the stub already landed
+/// this session; tracking was turned on, or the session just turned
+/// governed, since that due check).
+fn tracked_wrap(addition: &str) -> String {
     format!(
-        "{PREAMBLE_HEAD}{}\n</EXTREMELY_IMPORTANT>",
-        body.trim_end_matches('\n')
+        "<EXTREMELY_IMPORTANT>\n{}\n</EXTREMELY_IMPORTANT>",
+        addition.trim_end_matches('\n')
     )
+}
+
+/// Whether this due check owes the tracked-work section, and if so, what it
+/// says. Reads `tracking::chosen`/`governed` only when the tracked-work
+/// lesson is itself due (its own stamp, independent of the stub's), so an
+/// ordinary prompt in an already-taught session pays no extra read. On
+/// `Unreadable`, the stub gets one visible-miss line and the lesson is left
+/// due, so the next check retries the read instead of settling on a guess.
+fn tracked_section(
+    root: &Path,
+    harness: &str,
+    sid: &str,
+    transcript: Option<&str>,
+    payload: &Payload,
+) -> Option<String> {
+    let home = crate::paths::AgentsHome::from_env();
+    let transcript = transcript.map(Path::new);
+    let due = crate::mail_teach::lesson_due_at(
+        home.root(),
+        crate::mail_teach::Lesson::TrackedWork,
+        sid,
+        transcript,
+        None,
+        false,
+    );
+    if !due {
+        return None;
+    }
+    let cwd = payload
+        .cwd
+        .as_deref()
+        .map(PathBuf::from)
+        .unwrap_or_else(super::cwd);
+    let choice = crate::backlog::tracking::chosen(&cwd);
+    let governed = crate::backlog::tracking::governed(home.root(), harness, sid, &cwd);
+    let guide = std::fs::read_to_string(root.join(crate::whoami::GUIDE_REL)).unwrap_or_default();
+    let addition = tracked_addition(&choice, governed, &guide);
+    if !matches!(choice, crate::backlog::tracking::Choice::Unreadable(_)) {
+        crate::mail_teach::lesson_due_at(
+            home.root(),
+            crate::mail_teach::Lesson::TrackedWork,
+            sid,
+            transcript,
+            None,
+            true,
+        );
+    }
+    addition
+}
+
+/// The text itself: the guide's `## Tracked work` section when tracking is
+/// chosen or the session is governed, one line naming an unreadable config,
+/// or nothing when neither applies.
+fn tracked_addition(
+    choice: &crate::backlog::tracking::Choice,
+    governed: bool,
+    guide: &str,
+) -> Option<String> {
+    use crate::backlog::tracking::Choice;
+    match choice {
+        Choice::Unreadable(path) => Some(format!(
+            "fno could not read {}, so it treats this project as not tracked. Tell the user.",
+            path.display()
+        )),
+        Choice::On => crate::whoami::guide_section(guide, "tracked-work"),
+        Choice::Off if governed => crate::whoami::guide_section(guide, "tracked-work"),
+        Choice::Off => None,
+    }
 }
 
 /// The answer shape each carrier reads: injectSteps (agy), `additional_context`

@@ -53,9 +53,12 @@ fn using_fno_carriers_pick_the_harness_and_the_answer_shape() {
             "report --kind join --harness pi --session-id s1 --preamble-due --mark --transcript /t.jsonl --trigger skill:x --compacted"
         );
 
-    let text = preamble("BODY\n\n");
+    let text = preamble("BODY\n\n", None);
     assert!(text.starts_with("<EXTREMELY_IMPORTANT>\nYou are in a footnote-enabled project."));
     assert!(text.ends_with("\n\nBODY\n</EXTREMELY_IMPORTANT>"));
+
+    let text = preamble("BODY", Some("EXTRA\n"));
+    assert!(text.ends_with("\n\nBODY\n\nEXTRA\n</EXTREMELY_IMPORTANT>"));
     assert_eq!(
         render("agy", "PreInvocation", "C", false, false).to_string(),
         r#"{"injectSteps":[{"ephemeralMessage":"C"}]}"#
@@ -122,6 +125,76 @@ fn plugin_root_pointer_primes_a_stage_or_checkout_never_a_worktree() {
     assert_eq!(
         std::fs::read_to_string(&ptr).unwrap(),
         format!("{}\n", bundle.display())
+    );
+}
+
+#[test]
+fn tracked_addition_fires_only_chosen_or_governed_ac2_hp_err() {
+    use crate::backlog::tracking::Choice;
+    let guide = "# g\n\npre\n\n## Tracked work\n\nSave the node.\n\n## Other\n\nignored\n";
+    // AC2-HP: a managed project (chosen On) gets the tracked section.
+    let on = tracked_addition(&Choice::On, false, guide).expect("on");
+    assert!(on.starts_with("## Tracked work"), "{on}");
+    assert!(on.contains("Save the node."), "{on}");
+    assert!(!on.contains("ignored"), "{on}");
+    // AC2-HP: a session that just ran Target anywhere is governed, even
+    // where chosen reads Off, and gets the same section.
+    let governed = tracked_addition(&Choice::Off, true, guide).expect("governed");
+    assert!(governed.starts_with("## Tracked work"), "{governed}");
+    // AC2-ERR: an ordinary session in an unmanaged, ungoverned project gets
+    // nothing - no filing order, no relay contract, no facts rule.
+    assert_eq!(tracked_addition(&Choice::Off, false, guide), None);
+}
+
+#[test]
+fn tracked_addition_names_an_unreadable_config_without_settling_on_or_off() {
+    use crate::backlog::tracking::Choice;
+    let path = PathBuf::from("/repo/.fno/config.toml");
+    let line = tracked_addition(&Choice::Unreadable(path.clone()), false, "# g\n").expect("line");
+    assert!(line.contains(&path.display().to_string()), "{line}");
+    assert!(line.contains("Tell the user"), "{line}");
+    // Governed does not override an unreadable config either: it is a
+    // visible miss, never a guessed On.
+    let line = tracked_addition(&Choice::Unreadable(path), true, "# g\n").expect("line");
+    assert!(line.contains("Tell the user"), "{line}");
+}
+
+#[test]
+fn preamble_and_tracked_wrap_frame_the_tracked_section() {
+    let combined = preamble("BODY", Some("## Tracked work\n\nSave it."));
+    assert!(combined.contains("BODY\n\n## Tracked work"), "{combined}");
+    assert!(
+        combined.ends_with("Save it.\n</EXTREMELY_IMPORTANT>"),
+        "{combined}"
+    );
+
+    let alone = tracked_wrap("## Tracked work\n\nSave it.\n");
+    assert_eq!(
+        alone,
+        "<EXTREMELY_IMPORTANT>\n## Tracked work\n\nSave it.\n</EXTREMELY_IMPORTANT>"
+    );
+}
+
+#[test]
+fn skill_and_guide_agree_to_save_nothing_unless_asked_or_tracked_ac2_edge() {
+    let skill = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/using-fno/SKILL.md"),
+    )
+    .expect("SKILL.md");
+    assert!(
+        !skill.contains("File the node, never ask first"),
+        "the stub must not order filing unconditionally"
+    );
+    assert!(skill.contains("save nothing"), "{skill}");
+
+    let guide = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/using-fno/GUIDE.md"),
+    )
+    .expect("GUIDE.md");
+    assert!(guide.contains("## Tracked work"), "{guide}");
+    assert!(
+        guide.contains("File the node, never ask first"),
+        "the filing rule moved to Tracked work, not deleted"
     );
 }
 
