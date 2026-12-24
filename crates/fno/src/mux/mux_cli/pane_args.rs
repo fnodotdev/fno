@@ -97,6 +97,18 @@ process exit code stays 12 in all three. Scripts keep working. The detail rides 
 harness loop, usually keeps running after the worker's own task is done. So `pane wait`'s exit \
 never proves that task finished. Read `fno agent fleet feed` or the node's own state for that.";
 
+/// The word (+ code, for a failure) behind a `PaneExited` outcome. A missing
+/// `exit_detail` (older server, or genuinely never learned) reads the same
+/// as an explicit `Unknown` - never as success. `wait_exit_code` is
+/// unchanged by this: every case here still exits 12.
+pub fn pane_exit_fields(detail: Option<PaneExitDetail>) -> (&'static str, Option<i32>) {
+    match detail {
+        Some(PaneExitDetail::Success) => ("success", None),
+        Some(PaneExitDetail::Failure(code)) => ("failure", Some(code)),
+        Some(PaneExitDetail::Unknown) | None => ("unknown", None),
+    }
+}
+
 /// The pane loops' token strings: a non-UTF-8 token is the old refusal,
 /// never a silent drop.
 fn sargs_of(args: &[OsString]) -> Result<Vec<String>, String> {
@@ -1013,5 +1025,27 @@ mod tests {
                 ..
             } if argv == &["codex"]
         ));
+    }
+
+    #[test]
+    fn pane_exit_fields_tells_success_failure_and_unknown_apart() {
+        assert_eq!(
+            pane_exit_fields(Some(PaneExitDetail::Success)),
+            ("success", None)
+        );
+        assert_eq!(
+            pane_exit_fields(Some(PaneExitDetail::Failure(17))),
+            ("failure", Some(17))
+        );
+        assert_eq!(
+            pane_exit_fields(Some(PaneExitDetail::Unknown)),
+            ("unknown", None)
+        );
+        // A missing detail (older server, or genuinely never learned) reads
+        // the same as an explicit `Unknown` - never as success.
+        assert_eq!(pane_exit_fields(None), ("unknown", None));
+        // `wait_exit_code` stays 12 for `PaneExited` regardless of detail:
+        // no script reading the process exit code breaks.
+        assert_eq!(wait_exit_code(WaitOutcome::PaneExited), EXIT_WAIT_EXITED);
     }
 }
