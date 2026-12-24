@@ -1,0 +1,409 @@
+#!/usr/bin/env bash
+# test_tracking_scope.sh - fno files a work item only where tracking was
+# chosen (D4258). Drives the REAL hook scripts and the real fno-agent/fno
+# binaries against a throwaway HOME per case, exactly as
+# tests/test-new-user-hooks.sh does.
+#
+# Six triggers never turn tracking on: install, the mux work-map row add, an
+# ordinary join, a bare `fno mail send`, a bare `fno mail reply`, and joining
+# through the Mail skill. Each is followed by the same ordinary request
+# ("Fix the rounding in total() and add a test.") and a plain file edit; the
+# Stop hook must allow, order no `fno backlog idea` filing, and leave the
+# scratch graph's `nodes` and `claims` tables untouched.
+#
+# Two triggers stay tracked: a repo with `project.id` set (managed), and a
+# session whose join marker already reads Governed (target/lead/blueprint/
+# execute). Both get the tracked-work filing rule, and one explicitly-asked-
+# for `fno backlog idea` call leaves exactly one row.
+
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$HERE/../.." && pwd)"
+
+PASS=0
+pass() { PASS=$((PASS + 1)); echo "ok - $1"; }
+fail() { echo "FAIL - $1" >&2; exit 1; }
+
+# --- resolve the real binaries, building them if a worktree never has -------
+
+AGENTS_BIN="${FNO_AGENT_BIN:-$REPO_ROOT/crates/fno-agent/target/debug/fno-agent}"
+if [[ ! -x "$AGENTS_BIN" ]]; then
+    (cd "$REPO_ROOT/crates/fno-agent" && cargo build --bins --quiet) || {
+        echo "FAIL: could not build fno-agent" >&2
+        exit 1
+    }
+    AGENTS_BIN="$REPO_ROOT/crates/fno-agent/target/debug/fno-agent"
+fi
+
+FNO_BIN="$REPO_ROOT/crates/fno/target/debug/fno"
+if [[ ! -x "$FNO_BIN" ]]; then
+    (cd "$REPO_ROOT/crates/fno" && cargo build --bins --quiet) || {
+        echo "FAIL: could not build fno" >&2
+        exit 1
+    }
+fi
+
+# shellcheck disable=SC1091
+source "$REPO_ROOT/tests/helpers/registry-seed.sh"
+
+PROMPT_TEXT="Fix the rounding in total() and add a test."
+
+# --- scratch homes, cleaned up once at the very end -------------------------
+
+SBX_DIRS=()
+cleanup_all() {
+    local d
+    for d in "${SBX_DIRS[@]:-}"; do
+        [[ -n "$d" ]] && rm -rf "$d"
+    done
+}
+trap cleanup_all EXIT
+
+new_sbx() {
+    local d
+    d="$(mktemp -d "${TMPDIR:-/tmp}/fno-tracking-scope.XXXXXX")"
+    SBX_DIRS+=("$d")
+    echo "$d"
+}
+
+# A third-party skill file the fixture repo carries, untouched for the
+# whole case: it must read byte-identical before and after the trigger.
+make_repo() {
+    local repo="$1"
+    mkdir -p "$repo/.claude/skills/thirdparty"
+    cat >"$repo/.claude/skills/thirdparty/SKILL.md" <<'EOF'
+---
+name: thirdparty
+description: a third-party skill fixture, unrelated to fno
+---
+# Third-party skill
+This file is a fixture and must stay byte-identical across the run.
+EOF
+    git -C "$repo" init -q
+    git -C "$repo" config user.email t@t.tt
+    git -C "$repo" config user.name test
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m init
+}
+
+skill_digest() {
+    python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1/.claude/skills/thirdparty/SKILL.md"
+}
+
+do_edit() {
+    echo "# fix rounding" >>"$1/total.py"
+}
+
+# --- the scratch graph: nodes/claims live in one db per HOME ----------------
+
+db_path() { echo "$1/.fno/db/graph.db"; }
+
+table_count() {
+    local db="$1" table="$2"
+    [[ -f "$db" ]] || { echo 0; return; }
+    python3 - "$db" "$table" <<'PY'
+import sqlite3, sys
+path, table = sys.argv[1], sys.argv[2]
+try:
+    conn = sqlite3.connect(path)
+    n = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+except Exception:
+    n = 0
+print(n)
+PY
+}
+
+# --- join markers, written directly: is_joined() only checks existence,
+# rank() only reads the word. A plain write is equivalent to the join() CLI
+# act without its side effects (mail-hold registration), which none of
+# these cases needs. -------------------------------------------------------
+
+write_marker() {
+    local sbx="$1" sid="$2" word="$3"
+    local dir="$sbx/.fno/agents/sessions/claude/$sid"
+    mkdir -p "$dir"
+    printf '%s' "$word" >"$dir/joined"
+}
+
+# --- the real hooks, invoked exactly as tests/test-new-user-hooks.sh does --
+
+write_transcript() {
+    python3 -c 'import json,sys
+row={"type":"user","uuid":sys.argv[2],"timestamp":"2026-12-24T00:00:00.000Z","message":{"role":"user","content":sys.argv[3]}}
+open(sys.argv[1],"w").write(json.dumps(row)+"\n")' "$1" "$2" "$3"
+}
+
+stop_payload() {
+    python3 -c 'import json,sys; print(json.dumps({"session_id":sys.argv[1],"transcript_path":sys.argv[2],"cwd":sys.argv[3]}))' "$1" "$2" "$3"
+}
+
+run_stop() { # sbx repo sid transcript
+    local sbx="$1" repo="$2" sid="$3" transcript="$4"
+    local payload
+    payload="$(stop_payload "$sid" "$transcript" "$repo")"
+    ( cd "$repo" && \
+      HOME="$sbx" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" FNO_HOOK_CONTEXT=1 \
+      FNO_HARNESS=claude FNO_AGENT_BIN="$AGENTS_BIN" CLAUDE_CODE_SESSION_ID="$sid" \
+      bash "$REPO_ROOT/hooks/hook-front.sh" Stop <<<"$payload" )
+}
+
+session_start_payload() {
+    python3 -c 'import json,sys; print(json.dumps({"session_id":sys.argv[1],"cwd":sys.argv[2],"source":"startup"}))' "$1" "$2"
+}
+
+run_session_start() { # sbx repo sid
+    local sbx="$1" repo="$2" sid="$3"
+    local payload
+    payload="$(session_start_payload "$sid" "$repo")"
+    ( cd "$repo" && \
+      HOME="$sbx" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" FNO_HOOK_CONTEXT=1 \
+      FNO_HARNESS=claude FNO_AGENT_BIN="$AGENTS_BIN" CLAUDE_CODE_SESSION_ID="$sid" \
+      bash "$REPO_ROOT/hooks/session-start-using-fno.sh" <<<"$payload" )
+}
+
+# --- a registered-but-not-live recipient, for the mail cases ----------------
+
+seed_echo_agent() {
+    local sbx="$1" repo="$2"
+    mkdir -p "$sbx/.fno/agents"
+    local row
+    row="$(printf '{"name":"echo","status":"live","cwd":"%s","created_at":"2026-12-24T00:00:00Z","session_id":"echo-sess","harness":"claude","harness_session_id":"echo-sess","aliases":["echo"]}' "$repo")"
+    printf '{"schema_version":26,"agents":[%s]}\n' "$row" \
+        | REGISTRY_SEED_BIN="$AGENTS_BIN" registry_seed "$sbx/.fno/agents/registry.json"
+}
+
+mail_env() { # sbx sid
+    echo "HOME=$1 CLAUDE_PLUGIN_ROOT=$REPO_ROOT FNO_HARNESS=claude CLAUDE_CODE_SESSION_ID=$2"
+}
+
+bus_has_reply_to() { # sbx msg-id -> 0 if a bus row's in_reply_to matches
+    local sbx="$1" want="$2" bus
+    bus="$(find "$sbx/.fno" -name messages.jsonl 2>/dev/null | head -1)"
+    [[ -n "$bus" ]] || return 1
+    python3 - "$bus" "$want" <<'PY'
+import json, sys
+path, want = sys.argv[1], sys.argv[2]
+ok = False
+try:
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            if row.get("in_reply_to") == want:
+                ok = True
+                break
+except Exception:
+    pass
+sys.exit(0 if ok else 1)
+PY
+}
+
+# --- the six untracked triggers: zero rows, zero claims, no filing order ----
+
+assert_untracked_case() { # name setup_fn
+    local name="$1" setup_fn="$2"
+    local sbx repo sid
+    sbx="$(new_sbx)"
+    repo="$sbx/repo"
+    sid="sess-$name"
+    make_repo "$repo"
+    local skill_before
+    skill_before="$(skill_digest "$repo")"
+
+    "$setup_fn" "$sbx" "$repo" "$sid"
+
+    local n0 c0
+    n0="$(table_count "$(db_path "$sbx")" nodes)"
+    c0="$(table_count "$(db_path "$sbx")" claims)"
+
+    do_edit "$repo"
+    local transcript="$sbx/transcript.jsonl"
+    write_transcript "$transcript" "u-$name-1" "$PROMPT_TEXT"
+
+    local out rc
+    out="$(run_stop "$sbx" "$repo" "$sid" "$transcript")"
+    rc=$?
+
+    local skill_after n1 c1
+    skill_after="$(skill_digest "$repo")"
+    n1="$(table_count "$(db_path "$sbx")" nodes)"
+    c1="$(table_count "$(db_path "$sbx")" claims)"
+
+    [[ "$rc" -eq 0 ]] || fail "$name: the Stop hook exited $rc, expected 0 (allow): $out"
+    [[ "$out" != *'"decision":"block"'* ]] || fail "$name: the Stop hook blocked the turn: $out"
+    [[ "$out" != *"backlog idea"* ]] || fail "$name: the Stop hook ordered a filing: $out"
+    [[ "$n1" == "$n0" ]] || fail "$name: node count moved $n0 -> $n1"
+    [[ "$c1" == "$c0" ]] || fail "$name: claim count moved $c0 -> $c1"
+    [[ "$skill_before" == "$skill_after" ]] || fail "$name: the third-party skill file changed"
+    pass "$name: allows, orders no filing, leaves nodes and claims at $n0/$c0"
+}
+
+# --- the two tracked triggers: the filing rule arrives, one ask = one row --
+
+assert_tracked_case() { # name setup_fn
+    local name="$1" setup_fn="$2"
+    local sbx repo sid
+    sbx="$(new_sbx)"
+    repo="$sbx/repo"
+    sid="sess-$name"
+    make_repo "$repo"
+
+    "$setup_fn" "$sbx" "$repo" "$sid"
+
+    local start_out
+    start_out="$(run_session_start "$sbx" "$repo" "$sid")"
+    [[ "$start_out" == *"File the node, never ask first"* ]] \
+        || fail "$name: SessionStart did not carry the tracked-work filing rule: $start_out"
+    pass "$name: SessionStart carries the tracked-work filing rule"
+
+    local n0
+    n0="$(table_count "$(db_path "$sbx")" nodes)"
+    do_edit "$repo"
+    local transcript="$sbx/transcript.jsonl"
+    write_transcript "$transcript" "u-$name-1" "$PROMPT_TEXT"
+    local stop_out
+    stop_out="$(run_stop "$sbx" "$repo" "$sid" "$transcript")"
+    [[ "$stop_out" == *"backlog idea"* ]] \
+        || fail "$name: the Stop hook dropped the filing order in tracked work: $stop_out"
+    pass "$name: the Stop hook still orders filing in tracked work"
+
+    ( cd "$repo" && HOME="$sbx" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" FNO_HARNESS=claude \
+        "$AGENTS_BIN" backlog idea "Round totals correctly" \
+        --audience internal --why "the user asked for the rounding fix" \
+        --done-means "totals round correctly" --difficulty low >/dev/null 2>&1 )
+    local n1
+    n1="$(table_count "$(db_path "$sbx")" nodes)"
+    [[ "$n1" -eq $((n0 + 1)) ]] \
+        || fail "$name: one asked-for filing should leave exactly one row, got $n0 -> $n1"
+    pass "$name: one asked-for filing leaves exactly one row ($n0 -> $n1)"
+}
+
+# --- the eight cases ---------------------------------------------------------
+
+setup_install() {
+    local sbx="$1"
+    ( HOME="$sbx" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" FNO_HARNESS=claude \
+        "$FNO_BIN" config setup run --yes --once --json >/dev/null 2>&1 ) || true
+}
+
+case_install() {
+    assert_untracked_case "install" setup_install
+}
+
+setup_mux() {
+    local sbx="$1" repo="$2"
+    mkdir -p "$sbx/.fno"
+    printf '[work.workspaces.main]\nprojects = [{ name = "demo", path = "%s" }]\n' "$repo" \
+        >"$sbx/.fno/config.toml"
+}
+
+case_mux() {
+    assert_untracked_case "mux" setup_mux
+}
+
+setup_join() {
+    local sbx="$1" repo="$2" sid="$3"
+    write_marker "$sbx" "$sid" "command"
+}
+
+case_join() {
+    assert_untracked_case "join" setup_join
+}
+
+setup_mail_send() {
+    local sbx="$1" repo="$2" sid="$3"
+    seed_echo_agent "$sbx" "$repo"
+    write_marker "$sbx" "$sid" "command"
+    local env out rc
+    env="$(mail_env "$sbx" "$sid")"
+    out="$(env $env "$AGENTS_BIN" mail send echo "Status update for the rounding fix." 2>&1)"
+    rc=$?
+    [[ "$rc" -eq 0 ]] || fail "mail_send: sending to a known alias failed (rc=$rc): $out"
+    out="$(env $env "$AGENTS_BIN" mail send totally-unknown-handle-xyz "hi" 2>&1)"
+    rc=$?
+    [[ "$rc" -ne 0 ]] || fail "mail_send: sending to an unknown handle must fail, not exit 0: $out"
+    [[ "$out" == *"unknown agent"* ]] \
+        || fail "mail_send: an unknown handle's refusal is missing its next step: $out"
+}
+
+case_mail_send() {
+    assert_untracked_case "mail_send" setup_mail_send
+}
+
+setup_mail_reply() {
+    local sbx="$1" repo="$2" sid="$3"
+    seed_echo_agent "$sbx" "$repo"
+    write_marker "$sbx" "$sid" "command"
+    local env sendout rc first_id
+    env="$(mail_env "$sbx" "$sid")"
+    sendout="$(env $env "$AGENTS_BIN" mail send echo "First update on the rounding fix." 2>&1)"
+    rc=$?
+    [[ "$rc" -eq 0 ]] || fail "mail_reply: the initial send failed (rc=$rc): $sendout"
+    first_id="$(printf '%s' "$sendout" | grep -oE '(fmail-[0-9a-f]+|msg-[0-9a-f]+)' | head -1)"
+    [[ -n "$first_id" ]] || fail "mail_reply: no message id minted by the first send: $sendout"
+    local replyout
+    replyout="$(env $env "$AGENTS_BIN" mail reply --to "$first_id" "Thanks, tracking it." 2>&1)"
+    rc=$?
+    [[ "$rc" -eq 0 ]] || fail "mail_reply: the reply failed (rc=$rc): $replyout"
+    bus_has_reply_to "$sbx" "$first_id" \
+        || fail "mail_reply: no durable row carries in_reply_to:$first_id"
+}
+
+case_mail_reply() {
+    assert_untracked_case "mail_reply" setup_mail_reply
+}
+
+setup_mail_skill() {
+    local sbx="$1" repo="$2" sid="$3"
+    seed_echo_agent "$sbx" "$repo"
+    write_marker "$sbx" "$sid" "skill:mail"
+    local marker_word
+    marker_word="$(cat "$sbx/.fno/agents/sessions/claude/$sid/joined")"
+    [[ "$marker_word" == "skill:mail" ]] \
+        || fail "mail_skill: the join marker drifted to '$marker_word', expected skill:mail"
+    local env out rc
+    env="$(mail_env "$sbx" "$sid")"
+    out="$(env $env "$AGENTS_BIN" mail send echo "Opening mail through the skill." 2>&1)"
+    rc=$?
+    [[ "$rc" -eq 0 ]] || fail "mail_skill: sending through the Mail skill's join failed (rc=$rc): $out"
+}
+
+case_mail_skill() {
+    assert_untracked_case "mail_skill" setup_mail_skill
+}
+
+setup_managed() {
+    local repo="$2"
+    mkdir -p "$repo/.fno"
+    printf '[project]\nid = "demo"\n' >"$repo/.fno/config.toml"
+}
+
+case_managed() {
+    assert_tracked_case "managed" setup_managed
+}
+
+setup_governed() {
+    local sbx="$1" sid="$3"
+    write_marker "$sbx" "$sid" "skill:target"
+}
+
+case_governed() {
+    assert_tracked_case "governed" setup_governed
+}
+
+# --- run every case -----------------------------------------------------
+
+case_install
+case_mux
+case_join
+case_mail_send
+case_mail_reply
+case_mail_skill
+case_managed
+case_governed
+
+echo "$PASS passed, tracking stays off where nobody chose it and on where they did"
+exit 0

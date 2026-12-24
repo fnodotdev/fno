@@ -6,27 +6,42 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-USING_FNO="$ROOT/skills/using-fno/SKILL.md"
+GUIDE="$ROOT/skills/using-fno/GUIDE.md"
 LEAD_SKILL="$ROOT/skills/lead/SKILL.md"
 STYLE_DOC="$ROOT/docs/style-rules.md"
 HOOK="$ROOT/hooks/session-start-using-fno.sh"
 
-grep -Fq "## Verified facts only" "$USING_FNO"
-grep -Fq "name each one tried in the claim" "$USING_FNO"
-grep -Fq "skills/verify-footnotes/SKILL.md" "$USING_FNO"
+# skills/using-fno/SKILL.md dropped its own unconditional copy; the one home
+# left is GUIDE.md's "## Tracked work" section, read by a tracked session.
+grep -Fq '**Verified facts only.**' "$GUIDE"
+grep -Fq "name each other route tried" "$GUIDE"
+grep -Fq "skills/verify-footnotes/SKILL.md" "$GUIDE"
 grep -Fq "State only facts this beat verified" "$LEAD_SKILL"
 grep -Fq "name each one tried" "$LEAD_SKILL"
 grep -Fq "cannot claim that names no route tried" "$STYLE_DOC"
 grep -Fq "12. Mail prose refuses a cannot claim" "$STYLE_DOC"
 
-# The rule block must survive injection: on a fresh install (no session joined yet) the preamble is due, and the SessionStart additionalContext carries the rule.
+# The rule block must survive injection, but only into a tracked project: a
+# fresh install in an untracked HOME gets nothing, and a managed project
+# (project.id set) gets the tracked-work section carrying the rule. HOME is
+# pinned so the real checkout's own tracking status never leaks into either
+# read.
 HOME_DIR="$(mktemp -d)"
 trap 'rm -rf "$HOME_DIR"' EXIT
 unset FNO_AGENT_BIN FNO_HOOK_HARNESS CODEX_PLUGIN_ROOT FNO_PLATFORM || true
-out="$(FNO_AGENT_HOME="$HOME_DIR/agents" FNO_HOME="$HOME_DIR/fno" \
+out="$(HOME="$HOME_DIR" FNO_AGENT_HOME="$HOME_DIR/agents" FNO_HOME="$HOME_DIR/fno" \
     CLAUDE_CODE_SESSION_ID=verified-facts-contract \
     CLAUDE_PLUGIN_ROOT="$ROOT" bash "$HOOK" </dev/null)"
-grep -Fq "## Verified facts only" <<<"$out"
-grep -Fq "name each one tried in the claim" <<<"$out"
+[[ "$out" != *"Verified facts only"* ]] \
+    || { echo "an untracked, unjoined session got the tracked-work rule: $out"; exit 1; }
 
-echo "verified-facts contract reaches SessionStart, lead, and style-doc surfaces"
+PROJECT_DIR="$HOME_DIR/project"
+mkdir -p "$PROJECT_DIR/.fno"
+printf '[project]\nid = "demo"\n' >"$PROJECT_DIR/.fno/config.toml"
+tracked_out="$(cd "$PROJECT_DIR" && HOME="$HOME_DIR" FNO_AGENT_HOME="$HOME_DIR/agents" FNO_HOME="$HOME_DIR/fno" \
+    CLAUDE_CODE_SESSION_ID=verified-facts-contract-tracked \
+    CLAUDE_PLUGIN_ROOT="$ROOT" bash "$HOOK" </dev/null)"
+grep -Fq "Verified facts only" <<<"$tracked_out"
+grep -Fq "name each other route tried" <<<"$tracked_out"
+
+echo "verified-facts contract reaches a tracked SessionStart, lead, and style-doc surfaces"
