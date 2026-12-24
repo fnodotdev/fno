@@ -468,11 +468,14 @@ fn is_fno_plugin(dir: &Path) -> bool {
 
 /// Remove a folder that holds nothing, or only Finder's own `.DS_Store`.
 /// Anything else keeps it, and the leftover list names it.
-fn remove_if_empty(dir: &Path) {
-    if names_in(dir) == [".DS_Store"] {
-        let _ = std::fs::remove_file(dir.join(".DS_Store"));
+fn remove_if_empty(dir: &Path) -> std::io::Result<()> {
+    let names = names_in(dir);
+    if names == [".DS_Store"] {
+        std::fs::remove_file(dir.join(".DS_Store"))?;
+    } else if !names.is_empty() {
+        return Ok(());
     }
-    let _ = std::fs::remove_dir(dir);
+    std::fs::remove_dir(dir)
 }
 
 fn remove_plugin_cache(base: &Path, id: &str, list: &Path, dir: &Path) -> std::io::Result<()> {
@@ -490,10 +493,7 @@ fn remove_plugin_cache(base: &Path, id: &str, list: &Path, dir: &Path) -> std::i
     }
     std::fs::remove_dir_all(dir)?;
     // The marketplace's folder goes only when no other plugin is in it.
-    if let Some(parent) = dir.parent() {
-        remove_if_empty(parent);
-    }
-    Ok(())
+    dir.parent().map_or(Ok(()), remove_if_empty)
 }
 
 fn remove_cache(base: &Path, dir: &Path) -> std::io::Result<()> {
@@ -508,20 +508,22 @@ fn remove_cache(base: &Path, dir: &Path) -> std::io::Result<()> {
             std::fs::remove_file(&path)?;
         }
     }
-    remove_if_empty(dir);
-    Ok(())
+    remove_if_empty(dir)
 }
 
-/// Is this label loaded? A bootout can return before the job has exited, and
-/// launchd gives a job 20 seconds before it kills it.
-fn still_loaded(target: &str) -> bool {
+/// Unload a launchd job and wait until it is gone. A bootout can return
+/// before the job has exited, and launchd gives a job 20 seconds before it
+/// kills it. A bootout of a job that is not loaded fails, and that is fine.
+fn unload(target: &str) -> std::io::Result<()> {
+    let bootout = run(&argv(&["launchctl", "bootout", target]));
     for _ in 0..250 {
         if run(&argv(&["launchctl", "print", target])).is_err() {
-            return false;
+            return Ok(());
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    true
+    let why = bootout.err().unwrap_or_default();
+    Err(invalid(format!("{target} is still loaded {why}")))
 }
 
 fn is_footnote_hook(hook: &Value) -> bool {
@@ -1093,15 +1095,9 @@ fn execute(action: &Action) -> Result<String, String> {
             // login either way.
             let declared = plist_label(plist).unwrap_or_else(|| label.clone());
             let target = format!("gui/{}/{}", uid(), declared);
-            let _ = run(&argv(&["launchctl", "bootout", &target]));
             // The plist stays while its job is loaded, so a second run of
             // uninstall can still find it.
-            if still_loaded(&target) {
-                return Err(format!(
-                    "{declared} is still loaded; left {}",
-                    plist.display()
-                ));
-            }
+            unload(&target).map_err(|e| format!("{e}; left {}", plist.display()))?;
             if declared != *label {
                 let _ = run(&argv(&[
                     "launchctl",
@@ -1479,7 +1475,7 @@ mod tests {
         assert_eq!(names_in(&market), ["buddy"]);
         std::fs::remove_dir(market.join("buddy")).unwrap();
         std::fs::write(market.join(".DS_Store"), "").unwrap();
-        remove_if_empty(&market);
+        remove_if_empty(&market).unwrap();
         assert!(!market.exists());
     }
 
