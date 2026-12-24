@@ -1189,6 +1189,8 @@ struct Start<'a> {
     stale: bool,
     /// The run takes instructions the short path does not cover.
     special_mode: bool,
+    /// The run itself is size M or L, typed or raised by the blast floor.
+    sized_up: bool,
     /// Another session, or a parent node, worked in this tree before.
     takeover: bool,
     /// The plan, or the node when no plan is bound, names a file in this tree.
@@ -1235,6 +1237,9 @@ fn full_path_reason(start: &Start) -> Option<String> {
     if !is(&row.size, "S") {
         return Some("the node's size is not S".into());
     }
+    if start.sized_up {
+        return Some("the run is sized above S".into());
+    }
     if is(&row.difficulty, "high") {
         return Some("the difficulty is high".into());
     }
@@ -1267,8 +1272,14 @@ fn full_path_reason(start: &Start) -> Option<String> {
             if *rung != "ready" {
                 return Some("the plan is not ready".into());
             }
-            if crate::wave::declared_wave_count(Path::new(path)).is_some_and(|n| n > 1) {
-                return Some("the plan has more than one wave".into());
+            match crate::wave::declared_wave_count(Path::new(path)) {
+                Some(1) => {}
+                Some(_) => return Some("the plan has more than one wave".into()),
+                // None is also what a strategy that does not parse reads as.
+                None if text.lines().any(|l| l.trim() == "## Execution Strategy") => {
+                    return Some("the plan's waves could not be read".into())
+                }
+                None => {}
             }
             if !crate::pr_create::open_unknowns(text).is_empty() {
                 return Some("the plan has open unknowns".into());
@@ -1422,6 +1433,9 @@ fn orient_lines(
         special_mode: authority_granted(&manifest_raw)
             || manifest_str(&manifest_raw, "turn_mode") == "steps"
             || says("batched"),
+        sized_up: ["M", "L"]
+            .iter()
+            .any(|size| manifest_str(&manifest_raw, "target_size").eq_ignore_ascii_case(size)),
         takeover: entry == Some(Entry::Takeover),
         names_a_file: names_a_file(named_in, project_root),
     };

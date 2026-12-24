@@ -108,6 +108,7 @@ fn each_start_says_what_is_owed_and_one_next_action() {
             advisory: false,
             stale,
             special_mode: false,
+            sized_up: false,
             takeover: false,
             names_a_file: false,
         };
@@ -173,6 +174,7 @@ fn only_a_small_and_fully_specified_node_takes_the_short_path() {
             advisory: false,
             stale: false,
             special_mode: false,
+            sized_up: false,
             takeover: false,
             names_a_file: true,
         };
@@ -226,6 +228,11 @@ tasks: ['2.1']\ntasks:\n  - id: '1.1'\n    title: a\n  - id: '2.1'\n    title: b
         ("plan is not ready", same(), plan("design", "")),
         ("more than one wave", same(), two_waves),
         (
+            "waves could not be read",
+            same(),
+            plan("ready", "## Execution Strategy\n```yaml\nwaves: [\n```\n"),
+        ),
+        (
             "open unknowns",
             same(),
             plan("ready", "## Unknowns\n- [ ] one\n"),
@@ -236,8 +243,9 @@ tasks: ['2.1']\ntasks:\n  - id: '1.1'\n    title: a\n  - id: '2.1'\n    title: b
         assert!(path.starts_with("full, because "), "{reason}: {path}");
         assert!(path.contains(reason), "{reason}: {path}");
     }
-    let edits: [(&str, fn(&mut Start)); 5] = [
+    let edits: [(&str, fn(&mut Start)); 6] = [
         ("does not hold", |s| s.held = false),
+        ("sized above S", |s| s.sized_up = true),
         ("run mode", |s| s.special_mode = true),
         ("blocker landed", |s| s.stale = true),
         ("another session", |s| s.takeover = true),
