@@ -18,9 +18,9 @@ Three layers, each more authoritative than the last:
 
 1. **Plan frontmatter `claims: ab-XXXXXXXX`** - declarative, preferred. Read by `resolve_claim` in `crates/fno-agent/src/backlog/intake.rs`. Malformed values (typos, missing nodes) are silently ignored on the frontmatter path so an unrelated typo never blocks intake.
 
-2. **CLI flag `fno backlog intake plan.md --claims ab-XXX`** - runtime override. Beats frontmatter when both are present. Strict: malformed values exit non-zero. Use this for repair operations against past dangling nodes.
+2. **CLI flag `fno backlog intake plan.md --claims ab-XXX`** - runtime override. It beats frontmatter. Strict: malformed values exit non-zero. Use this for repair operations against past dangling nodes.
 
-3. **Filing-time dedup net** - `warn_similar_nodes_intake` runs on every node-birth path (idea/add, single intake, multi-intake) and emits a stderr `dedup:` receipt naming up to three existing nodes that resemble the new one. It scores token-Jaccard via `relatedness.similar_nodes` across all live states (a shipped `done` node is the answer to a duplicate filing), at a 0.30 floor. For an intake filing the receipt suggests `--claims` so the author can re-file and consolidate. Warn-only - it never blocks a filing.
+3. **Filing-time dedup net** - `warn_similar_nodes_intake` runs on intake. The filing commands run its twin, `warn_similar_nodes`. Each prints a stderr `dedup:` receipt that names up to three similar nodes. The score is token-Jaccard from `relatedness::similar_nodes`, at a 0.30 floor. A shipped `done` node counts too, because it answers a duplicate filing. For an intake filing the receipt suggests `--claims` so the author can re-file and consolidate. Warn-only - it never blocks a filing.
 
 ## Authoring
 
