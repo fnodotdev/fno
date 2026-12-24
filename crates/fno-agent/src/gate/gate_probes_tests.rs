@@ -577,6 +577,23 @@ fn only_a_preview_reuses_a_fetched_base_and_a_local_head() {
 fn a_preview_remembers_a_settled_merge_answer_for_the_same_inputs_only() {
     let dir = tempfile::tempdir().unwrap();
     let memo = dir.path().join("merge-result-9.json");
+    // Two askers at once make one run: the second waits and reads the memo.
+    let ran = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                let (verdict, _) = remembered_merge(&memo, "b0 h0 s", || {
+                    // Another name is free while this one is held.
+                    drop(one_reader("another answer"));
+                    std::thread::sleep(Duration::from_millis(50));
+                    ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    ("ok".into(), "clean".into())
+                });
+                assert_eq!(verdict, "ok");
+            });
+        }
+    });
+    assert_eq!(ran.into_inner(), 1);
     let runs = std::cell::Cell::new(0);
     let because = |inputs: &str, verdict: &str, why: &str| {
         remembered_merge(&memo, inputs, || {

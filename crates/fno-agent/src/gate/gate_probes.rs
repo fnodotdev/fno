@@ -543,16 +543,34 @@ pub(crate) enum RefReads {
 /// window between processes.
 const BASE_FRESH: Duration = Duration::from_secs(120);
 
-/// Held by the one thread that reads the answer named `key`. A second asker
-/// waits here and then finds the answer stored, so it looks there again before
-/// it reads. Keys share a few locks: never take a second one under the first.
+/// The answers some thread is reading now, by name.
+static READING: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+static READ: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Held by the one thread that reads the answer named by its key.
+pub(crate) struct OneReader(String);
+
+impl Drop for OneReader {
+    fn drop(&mut self) {
+        READING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+        READ.notify_all();
+    }
+}
+
+/// Wait until no other thread reads `key`, then hold it. A second asker finds
+/// the answer stored, so it looks there again before it reads.
 #[must_use]
-pub(crate) fn one_reader(key: &str) -> Option<std::sync::MutexGuard<'static, ()>> {
-    static READING: [std::sync::Mutex<()>; 16] = [const { std::sync::Mutex::new(()) }; 16];
-    let lane = blake3::hash(key.as_bytes()).as_bytes()[0] as usize % READING.len();
-    READING
-        .get(lane)
-        .map(|one| one.lock().unwrap_or_else(|e| e.into_inner()))
+pub(crate) fn one_reader(key: &str) -> OneReader {
+    let mut reading = READING.lock().unwrap_or_else(|e| e.into_inner());
+    while reading.contains(key) {
+        reading = READ.wait(reading).unwrap_or_else(|e| e.into_inner());
+    }
+    reading.insert(key.to_string());
+    OneReader(key.to_string())
 }
 
 fn younger_than(path: &Path, max: Duration) -> bool {
