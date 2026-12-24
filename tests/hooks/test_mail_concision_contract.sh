@@ -21,8 +21,8 @@ grep -Fq 'fno mux pane send' "$GUIDE"
 grep -Fq "80 words or fewer" "$GUIDE"
 grep -Fq "Keep terms, commands, errors, numbers, negation exact" "$GUIDE"
 
-# The hook injects the tracked section only for a tracked project or a
-# governed session; a fresh unjoined session in an untracked HOME gets
+# The hook injects the tracked section only for a joined, tracked project or
+# a governed session; a fresh unjoined session in an untracked HOME gets
 # nothing. HOME is pinned to the scratch dir so the real checkout's own
 # tracking status never leaks into either read.
 HOME_DIR="$(mktemp -d)"

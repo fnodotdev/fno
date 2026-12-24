@@ -2070,7 +2070,7 @@ fn main() {
     let is_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let env_session = mux_cli::env_server();
     let args = front_door_argv(args);
-    fno::join_marker::join_if_needed();
+    fno::join_marker::join_if_needed(&args);
     let role = decide_role(&args, is_tty);
     if !matches!(role, Role::RemoteMail(_)) {
         std::env::remove_var(fno::remote_target::MAIL_HOP_ENV);

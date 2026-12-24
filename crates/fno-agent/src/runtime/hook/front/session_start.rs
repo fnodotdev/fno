@@ -52,11 +52,11 @@ fn now_epoch() -> i64 {
 
 // ---------------------------------------------------------------------------
 // session-start-using-fno: the using-fno stub as context, for a session that
-// joined fno only. A session joins at its first fno skill or command
+// joined fno only. A session joins at its first fno skill or work command
 // (crates/fno-agent/src/backlog/join_marker.rs). An unjoined session gets no
-// preamble once any session on the machine has joined; before that, the
-// install itself is the opt-in. A joined one gets it once, and again after
-// each compaction.
+// preamble. On a machine where nobody has joined, the person is shown one
+// install line. A joined session gets the preamble once, and again after each
+// compaction.
 // ---------------------------------------------------------------------------
 
 /// `[EVENT] [join] [trigger]`: EVENT is the hookEventName to answer with
@@ -113,8 +113,21 @@ pub(super) fn using_fno(event: &str, join: bool, trigger: &str, raw: &str) -> i3
         check_due(&harness, &sid, transcript, compacted)
     };
     let tracked_text = tracked_section(&root, &harness, &sid, transcript, &payload);
-    if !due && tracked_text.is_none() {
-        return noop();
+    if !due {
+        // The detached context pass replays this leg and drops its answer, so
+        // it must not spend the once-only line.
+        // Only Codex and Claude Code show a systemMessage to the person.
+        // opencode runs the claude hook table but carries no claude session id.
+        let shows = harness == "codex"
+            || (harness == "claude" && env_nonempty("CLAUDE_CODE_SESSION_ID").is_some());
+        let start = shows && !join && !compacted && event == "SessionStart";
+        if start && env_nonempty("FNO_RUN_GROUP").is_none() && install_line_due() {
+            emit_line(&serde_json::json!({"systemMessage": install_line(&harness)}).to_string());
+            return 0;
+        }
+        if tracked_text.is_none() {
+            return noop();
+        }
     }
     let text = match (due, tracked_text.as_deref()) {
         (true, extra) => preamble(&body, extra),
@@ -130,6 +143,16 @@ pub(super) fn using_fno(event: &str, join: bool, trigger: &str, raw: &str) -> i3
     );
     emit_line(&answer.to_string());
     0
+}
+
+fn install_line_due() -> bool {
+    crate::join_marker::claim_install_line(crate::paths::AgentsHome::from_env().root())
+}
+
+/// Shown to the person, never added to the model's context.
+fn install_line(harness: &str) -> String {
+    let sigil = if harness == "codex" { '$' } else { '/' };
+    format!("fno is installed and stays quiet until you use it. To start, run {sigil}fno:setup.")
 }
 
 fn noop() -> i32 {
@@ -495,7 +518,8 @@ fn run_sync(bin: &Path, group: &str, root: &Path, raw: &str) {
     let mut cmd = Command::new(bin);
     cmd.args(["context-run", "--group", group, "--plugin-root"])
         .arg(root)
-        .env("FNO_HOOK_CONTEXT", "1");
+        .env("FNO_HOOK_CONTEXT", "1")
+        .env("FNO_RUN_GROUP", group);
     let Some(out) = super::bounded(cmd, Some(raw), 45) else {
         return;
     };

@@ -22,13 +22,15 @@ grep -Fq "cannot claim that names no route tried" "$STYLE_DOC"
 grep -Fq "12. Mail prose refuses a cannot claim" "$STYLE_DOC"
 
 # The rule block must survive injection, but only into a tracked project: a
-# fresh install in an untracked HOME gets nothing, and a managed project
-# (project.id set) gets the tracked-work section carrying the rule. HOME is
-# pinned so the real checkout's own tracking status never leaks into either
-# read.
+# joined, untracked session gets nothing, and a managed project (project.id
+# set) gets the tracked-work section carrying the rule, joined or not. HOME
+# is pinned so the real checkout's own tracking status never leaks into
+# either read.
 HOME_DIR="$(mktemp -d)"
 trap 'rm -rf "$HOME_DIR"' EXIT
 unset FNO_AGENT_BIN FNO_HOOK_HARNESS CODEX_PLUGIN_ROOT FNO_PLATFORM || true
+mkdir -p "$HOME_DIR/agents/sessions/claude/verified-facts-contract"
+: >"$HOME_DIR/agents/sessions/claude/verified-facts-contract/joined"
 out="$(HOME="$HOME_DIR" FNO_AGENT_HOME="$HOME_DIR/agents" FNO_HOME="$HOME_DIR/fno" \
     CLAUDE_CODE_SESSION_ID=verified-facts-contract \
     CLAUDE_PLUGIN_ROOT="$ROOT" bash "$HOOK" </dev/null)"
