@@ -63,8 +63,9 @@ use crate::server::lifecycle_target::pane_table_host;
 use crate::pane_send_audit::{pane_send_is_control_only, PaneSendAudit};
 use crate::proto::{
     self, err_code, read_msg_sync, write_msg_sync, BlockSel, ClientMsg, ControlCommand,
-    LayoutScope, PanePlacement, PaneTarget, PlacementFallback, ServerMsg, SquadLayout,
-    TabPaneOccupant, TabSel, WaitOutcome, BUILD_VERSION, DEFAULT_SESSION, PROTO_VERSION,
+    LayoutScope, PaneExitDetail, PanePlacement, PaneTarget, PlacementFallback, ServerMsg,
+    SquadLayout, TabPaneOccupant, TabSel, WaitOutcome, BUILD_VERSION, DEFAULT_SESSION,
+    PROTO_VERSION,
 };
 use crate::review_invocation::{append_review_invocation, review_invocation_command};
 use crate::tree::Dir;
@@ -87,8 +88,8 @@ use block_args::{parse_block_annotate, parse_block_args};
 use clap::Parser as _;
 use pane_args::resolve_run_cwd;
 pub use pane_args::{
-    parse_pane_args, ParsedPane, PANE_LS_IDENTITY_HELP, PANE_REFERENCE_USAGE, PANE_RUN_WORKER_HELP,
-    PANE_SEND_RAW_HELP,
+    pane_exit_fields, parse_pane_args, ParsedPane, PANE_LS_IDENTITY_HELP, PANE_REFERENCE_USAGE,
+    PANE_RUN_WORKER_HELP, PANE_SEND_RAW_HELP, PANE_WAIT_EXIT_HELP,
 };
 pub(crate) use pane_keeper_list::pane_keeper_list;
 pub use server_axis::{
@@ -3908,31 +3909,11 @@ fn render_reply(
             }
             EXIT_OK
         }
-        ServerMsg::WaitDone { outcome } => {
-            let word = match outcome {
-                WaitOutcome::Quiet => "quiet",
-                WaitOutcome::Matched => "matched",
-                WaitOutcome::Timeout => "timeout",
-                WaitOutcome::PaneExited => "exited",
-                WaitOutcome::CommandDone { .. } => "command-done",
-            };
-            // --command-done that settled some other way = the pane emitted no
-            // OSC 133 D (markerless); surface the degradation, never silently.
-            let degraded =
-                command_done_requested && !matches!(outcome, WaitOutcome::CommandDone { .. });
-            if json {
-                let mut obj = serde_json::json!({ "outcome": word });
-                if let WaitOutcome::CommandDone { exit } = outcome {
-                    obj["exit"] = serde_json::json!(exit);
-                }
-                if degraded {
-                    obj["degraded"] =
-                        serde_json::json!("no OSC 133 markers; settled by quiet/timeout");
-                }
-                println!("{obj}");
-            } else {
-                println!("{word}");
-            }
+        ServerMsg::WaitDone {
+            outcome,
+            exit_detail,
+        } => {
+            pane_args::render_wait_done(json, outcome, exit_detail, command_done_requested);
             wait_exit_code(outcome)
         }
         ServerMsg::TabList { tabs } => {
@@ -4673,6 +4654,11 @@ mod tests {
         assert!(group.contains("--raw"), "{group}");
         assert!(group.contains("<fno_mail>"), "{group}");
         assert!(group.contains("option prompt"), "{group}");
+        assert!(group.contains("exit_status"), "{group}");
+        assert!(
+            group.contains("thread worker"),
+            "the help names the completion surface pane wait cannot answer: {group}"
+        );
         let tail = parse_pane_args(&op_of("run"), &os(&["--help"])).unwrap_err();
         for help in [group, tail] {
             assert!(help.contains("--worker"), "{help}");

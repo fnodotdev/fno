@@ -14212,7 +14212,6 @@ crates/fno/src/mux/server.rs	clippy::let_underscore_must_use	let _ = reliable_tx
 crates/fno/src/mux/server.rs	clippy::let_underscore_must_use	let _ = reply.send(ServerMsg::Info {
 crates/fno/src/mux/server.rs	clippy::let_underscore_must_use	let _ = reply.send(ServerMsg::NoticeSent {
 crates/fno/src/mux/server.rs	clippy::let_underscore_must_use	let _ = reply.send(ServerMsg::Ok);
-crates/fno/src/mux/server.rs	clippy::let_underscore_must_use	let _ = reply.send(ServerMsg::WaitDone {
 crates/fno/src/mux/server.rs	clippy::let_underscore_must_use	let _ = reply.send(ServerMsg::WaitDone { outcome });
 crates/fno/src/mux/server.rs	clippy::let_underscore_must_use	let _ = reply.send(core.pane_run_reply(outcome, receipt));
 crates/fno/src/mux/server.rs	clippy::let_underscore_must_use	let _ = reply.send(crate::server_stats::answer(
@@ -14247,7 +14246,6 @@ crates/fno/src/mux/server.rs	clippy::undocumented_unsafe_blocks	let result = uns
 crates/fno/src/mux/server.rs	clippy::undocumented_unsafe_blocks	unsafe { libc::_exit(0) }
 crates/fno/src/mux/server.rs	clippy::undocumented_unsafe_blocks	unsafe { libc::_exit(1) }
 crates/fno/src/mux/server.rs	clippy::undocumented_unsafe_blocks	unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &signal_set, std::ptr::null_mut()) };
-crates/fno/src/mux/server.rs	clippy::unwrap_used	_ = async { tokio::time::sleep_until(quiet_at.unwrap()).await }, if quiet_at.is_some() => {
 crates/fno/src/mux/server.rs	clippy::unwrap_used	c.dirty.lock().unwrap().insert(pid, frame.clone());
 crates/fno/src/mux/server.rs	clippy::unwrap_used	if let Some(c) = stats.read().unwrap().get(&pane_id) {
 crates/fno/src/mux/server.rs	clippy::unwrap_used	let cached = resolver.lock().unwrap().cached(cwd);
@@ -14348,6 +14346,8 @@ crates/fno/src/mux/server/pane_reseat.rs	clippy::too_many_lines	pub(super) fn re
 crates/fno/src/mux/server/pane_spawn.rs	clippy::let_underscore_must_use	let _ = core_tx.blocking_send(CoreMsg::PaneSpawnReady {
 crates/fno/src/mux/server/pane_spawn.rs	clippy::let_underscore_must_use	let _ = entry.pty.write_input(&early_input);
 crates/fno/src/mux/server/pane_spawn.rs	clippy::let_underscore_must_use	let _ = std::fs::remove_dir_all(&rc_dir);
+crates/fno/src/mux/server/pane_wait.rs	clippy::let_underscore_must_use	let _ = reply.send(ServerMsg::WaitDone {
+crates/fno/src/mux/server/pane_wait.rs	clippy::unwrap_used	_ = async { tokio::time::sleep_until(quiet_at.unwrap()).await }, if quiet_at.is_some() => {
 crates/fno/src/mux/server/place.rs	clippy::indexing_slicing	&self
 crates/fno/src/mux/server/place.rs	clippy::indexing_slicing	let tab = &mut self
 crates/fno/src/mux/server/place.rs	clippy::indexing_slicing	let tid = self
