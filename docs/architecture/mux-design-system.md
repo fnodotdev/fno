@@ -66,7 +66,7 @@ A theme is the `Theme` struct in `crates/fno/src/ui/theme.rs`. A view never name
 
 ### A view binds a role, never a color
 
-A view paints through a `Role` or a `TextStyle`. A literal `Color::Indexed` or `Color::Rgb` in view code is a defect, because it ignores the theme and the user's override. The one exception is `Role::Swatch`, where the color is the content (the colors tab). Code: `cell_style` in `crates/fno/src/ui/theme.rs` (the doc comment calls it the single place a role becomes a style). Source: ai-design-skills `skills/figma-designer/SKILL.md` (two-layer color tokens).
+A view paints through a `Role` or a `TextStyle`. A literal `Color::Indexed` or `Color::Rgb` in view code is a defect, because it ignores the theme and the user's override. The one exception is `Role::Swatch`, where the color is the content (the colors tab). Code: `cell_style` in `crates/fno/src/ui/theme.rs` (the doc comment calls it the single place a role becomes a style). Source: ai-design-skills `skills/figma-designer/SKILL.md` (two-layer color tokens). <!-- doc-claims-ok: a file in the ai-design-skills repo -->
 
 ### Borders wear the brand
 
@@ -88,7 +88,7 @@ The row the keys act on is the cursor, and every surface paints it the same way.
 
 ### Marked is not driven
 
-A row that is marked but not driven (the focused agent, the row under the pointer) wears a quiet band, never the cursor. Two rows must never both read as the row the keys act on. Code: `resting_band_style` in `crates/fno/src/ui/cursor.rs`. Source: ai-design-skills `skills/figma-designer/SKILL.md` (focus, selected and disabled each get a distinct variant), taste-skill `references/app-screens.md` section 7.8.
+A row that is marked but not driven (the focused agent, the row under the pointer) wears a quiet band, never the cursor. Two rows must never both read as the row the keys act on. Code: `resting_band_style` in `crates/fno/src/ui/cursor.rs`. Source: ai-design-skills `skills/figma-designer/SKILL.md` (focus, selected and disabled each get a distinct variant), taste-skill `references/app-screens.md` section 7.8. <!-- doc-claims-ok: a file in the ai-design-skills repo -->
 
 ### Disabled reads dim and inert
 
@@ -136,7 +136,7 @@ Status color sits on the row at risk only. One object carries at most one red ma
 
 ### Never color alone
 
-A state never relies on color alone. It pairs color with a glyph or a word. Code: `lattice_style` in `crates/fno/src/ui/lattice.rs` gives each state its own glyph, and `lattice_glyphs_are_pairwise_distinct_and_single_cell` in `crates/fno/src/ui/client/tests/glyph_tests.rs` guards it. Source: ai-design-skills `skills/figma-designer/SKILL.md` (never rely on color alone).
+A state never relies on color alone. It pairs color with a glyph or a word. Code: `lattice_style` in `crates/fno/src/ui/lattice.rs` gives each state its own glyph, and `lattice_glyphs_are_pairwise_distinct_and_single_cell` in `crates/fno/src/ui/client/tests/glyph_tests.rs` guards it. Source: ai-design-skills `skills/figma-designer/SKILL.md` (never rely on color alone). <!-- doc-claims-ok: a file in the ai-design-skills repo -->
 
 ### Readable on dark and light
 
