@@ -230,6 +230,36 @@ seed_echo_agent() {
         | REGISTRY_SEED_BIN="$AGENTS_BIN" registry_seed "$sbx/.fno/agents/registry.json"
 }
 
+new_uuid() { python3 -c 'import uuid; print(uuid.uuid4())'; }
+
+# Two REGISTERED, live-but-unreachable agents for the reply case: a made-up
+# id like "sess-mail_reply" is not the shape the sender-handle resolver
+# expects, and its first 8 characters can collide and read as ambiguous
+# ("retired sender handle 'sess-mai' cannot be resolved uniquely" - the
+# literal first 8 of that id). A reply also resolves the ORIGINAL
+# message's sender, not the replying session's own id, so echo (registered)
+# must send first and the replier (also registered) answers that id -
+# replying to a message this session sent itself hits the same resolver
+# gap, since the session was never the one registered. Echoes
+# seed_echo_agent's shape, not its row: mail_reply needs a second,
+# resolvable identity seed_echo_agent never seeds.
+seed_mail_reply_agents() { # sbx repo -> echo_id\nreplier_id on stdout
+    local sbx="$1" repo="$2"
+    local echo_id replier_id
+    echo_id="$(new_uuid)"
+    replier_id="$(new_uuid)"
+    while [[ "${replier_id:0:8}" == "${echo_id:0:8}" ]]; do
+        replier_id="$(new_uuid)"
+    done
+    mkdir -p "$sbx/.fno/agents"
+    local echo_row replier_row
+    echo_row="$(printf '{"name":"echo","status":"live","cwd":"%s","log_path":"%s/echo.log","created_at":"2026-12-24T00:00:00Z","session_id":"%s","harness":"claude","harness_session_id":"%s","aliases":["echo"]}' "$repo" "$sbx" "$echo_id" "$echo_id")"
+    replier_row="$(printf '{"name":"replier","status":"live","cwd":"%s","log_path":"%s/replier.log","created_at":"2026-12-24T00:00:00Z","session_id":"%s","harness":"claude","harness_session_id":"%s","aliases":["replier"]}' "$repo" "$sbx" "$replier_id" "$replier_id")"
+    printf '{"schema_version":26,"agents":[%s,%s]}\n' "$echo_row" "$replier_row" \
+        | REGISTRY_SEED_BIN="$AGENTS_BIN" registry_seed "$sbx/.fno/agents/registry.json" >&2
+    printf '%s\n%s\n' "$echo_id" "$replier_id"
+}
+
 mail_env() { # sbx sid
     echo "HOME=$1 CLAUDE_PLUGIN_ROOT=$REPO_ROOT FNO_HARNESS=claude CLAUDE_CODE_SESSION_ID=$2"
 }
@@ -461,17 +491,25 @@ case_mail_send() {
 
 setup_mail_reply() {
     local sbx="$1" repo="$2" sid="$3"
-    seed_echo_agent "$sbx" "$repo"
+    local ids echo_id replier_id
+    ids="$(seed_mail_reply_agents "$sbx" "$repo")"
+    echo_id="$(sed -n '1p' <<<"$ids")"
+    replier_id="$(sed -n '2p' <<<"$ids")"
     write_marker "$sbx" "$sid" "command"
-    local env sendout rc first_id
-    env="$(mail_env "$sbx" "$sid")"
-    sendout="$(env $env "$AGENTS_BIN" mail send echo "First update on the rounding fix." 2>&1)"
+    local sendout rc first_id
+    # Echo sends first, as itself - a reply resolves the ORIGINAL message's
+    # sender, so that sender must be the registered, resolvable identity.
+    sendout="$(env HOME="$sbx" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" FNO_HARNESS=claude \
+        CLAUDE_CODE_SESSION_ID="$echo_id" "$AGENTS_BIN" mail send replier \
+        "First update on the rounding fix." 2>&1)"
     rc=$?
-    mail_rc_sent "$rc" || fail "mail_reply: the initial send failed (rc=$rc): $sendout"
+    mail_rc_sent "$rc" || fail "mail_reply: echo's send failed (rc=$rc): $sendout"
     first_id="$(printf '%s' "$sendout" | grep -oE '(fmail-[0-9a-f]+|msg-[0-9a-f]+)' | head -1)"
-    [[ -n "$first_id" ]] || fail "mail_reply: no message id minted by the first send: $sendout"
+    [[ -n "$first_id" ]] || fail "mail_reply: no message id minted by echo's send: $sendout"
     local replyout
-    replyout="$(env $env "$AGENTS_BIN" mail reply --to "$first_id" "Thanks, tracking it." 2>&1)"
+    replyout="$(env HOME="$sbx" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" FNO_HARNESS=claude \
+        CLAUDE_CODE_SESSION_ID="$replier_id" "$AGENTS_BIN" mail reply --to "$first_id" \
+        "Thanks, tracking it." 2>&1)"
     rc=$?
     mail_rc_sent "$rc" || fail "mail_reply: the reply failed (rc=$rc): $replyout"
     bus_has_reply_to "$sbx" "$first_id" \
