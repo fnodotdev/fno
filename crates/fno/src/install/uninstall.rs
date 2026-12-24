@@ -54,6 +54,9 @@ const CRON_END: &str = "# END autocorrect-managed";
 /// The plugin name agy knows: the repo plugin.json "name", the same name
 /// `scripts/install/agy-plugin.sh` installs and `agy plugin uninstall` takes.
 const AGY_PLUGIN: &str = "footnote";
+/// The plugin's name in every Claude Code marketplace that carries it. Its
+/// folder in the plugin cache has the same name.
+const CLAUDE_PLUGIN: &str = "fno";
 /// The pgrep pattern for the agents daemon: the nested lane the `fno`
 /// image runs since the one-binary fold.
 const DAEMON_PATTERN: &str = "(^|/)fno agent internal runtime daemon( |$)";
@@ -462,7 +465,8 @@ fn is_fno_plugin(dir: &Path) -> bool {
     !versions.is_empty()
         && versions.iter().all(|version| {
             let manifest = dir.join(version).join(".claude-plugin/plugin.json");
-            serde_json::from_str::<PluginManifest>(&read(&manifest)).is_ok_and(|m| m.name == "fno")
+            serde_json::from_str::<PluginManifest>(&read(&manifest))
+                .is_ok_and(|m| m.name == CLAUDE_PLUGIN)
         })
 }
 
@@ -805,7 +809,7 @@ fn discover() -> Vec<Item> {
                     Action::Run(argv(&["claude", "plugin", "marketplace", "remove", name])),
                 );
             }
-            let dir = claude.join("plugins/cache").join(name).join("fno");
+            let dir = claude.join("plugins/cache").join(name).join(CLAUDE_PLUGIN);
             if inside(&claude, &dir) && is_fno_plugin(&dir) {
                 add(
                     format!("Claude Code plugin files {id}"),
@@ -1463,7 +1467,7 @@ mod tests {
         std::fs::create_dir_all(&version).unwrap();
         std::fs::create_dir_all(market.join("buddy")).unwrap();
         std::fs::write(market.join("fno/.DS_Store"), "").unwrap();
-        let remove = || remove_plugin_cache(base, "fno@fno", &list, &market.join("fno"));
+        let remove = || remove_plugin_cache(base, "fno@fno", &list, &market.join(CLAUDE_PLUGIN));
 
         std::fs::write(version.join("plugin.json"), r#"{"name":"other"}"#).unwrap();
         assert!(remove().is_err());
