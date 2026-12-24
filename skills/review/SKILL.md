@@ -78,7 +78,7 @@ It clears only a `reviewers: [declare]` gate, and never a failed review with con
 
 ## Attest and finish
 
-A gate counts an attestation only at the current HEAD, and a missing one holds the gate closed. The Review-cap gate above says when a moved head owes a new round. The lane's emit step writes the `code-review` attestation, and it reads `pass` only with zero blocking findings.
+A gate counts an attestation only at the current HEAD, and a missing one holds the gate closed. For a moved head, the Review-cap gate above decides. The lane's emit step writes the `code-review` attestation, and it reads `pass` only with zero blocking findings.
 
 If a clean review did not attest, run `skills/review/scripts/emit-attestation.sh code-review` as one plain command, never inside a `cd`, `&&` or `echo` wrapper. Never use it to attest over findings. A clean pass also needs `fno do review read` at that head, by this session. Never spawn a reviewer session for it.
 

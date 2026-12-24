@@ -2,7 +2,7 @@
 
 # Attestations in detail
 
-Open this when a gate still lacks its attestation, a hook did not emit one, or the session that owned the PR is gone.
+This file is for a gate that still lacks its attestation, a hook that emitted none, or a PR whose session is gone.
 
 ## The attestation surface (config.review.reviewers producers)
 
