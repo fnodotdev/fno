@@ -8568,9 +8568,6 @@ crates/fno-agent/src/runtime/resume_receipt/model.rs	clippy::let_underscore_must
 crates/fno-agent/src/runtime/resume_receipt/revalidate.rs	clippy::indexing_slicing	assert_eq!(event_kind(&canon[0]), Some("delegated"));
 crates/fno-agent/src/runtime/resume_receipt/revalidate.rs	clippy::indexing_slicing	assert_eq!(event_kind(&canon[canon.len() - 1]), Some("termination"));
 crates/fno-agent/src/runtime/resume_receipt/revalidate.rs	clippy::unwrap_used	chrono::NaiveDate::from_ymd_opt(0, 1, 1)
-crates/fno-agent/src/runtime/resume_reroute_tests.rs	clippy::indexing_slicing	let row = &loaded.entries[0];
-crates/fno-agent/src/runtime/resume_reroute_tests.rs	clippy::indexing_slicing	serde_json::to_value(&registry.entries[0]).unwrap()
-crates/fno-agent/src/runtime/resume_reroute.rs	clippy::too_many_lines	pub(crate) fn apply(
 crates/fno-agent/src/runtime/resume_route.rs	clippy::too_many_lines	pub(crate) fn print_resume_command(
 crates/fno-agent/src/runtime/resume_wake.rs	clippy::indexing_slicing	.args(&argv[1..])
 crates/fno-agent/src/runtime/resume_wake_tests.rs	clippy::indexing_slicing	assert!(sends.borrow()[0].contains(&"--from-name".to_string()));
