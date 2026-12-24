@@ -93,7 +93,7 @@ struct Identity {
     attester_conflict: Option<String>,
 }
 
-fn git_bytes(args: &[&str]) -> Option<Vec<u8>> {
+pub(super) fn git_bytes(args: &[&str]) -> Option<Vec<u8>> {
     let mut command = Command::new("git");
     command.args(args);
     let out =
@@ -101,7 +101,7 @@ fn git_bytes(args: &[&str]) -> Option<Vec<u8>> {
     out.status.success().then_some(out.stdout)
 }
 
-fn git_text(args: &[&str]) -> Option<String> {
+pub(super) fn git_text(args: &[&str]) -> Option<String> {
     let text = String::from_utf8(git_bytes(args)?).ok()?;
     let text = text.trim().to_string();
     (!text.is_empty()).then_some(text)
@@ -523,7 +523,7 @@ fn write_receipt(receipt: &Receipt) -> bool {
         .is_ok()
 }
 
-const HELP: &str = "Usage: fno do review read [--base | --print-branch]
+const HELP: &str = "Usage: fno do review read [--base | --print-branch | --resolve [<review args>]]
 
   Print the whole diff this review round must read, then record a receipt for
   this session and head. The scope comes from git and the attestation
@@ -541,10 +541,15 @@ const HELP: &str = "Usage: fno do review read [--base | --print-branch]
   name, and records nothing. A reviewer worktree at the tip of the PR branch
   it tracks prints that branch; any other checkout prints its own branch.
 
+  --resolve takes the arguments of /fno:review and answers its mechanical
+  questions: the mode, the level, the range, whether the diff is empty, the
+  rounds left, and the reference to open next. It records nothing, so it
+  never stands in for a review.
+
   A clean code-review attestation needs this receipt. The receipt proves the
   diff was served to this session. It does not prove it was read.
 
-Exit codes: 0 served and recorded, 2 bad usage, 3 git, the journals or the
+Exit codes: 0 served and recorded, 2 bad usage or a refused request, 3 git, the journals or the
 session identity gave no answer, or the range is not the PR.
 ";
 
@@ -552,6 +557,11 @@ pub fn run(args: &[OsString]) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         print!("{HELP}");
         return 0;
+    }
+    if let [flag, rest @ ..] = args {
+        if flag == "--resolve" {
+            return super::review_resolve::run(rest);
+        }
     }
     if args == ["--base"] {
         return print_line(recorded_base());
@@ -561,7 +571,7 @@ pub fn run(args: &[OsString]) -> i32 {
     }
     if !args.is_empty() {
         eprintln!(
-            "error: this command takes only --base or --print-branch; the scope comes from git"
+            "error: this command takes only --base, --print-branch or --resolve; the scope comes from git"
         );
         return 2;
     }
