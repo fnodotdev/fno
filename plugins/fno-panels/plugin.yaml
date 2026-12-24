@@ -39,7 +39,7 @@ mods:
 layouts:
   - id: review-desk
     title: Review desk
-    summary: The calling pane on the left at weight 2, the review ledger on the right at weight 1.
+    summary: Your pane, with the live list of reviews beside it.
     preview: layouts/review-desk/preview.png
     recipe: layouts/review-desk/RECIPE.md
     tree:

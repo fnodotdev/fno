@@ -1106,12 +1106,17 @@ fn shipped(root: &Root, cx: &mut Context<Root>) -> Div {
             .chain(&s.layouts)
             .map(|c| c.title.as_str())
             .collect();
-        ui::clickable(ui::row(named("ext-shipped", i), false, &p), &p)
+        ui::row(named("ext-shipped", i), false, &p)
             .when(pending, |d| d.opacity(0.5))
-            .on_click(on(Act::Activate(s.pack_id.clone(), s.dir.clone()), cx))
             .child(div().w(root.adv * 2.0).flex_none())
-            .child(ui::clamp(format!("Activate {}", s.pack_id), Role::Name, &p))
-            .child(ui::clamp(titles.join(", "), Role::Meta, &p))
+            .child(ui::clamp(titles.join(", "), Role::Name, &p))
+            .child(ui::clamp(s.pack_id.clone(), Role::Meta, &p))
+            .child(
+                div().flex_none().flex().flex_row().justify_end().child(
+                    ui::button(named("ext-activate", i), "Activate", Button::Primary, &p)
+                        .on_click(on(Act::Activate(s.pack_id.clone(), s.dir.clone()), cx)),
+                ),
+            )
     }))
 }
 
