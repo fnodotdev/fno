@@ -106,11 +106,11 @@ A harness can also launch its own way. The [native launch table](../../docs/HARN
 
 **In tracked work, fix what you find. Carve out only what is too big.** A problem you spot mid-task gets FIXED in this PR as its own commit, unrelated or not. SIZE is the only justification for filing instead: `fno backlog carveout add --kind deferred|oos-bug "<what + why>"`. Harvested at merge, cleared only by `fno backlog retro sweep-carveouts --apply`. Prefer a node. Applies in every pipeline.
 
-**In tracked work, vote on each node that cost you time.** `fno backlog encounter <id> --evidence "what it cost"` records an encounter with a node hit mid-task. Evidence required; capped at one vote per node per session. Read with `fno backlog demand`; never vote to seed a number.
+**In tracked work, vote on each node that cost you time.** `fno backlog encounter <id> --evidence "what it cost"` records an encounter with a node hit mid-task. Evidence is required, capped at one vote per node per session. Read with `fno backlog demand`. Never vote to seed a number.
 
 ## Tracked work
 
-**File the node, never ask first.** Work worth tracking gets a node. Run `fno backlog find "<topic>"` first; no live hit means `fno backlog idea` now, never a question. A duplicate costs one `fno backlog update`; a missed node costs the work. Give `--audience` only as the user or the plan names it, else `--audience ask`.
+**File the node, never ask first.** Work worth tracking gets a node. Run `fno backlog find "<topic>"` first. No live hit means `fno backlog idea` now, never a question. A duplicate costs one `fno backlog update`. A missed node costs the work. Give `--audience` only as the user or the plan names it, else `--audience ask`.
 
 **Relay compression contract.** Agent-authored `fno mail send`, `fno mail reply`, `fno mux pane send` are handoffs: 80 words or fewer, outcome, reason, next action. Keep terms, commands, errors, numbers, negation exact. A stop, resume or scope change starts the body with `control:`. A format the user asks for wins.
 
