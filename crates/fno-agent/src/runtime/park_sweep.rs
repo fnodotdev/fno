@@ -68,7 +68,7 @@ pub(crate) struct Park {
     repo: Option<String>,
     branch: String,
     cwd: String,
-    /// The lead a `lead` or `freeze` park waited under.
+    /// The lead a `lead` park waits under.
     lead_session: Option<String>,
     ts_ms: i64,
 }
