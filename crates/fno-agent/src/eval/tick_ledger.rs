@@ -233,6 +233,14 @@ pub const KNOWN_ARMS: &[ArmSpec] = &[
         reader: None,
     },
     ArmSpec {
+        arm: "codex_restart_watch",
+        default_interval_s: 30,
+        scheduler: SCHED_DAEMON,
+        upstream: None,
+        arm_key: None,
+        reader: None,
+    },
+    ArmSpec {
         arm: "arm_watch",
         default_interval_s: 300,
         scheduler: SCHED_DAEMON,

@@ -42,6 +42,7 @@ pub(super) struct FleetArms {
     // transitions with the machine load at the moment (see the module).
     remote_control_watch: crate::remote_control_watch::Arm,
     claude_restart_watch: crate::claude_restart_watch::Arm,
+    codex_restart_watch: crate::codex_restart_watch::Arm,
     merge_close: crate::merge_close::Arm,
     merged_not_live: crate::runtime::merged_not_live::Arm,
     symptom_recheck: crate::symptom_recheck::Arm,
@@ -182,6 +183,7 @@ impl FleetArms {
             machine_watch: crate::machine_watch::Arm::default(),
             remote_control_watch: crate::remote_control_watch::Arm::default(),
             claude_restart_watch: crate::claude_restart_watch::Arm::default(),
+            codex_restart_watch: crate::codex_restart_watch::Arm::default(),
             battery_save: crate::battery_save::Arm::default(),
             build_marks: crate::build_marks::Arm::default(),
             merge_close: crate::merge_close::Arm::default(),
@@ -492,6 +494,11 @@ impl FleetArms {
             && crate::runtime::arm_pass::admit_on("claude_restart_watch", &ctx.home)
         {
             crate::claude_restart_watch::maybe_tick(&self.claude_restart_watch, ctx.home.clone());
+        }
+        if warm.admit("codex_restart_watch")
+            && crate::runtime::arm_pass::admit_on("codex_restart_watch", &ctx.home)
+        {
+            crate::codex_restart_watch::maybe_tick(&self.codex_restart_watch, ctx.home.clone());
         }
         if warm.admit("merge_close") && crate::runtime::arm_pass::admit_on("merge_close", &ctx.home)
         {

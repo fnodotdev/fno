@@ -64,6 +64,7 @@ pub mod codex_converge;
 #[doc(hidden)]
 pub mod codex_fake_daemon;
 pub mod codex_inject;
+pub(crate) mod codex_restart_watch;
 pub mod codex_store;
 pub mod codex_thread;
 pub(crate) mod codex_thread_entry;

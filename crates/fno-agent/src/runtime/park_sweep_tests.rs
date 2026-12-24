@@ -135,6 +135,16 @@ fn a_park_wakes_on_its_answer_and_climbs_after_two_silent_beats() {
             Step::Raise,
         ),
         (
+            "a freeze with no lead on record waits both beats too",
+            &freeze,
+            Facts {
+                holder: HolderBeat::Gone,
+                ..facts()
+            },
+            beats(1),
+            Step::Hold,
+        ),
+        (
             "a park with no node has no lead to raise to",
             &nodeless,
             facts(),
@@ -188,6 +198,18 @@ fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
         entry.harness_session_id = Some(sid.into());
         registry.entries.push(entry);
     }
+    // The worker parked, then resumed under a new id, and its claim moved too.
+    assert!(registry
+        .entries
+        .iter_mut()
+        .any(|row| row.apply_succession("s-worker", "s-resumed")));
+    let claim = crate::claims::AcquireOpts {
+        ttl_ms: Some(2 * 60 * MINUTE),
+        identity: Some(("s-resumed".into(), "claude".into())),
+        ..Default::default()
+    };
+    let claim = crate::claims::acquire("node:x-1", "target-session:s-resumed", claim);
+    assert!(matches!(claim, crate::claims::AcquireOutcome::Acquired(_)));
     crate::registry_store::seed_raw(
         &home.registry_json(),
         serde_json::to_vec(&registry).unwrap(),
@@ -257,7 +279,7 @@ fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
     assert!(crate::gate::loopcheck::node_is_done(td.path(), "x-2"));
     // The session on the done node gets nothing.
     assert_eq!(mails.len(), 1, "one wake for one answer: {mails:?}");
-    assert_eq!(mails[0].0, "s-worker");
+    assert_eq!(mails[0].0, "s-resumed", "the wake follows the resume");
     assert!(mails[0].1.contains("Approve, merge and deploy."));
     // The session's next stop ends the park.
     stage(
@@ -371,6 +393,31 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
         park.map(|park| park.event_id.clone()).unwrap()
     };
     let (woken, asked, told) = (event_of("s-woken"), event_of("s-asked"), event_of("s-told"));
+    // The card about a freeze says how long it held, and claims no read of a
+    // lead: only the user lifts it.
+    let frozen = Park {
+        node: "x-held".into(),
+        ..current
+            .iter()
+            .find(|park| park.session_id == "s-frozen")
+            .cloned()
+            .unwrap()
+    };
+    let mut card = String::new();
+    raise_missed_beats(&home, &frozen, &mut |argv, _| {
+        let at = argv
+            .iter()
+            .position(|arg| arg == "--question-file")
+            .unwrap();
+        card = std::fs::read_to_string(&argv[at + 1]).unwrap();
+        (0, "q-aa12".to_string(), String::new())
+    })
+    .unwrap();
+    assert!(card.contains("It has waited 60 min"), "{card}");
+    assert!(
+        !card.contains("beats") && !card.contains("no lead that is live"),
+        "{card}"
+    );
     let mut waiting = vec![
         "s-asked", "s-copy", "s-frozen", "s-lost", "s-open", "s-told", "s-woken",
     ];

@@ -22,6 +22,10 @@ pub(crate) static FNO_AGENT_HOME_GUARD: std::sync::Mutex<()> = std::sync::Mutex:
 #[cfg(test)]
 pub(crate) static FNO_BIN_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// The source that puts back a draft which nobody sent. It can hold a secret, so
+/// its row says how long the text was and carries its digest, but no text.
+const UNSENT_DRAFT: &str = "codex-restart";
+
 /// One audit row per prompt write. The mail lane's rows already live in
 /// `agent_raw_inject`; the floor reuses that type so a reader greps one kind.
 /// The provenance (`source`) is DECLARED by the caller via `--source`, never
@@ -50,12 +54,17 @@ impl PaneSendAudit {
         use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
         hasher.update(bytes);
+        let kept = if provenance == Some(UNSENT_DRAFT) {
+            0
+        } else {
+            512
+        };
         PaneSendAudit {
             pane,
             expected_identity: expected_identity.map(str::to_string),
             digest: format!("{:x}", hasher.finalize()),
             payload_bytes: bytes.len(),
-            preview: String::from_utf8_lossy(bytes).chars().take(512).collect(),
+            preview: String::from_utf8_lossy(bytes).chars().take(kept).collect(),
             submit,
             provenance: provenance
                 .map(str::to_string)
@@ -415,6 +424,22 @@ mod tests {
         hasher.update(body.as_bytes());
         assert_eq!(data["payload_sha256"], format!("{:x}", hasher.finalize()));
         assert_eq!(data["payload_bytes"], body.len());
+
+        // A draft that nobody sent leaves its size and digest, and no text.
+        PaneSendAudit::new(3, None, body.as_bytes(), false, Some(UNSENT_DRAFT))
+            .emit_at(&path, "t", EXIT_OK);
+        let rows = read_audit_rows(&path, UNSENT_DRAFT);
+        let [draft] = rows.as_slice() else {
+            panic!("{rows:?}");
+        };
+        let digest = format!("{:x}", Sha256::digest(body.as_bytes()));
+        for (field, want) in [
+            ("/data/payload", serde_json::json!("")),
+            ("/data/payload_sha256", digest.into()),
+            ("/data/payload_bytes", body.len().into()),
+        ] {
+            assert_eq!(draft.pointer(field), Some(&want), "{field}");
+        }
         assert_eq!(data["confirmed"], true);
         assert_eq!(data["outcome"], "delivered");
         let _ = std::fs::remove_dir_all(&dir);
