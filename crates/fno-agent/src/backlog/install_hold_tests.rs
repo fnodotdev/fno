@@ -58,7 +58,9 @@ fn a_live_or_unreadable_hold_stops_the_install() {
     let dir = tempfile::tempdir().unwrap();
     let graph = dir.path().join("graph.json");
     assert_eq!(database_error(&graph), None, "no database is no error");
-    std::fs::write(crate::backlog::database_path(&graph), "not a database").unwrap();
+    let database = crate::backlog::database_path(&graph);
+    std::fs::create_dir_all(database.parent().unwrap()).unwrap();
+    std::fs::write(&database, "not a database").unwrap();
     assert!(database_error(&graph).is_some());
 }
 
