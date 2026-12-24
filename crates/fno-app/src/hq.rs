@@ -12,6 +12,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use fno::app_api::web_hq::Board;
 use fno::backlog_model::Inputs;
 use fno::needs_overlay::AnswerPick;
+use fno::proto::chat_event::SessionKey;
 use fno::proto::AgentRow;
 
 /// The fleet and question reads, at the bridge's own cadence. Measured on
@@ -36,7 +37,7 @@ pub enum Reply {
     /// back so a reply for a chat the window has since left is dropped
     /// rather than applied to whatever chat now shows.
     ChatMailed {
-        to: String,
+        to: SessionKey,
         outcome: ChatMailOutcome,
     },
 }
@@ -70,7 +71,7 @@ enum Ask {
     /// A chat composer send, addressed to its own session rather than the
     /// owning lead.
     ChatMail {
-        to: String,
+        to: SessionKey,
         text: String,
     },
 }
@@ -197,29 +198,34 @@ impl Poller {
                                 }
                                 true
                             }
+                            // Spawned off this loop, unlike Ask::Mail above:
+                            // every chat send goes through this arm, so
+                            // awaiting it here would stall the board
+                            // refresh and every other ask for up to
+                            // mail_door's own timeout on each one.
                             Ok(Some(Ask::ChatMail { to, text })) => {
-                                let sent = fno::app_api::mail_door::send(
-                                    &to,
-                                    fno::app_api::mail_door::FROM_CHAT,
-                                    &text,
-                                )
-                                .await;
-                                let outcome = match sent {
-                                    fno::app_api::mail_door::MailVerdict::Sent(receipt)
-                                    | fno::app_api::mail_door::MailVerdict::Queued(receipt) => {
-                                        ChatMailOutcome::Sent(receipt)
-                                    }
-                                    fno::app_api::mail_door::MailVerdict::Unknown => {
-                                        ChatMailOutcome::Unknown
-                                    }
-                                    fno::app_api::mail_door::MailVerdict::Refused(reason) => {
-                                        ChatMailOutcome::Refused(reason)
-                                    }
-                                };
-                                let reply = Reply::ChatMailed { to, outcome };
-                                if out.send(reply).is_err() {
-                                    return;
-                                }
+                                let out = out.clone();
+                                tokio::spawn(async move {
+                                    let sent = fno::app_api::mail_door::send(
+                                        &to.session_id,
+                                        fno::app_api::mail_door::FROM_CHAT,
+                                        &text,
+                                    )
+                                    .await;
+                                    let outcome = match sent {
+                                        fno::app_api::mail_door::MailVerdict::Sent(receipt)
+                                        | fno::app_api::mail_door::MailVerdict::Queued(receipt) => {
+                                            ChatMailOutcome::Sent(receipt)
+                                        }
+                                        fno::app_api::mail_door::MailVerdict::Unknown => {
+                                            ChatMailOutcome::Unknown
+                                        }
+                                        fno::app_api::mail_door::MailVerdict::Refused(reason) => {
+                                            ChatMailOutcome::Refused(reason)
+                                        }
+                                    };
+                                    let _ = out.send(Reply::ChatMailed { to, outcome });
+                                });
                                 true
                             }
                             // An inactive window reads nothing until it returns.
@@ -273,7 +279,7 @@ impl Poller {
     /// UI thread. The verdict comes back as [`Reply::ChatMailed`]. False
     /// when the poll thread is gone: the caller falls back to the paste
     /// path at once instead of waiting on a receipt that never lands.
-    pub fn mail_chat(&self, to: String, text: String) -> bool {
+    pub fn mail_chat(&self, to: SessionKey, text: String) -> bool {
         self.asks.send(Ask::ChatMail { to, text }).is_ok()
     }
 }

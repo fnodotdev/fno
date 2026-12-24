@@ -5,7 +5,8 @@ use super::chat::composer::Attachment;
 use super::hq::ChatMailOutcome;
 use super::keys;
 use super::link::Link;
-use super::window::{MailState, Root};
+use super::window::{MailState, PendingMail, Root};
+use fno::proto::chat_event::SessionKey;
 use fno::proto::{self, ClientMsg};
 use gpui::{ClipboardItem, Context};
 
@@ -114,30 +115,41 @@ impl Root {
             }
         }
         let sent = text.clone();
-        // A send already in flight owns the single `mail_fallback` slot;
-        // a second mail dispatch before its verdict lands would overwrite
-        // it with this turn's text, losing the first turn's own fallback.
-        let busy = matches!(self.chat.mail, Some(MailState::Sending));
+        // A send already in flight for this session owns its one pending
+        // entry; a second mail dispatch before the first verdict lands
+        // would overwrite the text its own refusal needs to fall back to.
+        let busy = self
+            .chat_mail
+            .get(&key)
+            .is_some_and(|p| p.state == MailState::Sending);
         let mailable = attachment.is_none() && !text.is_empty() && !busy;
         let mailed = mailable
             && self
                 .poller
                 .as_ref()
-                .is_some_and(|poller| poller.mail_chat(key.session_id.clone(), text.clone()));
+                .is_some_and(|poller| poller.mail_chat(key.clone(), text.clone()));
         if mailed {
-            self.chat.mail = Some(MailState::Sending);
-            self.chat.mail_fallback = Some(chat::MailFallback {
-                pane,
-                identity,
-                link,
-                text,
-                harness: key.harness.clone(),
-            });
+            let harness = key.harness.clone();
+            self.chat_mail.insert(
+                key,
+                PendingMail {
+                    state: MailState::Sending,
+                    text,
+                    harness,
+                },
+            );
         } else {
             if mailable {
-                self.chat.mail = Some(MailState::Refused(
-                    "no poll thread: pasted instead (fallback)".into(),
-                ));
+                self.chat_mail.insert(
+                    key.clone(),
+                    PendingMail {
+                        state: MailState::Refused(
+                            "no poll thread: pasted instead (fallback)".into(),
+                        ),
+                        text: String::new(),
+                        harness: String::new(),
+                    },
+                );
             }
             self.deliver_feedback(
                 pane,
@@ -154,51 +166,43 @@ impl Root {
         }
     }
 
-    /// A chat composer mail send's verdict, for session `to`. A chat
-    /// parked, or restored, since the send carries its own mail state
-    /// along (`chat::Parked`), so this still applies correctly if the
-    /// window has come back to it; a reply for a session no longer shown
-    /// anywhere is dropped.
+    /// A chat composer mail send's verdict, for session `to`, looked up by
+    /// key rather than the shown chat: a session parked, backgrounded, or
+    /// since reopened still gets its own pending entry's verdict applied.
+    /// A session with no entry (never sent, or already resolved) is
+    /// dropped. A refusal re-resolves the pane fresh, rather than trusting
+    /// one resolved at send time, since the layout may have moved on by
+    /// the time the verdict lands.
     pub(super) fn on_chat_mailed(
         &mut self,
-        to: String,
+        to: SessionKey,
         outcome: ChatMailOutcome,
         cx: &mut Context<Self>,
     ) {
-        if self.chat.key.as_ref().map(|k| k.session_id.as_str()) != Some(to.as_str()) {
+        let Some(pending) = self.chat_mail.get(&to) else {
             return;
-        }
-        match outcome {
-            ChatMailOutcome::Sent(text) => {
-                self.chat.mail = Some(MailState::Sent(text));
-                self.chat.mail_fallback = None;
-            }
+        };
+        let (text, harness) = (pending.text.clone(), pending.harness.clone());
+        let state = match outcome {
+            ChatMailOutcome::Sent(text) => MailState::Sent(text),
             // The child may have acted before its outcome became
             // unavailable: replaying the paste here could send the turn
             // twice, so this drops the fallback unplayed.
-            ChatMailOutcome::Unknown => {
-                self.chat.mail = Some(MailState::Refused("Delivery outcome unknown.".into()));
-                self.chat.mail_fallback = None;
-            }
-            ChatMailOutcome::Refused(text) => {
-                if let Some(fb) = self.chat.mail_fallback.take() {
-                    self.chat.mail = Some(MailState::Refused(format!(
-                        "{text} — pasted instead (fallback)"
-                    )));
-                    self.deliver_feedback(
-                        fb.pane,
-                        fb.identity,
-                        fb.link,
-                        fb.text,
-                        None,
-                        fb.harness,
-                        cx,
-                    );
-                } else {
-                    self.chat.mail = Some(MailState::Refused(text));
+            ChatMailOutcome::Unknown => MailState::Refused("Delivery outcome unknown.".into()),
+            ChatMailOutcome::Refused(reason) => {
+                match chat::target_pane(self, &to).zip(self.link.clone()) {
+                    Some(((pane, identity), link)) => {
+                        self.deliver_feedback(pane, identity, link, text, None, harness, cx);
+                        MailState::Refused(format!("{reason} — pasted instead (fallback)"))
+                    }
+                    None => MailState::Refused(format!("{reason} — {}", Self::PANE_SEND_REFUSAL)),
                 }
             }
+        };
+        if let Some(pending) = self.chat_mail.get_mut(&to) {
+            pending.state = state;
         }
+        cx.notify();
     }
 
     pub(super) fn attach_chat_path(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {

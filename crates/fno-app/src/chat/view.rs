@@ -1024,7 +1024,8 @@ fn send_button(root: &Root, p: Palette, cx: &mut Context<Root>) -> Stateful<Div>
 /// The composer's last send: through the mail door, or the paste fallback
 /// it replayed when mail was refused, unknown, or had no poll thread.
 fn mail_state_line(root: &Root, p: Palette) -> Option<Div> {
-    let (text, color) = match root.chat.mail.as_ref()? {
+    let key = root.chat.key.as_ref()?;
+    let (text, color) = match &root.chat_mail.get(key)?.state {
         MailState::Sending => ("sending".to_string(), p.muted),
         MailState::Sent(v) => (v.clone(), p.ok),
         MailState::Refused(v) => (v.clone(), p.error),

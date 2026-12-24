@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 use gpui::{px, Bounds, ListAlignment, ListState, Pixels};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
-use super::link::{Layout, Link};
-use super::window::{MailState, MainView, Root};
+use super::link::Layout;
+use super::window::{MainView, Root};
 use fno::chat_events::{ChatReadError, ChatTail};
 use fno::proto::chat_event::{ChatEvent, SessionKey};
 use fno::proto::{AgentRow, ProtoError};
@@ -34,28 +34,6 @@ pub const SUBMIT_SETTLE: Duration = Duration::from_millis(fno::app_api::CR_SETTL
 
 /// How long a stream may send nothing before the view says it is empty.
 pub const EMPTY_AFTER: Duration = Duration::from_secs(2);
-
-/// What a definitely refused mail send falls back to: the same
-/// paste-then-Enter `deliver_feedback` takes directly. Kept across a park
-/// and restore (see [`Parked`]), so a verdict delayed past a chat switch
-/// still has it.
-pub struct MailFallback {
-    pub pane: u64,
-    pub identity: String,
-    pub link: Link,
-    pub text: String,
-    pub harness: String,
-}
-
-/// One session parked mid-visit: its conversation, and the composer's own
-/// send state, both restored together on a return so a send outrun by a
-/// park and restore keeps the fallback its own eventual reply needs.
-#[derive(Default)]
-pub struct Parked {
-    pub conv: Conversation,
-    pub mail: Option<MailState>,
-    pub mail_fallback: Option<MailFallback>,
-}
 
 /// What the stream thread hands the window.
 pub enum Msg {
@@ -203,9 +181,7 @@ pub struct Chat {
     pub key: Option<SessionKey>,
     pub conv: Conversation,
     /// Every other session read this run, so a refocus resumes, never replays.
-    /// Its own pending send rides along, so a mail send outrun by a park and
-    /// restore still has its fallback when the verdict lands.
-    pub parked: HashMap<SessionKey, Parked>,
+    pub parked: HashMap<SessionKey, Conversation>,
     pub stream: Option<Stream>,
     pub closed: Option<Closed>,
     pub opened_at: Instant,
@@ -219,10 +195,6 @@ pub struct Chat {
     pub field: Rc<field::FieldState>,
     /// Sent turns the transcript has not recorded yet.
     pub pending: Vec<String>,
-    /// The composer's last send through the mail door, shown beside it.
-    pub mail: Option<MailState>,
-    /// The paste fallback a `Sending` mail send replays once it is refused.
-    pub mail_fallback: Option<MailFallback>,
     pub next_request: u64,
     /// The composer's bounds at the last paint, where the IME window opens.
     pub composer: Rc<Cell<Bounds<Pixels>>>,
@@ -247,8 +219,6 @@ impl Default for Chat {
             draft: composer::Draft::default(),
             field: Rc::new(field::FieldState::default()),
             pending: Vec::new(),
-            mail: None,
-            mail_fallback: None,
             next_request: 1,
             composer: Rc::new(Cell::new(Bounds::default())),
             skills: Vec::new(),
@@ -258,17 +228,15 @@ impl Default for Chat {
 }
 
 impl Chat {
-    /// Show `key`, parking the session shown now with its own send state.
+    /// Show `key`, parking the conversation shown now. The composer's mail
+    /// send state lives outside `Chat` entirely (`Root::chat_mail`, keyed
+    /// by session), so a park or restore never touches it.
     pub fn switch(&mut self, key: Option<SessionKey>, project: &str) {
-        let restored = key
+        let conv = key
             .as_ref()
             .and_then(|k| self.parked.remove(k))
             .unwrap_or_default();
-        let old = Parked {
-            conv: std::mem::replace(&mut self.conv, restored.conv),
-            mail: std::mem::replace(&mut self.mail, restored.mail),
-            mail_fallback: std::mem::replace(&mut self.mail_fallback, restored.mail_fallback),
-        };
+        let old = std::mem::replace(&mut self.conv, conv);
         if let Some(old_key) = self.key.take() {
             self.parked.insert(old_key, old);
         }
