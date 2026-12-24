@@ -374,8 +374,8 @@ status: ready
 kind: quick-plan
 created: <YYYY-MM-DD>      # required; the consolidation gate reads it
 difficulty: <low|medium|high> # required for plans created after 2026-08-26
-audience: <internal|customer:<persona>> # who the node serves; intake copies it to the node
-why: "<the goal behind the ask>"         # required when the plan mints its own node
+audience: <internal|customer:<persona>> # who the node serves, copied to the node by intake
+why: "<the goal behind the ask>"         # required on a plan that mints its own node
 done_means: "<acceptance a merge check can read>" # intake refuses an unscoped node
 join: <manual|auto>        # who hands out the remaining waves; the join-posture gate asks
 # carveouts: forbidden     # set when the plan says one PR, no follow-up nodes; the fidelity gate refuses a PR that declares an exclusion
