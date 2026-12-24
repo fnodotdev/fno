@@ -450,6 +450,31 @@ Agents author throwaway scripts under `~/.claude/jobs/<job>/tmp/`. The scratch-s
 - **Command hint.** Details name the census rule, the file and job counts, and the three newest specimens. The hint names the missing command or flag. A probe reads the `--help` of the group the missing leaf joins, because a retired root no longer answers.
 - **Reading it.** `fno doctor scratch report` renders the ranked table from the journal: shape, files, jobs, monitors, first and last seen, filed node. `--json` serves machines. The sweep runs as stage five of the daily eval-sweep ignition. It is bounded and logged to `.fno/logs/eval-sweep.log` like every other stage.
 
+## Delivered text
+
+`fno doctor --context-audit` measures files on disk. Add `--delivered` to measure what sessions were shown. It reads the Claude and Codex transcripts of the last 14 days on this machine. It prints counts of characters and never a line of a message.
+
+```bash
+fno doctor --context-audit --delivered
+fno doctor --context-audit --delivered --days 7 --until 2026-12-24T00:00:00Z --json
+```
+
+Use `--until` to repeat an older count, or to compare the days before a change with the days after it.
+
+**Parts.** Each session's text splits into five parts:
+
+- `catalog`: the lines that list fno skills and agents.
+- `entry`: the text of a `SKILL.md`.
+- `references`: the text of an installed reference file that a session opened.
+- `rules`: the lines under "Rules governing this prompt".
+- `mail`: agent mail, as its own turn or inside a reminder.
+
+**Repeats.** Text is a repeat when the same session already had it since its last compaction. Rules and reminders compare line by line. `inform at prompts` is the share of rules that a session filter is free to drop. Codex does not record which event carried a rule, so its line reads `unknown`.
+
+**Groups.** The report covers main sessions that loaded `lead`, `target`, `review` or `blueprint`. One session can be in two groups. A session that loaded `lead` never counts as a target session. The skill text medians use sessions with no compaction.
+
+**What does not count.** A result that a transcript holds twice counts once. The freshness check on a skill file shows none of its text, so it is left out. Text with no figure prints `unknown`, never 0. The last line names what the report cannot see, such as cost and the sessions of other harnesses.
+
 ## Context-to-outcome trace
 
 `fno whoami scoreboard --plan-fidelity` derives a context-to-outcome trace from the ledger, backlog graph, and canonical event journal.
