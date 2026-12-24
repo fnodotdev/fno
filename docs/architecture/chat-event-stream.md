@@ -42,7 +42,7 @@ One race is left. A Claude subagent meta file that lands after a later row of th
 
 The attention door (`fno mux serve --web --attention-api`) serves the same stream to a phone, a browser or a second machine: `GET /v1/chat/{harness}/{session_id}?since=<seq>`, a WebSocket upgrade. `since` is the `from_seq` rule above and defaults to 0. `subagent=<id>` selects a Claude subagent stream. The door reads in process. It uses the same reader and poll loop as the socket, so a batch is at most 256 events and about 8 MiB.
 
-Auth takes the token of a sink in [the trusted file](attention-items.md#the-trusted-file). A project row is never a bearer. The door reads the file at each upgrade, so a removed sink opens no new socket. A socket that is already open stays open until it closes. The token comes in one of two forms. A native client sends `Authorization: Bearer <token>`. A browser cannot set headers, so it offers the subprotocols `fno.v1, bearer.<token>`, and the server selects `fno.v1`. The token never rides the query string. A missing or wrong token completes the upgrade, then closes with code 1008 and the reason `invalid token`. A browser can tell that from a network drop. No event frame goes out first.
+Auth takes the token of a sink in [the trusted file](attention-items.md#the-trusted-file). A project row is never a bearer. The door reads the file at each upgrade, so a removed sink opens no new socket. An open socket rechecks its sink token every second and closes with 1008 after revocation. The token comes in one of two forms. A native client sends `Authorization: Bearer <token>`. A browser cannot set headers, so it offers the subprotocols `fno.v1, bearer.<token>`, and the server selects `fno.v1`. The token never rides the query string. A missing or wrong token without a valid phone login returns 401 before the upgrade. Origin is required on every upgrade and must match Host. No event frame goes out before authorization.
 
 Each batch is one text frame: `{"v": 1, "session": {...}, "events": [...]}`, events in `seq` order. A reader failure sends one `{"v": 1, "error": {"kind": "unsupported_harness" | "not_found" | "io", "message": "..."}}` frame and closes with code 1011. A session with no transcript yet gets `not_found`. The client retries with the same `since`. An idle stream gets a WebSocket ping every 30 seconds. Inbound messages are dropped.
 
@@ -87,3 +87,13 @@ Each prints `chat_events=<n> unknown=<m>` and a count per kind. A nonzero `unkno
 ## Not covered
 
 Pi, agy and footnote-harness sessions get an unsupported-harness error. The WebSocket route for phone and web is [The app route](#the-app-route).
+
+## Phone reader
+
+The loopback attention door serves `/app` and the same `/v1/chat/{harness}/{session_id}` stream. The page uses relative URLs to work below a Tailscale Serve mount path. The reader and event vocabulary are shared with the mux stream.
+
+`tail=N` limits the first batch to the last N events. When it drops earlier events it first sends `{"v":1,"earlier":true}`. `tail=0` or no `tail` sends all available events. `since` is inclusive. A reconnect sends the last received sequence plus one. Events before that sequence are not emitted again. The page also drops repeated sequences.
+
+A sink bearer retains its existing access. A phone login requires a loopback peer and bind, exact tailnet Host and a live owner invite with scope `*`. When Origin is present, it must match Host. WebSockets require Origin. Cross-site fetches are refused. The socket checks revocation every second, including during a blocking transcript poll. When access is removed, it closes with 1008.
+
+Transcript content is untrusted. The page creates text nodes without HTML parsing. Links accept HTTPS only. Remote images stay as HTTPS links until the reader opens them. Inline PNG, JPEG, GIF and WebP data can render without a network request. Thinking and injected context are folded. Tool input and output open in a sheet. Unknown events remain visible.
