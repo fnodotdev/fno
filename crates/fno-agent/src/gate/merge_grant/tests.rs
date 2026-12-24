@@ -739,7 +739,8 @@ fn op_rows() {
         chat_cmd.contains("'merge authorized for this head'"),
         "{chat_cmd}"
     );
-    assert!(chat_cmd.contains("user in chat:"), "{chat_cmd}");
+    assert!(chat_cmd.contains("--quote "), "{chat_cmd}");
+    assert!(chat_cmd.contains("--why "), "{chat_cmd}");
 
     let payload = decisions_payload(vec![law_row("operator", Some(MERGE_GRANT_DECISION))]);
     assert_eq!(head_grant_status(Some(&payload)), HeadGrant::Granted);
