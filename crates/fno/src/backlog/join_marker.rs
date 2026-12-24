@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 
 const JOIN_BOUND: Duration = Duration::from_secs(2);
 
-/// Set for a look-only command's whole process tree: `update` and `doctor`
-/// shell further `fno` calls, and those must not join the session either.
-pub const NO_JOIN_ENV: &str = "FNO_NO_JOIN";
+// Set for a look-only command's process tree: `update` and `doctor` shell
+// further `fno` calls, and those must not join the session either.
+pub use fno_agent::join_marker::NO_JOIN_ENV;
 
 /// Flags whose value is free text: a help spelling right after one is data.
 const TEXT_FLAGS: &[&str] = &["--body", "--message", "--details", "--why", "--evidence"];

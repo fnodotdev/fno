@@ -20,6 +20,10 @@ use crate::paths::AgentsHome;
 
 pub const HOOK_CONTEXT_ENV: &str = "FNO_HOOK_CONTEXT";
 
+/// A look-only fno command sets it for the calls it starts. A long-lived host
+/// clears it, or every session it later starts would never join.
+pub const NO_JOIN_ENV: &str = "FNO_NO_JOIN";
+
 /// A session id is a path segment here: reject anything that could walk out
 /// of the sessions tree.
 fn segment_ok(s: &str) -> bool {
