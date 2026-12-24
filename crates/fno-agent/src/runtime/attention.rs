@@ -287,10 +287,14 @@ pub fn problems(item: &AttentionItem) -> Vec<String> {
             Some(a) if a.handle.trim().is_empty() => out.push("missing asker".to_string()),
             Some(_) => {}
         }
-        match &item.node {
-            None => out.push("missing node".to_string()),
-            Some(n) if n.trim().is_empty() => out.push("missing node".to_string()),
-            Some(_) => {}
+        // Only a lead sees a worker's blocker, and its raiser can hold no node.
+        let leads_only = crate::question_ladder::is_machine_blocker(
+            item.subject.as_deref(),
+            item.class.as_deref().unwrap_or(""),
+            !item.options.is_empty(),
+        );
+        if !leads_only && item.node.as_ref().is_none_or(|n| n.trim().is_empty()) {
+            out.push("missing node".to_string());
         }
         if item
             .blocked_because

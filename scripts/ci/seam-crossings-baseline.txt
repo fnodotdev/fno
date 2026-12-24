@@ -38,7 +38,6 @@ crossing	crates/fno-agent/src/gate/finalize.rs	let mut command = Command::new(cr
 crossing	crates/fno-agent/src/gate/finalize.rs	let ok = Command::new(crate::scrape::fno_bin())
 crossing	crates/fno-agent/src/gate/finalize.rs	let ok = Command::new(crate::scrape::fno_bin())
 crossing	crates/fno-agent/src/gate/finalize.rs	let ok = Command::new(crate::scrape::fno_bin())
-crossing	crates/fno-agent/src/gate/finalize.rs	let out = match Command::new(crate::scrape::fno_bin())
 crossing	crates/fno-agent/src/gate/finalize.rs	let mut cmd = Command::new(crate::scrape::fno_bin());
 crossing	crates/fno-agent/src/gate/finalize_run_summary.rs	let mut cmd = Command::new(crate::loopcheck::loopcheck_fno_bin());
 crossing	crates/fno-agent/src/gate/gate_probes.rs	let _ = Command::new(crate::scrape::fno_bin())

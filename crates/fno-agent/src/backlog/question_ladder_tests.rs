@@ -214,9 +214,9 @@ fn the_daemon_moves_a_gone_holders_row_once_and_wakes_the_next_lead() {
     crate::provider_cap::append_questions_row(&index, &row).unwrap();
     // The text a machine files, through the real intake: it keeps the lead's
     // rung with no deadline. A row filed while no lead was live has none.
-    let file = |id: &str, rung: Option<Value>| {
+    let file = |id: &str, node: Option<&str>, rung: Option<Value>| {
         let blocker = Blocker {
-            node: "n-1",
+            node,
             key: id,
             what: "The worker on n-1 waits.",
             because: "The same wait has held since 22:04.",
@@ -232,10 +232,10 @@ fn the_daemon_moves_a_gone_holders_row_once_and_wakes_the_next_lead() {
             ask: Some(blocker.unblock.into()),
             options: Vec::new(),
             blocks: Vec::new(),
-            node: Some("n-1".into()),
+            node: node.map(str::to_string),
             subject: Some(format!("{BLOCKER_SUBJECT}{id}")),
-            audience: None,
-            why: None,
+            audience: Some("internal".into()),
+            why: Some("w".into()),
             job: Vec::new(),
             session_id: Some("s-w".into()),
             harness: None,
@@ -258,15 +258,21 @@ fn the_daemon_moves_a_gone_holders_row_once_and_wakes_the_next_lead() {
         answer
     };
     let led = json!({"level": "lead", "holder_session": "s-1", "beat_secs": 3300});
-    assert_eq!(file("led", Some(led.clone())).rung, Some(led));
-    let waiting = file("waiting", None).qid.unwrap();
-    assert_eq!(blockers_with_no_lead(&index), 1);
+    assert_eq!(file("led", Some("n-1"), Some(led.clone())).rung, Some(led));
+    // A help from a session with no node is held by a lead all the same.
+    let waiting = file("waiting", Some("n-1"), None).qid.unwrap();
+    let nodeless = file("nodeless", None, None).qid.unwrap();
+    assert_eq!(blockers_with_no_lead(&index), 2);
     let mut wakes: Vec<(String, String)> = Vec::new();
     for _ in 0..2 {
         climb_unanswered_with(
             &home,
             now.timestamp(),
-            &|| Some(three_levels(&[("proj-a", 1, "s-1")])),
+            &|| {
+                let mut w = three_levels(&[("proj-a", 1, "s-1")]);
+                w.beats.insert("proj-a".into(), Some(w.now));
+                Some(w)
+            },
             &mut |session, note| wakes.push((session.to_string(), note.to_string())),
         );
     }
@@ -279,11 +285,12 @@ fn the_daemon_moves_a_gone_holders_row_once_and_wakes_the_next_lead() {
         .and_then(|row| row.pointer("/data"))
         .unwrap();
     assert_eq!(holder(moved), Some("s-1"), "{moved}");
-    let placed = asked
-        .get(&waiting)
-        .and_then(|row| row.pointer("/data"))
-        .unwrap();
-    assert_eq!(holder(placed), Some("s-1"), "{placed}");
+    for qid in [&waiting, &nodeless] {
+        let row = asked.get(qid).unwrap();
+        let placed = row.pointer("/data").unwrap();
+        assert_eq!(holder(placed), Some("s-1"), "{placed}");
+        assert!(!envelope_on_board(row), "{row}");
+    }
     assert_eq!(blockers_with_no_lead(&index), 0);
 }
 
