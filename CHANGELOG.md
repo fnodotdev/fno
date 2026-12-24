@@ -44,7 +44,7 @@ The public repository restarts the version line at 0.0.x. The private-repository
 
 ### Pull requests and CI (about 8 PRs)
 
-- `fno do pr status` answers from its cache in about 0.15 seconds. Before, it took about 1.5. On a busy Mac, a full read of a PR with 59 checks went from 21 seconds to under 9 (#1698, #1721).
+- `fno do pr status` answers from its cache in about 0.15 seconds. Before, it took about 1.5. A full read of a large PR went from 21 seconds to under 9 (#1698, #1721).
 - Fixed: a PR sometimes read as green before all its CI runs had started (#1676).
 - Fixed: fno tests how a PR merges with main. For a PR behind main, that test answered `unknown` and stopped nothing (#1714).
 - After a daemon restart, fno no longer reads every open green PR again (#1704).
