@@ -6,9 +6,12 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
+use crate::gate_probes::RefReads;
+
 use super::{
-    facts_from_pulls, is_terminal_state, preview_walk, preview_walk_with, Effect, EvalsGateRead,
-    GitLane, GitReads, PrFacts, PreviewVerdict, ProbeOutcome, Probes, RealProbes, Request,
+    facts_from_pulls, is_terminal_state, merge_result_with, preview_walk, preview_walk_with,
+    Blocker, Effect, EvalsGateRead, GitReads, Lanes, PrFacts, PreviewVerdict, ProbeOutcome, Probes,
+    RealProbes, Request,
 };
 
 /// The preview receipt for one request, in process. The status composer and
@@ -33,18 +36,42 @@ pub(crate) fn preview_receipt(request: &Request) -> Value {
     }
 }
 
-/// The walk, with the lineage and merge-result reads started beside it. Both
-/// are git spawns (a base fetch, a merge-base, a pull-head fetch, the merge
-/// script) that wait on nothing the gh reads produce, and they were the
-/// longest unbroken run of the cold read. A terminal PR returns before the
-/// walk reaches them, so it starts no lane. A panic on the lane reads as an
-/// inconclusive merge result, never as a proof.
+/// Start the longest reads of a preview that is still some reads away: main's
+/// CI word and the merge result, each stored where the walk looks for it. The
+/// merge script runs on the refs already here while the base fetch runs beside
+/// it: a base that did not move finds its answer waiting, and a base that did
+/// gets its own run.
+pub(crate) fn warm_walk(cwd: &std::path::Path, facts: &PrFacts) {
+    if is_terminal_state(&facts.state) {
+        return;
+    }
+    std::thread::scope(|scope| {
+        let held = scope.spawn(crate::runtime::arm_pass::inherit_work(|| {
+            merge_result_with(cwd, facts, RefReads::Held)
+        }));
+        let main_ci = (facts.base_ref == "main").then(|| {
+            scope.spawn(crate::runtime::arm_pass::inherit_work(|| {
+                RealProbes.main_ci_token(cwd).ok()
+            }))
+        });
+        merge_result_with(cwd, facts, RefReads::Reuse);
+        // Joined by hand: a scope raises the panic of a thread nobody joined.
+        held.join().ok();
+        main_ci.and_then(|main_ci| main_ci.join().ok());
+    });
+}
+
+/// The walk, with its slow reads started beside it: the git spawns (a base
+/// fetch, a merge-base, a pull-head fetch, the merge script) and the coverage
+/// gate, which wait on nothing the walk produces, and the PR pages several
+/// gates read. A terminal PR returns before the walk reaches them, so it
+/// starts no lane. A panic on a lane reads as an unknown, never as a proof.
 fn walk_with_git_lane(request: &Request, facts: &PrFacts) -> PreviewVerdict {
     if is_terminal_state(&facts.state) {
         return preview_walk(&RealProbes, request, facts);
     }
     let cwd = request.cwd.as_path();
-    let _window = crate::gate::gh_files_cache::Window::open(facts.number);
+    let window = &crate::gate::gh_files_cache::Window::open(facts.number);
     std::thread::scope(|scope| {
         // The changed-files and labels views also wait on no earlier read.
         // The plan-fidelity gate and the coverage override valve ask for them
@@ -71,17 +98,42 @@ fn walk_with_git_lane(request: &Request, facts: &PrFacts) -> PreviewVerdict {
                 RealProbes.run_gh(cwd, &args).ok();
             }));
         }
+        for list in ["files", "reviews"] {
+            scope.spawn(crate::runtime::arm_pass::inherit_work(move || {
+                let path = crate::gate::pr_push::literalize(
+                    cwd,
+                    &format!(
+                        "repos/{{owner}}/{{repo}}/pulls/{}/{list}?per_page=100&page=1",
+                        facts.number
+                    ),
+                );
+                window.enter(|| RealProbes.run_gh(cwd, &["api".to_string(), path]).ok());
+            }));
+        }
+        let coverage = scope.spawn(crate::runtime::arm_pass::inherit_work(move || {
+            window.enter(|| crate::merge_gates::coverage_gate(&RealProbes, cwd, facts.number))
+        }));
         let lane = scope.spawn(crate::runtime::arm_pass::inherit_work(|| GitReads {
             lineage: RealProbes.base_lineage(cwd, facts),
-            merge_result: RealProbes.merge_result(cwd, facts),
+            merge_result: merge_result_with(cwd, facts, RefReads::Reuse),
         }));
-        let join: GitLane<'_> = Box::new(move || {
+        let git = Box::new(move || {
             lane.join().unwrap_or_else(|_| GitReads {
                 lineage: ProbeOutcome::Inconclusive("the lineage read panicked".into()),
                 merge_result: ProbeOutcome::Inconclusive("the merge-result read panicked".into()),
             })
         });
-        preview_walk_with(&RealProbes, request, facts, Some(join))
+        let coverage = Box::new(move || {
+            coverage.join().unwrap_or_else(|_| {
+                let why = "the coverage read panicked";
+                (Some(Blocker::unknown("review_coverage_unknown", why)), None)
+            })
+        });
+        let lanes = Lanes {
+            git: Some(git),
+            coverage: Some(coverage),
+        };
+        preview_walk_with(&RealProbes, request, facts, lanes)
     })
 }
 

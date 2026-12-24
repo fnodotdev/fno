@@ -26,11 +26,11 @@ use crate::harness::Harness;
 ///
 /// `agents.by_status` is a histogram of the STORED lifecycle enum -- what was
 /// last WRITTEN to each registry row -- and NOT a reachability census. It will
-/// not match `fno agent list`, and that is correct rather than a bug: they
+/// not match `fno agent session list`, and that is correct rather than a bug: they
 /// answer different questions. Because the daemon reconciles once at startup,
 /// these values can be stale for its entire uptime, so an `exited` here means
 /// "we recorded exited at some point", not "unreachable now". For reachability,
-/// read `fno agent list` (its `reachability` + `basis` fields), which derives
+/// read `fno agent session list` (its `reachability` + `basis` fields), which derives
 /// from `cli/src/fno/agents/reachability.py`.
 ///
 /// Deliberately NOT renamed to say so: the field name is pinned by the schema

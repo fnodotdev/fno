@@ -1037,7 +1037,7 @@ fn extract_cell_rows(
     Ok((public_rows, errors))
 }
 
-fn build_snapshot(
+pub(crate) fn build_snapshot(
     session_id: &str,
     harness: &str,
     entry_state: &str,

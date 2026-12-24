@@ -40,7 +40,7 @@
 //! observed the launch). A name
 //! pattern or a transcript mention is exactly how a hand-started session
 //! acquires a phantom node, so weak provenance keeps. An adopted registry
-//! row is a healer's or `fno agent adopt`'s note about a session, not
+//! row is a healer's or `fno agent registry adopt`'s note about a session, not
 //! work fno itself spawned, so it does not shield its listed session; when
 //! this sweep removes that session, the registry sweep's `origin_corpse`
 //! exit retires the row on the next pass. A session with no marker at all
@@ -248,7 +248,7 @@ fn route_settings_anchor_dirs(home: &crate::paths::AgentsHome) -> Vec<std::path:
 }
 
 /// An adopted row with no role level mints no ownership: a healer or
-/// `fno agent adopt` wrote the row ABOUT a session, and the session's own
+/// `fno agent registry adopt` wrote the row ABOUT a session, and the session's own
 /// gates judge it. One predicate for both readers, the owned-set builder
 /// and the stopped-copy basis.
 fn adopted_unpromoted(e: &RegistryEntry) -> bool {
@@ -365,7 +365,7 @@ pub(crate) fn run_with_scope_workers(
         })
         .collect();
     let graph = read_graph();
-    // An adopted row is a fact a healer or `fno agent adopt` wrote ABOUT a
+    // An adopted row is a fact a healer or `fno agent registry adopt` wrote ABOUT a
     // session, not work fno itself spawned: the registry sweep keeps the row
     // while the session is listed, so here it stops shielding and this
     // sweep's own gates judge the session. Removing the session is the

@@ -21,7 +21,7 @@ FAIL=0
 pass() { echo "  PASS: $*"; PASS=$((PASS + 1)); }
 fail() { echo "  FAIL: $*"; FAIL=$((FAIL + 1)); }
 
-TMP="$(mktemp -d -t emit-attestation-XXXXXX)"
+TMP="$(cd "$(mktemp -d -t emit-attestation-XXXXXX)" && pwd -P)"
 trap 'rm -rf "$TMP"' EXIT
 
 # Stub the event sink and CAPTURE ITS ARGV: the assertion must read what was
@@ -30,8 +30,19 @@ trap 'rm -rf "$TMP"' EXIT
 # the emitter shells `fno` for more than the event sink now (it clears the
 # review hold once a verdict exists for the head), and a stub that captured
 # EVERY call overwrote the payload under assertion with the last unrelated one.
-printf '#!/usr/bin/env bash\nif [[ "$1" == "doctor" && "$2" == "event" && "$3" == "emit" ]]; then printf "%%s\\n" "$@" > "%s/last-emit.txt"; fi\nexit 0\n' \
-  "$TMP" > "$TMP/fno-stub"
+# Every stub answers `do review read --print-branch` the way fno does for a
+# checkout with no upstream: the local branch, or a refusal on a detached HEAD.
+# The upstream rule itself is pinned by the Rust test beside the reader.
+cat > "$TMP/print-branch.sh" <<'PB'
+b="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"
+if [[ -z "$b" || "$b" == "HEAD" ]]; then
+  echo "error: git gave no answer for the branch (a detached HEAD has none)" >&2
+  exit 3
+fi
+printf '%s\n' "${CASE_PRINT_BRANCH:-$b}"
+PB
+printf '#!/usr/bin/env bash\nif [[ "$*" == "do review read --print-branch" ]]; then exec bash "%s/print-branch.sh"; fi\nif [[ "$1" == "doctor" && "$2" == "event" && "$3" == "emit" ]]; then printf "%%s\\n" "$@" > "%s/last-emit.txt"; fi\nif [[ "$*" == "do review read --base" ]]; then printf "%%s\\n" "${CASE_BASE:-}"; fi\nexit 0\n' \
+  "$TMP" "$TMP" > "$TMP/fno-stub"
 chmod +x "$TMP/fno-stub"
 
 # A scratch repo: the emitter refuses to run outside git (it head-pins). The
@@ -171,7 +182,7 @@ RECEIPT_RC=$?
 [[ ! -f "$TMP/last-emit.txt" ]] && pass "detached HEAD writes no event" \
   || fail "detached HEAD wrote an event: $(stored '.branch')"
 case "$RECEIPT" in
-  *"detached HEAD names no PR branch"*) pass "refusal names the shape" ;;
+  *"named no PR branch"*"detached HEAD"*) pass "refusal names the shape" ;;
   *) fail "refusal lacks the reason: $RECEIPT" ;;
 esac
 
@@ -190,103 +201,83 @@ got="$(stored '.verdict')"
 [[ "$got" == "pass" ]] && pass "payload verdict round-trips" \
   || fail "payload verdict: want pass, got '$got'"
 
-# 4. A reviewer worktree branch (git refuses two worktrees on one branch)
-#    tracking the PR branch upstream: the payload records the UPSTREAM short
-#    name - what GitHub reports as headRefName - not the local worktree name.
-#    The local name would never equal the PR's branch, so the post-rebase
-#    carry would die on the branch arm over a pass that belongs here.
+# 4. The branch comes from `fno do review read --print-branch`, the rule the
+#    receipt keys on, so the event records what the reader names, not the
+#    local checkout name. The rule's own rows (reviewer worktree, author
+#    ahead of its upstream, fresh worktree on the base) are pinned by the
+#    Rust test beside the reader.
 git -C "$REPO" remote add origin "$TMP/origin.git"
 git -C "$REPO" update-ref refs/remotes/origin/feature/x-e601 "$HEAD_SHA"
-git -C "$REPO" checkout -q -b wt/r-1
-git -C "$REPO" branch --set-upstream-to=origin/feature/x-e601 wt/r-1 >/dev/null 2>&1
-rm -f "$TMP/last-emit.txt"
-emit
-got="$(stored '.branch')"
-[[ "$got" == "feature/x-e601" ]] \
-  && pass "worktree branch records its upstream PR branch" \
-  || fail "worktree branch: want feature/x-e601 (upstream), got '$got'"
-
-# 5. An author worktree pre-push: the branch tracks origin/main (fno creates
-#    worktrees off main and `push -u` only fires at PR create), so the
-#    upstream names the BASE. The LOCAL name is the PR branch and must win,
-#    or every pre-push emit mis-scopes to main and loses the carry.
-git -C "$REPO" checkout -q feature/x-e601
-git -C "$REPO" update-ref refs/remotes/origin/main "$BASE_SHA"
-git -C "$REPO" branch --set-upstream-to=origin/main feature/x-e601 >/dev/null 2>&1
-rm -f "$TMP/last-emit.txt"
-emit
-got="$(stored '.branch')"
-[[ "$got" == "feature/x-e601" ]] \
-  && pass "a main-tracking branch keeps its local PR-branch name" \
-  || fail "main-tracking branch: want feature/x-e601 (local), got '$got'"
-
-# 6. A develop-based repo (round 3, PR 917): origin/HEAD names develop, and
-#    the author branch tracks the BASE origin/develop pre-push. A literal
-#    `main` comparison recorded branch=develop here - scoping the author's
-#    feature-branch attestation to a base branch no PR ever carries. The base
-#    must resolve through refs/remotes/origin/HEAD, and the local name wins.
 git -C "$REPO" update-ref refs/remotes/origin/develop "$BASE_SHA"
-git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/develop
-git -C "$REPO" branch --set-upstream-to=origin/develop feature/x-e601 >/dev/null 2>&1
+git -C "$REPO" checkout -q -b wt/r-1
 rm -f "$TMP/last-emit.txt"
+export CASE_PRINT_BRANCH=feature/x-e601
 emit
+unset CASE_PRINT_BRANCH
 got="$(stored '.branch')"
 [[ "$got" == "feature/x-e601" ]] \
-  && pass "a develop-tracking branch on a develop-based repo keeps its local name" \
-  || fail "develop-tracking branch: want feature/x-e601 (local), got '$got'"
+  && pass "the event records the branch the reader names" \
+  || fail "reader-named branch: want feature/x-e601, got '$got'"
 
-# 7. Same develop-based repo, reviewer shape: the upstream names the PR branch
-#    (develop is now the base), so the upstream short name must still win -
-#    the base resolution must not swallow the reviewer lane it exists for.
-git -C "$REPO" checkout -q -b wt/r-2
-git -C "$REPO" branch --set-upstream-to=origin/feature/x-e601 wt/r-2 >/dev/null 2>&1
+# 5. An fno older than this script does not know --print-branch: it exits 2
+#    with its usage error. The emit refuses with one line naming the update
+#    and never guesses a branch from git.
+cat > "$TMP/fno-old" <<STUB
+#!/usr/bin/env bash
+if [[ "\$*" == "do review read --print-branch" ]]; then
+  echo "error: this command takes only --base; the scope comes from git" >&2
+  exit 2
+fi
+if [[ "\${1:-}" == "doctor" && "\${2:-}" == "event" && "\${3:-}" == "emit" ]]; then
+  printf '%s\\n' "\$@" > "$TMP/last-emit.txt"
+fi
+exit 0
+STUB
+chmod +x "$TMP/fno-old"
 rm -f "$TMP/last-emit.txt"
-emit
-got="$(stored '.branch')"
-[[ "$got" == "feature/x-e601" ]] \
-  && pass "develop-based repo still records a reviewer upstream PR branch" \
-  || fail "develop-based reviewer worktree: want feature/x-e601 (upstream), got '$got'"
-
-# 8. The shape cases 6 and 7 do NOT cover: an author worktree tracking a
-#    branch that is NOT origin/HEAD. origin/HEAD names main, the worktree was
-#    created off origin/develop, and the author has committed. The base-name
-#    test alone passes here (develop != main) and recorded branch=develop -
-#    the round-3 bug relocated, losing the branch arm for the real PR and
-#    leaking scope into any PR whose headRefName is literally develop. The
-#    commits-ahead count is what separates an author worktree from a reviewer
-#    one, so the LOCAL name must win.
+RECEIPT="$(cd "$REPO" && env -u ANTHROPIC_MODEL -u ANTHROPIC_BASE_URL \
+  FNO="$TMP/fno-old" bash "$EMITTER" code-review pass 2>&1 >/dev/null)"
+RECEIPT_RC=$?
+[[ $RECEIPT_RC -ne 0 && ! -f "$TMP/last-emit.txt" ]] \
+  && pass "an fno without --print-branch refuses the emit" \
+  || fail "old fno: want a refusal and no event (exit $RECEIPT_RC)"
+case "$RECEIPT" in
+  *"does not know"*"fno update"*) pass "the old-binary refusal names the update" ;;
+  *) fail "old-binary refusal lacks the remedy: $RECEIPT" ;;
+esac
 git -C "$REPO" checkout -q feature/x-e601
-git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
-git -C "$REPO" branch --set-upstream-to=origin/develop feature/x-e601 >/dev/null 2>&1
-git -C "$REPO" commit -q --allow-empty -m "author work"
-rm -f "$TMP/last-emit.txt"
-emit
-got="$(stored '.branch')"
-[[ "$got" == "feature/x-e601" ]] \
-  && pass "an author worktree tracking a non-default branch keeps its local name" \
-  || fail "non-default-tracking author worktree: want feature/x-e601 (local), got '$got'"
 
-# 9. The same repo, reviewer shape, with the PR branch now AHEAD of where the
-#    reviewer worktree was cut. The reviewer still carries no commits of its
-#    own, so the upstream must still win - the commits-ahead conjunct must not
-#    swallow the lane it was added beside.
-git -C "$REPO" update-ref refs/remotes/origin/feature/x-e601 "$(git -C "$REPO" rev-parse HEAD)"
-git -C "$REPO" checkout -q -b wt/r-3 origin/feature/x-e601
-git -C "$REPO" branch --set-upstream-to=origin/feature/x-e601 wt/r-3 >/dev/null 2>&1
-rm -f "$TMP/last-emit.txt"
-emit
-got="$(stored '.branch')"
-[[ "$got" == "feature/x-e601" ]] \
-  && pass "a reviewer worktree with no commits of its own still records the PR branch" \
-  || fail "reviewer worktree: want feature/x-e601 (upstream), got '$got'"
+# 6. A clone made from another checkout points origin/HEAD at the topic branch
+#     that checkout sat on. The record must measure from the base the reader
+#     names. An older fno does not know --base, and then the remote's own
+#     default answers. origin/HEAD never does: here it would read zero files.
+git init -q --bare "$TMP/remote.git"
+git -C "$TMP/remote.git" fetch -q "$REPO" refs/remotes/origin/develop:refs/heads/develop
+git -C "$TMP/remote.git" symbolic-ref HEAD refs/heads/develop
+git -C "$REPO" remote set-url origin "$TMP/remote.git"
+git -C "$REPO" update-ref refs/remotes/origin/main "$HEAD_SHA"
+git -C "$REPO" update-ref refs/remotes/origin/topic "$HEAD_SHA"
+git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/topic
+export CASE_BASE
+for CASE_BASE in origin/develop ""; do
+  rm -f "$TMP/last-emit.txt"
+  emit
+  got="$(stored '.reviewed_base_sha') $(stored '.reviewed_file_count')"
+  [[ "$got" == "$BASE_SHA 2" ]] \
+    && pass "origin/HEAD at a topic branch: base and files are the PR's (reader: '${CASE_BASE:-no answer}')" \
+    || fail "origin/HEAD at a topic branch (reader: '${CASE_BASE:-no answer}'): want '$BASE_SHA 2', got '$got'"
+done
+git -C "$REPO" remote set-url origin "$TMP/origin.git"
+git -C "$REPO" update-ref refs/remotes/origin/main "$BASE_SHA"
+export CASE_BASE=origin/main
 
 # 10. The review hold is released HERE, at the positive completion marker, so
 #     the release and the proof of completion are one event. A release wired to
 #     a separate "the tool returned" signal can fire while the review is still
 #     writing fixes, which is the defect the hold exists to prevent.
 ALL_CALLS="$TMP/all-calls.txt"
-printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\nexit 0\n' \
-  "$ALL_CALLS" > "$TMP/fno-all-stub"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\nif [[ "$*" == "do review read --print-branch" ]]; then exec bash "%s/print-branch.sh"; fi\nexit 0\n' \
+  "$ALL_CALLS" "$TMP" > "$TMP/fno-all-stub"
 chmod +x "$TMP/fno-all-stub"
 : > "$ALL_CALLS"
 (cd "$REPO" && env -u ANTHROPIC_MODEL -u ANTHROPIC_BASE_URL \
@@ -311,6 +302,7 @@ LINKED_REVIEW="$TMP/linked-review.json"
 LINKED_ATTEST="$TMP/linked-attest.json"
 cat > "$TMP/fno-linked-stub" <<STUB
 #!/usr/bin/env bash
+if [[ "\$*" == "do review read --print-branch" ]]; then exec bash "$TMP/print-branch.sh"; fi
 if [[ "\${1:-}" == "do" && "\${2:-}" == "pr" && "\${3:-}" == "review-hold" && "\${4:-}" == "metadata" ]]; then
   printf '%s\n' '{"metadata":{"invocation_id":"ri-linked-positive","verb":"/code-review","args_raw":"medium --comment","level":"medium","level_source":"explicit","flags":["--comment"]}}'
   exit 0
@@ -361,6 +353,7 @@ fi
 BARE_ATTEST="$TMP/bare-attest.json"
 cat > "$TMP/fno-bare-stub" <<STUB
 #!/usr/bin/env bash
+if [[ "\$*" == "do review read --print-branch" ]]; then exec bash "$TMP/print-branch.sh"; fi
 if [[ "\${1:-}" == "do" && "\${2:-}" == "pr" && "\${3:-}" == "review-hold" && "\${4:-}" == "round" && "\${5:-}" == "--fresh" ]]; then
   echo 2; exit 0
 fi
@@ -463,6 +456,7 @@ esac
 #      failure made the attempt indistinguishable from an unrecorded one).
 cat > "$TMP/fno-emit-dead" <<'DEADSTUB'
 #!/usr/bin/env bash
+if [[ "$*" == "do review read --print-branch" ]]; then exec bash "$(dirname "$0")/print-branch.sh"; fi
 if [[ "$1" == "doctor" && "$2" == "event" && "$3" == "emit" ]]; then
   exit 3
 fi
@@ -497,6 +491,7 @@ VERIFY_ATTEST="$TMP/verify-attest.json"
 VERIFY_INVOCATION="$TMP/verify-invocation.json"
 cat > "$TMP/fno-verify-stub" <<STUB
 #!/usr/bin/env bash
+if [[ "\$*" == "do review read --print-branch" ]]; then exec bash "$TMP/print-branch.sh"; fi
 if [[ "\${1:-}" == "do" && "\${2:-}" == "pr" && "\${3:-}" == "review-hold" && "\${4:-}" == "metadata" ]]; then
   printf '%s\n' '{"metadata":{"invocation_id":"ri-verify-inplace","verb":"/code-review","level":"medium","level_source":"explicit","flags":["--verify-fixes"]}}'
   exit 0
@@ -555,6 +550,7 @@ fi
 for case_word in raised silent; do
   cat > "$TMP/fno-verify-neg-stub" <<STUB
 #!/usr/bin/env bash
+if [[ "\$*" == "do review read --print-branch" ]]; then exec bash "$TMP/print-branch.sh"; fi
 if [[ "\${1:-}" == "do" && "\${2:-}" == "pr" && "\${3:-}" == "review-hold" && "\${4:-}" == "metadata" ]]; then
   if [[ "\$CASE_FLAGS" == "plain" ]]; then
     printf '%s\n' '{"metadata":{"invocation_id":"ri-noverify","verb":"/code-review","flags":["--comment"]}}'
@@ -673,6 +669,7 @@ chmod +x "$TMP/classify-real.sh"
 
 cat > "$TMP/fno-full" <<'FSTUB'
 #!/usr/bin/env bash
+if [[ "$*" == "do review read --print-branch" ]]; then exec bash "$(dirname "$0")/print-branch.sh"; fi
 stub_dir="$(cd "$(dirname "$0")" && pwd)"
 if [[ "$1" == "doctor" && "$2" == "event" && "$3" == "emit" ]]; then
   printf '%s\n' "$@" > "$stub_dir/last-emit.txt"
@@ -819,7 +816,6 @@ got="$(stored '.output_contract')"
   || fail "no-file output_contract: want json_block, got '$got'"
 
 echo "== default-branch shapes + delegated-path branch parity (x-a8a1) =="
-git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
 git -C "$REPO" update-ref refs/remotes/origin/main "$BASE_SHA"
 git -C "$REPO" update-ref refs/remotes/origin/feature/x-e601 "$HEAD_SHA"
 
@@ -864,14 +860,16 @@ got="$(stored '.branch')"
   || fail "main-based branch: want main, got '$got'"
 
 # 16. The classified path (--findings-file) records the SAME branch the typed
-#     path resolves: the emitter rewrites the branch once, before the one
-#     emit, so a reviewer worktree's LOCAL checkout name never reaches the
-#     row. Same worktree, same head, one flag apart used to produce two
-#     different branches (x-a8a1, node note 2).
+#     path resolves: the emitter reads the branch once, before the one emit,
+#     so a reviewer worktree's LOCAL checkout name never reaches the row.
+#     Same worktree, same head, one flag apart used to produce two different
+#     branches.
 git -C "$REPO" checkout -q -B wt/r-4 origin/feature/x-e601
 git -C "$REPO" branch --set-upstream-to=origin/feature/x-e601 wt/r-4 >/dev/null 2>&1
 rm -f "$TMP/last-emit.txt"
+export CASE_PRINT_BRANCH=feature/x-e601
 emit_ff "--findings-file $F14"
+unset CASE_PRINT_BRANCH
 [[ -f "$TMP/last-emit.txt" ]] && pass "classified emit from a reviewer-worktree branch lands" \
   || fail "classified emit wrote nothing"
 got="$(stored '.branch')"
@@ -913,7 +911,8 @@ CR_CLAIM_CALLS="$TMP/cr-claim-list-cwds.txt"
 CR_RELEASE_CWDS="$TMP/cr-release-cwds.txt"
 cat > "$TMP/fno-cr-stub" <<STUB
 #!/usr/bin/env bash
-if [[ "\${1:-}" == "agents" && "\${2:-}" == "claim" && "\${3:-}" == "list" ]]; then
+if [[ "\$*" == "do review read --print-branch" ]]; then exec bash "$TMP/print-branch.sh"; fi
+if [[ "\${1:-}" == "agent" && "\${2:-}" == "claim" && "\${3:-}" == "list" ]]; then
   printf '%s\\n' "\$PWD" >> "$CR_CLAIM_CALLS"
   held=0
   case "\${CASE_CLAIMS:-}" in

@@ -1,5 +1,5 @@
 //! The fleet family's command spellings, claimed at the front door: `fno do
-//! loops` (and the deprecated root `fno loops`), `fno agent autonomy` (root `fno autonomy`). Each execs its
+//! loops` (and the deprecated root `fno loops`), `fno agent admit autonomy` (root `fno autonomy`). Each execs its
 //! `fno-agent` door through an existing action's argv-op lane with the tail
 //! byte-verbatim; nothing routes through the deleted Python folds.
 //! The agents-scoped spellings arrive here already rewritten by the agents
@@ -54,7 +54,7 @@ pub fn classify(args: &[OsString]) -> Option<FleetClaim> {
 pub fn run(claim: FleetClaim) -> i32 {
     let (door_word, notice) = match claim.door {
         FleetDoor::Loops => ("loops", "fno loops is now fno do loops"),
-        FleetDoor::Autonomy => ("autonomy", "fno autonomy is now fno agent autonomy"),
+        FleetDoor::Autonomy => ("autonomy", "fno autonomy is now fno agent admit autonomy"),
     };
     if claim.root_alias {
         eprintln!("{notice}");

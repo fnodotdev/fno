@@ -40,7 +40,7 @@ pub(crate) fn dead_letter_report() -> Value {
     let rows = envelopes_pub();
     let recipients = recipients(&rows);
     let mut unread = scan_unread_all(&recipients, &rows);
-    let drained = drain_msg_ids();
+    let drained = drain_msg_ids(&super::agents_events_path());
     let now = chrono::Utc::now().timestamp();
     let cutoff = now - (AGE_HOURS * 3600.0) as i64;
     let mut findings: Vec<Value> = Vec::new();
@@ -125,46 +125,22 @@ fn envelopes_pub() -> Vec<Value> {
         .unwrap_or_default()
 }
 
-fn drain_msg_ids() -> BTreeSet<String> {
-    let mut ids: BTreeSet<String> = BTreeSet::new();
-    for row in query_drained_rows() {
-        let mut mid = row
-            .get("msg_id")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        if mid.is_none() {
-            mid = row
-                .get("data")
-                .and_then(|d| d.get("msg_id"))
-                .and_then(Value::as_str)
-                .map(str::to_string);
-        }
-        if let Some(mid) = mid {
-            ids.insert(mid);
-        }
+/// The mail ids an `agent_mail_drained` receipt names. The daemon and the
+/// mail commands commit those receipts to the agents journal.
+fn drain_msg_ids(journal: &std::path::Path) -> BTreeSet<String> {
+    #[derive(serde::Deserialize)]
+    struct Receipt {
+        data: Drained,
     }
-    ids
-}
-
-/// The `agent_mail_drained` receipts, read raw from the project journal
-/// (the store commit is the write boundary; a torn store reads empty).
-fn query_drained_rows() -> Vec<Value> {
-    let journal = super::project_events_path();
-    let Ok(text) = std::fs::read_to_string(journal) else {
-        return Vec::new();
-    };
-    let mut rows: Vec<Value> = Vec::new();
-    for line in text.lines() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        if let Ok(v) = serde_json::from_str::<Value>(line) {
-            if v.get("type").and_then(Value::as_str) == Some("agent_mail_drained") {
-                rows.push(v);
-            }
-        }
+    #[derive(serde::Deserialize)]
+    struct Drained {
+        msg_id: String,
     }
-    rows
+    crate::event_store::journal_text(journal, &["agent_mail_drained"])
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Receipt>(line).ok())
+        .map(|receipt| receipt.data.msg_id)
+        .collect()
 }
 
 /// The unread mail per handle, after each handle's drain cursor. The door
@@ -197,4 +173,24 @@ fn scan_unread_all(handles: &[String], rows: &[Value]) -> BTreeMap<String, Vec<V
         out.insert(h.clone(), all);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The receipts live in the agents store, with no raw file beside it.
+    #[test]
+    fn drained_ids_come_from_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("events.jsonl");
+        let row = json!({"ts": "2026-12-01T00:00:00Z", "type": "agent_mail_drained",
+            "source": "agents", "data": {"msg_id": "fmail-1"}});
+        crate::event_store::append_envelope(&journal, &row.to_string(), None).unwrap();
+        assert!(!journal.exists(), "the store is the only file");
+        assert_eq!(
+            drain_msg_ids(&journal),
+            BTreeSet::from(["fmail-1".to_string()])
+        );
+    }
 }

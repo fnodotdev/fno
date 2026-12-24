@@ -497,7 +497,7 @@ fn census_of(
     read_ms: u128,
 ) -> Value {
     let tests = reading.map(|r| r.footprint.test_process_count);
-    let gap = reading.and_then(|r| r.footprint.attribution_gap.clone());
+    let gap = reading.and_then(|r| r.footprint.gap_text());
     let leads = team["summary"]["total"]
         .as_u64()
         .filter(|_| row_count.is_some());

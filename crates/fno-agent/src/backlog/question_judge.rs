@@ -731,7 +731,7 @@ fn self_exec_json(cwd: &Path, args: &[&str]) -> Result<Value, String> {
 }
 
 fn read_board(cwd: &Path) -> Result<Vec<Value>, String> {
-    let board = self_exec_json(cwd, &["agents", "needs", "--items", "--json"])?;
+    let board = self_exec_json(cwd, &["agent", "fleet", "needs", "--items", "--json"])?;
     let items = board.get("items").and_then(Value::as_array);
     Ok(items
         .into_iter()
@@ -782,7 +782,7 @@ fn read_record(cwd: &Path) -> Result<Record, String> {
     let laws = self_exec_json(
         cwd,
         &[
-            "backlog",
+            "inbox",
             "decisions",
             "--lane",
             "law",
@@ -809,7 +809,7 @@ fn read_record(cwd: &Path) -> Result<Record, String> {
     let review = self_exec_json(
         cwd,
         &[
-            "backlog",
+            "inbox",
             "decisions",
             "--review-list",
             "--lane",

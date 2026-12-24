@@ -1052,7 +1052,7 @@ pub(crate) struct View {
     /// mutation runs under `ConnectionsView::acting`.
     #[allow(clippy::type_complexity)]
     conn_action: Option<(Vec<String>, Vec<(String, String)>, bool)>,
-    /// The last `fno doctor update --check` probe's outcome, or
+    /// The last `fno update --check` probe's outcome, or
     /// `None` before the first one lands. `build_sideline_menu` reads this
     /// directly rather than waiting on a fresh probe, so the menu always
     /// opens instantly (Locked Decision 4).

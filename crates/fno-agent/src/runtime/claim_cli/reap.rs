@@ -388,7 +388,7 @@ fn handover_pane_probe_blocked(rec: &ClaimRecord) -> bool {
     let Some((code, stdout)) = run_with_timeout(
         &bin,
         &[
-            "agents",
+            "agent",
             "workspace",
             "worktree",
             "policy",

@@ -25,7 +25,7 @@ The loop closes through a JS extension fno installs, not a shell hook. A `/fno:t
 
 ## Get the result back
 
-- `fno agent list` and `fno agent peek <name>` read the row and its latest turn.
+- `fno agent session list` and `fno agent session peek <name>` read the row and its latest turn.
 - `opencode session list --format json` lists sessions on the serve.
 
 ## Known refusals

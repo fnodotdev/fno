@@ -9,6 +9,45 @@ fn all_contracts_in_one_declaration() {
     cap_with_a_failing_git_fallback_names_both();
     cap_without_a_merge_sha_and_non_cap_errors_propagate();
     a_github_5xx_read_retries_and_a_refusal_does_not();
+    only_a_real_404_is_kept_and_for_a_day();
+}
+
+fn only_a_real_404_is_kept_and_for_a_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = std::cell::Cell::new(0);
+    let now = gh_cache::now_secs();
+    let read = |pr, at, error: &str, repo_answers| {
+        let before = asked.get();
+        let ask = || {
+            asked.set(before + 1);
+            Err(PrReadError::new(error, ""))
+        };
+        let kind = unless_missing(dir.path(), "o/r", pr, at, ask, || repo_answers)
+            .unwrap_err()
+            .kind;
+        (kind, asked.get() > before)
+    };
+    const GONE: &str = "gh: Not Found (HTTP 404)";
+    let missing = |asked| ("not_found".to_string(), asked);
+    assert_eq!(read(1, now, GONE, true), missing(true));
+    assert_eq!(read(1, now, GONE, true), missing(false), "kept");
+    assert_eq!(
+        read(1, now + 86_401.0, GONE, true),
+        missing(true),
+        "a day on"
+    );
+
+    let others = [
+        (GONE, false),
+        ("gh: Bad credentials (HTTP 401)", true),
+        ("gh: API rate limit exceeded (HTTP 403)", true),
+        ("dial tcp: lookup api.github.com: no such host", true),
+        ("git: not found on PATH", true),
+    ];
+    for (pr, (error, repo_answers)) in (2..).zip(others) {
+        assert!(read(pr, now, error, repo_answers).1);
+        assert!(read(pr, now, error, repo_answers).1, "kept: {error}");
+    }
 }
 
 fn an_aliased_recorded_repo_reads_the_new_location() {

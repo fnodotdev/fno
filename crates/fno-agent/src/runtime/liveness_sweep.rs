@@ -128,7 +128,7 @@ impl BgRoster {
     /// flip, while a rebooted row whose vendor word reads done still reads
     /// dead, never the unmeasured `?`.
     pub(crate) fn serve_listing(&self, entries: &[RegistryEntry], changes: &mut [ReconcileChange]) {
-        let readable = self.listing.is_known() && self.listing.warning_text().is_empty();
+        let readable = self.listing.is_known();
         for change in changes.iter_mut() {
             // The listing's row name is an edge input: one live match
             // answers, a second match (or none) skips the row.

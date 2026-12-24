@@ -99,7 +99,7 @@ impl Guard {
     fn contract(self) -> (&'static str, &'static str) {
         match self {
             Guard::BgProcess => ("give the command a bound: `timeout <secs> <cmd>`, or `bash scripts/lib/loadgen.sh start <label> <seconds>` for load.", PRESET_STRICT),
-            Guard::BinInstall => ("pin your build with `export FNO_AGENT_FRONT=\"$PWD/crates/fno-agent/target/debug/fno-agent\"`; deploy with `fno doctor update`.", PRESET_STRICT),
+            Guard::BinInstall => ("pin your build with `export FNO_AGENT_FRONT=\"$PWD/crates/fno-agent/target/debug/fno-agent\"`; deploy with `fno update`.", PRESET_STRICT),
             Guard::BroadKill => (
                 "stop only what you started: `kill <pid>`, or `kill -- -<pgid>` for the process group of a command you launched; measure fleet load with `fno doctor footprint`.",
                 PRESET_OFF,
@@ -121,7 +121,7 @@ impl Guard {
             Guard::Lead => ("leave source edits to the session that owns the work; a lead writes plans, notes and mail.", "set `lead.implementation_guard = \"warn\"` (or `\"off\"`) in .fno/config.toml."),
             Guard::Law => ("the rule above names what it wants instead.", "the person who owns the rule edits or retires it with `/fno:decide`."),
             Guard::JoinPartition => ("edit only the files your band owns; the reason above names the band.", "the join lead widens the band policy under `.fno/join-partition/`."),
-            Guard::SendMessage => ("send with `fno agent mail send <to> \"<message>\"`.", "SendMessage opens again by itself while fno mail is unhealthy."),
+            Guard::SendMessage => ("send with `fno mail send <to> \"<message>\"`.", "SendMessage opens again by itself while fno mail is unhealthy."),
             Guard::SubagentWorktree => ("use absolute paths: Read, Edit and Write take them, and git runs as `git -C <path> ...`.", "call EnterWorktree from the top-level session instead of the subagent."),
         }
     }

@@ -2,32 +2,40 @@
 //! its answer into its arm row. The tick's deadline is fatal, so every expensive
 //! step reads the budget left first.
 
-use super::apply::{apply_verdict, outcome_event};
-use super::recoverable::{apply_recoverable, run_recoverable_sweep};
+use super::apply::outcome_event;
+use super::recoverable::{apply_recoverable_with, run_recoverable_sweep};
+use super::restart::{Kind, Want};
 use super::sweep::{
     breaker_part, emit_event, fresh_non_leave, last_events_signature,
-    last_recovery_events_signature, now_epoch_s, payload_verdicts, read_entries, run_sweep,
-    silence_verdicts, union_signature, verdict_signature, write_sweep_file, SweepWrite,
+    last_recovery_events_signature, now_epoch_s, payload_verdicts, read_entries, sweep_over,
+    union_signature, verdict_signature, write_sweep_file, SweepWrite,
 };
-use super::tail::{tail_facts, TAIL_RECORDS};
-use super::{finished_with_the_tree, LEAVE, QUIET_AFTER_S, RECOVERABLE, STRANDED, WAKE};
+use super::tail::{facts_from_entries, tail_facts, TAIL_RECORDS};
+use super::{finished_with_the_tree, Verdict, LEAVE, QUIET_AFTER_S, RECOVERABLE, STRANDED};
+use crate::backlog::worked::FleetRow;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::cell::{Cell, LazyCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 /// A budget under the roster probe's measured cost buys a guaranteed timeout.
 const ROSTER_FLOOR_S: f64 = 8.0;
-/// `fno agent resume` waits up to 180s and the landing confirmation polls after.
-const WAKE_APPLY_FLOOR_S: f64 = 200.0;
+/// A restart runs outside the phase, so a pass needs time only to check the
+/// session again and start one process.
+pub(crate) const START_FLOOR_S: f64 = 5.0;
 /// One Codex recovery scan's cost over a root.
 const RECOVERY_ROOT_FLOOR_S: f64 = 3.0;
 const RECOVERY_RECENCY_S: f64 = 24.0 * 3600.0;
-/// How long one signed-out session stays deduped. A respawn does not clear
-/// the synthetic tail - the transcript only moves again when the model
-/// answers a new turn - so without a TTL every tick would re-fire the
-/// respawn until that answer lands.
-const SIGNED_OUT_TTL_S: f64 = 1800.0;
+/// Codex sessions one pass may adopt. The rest wait for the next pass.
+const RECOVERY_ADOPT_CAP: usize = 3;
+/// The session lanes stop with this much of the pass left, so the report
+/// keeps its time whatever the roster read costs.
+const REPORT_FLOOR_S: f64 = 8.0;
+/// The report keeps working after its own deadline (a node lookup for each
+/// tree, then the publish), so that deadline stops short of the pass's.
+const REPORT_TAIL_S: f64 = 4.0;
 
 struct Clock {
     deadline: Instant,
@@ -115,79 +123,109 @@ pub fn run_arming() -> i32 {
     0
 }
 
-fn apply_and_emit(verdict: &super::Verdict, cwd: &str, agent: &str) {
-    let (outcome, detail) = apply_verdict(verdict, "wake", cwd, Some(agent), None);
-    emit_event(
-        outcome_event(&outcome),
-        json!({"row_id": verdict.row_id, "verdict": verdict.verdict, "detail": detail, "outcome": outcome}),
-    );
+/// The transcripts one pass read, by session.
+type Entries = BTreeMap<String, Option<Vec<Value>>>;
+
+fn last_turn(entries: &Entries, session: &str) -> Option<f64> {
+    let records = entries.get(session)?.as_deref();
+    facts_from_entries(records, TAIL_RECORDS)?.last_event_epoch
 }
 
-/// The wake lane, the silence lane and the Codex recovery lane. Returns the acted
-/// count and every recovery result.
-fn wake_mode(clock: &Clock, now: f64, roots: &[PathBuf], outages: &Value) -> (i64, Vec<Value>) {
-    let mut acted = 0i64;
-    let mut results: Vec<Value> = Vec::new();
-    if clock.left() / 2.0 < ROSTER_FLOOR_S {
-        eprintln!(
-            "pr-watch: watchdog wake budget spent ({:.1}s left for the next tick)",
-            clock.left() / 2.0
-        );
-        return (acted, results);
+/// The stranded rows, each with its new route. One list read serves them all: a
+/// provider outage strands many sessions together. An unread list moves none,
+/// because the way home would be lost.
+fn reroute_wants(
+    rows: &[FleetRow],
+    verdicts: &[Verdict],
+    want: &dyn Fn(Kind, &FleetRow) -> Want,
+    now: f64,
+) -> Vec<Want> {
+    let stranded: Vec<&FleetRow> = verdicts
+        .iter()
+        .zip(rows)
+        .filter(|(verdict, _)| verdict.verdict == STRANDED)
+        .map(|(_, row)| row)
+        .collect();
+    if stranded.is_empty() {
+        return Vec::new();
     }
-    let (mut payload, mut rows) = run_sweep(now, Some(outages.clone()));
-    if let Some(refused) = payload.get("refused").and_then(Value::as_str) {
-        // Zero rows read is an instrument failure: no events, no gates.
-        eprintln!("pr-watch: watchdog sweep refused: {refused}");
-        payload = json!({"verdicts": [], "counts": {}, "warnings": []});
-        rows = Vec::new();
-    }
-    let prev_recovery = last_recovery_events_signature();
-    let fresh = fresh_non_leave(&payload, &prev_recovery);
-    for (verdict, row) in payload_verdicts(&payload).iter().zip(rows.iter()) {
-        if verdict.verdict == LEAVE {
-            continue;
-        }
-        if fresh.contains(&verdict.row_id) {
-            emit_event(
-                "watchdog_verdict",
-                json!({"row_id": verdict.row_id, "name": verdict.name, "verdict": verdict.verdict, "basis": verdict.basis}),
-            );
-        }
-        if verdict.verdict == WAKE || verdict.verdict == STRANDED {
-            // A row skipped here is not lost: the next tick re-classifies it.
-            if clock.left() < WAKE_APPLY_FLOOR_S {
-                eprintln!(
-                    "pr-watch: watchdog wake budget spent, {} left for the next tick",
-                    verdict.row_id
-                );
-                continue;
-            }
-            apply_and_emit(verdict, &row.cwd, &row.agent);
-            acted += 1;
-        }
-    }
-    if clock.left() >= WAKE_APPLY_FLOOR_S {
-        for row_id in super::stranded::return_due(&cwd().to_string_lossy(), now) {
-            emit_event(
-                "watchdog_applied",
-                json!({"row_id": row_id, "verdict": "stranded", "detail": "returned to its origin route", "outcome": "applied"}),
-            );
-            acted += 1;
-        }
-    }
-    if clock.left() < WAKE_APPLY_FLOOR_S {
-        eprintln!("pr-watch: watchdog silence budget spent");
+    let Some(routes) = super::stranded::routes(&cwd().to_string_lossy()) else {
+        eprintln!("pr-watch: watchdog cannot read the session routes, no reroute");
+        return Vec::new();
+    };
+    stranded
+        .into_iter()
+        .map(|row| {
+            let mut reroute = want(Kind::Reroute, row);
+            let current = routes.get(&row.row_id);
+            let (route, home) = super::stranded::plan(current, reroute.last_turn, now);
+            reroute.route = Some(route);
+            reroute.home = home;
+            reroute
+        })
+        .collect()
+}
+
+/// Start at most one restart, and tell the operator of each signed-out session.
+fn restart_lane(
+    clock: &Clock,
+    now: f64,
+    rows: &[FleetRow],
+    entries: &Entries,
+    verdicts: &[Verdict],
+) -> i64 {
+    let last_turn = |session: &str| last_turn(entries, session);
+    // Read on the first question: most passes ask none. A fleet row carries no
+    // pid for a claude session, so the vendor's own listing answers.
+    let roster = LazyCell::new(crate::claude_roster::read_all_agents_union_fresh);
+    // A session missing from a partial listing can still be alive.
+    let whole = || roster.is_known();
+    let alive = |session: &str| {
+        let held = roster.holds_session(session);
+        (held || whole()).then_some(held)
+    };
+    let pids_of = |session: &str| (roster.live_pids(session), whole());
+    let want = |kind: Kind, row: &FleetRow| Want {
+        kind,
+        session: row.row_id.clone(),
+        name: row.name.clone(),
+        cwd: row.cwd.clone(),
+        route: None,
+        home: None,
+        last_turn: last_turn(&row.row_id),
+        host: None,
+    };
+    let mut signed_out = signed_out_rows(rows, entries);
+    signed_out.retain(|(row, _)| !super::restart::revived(&row.row_id, last_turn(&row.row_id)));
+    let mut started = None;
+    if clock.left() < START_FLOOR_S {
+        eprintln!("pr-watch: watchdog restart budget spent, left for the next pass");
     } else {
-        for (verdict, row) in silence_verdicts(roots, now) {
-            if clock.left() < WAKE_APPLY_FLOOR_S {
-                eprintln!("pr-watch: watchdog silence budget spent");
-                break;
-            }
-            apply_and_emit(&verdict, &row.cwd, &row.agent);
-            acted += 1;
-        }
+        let mut wants = super::stranded::return_wants(rows, &last_turn, &alive, now);
+        // The one process to replace must be known, or any process reads as the
+        // new one. A session with no process has ended, and is not brought back.
+        wants.extend(signed_out.iter().filter_map(|(row, _)| {
+            let (pids, true) = pids_of(&row.row_id) else {
+                return None;
+            };
+            let &[host] = pids.as_slice() else {
+                return None;
+            };
+            Some(Want {
+                host: Some(host),
+                ..want(Kind::SignedOut, row)
+            })
+        }));
+        wants.extend(reroute_wants(rows, verdicts, &want, now));
+        started = super::restart::run(&wants, &pids_of, now);
     }
+    tell_signed_out(&signed_out, started.as_deref(), &last_turn);
+    i64::from(started.is_some())
+}
+
+/// Adopt the Codex sessions no registry row holds. Returns every result.
+fn codex_lane(clock: &Clock, now: f64, roots: &[PathBuf], fresh: &BTreeSet<String>) -> Vec<Value> {
+    let mut results: Vec<Value> = Vec::new();
     let mut scans = Vec::new();
     for (done, root) in roots.iter().enumerate() {
         // Per root, not once before the loop.
@@ -206,8 +244,10 @@ fn wake_mode(clock: &Clock, now: f64, roots: &[PathBuf], outages: &Value) -> (i6
         }
         scans.push(scan);
     }
+    let adopt_left = Cell::new(RECOVERY_ADOPT_CAP);
+    let registry = crate::paths::AgentsHome::shared_registry_json();
     for scan in &scans {
-        for item in apply_recoverable(scan) {
+        for item in apply_recoverable_with(scan, &registry, Some(&adopt_left)) {
             let outcome = item.get("outcome").and_then(Value::as_str).unwrap_or("");
             let session = item.get("session_id").and_then(Value::as_str).unwrap_or("");
             // A non-applied candidate is refound by every tick until it ages out;
@@ -226,6 +266,11 @@ fn wake_mode(clock: &Clock, now: f64, roots: &[PathBuf], outages: &Value) -> (i6
             results.push(item);
         }
     }
+    results
+}
+
+/// What the event lane has said after this pass.
+fn recovery_signature(results: &[Value], prev_recovery: &str, payload: &Value) -> String {
     // What was published, plus what was already published, minus deferred ids a
     // publish-before-apply never actually said.
     let session_of = |item: &Value| -> String {
@@ -250,26 +295,58 @@ fn wake_mode(clock: &Clock, now: f64, roots: &[PathBuf], outages: &Value) -> (i6
         .filter(|i| outcome_of(i) != "deferred")
         .map(session_of)
         .collect();
-    let merged = union_signature(&[&prev_recovery, &verdict_signature(&payload)]);
+    let merged = union_signature(&[prev_recovery, &verdict_signature(payload)]);
     let mut parts: Vec<String> = merged
         .split(';')
         .filter(|p| !p.is_empty())
         .map(str::to_string)
         .collect();
     parts.extend(published.iter().map(|sid| format!("{sid}:{RECOVERABLE}")));
-    let recovery_signature = parts
+    parts
         .into_iter()
         .filter(|part| match part.split_once(':') {
             Some((head, _)) => !deferred.contains(head),
             None => true,
         })
         .collect::<Vec<_>>()
-        .join(";");
+        .join(";")
+}
+
+/// The restart lane and the Codex recovery lane, over the roster this tick
+/// already read. A plain wake is only told: a quiet session is most often
+/// parked on a person. Returns the started count and every recovery result.
+fn wake_mode(
+    clock: &Clock,
+    now: f64,
+    roots: &[PathBuf],
+    outages: &Value,
+    rows: &[FleetRow],
+    entries: &Entries,
+) -> (i64, Vec<Value>) {
+    let mut payload = sweep_over(rows, entries, Vec::new(), now, outages);
+    if let Some(refused) = payload.get("refused").and_then(Value::as_str) {
+        // Zero rows read is an instrument failure: no events, no gates.
+        eprintln!("pr-watch: watchdog sweep refused: {refused}");
+        payload = json!({"verdicts": [], "counts": {}, "warnings": []});
+    }
+    let prev_recovery = last_recovery_events_signature();
+    let fresh = fresh_non_leave(&payload, &prev_recovery);
+    let verdicts = payload_verdicts(&payload);
+    for verdict in &verdicts {
+        if verdict.verdict != LEAVE && fresh.contains(&verdict.row_id) {
+            emit_event(
+                "watchdog_verdict",
+                json!({"row_id": verdict.row_id, "name": verdict.name, "verdict": verdict.verdict, "basis": verdict.basis}),
+            );
+        }
+    }
+    let acted = restart_lane(clock, now, rows, entries, &verdicts);
+    let results = codex_lane(clock, now, roots, &fresh);
     write_sweep_file(
         "tick",
         now,
         SweepWrite {
-            recovery_events_signature: Some(recovery_signature),
+            recovery_events_signature: Some(recovery_signature(&results, &prev_recovery, &payload)),
             provider_outages: Some(outages.clone()),
             ..SweepWrite::default()
         },
@@ -277,8 +354,8 @@ fn wake_mode(clock: &Clock, now: f64, roots: &[PathBuf], outages: &Value) -> (i6
     (acted, results)
 }
 
-/// The dedupe stamp for one signed-out session, under the sweep state root
-/// in a session-keyed subfolder.
+/// When the operator was last told of one signed-out session, under the sweep
+/// state root in a session-keyed subfolder.
 fn signed_out_stamp_path(session_id: &str) -> Option<PathBuf> {
     let clean: String = session_id
         .chars()
@@ -294,26 +371,18 @@ fn signed_out_stamp_path(session_id: &str) -> Option<PathBuf> {
     )
 }
 
-/// True when this session already took a respawn inside the TTL: the
-/// transcript still reads synthetic until the model answers a new turn, so
-/// the stamp, not the tail, is what stops the second respawn.
-fn signed_out_recently_acted(session_id: &str) -> bool {
+/// Was the operator told of this signed-out turn? Only a newer turn tells again.
+fn told_of_turn(session_id: &str, last_turn: Option<f64>) -> bool {
     let Some(path) = signed_out_stamp_path(session_id) else {
         return true;
     };
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return false;
-    };
-    let Ok(modified) = meta.modified() else {
-        return true;
-    };
-    match modified.elapsed() {
-        Ok(age) => age.as_secs_f64() < SIGNED_OUT_TTL_S,
-        Err(_) => true,
-    }
+    let told = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.trim().parse::<f64>().ok());
+    told.is_some_and(|told| last_turn.is_none_or(|turn| turn <= told))
 }
 
-fn mark_signed_out_acted(session_id: &str) {
+fn mark_told(session_id: &str) {
     if let Some(path) = signed_out_stamp_path(session_id) {
         if let Some(dir) = path.parent() {
             drop(std::fs::create_dir_all(dir));
@@ -327,58 +396,50 @@ fn mark_signed_out_acted(session_id: &str) {
 /// and socket probe live while the model cannot run - the 2026-11-18
 /// logout that burned a lead's prompts for an hour while every instrument
 /// read the row as fine. The StopFailure hook is the primary detector; this
-/// lane catches what a hook that never fired misses. Per hit: one line to
-/// the operator, the same-id respawn door (`fno agent resume`, which runs
-/// `claude respawn`), then `fno agent reconcile` so the team row re-seats.
+/// lane catches what a hook that never fired misses.
 /// Only a logout acts: a weekly limit waits on the account and an API 400
 /// poisons the transcript (a fresh worker is the fix), so neither respawns.
-fn signed_out_mode(
-    clock: &Clock,
-    rows: &[crate::backlog::worked::FleetRow],
-    entries: &std::collections::BTreeMap<String, Option<Vec<Value>>>,
-) -> (i64, Vec<Value>) {
-    let mut acted = 0i64;
-    let mut results = Vec::new();
-    if clock.left() < RECOVERY_ROOT_FLOOR_S {
-        return (0, results);
-    }
-    for row in rows {
-        if clock.left() < RECOVERY_ROOT_FLOOR_S {
-            break;
-        }
-        if row.agent != "claude" {
+fn signed_out_rows<'a>(
+    rows: &'a [FleetRow],
+    entries: &Entries,
+) -> Vec<(&'a FleetRow, crate::synthetic_tail::SyntheticTail)> {
+    rows.iter()
+        .filter(|row| row.agent == "claude")
+        .filter_map(|row| {
+            let records = entries.get(&row.row_id)?.as_ref()?;
+            let tail = crate::synthetic_tail::from_records(records)?;
+            (tail.why == crate::synthetic_tail::SyntheticWhy::SignedOut).then_some((row, tail))
+        })
+        .collect()
+}
+
+/// One notice for one signed-out turn, which says what this pass did for it.
+fn tell_signed_out(
+    signed_out: &[(&FleetRow, crate::synthetic_tail::SyntheticTail)],
+    started: Option<&str>,
+    last_turn: &dyn Fn(&str) -> Option<f64>,
+) {
+    for (row, tail) in signed_out {
+        if told_of_turn(&row.row_id, last_turn(&row.row_id)) {
             continue;
         }
-        let Some(records) = entries.get(&row.row_id).and_then(|e| e.as_ref()) else {
-            continue;
+        let restarted = started == Some(row.row_id.as_str());
+        let next = if restarted {
+            "a restart is running"
+        } else {
+            "it needs a restart"
         };
-        let Some(tail) = crate::synthetic_tail::from_records(records) else {
-            continue;
-        };
-        if tail.why != crate::synthetic_tail::SyntheticWhy::SignedOut {
-            continue;
-        }
-        if signed_out_recently_acted(&row.row_id) {
-            continue;
-        }
-        mark_signed_out_acted(&row.row_id);
         let notified = crate::operator_notice::notify_operator_confirmed(
             "fno: signed-out session",
-            &format!(
-                "{} is signed out ({}); respawn and reconcile running",
-                row.name, tail.excerpt
-            ),
+            &format!("{} is signed out ({}); {next}", row.name, tail.excerpt),
             None,
         );
-        let respawn =
-            super::apply::run_fno_bounded(&["agent", "resume", &row.row_id], &row.cwd, 120);
-        let reconciled = super::apply::run_fno_bounded(&["agent", "reconcile"], &row.cwd, 120);
-        // The ask's landing is the door's business - and which door answered
-        // depends on the installed binary's age - so the outcome records what
-        // THIS lane did, never a respawn it cannot see.
-        let outcome = match (notified, respawn.as_ref().map(|o| o.status.success())) {
-            (true, Some(true)) => "asked",
-            (true, _) => "page_only",
+        if notified {
+            mark_told(&row.row_id);
+        }
+        let outcome = match (notified, restarted) {
+            (true, true) => "asked",
+            (true, false) => "page_only",
             (false, _) => "quiet",
         };
         emit_event(
@@ -391,15 +452,7 @@ fn signed_out_mode(
                 "outcome": outcome,
             }),
         );
-        results.push(json!({
-            "session_id": row.row_id,
-            "name": row.name,
-            "outcome": outcome,
-            "reconciled": reconciled.is_some_and(|o| o.status.success()),
-        }));
-        acted += 1;
     }
-    (acted, results)
 }
 
 /// `{armed, off_detail}` when the lane is off, else the leg's whole answer. A
@@ -415,26 +468,119 @@ fn run_leg(clock: &Clock) -> Value {
             roots.push(root);
         }
     }
-    // The report honors the deadline by leaving late roots unscanned: their
-    // dimensions read unknown, never clean.
-    let report_deadline = Instant::now() + Duration::from_secs_f64((clock.left() / 2.0).max(0.0));
-    let snapshot =
-        super::unfinished::build_report_with_deadline(&roots, now, Some(report_deadline));
-    let mail_to = crate::agents_config::config_lookup(&cwd(), &["recovery", "watchdog", "mail_to"])
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default();
-    let log = |line: &str| eprintln!("pr-watch: {line}");
-    super::unfinished::publish_report(&snapshot, "tick", now, &mail_to, Some(&log));
-    if clock.left() < ROSTER_FLOOR_S {
-        return json!({
-            "armed": true,
+    let lane_roots = roots.clone();
+    let done = pass(
+        clock,
+        Floors::LIVE,
+        move |lanes| sessions_leg(&lanes, now, &lane_roots),
+        |deadline| {
+            // The report honors the deadline by leaving late roots unscanned:
+            // their dimensions read unknown, never clean.
+            let snapshot =
+                super::unfinished::build_report_with_deadline(&roots, now, Some(deadline));
+            let mail_to =
+                crate::agents_config::config_lookup(&cwd(), &["recovery", "watchdog", "mail_to"])
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default();
+            let log = |line: &str| eprintln!("pr-watch: {line}");
+            super::unfinished::publish_report(&snapshot, "tick", now, &mail_to, Some(&log));
+            snapshot
+        },
+    );
+    leg_answer(done)
+}
+
+/// The time rules of one pass. Seconds, so a test can shrink them.
+#[derive(Clone, Copy)]
+struct Floors {
+    roster: f64,
+    report: f64,
+    tail: f64,
+}
+
+impl Floors {
+    const LIVE: Floors = Floors {
+        roster: ROSTER_FLOOR_S,
+        report: REPORT_FLOOR_S,
+        tail: REPORT_TAIL_S,
+    };
+}
+
+struct Pass<R> {
+    sessions: Value,
+    report: R,
+    sessions_s: f64,
+    report_s: f64,
+}
+
+/// The session lanes first, on their own clock that stops `report` short of the
+/// pass, then the report with the rest. The lanes act on live sessions; the
+/// report is a slow scan that resumes where it stopped. The lanes run on a
+/// thread, so a roster read that hangs past their clock costs the report
+/// nothing: the pass moves on, and the thread ends with the process.
+fn pass<R>(
+    clock: &Clock,
+    floors: Floors,
+    sessions: impl FnOnce(Clock) -> Value + Send + 'static,
+    report: impl FnOnce(Instant) -> R,
+) -> Pass<R> {
+    let started = Instant::now();
+    let lanes = Clock {
+        deadline: clock
+            .deadline
+            .checked_sub(Duration::from_secs_f64(floors.report))
+            .unwrap_or(started),
+    };
+    let sessions = if lanes.left() < floors.roster {
+        json!({
             "skip_reason": "budget_spent",
             "detail": format!(
-                "{:.1}s left, under the {ROSTER_FLOOR_S:.0}s a roster probe costs",
-                clock.left()
+                "{:.1}s left for the session lanes, under the {:.0}s a roster probe costs",
+                lanes.left(),
+                floors.roster
             ),
+        })
+    } else {
+        let wait = Duration::from_secs_f64(lanes.left());
+        let (send, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // The pass may have moved on; then nobody reads this answer.
+            drop(send.send(sessions(lanes)));
         });
+        match answer.recv_timeout(wait) {
+            Ok(answer) => answer,
+            Err(RecvTimeoutError::Timeout) => json!({
+                "skip_reason": "budget_spent",
+                "detail": format!(
+                    "the session lanes did not finish in {:.1}s",
+                    wait.as_secs_f64()
+                ),
+            }),
+            // The thread panicked: a fault, not a spent budget.
+            Err(RecvTimeoutError::Disconnected) => json!({
+                "skip_reason": "sweep_failed",
+                "detail": "the session lanes stopped without an answer",
+            }),
+        }
+    };
+    let sessions_s = started.elapsed().as_secs_f64();
+    let report_started = Instant::now();
+    let deadline = clock
+        .deadline
+        .checked_sub(Duration::from_secs_f64(floors.tail))
+        .filter(|at| *at > report_started)
+        .unwrap_or(report_started);
+    let report = report(deadline);
+    Pass {
+        sessions,
+        report,
+        sessions_s,
+        report_s: report_started.elapsed().as_secs_f64(),
     }
+}
+
+/// The roster, the provider outages and the wake lanes, under the lanes' clock.
+fn sessions_leg(clock: &Clock, now: f64, roots: &[PathBuf]) -> Value {
     // Measured once per tick, in both modes: a breaker must be visible from a
     // plain report tick.
     let (rows, _warnings) = super::sweep::fleet_rows();
@@ -480,36 +626,28 @@ fn run_leg(clock: &Clock) -> Value {
     );
     let wake = wake_armed();
     let (acted, results) = if wake {
-        wake_mode(clock, now, &roots, &outages)
+        wake_mode(clock, now, roots, &outages, &rows, &entries)
     } else {
         (0, Vec::new())
     };
-    // The signed-out backstop runs on the same wake gate: it restarts
-    // sessions, so an unarmed wake lane must never fire it.
-    let (signed_out_acted, _signed_out_results) = if wake {
-        signed_out_mode(clock, &rows, &entries)
-    } else {
-        (0, Vec::new())
-    };
-    leg_payload(wake, acted, signed_out_acted, &results, &snapshot)
-}
-
-/// The leg's answer row: the acted counts beside the unfinished-report
-/// counts and the recovery-lane outcome split.
-fn leg_payload(
-    wake: bool,
-    acted: i64,
-    signed_out_acted: i64,
-    results: &[Value],
-    snapshot: &super::unfinished::Snapshot,
-) -> Value {
     let count_outcome = |word: &str| {
         results
             .iter()
             .filter(|i| i.get("outcome").and_then(Value::as_str) == Some(word))
             .count()
     };
-    let payload = super::unfinished::snapshot_payload(snapshot);
+    json!({
+        "wake_armed": wake,
+        "acted": acted,
+        "recoverable_applied": count_outcome("applied"),
+        "recoverable_remaining": count_outcome("deferred"),
+    })
+}
+
+/// The leg's answer row: the lanes' answer beside the unfinished-report counts
+/// and the time each part took.
+fn leg_answer(done: Pass<super::unfinished::Snapshot>) -> Value {
+    let payload = super::unfinished::snapshot_payload(&done.report);
     let counts: Vec<String> = payload
         .get("counts")
         .and_then(Value::as_object)
@@ -518,15 +656,21 @@ fn leg_payload(
         .filter(|(_, v)| !v.is_null())
         .map(|(k, v)| format!("{k}={v}"))
         .collect();
-    json!({
-        "armed": true,
-        "wake_armed": wake,
-        "acted": acted,
-        "signed_out_acted": signed_out_acted,
-        "counts": counts.join(" "),
-        "recoverable_applied": count_outcome("applied"),
-        "recoverable_remaining": count_outcome("deferred"),
-    })
+    let steps = format!(
+        "sessions={:.1}s report={:.1}s",
+        done.sessions_s, done.report_s
+    );
+    let mut answer = match done.sessions {
+        Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+    };
+    if let Some(Value::String(detail)) = answer.get_mut("detail") {
+        detail.push_str(&format!("; {steps}"));
+    }
+    answer.insert("armed".into(), json!(true));
+    answer.insert("counts".into(), json!(counts.join(" ")));
+    answer.insert("steps".into(), json!(steps));
+    Value::Object(answer)
 }
 
 /// `census watchdog-fleet`: the roster the claim readers index by node. The
@@ -592,7 +736,7 @@ pub fn run_tail(args: &[String]) -> i32 {
         index += 2;
     }
     let harness = harness.unwrap_or_else(|| harness_for_session(&session));
-    let facts = tail_facts(&session, &cwd_arg, &harness, TAIL_RECORDS, &[]);
+    let facts = tail_facts(&session, &cwd_arg, &harness, TAIL_RECORDS);
     let now = now_epoch_s();
     let word = facts.as_ref().and_then(|f| {
         f.last_event_epoch.map(|epoch| {
@@ -630,3 +774,7 @@ fn harness_for_session(session_id: &str) -> String {
         .filter(|h| !h.is_empty())
         .unwrap_or_else(|| "claude".to_string())
 }
+
+#[cfg(test)]
+#[path = "tick_tests.rs"]
+mod tests;

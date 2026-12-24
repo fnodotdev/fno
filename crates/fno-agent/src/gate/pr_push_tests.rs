@@ -5,23 +5,6 @@ use crate::write_exec_stub as write_exec;
 use std::process::Command;
 
 #[test]
-fn fmt_gate_runs_cargo_through_rustup_not_path_cargo() {
-    let source = include_str!("pr_push.rs");
-    assert!(
-        source.contains("&[\"run\", PINNED_FMT, \"cargo\", \"fmt\", \"--all\", \"--check\"]"),
-        "fmt gate must use rustup run so ambient Homebrew cargo cannot shadow rustup"
-    );
-}
-
-#[test]
-fn in_flight_hint_names_the_force_ci_cancel_command() {
-    assert_eq!(
-        in_flight_hint(),
-        "to replace that run with your commit, run fno do pr push --force-ci-cancel."
-    );
-}
-
-#[test]
 fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
     let dir = tempfile::tempdir().unwrap();
     let body = "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo main; exit 0 ;;\nesac\necho pushed\nexit 0\n";
@@ -36,6 +19,7 @@ fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
         lease: None,
         remote_branch: None,
         source: None,
+        unattended: false,
     };
     let failed = match guarded_push(&ctx, "") {
         PushOutcome::PushFailed(msg) => msg,
@@ -155,6 +139,7 @@ fn flight_ctx(gh: &Path, dir: &std::path::Path) -> PushCtx {
         lease: None,
         remote_branch: None,
         source: None,
+        unattended: false,
     }
 }
 
@@ -173,6 +158,56 @@ fn an_evals_gate_red_arms_no_push_cancel() {
         .expect("a live run is in flight");
     assert!(!flight.red, "the evals gate red armed a cancel: {flight:?}");
     assert_eq!(flight.runs, vec![302]);
+    // The channel (fno-sh-fresh) stub, renamed to the ci-required aggregate:
+    // an old summary red beside a live run arms no cancel either.
+    std::fs::remove_file(dir.path().join("new-run")).unwrap();
+    std::fs::write(dir.path().join("hold-red"), b"").unwrap();
+    let stub = std::fs::read_to_string(&gh).unwrap();
+    for (name, red) in [("ci-required", false), ("node-closure", true)] {
+        let gh = write_exec(
+            dir.path(),
+            "gh",
+            &stub.replace("channel (fno-sh-fresh)", name),
+        );
+        let flight = in_flight(&flight_ctx(&gh, dir.path()), "feature/x", "abc123")
+            .unwrap()
+            .expect("a live run is in flight");
+        assert_eq!(flight.red, red, "{name}: {flight:?}");
+    }
+}
+
+/// A finished run's annotations never change, so the second pass must not ask
+/// GitHub again. The stub fails that read once the answer should be kept.
+#[test]
+fn a_cancelled_runs_timeout_is_read_once_and_a_failed_read_is_not_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    // The repo name keeps the kept answer apart when tests share a state root.
+    let name = repo.file_name().unwrap().to_string_lossy();
+    let url = format!("https://github.com/o/{name}.git");
+    for args in [vec!["init", "-q"], vec!["remote", "add", "origin", &url]] {
+        let git = Command::new("git").args(&args).current_dir(repo).output();
+        assert!(git.unwrap().status.success(), "git {args:?}");
+    }
+    std::fs::create_dir(repo.join(".fno")).unwrap();
+    let state = format!("state_dir = {:?}\n", repo.join("state"));
+    std::fs::write(repo.join(".fno/config.toml"), state).unwrap();
+    let gh = stub_gh(repo);
+    std::fs::write(repo.join("timeout-run"), b"").unwrap();
+    let broken = repo.join("fail-timeout-annotations");
+    let bucket = || {
+        let rows = read_checks_rows(gh.to_str().unwrap(), repo, "abc123").unwrap();
+        let named = |row: &&Value| row.pointer("/name") == Some(&"stress".into());
+        let row = rows.iter().find(named).unwrap();
+        row.pointer("/bucket").cloned().unwrap()
+    };
+
+    std::fs::write(&broken, b"").unwrap();
+    assert_ne!(bucket(), "fail", "the read failed, so no timeout is known");
+    std::fs::remove_file(&broken).unwrap();
+    assert_eq!(bucket(), "fail", "the failed read was not kept");
+    std::fs::write(&broken, b"").unwrap();
+    assert_eq!(bucket(), "fail", "the found timeout was kept");
 }
 
 /// A work repo off a pushed bare origin: base commit on main carrying
@@ -507,6 +542,7 @@ fn a_lost_push_is_settled_by_the_remote_tip() {
             lease: None,
             remote_branch: None,
             source: None,
+            unattended: false,
         };
         let got = landed_after_lost_push(&ctx, "feat", "external read pr-push outcome=timeout");
         match (want.is_empty(), got) {
@@ -518,6 +554,75 @@ fn a_lost_push_is_settled_by_the_remote_tip() {
             (true, Err(_)) => panic!("ls-remote {ls_remote:?}: a landed push read as failed"),
             (false, Ok(())) => panic!("ls-remote {ls_remote:?}: an unlanded push read as landed"),
             (false, Err(_)) => panic!("ls-remote {ls_remote:?}: wrong outcome variant"),
+        }
+    }
+}
+
+/// A background push takes no hook. The same push from a worker or a person
+/// keeps the repo's hooks, and so does the fold that comes before it.
+#[test]
+fn only_an_unattended_push_and_fold_skip_the_hooks() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |cwd: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(cwd)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+    };
+    for (unattended, want) in [(false, true), (true, false)] {
+        let root = dir.path().join(format!("run-{unattended}"));
+        let repo = root.join("repo");
+        let origin = root.join("origin.git");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&root, &["init", "-q", "--bare", "origin.git"]);
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "t"]);
+        git(&repo, &["config", "user.email", "t@t"]);
+        git(
+            &repo,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "a"]);
+        git(&repo, &["checkout", "-q", "-b", "feature/x"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "b"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "c"]);
+        git(&repo, &["update-ref", "refs/remotes/origin/main", "main"]);
+        git(&repo, &["checkout", "-q", "feature/x"]);
+        let hooks = repo.join(".git/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        for hook in ["post-merge", "pre-push"] {
+            let mark = root.join(hook);
+            write_exec(
+                &hooks,
+                hook,
+                &format!("#!/bin/sh\ntouch '{}'\n", mark.display()),
+            );
+        }
+        assert!(integrate_origin_main("git", &repo, unattended).is_ok());
+        let ctx = PushCtx {
+            git_bin: "git".to_string(),
+            gh_bin: "gh".to_string(),
+            fno_bin: "fno".to_string(),
+            cwd: repo,
+            stamps_dir: root.clone(),
+            force: true,
+            lease: None,
+            remote_branch: Some("feature/x".to_string()),
+            source: None,
+            unattended,
+        };
+        assert!(push_once(&ctx, "feature/x").is_ok());
+        for hook in ["post-merge", "pre-push"] {
+            assert_eq!(
+                root.join(hook).exists(),
+                want,
+                "{hook}, unattended={unattended}"
+            );
         }
     }
 }

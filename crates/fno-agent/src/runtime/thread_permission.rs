@@ -117,7 +117,7 @@ pub(crate) fn clipped(shown: &str, rest: &str) -> String {
 /// grant cannot land on another one. It stands last: pasted whole, the `|`
 /// between the words leaves a grant with no token, which is refused.
 pub(crate) fn answer_command(worker: &str, words: &str, token: &str) -> String {
-    format!("fno agent ask {worker} --answer {words} --approval {token}")
+    format!("fno mail ask {worker} --answer {words} --approval {token}")
 }
 
 /// Who an `--answer` caller stamp names, for the worker that reads the denial.

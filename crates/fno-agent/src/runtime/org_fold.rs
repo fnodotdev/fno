@@ -704,8 +704,10 @@ pub fn org_fold(
     teams: &[Value],
 ) -> Result<Value, String> {
     if crate::runtime::arm_pass::current_lane().is_some() {
-        let source = crate::gc_sweep::graph_snapshot::working_rows(graph_path)
-            .map_err(|e| format!("graph unreadable: {}", e.0))?;
+        let source = crate::gc_sweep::graph_snapshot::advisory(|| {
+            crate::gc_sweep::graph_snapshot::working_rows(graph_path)
+        })
+        .map_err(|e| format!("graph unreadable: {}", e.0))?;
         let entries = projected_rows(&source);
         return Ok(fold_entries(
             &entries,

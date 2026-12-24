@@ -3849,7 +3849,7 @@ async fn row_menu_remove_dismisses_a_member_tombstone() {
 
 #[tokio::test]
 async fn clear_dead_caps_the_fan_out_and_says_what_is_left() {
-    // Each row costs the server one `fno agent rm` subprocess, so the fan-out
+    // Each row costs the server one `fno agent session rm` subprocess, so the fan-out
     // is capped - and the leftover is announced, never silently truncated.
     let over = CLEAR_DEAD_MAX + 3;
     let rows: Vec<AgentRow> = (0..over)
@@ -5766,7 +5766,7 @@ fn update_modal_rows() {
     assert!(r.degraded.is_none());
 }
 
-/// The client-side JSON contract with `fno doctor update --check`'s
+/// The client-side JSON contract with `fno update --check`'s
 /// payload shape (`cli/src/fno/update.py::update_readiness`).
 
 #[tokio::test]

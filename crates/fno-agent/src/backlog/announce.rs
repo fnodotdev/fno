@@ -280,7 +280,7 @@ pub(crate) fn append_line(live: &Path, obj: &Value, chats_dir: &Path) -> Result<
 /// [`fence_test_bus`], on both files the append writes: the bus line and the
 /// chats mirror. A fixture that passes explicit paths but leaves the env
 /// unpinned used to leak the mirror into `~/.fno/chats` silently.
-fn fence_test_store(path: &Path) -> Result<(), String> {
+pub(crate) fn fence_test_store(path: &Path) -> Result<(), String> {
     if !cfg!(test) {
         return Ok(());
     }

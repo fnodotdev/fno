@@ -73,7 +73,8 @@ mod coverage_receipt;
 mod held_refusal;
 mod holds;
 mod person_park;
-pub(crate) use person_park::PARK_LEASE_MS;
+pub(crate) use person_park::{digest8, park_visitor, PARK_LEASE_MS};
+pub(crate) mod lead_deadline;
 mod lead_decide;
 mod range_tiling;
 mod session_binding;
@@ -208,7 +209,7 @@ use pr_read::{read_pr_info, PrInfo, PrState};
 pub use review_coverage_command::{run_review_coverage, run_review_coverage_capture};
 use review_findings::{
     build_findings_block_reason, demote_unmeasured_coverage, open_findings_from_store,
-    review_journal_text,
+    pr_review_journal_text, review_journal_text,
 };
 pub(crate) use review_findings::{event_lines, event_lines_of};
 pub use review_findings::{unattested_reviewers_scan, UnattestedReviewer};
@@ -798,14 +799,11 @@ pub(crate) fn decide_with_payload(
     let can_idle = harness_can_idle(author_harness.as_deref(), is_loop_run_child);
     let can_wake = || {
         can_idle
-            && watch_lease::codex_watch_target(
+            && watch_lease::daemon_can_reach(
                 author_harness.as_deref(),
                 &manifest_content,
                 &session_id,
             )
-            .map_or(true, |thread| {
-                crate::codex_inject::thread_loaded(&thread) == Ok(true)
-            })
     };
     let park_fire = person_park::Fire {
         cwd: &cwd,

@@ -3,7 +3,7 @@
 # SessionStart hook: attribute the spawn seed (node).
 #
 # The seed is the one message that defines a worker's entire task, and it was
-# the one message a worker could not attribute: `fno agent mail send` wraps every a2a
+# the one message a worker could not attribute: `fno mail send` wraps every a2a
 # message in <fno_mail>, while the seed arrived as bare payload text,
 # indistinguishable from the superuser typing.
 #
@@ -64,7 +64,7 @@ fi
 FNO_BIN="${FNO_BIN:-fno}"
 command -v "$FNO_BIN" >/dev/null 2>&1 || { echo '{}'; exit 0; }
 
-ENVELOPE="$("$FNO_BIN" agents mail seed-provenance 2>/dev/null)" || {
+ENVELOPE="$("$FNO_BIN" mail admin seed-provenance 2>/dev/null)" || {
     echo "spawn-seed-provenance: renderer refused; the seed stays unattributed" >&2
     echo '{}'
     exit 0

@@ -88,3 +88,110 @@ fn a_text_key_after_the_prefix_runs_the_command(cx: &mut TestAppContext) {
         "the chord's c never reaches the pane"
     );
 }
+
+#[gpui::test]
+fn dropped_files_stay_in_order_and_all_reach_the_pane(cx: &mut TestAppContext) {
+    use fno::proto::chat_event::SessionKey;
+    use gpui::{ExternalPaths, FileDropEvent};
+
+    let dir = std::env::temp_dir().join(format!("fno-drop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let paths: Vec<_> = ["one.pdf", "Screenshot 12.00\u{202f}PM.png", "three.xyz"]
+        .iter()
+        .map(|name| dir.join(name))
+        .collect();
+    for path in &paths {
+        std::fs::write(path, b"fixture").unwrap();
+    }
+    let (client, mut server) = UnixStream::pair().unwrap();
+    server
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    let (root, cx) = cx.add_window_view(|window, cx| {
+        let metrics = Metrics {
+            font: gpui::font("Menlo"),
+            font_size: px(13.0),
+            cell: size(px(8.0), px(16.0)),
+        };
+        let mut root = Root::unstarted(
+            "drop-test".into(),
+            MainView::Chat,
+            None,
+            HashSet::new(),
+            GroupBy::Workspaces,
+            None,
+            None,
+            None,
+            metrics,
+            window,
+            cx,
+        );
+        root.link = Some(Link::over(client));
+        root.chat.key = Some(SessionKey {
+            harness: "claude".into(),
+            session_id: "drop-session".into(),
+            subagent: None,
+        });
+        root.layout.focus = 1;
+        root.layout.panes.push((
+            1,
+            fno::tree::Rect {
+                x: 0,
+                y: 0,
+                rows: 24,
+                cols: 80,
+            },
+        ));
+        root.layout.agents.push(proto::AgentRow {
+            pane_id: Some(1),
+            harness: Some("claude".into()),
+            harness_session_id: Some("drop-session".into()),
+            ..Default::default()
+        });
+        window.focus(&root.focus, cx);
+        root
+    });
+    cx.run_until_parked();
+    let position = cx.update(|_, cx| root.read(cx).chat.composer.get().center());
+    cx.simulate_event(FileDropEvent::Entered {
+        position,
+        paths: ExternalPaths(paths.clone().into_iter().collect()),
+    });
+    cx.run_until_parked();
+    cx.simulate_event(FileDropEvent::Submit { position });
+    cx.run_until_parked();
+    for selector in ["chat-file-0", "chat-file-1", "chat-file-2"] {
+        assert!(
+            cx.debug_bounds(selector).is_some(),
+            "missing chip {selector}"
+        );
+    }
+    cx.update(|_, cx| {
+        let files = root.read(cx).chat.draft.files();
+        assert_eq!(
+            files
+                .iter()
+                .filter_map(|a| a.path.clone())
+                .collect::<Vec<_>>(),
+            paths
+        );
+    });
+    cx.simulate_event(FileDropEvent::Entered {
+        position,
+        paths: ExternalPaths(paths.clone().into_iter().collect()),
+    });
+    cx.simulate_event(FileDropEvent::Submit { position });
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(root.read(cx).chat.draft.files().len(), 3));
+    cx.simulate_keystrokes("enter");
+    let Some(ClientMsg::PaneInput(sent)) = next_key_msg(&mut server) else {
+        panic!("drop send did not reach pane")
+    };
+    let expected = paths
+        .iter()
+        .map(|p| format!("\"{}\"", p.to_str().unwrap()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(String::from_utf8(sent.bytes).unwrap().contains(&expected));
+    std::fs::remove_dir_all(dir).unwrap();
+}

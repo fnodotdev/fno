@@ -351,7 +351,7 @@ impl Core {
     /// - its argv carried `FNO_VIEW_TRANSIENT=` (a killed caller's view);
     /// - it wears a worker name whose registry row is live and paneless
     ///   (a thread row's shell stand-in - the row's resume door is
-    ///   `fno agent resume`, never the shell). A name no row answers is
+    ///   `fno agent session resume`, never the shell). A name no row answers is
     ///   absence, never `gone`: a `mux pane run --worker` pane has no row
     ///   by design, and absence must not kill the child its keeper holds;
     /// and a pane-substrate worker hold (its row hosts a pane) is kept on

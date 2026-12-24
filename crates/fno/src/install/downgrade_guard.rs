@@ -38,7 +38,7 @@ pub(crate) fn verdict(
     // two empties are not "equal revs".
     if installed.is_empty() || candidate.is_empty() {
         return Some(format!(
-            "fno doctor update: refusing the install: a rev is empty (installed \
+            "fno update: refusing the install: a rev is empty (installed \
              {:?} vs candidate {:?}); the rev probe failed. Rerun with --force \
              to override, or repair the rev stamping and retry.",
             installed, candidate
@@ -54,7 +54,7 @@ pub(crate) fn verdict(
         (Some(_), Some(_)) => return None,
         _ => {
             return Some(format!(
-                "fno doctor update: refusing the install: the commit-type read \
+                "fno update: refusing the install: the commit-type read \
                  could not answer (installed {} vs candidate {}); git spawn or \
                  plumbing failed. Rerun with --force to override, or repair git \
                  and retry.",
@@ -66,7 +66,7 @@ pub(crate) fn verdict(
     match ancestor(repo, installed, candidate) {
         Some(true) => None,
         Some(false) => Some(format!(
-            "fno doctor update: refusing the install: installed rev {} is not an \
+            "fno update: refusing the install: installed rev {} is not an \
              ancestor of candidate {}; the candidate is a downgrade or an unrelated \
              build. Install a descendant of {} or replace the bytes by hand for a \
              deliberate rollback.",
@@ -75,7 +75,7 @@ pub(crate) fn verdict(
             short(installed)
         )),
         None => Some(format!(
-            "fno doctor update: refusing the install: the ancestry read could not \
+            "fno update: refusing the install: the ancestry read could not \
              answer (installed {} vs candidate {}); git spawn or plumbing failed. \
              Rerun with --force to override, or repair git and retry.",
             short(installed),

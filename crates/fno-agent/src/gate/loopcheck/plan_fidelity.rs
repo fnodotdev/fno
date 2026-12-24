@@ -544,6 +544,9 @@ fn row_id(row: &Value) -> Option<&str> {
 }
 
 fn git_origin_url(cwd: &Path) -> Option<String> {
+    if let Some(url) = crate::paths::configured_origin_url(cwd) {
+        return Some(url);
+    }
     let out = std::process::Command::new("git")
         .args(["config", "--get", "remote.origin.url"])
         .current_dir(cwd)

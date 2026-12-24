@@ -20,7 +20,7 @@ Read the roster before you reach for a native command you have not run in this h
 
 ## The two raw-mail rules
 
-`fno agent mail send --raw` runs a command on another session, as user-shaped text. Two rules:
+`fno mail send --raw` runs a command on another session, as user-shaped text. Two rules:
 
 1. `--raw` is commands only, never a message. A message goes wrapped (the plain send wraps it, and the sender stays visible).
 2. A `session-ending` or `context-destroying` command is refused by the mail guard unless the send names it: `--ack-command-risk <command>`. The refusal names the risk class and the remedy. An acked send still carries the command's full effect. The ack is an acknowledgment, not a safety net.

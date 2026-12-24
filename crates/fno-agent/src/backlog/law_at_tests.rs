@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn door_spec_parses_stores_and_refuses_an_unknown_door() {
     let mut at = LawAt::default();
-    at.commands.push("fno agent mail send *".into());
+    at.commands.push("fno mail send *".into());
     at.set_door("send:by-name:*").unwrap();
     at.set_door("send:@*").unwrap();
     let err = at.set_door("spawn").unwrap_err().0;

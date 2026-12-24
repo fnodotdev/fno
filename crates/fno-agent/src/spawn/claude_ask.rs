@@ -328,7 +328,7 @@ impl JobListing {
     ) -> Self {
         if let Some(row) = snapshot.find(short_id) {
             Self::Listed(row.state.clone())
-        } else if snapshot.is_known() && snapshot.warning_text().is_empty() {
+        } else if snapshot.is_known() {
             Self::Unlisted
         } else {
             Self::Unread
@@ -501,6 +501,13 @@ impl ClaudeHome {
     pub fn project_dirs(&self) -> Vec<PathBuf> {
         let mut out = vec![self.projects_dir()];
         out.extend(self.extra_roots.iter().map(|r| r.join("projects")));
+        out
+    }
+
+    /// Every root's `jobs` dir, `<home>/.claude` first.
+    pub(crate) fn jobs_roots(&self) -> Vec<PathBuf> {
+        let mut out = vec![self.home.join(".claude").join("jobs")];
+        out.extend(self.extra_roots.iter().map(|r| r.join("jobs")));
         out
     }
 
@@ -1039,13 +1046,30 @@ pub fn build_argv(
 }
 
 /// The claude session's own plugin root when it names a real plugin, else the
-/// machine pointer. `CODEX_PLUGIN_ROOT` is never read: its stage drops trees a
-/// claude hook reads.
-pub(crate) fn claude_plugin_root() -> Option<std::path::PathBuf> {
-    std::env::var_os("CLAUDE_PLUGIN_ROOT")
-        .map(std::path::PathBuf::from)
-        .filter(|root| root.join(".claude-plugin").join("plugin.json").is_file())
-        .or_else(crate::runtime::whoami::plugin_root_from_pointer)
+/// machine pointer, else the install stage. `CODEX_PLUGIN_ROOT` is never read:
+/// its stage drops trees a claude hook reads. Codex exports
+/// `CLAUDE_PLUGIN_ROOT` to its hooks and its session start can prime the
+/// pointer, so either can name Codex's cached bundle, which is refused.
+pub(crate) fn claude_plugin_root() -> Option<PathBuf> {
+    use crate::runtime::whoami;
+    claude_root_from(
+        [
+            std::env::var_os("CLAUDE_PLUGIN_ROOT")
+                .filter(|root| !root.is_empty())
+                .map(PathBuf::from),
+            whoami::plugin_root_from_pointer(),
+            whoami::plugin_root_from_stage(),
+        ],
+        &crate::codex_converge::codex_home(),
+    )
+}
+
+/// The first candidate that is a real plugin outside Codex's plugin cache.
+fn claude_root_from(candidates: [Option<PathBuf>; 3], codex_home: &Path) -> Option<PathBuf> {
+    candidates.into_iter().flatten().find(|root| {
+        root.join(".claude-plugin").join("plugin.json").is_file()
+            && !crate::codex_converge::in_plugin_cache(root, codex_home)
+    })
 }
 
 /// The flags that start a worker with the fno plugin and the project's own
@@ -2449,7 +2473,7 @@ const DEFAULT_SPAWN_TIMEOUT: Duration = Duration::from_secs(120);
 /// How recent an inside-leg report must be for a worker to count as "provably
 /// live" when a follow-up fails to route. A bg `/target` worker reports
 /// at least per turn, but a long turn can leave a multi-minute gap, so the
-/// window is generous; `fno agent reconcile` (the `claude logs` probe) is the
+/// window is generous; `fno agent registry reconcile` (the `claude logs` probe) is the
 /// eventual authority that orphans a genuinely dead worker. ponytail: a fixed
 /// ceiling, not config -- reconcile is the backstop.
 const PROVABLY_LIVE_WINDOW_SECS: u64 = 3600;
@@ -2459,7 +2483,7 @@ const PROVABLY_LIVE_WINDOW_SECS: u64 = 3600;
 /// against the CURRENT row under the registry lock at stamp time -- not a
 /// pre-ask snapshot -- so a report that landed during a long ask is not missed
 /// (codex P2). A live row must NOT be stamped orphaned; that would mislead
-/// `fno agent list`. reconcile's `claude logs` probe orphans a truly dead one.
+/// `fno agent session list`. reconcile's `claude logs` probe orphans a truly dead one.
 fn is_provably_live_report(
     inside_leg: Option<&crate::state::InsideLegReport>,
     now_secs: u64,
@@ -2682,7 +2706,7 @@ pub fn validate_spawn_inputs(name: &str, from_name: &str) -> Result<(), String> 
 use crate::agent_lock::{holder_note, AgentLock};
 use crate::spawn_gate_admission::AnswerCaller;
 
-/// Stable fno-side log path for `fno agent logs <name>`, keyed on the
+/// Stable fno-side log path for `fno agent session logs <name>`, keyed on the
 /// session id so a reused name never inherits an earlier agent's log. The
 /// row's `log_path` field is what readers follow.
 fn derive_log_path(home: &AgentsHome, session_id: &str) -> PathBuf {
@@ -3657,7 +3681,7 @@ fn followup(
             return AskOutcome::err(
                 format!(
                     "registry entry {} has no short id on file; cannot follow up. Recover the \
-                     short id from the harness if it can still name the session; 'fno agent rm {}' \
+                     short id from the harness if it can still name the session; 'fno agent session rm {}' \
                      drops the row and its route bindings, so run it to recreate, not to clear this \
                      refusal.",
                     py_repr(name), name
@@ -3801,23 +3825,23 @@ fn followup(
             );
             let hint = match reason {
                 OrphanReason::SocketNull => format!(
-                    ". Run 'claude attach {}' to wake the session, or 'fno agent rm {}' to remove",
+                    ". Run 'claude attach {}' to wake the session, or 'fno agent session rm {}' to remove",
                     short_id, name
                 ),
-                OrphanReason::NotFound => format!(". Run 'fno agent rm {}' to clear the stale entry", name),
+                OrphanReason::NotFound => format!(". Run 'fno agent session rm {}' to clear the stale entry", name),
                 OrphanReason::LivenessFailed => format!(
-                    ". Socket exists but is unresponsive; try 'claude attach {}' or 'fno agent rm {}'",
+                    ". Socket exists but is unresponsive; try 'claude attach {}' or 'fno agent session rm {}'",
                     short_id, name
                 ),
                 // Unreachable here: RosterLiveInjectFailed always routes to the
                 // no-stamp routing-gap branch above. Kept for exhaustiveness with
                 // the same defensive inspect hint Python's dispatch.py `else` uses.
                 OrphanReason::RosterLiveInjectFailed => format!(
-                    ". Inspect with 'fno agent logs {}' or remove via 'fno agent rm {}'",
+                    ". Inspect with 'fno agent session logs {}' or remove via 'fno agent session rm {}'",
                     name, name
                 ),
                 OrphanReason::TruthLiveInjectFailed => format!(
-                    ". Inspect with 'fno agent logs {}' before removing",
+                    ". Inspect with 'fno agent session logs {}' before removing",
                     name
                 ),
             };
@@ -3866,7 +3890,7 @@ fn followup(
             );
             AskOutcome::err(
                 format!(
-                    "message sent but no reply within {}s. Try 'fno agent logs {}' to read the transcript.",
+                    "message sent but no reply within {}s. Try 'fno agent session logs {}' to read the transcript.",
                     elapsed_sec as u64, name
                 ),
                 15,
@@ -4234,7 +4258,7 @@ fn create(
             return AskOutcome {
                 stdout: String::new(),
                 stderr: format!(
-                    "{}agent {} already exists (registered concurrently); supervisor session {} is orphaned (registry not updated). Adopt it with `fno agent adopt {}`, then `fno agent rm` if you want it gone.\n",
+                    "{}agent {} already exists (registered concurrently); supervisor session {} is orphaned (registry not updated). Adopt it with `fno agent registry adopt {}`, then `fno agent session rm` if you want it gone.\n",
                     pre_stderr,
                     py_repr(name),
                     short_id,
@@ -4257,7 +4281,7 @@ fn create(
             return AskOutcome {
                 stdout: String::new(),
                 stderr: format!(
-                    "{}registry write failed. supervisor session {} is orphaned (registry not updated). Adopt it with `fno agent adopt {}`, then `fno agent rm` if you want it gone.\n",
+                    "{}registry write failed. supervisor session {} is orphaned (registry not updated). Adopt it with `fno agent registry adopt {}`, then `fno agent session rm` if you want it gone.\n",
                     pre_stderr, short_id, short_id
                 ),
                 exit_code: 12,

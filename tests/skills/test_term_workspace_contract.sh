@@ -105,7 +105,7 @@ PLACEMENT_RE='--workspace|(^|[[:space:]])-s[[:space:]]|--split|(^|[[:space:]])-x
 # must match as a whole quoted string: allowing a bare token here lets the
 # regex backtrack into `"debug` and match the `bg` inside the prompt.
 is_positional_nonpane() {
-    grep -qE "fno[[:space:]]+agents[[:space:]]+spawn[[:space:]]+(\"[^\"]*\"|'[^']*')[[:space:]]+(bg|headless)([[:space:]]|$)" <<<"$1"
+    grep -qE "fno[[:space:]]+agents?[[:space:]]+spawn[[:space:]]+(\"[^\"]*\"|'[^']*')[[:space:]]+(bg|headless)([[:space:]]|$)" <<<"$1"
 }
 
 for f in "${ALL_SURFACES[@]}"; do

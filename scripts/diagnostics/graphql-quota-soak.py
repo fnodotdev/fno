@@ -41,7 +41,7 @@ def quota_remaining(cwd: Path) -> int:
 
 
 def live_workers(cwd: Path, fno_bin: str) -> int:
-    code, payload, error = run_json([fno_bin, "agents", "list", "--json"], cwd=cwd)
+    code, payload, error = run_json([fno_bin, "agent", "session", "list", "--json"], cwd=cwd)
     if code != 0:
         raise RuntimeError(f"worker instrument failed: {error or 'no diagnostic'}")
     agents = payload.get("agents")

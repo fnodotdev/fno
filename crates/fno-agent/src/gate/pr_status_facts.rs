@@ -61,6 +61,13 @@ impl RealGhProbe {
         cmd_cwd: &Path,
         admit: bool,
     ) -> Result<(bool, Vec<u8>, String), String> {
+        // curl admits against the budget itself, so a caller that already
+        // judged its own read keeps gh rather than pay twice.
+        if admit {
+            if let Some((ok, out, err)) = crate::gate::gh_curl::get(cmd_cwd, refs, GH_CALL_BOUND) {
+                return Ok((ok, out.into_bytes(), err));
+            }
+        }
         let read = if admit {
             crate::loopcheck::bounded_read
         } else {
@@ -760,6 +767,47 @@ pub(crate) fn timeout_annotation(annotations: &Value) -> Option<String> {
     }
 }
 
+/// The timeout GitHub noted on a cancelled run. `read` gives the annotations of
+/// a run id, or None when the read failed.
+///
+/// A cancelled run is finished, so its annotations stop changing: one read per
+/// run, not one per refresh. A failed read is not kept. A found timeout is kept
+/// at once. "No timeout" is kept only once the run has been finished for ten
+/// minutes, so an annotation GitHub posts just after the cancel is still read.
+pub(crate) fn run_timeout(
+    cwd: &Path,
+    slug: &str,
+    run: &Value,
+    read: impl FnOnce(u64) -> Option<Value>,
+) -> Option<String> {
+    let annotated = run
+        .pointer("/output/annotations_count")
+        .and_then(Value::as_u64)
+        .is_some_and(|count| count > 0);
+    if !annotated || run.get("conclusion").and_then(Value::as_str) != Some("cancelled") {
+        return None;
+    }
+    let id = run.get("id").and_then(Value::as_u64)?;
+    let kind = crate::pr_status::memo::RUN_ANNOTATIONS;
+    let memo = format!("{}-{id}", slug.replace('/', "--"));
+    if let Some(kept) = crate::pr_status::memo::read(cwd, kind, &memo) {
+        return kept.as_str().map(str::to_string);
+    }
+    let timeout = timeout_annotation(&read(id)?);
+    let settled = run
+        .get("completed_at")
+        .and_then(Value::as_str)
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .is_some_and(|t| {
+            chrono::Utc::now().signed_duration_since(t.with_timezone(&chrono::Utc))
+                > chrono::Duration::minutes(10)
+        });
+    if timeout.is_some() || settled {
+        crate::pr_status::memo::write(cwd, kind, &memo, &json!(timeout), None);
+    }
+    timeout
+}
+
 /// The `status-rest-get` op: one plain `gh api <path>` read through the
 /// conditional door, for the Python loop-check adapter. `gh_etag::eligible`
 /// owns which paths qualify, so the adapter holds no copy of the rule: an
@@ -1033,57 +1081,12 @@ pub(crate) fn zero_job_scan<P: GhProbe>(
         })?;
     let mut check_runs = check_runs.to_vec();
     for run in &mut check_runs {
-        let timed_out = run.get("conclusion").and_then(Value::as_str) == Some("cancelled")
-            && run
-                .pointer("/output/annotations_count")
-                .and_then(Value::as_u64)
-                .unwrap_or(0)
-                > 0;
-        if !timed_out {
-            continue;
-        }
-        let Some(id) = run.get("id").and_then(Value::as_u64) else {
-            continue;
-        };
-        // A cancelled run is finished, so its annotations stop changing: one
-        // read per run, not one per status refresh. A failed read is not kept.
-        // A found timeout is kept at once. "No timeout" is kept only once the
-        // run has been finished for ten minutes, so an annotation GitHub
-        // posts just after the cancel is still read.
-        let memo = format!("{}-{id}", slug.replace('/', "--"));
-        let settled = run
-            .get("completed_at")
-            .and_then(Value::as_str)
-            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-            .is_some_and(|t| {
-                chrono::Utc::now().signed_duration_since(t.with_timezone(&chrono::Utc))
-                    > chrono::Duration::minutes(10)
-            });
-        let kind = crate::pr_status::memo::RUN_ANNOTATIONS;
-        let timeout = match crate::pr_status::memo::read(cwd, kind, &memo) {
-            Some(kept) => kept.as_str().map(str::to_string),
-            None => {
-                let path = format!("repos/{slug}/check-runs/{id}/annotations");
-                let read = probes
-                    .run_gh(
-                        cwd,
-                        &[
-                            "api".to_string(),
-                            "--paginate".to_string(),
-                            "--slurp".to_string(),
-                            path,
-                        ],
-                    )
-                    .ok()
-                    .and_then(|(ok, stdout, _stderr)| ok.then_some(stdout))
-                    .and_then(|stdout| serde_json::from_str::<Value>(&stdout).ok())
-                    .map(|annotations| timeout_annotation(&annotations));
-                if let Some(timeout) = read.as_ref().filter(|t| t.is_some() || settled) {
-                    crate::pr_status::memo::write(cwd, kind, &memo, &json!(timeout), None);
-                }
-                read.flatten()
-            }
-        };
+        let timeout = run_timeout(cwd, slug, run, |id| {
+            let path = format!("repos/{slug}/check-runs/{id}/annotations");
+            let args = ["api", "--paginate", "--slurp", &path].map(str::to_string);
+            let (ok, stdout, _stderr) = probes.run_gh(cwd, &args).ok()?;
+            ok.then(|| serde_json::from_str(&stdout).ok()).flatten()
+        });
         if let (Some(timeout), Some(run)) = (timeout, run.as_object_mut()) {
             run.insert("conclusion".to_string(), json!("timed_out"));
             run.insert("timeout".to_string(), json!(timeout));

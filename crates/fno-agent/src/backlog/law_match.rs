@@ -76,14 +76,14 @@ enum MatchRequest {
     Archive(RecordDoorRequest),
     #[serde(rename = "scope-split")]
     ScopeSplit(ScopeSplitRequest),
-    /// The decisions listing read: `argv` is the `fno backlog decisions`
+    /// The decisions listing read: `argv` is the `fno inbox decisions`
     /// command line. The door owns stdout and the exit code (0 answered,
     /// 1 unreadable index, 2 usage), like `record` and `retract`.
     #[serde(rename = "decisions")]
     Decisions(RecordDoorRequest),
     /// The decide record command, ported from `_record` + `record_decision`
     /// (cli/src/fno/decide/cli.py + decide/__init__.py, deleted): `argv` is
-    /// the `fno inbox decide` / `fno backlog decide` command line. Same
+    /// the `fno inbox decide` command line. Same
     /// ownership as `record`: the door owns stdout (the decision id) and the
     /// exit code (0 recorded, 1 failed write, 2 bad flag value, 3 refused).
     #[serde(rename = "decide")]
@@ -530,7 +530,7 @@ fn law_answer_with(req: &LawRequest, near: Vec<String>) -> LawAnswer {
         let q100 = one_line(&q.question, 100);
         let line = match q.session_id.as_deref().or(q.asker.as_deref()) {
             Some(to) => format!(
-                "decision: {law_id} may answer open {qid}{ident}: \"{q100}\" If it does, tell the asker: fno agent mail send {to} \"Decision {law_id} may answer your question {qid}. Read it: fno inbox decisions {law_id}. If it answers you, act on it and withdraw {qid}.\"",
+                "decision: {law_id} may answer open {qid}{ident}: \"{q100}\" If it does, tell the asker: fno mail send {to} \"Decision {law_id} may answer your question {qid}. Read it: fno inbox decisions {law_id}. If it answers you, act on it and withdraw {qid}.\"",
                 law_id = law_id,
                 qid = q.id,
                 ident = ident,
@@ -764,7 +764,7 @@ fn render_read_receipt(damaged: usize, unread: &[String]) -> String {
     text
 }
 
-/// `- <id> (<subject>): fno backlog decisions <id>`, cut from a full stage
+/// `- <id> (<subject>): fno inbox decisions <id>`, cut from a full stage
 /// line at its first `): `. Laws the 2000-byte cap could not summarize still
 /// get a line matching the validator's `- <id> (<subject>):` shape.
 fn short_law_line(full: &str) -> Option<String> {
@@ -772,7 +772,7 @@ fn short_law_line(full: &str) -> Option<String> {
     let cut = rest.find("): ")?;
     let head = &rest[..cut];
     let id = head.split(" (").next()?;
-    Some(format!("- {head}): fno backlog decisions {id}"))
+    Some(format!("- {head}): fno inbox decisions {id}"))
 }
 
 /// The stage answer, backed by `crate::rules::decide` on a skill event. A
@@ -840,7 +840,7 @@ fn stage_answer(req: StageRequest) -> Value {
         Err(reason) => {
             unread.push(format!("the decision index ({reason})"));
             let text = format!(
-                "The decision index could not be read ({reason}), so the rulings that govern this {stage_name} are unknown. Run fno backlog decisions --lane user --state live before you act on {stage_name} policy.\n{}",
+                "The decision index could not be read ({reason}), so the rulings that govern this {stage_name} are unknown. Run fno inbox decisions --lane user --state live before you act on {stage_name} policy.\n{}",
                 render_read_receipt(0, &unread)
             );
             return json!({
@@ -1773,6 +1773,10 @@ pub(crate) struct Caller {
 /// Resolve the caller from process truth: the ancestry prover first, the
 /// attended terminal second, the fail-closed refusal last.
 pub(crate) fn resolve_caller() -> Result<Caller, String> {
+    // Both answers below speak for the user.
+    if let Some(refusal) = crate::trust_store::ruling_refusal(Some("operator")) {
+        return Err(refusal);
+    }
     if let Some(handle) = crate::identity::ambient_agent_handle() {
         return Ok(Caller {
             authority: "chat_attested".to_string(),
@@ -1914,44 +1918,65 @@ pub(crate) fn evidence_repo_root() -> std::path::PathBuf {
     cwd
 }
 
-/// The project journal beside the carveout ledger under the CANONICAL (main)
-/// worktree: `canonical_repo_root` + `events_path`. The canonical root
-/// honors the FNO_REPO_ROOT test hook first, then the first `git worktree
-/// list` row.
+/// The project journal: the `FNO_EVENTS_PATH` pin, else the space journal of
+/// `FNO_REPO_ROOT`, else of the process cwd's repository.
 pub(crate) fn project_events_journal() -> std::path::PathBuf {
-    if let Some(root) = std::env::var_os("FNO_REPO_ROOT") {
-        return std::path::PathBuf::from(root)
-            .join(".fno")
-            .join("events.jsonl");
+    let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+    if let Some(pin) = set("FNO_EVENTS_PATH") {
+        return std::path::PathBuf::from(pin);
     }
-    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    project_events_journal_in(&cwd)
+    let anchor = set("FNO_REPO_ROOT")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    crate::paths::project_journal(&anchor)
 }
 
-/// The same canonical-root walk, run from a caller-named directory instead
-/// of the process cwd. The env-free form exists because a process-wide
-/// `FNO_REPO_ROOT` pin would race the daemon's concurrent emitters. A cwd
-/// outside any checkout that is a state root (it holds `db/`) answers its
-/// own journal anchor, so a hook run from `~/.fno` never creates
-/// `~/.fno/.fno/`.
-pub(crate) fn project_events_journal_in(cwd: &std::path::Path) -> std::path::PathBuf {
-    let main_root = std::process::Command::new("git")
-        .args(["worktree", "list", "--porcelain"])
-        .current_dir(cwd)
-        .output_bounded(LOCAL_SECS)
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .find_map(|l| l.strip_prefix("worktree ").map(str::to_string))
-        })
-        .map(std::path::PathBuf::from);
-    match main_root {
-        Some(root) => root.join(".fno").join("events.jsonl"),
-        None if cwd.join("db").is_dir() => cwd.join("events.jsonl"),
-        None => cwd.join(".fno").join("events.jsonl"),
+/// The journal the decide, law and retract doors write before any other
+/// store: the machine journal beside the decision `index`. A sandboxed
+/// worker holds the state root and never the checkout's `.fno`, so a ruling
+/// written there first was lost whole, its own park order included. The
+/// grant cannot widen instead: that folder holds the config the worker's
+/// gates read.
+pub(crate) fn ruling_journal(index: &std::path::Path) -> std::path::PathBuf {
+    index.with_file_name("events.jsonl")
+}
+
+/// The project journal's rows with the history the checkout still holds,
+/// oldest store first. For readers whose window can start before the move.
+/// A row both stores hold counts once; repeats inside one store all count.
+pub(crate) fn project_rows_in(
+    cwd: &std::path::Path,
+    query: &crate::event_store::EventQuery,
+) -> Result<Vec<crate::event_store::EventRow>, crate::event_store::EventStoreError> {
+    let checkout = crate::paths::checkout_journal(cwd);
+    let mut rows = Vec::new();
+    if crate::event_store::store_path(&checkout).is_file() {
+        rows = crate::event_store::query_events(&checkout, query)?;
     }
+    let journal = crate::paths::project_journal(cwd);
+    if rows.is_empty() || crate::event_store::store_path(&journal).is_file() {
+        let held: std::collections::HashSet<String> =
+            rows.iter().map(|row| row.line.clone()).collect();
+        rows.extend(
+            crate::event_store::query_events(&journal, query)?
+                .into_iter()
+                .filter(|row| !held.contains(&row.line)),
+        );
+    }
+    Ok(rows)
+}
+
+/// [`project_rows_in`] for the advisory folds: the parsed envelopes of
+/// `types`, empty when neither store can answer. The typed query also hands
+/// back rows the store could not type, so the type is checked here.
+pub(crate) fn project_events_of(cwd: &std::path::Path, types: &[&str]) -> Vec<Value> {
+    project_rows_in(cwd, &crate::event_store::EventQuery::of_types(types))
+        .unwrap_or_default()
+        .iter()
+        .filter(|row| types.contains(&row.r#type.as_str()))
+        .filter_map(|row| serde_json::from_str(&row.line).ok())
+        .collect()
 }
 
 /// Open questions the new law may answer: `read_open_questions`' fold over
@@ -2113,7 +2138,7 @@ fn record_door_preflight(args: &[String], stdin_text: &str) -> Result<(RecordDoo
     // The decision text: positional, a file, or stdin ('-').
     let decision: String = match door.decision_file.as_deref() {
         // '-' reads the CALLER's stdin, which the transport (the `fno inbox
-        // law set` shim) carried in the request's stdin field.
+        // decisions set` shim) carried in the request's stdin field.
         Some("-") => stdin_text.to_string(),
         Some(path) => match std::fs::read_to_string(path) {
             Ok(text) => text,
@@ -2503,6 +2528,7 @@ pub(crate) fn record_door_write(door: RecordDoor, decision: String, caller: &Cal
     if let Err(code) = append_decision(&envelope, &decision_id) {
         return code;
     }
+    crate::trust_store::record_ruling(&envelope);
     let shown = crate::numbers::display(&decision_id);
     if matches_node_id_shape(&door.subject.to_lowercase()) {
         // The node-view projection (`_project`) is Python-side and not ported;
@@ -2510,7 +2536,7 @@ pub(crate) fn record_door_write(door: RecordDoor, decision: String, caller: &Cal
         eprintln!(
             "decide: recorded {shown}, but the node projection is not \
              ported to the record door yet; the decision is durable and \
-             recoverable with `fno backlog decisions`."
+             recoverable with `fno inbox decisions`."
         );
     }
     println!("{shown}");
@@ -2545,23 +2571,23 @@ pub(crate) fn record_door_write(door: RecordDoor, decision: String, caller: &Cal
     0
 }
 
-/// The three-store write of one `operator_decision` envelope: the project
+/// The three-store write of one `operator_decision` envelope: the ruling
 /// journal first (a failure records nothing, exit 3), then the recall index
 /// (a failure names the reindex, exit 1), then the graph table (a refusal
 /// degrades to the durable capture). `Err` carries the exit code.
 pub(crate) fn append_decision(envelope: &Value, decision_id: &str) -> Result<(), i32> {
-    let journal = project_events_journal();
+    let index_path = decision_index::default_state_path("decisions.jsonl");
+    let journal = ruling_journal(&index_path);
     if let Err(e) = crate::event_store::append_envelope(&journal, &envelope.to_string(), None) {
         return Err(door_refuse(&format!(
-            "the project journal write failed ({e})"
+            "the machine journal write failed ({e})"
         )));
     }
     // The event id names the recovery, because re-running would mint a
     // second id for one ruling.
-    let index_path = decision_index::default_state_path("decisions.jsonl");
     if let Err(e) = crate::event_store::append_envelope(&index_path, &envelope.to_string(), None) {
         eprintln!(
-            "fno inbox decisions: recorded {} to the project journal, but the \
+            "fno inbox decisions: recorded {} to the machine journal, but the \
              recall index write failed ({e}). Run `fno backlog decide-reindex`; \
              do not re-run the law command.",
             crate::numbers::display(decision_id)
@@ -2595,7 +2621,7 @@ pub(crate) fn text_cap(text: &str, cap: usize) -> String {
 // Addresses a decision by its subject, the handle operators and nodes
 // actually hold; a decision id works too. The write is the port of
 // `retract_decision` (cli/src/fno/decide/__init__.py, deleted): the
-// retraction envelope lands in the project journal, the recall index, and
+// retraction envelope lands in the machine journal, the recall index, and
 // the graph store, and the original decision stays in the append-only
 // history. One door, two labels, so the surfaces cannot disagree about what
 // is live or what a retraction writes.
@@ -3027,11 +3053,11 @@ pub(crate) fn write_retraction_event(w: &RetractWrite) -> RetractOutcome {
     }
     let envelope =
         json!({"ts": ts, "type": "decision_retracted", "source": "target", "data": data});
-    let journal = project_events_journal();
+    let index_path = decision_index::default_state_path("decisions.jsonl");
+    let journal = ruling_journal(&index_path);
     if let Err(e) = crate::event_store::append_envelope(&journal, &envelope.to_string(), None) {
         return RetractOutcome::JournalFailed(e.to_string());
     }
-    let index_path = decision_index::default_state_path("decisions.jsonl");
     if let Err(e) = crate::event_store::append_envelope(&index_path, &envelope.to_string(), None) {
         return RetractOutcome::IndexFailed(e.to_string());
     }
@@ -3045,7 +3071,7 @@ pub(crate) fn write_retraction_event(w: &RetractWrite) -> RetractOutcome {
     RetractOutcome::Done
 }
 
-/// The port of `retract_decision`'s write: durability first (project
+/// The port of `retract_decision`'s write: durability first (the machine
 /// journal), then the recall index, then the graph store. Prints the
 /// retracted id alone on stdout, the narrative on stderr.
 fn write_retraction(
@@ -3070,11 +3096,11 @@ fn write_retraction(
     let shown = crate::numbers::display(&decision_id);
     match outcome {
         RetractOutcome::JournalFailed(e) => {
-            door_refuse(&format!("the project journal write failed ({e})"))
+            door_refuse(&format!("the machine journal write failed ({e})"))
         }
         RetractOutcome::IndexFailed(e) => {
             eprintln!(
-                "{label}: retracted {shown} to the project journal, \
+                "{label}: retracted {shown} to the machine journal, \
                  but the recall index write failed ({e}). Run `fno backlog decide-reindex`; \
                  do not re-run the retract command."
             );
@@ -3397,7 +3423,7 @@ pub fn run_law_match(args: &[String]) -> i32 {
 }
 
 /// The request parser and dispatcher over an in-memory request. The `fno
-/// inbox law` commands on the fno front call this with their own text; the
+/// inbox decisions` commands on the fno front call this with their own text; the
 /// record arm owns stdout (the decision id) and returns the door's exit
 /// code, every other arm prints one JSON answer and exits 0.
 pub fn run_law_match_str(input: &str) -> i32 {
@@ -3994,6 +4020,8 @@ pub(crate) mod scope_tests {
             std::env::set_var("FNO_HOME", home.path());
             std::env::set_var("FNO_STATE_DIR", home.path());
             std::env::set_var("FNO_REPO_ROOT", root.path());
+            std::env::set_var("FNO_SPACES_DIR", home.path().join("spaces"));
+            std::env::remove_var("FNO_EVENTS_PATH");
             let map = root.path().join("settings.yaml");
             // The map names THIS process's cwd: the door resolves the scope
             // from std::env::current_dir against the work map.
@@ -4022,7 +4050,7 @@ pub(crate) mod scope_tests {
         }
 
         fn journal_text(&self) -> String {
-            self.store_text(&self.1.path().join(".fno").join("events.jsonl"))
+            self.store_text(&ruling_journal(&self.0.path().join("decisions.jsonl")))
         }
     }
 
@@ -4031,6 +4059,7 @@ pub(crate) mod scope_tests {
             std::env::remove_var("FNO_HOME");
             std::env::remove_var("FNO_STATE_DIR");
             std::env::remove_var("FNO_REPO_ROOT");
+            std::env::remove_var("FNO_SPACES_DIR");
             std::env::remove_var("FNO_GLOBAL_SETTINGS_PATH");
         }
     }

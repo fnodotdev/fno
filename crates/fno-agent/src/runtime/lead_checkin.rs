@@ -424,7 +424,7 @@ fn r_board(
 
 /// The lead's own undispositioned operator turns (law d-2d9ee096): the queue
 /// payload for the session this beat runs in, resolved the same way
-/// `fno inbox operator status` resolves it. Unreadable is a named failure,
+/// `fno inbox user status` resolves it. Unreadable is a named failure,
 /// never a zero. The read rides the reading closure inline: a named `fn`
 /// signature would add one more String-error alias the R6 ratchet refuses.
 
@@ -611,7 +611,7 @@ fn r_capacity() -> Result<Value, String> {
     }
     let payload: Value = serde_json::from_str(out.trim())
         .map_err(|e| format!("footprint payload did not parse: {e}"))?;
-    let (_, gate_out, gate_err) = fno_command(&["agents", "admit", "status"])?;
+    let (_, gate_out, gate_err) = fno_command(&["agent", "admit", "status"])?;
     let gate: Value = serde_json::from_str(gate_out.trim())
         .map_err(|e| format!("gate payload did not parse: {e}: {}", gate_err.trim()))?;
     r_capacity_pair(&payload, &gate)
@@ -699,7 +699,7 @@ fn r_capacity_pair(footprint_payload: &Value, gate_payload: &Value) -> Result<Va
 }
 
 fn r_team() -> Result<Value, String> {
-    let (_, out, err) = fno_command(&["agents", "hq", "--json"])?;
+    let (_, out, err) = fno_command(&["agent", "hq", "--json"])?;
     let payload: Value = serde_json::from_str(out.trim())
         .map_err(|e| format!("org payload did not parse: {e}: {}", err.trim()))?;
     let hq = de::parse::<de::HqPayload>(&payload);
@@ -814,18 +814,18 @@ fn team_split_fields(
                             None => String::new(),
                         };
                         format!(
-                            "stale team {} on {} (stored status {}): session {} stopped inside a {} call made at {}{}; fno agent resume {} relaunches it, fno agent rm {} drops the row and its team",
+                            "stale team {} on {} (stored status {}): session {} stopped inside a {} call made at {}{}; fno agent session resume {} relaunches it, fno agent session rm {} drops the row and its team",
                             s.scope, s.row, s.stored_status, session_id, tool, at, boot_clause, s.row, s.row
                         )
                     }
                     Some(crate::team_split::DeadCallReading::Unread(reason)) => {
                         format!(
-                            "stale team {} on {} (stored status {}); fno agent rm {} (tool-call reading: {})",
+                            "stale team {} on {} (stored status {}); fno agent session rm {} (tool-call reading: {})",
                             s.scope, s.row, s.stored_status, s.row, reason
                         )
                     }
                     _ => format!(
-                        "stale team {} on {} (stored status {}); fno agent rm {}",
+                        "stale team {} on {} (stored status {}); fno agent session rm {}",
                         s.scope, s.row, s.stored_status, s.row
                     ),
                 })
@@ -1054,8 +1054,8 @@ fn control_plane_attention(
         .collect();
     if let (false, Some(p)) = (paused.is_empty(), trace.pause.as_ref()) {
         let command = match p {
-            crate::loops_pause::DispatchPause::Manual { .. } => "fno do loops status",
-            _ => "fno agent incident status",
+            crate::loops_pause::DispatchPause::Manual { .. } => "fno agent loop control status",
+            _ => "fno agent audit incident status",
         };
         // The tail reads the breaker's typed reach, never a fixed claim:
         // what is held and what proceeds come from the record the moment
@@ -2292,7 +2292,7 @@ fn render_lines_with(
                 lines.push(text);
                 if age.is_some_and(|s| s > 86_400) {
                     lines.push(
-                        "operator turns ATTENTION: oldest undispositioned turn is past 24h; disposition it before the tick ends (fno inbox operator list)".into(),
+                        "operator turns ATTENTION: oldest undispositioned turn is past 24h; disposition it before the tick ends (fno inbox user list)".into(),
                     );
                 }
                 if let Some(excerpt) = v
@@ -3299,6 +3299,20 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
         }
     }
 
+    // A missing name or theme refuses here, before the long reads.
+    let home = crate::paths::AgentsHome::from_env();
+    if let Err(e) = crate::team_names::naming_gaps(
+        &home.team_names_json(),
+        &home.registry_json(),
+        team_name.is_some() || keep_name_from.is_some(),
+        theme.as_deref(),
+        ctx.level,
+        &ctx.scope,
+    ) {
+        eprintln!("fno-agent lead-checkin: {e}");
+        return 2;
+    }
+
     // The two long reads (graph, board) share ONE graph materialization: the
     // beat reads the rows once, then hands the same Arc to the board fetch,
     // so the board never runs its own full scan. On a 7,693-row board each
@@ -3398,7 +3412,6 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
     }
 
     let ts = iso_now();
-    let home = crate::paths::AgentsHome::from_env();
     if let Err(e) = crate::team_names::apply_team_naming(
         &home.team_names_json(),
         &home.registry_json(),

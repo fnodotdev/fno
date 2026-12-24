@@ -41,7 +41,7 @@ When every id succeeds, clear exits 0. An unknown id exits 4, a different-answer
 
 Every read derives an authority lane in the engine. One lane function in `decision_index.rs` does it. `operator` and `chat_attested` authority is the standing lane, `law` in the `lane` field. Agent and role authority are both `coord`. `beastmode` authority is `grant`. The human list leads with `LAW`, `coord`, or `grant`. `--lane law|coord|grant|unattributed` filters at that same engine seam. The `lane` value keeps its stored spelling, so every reader of the field keeps working.
 
-Every write door checks one enum: `operator`, `chat_attested`, `role`, `agent`, `beastmode`. `fno inbox decide --authority` takes the same values less `chat_attested`. Only the standing door and a chat-attested clear write that value. Any other value is refused, and nothing is recorded. Pass `role` for a lead ruling inside its own role scope. The door checks the claim. An agent session must hold a live team in the registry. If the subject names a node, that node must sit inside the caller's territory. A caller with no session identity and no terminal is refused. The visual-approval gate clears on a role row at the PR's bound node. A role row from any other session is a hole in that gate.
+Every write door checks one enum: `operator`, `chat_attested`, `role`, `agent`, `beastmode`. `fno inbox decide --authority` takes the same values less `chat_attested`. Only the standing door and a chat-attested clear write that value. Any other value is refused, and nothing is recorded. The clear door alone writes `unproven`, on an answer it replays from a page or a row. That value sits in the `unattributed` lane. Pass `role` for a lead ruling inside its own role scope. The door checks the claim. An agent session must hold a live team in the registry. If the subject names a node, that node must sit inside the caller's territory. A caller with no session identity and no terminal is refused. The visual-approval gate clears on a role row at the PR's bound node. A role row from any other session is a hole in that gate.
 
 Stored rows carry older spellings. A read maps `team` and the retired lead-tier names to `role`. The role migration table in `role_migration.rs` owns that list. So 607 role rows read `coord` and end with their subject. Any other value outside the enum reads as no authority, in the `unattributed` lane. The closed set is NOT in `schema.yaml`. A schema enum makes `fno backlog decide-reindex` reject the old spellings, and that drops recall for real rulings.
 
@@ -69,12 +69,14 @@ The standing door (`fno inbox decisions set`) records conflict resolutions only.
 
 ## Which field a reader can trust
 
-A row is quoted far more often than it is read in the list, and a quoted row carries no lane column. So provenance has to survive on the row itself. Six fields. `decided_by` is the one fact about who ran the command, and `user_sig` is the one fact about which user key stands behind the row.
+A row is quoted far more often than it is read in the list, and a quoted row carries no lane column. So provenance has to survive on the row itself. Eight fields. `decided_by` is the one fact about who ran the command, and `user_sig` is the one fact about which user key stands behind the row.
 
 | Field | Who writes it | What it means |
 |---|---|---|
 | `decided_by` | stamped from the ambient session, always, when one resolves | who recorded the ruling. This is the field to trust. It cannot be typed. |
 | `attested_by` | only a caller with no session identity AND a terminal on stdin | a name a person stood behind, rather than a handle a process stamped |
+| `proven` | the question board and `outstanding clear`, on an answer in the user's name | `true` when the lane that recorded it proves the user. It is not proof of a trust store row, so a gate must read the trust store instead. An older answer has no field, and the listing prints `before proof`. See [which answers prove the user](authorized-merge.md#which-answers-prove-the-user). |
+| `needs_board` | the needs door, on a paired device answer | `true` when the question asks for a merge grant or a retraction. The device can give neither, so the user answers again on the board. |
 | `relayed_by` | filled from `--decided-by` when the caller is not the decider | a name the caller supplied for someone else. A claim, not a stamp. |
 | `session_provenance` | every decide door, when the caller resolves as a session | the full session id, the harness, the transcript path, and the user turn the row answers. `fno inbox decisions <subject> --provenance` prints it. |
 | `user_cert` | the decision, retract and restore doors, on a machine with a user certificate | the certificate: a user name and user key bound to this machine's key, signed by that user key |
@@ -86,9 +88,9 @@ Three caller states decide which of those get written, and the third fails close
 2. No identity, and a terminal on stdin. `attested_by` is written. With no `--authority`, the row records as operator decision, the same lane `fno inbox decisions set` gives this caller.
 3. No identity, and no terminal. Superuser authority is REFUSED. `decided_by` says `unattributed-caller`.
 
-Decision is defaulted in state 2 only, and only for the person at the terminal. A `--decided-by` name other than `operator`, or a mail origin below operator, is someone else's ruling and records with no authority. On 2026-10-23 a user's own `fno backlog decide` at a terminal recorded with no authority. It read `unattributed`, so the merge hold it answered refused it. A flag the decision door never asked for bought no protection, because the decision door already gives this caller the operator lane.
+Decision is defaulted in state 2 only, and only for the person at the terminal. A `--decided-by` name other than `operator`, or a mail origin below operator, is someone else's ruling and records with no authority. On 2026-10-23 a user's own `fno inbox decide` at a terminal recorded with no authority. It read `unattributed`, so the merge hold it answered refused it. A flag the decision door never asked for bought no protection, because the decision door already gives this caller the operator lane.
 
-State 3 exists because state 2 used to be everything that was not state 1. That made attendance an ABSENCE, and `env -u CLAUDE_CODE_SESSION_ID fno backlog decide --authority operator` was enough to forge an attested row in the standing lane.
+State 3 exists because state 2 used to be everything that was not state 1. That made attendance an ABSENCE, and `env -u CLAUDE_CODE_SESSION_ID fno inbox decide --authority operator` was enough to forge an attested row in the standing lane.
 
 Say the residual limit out loud, because it is narrower than the rule it satisfies. A tty is OBTAINABLE: `script -q /dev/null <cmd>` reports one from a context with no person in it, measured on this machine. So the terminal raises the cost of forging decision and does not prevent it. Forging decision through this command takes one deliberate act, a wrapped tty, which is also the cost at `fno inbox decisions set`. It does not happen by accident.
 
@@ -110,7 +112,7 @@ The split closes that without deleting the honest case. An agent relaying a real
 
 ## Looking one up
 
-A decision id is a lookup key. A new decision's id is its number, `D<n>`. A row from before that keeps its hash until the migration runs. `fno backlog decisions D142` returns that decision whatever subject it was filed under, and `--json` says `matched_by: "decision_id"` so a machine reader is never confused about which key answered.
+A decision id is a lookup key. A new decision's id is its number, `D<n>`. A row from before that keeps its hash until the migration runs. `fno inbox decisions D142` returns that decision whatever subject it was filed under, and `--json` says `matched_by: "decision_id"` so a machine reader is never confused about which key answered.
 
 A subject is matched exactly, casefolded, and never guessed. There is no alias table. The checked-in repository catalog that declared one is deleted. So `handoff` no longer reaches `target-self-handoff`, and the honest answer is `none`. Do not add a fuzzy matcher in its place. A miss is a statement about the query. A wrong guess is a statement about the world, and that is the worse failure.
 
@@ -128,13 +130,13 @@ There is no new recording gate, and none is needed. `crates/fno-agent/src/gate/l
 
 | Store | What it is for | Path |
 |---|---|---|
-| Project journal | Durability and the project audit trail | `<canonical-repo>/.fno/events.jsonl` |
+| Machine journal | Durability: the first write of a decide, standing-door or retract row | `~/.fno/events.jsonl` (store: `~/.fno/db/events.db`) |
 | Decision index | Local project-policy recall | `~/.fno/decisions.jsonl` |
 | Graph projection | The node view, for anyone reading the node | the subject node's `decisions` array |
 
 Rust readers do not read the JSONL alone. `decision_index::default_store_live` reads graph.db decisions plus the JSONL rows the db lacks. The merge keys match `_read_index`, so a ruling the db holds is never invisible to a Rust reader.
 
-One `fno backlog decide` call writes the journal, then the index, then the projection. A failed index write is not a success: the command exits 1, because a write the operator cannot read back is worse than a refusal.
+One `fno inbox decide` call writes the journal, then the index, then the projection. A failed index write is not a success: the command exits 1, because a write the operator cannot read back is worse than a refusal.
 
 It does NOT ask for a retry. The durable event has already landed by then, so a second run records one ruling twice under two ids. Both producers say so and name `fno backlog decide-reindex` as the recovery.
 
@@ -144,33 +146,35 @@ The graph write gets a retry. A peer machine reads only the graph decisions tabl
 
 ## A ruling an agent makes about another node
 
-Agents answer by default (ruling of 2026-09-14): an agent session records coordination decisions with `fno backlog decide`. Only the `operator` authority refuses an agent session there, because the superuser lane is not an agent's to claim. An agent that rules out another node's work records the verdict where that node's readers already look.
+Agents answer by default (ruling of 2026-09-14): an agent session records coordination decisions with `fno inbox decide`. Only the `operator` authority refuses an agent session there, because the superuser lane is not an agent's to claim. An agent that rules out another node's work records the verdict where that node's readers already look.
 
 The one exception is the question clear door. `fno inbox outstanding clear` refuses every agent session on a question asked of the user. A role can clear only a question it asked itself, with `--authority role`. The question board is the user's answer lane, and the refusal names it. One exception covers a moot question. The lead's live team scope must hold the node. If the asker is gone or the node is done, the lead withdraws the question. If a newer ask in the same head-scoped family supersedes the ask on that node, the lead withdraws it too. A re-ask at a new head is a moot ask even while the asker reads live. The lead names its ruling in `--answer`. The close records `withdrawn by lead <handle>: <ruling>` as coordination. It writes no decision and mails nobody. A lead outside that scope is refused. A successor lead inherits the scope, so it gets the same right.
 
 The plan frontmatter carries it. The blueprinter writes the rejected node and its reason under `consolidation.rejected`, beside the outcome. That key is the one store an agent session can still write a cross-node ruling into.
 
-Four readers surface it. `fno backlog decisions <id>` prints the ruling before the index answer. The think inspect receipt carries it as `graph.plan_rulings`, where the blueprint Consolidation Gate reads it and halts. `fno backlog undefer` and `fno backlog unsupersede` print it to whoever reverses the node's park. The readers resolve the plans directory with `plans_content_dir()`, so the `.claude` plansDirectory override holds.
+Four readers surface it. `fno inbox decisions <id>` prints the ruling before the index answer. The think inspect receipt carries it as `graph.plan_rulings`, where the blueprint Consolidation Gate reads it and halts. `fno backlog undefer` and `fno backlog unsupersede` print it to whoever reverses the node's park. The readers resolve the plans directory with `plans_content_dir()`, so the `.claude` plansDirectory override holds.
 
 A plan ruling is coordination between sessions. It is never a standing decision: the standing lane stays operator-only, and nothing here changes that.
 
 
 ## Why the index is separate from the global journal
 
-The event stays project-local because it is durable there. The event GC refuses to compact the global journal but does compact project journals, and it deletes rows classified `retention: ephemeral`. `operator_decision` carries an explicit `retention: durable` key, so the GC keeps it.
+The first write of a ruling goes to the machine journal, under the state root. It went to the project journal until 2026-12-22. A sandboxed Codex worker can write the state root, but not the main checkout's `.fno` folder. So the first write failed and the worker recorded nothing, not even its own park order. The folder stays outside the worker's grants, because it holds the `config.toml` its gates read. An answer from `fno inbox outstanding clear` still mirrors to the project journal, beside its question. The stop hook and `fno backlog decide-reindex` read both places.
+
+The event GC deletes rows classified `retention: ephemeral`. `operator_decision` carries an explicit `retention: durable` key, so the GC keeps it.
 
 That key changes no behavior today, and it is not decoration. The schema default is already `durable`, so the record survived by inheriting it. The whole recall promise rested on a default three thousand lines away, one edit from not holding. The key states the guarantee at the entry instead.
 
 Recall needs one machine-wide file, and two candidates were rejected.
 
-- The global journal rotates. `~/.fno/events.jsonl.1` already holds 13.5 MB here. A rotated-away ruling is the exact failure this record exists to prevent.
+- The machine journal holds every event kind, not only rulings. Its store is 2.3 GB on this Mac. A recall read wants one small file.
 - Folding every project journal per read does not scale. The machine-wide graph names 83 project roots, and their journals total 793 MB.
 
 So the index is its own file, it never rotates, and it holds nothing else. It carries the same `operator_decision` envelopes and is written with the same `append_event`, so it inherits validation and the mutex and needs no second parser.
 
 ## The subject convention
 
-A decision subject names a topic. `fno inbox decisions set` refuses a bare node id or `pr-<n>` subject and exits 3. A ruling filed under the id of the work that prompted it is invisible to a reader who starts from the topic. That invisibility is the defect this page exists for. The node-id and `pr-<n>` convention stays for coord decisions recorded with `fno backlog decide`. There the id IS the recovery path.
+A decision subject names a topic. `fno inbox decisions set` refuses a bare node id or `pr-<n>` subject and exits 3. A ruling filed under the id of the work that prompted it is invisible to a reader who starts from the topic. That invisibility is the defect this page exists for. The node-id and `pr-<n>` convention stays for coord decisions recorded with `fno inbox decide`. There the id IS the recovery path.
 
 When a node exists, use its id. Otherwise use `pr-<n>` or the canonical subject the standing query returns. Durable design work must use that exact spelling so a new synonym does not split history.
 
@@ -180,7 +184,7 @@ Both sides expand, not just the query. A subject that names a node answers to ev
 
 A subject that names no node matches itself and nothing more. A decision about `pr-92` never answers a query for `pr-921`.
 
-A decision with no subject at all is reachable only through `fno backlog decisions` with no `--subject`. When the question names no node, that is what `fno inbox outstanding clear --answer` writes.
+A decision with no subject at all is reachable only through `fno inbox decisions` with no `--subject`. When the question names no node, that is what `fno inbox outstanding clear --answer` writes.
 
 ## Supersession
 
@@ -196,11 +200,11 @@ After the write, the door finds the open nodes the decision touches. It ranks op
 
 ## The decision log
 
-`decision-log.md` sits beside the project's plans dir, one level up from it. The decision door rewrites it after every write, retract, restore and renew. It lists every live decision and role ruling by subject, newest first, then the rulings retired in the last 30 days. `fno backlog decisions --log` rewrites it on demand and prints its path. The store stays the record. The log is where a person reads what was decided.
+`decision-log.md` sits beside the project's plans dir, one level up from it. The decision door rewrites it after every write, retract, restore and renew. It lists every live decision and role ruling by subject, newest first, then the rulings retired in the last 30 days. `fno inbox decisions --log` rewrites it on demand and prints its path. The store stays the record. The log is where a person reads what was decided.
 
 ## Traced decisions
 
-Every cross-rung ask is one traced decision. The ask, the lead's route (answer-self versus escalate, with the class), the question, the answer, and the correction all link by id. One hop is one `decision_span` row in the project journal. Hops that already have a natural id (the question row, the decision row) carry the same `trace` envelope instead of a second row. The envelope is `{trace_id, span_id, parent_span_id?, actor_session?, actor_kind, comms, recipient_session?, recipient_kind?}`. When the session holds a live role, `actor_kind` is `lead`, and any other resolved session is `worker`. An attended terminal with no session identity is `user`, and daemon or scheduler work is `sweep`. A machine arm with no session of its own reads `sweep` through a launcher stamp. The daemon close sweep and the detached finalize queue stamp `FNO_ACTOR_KIND=sweep` on the child. Any other stamp value is ignored: the stamp names a sweep and never forges a session actor. The class enum is `public-surface`, `irreversible`, `money-security`, `law-change`, `gate-override`, `none`. The spans:
+Every cross-rung ask is one traced decision. The ask, the lead's route (answer-self versus escalate, with the class), the question, the answer, and the correction all link by id. One hop is one `decision_span` row in the project journal, `<space>/events.jsonl` under the state root. Until 2026-12-23 the row went to `<checkout>/.fno/events.jsonl`, which a sandboxed worker cannot write, so its asks left no row. The rules report, the intel lenses, the freeze fold and the outside-merge check still read that old store for history. No span is written there now. Hops that already have a natural id (the question row, the decision row) carry the same `trace` envelope instead of a second row. The envelope is `{trace_id, span_id, parent_span_id?, actor_session?, actor_kind, comms, recipient_session?, recipient_kind?}`. When the session holds a live role, `actor_kind` is `lead`, and any other resolved session is `worker`. An attended terminal with no session identity is `user`, and daemon or scheduler work is `sweep`. A machine arm with no session of its own reads `sweep` through a launcher stamp. The daemon close sweep and the detached finalize queue stamp `FNO_ACTOR_KIND=sweep` on the child. Any other stamp value is ignored: the stamp names a sweep and never forges a session actor. The class enum is `public-surface`, `irreversible`, `money-security`, `law-change`, `gate-override`, `none`. The spans:
 
 | Span | Row | Emitted by |
 |---|---|---|
@@ -230,7 +234,7 @@ The index remains append-only. A retraction is a new `decision_retracted` event,
 
 Every row carries a derived lifecycle: `live`, `expired`, `superseded`, `retracted`, `unknown`, or `unscoped`. Human output leads with that marker, and JSON includes `lifecycle`, reason, and any positive closure evidence. `--state live|expired|superseded|retracted|unscoped|all` filters the same projection. If a coord row is stamped to a node, it expires only after that node's graph entry has positive closure evidence. If a repository-scoped PR row exists, it expires only after its exact graph binding is marked merged. A failed graph read makes the lifecycle `unknown`. The command names the unread graph on stderr, and every state filter keeps the row. Missing or ambiguous closure evidence is `unscoped`. Neither `unknown` nor `unscoped` is live. Decision does not expire because a node or PR closes.
 
-The standing query is law-only and lifecycle-filtered: `fno backlog decisions <topic> --lane law --state live`. JSON adds the canonical subject and a `current_law.status` of `single`, `conflict`, or `none`. Human output prints `CURRENT LAW`, `LAW CONFLICT`, or `NO CURRENT LAW`. Only `single` is an actionable current answer. Conflict never chooses the newest, and a damaged index is a nonzero read failure rather than `none`. A live coord row, an expired coord row, superseded or retracted decision, and an unattributed row cannot authorize an outward or irreversible action.
+The standing query is law-only and lifecycle-filtered: `fno inbox decisions <topic> --lane law --state live`. JSON adds the canonical subject and a `current_law.status` of `single`, `conflict`, or `none`. Human output prints `CURRENT LAW`, `LAW CONFLICT`, or `NO CURRENT LAW`. Only `single` is an actionable current answer. Conflict never chooses the newest, and a damaged index is a nonzero read failure rather than `none`. A live coord row, an expired coord row, superseded or retracted decision, and an unattributed row cannot authorize an outward or irreversible action.
 
 ## Decision carries a scope
 
@@ -244,7 +248,7 @@ A decision also takes a guard, the end condition, beside its filters. `--until` 
 
 Every decision reader filters. Global decision reaches every session. A project decision reaches only that project's sessions. A machine or person decision reaches only the sessions that resolve that id or name, with or without a resolved project. A session that reads no machine id fails open and sees a machine law. The retract, restore and history doors still reach every machine and person decision, so the owner can undo one from any machine. A restore re-records the decision, so restoring a wide decision meets the same certificate gate as recording one. No event carries an identity, so the rule set judges these two scopes at build time. A row with no scope reaches only fno sessions, because all 82 pre-scope rows were recorded in fno. The general ones are promoted by the rescope door, not a re-record. `fno inbox decisions rescope <id-or-subject> --global` (or `--project <slug>`) appends one `decision_scope_amended` event that sets the row's reach. The row keeps its id and text, and every reader applies the newest amendment through the reach preference. The audience values (`internal`, `customers`) live in the legacy `scope` stamp and survive untouched, because the door writes reach only. Widening or narrowing a law's reach is the user's call. The door demands the operator lane, or a `chat_attested` row carrying the user's own words. The lane is tty-attended, so a piped session cannot run it.
 
-A machine that holds a user certificate also proves what it reads. `decision_index::read_store_rows` is the one store read, so every decision reader inherits the check. There, a wide row (global, machine or user) recorded since 2026-11-03 needs a signature from the machine's own user key to bind. A retraction or supersession of a proven wide row needs the same signature. A project row and an older row bind as before. `fno backlog decisions` prints the withheld count on stderr. `fno backlog decide-reindex` reads the store with no check, so a withheld row is never re-appended.
+A machine that holds a user certificate also proves what it reads. `decision_index::read_store_rows` is the one store read, so every decision reader inherits the check. There, a wide row (global, machine or user) recorded since 2026-11-03 needs a signature from the machine's own user key to bind. A retraction or supersession of a proven wide row needs the same signature. A project row and an older row bind as before. `fno inbox decisions` prints the withheld count on stderr. `fno backlog decide-reindex` reads the store with no check, so a withheld row is never re-appended.
 
 Readers return the count they withheld. The report's JSON rows carry `reach`, the amended value, so a rescope shows in every listing. The stage block lists a decision's scope on its line. A workspace tier (`workspace:<name>`) is a rung nobody has reached. The field is a free string, so adding it later needs a reader branch and no migration.
 
@@ -289,13 +293,13 @@ A decision recorded with `--paths` becomes a pre-tool rule on `Edit` and `Write`
 
 The stage classifier names the commands. `code-review`, `review`, `review-changes` and `sigma-review` classify as review. These are the same four names `hooks/review-hold.sh` carries. `blueprint` classifies as blueprint, and `target` and `execute` as target. Which decisions surface is the rule engine's answer, not a keyword table. A decision with an imported trigger fires on that trigger. A decision with neither a trigger nor `paths` is an implicit tier-1 rule, ranked by BM25 against the skill name and its arguments. The old keyword table listed 63 decisions for one blueprint. The ranked read keeps the top three over a score floor.
 
-A failed index read is a report, never silence. The block says the index `could not be read` and names `fno backlog decisions --lane law --state live` as the manual read. Damaged rows are counted. A review with a readable index and no matching decision renders nothing. That silence is the correct answer for that input.
+A failed index read is a report, never silence. The block says the index `could not be read` and names `fno inbox decisions --lane law --state live` as the manual read. Damaged rows are counted. A review with a readable index and no matching decision renders nothing. That silence is the correct answer for that input.
 
 Known limits: a forked review skill does not always see main-thread hook context. Verification records which review paths the block reaches. A decision whose index write failed stays missing until `fno backlog decide-reindex` runs. A topic subject shaped like a node id (`add-face`) is refused by the `law set` validator even though it names a topic.
 
 ## Review and export
 
-`fno backlog decisions --review-list` is a non-mutating operator report. It groups canonical subjects with more than one unrelated live decision after alias resolution, supersession, retraction, and coord expiry have been applied. It names every candidate id, lane, timestamp, and decision, and never chooses a winner or writes the index. Its conflict membership uses the same combined projection as the direct standing query. Legacy subjectless rows remain visible under `(unscoped)` and are counted as data-quality findings. New answers to subjectless outstanding questions use `question:<question-id>` as their recovery subject.
+`fno inbox decisions --review-list` is a non-mutating operator report. It groups canonical subjects with more than one unrelated live decision after alias resolution, supersession, retraction, and coord expiry have been applied. It names every candidate id, lane, timestamp, and decision, and never chooses a winner or writes the index. Its conflict membership uses the same combined projection as the direct standing query. Legacy subjectless rows remain visible under `(unscoped)` and are counted as data-quality findings. New answers to subjectless outstanding questions use `question:<question-id>` as their recovery subject.
 
 `--output PATH` writes the complete requested report, ignoring the display limit. `.json`, `.md`, and `.markdown` infer the format. `--format json|markdown` is explicit, and conflicting or unknown formats are refused. The command prints a positive receipt with the exact path and byte count only after the file is written.
 
@@ -309,9 +313,9 @@ The upstream provenance seam owns mail-origin classification, stamped carriage, 
 
 ## The operator conversation queue
 
-A session receiving an operator ruling can record it only as `chat_attested`. Measured result: it often records nothing at all, because mail arrives as a discrete event and operator conversation arrives as a stream. `fno inbox operator` gives the stream the event boundary mail already has.
+A session receiving an operator ruling can record it only as `chat_attested`. Measured result: it often records nothing at all, because mail arrives as a discrete event and operator conversation arrives as a stream. `fno inbox user` gives the stream the event boundary mail already has.
 
-The queue is derived from the whole transcript by the Rust reader `fno agent registry compaction operator-turns` (`crates/fno-agent/src/runtime/operator_turns.rs`) and cached by a per-session scan cursor. The undispositioned turns are the user turns in the transcript minus the ids already acked. Nothing writes at capture time, so a remark from an hour ago still queues. The transcript is the system of record. `<session-id>.scan.json` next to the ledger caches how far the last read got. Deleting it only forces a full rescan from byte 0. Record first through the existing commands: `fno inbox decisions set`, `fno backlog capture add`, or `fno backlog idea --source-kind operator_request` for the origin line. Then `fno inbox operator ack <turn-id> --outcome law:<id>|capture:<fu-id>|node:<id>|nothing` appends one `{turn_id, ts, outcome, ref, why}` row to the per-session ledger at `~/.fno/operator-capture/<session-id>.jsonl`. That file is the receipt and the watermark at once.
+The queue is derived from the whole transcript by the Rust reader `fno agent registry compaction operator-turns` (`crates/fno-agent/src/runtime/operator_turns.rs`) and cached by a per-session scan cursor. The undispositioned turns are the user turns in the transcript minus the ids already acked. Nothing writes at capture time, so a remark from an hour ago still queues. The transcript is the system of record. `<session-id>.scan.json` next to the ledger caches how far the last read got. Deleting it only forces a full rescan from byte 0. Record first through the existing commands: `fno inbox decisions set`, `fno backlog capture add`, or `fno backlog idea --source-kind operator_request` for the origin line. Then `fno inbox user ack <turn-id> --outcome law:<id>|capture:<fu-id>|node:<id>|nothing` appends one `{turn_id, ts, outcome, ref, why}` row to the per-session ledger at `~/.fno/operator-capture/<session-id>.jsonl`. That file is the receipt and the watermark at once.
 
 The ack attributes a turn to an outcome. It never upgrades the authority lane of what was recorded. A captured decision still lands `chat_attested`. The queue classifier decides only what surfaces for disposition, never the origin a decision row claims.
 
@@ -335,6 +339,6 @@ A decision id is a citable fact too. A worker once named a deletion-offset rulin
 
 The one-step door (`fno inbox decisions set`) has no staged proposal, no content hash, and no resume path (ruling D1045). The old ceremony was deleted because it refused the honest headless path at the last step. An attended chat approved the same enactment without reading the hash.
 
-The cost of that trade, measured rather than assumed: `require_marked_caller` answers `chat_attested` off `resolve_self_identity`, which walks process ancestry. The door is not "a mail-injected slash command". It is ANY process descended from a harness session. That includes an agent's own Bash call with no user-shaped text anywhere. The narrower mail shape is the one that cannot be detected. Across every transcript in this machine's claude project directory, 2173 user turns carrying an `<fno_mail>` envelope were recorded with `promptSource: "typed"` and 2439 with `origin: {"kind": "human"}`. `fno agent mail send --raw` strips the envelope that is the one remaining marker. The door is the standing LANE and never the `operator` VALUE: `_resolve_decider` still refuses an `operator` claim from a resolved session. The asymmetry buys honesty. A session can mint and retract its own kind of decision row. It can never retire an `operator` row, by retraction or by supersession.
+The cost of that trade, measured rather than assumed: `require_marked_caller` answers `chat_attested` off `resolve_self_identity`, which walks process ancestry. The door is not "a mail-injected slash command". It is ANY process descended from a harness session. That includes an agent's own Bash call with no user-shaped text anywhere. The narrower mail shape is the one that cannot be detected. Across every transcript in this machine's claude project directory, 2173 user turns carrying an `<fno_mail>` envelope were recorded with `promptSource: "typed"` and 2439 with `origin: {"kind": "human"}`. `fno mail send --raw` strips the envelope that is the one remaining marker. The door is the standing LANE and never the `operator` VALUE: `_resolve_decider` still refuses an `operator` claim from a resolved session. The asymmetry buys honesty. A session can mint and retract its own kind of decision row. It can never retire an `operator` row, by retraction or by supersession.
 
 One family is closed to the chat door entirely: subjects under `review-coverage-waiver`, the merge gate's waiver evidence. These refuse every non-superuser authority at the write chokepoint. A waiver asserts a person read the diff. No chat row can carry that fact. The attended `fno do pr coverage-waive` command is the only path.
