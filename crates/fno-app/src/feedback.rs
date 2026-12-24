@@ -85,6 +85,9 @@ impl Root {
         {
             return;
         }
+        if self.send_mail_reply(cx) {
+            return;
+        }
         let Some(key) = self.chat.key.clone() else {
             self.say(Self::PANE_SEND_REFUSAL.into(), cx);
             return;

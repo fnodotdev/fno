@@ -490,7 +490,7 @@ pub fn header_third_field(subject: Option<&str>, body: &str) -> Option<String> {
 /// True when any line of `body` is shaped like a delivered header. A send
 /// carrying one refuses: a body cannot forge a second message's first line.
 pub fn body_holds_header_line(body: &str) -> bool {
-    body.lines().any(is_header_line)
+    fno_mail::delivered::body_holds_header_line(body)
 }
 
 /// True when the whole line reads as a held-release fold line: one

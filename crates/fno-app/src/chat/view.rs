@@ -12,9 +12,10 @@ use gpui::{
 
 use super::field::Field;
 use super::markdown::{Block, Inline, Runs};
-use super::model::{Ask, Choice, Content, Item, Picture};
+use super::model::{Ask, Choice, Content, Item, MailTurn, Picture};
 use super::{Closed, EMPTY_AFTER};
 use crate::find;
+use crate::mail_act::MailAct;
 use crate::palette::Palette;
 use crate::ui::{self, Role};
 use crate::window::{Action, MainView, Root};
@@ -460,6 +461,95 @@ fn notice_fold(
     d.into_any_element()
 }
 
+/// One mail band: the count line when the run holds several turns, then each
+/// turn as a folded card that opens into the body and a Reply action.
+fn mail_band(root: &Root, ix: usize, turns: &[MailTurn], cx: &mut Context<Root>) -> AnyElement {
+    let p = root.palette;
+    let conv = &root.chat.conv;
+    let open = conv.band_open.contains(&ix);
+    let mut d = div().flex().flex_col().gap_1();
+    // A run of one renders as the card alone; a longer run shows the count
+    // line first, expandable.
+    if turns.len() > 1 {
+        let marker = if open { "▾" } else { "▸" };
+        d = d.child(
+            clickable(
+                ElementId::NamedInteger("mailband".into(), ix as u64),
+                Action::MailUi(MailAct::ToggleBand(ix)),
+                p,
+                cx,
+            )
+            .text_color(rgb(p.muted))
+            .child(format!("{marker} {}", super::model::band_line(turns))),
+        );
+    }
+    if turns.len() == 1 || open {
+        for (mi, t) in turns.iter().enumerate() {
+            d = d.child(mail_card(root, ix, mi, t, cx));
+        }
+    }
+    d.into_any_element()
+}
+
+/// One mail turn: a row that folds, and the open body under it. The body sits
+/// beside the row, not inside it, so a click on Reply never folds the card.
+fn mail_card(root: &Root, ix: usize, mi: usize, t: &MailTurn, cx: &mut Context<Root>) -> Div {
+    let p = root.palette;
+    // One id per (band row, mail position): a band of several mails must
+    // never carry duplicate element ids.
+    let mail_id = ((ix as u64) << 32) | mi as u64;
+    let open = root.chat.conv.mail_open.contains(&(ix, mi));
+    let body = super::model::body_without_header(&t.content.text);
+    // The open body sits right below, so the row then names only the sender.
+    let label = if open {
+        format!("MAIL {}", t.sender)
+    } else {
+        format!("MAIL {} · {}", t.sender, super::model::first_words(body))
+    };
+    let row = clickable(
+        ElementId::NamedInteger("mail".into(), mail_id),
+        Action::MailUi(MailAct::ToggleBody(ix, mi)),
+        p,
+        cx,
+    )
+    .child(label);
+    let when = t.at_ms.and_then(clock).unwrap_or_else(|| "·".to_string());
+    let reply = Action::MailUi(MailAct::Reply {
+        sender: t.sender.clone(),
+        id: t.id.clone(),
+    });
+    div().flex().flex_col().child(row).when(open, |d| {
+        // A flat tinted block, no accent stripe. Its padding matches the
+        // row's, so the text and the button share one left edge.
+        d.child(
+            div()
+                .bg(rgb(p.row_fill))
+                .px_2()
+                .py_2()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_color(rgb(p.muted))
+                        .child(format!("{} · {}", when, t.id)),
+                )
+                .child(div().text_color(rgb(p.fg)).child(body.to_string()))
+                .child(
+                    div().flex().flex_row().pt_1().child(
+                        ui::button(
+                            ElementId::NamedInteger("mail-reply".into(), mail_id),
+                            "Reply",
+                            ui::Button::Primary,
+                            &p,
+                        )
+                        .on_click(cx.listener(move |root, _, _, cx| root.act(reply.clone(), cx))),
+                    ),
+                ),
+        )
+    })
+}
+
 /// One list row, inside the centred column.
 fn row(root: &mut Root, ix: usize, _window: &mut Window, cx: &mut Context<Root>) -> AnyElement {
     let p = root.palette;
@@ -473,6 +563,7 @@ fn row(root: &mut Root, ix: usize, _window: &mut Window, cx: &mut Context<Root>)
             let hl = find::chat_ranges(root.find.as_ref(), ix, 0, content.text.len());
             bubble(content, false, p, &hl).into_any_element()
         }
+        Item::MailBand { turns } => mail_band(root, ix, turns, cx),
         Item::Text { .. } => {
             markdown(ix, item.blocks().unwrap_or_default(), p.fg, root).into_any_element()
         }
@@ -630,7 +721,7 @@ fn speaker(items: &[Item], ix: usize) -> Option<bool> {
         Item::Text { .. } | Item::Thinking { .. } | Item::Tool { .. } | Item::Question { .. } => {
             Some(false)
         }
-        Item::User { meta: true, .. } | Item::Line(_) => None,
+        Item::User { meta: true, .. } | Item::MailBand { .. } | Item::Line(_) => None,
     };
     let me = side(items.get(ix)?)?;
     let before = items.get(..ix)?.iter().rev().find_map(side);
@@ -1021,8 +1112,39 @@ fn send_button(root: &Root, p: Palette, cx: &mut Context<Root>) -> Stateful<Div>
         })
 }
 
+/// The reply banner: the composer answers this message until sent or
+/// cancelled.
+fn reply_banner(sender: &str, id: &str, p: Palette, cx: &mut Context<Root>) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .bg(rgb(p.row_fill))
+        .px_2()
+        .child(
+            div()
+                .flex_1()
+                .text_color(rgb(p.muted))
+                .child(format!("replying to {sender} · {id}")),
+        )
+        .child(
+            button(
+                "mail-reply-cancel",
+                "Cancel",
+                Action::MailUi(MailAct::ReplyCancel),
+                p,
+                cx,
+            )
+            .text_color(rgb(p.muted)),
+        )
+}
+
 fn attachment_chips(root: &Root, mut bar: Stateful<Div>, cx: &mut Context<Root>) -> Stateful<Div> {
     let p = root.palette;
+    if let Some((sender, id)) = root.chat.reply.as_ref() {
+        bar = bar.child(reply_banner(sender, id, p, cx));
+    }
     let mut chips = div()
         .id("attachment-chips")
         .flex()

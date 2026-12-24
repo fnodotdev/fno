@@ -35,6 +35,7 @@ use super::hq::{Poller, Reply};
 use super::keys::{self, Key, Modes, Shortcut};
 use super::launch::{self, Launch};
 use super::link::{Event, Layout, Link};
+use super::mail_act::MailAct;
 use super::mouse::{self, Hit};
 use super::mux_modes::{self, MenuAct, MenuKey, Step};
 use super::palette::Palette;
@@ -128,6 +129,7 @@ pub enum Action {
     ToggleKeySheet,
     /// Open or close one chat thinking row.
     ToggleChat(usize),
+    MailUi(MailAct),
     /// Open the sheet of one chat tool call.
     OpenSheet(usize),
     CloseSheet,
@@ -192,6 +194,7 @@ fn click_id(action: &Action) -> &'static str {
         Action::NewShell(_) => "new_shell",
         Action::ToggleKeySheet => "toggle_key_sheet",
         Action::ToggleChat(_) => "toggle_chat",
+        Action::MailUi(m) => m.click_id(),
         Action::OpenSheet(_) => "open_sheet",
         Action::CloseSheet => "close_sheet",
         Action::Copy(_) => "copy",
@@ -335,6 +338,7 @@ pub struct Root {
     /// The composer's draft and its send state.
     pub(super) board_draft: Draft,
     pub(super) mail: Option<MailState>,
+    pub(super) mail_unread: Option<Vec<fno::app_api::mail_door::UnreadRow>>,
     /// The persisted fold keys (workspace cwds, or names when the cwd is
     /// empty); absence means open.
     pub(super) folds: HashSet<String>,
@@ -636,6 +640,7 @@ impl Root {
             answers: HashMap::new(),
             board_draft: Default::default(),
             mail: None,
+            mail_unread: None,
             folds,
             group_by,
             left_w,
@@ -1381,6 +1386,7 @@ impl Root {
                 }
                 self.chat.list.splice(i..i + 1, 1);
             }
+            Action::MailUi(m) => self.mail_act(m, cx),
             Action::OpenSheet(i) => self.chat.sheet = Some(i),
             Action::CloseSheet => self.chat.sheet = None,
             Action::Copy(text) => {
@@ -2004,6 +2010,8 @@ impl Root {
                 });
                 self.say(text, cx);
             }
+            Reply::MailReplied { reply, verdict } => self.mail_replied(reply, verdict, cx),
+            Reply::MailUnread(rows) => self.mail_unread = rows,
         }
         cx.notify();
     }

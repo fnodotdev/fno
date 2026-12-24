@@ -22,6 +22,7 @@ pub(crate) mod launch;
 mod left_footer;
 mod left_pane;
 pub mod link;
+mod mail_act;
 mod mods;
 mod mouse;
 mod mux_modes;
@@ -152,6 +153,8 @@ pub enum UiShot {
     Scrolled,
     /// The demo row's read-only PR sheet, as an alt-click opens it.
     PrSheet,
+    /// The Mail panel with unread rows beside a chat holding an open mail card.
+    Mail,
 }
 
 /// The --shot-first-run values.

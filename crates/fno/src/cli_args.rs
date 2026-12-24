@@ -496,8 +496,8 @@ pub struct AppShotArgs {
     /// Open one overlay through its real code path before the capture:
     /// the row menu (`row-menu-node` gives the agent a node first), the
     /// in-tab rename field, the scrolled-back pill, or the demo row's
-    /// read-only PR sheet
-    #[arg(long, value_parser = ["row-menu", "row-menu-node", "tab-rename", "scrolled", "pr-sheet"])]
+    /// read-only PR sheet, or the Mail panel beside a chat with an open mail card
+    #[arg(long, value_parser = ["row-menu", "row-menu-node", "tab-rename", "scrolled", "pr-sheet", "mail"])]
     pub ui: Option<String>,
     /// Settings sheet the frame opens before the capture: its panel,
     /// filter, page, machines list, the add flow, or the refused add row

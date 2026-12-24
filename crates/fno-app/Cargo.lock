@@ -1914,6 +1914,7 @@ dependencies = [
  "chrono",
  "clap",
  "fno",
+ "fno-mail",
  "fno-proto",
  "gpui",
  "gpui_platform",
@@ -1931,7 +1932,7 @@ dependencies = [
 
 [[package]]
 name = "fno-mail"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "chrono",
  "serde",

@@ -28,14 +28,18 @@ fn fno_bin() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("fno"))
 }
 
-/// The child argv, factored out so the unit test reads the exact door shape
+/// The child argv for one porcelain call: the binary, then `parts`. Every
+/// door builds its argv here, so the binary is named in one place.
+fn porcelain_argv<'a>(parts: impl IntoIterator<Item = &'a str>) -> Vec<OsString> {
+    let mut out = vec![fno_bin().into_os_string()];
+    out.extend(parts.into_iter().map(OsString::from));
+    out
+}
+
+/// The send argv, factored out so the unit test reads the exact door shape
 /// without spawning anything.
 fn argv(target: &str, from_name: &str, text: &str) -> Vec<OsString> {
-    let mut out = vec![fno_bin().into_os_string()];
-    for part in ["mail", "send", "--from-name", from_name, "--", target, text] {
-        out.push(OsString::from(part));
-    }
-    out
+    porcelain_argv(["mail", "send", "--from-name", from_name, "--", target, text])
 }
 
 /// The door's outcome: the receipt the porcelain printed, or the reason it
@@ -97,6 +101,79 @@ fn verdict(code: Option<i32>, stdout: &str, stderr: &str, target: &str) -> MailV
             &format!("mail {target}: failed"),
         ))
     }
+}
+
+/// The reply argv: `fno mail reply --to <id> -- <body>`. The reply
+/// routes by the answered message's lane, so the id is the only address.
+fn reply_argv(id: &str, body: &str) -> Vec<OsString> {
+    porcelain_argv(["mail", "reply", "--to", id, "--", body])
+}
+
+/// Run one reply through the porcelain, bounded: the same sanitize and
+/// bounds as [`send`], with the msg id instead of a target for the receipt.
+pub async fn reply(id: &str, body: &str) -> MailVerdict {
+    let body = match crate::mux::server::agent_actions::sanitize_mail_text(body) {
+        Ok(body) => body,
+        Err(why) => return MailVerdict::Refused(why),
+    };
+    let mut parts = reply_argv(id, &body);
+    let bin = parts.remove(0);
+    let mut command = Command::new(bin);
+    command.args(&parts).stdin(Stdio::null()).kill_on_drop(true);
+    let run = crate::sessions::process_admission::tokio_output(&mut command);
+    match tokio::time::timeout(MAIL_TIMEOUT, run).await {
+        Err(_) => MailVerdict::Unknown,
+        Ok(Err(e)) => MailVerdict::Refused(format!("reply: {e}")),
+        Ok(Ok(o)) => verdict(
+            o.status.code(),
+            &String::from_utf8_lossy(&o.stdout),
+            &String::from_utf8_lossy(&o.stderr),
+            &format!("reply {id}"),
+        ),
+    }
+}
+
+/// One unread bus row, exactly the keys `fno agent mail unread --json`
+/// prints: sender, addressing, thread key, timestamps and the body.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct UnreadRow {
+    pub id: String,
+    pub thread: String,
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub kind: String,
+    pub ts: String,
+    #[serde(default)]
+    pub in_reply_to: Option<String>,
+    #[serde(default)]
+    pub body: String,
+}
+
+/// The unread argv: `fno mail unread [-n name] --json`.
+fn unread_argv(name: Option<&str>) -> Vec<OsString> {
+    let mut parts = vec!["mail", "unread"];
+    if let Some(name) = name {
+        parts.extend(["-n", name]);
+    }
+    parts.push("--json");
+    porcelain_argv(parts)
+}
+
+/// Read one name's unread rows through the porcelain, bounded. A timeout, a
+/// nonzero exit or unparseable stdout is `None`, never empty-as-success: a
+/// name with no mail reads as `Some` of an empty list, a broken read does not.
+pub async fn unread(name: Option<&str>) -> Option<Vec<UnreadRow>> {
+    let mut parts = unread_argv(name);
+    let bin = parts.remove(0);
+    let mut command = Command::new(bin);
+    command.args(&parts).stdin(Stdio::null()).kill_on_drop(true);
+    let run = crate::sessions::process_admission::tokio_output(&mut command);
+    let out = tokio::time::timeout(MAIL_TIMEOUT, run).await.ok()?.ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    serde_json::from_slice(&out.stdout).ok()
 }
 
 #[cfg(test)]
