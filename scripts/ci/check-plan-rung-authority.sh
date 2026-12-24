@@ -379,6 +379,7 @@ echo "--- Rust: no plan-status reader ---"
 EXPECTED_RUST_PLAN_READERS="crates/fno-agent/src/backlog/create_cli.rs
 crates/fno-agent/src/backlog/decompose.rs
 crates/fno-agent/src/backlog/intake.rs
+crates/fno-agent/src/backlog/plans_path.rs
 crates/fno-agent/src/backlog/promise.rs
 crates/fno-agent/src/backlog/session_cli.rs
 crates/fno-agent/src/backlog/update_cli.rs
@@ -435,6 +436,9 @@ crates/fno-agent/src/runtime/observer/mod.rs"
 # update_cli.rs reads only the plan frontmatter `size` (the doc->graph
 # linked-size flow on a plan relink); it never extracts a plan status, so
 # the shelling rule does not apply to it.
+# plans_path.rs reads a plan's own text, by its literal path or a same-name
+# fallback inside the project's plans folder; it never extracts a plan
+# status, so the shelling rule does not apply to it.
 # promise.rs reads only the plan frontmatter declarations the promise gate
 # is named by (`close_probes`, `expected_url_count`); it never extracts a
 # plan status, so the shelling rule does not apply to it.
