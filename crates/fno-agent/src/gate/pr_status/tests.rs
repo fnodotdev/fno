@@ -515,6 +515,111 @@ fn an_in_flight_rerun_reads_ready_false_even_before_the_merge_state_arrives() {
     assert_eq!(payload["verdict"].as_str(), Some("pending"));
 }
 
+/// A green, settled PR composer input: the one fixture both new next_action
+/// tests share, so each only has to vary the receipt.
+fn green_pr_inputs(receipt: Value) -> crate::pr_status::compose::ComposeInputs {
+    let pr_json = json!({
+        "number": 42,
+        "state": "OPEN",
+        "headRefOid": "deadbeefcafe0123456789abcdef012345678",
+        "statusCheckRollup": [
+            {"name": "ci-required", "workflow": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"},
+        ],
+    });
+    crate::pr_status::compose::ComposeInputs {
+        pr: "42".to_string(),
+        pr_json,
+        rerun_recovery: Value::Null,
+        branch_history: Value::Null,
+        optional_reviews: json!({
+            "optional_reviews": [],
+            "optional_reviews_unresolved": 0,
+            "optional_reviews_resolved_unchanged": 0,
+        }),
+        coverage_row: Value::Null,
+        hold_reason: Value::Null,
+        review_activity: Value::Null,
+        receipt,
+        github_merge_blockers: Value::Null,
+        merge_authority: Value::Null,
+        merge_execution: Value::Null,
+        failures: Value::Null,
+        review_lane: false,
+        platform_incident: Value::Null,
+        ci_tier_keeper: Value::Null,
+        ci_unmeasured: Value::Null,
+        runs_fingerprint: Value::Null,
+    }
+}
+
+/// Unknown is the one class no retry or operator fix answers: the
+/// instrument could not answer, never a verdict. next_action must not guess
+/// a fix for it - it names the reference Ship falls back to instead.
+#[test]
+fn next_action_names_the_reference_on_an_unknown_blocker() {
+    let inputs = green_pr_inputs(json!({
+        "outcome": "held",
+        "blockers": [{
+            "code": "review_coverage_unknown",
+            "class": "unknown",
+            "detail": "the coverage read panicked",
+        }],
+    }));
+    let (_, payload, _) = crate::pr_status::compose::compose_payload(&inputs);
+    assert_eq!(payload["ready"].as_bool(), Some(false));
+    assert_eq!(
+        payload["next_action"].as_str(),
+        Some("open skills/ship/references/check.md: the coverage read panicked")
+    );
+}
+
+/// Refused needs an operator action; retrying changes nothing. next_action
+/// names the fix directly, from the same detail the receipt already wrote.
+#[test]
+fn next_action_names_the_fix_on_a_refused_blocker() {
+    let inputs = green_pr_inputs(json!({
+        "outcome": "held",
+        "blockers": [{
+            "code": "docs_line_missing",
+            "class": "refused",
+            "detail": "PR body carries no Docs: line",
+        }],
+    }));
+    let (_, payload, _) = crate::pr_status::compose::compose_payload(&inputs);
+    assert_eq!(payload["ready"].as_bool(), Some(false));
+    assert_eq!(
+        payload["next_action"].as_str(),
+        Some("fix: PR body carries no Docs: line")
+    );
+}
+
+/// A clear receipt on a green, settled, non-terminal PR: next_action is the
+/// merge command itself, never prose - Ship runs it rather than reading it.
+#[test]
+fn next_action_is_the_merge_command_when_ready() {
+    let inputs = green_pr_inputs(json!({"outcome": "authorized", "blockers": []}));
+    let (_, payload, _) = crate::pr_status::compose::compose_payload(&inputs);
+    assert_eq!(payload["ready"].as_bool(), Some(true));
+    assert_eq!(payload["next_action"].as_str(), Some("fno do pr merge 42"));
+}
+
+/// A terminal PR's next_action says so directly, never a stale merge command
+/// or a blocker's own wording (the receipt still carries a `pr_terminal`
+/// blocker; next_action overrides it because there is nothing left to fix).
+#[test]
+fn next_action_names_none_on_a_terminal_pr() {
+    let mut inputs = green_pr_inputs(json!({
+        "outcome": "held",
+        "blockers": [{"code": "pr_terminal", "class": "held", "detail": "PR 42 is already merged; nothing to merge"}],
+    }));
+    inputs.pr_json["state"] = json!("MERGED");
+    let (_, payload, _) = crate::pr_status::compose::compose_payload(&inputs);
+    assert_eq!(
+        payload["next_action"].as_str(),
+        Some("none: PR 42 is already MERGED")
+    );
+}
+
 /// The refused read composes the error payload: exit 4, the reason field,
 /// the rate-limit class, and the one stderr line.
 #[test]
