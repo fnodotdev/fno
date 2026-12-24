@@ -1439,8 +1439,9 @@ jobs:
         run: |
           cargo build --release --manifest-path crates/fno/Cargo.toml --bin fno --target ${{ matrix.target.rust-target }}
           # A preview needs speed, not size: no LTO and no debug information
-          # here. release-app keeps both.
-          CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_DEBUG=0 cargo build --release --manifest-path crates/fno-app/Cargo.toml --bin fno-app --target ${{ matrix.target.rust-target }}
+          # here, and no strip, so a preview's crashes keep function names.
+          # release-app keeps all three.
+          CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=none cargo build --release --manifest-path crates/fno-app/Cargo.toml --bin fno-app --target ${{ matrix.target.rust-target }}
 
       - name: Stage the paint binaries (${{ matrix.target.name }})
         run: |
