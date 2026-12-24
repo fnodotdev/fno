@@ -132,10 +132,10 @@ A `Docs:` line naming a paired fno-web PR means that PR merges through the door 
 
 ### 3a. Read the receipt first
 
-Run `fno do pr status <PR#>` and read `next_action`: head, approval, checks, hold and the one next action, on one payload. Two cases load [check.md](check.md) in full instead of acting here. `next_action` names `skills/ship/references/check.md`: the unknown-blocker exception, where the command found no verdict. Or the receipt does not parse as JSON. Either case runs check.md's canonical review-polling flow. Every other case acts on `next_action` directly, in this context, with no further file load:
+Run `fno do pr status <PR#>` and read `next_action`: head, approval, checks, hold and the one next action, on one payload. Three cases load [check.md](check.md) in full instead of acting here. `next_action` names `skills/ship/references/check.md`: the unknown-blocker exception, where the command found no verdict. The receipt does not parse as JSON. Or `next_action` starts with `held: checks are red`: that line names work still owed, so the flow investigates it instead of only reporting it. Each case runs check.md's canonical review-polling flow. Every other case acts on `next_action` directly, in this context, with no further file load:
 
 - `next_action` is `fno do pr merge <N>` -> run it.
-- `next_action` starts with `held: ` -> report the named reason and stop. Nothing runs until it clears.
+- `next_action` starts with `held: ` (a person's hold, a freeze, or checks still pending) -> report the reason and stop. Nothing runs until it clears.
 - `next_action` starts with `fix: ` -> make that one named fix. Then re-run `fno do pr status` to confirm it cleared.
 - `next_action` starts with `none: ` -> report it. The PR is already terminal.
 
