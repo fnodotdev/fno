@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 use gpui::{px, Bounds, ListAlignment, ListState, Pixels};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
-use super::link::Layout;
-use super::window::{MainView, Root};
+use super::link::{Layout, Link};
+use super::window::{MailState, MainView, Root};
 use fno::chat_events::{ChatReadError, ChatTail};
 use fno::proto::chat_event::{ChatEvent, SessionKey};
 use fno::proto::{AgentRow, ProtoError};
@@ -34,6 +34,16 @@ pub const SUBMIT_SETTLE: Duration = Duration::from_millis(fno::app_api::CR_SETTL
 
 /// How long a stream may send nothing before the view says it is empty.
 pub const EMPTY_AFTER: Duration = Duration::from_secs(2);
+
+/// What a mail send that is refused or outrun by a chat switch falls back
+/// to: the same paste-then-Enter `deliver_feedback` takes directly.
+pub struct MailFallback {
+    pub pane: u64,
+    pub identity: String,
+    pub link: Link,
+    pub text: String,
+    pub harness: String,
+}
 
 /// What the stream thread hands the window.
 pub enum Msg {
@@ -195,6 +205,10 @@ pub struct Chat {
     pub field: Rc<field::FieldState>,
     /// Sent turns the transcript has not recorded yet.
     pub pending: Vec<String>,
+    /// The composer's last send through the mail door, shown beside it.
+    pub mail: Option<MailState>,
+    /// The paste fallback a `Sending` mail send replays once it is refused.
+    pub mail_fallback: Option<MailFallback>,
     pub next_request: u64,
     /// The composer's bounds at the last paint, where the IME window opens.
     pub composer: Rc<Cell<Bounds<Pixels>>>,
@@ -219,6 +233,8 @@ impl Default for Chat {
             draft: composer::Draft::default(),
             field: Rc::new(field::FieldState::default()),
             pending: Vec::new(),
+            mail: None,
+            mail_fallback: None,
             next_request: 1,
             composer: Rc::new(Cell::new(Bounds::default())),
             skills: Vec::new(),
@@ -248,6 +264,10 @@ impl Chat {
         self.sheet = None;
         self.pick = 0;
         self.pending.clear();
+        // A parked chat carries no partial send: a late reply for it is
+        // dropped by the session-id check in `on_hq`, never replayed here.
+        self.mail = None;
+        self.mail_fallback = None;
         self.opened_at = Instant::now();
         self.list.reset(self.conv.items.len());
     }

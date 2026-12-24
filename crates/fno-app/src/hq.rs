@@ -32,6 +32,10 @@ pub enum Reply {
     /// The composer's send verdict: the porcelain's own line, or why the
     /// send never left.
     Mailed { ok: bool, text: String },
+    /// The chat composer's mail-door send verdict for session `to`, echoed
+    /// back so a reply for a chat the window has since left is dropped
+    /// rather than applied to whatever chat now shows.
+    ChatMailed { to: String, ok: bool, text: String },
 }
 
 /// The machine the app runs on, then its first lead: who the composer's
@@ -43,8 +47,19 @@ pub fn owning_lead(fleet: Option<&fno::app_api::client::org_seats::Fleet>) -> Op
 
 enum Ask {
     Refresh,
-    Answer { id: String, pick: AnswerPick },
-    Mail { text: String },
+    Answer {
+        id: String,
+        pick: AnswerPick,
+    },
+    Mail {
+        text: String,
+    },
+    /// A chat composer send, addressed to its own session rather than the
+    /// owning lead.
+    ChatMail {
+        to: String,
+        text: String,
+    },
 }
 
 /// Read the fleet and the questions, and the backlog unless `backlog` is
@@ -169,6 +184,42 @@ impl Poller {
                                 }
                                 true
                             }
+                            Ok(Some(Ask::ChatMail { to, text })) => {
+                                let sent = fno::app_api::mail_door::send(
+                                    &to,
+                                    fno::app_api::mail_door::FROM_CHAT,
+                                    &text,
+                                )
+                                .await;
+                                let reply = match sent {
+                                    fno::app_api::mail_door::MailVerdict::Sent(receipt)
+                                    | fno::app_api::mail_door::MailVerdict::Queued(receipt) => {
+                                        Reply::ChatMailed {
+                                            to,
+                                            ok: true,
+                                            text: receipt,
+                                        }
+                                    }
+                                    fno::app_api::mail_door::MailVerdict::Unknown => {
+                                        Reply::ChatMailed {
+                                            to,
+                                            ok: false,
+                                            text: "Delivery outcome unknown.".into(),
+                                        }
+                                    }
+                                    fno::app_api::mail_door::MailVerdict::Refused(reason) => {
+                                        Reply::ChatMailed {
+                                            to,
+                                            ok: false,
+                                            text: reason,
+                                        }
+                                    }
+                                };
+                                if out.send(reply).is_err() {
+                                    return;
+                                }
+                                true
+                            }
                             // An inactive window reads nothing until it returns.
                             Err(_) => awake.load(Ordering::Relaxed),
                         };
@@ -214,5 +265,13 @@ impl Poller {
     /// receipt that never lands.
     pub fn mail(&self, text: String) -> bool {
         self.asks.send(Ask::Mail { text }).is_ok()
+    }
+
+    /// Route one chat composer send to session `to`'s own mailbox, off the
+    /// UI thread. The verdict comes back as [`Reply::ChatMailed`]. False
+    /// when the poll thread is gone: the caller falls back to the paste
+    /// path at once instead of waiting on a receipt that never lands.
+    pub fn mail_chat(&self, to: String, text: String) -> bool {
+        self.asks.send(Ask::ChatMail { to, text }).is_ok()
     }
 }

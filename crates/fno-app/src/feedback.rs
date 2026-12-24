@@ -4,7 +4,7 @@ use super::chat;
 use super::chat::composer::Attachment;
 use super::keys;
 use super::link::Link;
-use super::window::Root;
+use super::window::{MailState, Root};
 use fno::proto::{self, ClientMsg};
 use gpui::{ClipboardItem, Context};
 
@@ -70,10 +70,13 @@ impl Queue {
 /// The send path both the chat draft and the diff-comment batch run,
 /// extracted from the window so the two cannot drift.
 impl Root {
-    /// Send the draft as the TUI reply path does: a paste addressed to the
-    /// session's own pane, then Enter to that same pane once the harness has
-    /// taken it. Focus moving in between changes nothing. The draft leaves
-    /// the composer only after the pane resolved, so a refused send keeps it.
+    /// Send the draft through the mail door, addressed to the session's own
+    /// mailbox, so a turn lands with no live pane link. An attachment has
+    /// no mail form and keeps the direct paste-then-Enter path; a plain
+    /// text send keeps it too as the fallback a mail refusal, an unknown
+    /// outcome, or a dead poll thread replays at once. Focus moving in
+    /// between changes nothing. The draft leaves the composer only after
+    /// the pane resolved, so a refused send keeps it.
     pub(super) fn submit_chat(&mut self, cx: &mut Context<Self>) {
         if self.refuse_remote_action(cx) {
             return;
@@ -109,15 +112,37 @@ impl Root {
             }
         }
         let sent = text.clone();
-        self.deliver_feedback(
-            pane,
-            identity,
-            link,
-            text,
-            attachment,
-            key.harness.clone(),
-            cx,
-        );
+        let mailable = attachment.is_none() && !text.is_empty();
+        let mailed = mailable
+            && self
+                .poller
+                .as_ref()
+                .is_some_and(|poller| poller.mail_chat(key.session_id.clone(), text.clone()));
+        if mailed {
+            self.chat.mail = Some(MailState::Sending);
+            self.chat.mail_fallback = Some(chat::MailFallback {
+                pane,
+                identity,
+                link,
+                text,
+                harness: key.harness.clone(),
+            });
+        } else {
+            if mailable {
+                self.chat.mail = Some(MailState::Refused(
+                    "no poll thread: pasted instead (fallback)".into(),
+                ));
+            }
+            self.deliver_feedback(
+                pane,
+                identity,
+                link,
+                text,
+                attachment,
+                key.harness.clone(),
+                cx,
+            );
+        }
         if !sent.is_empty() {
             self.chat.pending.push(sent);
         }

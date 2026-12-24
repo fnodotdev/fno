@@ -17,7 +17,7 @@ use super::{Closed, EMPTY_AFTER};
 use crate::find;
 use crate::palette::Palette;
 use crate::ui::{self, Role};
-use crate::window::{Action, MainView, Root};
+use crate::window::{Action, MailState, MainView, Root};
 use fno::app_api::client::agent_lattice_state;
 use fno::app_api::client::card_line::card_facts;
 use fno::app_api::lattice::{lattice_glyph, status_long};
@@ -1021,6 +1021,17 @@ fn send_button(root: &Root, p: Palette, cx: &mut Context<Root>) -> Stateful<Div>
         })
 }
 
+/// The composer's last send: through the mail door, or the paste fallback
+/// it replayed when mail was refused, unknown, or had no poll thread.
+fn mail_state_line(root: &Root, p: Palette) -> Option<Div> {
+    let (text, color) = match root.chat.mail.as_ref()? {
+        MailState::Sending => ("sending".to_string(), p.muted),
+        MailState::Sent(v) => (v.clone(), p.ok),
+        MailState::Refused(v) => (v.clone(), p.error),
+    };
+    Some(div().child(ui::text(text, Role::Meta, &p).text_color(rgb(color))))
+}
+
 fn attachment_chips(root: &Root, mut bar: Stateful<Div>, cx: &mut Context<Root>) -> Stateful<Div> {
     let p = root.palette;
     let mut chips = div()
@@ -1151,6 +1162,9 @@ fn local_composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Optio
         .rounded(px(8.0))
         .bg(rgb(p.raised));
     bar = attachment_chips(root, bar, cx);
+    if let Some(line) = mail_state_line(root, p) {
+        bar = bar.child(line);
+    }
     if let Some(pop) = root.chat.skill_view().and_then(|v| {
         crate::launch::skill_popover(
             v,
