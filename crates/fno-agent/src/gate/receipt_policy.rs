@@ -12,7 +12,6 @@
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// The default base for patch identity: `origin/main`, the Python module
 /// constant.
@@ -341,9 +340,8 @@ fn patch_identity(cwd: &Path, sha: &str, base_ref: &str) -> Option<Vec<String>> 
         return None;
     }
     let log = git_out(cwd, &["log", "--no-merges", "-p", &format!("{mb}..{sha}")])?;
-    let mut child = Command::new("git")
+    let mut child = fno_proto::git::git_in(cwd)
         .args(["patch-id", "--verbatim"])
-        .current_dir(cwd)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -376,9 +374,8 @@ fn patch_identity(cwd: &Path, sha: &str, base_ref: &str) -> Option<Vec<String>> 
 }
 
 fn git_out(cwd: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
+    let out = fno_proto::git::git_in(cwd)
         .args(args)
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {

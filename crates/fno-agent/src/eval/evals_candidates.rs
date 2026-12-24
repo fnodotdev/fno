@@ -154,10 +154,8 @@ fn read_plan_labels(rows: &Path, out: &mut Vec<Candidate>) {
 }
 
 pub(crate) fn read_reverts(repo: &Path, out: &mut Vec<Candidate>) {
-    let mut cmd = std::process::Command::new("git");
-    cmd.arg("-C")
-        .arg(repo)
-        .args(["log", "--no-merges", "--grep=^Revert", "--format=%H %s"]);
+    let mut cmd = fno_proto::git::git_at(repo);
+    cmd.args(["log", "--no-merges", "--grep=^Revert", "--format=%H %s"]);
     let Ok(output) = crate::bounded_cmd::output_with_timeout_result(cmd, 30) else {
         return;
     };
@@ -187,8 +185,8 @@ pub(crate) fn is_test_file(path: &str) -> bool {
 /// First-parent `fix` commits that touch a separate test file and a source
 /// file. The diff against the first parent is the whole fix.
 fn read_fix_commits(repo: &Path, out: &mut Vec<Candidate>) {
-    let mut cmd = std::process::Command::new("git");
-    cmd.arg("-C").arg(repo).args([
+    let mut cmd = fno_proto::git::git_at(repo);
+    cmd.args([
         "log",
         "--first-parent",
         "-n",
@@ -225,10 +223,8 @@ fn read_fix_commits(repo: &Path, out: &mut Vec<Candidate>) {
 /// node id -> plan commits that name a cause, read from the plans repo.
 fn caused_commits(plans: &Path) -> BTreeMap<String, u32> {
     let mut counts = BTreeMap::new();
-    let mut cmd = std::process::Command::new("git");
-    cmd.arg("-C")
-        .arg(plans)
-        .args(["log", "--format=%s", "--", "."]);
+    let mut cmd = fno_proto::git::git_at(plans);
+    cmd.args(["log", "--format=%s", "--", "."]);
     let Ok(output) = crate::bounded_cmd::output_with_timeout_result(cmd, 30) else {
         return counts;
     };

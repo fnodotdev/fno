@@ -258,8 +258,8 @@ fn head_reading(cwd: Option<&str>, now: &str) -> Reading {
     let Some(cwd) = cwd.filter(|c| Path::new(c).is_dir()) else {
         return Reading::unmeasured("the session cwd no longer exists");
     };
-    match std::process::Command::new("git")
-        .args(["-C", cwd, "rev-parse", "HEAD"])
+    match fno_proto::git::git_at(cwd)
+        .args(["rev-parse", "HEAD"])
         .output_bounded(LOCAL_SECS)
     {
         Ok(out) if out.status.success() => Reading::with_basis(

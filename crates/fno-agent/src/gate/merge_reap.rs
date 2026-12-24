@@ -569,17 +569,16 @@ fn remove_tree(worktree: &str, repo_root: &str) -> bool {
     // unreadable resolution leaves behind.
     let _ = crate::cargo_build_dirs::remove_for(std::path::Path::new(worktree));
     crate::worktree::init_lock::release_stale(worktree);
-    let removed = std::process::Command::new("git")
-        .current_dir(worktree)
+    let removed = fno_proto::git::git_in(worktree)
         .args(["worktree", "remove", "--force", worktree])
         .status()
         .map(|status| status.success())
         .unwrap_or(false);
     if removed {
-        let _ = std::process::Command::new("git")
-            .current_dir(repo_root)
+        fno_proto::git::git_in(repo_root)
             .args(["worktree", "prune"])
-            .status();
+            .status()
+            .ok();
     }
     removed
 }

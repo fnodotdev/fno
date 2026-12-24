@@ -330,9 +330,7 @@ fn write_pin(dir: &std::path::Path, theme: &str) -> std::io::Result<()> {
 fn seed_repo(dir: &std::path::Path) {
     let git = |args: &[&str]| {
         fno::process_admission::std_output(
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(dir)
+            fno_proto::git::git_at(dir)
                 .args(["-c", "commit.gpgsign=false", "-c", "user.name=demo"])
                 .args(["-c", "user.email=demo@example.invalid"])
                 .args(args)

@@ -304,9 +304,8 @@ pub(crate) fn why_text_refusal(label: &str, why: &str) -> Option<String> {
 /// worktree, else the cwd. A backlog node outlives the worktree it was
 /// filed from.
 pub(crate) fn repo_root(cwd: &Path) -> String {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(cwd)
         .args(["worktree", "list", "--porcelain"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS);
     if let Ok(out) = out {
         if out.status.success() {

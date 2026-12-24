@@ -175,8 +175,8 @@ pub fn adoption_proven(pr: Option<&PrFact>, branch: Option<&str>) -> bool {
 
 /// The branch checked out in `cwd` when it is a linked worktree, else None.
 fn linked_branch(cwd: &Path) -> Option<String> {
-    let mut cmd = std::process::Command::new("git");
-    cmd.current_dir(cwd).args([
+    let mut cmd = fno_proto::git::git_in(cwd);
+    cmd.args([
         "rev-parse",
         "--git-dir",
         "--git-common-dir",

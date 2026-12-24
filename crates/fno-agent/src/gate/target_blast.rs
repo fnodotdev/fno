@@ -249,10 +249,10 @@ pub(crate) fn control_plane_scope_path() -> Option<PathBuf> {
             roots.push(PathBuf::from(root.trim()));
         }
     }
-    if let Ok(out) = std::process::Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .current_dir(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
-        .output_bounded(LOCAL_SECS)
+    if let Ok(out) =
+        fno_proto::git::git_in(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+            .args(["rev-parse", "--show-toplevel"])
+            .output_bounded(LOCAL_SECS)
     {
         if out.status.success() {
             let root = String::from_utf8_lossy(&out.stdout).trim().to_string();

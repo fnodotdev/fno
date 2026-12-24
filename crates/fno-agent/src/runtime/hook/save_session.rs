@@ -192,9 +192,8 @@ fn first_model(transcript: &str) -> String {
 }
 
 fn git_branch(cwd: &str) -> String {
-    let mut cmd = std::process::Command::new("git");
-    cmd.args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .current_dir(cwd);
+    let mut cmd = fno_proto::git::git_in(cwd);
+    cmd.args(["rev-parse", "--abbrev-ref", "HEAD"]);
     crate::bounded_cmd::output_with_timeout(cmd, 5)
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())

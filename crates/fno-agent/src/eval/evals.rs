@@ -742,9 +742,8 @@ pub(crate) fn canonical_repo_root() -> std::path::PathBuf {
         }
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let main_root = std::process::Command::new("git")
+    let main_root = fno_proto::git::git_in(&cwd)
         .args(["worktree", "list", "--porcelain"])
-        .current_dir(&cwd)
         .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|o| o.status.success())

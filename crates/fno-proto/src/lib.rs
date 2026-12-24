@@ -57,6 +57,8 @@ pub mod feed;
 /// defaults) both binaries share. std-only, so it needs no feature.
 pub mod homes;
 
+pub mod git;
+
 /// The one runtime-lane resolver (image to exec plus the nested lane argv), std-only,
 /// shared by `fno-agent` and the `fno` contract build.
 pub mod lane;

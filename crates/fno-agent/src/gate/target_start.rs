@@ -622,9 +622,7 @@ fn stage_timeout_exit(step: &str, extra: &str) -> ! {
 
 /// `git -C <cwd> <args>` stdout, trimmed, or None (the `_git_out` twin).
 fn git_out(cwd: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
+    let out = fno_proto::git::git_at(cwd)
         .args(args)
         .output_bounded(LOCAL_SECS)
         .ok()?;
@@ -773,8 +771,8 @@ fn refresh_remote(cwd: &Path, remote: &str) -> (bool, String) {
             return (false, TIMED_OUT.to_string());
         }
     }
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(cwd).args(["fetch", "--quiet", remote]);
+    let mut cmd = fno_proto::git::git_at(cwd);
+    cmd.args(["fetch", "--quiet", remote]);
     let out = crate::bounded_cmd::output_with_timeout_result(cmd, REMOTE_FETCH_BUDGET_S);
     match out {
         Err(e) => (false, e.to_string()),
@@ -2681,9 +2679,7 @@ fn prepare_codex_native_branch(cwd: &Path, node: &str) -> Result<String, Fail> {
              expected detached HEAD or {branch}."
         )));
     }
-    let dirty = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
+    let dirty = fno_proto::git::git_at(cwd)
         .args(["status", "--porcelain"])
         .output_bounded(LOCAL_SECS);
     match dirty {
@@ -2703,10 +2699,10 @@ fn prepare_codex_native_branch(cwd: &Path, node: &str) -> Result<String, Fail> {
              to claim an arbitrary branch."
         )));
     }
-    let switched = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
-        .args(["switch", "-c", &branch, &base])
+    let switched = fno_proto::git::git_at(cwd)
+        // --quiet: the list of local changes would read the new tree under
+        // settings that were made for the old one.
+        .args(["switch", "--quiet", "-c", &branch, &base])
         .output_bounded(LOCAL_SECS);
     match switched {
         Ok(o) if o.status.success() => {}

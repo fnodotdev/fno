@@ -972,9 +972,7 @@ pub fn worktree_toplevel(cwd: &Path) -> Option<PathBuf> {
             RepoProbe::Unsure => {}
         }
     }
-    std::process::Command::new("git")
-        .arg("-C")
-        .arg(cwd)
+    fno_proto::git::git_at(cwd)
         .args(["rev-parse", "--show-toplevel"])
         .output_bounded(LOCAL_SECS)
         .ok()
@@ -990,10 +988,8 @@ fn canonical_repo_root_uncached(cwd: &Path) -> Option<PathBuf> {
     if let Some(answer) = canonical_root_from_markers(cwd) {
         return answer;
     }
-    let mut cmd = std::process::Command::new("git");
-    cmd.arg("-C")
-        .arg(cwd)
-        .args(["worktree", "list", "--porcelain"]);
+    let mut cmd = fno_proto::git::git_at(cwd);
+    cmd.args(["worktree", "list", "--porcelain"]);
     let out = crate::bounded_cmd::output_with_timeout(cmd, 30)?;
     if !out.status.success() {
         return None;

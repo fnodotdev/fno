@@ -21,7 +21,6 @@
 
 use crate::backlog::row_facts::RowFacts;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::SystemTime;
 
 use crate::bounded_cmd::output_with_timeout;
@@ -117,8 +116,8 @@ fn path_of(entry: &str) -> &str {
 }
 
 fn git_out(cwd: &Path, args: &[&str]) -> Option<std::process::Output> {
-    let mut cmd = Command::new("git");
-    cmd.current_dir(cwd).args(args);
+    let mut cmd = fno_proto::git::git_in(cwd);
+    cmd.args(args);
     output_with_timeout(cmd, GIT_TIMEOUT_SECS)
 }
 
@@ -695,7 +694,7 @@ pub(crate) fn reapable_opts_with(
     }
     let porcelain = String::from_utf8_lossy(&out.stdout).to_string();
 
-    // Resolved once, on demand: a clean tree still costs one `git status`
+    // Resolved once, on demand: a tree with work in it costs one `git status`
     // and nothing else. The discount is shared with the arm's untracked
     // count so the receipt and the salvage pass cannot disagree.
     let canonical = std::cell::OnceCell::new();
@@ -708,6 +707,16 @@ pub(crate) fn reapable_opts_with(
     };
 
     let verdict = classify(&porcelain, Some(&discount));
+    if verdict.reapable || done_node {
+        // `git status` does not say whether a nested repository holds work.
+        let Some(nested) = fno_proto::git::nested_repos(target, None) else {
+            return Verdict::block("probe-failed", "git-error: the index was not read");
+        };
+        if let Some(repo) = nested.first() {
+            let detail = format!("a repository is checked out at {}", repo.display());
+            return Verdict::block("nested-repo", detail);
+        }
+    }
     // Cheapest reads first: an aged tree pays one stat and no git subprocess.
     if !allow_unborn
         && verdict.reapable

@@ -158,8 +158,8 @@ pub fn add_project(path: &str) -> Result<ConfigProject, AddProjectError> {
 }
 
 fn toplevel(path: &str) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .args(["-C", path, "rev-parse", "--show-toplevel"])
+    let out = fno_proto::git::git_at(path)
+        .args(["rev-parse", "--show-toplevel"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())

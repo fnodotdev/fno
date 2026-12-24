@@ -456,10 +456,8 @@ fn bind_target(a: &Args) -> Res<Option<Target>> {
     let worktree = super::ops::receipt_worktree(&receipt).ok_or_else(|| {
         format!("fno do target start {node} printed no worktree= line; the sandbox binds nothing")
     })?;
-    let mut g = std::process::Command::new("git");
-    g.arg("-C")
-        .arg(&worktree)
-        .args(["rev-parse", "--abbrev-ref", "HEAD"]);
+    let mut g = fno_proto::git::git_at(&worktree);
+    g.args(["rev-parse", "--abbrev-ref", "HEAD"]);
     let branch = crate::bounded_cmd::output_with_timeout_result(g, 60)
         .ok()
         .filter(|o| o.status.success())
@@ -819,8 +817,8 @@ fn dirs_home() -> Option<PathBuf> {
 /// clean export folder, never the worktree.
 fn devcontainer_image(engine: &Engine, cwd: &Path) -> Res<String> {
     let git = |args: &[&str]| -> Res<String> {
-        let mut c = std::process::Command::new("git");
-        c.arg("-C").arg(cwd).args(args);
+        let mut c = fno_proto::git::git_at(cwd);
+        c.args(args);
         match crate::bounded_cmd::output_with_timeout_result(c, 120) {
             Ok(o) if o.status.success() => {
                 Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())

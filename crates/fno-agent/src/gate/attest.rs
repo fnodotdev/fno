@@ -440,9 +440,8 @@ fn retract_emit(
         return 1;
     }
     let (session_id, harness) = manifest_identity(cwd);
-    let branch = std::process::Command::new("git")
+    let branch = fno_proto::git::git_in(cwd)
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|o| o.status.success())
