@@ -449,54 +449,57 @@ fn cache_folder() -> (PathBuf, PathBuf) {
     (base, dir)
 }
 
+#[derive(serde::Deserialize)]
+struct PluginManifest {
+    name: String,
+}
+
 /// True when every version in a plugin cache folder is the fno plugin.
 fn is_fno_plugin(dir: &Path) -> bool {
     let versions = names_in(dir);
     !versions.is_empty()
         && versions.iter().all(|version| {
             let manifest = dir.join(version).join(".claude-plugin/plugin.json");
-            serde_json::from_str::<Value>(&read(&manifest))
-                .is_ok_and(|doc| doc.get("name").and_then(Value::as_str) == Some("fno"))
+            serde_json::from_str::<PluginManifest>(&read(&manifest)).is_ok_and(|m| m.name == "fno")
         })
 }
 
-fn remove_plugin_cache(base: &Path, id: &str, list: &Path, dir: &Path) -> Result<String, String> {
+fn remove_plugin_cache(base: &Path, id: &str, list: &Path, dir: &Path) -> std::io::Result<()> {
     if !dir.exists() {
-        return Ok("already gone".into());
+        return Ok(());
     }
     if read(list).contains(&format!("\"{id}\"")) {
-        return Err(format!("{id} is still installed; left {}", dir.display()));
+        return Err(invalid(format!("{id} is still installed; left it")));
     }
     if !inside(base, dir) || !is_fno_plugin(dir) {
-        return Err(format!(
+        return Err(invalid(format!(
             "{} is not fno's own folder; left it",
             dir.display()
-        ));
+        )));
     }
-    std::fs::remove_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::remove_dir_all(dir)?;
     // The marketplace's folder goes only when no other plugin is in it.
     if let Some(parent) = dir.parent() {
         let _ = std::fs::remove_dir(parent);
     }
-    Ok("removed".into())
+    Ok(())
 }
 
-fn remove_cache(base: &Path, dir: &Path) -> Result<String, String> {
+fn remove_cache(base: &Path, dir: &Path) -> std::io::Result<()> {
     for name in own_cache_names(dir) {
         let path = dir.join(name);
         if !inside(base, &path) {
-            return Err(format!("{} is a link; left it", path.display()));
+            return Err(invalid(format!("{} is a link; left it", path.display())));
         }
         if path.is_dir() {
-            std::fs::remove_dir_all(&path)
+            std::fs::remove_dir_all(&path)?;
         } else {
-            std::fs::remove_file(&path)
+            std::fs::remove_file(&path)?;
         }
-        .map_err(|e| format!("{}: {e}", path.display()))?;
     }
     // Fails when something else is in the folder; the leftover list names it.
     let _ = std::fs::remove_dir(dir);
-    Ok("removed".into())
+    Ok(())
 }
 
 /// Is this label loaded? A bootout returns before launchd has settled.
@@ -1154,8 +1157,12 @@ fn execute(action: &Action) -> Result<String, String> {
             id,
             list,
             dir,
-        } => remove_plugin_cache(base, id, list, dir),
-        Action::RemoveCache { base, dir } => remove_cache(base, dir),
+        } => remove_plugin_cache(base, id, list, dir)
+            .map(|()| "removed".into())
+            .map_err(|e| format!("{}: {e}", dir.display())),
+        Action::RemoveCache { base, dir } => remove_cache(base, dir)
+            .map(|()| "removed".into())
+            .map_err(|e| format!("{}: {e}", dir.display())),
         Action::StopDaemon(pids) => stop_daemon(pids),
         Action::KillMux => {
             match crate::mux_cli::kill_selector(crate::mux_cli::kill_policy::Selector::All, false) {
