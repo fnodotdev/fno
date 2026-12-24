@@ -367,6 +367,7 @@ pub fn run(opts: Options) -> i32 {
             hosts: shot.hosts,
             update: shot.update,
             keys: shot.keys,
+            mail: shot.mail,
         });
     }
     run_window(opts)
