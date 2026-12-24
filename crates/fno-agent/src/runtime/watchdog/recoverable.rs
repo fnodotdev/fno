@@ -689,7 +689,7 @@ record); the rollout stays unadopted"
     }
 }
 
-/// [`apply_recoverable`] against an explicit registry, with the tick budget.
+/// [`apply_recoverable`] against an explicit registry, with the pass's adoption cap.
 /// `should_apply` answering false defers every remaining candidate.
 pub fn apply_recoverable_with(
     scan: &Scan,
@@ -716,7 +716,7 @@ pub fn apply_recoverable_with(
                 results.push(json!({
                     "session_id": remaining.session_id,
                     "outcome": "deferred",
-                    "detail": "tick budget spent; retry on the next tick",
+                    "detail": "the adoption cap for this pass is spent; retry on the next pass",
                 }));
             }
             break;
