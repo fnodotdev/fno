@@ -973,6 +973,8 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
         typed_roots: Vec::new(),
         had_profile,
     };
+    revived.replace(Vec::new());
+    save("thread-plain", none.clone());
     let plain = last_rollout_turn("thread-plain").await;
     assert!(plain.lost_profile(Some(&row(true))));
     assert!(!plain.lost_profile(Some(&row(false))) && !plain.lost_profile(None));
