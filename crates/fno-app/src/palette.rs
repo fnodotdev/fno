@@ -252,6 +252,25 @@ impl Palette {
         }
     }
 
+    /// The palette for text laid on a glow of `tint` that covers `peak` of the
+    /// ground at its brightest: every text level reads 4.5:1 there.
+    pub fn on_glow(&self, tint: u32, peak: f32) -> Palette {
+        let ground = mix(self.bg, tint, peak);
+        // The ink itself can fall short on a glow of its own color; then the
+        // far end of the scale carries the text.
+        let end = [self.fg, 0xffffff, 0x000000]
+            .into_iter()
+            .find(|c| contrast(*c, ground) >= 4.5)
+            .unwrap_or(self.fg);
+        let lift = |c: u32| mix_to_contrast(c, end, ground, 4.5);
+        Palette {
+            fg: lift(self.fg),
+            muted: lift(self.muted),
+            faint: lift(self.faint),
+            ..*self
+        }
+    }
+
     /// The fill of the You bubble: `raised`, or the ink under a theme that
     /// inverts it. Text on it takes [`Palette::on_you`].
     pub fn you_fill(&self) -> u32 {
@@ -381,6 +400,13 @@ mod tests {
                 c >= 1.2,
                 "{name}: the needs fill steps only {c:.2}:1 off the ground"
             );
+            for (tint, peak) in [(p.fg, 0.34), (p.ok, 0.50)] {
+                let (on, ground) = (p.on_glow(tint, peak), mix(p.bg, tint, peak));
+                for (label, c) in [("fg", on.fg), ("muted", on.muted), ("faint", on.faint)] {
+                    let c = contrast(c, ground);
+                    assert!(c >= 4.5, "{name}: {label} on a glow is {c:.2}:1");
+                }
+            }
             for s in surfaces {
                 let muted_c = contrast(p.muted, s);
                 assert!(muted_c >= 4.5, "{name}: muted on {s:06x} is {muted_c:.2}:1");

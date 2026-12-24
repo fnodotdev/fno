@@ -76,10 +76,6 @@ pub enum MainView {
 pub enum Action {
     Send(Command),
     Notice(String),
-    Answer {
-        id: String,
-        option: u32,
-    },
     /// Open the answer sheet on one question.
     OpenAnswer(String),
     /// Close the answer sheet without answering.
@@ -90,6 +86,8 @@ pub enum Action {
     /// picked choice.
     SubmitAnswer,
     Show(MainView),
+    /// A click on an HQ page.
+    Hq(super::hq_page::Act),
     /// Open the inline field that names a new workspace.
     NewWorkspace,
     /// Open one workspace's context menu (a right-click on its header).
@@ -168,7 +166,7 @@ fn click_id(action: &Action) -> &'static str {
     match action {
         Action::Send(_) => "send_command",
         Action::Notice(_) => "notice",
-        Action::Answer { .. } => "answer",
+        Action::Hq(_) => "hq_page",
         Action::OpenAnswer(_) => "open_answer",
         Action::CloseAnswer => "close_answer",
         Action::PickAnswer(_) => "pick_answer",
@@ -318,6 +316,8 @@ pub struct Root {
     /// The content size (rows, cols) last sent to the server.
     sent_size: (u16, u16),
     pub(super) board: Board,
+    /// What the HQ pages remember: the page, the open agent, the open item.
+    pub(super) hq: super::hq_page::State,
     pub(super) poller: Option<Poller>,
     /// The terminal area's bounds at the last paint, for mouse hit tests.
     area: Rc<Cell<Bounds<Pixels>>>,
@@ -342,8 +342,6 @@ pub struct Root {
     pub(super) group_by: GroupBy,
     /// The pane widths the user dragged; the constants are the defaults.
     pub(super) left_w: f32,
-    pub(super) board_next_w: f32,
-    pub(super) board_feed_w: f32,
     /// The inline workspace-name field: it names a new workspace, or
     /// renames the workspace it carries.
     pub(super) squad_field: Option<SquadField>,
@@ -523,25 +521,12 @@ impl Root {
         folds: HashSet<String>,
         group_by: GroupBy,
         left_w: Option<f32>,
-        board_next_w: Option<f32>,
-        board_feed_w: Option<f32>,
         metrics: Metrics,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         Self::new_with_link(
-            session,
-            main,
-            pinned,
-            folds,
-            group_by,
-            left_w,
-            board_next_w,
-            board_feed_w,
-            metrics,
-            None,
-            window,
-            cx,
+            session, main, pinned, folds, group_by, left_w, metrics, None, window, cx,
         )
     }
 
@@ -555,8 +540,6 @@ impl Root {
         folds: HashSet<String>,
         group_by: GroupBy,
         left_w: Option<f32>,
-        board_next_w: Option<f32>,
-        board_feed_w: Option<f32>,
         metrics: Metrics,
         prewarmed: Option<super::link::WarmedLink>,
         window: &mut Window,
@@ -570,8 +553,6 @@ impl Root {
             folds,
             group_by,
             left_w,
-            board_next_w,
-            board_feed_w,
             metrics,
             window,
             cx,
@@ -592,8 +573,6 @@ impl Root {
         folds: HashSet<String>,
         group_by: GroupBy,
         left_w: Option<f32>,
-        board_next_w: Option<f32>,
-        board_feed_w: Option<f32>,
         metrics: Metrics,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -601,8 +580,6 @@ impl Root {
         // A drag from an earlier run resumes where it left off; the
         // constants stand in when the state file carries no widths.
         let left_w = left_w.unwrap_or(pane_seam::default_width(pane_seam::SeamKind::LeftPane));
-        let board_next_w = board_next_w.unwrap_or(orchestration::NEXT_W);
-        let board_feed_w = board_feed_w.unwrap_or(orchestration::QUESTIONS_W);
         let prelude = window_prelude(left_w, &metrics, window);
         Root {
             main,
@@ -626,6 +603,7 @@ impl Root {
             focus: cx.focus_handle(),
             sent_size: prelude.sent_size,
             board: Board::default(),
+            hq: Default::default(),
             poller: None,
             area: Rc::new(Cell::new(Bounds::default())),
             drag: None,
@@ -639,8 +617,6 @@ impl Root {
             folds,
             group_by,
             left_w,
-            board_next_w,
-            board_feed_w,
             squad_field: None,
             workspace_menu: None,
             workspace_confirm: None,
@@ -899,7 +875,7 @@ impl Root {
     /// The board poll: fleet, questions and seats arrive here.
     fn start_board_poll(&mut self, cx: &mut Context<Self>) {
         Self::start_usage_poll(cx);
-        match Poller::start() {
+        match Poller::start(self.hq.gate(self.main)) {
             Ok((poller, mut rx)) => {
                 self.poller = Some(poller);
                 self._hq = Some(cx.spawn(async move |this, cx| {
@@ -1316,26 +1292,11 @@ impl Root {
                 // terminal keep their view and follow the new focus.
                 if self.main == MainView::Orchestration {
                     self.main = MainView::Chat;
+                    self.hq.shown(self.main);
                 }
                 self.send(ClientMsg::Command(cmd));
             }
             Action::Notice(text) => self.say(text, cx),
-            Action::Answer { id, option } => match &self.poller {
-                // A row already sent or answered takes no second click; a
-                // refused one takes a retry.
-                Some(_) if answer::in_flight_or_done(self.answers.get(&id)) => {}
-                Some(poller) => {
-                    if poller.answer(
-                        id.clone(),
-                        fno::needs_overlay::AnswerPick::Option(option, None),
-                    ) {
-                        self.answers.insert(id, AnswerState::Sending(option));
-                    } else {
-                        self.say("the board poll stopped: cannot answer".into(), cx);
-                    }
-                }
-                None => self.say("no board poll: cannot answer".into(), cx),
-            },
             Action::OpenAnswer(id) => {
                 // The sheet answers what the toast announced.
                 if self.question_toast.as_ref().is_some_and(|(t, _)| *t == id) {
@@ -1352,6 +1313,7 @@ impl Root {
             }
             Action::SubmitAnswer => answer::submit(self, cx),
             Action::Show(view) => self.show(view, cx),
+            Action::Hq(act) => super::hq_page::act(self, act, cx),
             Action::NewWorkspace
             | Action::ToggleWorkspace(_)
             | Action::ToggleElsewhere
@@ -1694,6 +1656,7 @@ impl Root {
 
     pub(super) fn show(&mut self, view: MainView, cx: &mut Context<Self>) {
         self.main = view;
+        self.hq.shown(view);
         if view == MainView::Mods {
             self.ext.read();
         }
@@ -3716,7 +3679,8 @@ impl Root {
             return;
         };
         // The open answer sheet takes the paste into its draft.
-        if let Some(s) = self.answer.as_mut() {
+        let sheet = answer::takes_keys(self);
+        if let Some(s) = self.answer.as_mut().filter(|_| sheet) {
             s.draft.replace_selection(&text);
             cx.notify();
             return;
@@ -3853,8 +3817,6 @@ impl Root {
     fn set_pane_width(&mut self, kind: pane_seam::SeamKind, w: f32) {
         match kind {
             pane_seam::SeamKind::LeftPane => self.left_w = w,
-            pane_seam::SeamKind::BoardNext => self.board_next_w = w,
-            pane_seam::SeamKind::BoardFeed => self.board_feed_w = w,
         }
     }
 
@@ -3896,8 +3858,6 @@ impl Root {
         }
         let start_w = match kind {
             pane_seam::SeamKind::LeftPane => self.left_w,
-            pane_seam::SeamKind::BoardNext => self.board_next_w,
-            pane_seam::SeamKind::BoardFeed => self.board_feed_w,
         };
         self.edge_drag = Some(pane_seam::EdgeDrag {
             kind,
@@ -4633,7 +4593,7 @@ impl Root {
                 .as_ref()
                 .map(|s| pr_sheet::render(s, self, cx)),
         )
-        .when(self.answer.is_some(), |d| d.child(answer::render(self, cx)))
+        .when(answer::covers(self), |d| d.child(answer::render(self, cx)))
         .when(self.goto.is_some(), |d| d.child(goto::render(self, cx)))
         .children(self.row_menu.as_ref().map(|m| m.view(self, cx)))
         .children(
@@ -4715,8 +4675,6 @@ pub fn run(
         // The widths a previous run dragged; the constants stand in when the
         // state file carries none.
         let left_w = restored.as_ref().and_then(|s| s.left_w);
-        let board_next_w = restored.as_ref().and_then(|s| s.board_next_w);
-        let board_feed_w = restored.as_ref().and_then(|s| s.board_feed_w);
         // Where the exit paths write; a HOME-less environment saves nothing.
         let state_path = super::app_state::state_path();
         let first_run = restored.is_none();
@@ -4758,8 +4716,6 @@ pub fn run(
                         folds.clone(),
                         group_by,
                         left_w,
-                        board_next_w,
-                        board_feed_w,
                         metrics,
                         window,
                         cx,
@@ -4772,8 +4728,6 @@ pub fn run(
                         folds,
                         group_by,
                         left_w: root.left_w,
-                        board_next_w: root.board_next_w,
-                        board_feed_w: root.board_feed_w,
                         chat_key: pinned,
                         right,
                         path: state_path,
@@ -4889,8 +4843,6 @@ pub(super) fn root_for_shot(
             pinned,
             HashSet::new(),
             GroupBy::Workspaces,
-            None,
-            None,
             None,
             metrics,
             warmed,

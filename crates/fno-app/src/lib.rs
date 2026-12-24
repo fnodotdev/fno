@@ -16,6 +16,7 @@ mod goto;
 mod grid;
 mod hosts;
 mod hq;
+mod hq_page;
 mod inbox;
 pub mod keys;
 pub(crate) mod launch;

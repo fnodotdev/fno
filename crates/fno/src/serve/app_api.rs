@@ -28,7 +28,7 @@ pub mod client {
         pub use crate::client::header_band::section_rollup;
     }
     pub mod org_seats {
-        pub use crate::client::org_seats::{read_fleet, Fleet, Lead, Machine};
+        pub use crate::client::org_seats::{read_fleet, Fleet, Lead, Machine, Seat, Work, NO_LEAD};
     }
     pub mod remote_hosts {
         pub use crate::client::remote_hosts::door::{
@@ -91,5 +91,9 @@ pub mod chat_events {
 }
 
 pub mod web_hq {
-    pub use crate::web_hq::{Board, OpenQuestion};
+    pub use crate::web_hq::{Board, Count, Figures, OpenQuestion, WorkRow};
+}
+
+pub mod token_totals {
+    pub use fno_agent::token_totals::{advance, lower_this_thread, TokenTotals, TotalsError};
 }
