@@ -1751,7 +1751,9 @@ fn apply_claim_in_place(
         None
     };
 
-    spec.scope.stage(&mut es[idx]);
+    if let Some(row) = es.get_mut(idx) {
+        spec.scope.stage(row);
+    }
     let Some(obj) = es[idx].as_object_mut() else {
         return;
     };
