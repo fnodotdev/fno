@@ -4173,14 +4173,11 @@ console.log("backlog page helpers: 25 cases ok");
             async move { raw_request(addr, &head, body).await }
         };
         let stub_log = std::env::temp_dir().join("fno-hq-mine-do-stub-log");
-        let stub = std::env::temp_dir().join("fno-hq-mine-do-stub.sh");
-        std::fs::write(
-            &stub,
-            format!("#!/bin/sh\necho \"$@\" >> {}\nexit 0\n", stub_log.display()),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let stub = crate::write_exec_stub(
+            &std::env::temp_dir(),
+            "fno-hq-mine-do-stub.sh",
+            &format!("#!/bin/sh\necho \"$@\" >> {}\nexit 0\n", stub_log.display()),
+        );
         let _ = std::fs::remove_file(&stub_log);
         let mut st = answer_state(true, None);
         st.hq.first.set(()).unwrap();

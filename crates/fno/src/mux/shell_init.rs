@@ -145,14 +145,7 @@ mod tests {
     fn the_shell_init_hook_themes_a_hand_typed_claude() {
         let scratch = std::env::temp_dir().join(format!("fno-test-hook-{}", std::process::id()));
         std::fs::create_dir_all(&scratch).expect("scratch bin dir");
-        let fake = scratch.join("claude");
-        std::fs::write(&fake, "#!/bin/sh\nprintf '%s ' \"$@\"\n").expect("fake claude");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))
-                .expect("chmod fake claude");
-        }
+        let fake = crate::write_exec_stub(&scratch, "claude", "#!/bin/sh\nprintf '%s ' \"$@\"\n");
 
         let run = |snippet: &str, theme: &str, args: &str, shell: &str| {
             let mut script = String::from("set -e\n");
