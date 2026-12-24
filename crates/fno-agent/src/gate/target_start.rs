@@ -208,7 +208,11 @@ pub fn run(rest: &[String]) -> i32 {
     let deadline = Instant::now() + std::time::Duration::from_secs(START_DEADLINE_S);
     match run_body(&args, deadline) {
         Ok(code) => code,
-        Err(f) => finish_fail(&f),
+        Err(f) => {
+            let code = finish_fail(&f);
+            eprintln!("{}", crate::target_orient::refused_lines(&f.message));
+            code
+        }
     }
 }
 
@@ -249,11 +253,9 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
         }
         if receipt.verdict == "refused" || (receipt.verdict == "forked" && is_linked_worktree(&cwd))
         {
-            if let Some(next) = &receipt.next {
-                eprintln!("next: {next}");
-            }
+            let next = receipt.next.as_ref().map(|next| format!("next: {next}"));
             return Err(Fail {
-                message: String::new(),
+                message: next.unwrap_or_default(),
                 code: receipt.exit_code(),
             });
         }
@@ -1633,6 +1635,7 @@ fn bind_worktree(
             .map(|r| r.holder.clone())
             .filter(|h| !h.is_empty())
             .unwrap_or_else(|| "?".to_string());
+        println!("{}", crate::target_orient::report(wt_path));
         println!(
             "worktree={}  base={}  node=already-claimed holder={holder} state={state_word}  {}",
             wt_path.display(),
@@ -1682,6 +1685,7 @@ fn bind_worktree(
     } else {
         format!("successor took over from {prior}")
     };
+    println!("{}", crate::target_orient::report(wt_path));
     println!(
         "worktree={}  base={}  node=reacquired ({outcome_note})",
         wt_path.display(),
