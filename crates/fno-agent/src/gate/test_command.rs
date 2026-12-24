@@ -875,9 +875,8 @@ enum PathRoute {
 
 /// What an argument says about `crates/`: not a crates path, a crate
 /// directory (`crates/<name>`, absolute when the argument is), or a path below
-/// a crate root. A file path
-/// cannot pick a cargo test target without guessing, so the caller refuses a
-/// `Below` and names the flags that do.
+/// a crate root. A file path cannot pick a cargo test target without guessing,
+/// so the caller refuses a `Below` and names the flags that do.
 #[derive(Debug, PartialEq)]
 pub(crate) enum CratePath {
     No,
