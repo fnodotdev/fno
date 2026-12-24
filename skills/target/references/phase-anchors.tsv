@@ -27,3 +27,6 @@ every	must	<watching reason=
 every	must	<promise>MISSION COMPLETE
 every	must	WRITE-ONCE
 every	must	Workers ask the lead
+rare	must	`path: small`
+rare	must	Handing back is not a stop
+rare	must	| **CI is red** |
