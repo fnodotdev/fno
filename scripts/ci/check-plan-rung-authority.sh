@@ -394,6 +394,7 @@ crates/fno-agent/src/gate/kill_criteria.rs
 crates/fno-agent/src/gate/loopcheck/plan_fidelity.rs
 crates/fno-agent/src/gate/merge_architect.rs
 crates/fno-agent/src/gate/surface_check.rs
+crates/fno-agent/src/gate/target_orient.rs
 crates/fno-agent/src/gate/verify_advise.rs
 crates/fno-agent/src/runtime/hook/diff_budget.rs
 crates/fno-agent/src/runtime/hook/gate.rs
@@ -467,6 +468,8 @@ crates/fno-agent/src/runtime/observer/mod.rs"
 # judge's section checks and the replay's plan input); observer/fold.rs
 # names the Python plan loader in a parity comment. Neither extracts a plan
 # status, so the shelling rule does not apply to them.
+# target_orient.rs reads the bound plan for its premises, open unknowns and file
+# paths; the status it prints is `backlog_ready::plan_rung`'s own answer.
 # verify_advise.rs reads only the plan's acceptance-criteria section
 # (`read_plan_acs`) to build the verification prompt; it never extracts a
 # plan status, so the shelling rule does not apply to it.
@@ -656,6 +659,15 @@ while IFS= read -r reader; do
         matches="$(
             printf '%s\n' "$matches" \
                 | grep -vE '!= Some\("status"\)|"claim", "status"|row\.get\("status"\)' \
+                || true
+        )"
+    fi
+    if [ "$reader" = "crates/fno-agent/src/gate/target_orient.rs" ]; then
+        # target_orient's "status" literal is a blocker's GRAPH-row read for
+        # the boundary line; the plan's own rung comes from plan_rung.
+        matches="$(
+            printf '%s\n' "$matches" \
+                | grep -vE '\.get\("status"\)' \
                 || true
         )"
     fi
