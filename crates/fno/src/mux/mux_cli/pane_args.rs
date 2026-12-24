@@ -810,6 +810,7 @@ mod tests {
             "send" => PaneOp::Send(t()),
             "read" => PaneOp::Read(t()),
             "focus" => PaneOp::Focus(t()),
+            "kill" => PaneOp::Kill(t()),
             _ => panic!("no test op mapping for {word}"),
         }
     }
