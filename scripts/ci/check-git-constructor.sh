@@ -22,12 +22,12 @@ import sys
 from pathlib import Path
 
 root = Path(sys.argv[1])
-OWNER = "crates/fno-proto/src/git.rs"
+OWNERS = ("crates/fno-proto/src/git.rs", "crates/fno-proto/src/git/inner.rs")
 # Command::new, an alias of it, or a crate's own wrapper, over a literal git or
 # a variable that names it.
 START = re.compile(
     r'\b(?:(?!Path|OsStr)\w+::new|std_command|tokio_command)\(\s*'
-    r'(?:"git"|&?git|&?(?:self\.|\w+\.)?git_bin(?:_\w+)?(?:\(\))?)\s*,?\s*\)'
+    r'(?:"(?:/[^"\n]*/)?git"|&?git|&?(?:self\.|\w+\.)?git_bin(?:_\w+)?(?:\(\))?)\s*,?\s*\)'
     r'|\.env\(\s*"GIT_INDEX_FILE"'
 )
 TEST_ITEM = re.compile(r"#\[cfg\((?:test|all\([^\]]*\btest\b[^\]]*)\)\]|#\[(?:tokio::)?test\b")
@@ -47,7 +47,7 @@ def is_test(rel):
 
 def blank(text):
     """The text with comments, strings and chars blanked, except the two names."""
-    keep = lambda m: m[0] if m[0] in ('"git"', '"GIT_INDEX_FILE"') else re.sub(r"[^\n]", " ", m[0])
+    keep = lambda m: m[0] if re.fullmatch(r'"(?:/[^"]*/)?git"|"GIT_INDEX_FILE"', m[0]) else re.sub(r"[^\n]", " ", m[0])
     token = r'//[^\n]*|/\*.*?\*/|r(#*)".*?"\1|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\\n])\''
     return re.sub(token, keep, text, flags=re.S)
 
@@ -75,7 +75,7 @@ if not files:
 hits = []
 for path in files:
     rel = path.relative_to(root)
-    if rel.as_posix() == OWNER or is_test(rel):
+    if rel.as_posix() in OWNERS or is_test(rel):
         continue
     text = path.read_text(encoding="utf-8")
     if not START.search(text):
@@ -110,6 +110,7 @@ if [[ "${1:-}" == "--self-test" ]]; then
   expect 1 "a direct start" <<< 'fn a() { std::process::Command::new("git").arg("status"); }'
   expect 1 "a start over two lines" <<< $'fn a() {\n    Command::new(\n        "git",\n    );\n}'
   expect 1 "an alias" <<< 'fn a() { Proc::new("git"); }'
+  expect 1 "a full path" <<< 'fn a() { std::process::Command::new("/usr/bin/git"); }'
   expect 1 "a wrapper" <<< 'fn a() { crate::process_admission::std_command("git"); }'
   expect 1 "a variable that names git" <<< 'fn a(git_bin: &str) { Command::new(git_bin); }'
   expect 1 "a start below a test" <<< $'#[test]\nfn t() {}\nfn a() { Command::new("git"); }'

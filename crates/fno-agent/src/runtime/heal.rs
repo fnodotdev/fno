@@ -3346,7 +3346,14 @@ fn run_one(a: &Args, pr: &str) -> (i32, Vec<String>, Vec<String>) {
     if !healed.is_empty() && dirty(a) {
         let msg = format!("style: heal {}", healed.join(", "));
         // An unread index stages nothing, and the commit below then says so.
-        let nested = fno_proto::git::nested_repos(std::path::Path::new(&a.cwd), None);
+        let cwd = std::path::Path::new(&a.cwd);
+        let nested = match fno_proto::git::cannot_stage(cwd) {
+            Some(why) => {
+                eprintln!("pr-heal: {why}");
+                None
+            }
+            None => fno_proto::git::nested_repos(cwd, None),
+        };
         if let Some(own) = nested.and_then(|nested| fno_proto::git::own_tree(&nested)) {
             let mut add = vec!["add", "-u", "--"];
             add.extend(own.iter().map(String::as_str));

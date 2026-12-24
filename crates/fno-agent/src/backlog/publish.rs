@@ -387,6 +387,9 @@ fn push_ghpages_tree(root: &Path, page: &Path) -> Result<bool, String> {
         Err(e) => return Err(format!("fetch of the gh-pages parent failed: {e}")),
     };
     let page = page.to_string_lossy().into_owned();
+    if let Some(why) = fno_proto::git::cannot_stage(root) {
+        return Err(why);
+    }
     let blob = git(root, &["hash-object", "-w", &page])?;
     let subtree = mktree(root, &[format!("100644 blob {blob}\tindex.html")])?;
     let mut entries: Vec<String> = match &parent {

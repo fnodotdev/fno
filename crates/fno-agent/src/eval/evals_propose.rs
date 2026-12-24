@@ -801,6 +801,9 @@ fn candidate_ref(
             std::fs::write(&path, bytes)?;
             rels.push(rel.to_string_lossy().into_owned());
         }
+        if let Some(why) = fno_proto::git::cannot_stage(&dir) {
+            return Err(ProposeError::Io(why));
+        }
         let mut add = vec!["add", "--"];
         add.extend(rels.iter().map(String::as_str));
         git_out(&dir, &add)?;

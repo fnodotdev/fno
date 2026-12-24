@@ -842,7 +842,16 @@ fn fix_of_fix(
     fix_window_days: i64,
     blame_failures: &mut u64,
 ) -> Result<(Option<bool>, u64, u64), String> {
-    let diff = git_out(repo, &["diff", "--unified=0", parent, &delivery.sha])?;
+    let diff = git_out(
+        repo,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--unified=0",
+            parent,
+            &delivery.sha,
+        ],
+    )?;
     let removed = removed_runs(&diff);
     let removed_lines: u64 = removed
         .iter()

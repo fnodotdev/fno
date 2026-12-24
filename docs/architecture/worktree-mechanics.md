@@ -53,6 +53,10 @@ Forbidden locations (regardless of config):
 
 A bare repository works as the main repository, and so does a `.bare` folder beside a `.git` file that points to it. A bare repository inside the working tree of another repository is different: `fno` does not read it from its own root. Keep it outside that tree, or work in one of its worktrees.
 
+### A repository inside another one
+
+A repository can lie in the working tree of another one without being its submodule or its worktree. There `fno` uses your own git settings for each program that git starts: filters, hooks, the SSH command and the credential helper. The ones that the inner repository names do not run. `fno` stages nothing in it while it uses a filter that your own settings do not have, and says which one. Put the filter in your own git settings, or stage the files yourself.
+
 ## Branch names
 
 A node's work branches at `<kind>/<node>-<mini-slug>`, for example `feature/x-aaaa-install-channels`. The kind comes from the node row. Type `bug` gives `bugfix/`. Type `chore` or `docs` (or a docs domain) gives `chore/`. Everything else gives `feature/`. The mini-slug is up to 4 words of the node's immutable slug. Words keep only `[a-z0-9]`, and the joined tail caps at 30 chars. The node id stays whole, so the branch maps back. A slug word that parses as a second node id (`fix-dead`, `beef`) drops from the tail. Every scanner then reads exactly the node back.
