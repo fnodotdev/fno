@@ -76,6 +76,12 @@ pub struct GcRow {
     /// The tail of the transcript ends the work: a `<promise>` with no newer
     /// user turn after it. Such a row waits only the grace, never the window.
     pub tail_done: bool,
+    /// The tail of the transcript is a pending question to the user (the
+    /// `your-move` signal, `session_truth::classify_tail`) with no newer user
+    /// turn after it. True outranks `tail_done`/a self-reported done state:
+    /// the row is kept unconditionally, because a question is exactly what a
+    /// "done" report would contradict.
+    pub waiting_on_user: bool,
     /// A live or suspect work-claim whose holder pid answered names this
     /// session as its holder.
     pub live_claim: Option<String>,
@@ -210,6 +216,9 @@ pub enum KeepReason {
     /// Law d-defa43c7: the transcript shows no fno skill call. A brainstorm
     /// between the user and an agent is kept whatever its age.
     Brainstorm,
+    /// The transcript tail is a pending question to the user, read straight
+    /// from the row's own transcript rather than trusted from a self-report.
+    WaitingOnUser,
 }
 
 impl KeepReason {
@@ -222,6 +231,7 @@ impl KeepReason {
             KeepReason::OpenPr { .. } => "open pr",
             KeepReason::Teamed => "teamed",
             KeepReason::Brainstorm => "brainstorm: no fno skill in the transcript",
+            KeepReason::WaitingOnUser => "waiting on user: pending question in the transcript tail",
         }
     }
 }
@@ -270,6 +280,13 @@ pub fn gc_decide(row: &GcRow, grace_secs: i64) -> (GcAction, Option<KeepReason>)
     {
         return (GcAction::Retire, None);
     }
+    // A pending question in the row's own transcript outranks a self-report:
+    // `tail_done`/`reported_done` answering "done" is exactly what a live
+    // question contradicts, so this keep is unconditional, like Teamed,
+    // LiveClaim and OpenPr above.
+    if row.waiting_on_user {
+        return (GcAction::Keep, Some(KeepReason::WaitingOnUser));
+    }
     if row.fno_skill == Some(false) && !row.eval_finished && row.origin.as_deref() != Some("spawn")
     {
         return (GcAction::Keep, Some(KeepReason::Brainstorm));
@@ -306,6 +323,36 @@ fn origin_idle_window(row: &GcRow, grace_secs: i64) -> i64 {
         SPAWN_IDLE_RETIRE_SECS
     } else {
         SKILL_IDLE_RETIRE_SECS
+    }
+}
+
+/// Which window/basis fired a `Retire` verdict, for the receipt. Pure over
+/// the same fields `gc_decide` reads, and the branches mirror
+/// `origin_idle_window`'s own so the two can never disagree. Call only when
+/// `gc_decide` answered `Retire`; on any other row this names a window the
+/// row was not actually held to.
+pub fn retire_rule(row: &GcRow, grace_secs: i64) -> String {
+    if let Some(age) = row.exited_age_s {
+        if age >= EXIT_ROW_REAP_SECS {
+            return format!("exit stamp past {EXIT_ROW_REAP_SECS}s: age {age}s");
+        }
+    }
+    let spawned = row.origin.as_deref() == Some("spawn");
+    let basis = if row.tail_done {
+        "grace (tail done)"
+    } else if row.eval_finished {
+        "grace (eval finished)"
+    } else if spawned && row.planner {
+        "planner idle window"
+    } else if spawned {
+        "spawn idle window"
+    } else {
+        "skill idle window"
+    };
+    let window = idle_window(row, grace_secs);
+    match row.transcript_age_s.or(row.report_age_s) {
+        Some(age) => format!("{basis}: idle {age}s past {window}s"),
+        None => format!("{basis}: window {window}s, no clock"),
     }
 }
 
@@ -2308,6 +2355,7 @@ mod tests {
             planner: false,
             fno_skill: Some(true),
             tail_done: false,
+            waiting_on_user: false,
             live_claim: None,
             open_pr: None,
             peer_drives_pr: false,
@@ -2397,6 +2445,76 @@ mod tests {
         assert_eq!(
             gc_decide(&unclocked, GRACE),
             (GcAction::Keep, Some(KeepReason::NoClock))
+        );
+    }
+
+    /// A pending question in the transcript tail outranks a self-reported
+    /// done state (`tail_done`) and the window: the row is kept whatever its
+    /// age, because the self-report is exactly what the question
+    /// contradicts. A live specimen reaped at 19 idle minutes had said it
+    /// was waiting on the user.
+    #[test]
+    fn waiting_on_user_outranks_tail_done_and_wins_unconditionally() {
+        let asking = GcRow {
+            waiting_on_user: true,
+            tail_done: true,
+            transcript_age_s: Some(30 * SKILL_IDLE_RETIRE_SECS),
+            ..retiring()
+        };
+        assert_eq!(
+            gc_decide(&asking, GRACE),
+            (GcAction::Keep, Some(KeepReason::WaitingOnUser))
+        );
+        // With no pending question, the exact same row retires as before:
+        // this keep adds a case, it never removes one.
+        let not_asking = GcRow {
+            waiting_on_user: false,
+            ..asking
+        };
+        assert_eq!(gc_decide(&not_asking, GRACE), (GcAction::Retire, None));
+    }
+
+    #[test]
+    fn retire_rule_names_the_window_and_basis_that_fired() {
+        // A spawned row whose tail reads done collapses to the grace window,
+        // and 1140s (19 idle minutes) clears a 900s grace though it would
+        // not clear any other named window.
+        let grace_collapsed = GcRow {
+            tail_done: true,
+            transcript_age_s: Some(1140),
+            ..retiring()
+        };
+        assert_eq!(gc_decide(&grace_collapsed, GRACE), (GcAction::Retire, None));
+        assert_eq!(
+            retire_rule(&grace_collapsed, GRACE),
+            "grace (tail done): idle 1140s past 900s"
+        );
+
+        let spawn_window = GcRow {
+            tail_done: false,
+            transcript_age_s: Some(SPAWN_IDLE_RETIRE_SECS + 1),
+            ..retiring()
+        };
+        assert_eq!(gc_decide(&spawn_window, GRACE), (GcAction::Retire, None));
+        assert_eq!(
+            retire_rule(&spawn_window, GRACE),
+            format!(
+                "spawn idle window: idle {}s past {SPAWN_IDLE_RETIRE_SECS}s",
+                SPAWN_IDLE_RETIRE_SECS + 1
+            )
+        );
+
+        let exited = GcRow {
+            exited_age_s: Some(EXIT_ROW_REAP_SECS + 5),
+            ..retiring()
+        };
+        assert_eq!(gc_decide(&exited, GRACE), (GcAction::Retire, None));
+        assert_eq!(
+            retire_rule(&exited, GRACE),
+            format!(
+                "exit stamp past {EXIT_ROW_REAP_SECS}s: age {}s",
+                EXIT_ROW_REAP_SECS + 5
+            )
         );
     }
 

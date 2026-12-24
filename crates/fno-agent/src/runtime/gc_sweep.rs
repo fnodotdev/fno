@@ -38,7 +38,8 @@ use crate::events::EventEmitter;
 #[path = "graph_snapshot.rs"]
 pub(crate) mod graph_snapshot;
 use crate::gc::{
-    gc_decide, row_handle, row_label, tree_action, GcAction, GcRow, KeepReason, TreeAction,
+    gc_decide, retire_rule, row_handle, row_label, tree_action, GcAction, GcRow, KeepReason,
+    TreeAction,
 };
 use crate::graph_store::{self, WorkState};
 use crate::node_route;
@@ -2362,6 +2363,11 @@ pub(crate) fn run_with_release(
                 .flatten(),
             tail_done: reported_done
                 || (quiet && crate::reap_evidence::tail_done(hits.as_deref(), e.harness_name())),
+            // Read from the transcript only, never OR'd with `reported_done`:
+            // the whole point is to catch a self-report that disagrees with
+            // the row's own tail.
+            waiting_on_user: quiet
+                && crate::reap_evidence::waiting_on_user(hits.as_deref(), e.harness_name()),
             live_claim: claims_by_session
                 .get(sid.to_ascii_lowercase().as_str())
                 .cloned(),
@@ -2774,6 +2780,7 @@ pub(crate) fn run_with_release(
             mux_member,
             &mut receipts,
             store_matches,
+            Some(retire_rule(&row, grace_secs)),
         ) {
             Ok(staged) => staged,
             Err(refusal) => {
@@ -3060,6 +3067,10 @@ pub(crate) fn stage_session_retirement(
     mux_member: &dyn Fn(&state::RegistryEntry) -> crate::daemon::CascadeOutcome,
     receipts: &mut std::collections::BTreeMap<String, ReapReceipt>,
     store_matches: &dyn Fn(&state::RegistryEntry) -> Option<Vec<std::path::PathBuf>>,
+    // Which `gc::retire_rule` named this row, when the caller already holds
+    // a `gc_decide` verdict for it (the idle sweep). `None` for a door that
+    // retires on a different basis entirely (merge-reap, a test seam).
+    retire_rule: Option<String>,
 ) -> Result<StagedRetirement, RetireRefusal> {
     let ledger = ledger_rows
         .and_then(|rows| ledger_entry_in(rows, e.harness_session_id.as_deref().unwrap_or("")));
@@ -3105,6 +3116,7 @@ pub(crate) fn stage_session_retirement(
             Ok(receipt) => receipt,
             Err(reason) => return Err(RetireRefusal::NoReceipt(reason)),
         };
+    receipt.retire_rule = retire_rule;
     if mode == RetireMode::DryRun {
         // the rehearsal never fires an effect, and it does not
         // report a row as retiring while a mutation-only gate stands

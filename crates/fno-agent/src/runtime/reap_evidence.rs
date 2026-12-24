@@ -33,6 +33,19 @@ pub(crate) fn fno_skill(paths: Option<&[PathBuf]>) -> Option<bool> {
 
 /// Does the newest transcript end in a promise with no user turn after it?
 pub(crate) fn tail_done(paths: Option<&[PathBuf]>, harness: &str) -> bool {
+    tail_classifies_as(paths, harness, "done")
+}
+
+/// Does the newest transcript end in a pending question to the user - the
+/// same `your-move` signal every other display surface already reads
+/// (`classify_tail`, `session_truth.rs`) - with no newer user turn after it?
+/// A row this answers `true` for is kept whatever its self-reported done
+/// state, because that state is exactly what the question contradicts.
+pub(crate) fn waiting_on_user(paths: Option<&[PathBuf]>, harness: &str) -> bool {
+    tail_classifies_as(paths, harness, "your-move")
+}
+
+fn tail_classifies_as(paths: Option<&[PathBuf]>, harness: &str, word: &str) -> bool {
     let Some(parse) = record_parser(harness) else {
         return false;
     };
@@ -45,7 +58,7 @@ pub(crate) fn tail_done(paths: Option<&[PathBuf]>, harness: &str) -> bool {
             .rev()
             .filter(|r| !(r.role == "user" && injected_record_text(&r.text)))
             .find(|r| matches!(r.role.as_str(), "user" | "assistant"))
-            .map(|r| classify_tail(Some(&r.role), &r.text, None, STALLED_AFTER_S) == "done")
+            .map(|r| classify_tail(Some(&r.role), &r.text, None, STALLED_AFTER_S) == word)
             .unwrap_or(false)
     })
 }

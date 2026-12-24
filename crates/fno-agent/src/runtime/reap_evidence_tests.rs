@@ -13,6 +13,13 @@ const CHAT: &str =
     r#"{"type":"user","message":{"role":"user","content":"what if the reaper kept brainstorms?"}}"#;
 const PROMISE: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"<promise>MISSION COMPLETE: shipped</promise>"}]}}"#;
 const PLAIN: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"working on it"}]}}"#;
+const QUESTION: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Grant the lead role?"}]}}"#;
+// A live-fleet specimen: plain prose that says it is waiting on the user,
+// with no `?`, no y/n pattern, and no `<promise>` or `<help>` tag.
+// `classify_tail` reads this as "working", same as PLAIN - the project's one
+// question detector is syntactic, not lexical (see the plan's "Uncovered
+// case").
+const PROSE_WAIT: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Waiting on you: the lead role still has to be granted. I start nothing until then."}]}}"#;
 
 #[test]
 fn the_head_names_the_skill_and_the_tail_names_the_end() {
@@ -33,4 +40,27 @@ fn the_head_names_the_skill_and_the_tail_names_the_end() {
     assert!(!tail_done(one(&continued).as_deref(), "claude"));
     assert!(!tail_done(one(&brainstorm).as_deref(), "claude"));
     assert!(!tail_done(one(&done).as_deref(), "opencode"));
+}
+
+#[test]
+fn a_pending_question_reads_waiting_on_user_never_done() {
+    let asked = transcript("asked", &[TARGET, PLAIN, QUESTION]);
+    let prose_wait = transcript("prose-wait", &[TARGET, PLAIN, PROSE_WAIT]);
+    let done = transcript("asked-done", &[TARGET, QUESTION, PROMISE]);
+    let one = |p: &PathBuf| Some(vec![p.clone()]);
+
+    assert!(waiting_on_user(one(&asked).as_deref(), "claude"));
+    assert!(!tail_done(one(&asked).as_deref(), "claude"));
+
+    // The specimen's own wording: free prose with no syntactic marker reads
+    // as neither done nor waiting_on_user (see the plan's "Uncovered case").
+    assert!(!waiting_on_user(one(&prose_wait).as_deref(), "claude"));
+    assert!(!tail_done(one(&prose_wait).as_deref(), "claude"));
+
+    // A later promise clears the earlier question from the tail.
+    assert!(!waiting_on_user(one(&done).as_deref(), "claude"));
+    assert!(tail_done(one(&done).as_deref(), "claude"));
+
+    assert!(!waiting_on_user(Some(&[]), "claude"));
+    assert!(!waiting_on_user(None, "claude"));
 }
