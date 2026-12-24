@@ -896,6 +896,10 @@ mod tests {
         );
         // An empty command is a usage error.
         assert!(parse_pane_args(&op_of("run"), &os(&["--cwd", "/x"])).is_err());
+        let kill = |args: &[&str]| parse_pane_args(&op_of("kill"), &os(args)).map(|p| p.cmd);
+        let seat = ["7", "--seat-to", "9", "--expect-child-pid", "70"];
+        assert_eq!(kill(&seat), Ok(PaneCmd::Replace(7, 70, 9)));
+        assert!(kill(&["7", "--seat-to", "9"]).is_err(), "no child to check");
 
         let p = parse_pane_args(
             &op_of("run"),
