@@ -349,15 +349,25 @@ fn build_stage(source_root: &Path, stage_parent: &Path) -> Result<(PathBuf, usiz
     build_stage_as(source_root, stage_parent, Profile::Full)
 }
 
-/// The trees the codex dev stage drops: no codex hook, skill or command
-/// reads them at run time (measured by sweep 2026-11-06), and they are 9,394
-/// of the dev stage's 11,676 entries. codex fingerprints the whole stage
-/// inside each hook's own timeout, so every entry is paid on every hook call.
+/// The trees a codex stage drops, one per line, shared with
+/// `scripts/release/build-plugin-payload.sh` so the dev stage and the
+/// release payload never carry two different lists. No codex hook, skill or
+/// command reads them at run time (measured by sweep 2026-11-06); in the dev
+/// stage they are 9,394 of 11,676 entries. codex fingerprints the whole
+/// stage inside each hook's own timeout, so every entry is paid on every
+/// hook call. `cli/src` is never in this list: opencode setup reads its
+/// bridge from the plugin root.
+const DROPPED_TREES_LIST: &str = include_str!("plugin_dropped_trees.txt");
+
+fn dropped_trees() -> impl Iterator<Item = &'static str> {
+    DROPPED_TREES_LIST
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+}
+
 fn codex_dropped_tree(rel: &str) -> bool {
-    const DROPPED: [&str; 4] = ["crates", "cli", "tests", "evals"];
-    DROPPED
-        .iter()
-        .any(|tree| rel == *tree || rel.starts_with(&format!("{tree}/")))
+    dropped_trees().any(|tree| rel == tree || rel.starts_with(&format!("{tree}/")))
 }
 
 /// `hooks/hooks.json` without its Claude `modules`. Claude Code writes type
@@ -370,11 +380,17 @@ fn without_claude_modules(text: &str) -> serde_json::Result<String> {
     serde_json::to_string_pretty(&doc).map(|s| s + "\n")
 }
 
-/// First `PLUGIN_ROOT/<dropped tree>` read in `text`. The regex crate has no
-/// look-around, so the "not followed by `-` or a word character" boundary is
-/// checked by hand after each match.
+/// First `PLUGIN_ROOT/<dropped tree>` read in `text`, against the same list
+/// `codex_dropped_tree` drops: `cli` alone is legal (only `cli/src` ships),
+/// `cli/scripts` is not. The regex crate has no look-around, so the "not
+/// followed by `-` or a word character" boundary is checked by hand after
+/// each match.
 fn dropped_tree_read(text: &str) -> Option<&str> {
-    let pattern = regex::Regex::new(r#"(CLAUDE_)?PLUGIN_ROOT[}"]*/(cli|crates|tests|evals)"#)
+    let alts = dropped_trees()
+        .map(|t| regex::escape(t))
+        .collect::<Vec<_>>()
+        .join("|");
+    let pattern = regex::Regex::new(&format!(r#"(CLAUDE_)?PLUGIN_ROOT[}}"]*/({alts})"#))
         .expect("valid tree-read pattern");
     let hit = pattern.find_iter(text).find_map(|m| {
         let next = text[m.end()..].chars().next();
@@ -3970,19 +3986,32 @@ mod tests {
     #[test]
     fn dropped_tree_read_pattern_compiles_and_checks_boundary() {
         assert_eq!(
-            dropped_tree_read("run ${CLAUDE_PLUGIN_ROOT}/cli/x"),
-            Some("CLAUDE_PLUGIN_ROOT}/cli")
+            dropped_tree_read("run ${CLAUDE_PLUGIN_ROOT}/cli/scripts/x"),
+            Some("CLAUDE_PLUGIN_ROOT}/cli/scripts")
         );
         assert_eq!(
-            dropped_tree_read("PLUGIN_ROOT/cli"),
-            Some("PLUGIN_ROOT/cli")
+            dropped_tree_read("PLUGIN_ROOT/cli/scripts"),
+            Some("PLUGIN_ROOT/cli/scripts")
         );
-        assert_eq!(dropped_tree_read("PLUGIN_ROOT/cli-x"), None);
+        // cli alone, and cli/src, ship: only cli/scripts is dropped.
+        assert_eq!(dropped_tree_read("PLUGIN_ROOT/cli"), None);
+        assert_eq!(dropped_tree_read("PLUGIN_ROOT/cli/src"), None);
+        assert_eq!(dropped_tree_read("PLUGIN_ROOT/cli/scripts-x"), None);
         assert_eq!(dropped_tree_read("PLUGIN_ROOT/clix"), None);
         assert_eq!(
-            dropped_tree_read("PLUGIN_ROOT/cli-x PLUGIN_ROOT/tests"),
+            dropped_tree_read("PLUGIN_ROOT/cli/scripts-x PLUGIN_ROOT/tests"),
             Some("PLUGIN_ROOT/tests")
         );
+    }
+
+    #[test]
+    fn codex_dropped_tree_keeps_cli_src_and_drops_cli_scripts() {
+        assert!(codex_dropped_tree("crates/fno-agent/src/lib.rs"));
+        assert!(codex_dropped_tree("cli/scripts/release.py"));
+        assert!(!codex_dropped_tree(
+            "cli/src/fno/setup/assets/pi/footnote.ts"
+        ));
+        assert!(!codex_dropped_tree("clix/not-a-match"));
     }
 
     // zcode install: a malformed config is refused byte-identical.
