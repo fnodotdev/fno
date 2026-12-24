@@ -836,6 +836,12 @@ pub(crate) enum CoreMsg {
         expected_child_pid: Option<u32>,
         reply: ControlReply,
     },
+    PaneReplace {
+        pane: u64,
+        expected_child_pid: u32,
+        with: u64,
+        reply: ControlReply,
+    },
     /// Acquire/release the per-pane writer claim (4a-G3, brief Locked 5).
     PaneClaim {
         pane: u64,
@@ -2637,35 +2643,6 @@ impl Core {
             // A fresh tab is a full-viewport leaf, so it always fits.
             Ok((sid, new_tab(self, si), true))
         }
-    }
-
-    fn placement_pane_count(&self, dest: Option<u64>, placement: &PanePlacement) -> usize {
-        if matches!(placement.tab, Some(TabSel::New))
-            || (placement.split.is_none() && placement.at.is_none() && placement.tab.is_none())
-        {
-            return 0;
-        }
-        let Some(sid) = dest else {
-            return 0;
-        };
-        let Some(squad) = self.session.squad(sid) else {
-            return 0;
-        };
-        let tab_index = if let Some(anchor) = placement.at {
-            self.session
-                .find_pane(anchor)
-                .and_then(|(found_sid, ti)| (found_sid == sid).then_some(ti))
-        } else if let Some(selector) = placement.tab.as_ref() {
-            self.resolve_tab_index(sid, selector).ok()
-        } else if squad.tabs.is_empty() {
-            None
-        } else {
-            Some(squad.active_tab.min(squad.tabs.len() - 1))
-        };
-        tab_index
-            .and_then(|index| squad.tabs.get(index))
-            .map(|tab| tree::leaves(&tab.root).len())
-            .unwrap_or(0)
     }
 
     // ---- v41 layout script API ---------------------------------
@@ -10477,6 +10454,12 @@ impl Core {
                 expected_child_pid,
                 reply,
             } => self.kill_pane_checked(pane, hand_off_to, expected_child_pid, reply),
+            CoreMsg::PaneReplace {
+                pane,
+                expected_child_pid,
+                with,
+                reply,
+            } => self.replace_pane(pane, expected_child_pid, with, reply),
             CoreMsg::PaneClaim {
                 pane,
                 holder_pid,
@@ -11294,6 +11277,20 @@ async fn handle_control(
                     pane,
                     hand_off_to,
                     expected_child_pid: Some(expected_child_pid),
+                    reply: reply_tx,
+                })
+                .await
+        }
+        ControlCommand::PaneReplace {
+            pane,
+            expected_child_pid,
+            with,
+        } => {
+            core_tx
+                .send(CoreMsg::PaneReplace {
+                    pane,
+                    expected_child_pid,
+                    with,
                     reply: reply_tx,
                 })
                 .await

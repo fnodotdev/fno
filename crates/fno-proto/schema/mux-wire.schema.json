@@ -3836,6 +3836,41 @@
         },
         {
           "additionalProperties": false,
+          "description": "(v140) End a pane and move `with`, a live pane, into its seat ->\n[`ServerMsg::Ok`]. The tab, the split and the focus stay.",
+          "properties": {
+            "PaneReplace": {
+              "properties": {
+                "expected_child_pid": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "pane": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "with": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "pane",
+                "expected_child_pid",
+                "with"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "PaneReplace"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Acquire the writer claim on a claim-eligible pane (v5) ->\n[`ServerMsg::Ok`] / [`ServerMsg::Err`]. While held, human `Input` to\nthe pane buffers and replays in order once the claim releases; the\nholder's own `PaneSend` still lands. `holder_pid` anchors the off-loop\nPID-liveness release (a dead holder frees the pane without a server\nrestart - AC3-FR). Refused on a general (non-eligible) pane and when\nanother live holder has it.",
           "properties": {
             "PaneClaim": {
@@ -8192,7 +8227,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "min_compat_proto": 58,
-  "proto_version": 139,
+  "proto_version": 140,
   "roots": {
     "ClientMsg": {
       "$ref": "#/$defs/ClientMsg"

@@ -5,6 +5,29 @@
 //! parsers, and the shared `MuxCommon` group in one place.
 use super::*;
 
+pub(super) fn kill_command(
+    pane: u64,
+    hand_off_to: Option<String>,
+    expected_child_pid: Option<u32>,
+) -> ControlCommand {
+    match expected_child_pid {
+        Some(expected_child_pid) => ControlCommand::PaneKillChecked {
+            pane,
+            expected_child_pid,
+            hand_off_to,
+        },
+        None => ControlCommand::PaneKill { pane, hand_off_to },
+    }
+}
+
+pub(super) fn replace_command(pane: u64, expected_child_pid: u32, with: u64) -> ControlCommand {
+    ControlCommand::PaneReplace {
+        pane,
+        expected_child_pid,
+        with,
+    }
+}
+
 /// The result of parsing the tokens after `mux pane`. Public for the same
 /// reason as [`PaneCmd`]: the daemon-side refusal round-trip test reads it.
 #[derive(Debug, PartialEq, Eq)]
@@ -485,6 +508,7 @@ pub fn parse_pane_args(
     let mut provenance: Option<String> = None;
     let mut quiet_ms = None;
     let mut hand_off_to: Option<String> = None;
+    let mut seat_to: Option<u64> = None;
     let mut expected_child_pid = None;
     let mut pattern = None;
     let mut timeout_s = None;
@@ -577,6 +601,7 @@ pub fn parse_pane_args(
             // server's side - this pane stops being ours - and a second
             // command would duplicate the pane-resolution and refusal ladder.
             "--hand-off-to" => hand_off_to = Some(value_of!()),
+            "--seat-to" => seat_to = Some(parse_u64(&value_of!(), "--seat-to")?),
             "--expect-child-pid" => {
                 let v = value_of!();
                 let pid = parse_u64(&v, "--expect-child-pid")?;
@@ -692,6 +717,12 @@ pub fn parse_pane_args(
             timeout_ms: timeout_s.unwrap_or(DEFAULT_WAIT_TIMEOUT_S) * 1000,
             command_done,
         },
+        crate::cli_args::PaneOp::Kill(_) if seat_to.is_some() => {
+            match (seat_to, expected_child_pid, &hand_off_to) {
+                (Some(with), Some(child), None) => PaneCmd::Replace(pane_arg("kill")?, child, with),
+                _ => return Err("--seat-to needs --expect-child-pid and no --hand-off-to".into()),
+            }
+        }
         crate::cli_args::PaneOp::Kill(_) => PaneCmd::Kill {
             pane: pane_arg("kill")?,
             hand_off_to,

@@ -1927,6 +1927,8 @@ pub enum PaneCmd {
         hand_off_to: Option<String>,
         expected_child_pid: Option<u32>,
     },
+    /// A pane, its child's pid, and the pane that takes its seat.
+    Replace(u64, u32, u64),
     Claim {
         pane: u64,
         pid: u32,
@@ -3441,14 +3443,11 @@ pub(crate) fn dispatch(session: &str, sock: &Path, json: bool, cmd: PaneCmd) -> 
             hand_off_to,
             expected_child_pid,
         } => (
-            match expected_child_pid {
-                Some(expected_child_pid) => ControlCommand::PaneKillChecked {
-                    pane,
-                    expected_child_pid,
-                    hand_off_to,
-                },
-                None => ControlCommand::PaneKill { pane, hand_off_to },
-            },
+            pane_args::kill_command(pane, hand_off_to, expected_child_pid),
+            CONTROL_TIMEOUT,
+        ),
+        PaneCmd::Replace(pane, child, with) => (
+            pane_args::replace_command(pane, child, with),
             CONTROL_TIMEOUT,
         ),
         PaneCmd::Claim { pane, pid } => (
