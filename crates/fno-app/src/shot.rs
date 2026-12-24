@@ -67,6 +67,13 @@ pub fn run(opts: ShotOptions) -> i32 {
         return 2;
     };
     let mode = opts.mode.unwrap_or(MainView::Orchestration);
+    let mods_state = (mode == MainView::Mods).then(|| {
+        opts.out
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    });
     let find = opts.find;
     let out = opts.out.clone();
     let family = opts.font.clone();
@@ -111,9 +118,13 @@ pub fn run(opts: ShotOptions) -> i32 {
         let family = family.clone();
         let open = cx.open_window(shot_window_options(), move |window, cx| {
             configure_shot_window(cx);
-            crate::window::root_for_shot(
+            let root = crate::window::root_for_shot(
                 &session,
-                mode,
+                if mods_state.is_some() {
+                    MainView::Terminal
+                } else {
+                    mode
+                },
                 pinned,
                 warmed,
                 family,
@@ -132,7 +143,25 @@ pub fn run(opts: ShotOptions) -> i32 {
                 agents,
                 window,
                 cx,
-            )
+            );
+            if let Some(state) = mods_state {
+                let state = [
+                    "connectors",
+                    "skills",
+                    "confirm",
+                    "failed",
+                    "sign-in",
+                    "fno",
+                ]
+                .into_iter()
+                .find(|s| state.contains(s))
+                .unwrap_or("plugins");
+                root.update(cx, |root, _| {
+                    crate::mods::seed_claude_shot(&mut root.ext, state);
+                    root.main = MainView::Mods;
+                });
+            }
+            root
         });
         cx.spawn(async move |cx| {
             finish_shot(cx, open, hold, hq, tap, ui, keys.as_deref(), &out).await;
