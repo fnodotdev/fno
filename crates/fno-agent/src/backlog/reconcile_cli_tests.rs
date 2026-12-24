@@ -331,6 +331,57 @@ fn a_shared_pr_child_does_not_hold_its_parent_in_the_gate() {
     assert_eq!(gated.len(), 2, "{gated:?}");
     assert!(held.is_empty(), "{held:?}");
 }
+/// The bind reads and writes a few rows, and leaves the store a write of the
+/// whole backlog would: the node, its epics and the rows it blocks.
+#[test]
+fn a_scoped_bind_leaves_the_store_a_whole_write_would() {
+    use crate::backlog::write_scope::tests::{stored, World};
+    let world = World::new();
+    let heal = |node: &str, pr: i64| OpenBindingHeal {
+        node_id: node.into(),
+        pr_number: pr,
+        pr_url: Some(format!("https://github.com/o/r/pull/{pr}")),
+        rebind: false,
+        followup: false,
+    };
+    let (scoped, whole) = (world.graph("scoped"), world.graph("whole"));
+    // This one waits for x-000b, and its stored status does not say so.
+    for graph in [&scoped, &whole] {
+        graph_store::mutate_rows(graph, Duration::from_secs(5), None, None, |rows| {
+            let waits = rows
+                .iter_mut()
+                .find(|row| RowFacts::id_of(row) == Some("x-000c"))
+                .and_then(Value::as_object_mut)
+                .unwrap();
+            waits.insert("blocked_by".into(), json!(["x-000b"]));
+            Ok(true)
+        })
+        .unwrap();
+    }
+    let seeded = stored(&scoped);
+    // A planned node with dependents, a blocked sibling, a node under no epic.
+    for (node, pr) in [("x-000a", 7), ("x-000b", 8), ("x-0010", 9)] {
+        let mut entries = read_rows(&scoped).unwrap();
+        let kept = heals_leg_persist(&mut entries, &scoped, vec![heal(node, pr)], None, false);
+        assert_eq!(kept.len(), 1, "{node}: {kept:?}");
+        assert_eq!(entries, read_rows(&scoped).unwrap(), "{node}: healed rows");
+        graph_store::mutate_rows(&whole, Duration::from_secs(5), None, None, |rows| {
+            Ok(bind_heal(rows, &heal(node, pr)).is_some())
+        })
+        .unwrap();
+        assert_eq!(stored(&scoped), stored(&whole), "{node}");
+    }
+    let bound = stored(&scoped);
+    assert_ne!(bound, seeded);
+
+    // The caller's rows still read unbound. The fresh rows hold a PR, so a
+    // second PR does not bind; two PRs for one node never do.
+    let mut stale = seeded;
+    let late = vec![heal("x-000a", 70), heal("x-000c", 71), heal("x-000c", 72)];
+    assert!(heals_leg_persist(&mut stale, &scoped, late, None, false).is_empty());
+    assert_eq!(stored(&scoped), bound);
+}
+
 #[test]
 fn a_followup_heal_persists_for_a_done_node_in_the_dry_run() {
     let mut entries = vec![json!({

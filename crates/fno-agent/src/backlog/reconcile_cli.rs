@@ -39,8 +39,12 @@ use crate::backlog::workflows::{
     apply_completion_fields, cascade_close_parents, live_child_ids, reopen_outranks_merge,
     reparent_live_children, rollup_from_runs, stamp_and_graduate_plan, text_at,
 };
+use crate::backlog::write_scope::{read_scoped, ScopeAsk};
 use crate::backlog_ready::node_is_open;
-use crate::graph_store::{self, read_rows, settle_blocked_by_edges};
+use crate::graph_store::{
+    self, apply_defaults_without_readiness_overlay, read_rows, settle_blocked_by_edges,
+    MutateInput, StoreError,
+};
 use crate::prove_it_verdicts::{verdict_rows_of, SharedVerdicts};
 
 const USAGE: &str = "usage: fno-agent backlog reconcile [--dry-run|-N] [--node ID] [--repair-docs-twin] [--json|-J] [--trace-phases] [--pr-number N] [--repo owner/repo] [--audit-contained [--apply]]";
@@ -721,10 +725,82 @@ fn single_scope(node: Option<&str>) -> Option<BTreeSet<String>> {
     })
 }
 
+/// Bind one open-binding heal on `rows`: the node must still be open, and a
+/// node that already carries refs only rebinds when its heal says so. Answers
+/// the {node, pr, url} row, or None with no row changed.
+fn bind_heal(rows: &mut [Value], h: &OpenBindingHeal) -> Option<Value> {
+    let current = rows
+        .iter()
+        .find(|e| RowFacts::id_of(e) == Some(h.node_id.as_str()))?;
+    if !node_is_open(current) && !h.followup {
+        return None;
+    }
+    let has_refs = !super::merge_evidence::node_pr_refs(current).is_empty();
+    if has_refs && !h.rebind && !h.followup {
+        return None;
+    }
+    let result = bind_pr_rows(
+        rows,
+        std::slice::from_ref(&h.node_id),
+        h.pr_number,
+        h.pr_url.as_deref(),
+        None,
+        h.rebind,
+        h.followup,
+        &super::pr_link::repo_alias_map(None),
+    );
+    (result.outcome == "bound" && !result.bound_ids().is_empty())
+        .then(|| json!({"node": h.node_id, "pr": h.pr_number, "url": h.pr_url}))
+}
+
+/// Store one heal over only the rows it can change. Each attempt judges the
+/// heal on fresh rows, and the commit refuses when one of them moved since.
+fn persist_heal(graph: &Path, h: &OpenBindingHeal) -> Result<Option<Value>, StoreError> {
+    const ATTEMPTS: usize = 20;
+    let ask = ScopeAsk {
+        node: &h.node_id,
+        ..Default::default()
+    };
+    let mut taken_back = false;
+    for _ in 0..ATTEMPTS {
+        let (base_version, mut snapshot) = match read_scoped(graph, &ask)? {
+            Some(read) => read,
+            None => graph_store::read_snapshot(graph)?,
+        };
+        // Plan over the statuses as stored: the readiness overlay would store
+        // its `blocked` on a row that waits for this node.
+        snapshot.rows = snapshot.raw.clone();
+        apply_defaults_without_readiness_overlay(&mut snapshot.rows, false);
+        let mut entries = snapshot.rows.clone();
+        let Some(bound) = bind_heal(&mut entries, h) else {
+            return Ok(None);
+        };
+        let input = MutateInput {
+            entries,
+            canonical_path: None,
+            base_version,
+            plan_rungs: None,
+        };
+        let wait = Duration::from_secs(30);
+        match graph_store::locked_mutate_snapshot(graph, input, snapshot, wait) {
+            Ok(_) => match crate::backlog_share::publish_after_write(graph) {
+                Ok(()) => return Ok(Some(bound)),
+                // The shared primary took the write back: one resend.
+                Err(refusal) if taken_back => return Err(StoreError::Db(refusal.into())),
+                Err(_) => taken_back = true,
+            },
+            Err(StoreError::Conflict) => {}
+            Err(error) => return Err(error),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(StoreError::Conflict)
+}
+
 /// Persist (or preview) the open-binding heals: only a node id healed by
-/// exactly ONE candidate PR binds (a count above one reads ambiguous),
-/// the node must still be open, and a node that already carries refs only
-/// rebinds when its heal says so. Returns the {node, pr, url} rows.
+/// exactly ONE candidate PR binds (a count above one reads ambiguous).
+/// Returns the {node, pr, url} rows. A heal that could not be stored is named,
+/// and the next pass finds it again.
 fn heals_leg_persist(
     entries: &mut Vec<Value>,
     graph_path: &Path,
@@ -732,87 +808,38 @@ fn heals_leg_persist(
     _node: Option<&str>,
     dry_run: bool,
 ) -> Vec<Value> {
-    if heals.is_empty() {
-        return Vec::new();
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for h in &heals {
+        *counts.entry(h.node_id.as_str()).or_default() += 1;
     }
-    let apply = |rows: &mut Vec<Value>| -> Vec<Value> {
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        for h in &heals {
-            *counts.entry(h.node_id.clone()).or_default() += 1;
-        }
-        let mut kept: Vec<Value> = Vec::new();
-        for h in &heals {
-            if counts.get(&h.node_id).copied() != Some(1) {
-                continue;
-            }
-            let Some(index) = rows
-                .iter()
-                .position(|e| e.get("id").and_then(Value::as_str) == Some(h.node_id.as_str()))
-            else {
-                continue;
-            };
-            let current = &rows[index];
-            if !node_is_open(current) && !h.followup {
-                continue;
-            }
-            let has_refs = !super::merge_evidence::node_pr_refs(current).is_empty();
-            if has_refs && !h.rebind && !h.followup {
-                continue;
-            }
-            let result = bind_pr_rows(
-                rows,
-                std::slice::from_ref(&h.node_id),
-                h.pr_number,
-                h.pr_url.as_deref(),
-                None,
-                h.rebind,
-                h.followup,
-                &super::pr_link::repo_alias_map(None),
-            );
-            if result.outcome == "bound" && !result.bound_ids().is_empty() {
-                kept.push(json!({
-                    "node": h.node_id,
-                    "pr": h.pr_number,
-                    "url": h.pr_url,
-                }));
-            }
-        }
-        kept
-    };
+    let sole = heals
+        .iter()
+        .filter(|h| counts.get(h.node_id.as_str()) == Some(&1));
     if dry_run {
-        let mut rows = entries.clone();
-        let mut kept = apply(&mut rows);
-        for row in kept.iter_mut() {
-            row["would"] = Value::Bool(true);
-        }
         // In-memory only (the Python dry-run contract): the forward-scan
         // preview below sees the healed rows, disk never moves.
-        *entries = rows;
+        let mut kept: Vec<Value> = sole.filter_map(|h| bind_heal(entries, h)).collect();
+        for row in kept.iter_mut().filter_map(Value::as_object_mut) {
+            row.insert("would".into(), Value::Bool(true));
+        }
         return kept;
     }
-    let kept: std::cell::RefCell<Vec<Value>> = std::cell::RefCell::new(Vec::new());
-    let published = graph_store::mutate_rows(
-        graph_path,
-        std::time::Duration::from_secs(30),
-        None,
-        None,
-        |working| {
-            // A conflict retry reruns the closure: the last attempt's rows win.
-            kept.borrow_mut().clear();
-            let filled = apply(working);
-            kept.borrow_mut().extend(filled);
-            Ok(true)
-        },
-    );
-    if published.is_err() {
-        return Vec::new();
-    }
+    let kept: Vec<Value> = sole
+        .filter_map(|h| {
+            persist_heal(graph_path, h).unwrap_or_else(|e| {
+                eprintln!("warning: {} not bound to its open PR: {e}", h.node_id);
+                None
+            })
+        })
+        .collect();
     // Real fills just persisted: the caller's scan must consume the healed
     // rows, not the pre-heal snapshot.
-    if let Ok(rows) = read_rows(graph_path) {
-        *entries = rows;
+    if !kept.is_empty() {
+        if let Ok(rows) = read_rows(graph_path) {
+            *entries = rows;
+        }
     }
-    kept.into_inner()
+    kept
 }
 
 /// The scan scope: --node wins; a --pr-number run sweeps only what THIS PR
