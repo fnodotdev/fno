@@ -917,8 +917,14 @@ with --question-file and --node together."
     if req.asker.as_deref().is_none_or(|a| a.trim().is_empty()) {
         missing_card.push("an asker (ask from a harness session)");
     }
+    // Only a lead sees a worker's blocker, and its raiser can hold no node.
+    let leads_only = crate::question_ladder::is_machine_blocker(
+        req.subject.as_deref(),
+        asked_class,
+        has_options,
+    );
     if is_pin {
-        if node.is_none() {
+        if node.is_none() && !leads_only {
             missing_card.push("--node");
         }
         if parsed.blocked_because.trim().is_empty() {
@@ -1162,9 +1168,10 @@ the alternative path, and the cost of each side under ## Evidence, ## Options an
         }
     }
     let mut amend: Option<(String, Value)> = None;
-    if let (Some(s), Some(n)) = (subject.as_deref(), node) {
+    if let Some(s) = subject.as_deref().filter(|_| node.is_some() || leads_only) {
+        let n = node.unwrap_or("none");
         let dup = open.iter().find(|row| {
-            row.subject.as_deref().map(str::trim) == Some(s) && row.node.as_deref() == Some(n)
+            row.subject.as_deref().map(str::trim) == Some(s) && row.node.as_deref() == node
         });
         if let Some(row) = dup {
             let same_asker = match (req.session_id.as_deref(), row.session_id.as_deref()) {

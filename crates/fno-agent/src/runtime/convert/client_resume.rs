@@ -174,6 +174,11 @@ pub fn to_claude_thread(
     // NEW writer keeps `pid_is_ours` able to detect a recycled pid; leaving
     // the old child's stamp here would make it read a live row as dead.
     entry.pid_start_time = writer_pid.and_then(crate::daemon::process_start_time);
+    // A resume can answer under a new id. The row keeps the old one, so a wait
+    // recorded under it still finds this session.
+    if let Some(old) = entry.harness_session_id.clone().filter(|id| !id.is_empty()) {
+        entry.apply_succession(&old, session_id);
+    }
     entry.harness_session_id = Some(session_id.to_string());
     entry.claude_session_uuid = Some(session_id.to_string());
 }
