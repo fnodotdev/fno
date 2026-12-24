@@ -413,7 +413,10 @@ impl Page {
     }
 
     fn can_show_everything_in_use(&self) -> bool {
-        self.read && self.error.is_none() && self.gallery == Gallery::Idle
+        self.read
+            && self.error.is_none()
+            && self.gallery == Gallery::Idle
+            && self.shipped.is_empty()
     }
 
     /// Store what the plugins thread sent.
@@ -1712,6 +1715,22 @@ mod tests {
         page.apply(Reply::Installed(Err(ReadFailed("list failed".into()))));
         assert!(page.read);
         assert!(page.error.is_some());
+        assert!(!page.can_show_everything_in_use());
+    }
+
+    #[test]
+    fn everything_in_use_hides_above_an_activate_row() {
+        let (tx, _rx) = channel();
+        let mut page = Page::new(tx);
+        page.apply(Reply::Installed(Ok(Vec::new())));
+        assert!(page.can_show_everything_in_use());
+
+        page.apply(Reply::ShippedPacks(Ok(vec![feed::Shipped {
+            pack_id: "fno-panels".into(),
+            dir: "/stage/plugins/fno-panels".into(),
+            mods: Vec::new(),
+            layouts: Vec::new(),
+        }])));
         assert!(!page.can_show_everything_in_use());
     }
 

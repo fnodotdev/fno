@@ -143,6 +143,8 @@ pub fn run(opts: ShotOptions) -> i32 {
                     "confirm",
                     "failed",
                     "sign-in",
+                    "layout",
+                    "shipped",
                     "fno",
                 ]
                 .into_iter()
