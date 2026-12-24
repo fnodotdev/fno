@@ -938,7 +938,7 @@ fn run_client_spawn(
     lease: &mut SpawnLease,
     spawn_timing: Option<&mut fno_agent::spawn_seam::SpawnTiming>,
 ) -> Option<i32> {
-    let substrate = match admit_client_spawn(params, agent_name, lease) {
+    let substrate = match admit_client_spawn(args, params, agent_name, lease) {
         Ok(substrate) => substrate,
         Err(code) => return Some(code),
     };
@@ -1035,6 +1035,7 @@ fn run_client_spawn(
 /// trust preflights, and the promote plan. Answers the dispatch substrate
 /// (`thread` reads as its historical `bg` selector), or the refusal's exit.
 fn admit_client_spawn(
+    args: &[String],
     params: &mut Value,
     agent_name: &mut String,
     lease: &mut SpawnLease,
@@ -1070,7 +1071,21 @@ fn admit_client_spawn(
     }
     // Trust preflight: refuse an untrusted claude workspace before the
     // gate queue, loudly, instead of a paid queue plus a silent exit 0.
-    if fno_agent::claude_workspace_trust::spawn_preflight_refuses(params, &substrate) {
+    // Skipped when a `--machine <host>` pin names another machine: `--cwd`
+    // then names a path on THAT host, so this machine's `.claude.json` has
+    // nothing to say about it. relay_client_spawn hops the spawn there
+    // next, and the far side's own client runs this same preflight against
+    // its own config, keyed to the right cwd. The raw argv is the pin's
+    // only source (pinned_host is the same read relay_client_spawn uses),
+    // so a malformed pin here changes nothing: that call still refuses it.
+    let spawn_tail = args.get(1..).unwrap_or(&[]);
+    let relays_elsewhere = fno_agent::spawn_place::pinned_host(spawn_tail)
+        .ok()
+        .flatten()
+        .is_some_and(|host| !fno_agent::spawn_place::same_host_pin(&host));
+    if !relays_elsewhere
+        && fno_agent::claude_workspace_trust::spawn_preflight_refuses(params, &substrate)
+    {
         return Err(2);
     }
     lease.promotion = fno_agent::spawn_promote::plan(params, agent_name, &substrate)?;
@@ -1199,6 +1214,15 @@ fn relay_client_spawn(
         "{}",
         fno_agent::spawn_place::receipt_line(&t.host, how, code)
     );
+    if code == 0 {
+        // The relay returned its receipt: the worker, if any, now lives on
+        // t.host, where this machine's registry and roster can never prove
+        // its first turn. Close the watch quietly here, before `adopt`
+        // turns the pending record into a judged one that stalls at the
+        // 4-minute deadline on every healthy remote worker.
+        let caller = fno_agent::spawn_promote::caller_session_id(home);
+        fno_agent::spawn_watch::settle_relayed(home, caller.as_deref(), agent_name, &t.host);
+    }
     fno_agent::spawn_promote::settle(lease.promotion.as_ref(), code, agent_name);
     if code == 0 && substrate == "bg" {
         if let Some(line) =
