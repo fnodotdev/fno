@@ -5,7 +5,9 @@
 //! to this machine strips the `@host` and execs the local front door, so
 //! the local command's refusals stay the only voice. No store lane and no
 //! queue: a spawn is a command execution, not a payload; an unreachable
-//! host fails loudly and the caller retries.
+//! host fails loudly and the caller retries. A host that placement picked is
+//! asked first ([`ready`]), so a refusal there leaves the spawn free to run on
+//! this machine.
 //!
 //! The sending machine's spawn gate admits the caller before the claim,
 //! and a held fleet incident stop refuses the relay before the hop,
@@ -132,6 +134,52 @@ pub fn spawn_plan(args: &[String], local_host: &str) -> Result<SpawnPlan, String
     })
 }
 
+/// What ssh connects to: `login@host`, or the bare host with no login. The
+/// login comes from a shared store, so only a plain account name counts:
+/// anything else could reach ssh as an option or a second address.
+pub fn ssh_target(host: &str, login: Option<&str>) -> String {
+    match login.filter(|l| crate::identity::is_sender_token(l) && !l.starts_with('-')) {
+        Some(login) => format!("{login}@{host}"),
+        None => host.to_string(),
+    }
+}
+
+/// The far side of [`ready`]: `$1` is the spawn's folder, or empty.
+const READY: &str = "command -v fno >/dev/null || { echo \"no fno on its PATH\" >&2; exit 1; }; \
+     [ -z \"$1\" ] || [ -d \"$1\" ] || { echo \"no folder $1 there\" >&2; exit 1; }";
+
+/// The limit on the whole answer. ssh bounds only the connect, and a host
+/// that accepts it and then says nothing must not hold a spawn.
+pub const READY_SECS: u64 = 8;
+
+/// Whether the target can take the spawn: ssh lets this machine in, `fno` is
+/// there and so is the spawn's folder. It is asked before the hand-over and
+/// starts nothing. After the hand-over ssh's 255 can also mean a link that
+/// dropped with the worker already born, so no later failure may start a
+/// second one here.
+pub fn ready(target: &str, cwd: Option<&str>, secs: u64) -> Result<(), String> {
+    use std::os::unix::process::ExitStatusExt;
+    let words = [cwd.unwrap_or_default().to_string()];
+    let argv = crate::mail_remote::ssh_script_argv(target, READY, &words);
+    let mut argv = argv.iter();
+    let mut cmd = Command::new(argv.next().map_or("ssh", String::as_str));
+    cmd.args(argv);
+    let out = crate::bounded_cmd::output_with_timeout_result(cmd, secs)
+        .map_err(|e| format!("ssh: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    // The bound kills the child, so a signal is the time limit.
+    if out.status.signal().is_some() {
+        return Err(format!("no answer in {secs}s"));
+    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    Err(match said.lines().rev().find(|l| !l.trim().is_empty()) {
+        Some(line) => line.trim().to_string(),
+        None => format!("ssh ended with {}", out.status),
+    })
+}
+
 /// The relay words that carry a parent session across the ssh hop, empty
 /// when no edge resolved. One flag: the child row reads the session id; the
 /// parent's harness and cwd stay local facts.
@@ -157,6 +205,7 @@ pub fn run_direct(args: &[String]) -> i32 {
         return code;
     }
     let local_host = crate::name_ledger::local_bus_host();
+    let mut login = None;
     if let Ok(plan) = spawn_plan(args, &local_host) {
         if !plan.same_host {
             if let Some(flag) = thread_placement_flag(args) {
@@ -167,9 +216,10 @@ pub fn run_direct(args: &[String]) -> i32 {
                 );
                 return 2;
             }
+            login = crate::spawn_place::map_login(&plan.host);
         }
     }
-    run(args)
+    run(args, login.as_deref())
 }
 
 /// The first caller-side placement flag of a spawn tail that is not a pane.
@@ -219,7 +269,8 @@ fn relay_identity(args: &[String]) -> (String, String) {
 }
 
 /// The relay itself, also the client's after it stripped the placement.
-pub fn run(args: &[String]) -> i32 {
+/// `login` is the account the fleet map holds for the target host.
+pub fn run(args: &[String], login: Option<&str>) -> i32 {
     let (name, substrate) = relay_identity(args);
     if let Err(code) = crate::spawn_gate::incident_launch_gate(&name, &substrate, None) {
         return code;
@@ -247,13 +298,14 @@ pub fn run(args: &[String]) -> i32 {
     let (session, _harness, _cwd) = crate::claims::ambient_parent_edge();
     let mut words = plan.words.clone();
     words.extend(parent_edge_args(session.as_deref()));
-    let argv = crate::mail_remote::ssh_argv(&plan.host, &words);
+    let target = ssh_target(&plan.host, login);
+    let argv = crate::mail_remote::ssh_argv(&target, &words);
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
     match cmd.status() {
         Ok(status) => status.code().unwrap_or(1),
         Err(e) => {
-            eprintln!("fno agent spawn: ssh to {} failed: {e}", plan.host);
+            eprintln!("fno agent spawn: ssh to {target} failed: {e}");
             1
         }
     }

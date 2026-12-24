@@ -1164,7 +1164,9 @@ fn relay_client_spawn(
             }
         }
     };
-    let t = target?;
+    // A host that takes no worker leaves the spawn to the local gate.
+    let cwd = params.get("cwd").and_then(Value::as_str);
+    let t = fno_agent::spawn_place::ready_or_here(target?, pinned.is_some(), cwd)?;
     if substrate == "bg" {
         if let Err(refusal) =
             fno_agent::spawn_portal::check_before_birth(params, agent_name, Some(&t.host))
@@ -1190,7 +1192,7 @@ fn relay_client_spawn(
         t.host,
         if was_pinned { "" } else { " (least-loaded)" }
     );
-    let code = fno_agent::spawn_remote::run(&tail);
+    let code = fno_agent::spawn_remote::run(&tail, t.login.as_deref());
     // The receipt's tail names the host, and the portal under it: a lead
     // reading the tail sees where the spawn went without scrolling.
     eprintln!(
