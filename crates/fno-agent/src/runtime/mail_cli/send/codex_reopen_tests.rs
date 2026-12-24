@@ -74,7 +74,9 @@ fn mail_opens_a_quiet_codex_thread_once_or_waits() {
     // An older fno left the record on a worker that an ask opened again.
     assert!(!stopped(&row("live", "stop-command")));
     let mut pane = quiet;
-    pane["mux"] = json!({"session": "main", "pane_id": 3});
+    pane.as_object_mut()
+        .expect("a row")
+        .insert("mux".into(), json!({"session": "main", "pane_id": 3}));
     assert!(!wakes_when_quiet(&pane));
 
     let said = |why: &str| {

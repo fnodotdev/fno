@@ -1009,10 +1009,16 @@ mod tests {
     /// resident keeper; the lane's serving half is proven in graph_keeper's
     /// own suite.
     fn stub_worker(dir: &Path, name: &str, body: &str) -> PathBuf {
+        // A child writes the bytes. A write fd held here is copied into the
+        // child of any sibling test that forks, and the exec of the script then
+        // fails with ETXTBSY.
         let script = dir.join(name);
-        std::fs::write(&script, format!("#!/bin/sh\ncat >\"$0.in\"\n{body}\n")).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let written = std::process::Command::new("/bin/sh")
+            .args(["-c", "printf %s \"$2\" >\"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(&script)
+            .arg(format!("#!/bin/sh\ncat >\"$0.in\"\n{body}\n"))
+            .status();
+        assert!(written.unwrap().success(), "could not write {name}");
         script
     }
 

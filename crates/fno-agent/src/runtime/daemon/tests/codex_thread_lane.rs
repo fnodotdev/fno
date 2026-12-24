@@ -56,7 +56,7 @@ fn reconcile_settles_an_unhosted_thread_without_a_rollout_to_exited() {
         changes[1].new_status, None,
         "the hold outranks the no-rollout exit for a PR-busy thread"
     );
-    for change in &changes[2..] {
+    for change in changes.iter().skip(2) {
         assert_eq!(change.new_status, None, "{} stays stopped", change.name);
     }
 }
