@@ -349,14 +349,16 @@ fn home() -> PathBuf {
 }
 
 /// Earlier builds took the agents home for the user's home, so launchd never
-/// saw their plist at login. Both doors here delete that copy.
-fn drop_misplaced_plist() {
-    let _ = std::fs::remove_file(
+/// saw their plist at login. Both doors here delete that copy. True when
+/// there was one.
+fn drop_misplaced_plist() -> bool {
+    std::fs::remove_file(
         crate::paths::AgentsHome::from_env()
             .root()
             .join("Library/LaunchAgents")
             .join(crate::launchd_labels::LAW_UPKEEP_PLIST_FILENAME),
-    );
+    )
+    .is_ok()
 }
 
 /// This HOME's law-upkeep launchd label.
@@ -522,9 +524,12 @@ fn uninstall_agent() -> Value {
             return json!({"status": "failed", "detail": detail});
         }
     }
-    drop_misplaced_plist();
+    let misplaced = drop_misplaced_plist();
     match std::fs::remove_file(&plist_path) {
         Ok(()) => json!({"status": "uninstalled", "label": label}),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && misplaced => {
+            json!({"status": "uninstalled", "label": label})
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             json!({"status": "absent", "label": label})
         }

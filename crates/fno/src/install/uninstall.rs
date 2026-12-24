@@ -502,9 +502,10 @@ fn remove_cache(base: &Path, dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Is this label loaded? A bootout returns before launchd has settled.
+/// Is this label loaded? A bootout can return before the job has exited, and
+/// launchd gives a job 20 seconds before it kills it.
 fn still_loaded(target: &str) -> bool {
-    for _ in 0..20 {
+    for _ in 0..250 {
         if run(&argv(&["launchctl", "print", target])).is_err() {
             return false;
         }
