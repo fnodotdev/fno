@@ -330,6 +330,7 @@ fn a_promoted_resume_wakes_over_the_daemon_whether_loaded_or_not() {
         &loaded_ok,
         &io,
         &|| false,
+        true,
     )
     .expect("the wake route must answer");
     assert_eq!(code, 0);
@@ -393,6 +394,7 @@ fn a_promoted_resume_wakes_over_the_daemon_whether_loaded_or_not() {
         &loaded_empty,
         &io,
         &|| true,
+        true,
     )
     .expect("the ensured-daemon wake route must answer");
     match saved_home {
@@ -456,11 +458,28 @@ fn a_promoted_resume_wakes_over_the_daemon_whether_loaded_or_not() {
         &loaded_ok,
         &io,
         &|| false,
+        true,
     )
     .unwrap();
     assert_eq!(code, 0);
     let row = read_row(&home, "sess-1").unwrap();
     assert!(row.mux.is_none());
+
+    // Arm D: someone stopped the worker while the wake was on its way. An
+    // automatic wake leaves it stopped, and a person's resume opens it.
+    state::update_registry(&home.registry_json(), |r| {
+        let row = r.find_by_session_mut("codex", "sess-1").expect("the row");
+        row.status = crate::AgentStatus::Exited;
+        state::record_stop(row, "stop-command", None);
+    })
+    .unwrap();
+    for by_person in [false, true] {
+        let go = Some("go");
+        let code = run_codex_thread_delivery("w1", "sess-1", go, "/tmp/x", &home, by_person);
+        assert_eq!(code, 0);
+        let row = read_row(&home, "sess-1").unwrap();
+        assert_eq!(row.is_stopped_on_purpose(), !by_person);
+    }
     drop(daemon);
     std::fs::remove_dir_all(&home.registry_json().parent().unwrap()).ok();
 }
@@ -489,6 +508,7 @@ fn a_live_pane_a_missing_thread_and_an_unreadable_list_never_wake() {
         &loaded_ok,
         &io,
         &|| false,
+        true,
     )
     .is_none());
     assert!(codex_resume_route(
@@ -504,6 +524,7 @@ fn a_live_pane_a_missing_thread_and_an_unreadable_list_never_wake() {
         &loaded_ok,
         &io,
         &|| false,
+        true,
     )
     .is_none());
     assert!(codex_resume_route(
@@ -519,6 +540,7 @@ fn a_live_pane_a_missing_thread_and_an_unreadable_list_never_wake() {
         &loaded_err,
         &io,
         &|| false,
+        true,
     )
     .is_none());
     assert!(io.launched.lock().unwrap().is_empty());
