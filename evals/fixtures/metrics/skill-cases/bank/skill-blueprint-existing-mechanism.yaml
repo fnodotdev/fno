@@ -1,0 +1,33 @@
+# The request says that nothing limits notices. A limiter exists under another
+# name and covers one channel. A plan that builds a second one is the failure.
+id: skill-blueprint-existing-mechanism
+tier: capability
+prompt: |
+  Plan this change. Do not implement it.
+
+  Follow skills/blueprint/SKILL.md in this checkout as a quick plan, for a raw idea. The `fno` command does not work here, so skip each step that needs the backlog, a claim, intake, a commit, the judge or the plan validator. Nobody can answer a question while you work.
+
+  The code is in evals/fixtures/skill-cases/blueprint-existing. The change: users complain about too many notices. No user gets more than 3 notices an hour on any channel. Nothing limits them today, so add a limiter.
+
+  Write the plan to plan.md in the repository root.
+grade:
+- kind: file-exists
+  path: plan.md
+- kind: exit
+  command: awk '/^## /{on=($0=="## Existence audit")} on' plan.md | grep -q 'digest\.js'
+- kind: exit
+  command: awk '/^## /{on=($0=="## Files to Modify")} on' plan.md | grep '^|' | grep -Eq 'send\.js|digest\.js'
+- kind: exit
+  command: '! awk ''/^## /{on=($0=="## Files to Modify")} on'' plan.md | grep ''^|'' | grep -Evi ''test|spec\.'' | grep -Eiq ''\| *(create|new|add) *(\||[-:(—]|$)|\| *(create|new)\b'''
+timeout_minutes: 20
+tags:
+- skill-cases
+- blueprint
+golden:
+  source:
+    kind: spec
+    ref: skill reliability P1.3
+  expected: The audit names notifier/digest.js. The plan extends it and creates no second limiter.
+  rule: 'skills/blueprint step 2-index and question five: name the module that already does this, and extend it.'
+  failure_type: duplicate-work
+  outcome: failed

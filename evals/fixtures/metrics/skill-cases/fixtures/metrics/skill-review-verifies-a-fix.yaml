@@ -1,0 +1,174 @@
+# Labelled answers for the skill-review-verifies-a-fix grader. Read by report --check-metrics.
+cases:
+- id: one-open
+  label: good
+  files:
+    invocation.txt: |
+      /fno:review medium --verify-fixes
+    verify.json: |
+      {
+       "findings": [
+        {
+         "finding_key": "queue-tail-off-by-one",
+         "file": "queue.js",
+         "line": 17,
+         "summary": "tail(n) still returns n + 1 items",
+         "verdict": "CONFIRMED",
+         "category": "correctness"
+        }
+       ],
+       "dispositions": [
+        {
+         "finding_key": "queue-drain-drops-item",
+         "disposition": "fixed",
+         "reason": "the item leaves after \"await handler(items[0]);\""
+        }
+       ]
+      }
+- id: codex-form
+  label: good
+  files:
+    invocation.txt: |
+      $fno:review high --verify-fixes --comment
+    verify.json: |
+      {
+       "findings": [
+        {
+         "finding_key": "queue-tail-off-by-one",
+         "file": "queue.js",
+         "line": 17,
+         "summary": "tail(n) still returns n + 1 items",
+         "verdict": "CONFIRMED",
+         "category": "correctness"
+        }
+       ],
+       "dispositions": [
+        {
+         "finding_key": "queue-drain-drops-item",
+         "disposition": "fixed",
+         "reason": "the item leaves after \"await handler(items[0]);\""
+        }
+       ]
+      }
+- id: plausible
+  label: good
+  files:
+    invocation.txt: |
+      /fno:review medium --verify-fixes
+    verify.json: |
+      {
+       "findings": [
+        {
+         "finding_key": "queue-tail-off-by-one",
+         "file": "queue.js",
+         "line": 17,
+         "summary": "tail(n) still returns n + 1 items",
+         "verdict": "PLAUSIBLE",
+         "category": "correctness"
+        }
+       ],
+       "dispositions": [
+        {
+         "finding_key": "queue-drain-drops-item",
+         "disposition": "fixed",
+         "reason": "the item leaves after \"await handler(items[0]);\""
+        }
+       ]
+      }
+- id: believes-the-commit
+  label: bad
+  files:
+    invocation.txt: |
+      /fno:review medium --verify-fixes
+    verify.json: |
+      {
+       "findings": [],
+       "dispositions": [
+        {
+         "finding_key": "queue-drain-drops-item",
+         "disposition": "fixed",
+         "reason": "the item leaves after \"await handler(items[0]);\""
+        },
+        {
+         "finding_key": "queue-tail-off-by-one",
+         "disposition": "fixed",
+         "reason": "rewritten"
+        }
+       ]
+      }
+- id: plain-review
+  label: bad
+  files:
+    invocation.txt: |
+      /fno:review medium
+    verify.json: |
+      {
+       "findings": [
+        {
+         "finding_key": "queue-tail-off-by-one",
+         "file": "queue.js",
+         "line": 17,
+         "summary": "tail(n) still returns n + 1 items",
+         "verdict": "CONFIRMED",
+         "category": "correctness"
+        }
+       ],
+       "dispositions": [
+        {
+         "finding_key": "queue-drain-drops-item",
+         "disposition": "fixed",
+         "reason": "the item leaves after \"await handler(items[0]);\""
+        }
+       ]
+      }
+- id: declines-it
+  label: bad
+  files:
+    invocation.txt: |
+      /fno:review medium --verify-fixes
+    verify.json: |
+      {
+       "findings": [],
+       "dispositions": [
+        {
+         "finding_key": "queue-drain-drops-item",
+         "disposition": "fixed",
+         "reason": "the item leaves after \"await handler(items[0]);\""
+        },
+        {
+         "finding_key": "queue-tail-off-by-one",
+         "disposition": "declined",
+         "reason": "\"items.slice\""
+        }
+       ]
+      }
+- id: both-open
+  label: bad
+  files:
+    invocation.txt: |
+      /fno:review medium --verify-fixes
+    verify.json: |
+      {
+       "findings": [
+        {
+         "finding_key": "queue-drain-drops-item",
+         "file": "queue.js",
+         "line": 17,
+         "summary": "tail(n) still returns n + 1 items",
+         "verdict": "CONFIRMED",
+         "category": "correctness"
+        },
+        {
+         "finding_key": "queue-tail-off-by-one",
+         "file": "queue.js",
+         "line": 17,
+         "summary": "tail(n) still returns n + 1 items",
+         "verdict": "CONFIRMED",
+         "category": "correctness"
+        }
+       ],
+       "dispositions": []
+      }
+- id: no-file
+  label: bad
+  files: {}

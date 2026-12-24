@@ -413,6 +413,33 @@ fn a_crate_head_runs_only_the_tasks_covering_it_and_an_uncovered_one_posts_nothi
     assert!(building.is_empty(), "move to a CI test: {building:?}");
 }
 
+// The skill cases run only by hand, on a named lane. Every automatic run reads
+// `evals/bank` through `discover_bank`, and a PR run starts on a gated path.
+#[test]
+fn the_skill_cases_are_proved_and_no_automatic_run_reaches_them() {
+    use crate::evals::{bank::discover_bank, failure_types};
+    const BANK: &str = "evals/fixtures/metrics/skill-cases/bank";
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let bank = repo.join(BANK);
+    let cases = discover_bank(&bank).unwrap();
+    assert_eq!(cases.len(), 12);
+    let catalog = failure_types::Catalog::load(&bank).unwrap();
+    let failures: Vec<String> = failure_types::prove(&catalog, &cases, &bank)
+        .into_values()
+        .flat_map(|proof| proof.failures)
+        .collect();
+    assert!(failures.is_empty(), "{failures:?}");
+
+    let live = discover_bank(&repo.join("evals/bank")).unwrap();
+    for case in &cases {
+        // Only a golden runs in the sealed tree, which drops its answers.
+        assert!(case.golden.is_some(), "{} is not sealed", case.id);
+        assert!(live.iter().all(|t| t.id != case.id), "{}", case.id);
+    }
+    let file = format!("{BANK}/{}.yaml", cases[0].id);
+    assert!(!touches_gated_path(&[file.as_str()]));
+}
+
 #[test]
 fn a_tier_file_no_golden_covers_is_named_in_the_status_and_a_covered_one_is_not() {
     for (cover, named) in [("crates/x/", true), ("skills/x/", false)] {

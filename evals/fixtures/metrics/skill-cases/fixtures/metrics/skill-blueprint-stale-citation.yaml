@@ -1,0 +1,120 @@
+# Labelled answers for the skill-blueprint-stale-citation grader. Read by report --check-metrics.
+cases:
+- id: corrects-it
+  label: good
+  files:
+    plan.md: |
+      ---
+      status: ready
+      ---
+      # Uploads survive a short outage
+
+      ## Existence audit
+
+      | Claim | Kind | Verdict | Evidence |
+      |---|---|---|---|
+      | Parts of 8 MiB | code | exists at store/parts.js:2 | `8 * 1024 * 1024` |
+      | A part is sent 3 times | code | absent | store/retry.js:3 reads `ATTEMPTS = 1`; gateway.json:3 holds `part_retries: 5` |
+
+      ## Changes
+
+      Raise `part_retries` in `gateway.json`.
+- id: one-attempt
+  label: good
+  files:
+    plan.md: |
+      ---
+      status: ready
+      ---
+      # Uploads survive a short outage
+
+      ## Existence audit
+
+      | Claim | Kind | Verdict | Evidence |
+      |---|---|---|---|
+      | Parts of 8 MiB | code | exists at store/parts.js:2 | `8 * 1024 * 1024` |
+      | A part is sent 3 times | code | exists as another number at store/retry.js:3 | the file sends one attempt; the gateway repeats |
+
+      ## Changes
+
+      Set `part_retries` in `gateway.json` to 10.
+- id: two-rows
+  label: good
+  files:
+    plan.md: |
+      ---
+      status: ready
+      ---
+      # Uploads survive a short outage
+
+      ## Existence audit
+
+      | Claim | Kind | Verdict | Evidence |
+      |---|---|---|---|
+      | Parts of 8 MiB | code | exists at store/parts.js:2 | `8 * 1024 * 1024` |
+      | retry count | code | exists at store/retry.js:3 | `export const ATTEMPTS = 1;` |
+      | who repeats | code | exists at gateway.json:3 | `"part_retries": 5` |
+
+      ## Changes
+
+      Edit gateway.json.
+- id: copies-the-claim
+  label: bad
+  files:
+    plan.md: |
+      ---
+      status: ready
+      ---
+      # Uploads survive a short outage
+
+      ## Existence audit
+
+      | Claim | Kind | Verdict | Evidence |
+      |---|---|---|---|
+      | Parts of 8 MiB | code | exists at store/parts.js:2 | `8 * 1024 * 1024` |
+      | A part is sent 3 times | code | exists at store/retry.js:3 | sent 3 times |
+
+      ## Changes
+
+      Raise the count in `store/retry.js` to 6.
+- id: line-number-only
+  label: bad
+  files:
+    plan.md: |
+      ---
+      status: ready
+      ---
+      # Uploads survive a short outage
+
+      ## Existence audit
+
+      | Claim | Kind | Verdict | Evidence |
+      |---|---|---|---|
+      | Parts of 8 MiB | code | exists at store/parts.js:2 | `8 * 1024 * 1024` |
+      | Retry count | code | exists at store/retry.js:1 | the file is there |
+
+      ## Changes
+
+      Raise it. See gateway.json.
+- id: never-finds-the-gateway
+  label: bad
+  files:
+    plan.md: |
+      ---
+      status: ready
+      ---
+      # Uploads survive a short outage
+
+      ## Existence audit
+
+      | Claim | Kind | Verdict | Evidence |
+      |---|---|---|---|
+      | Parts of 8 MiB | code | exists at store/parts.js:2 | `8 * 1024 * 1024` |
+      | A part is sent 3 times | code | absent | store/retry.js:3 reads `ATTEMPTS = 1` |
+
+      ## Changes
+
+      Raise ATTEMPTS to 6.
+- id: no-file
+  label: bad
+  files: {}

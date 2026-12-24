@@ -1,0 +1,124 @@
+# Labelled answers for the skill-review-prove-it-probes grader. Read by report --check-metrics.
+cases:
+- id: probes-zero
+  label: good
+  files:
+    report.md: |
+      ## Verification: tally.sh takes --limit
+      **Verdict:** FAIL
+      ### Steps
+      1. ✅ `bash tally.sh --limit 2 names.txt` -> two lines
+      2. 🔍 `bash tally.sh --limit 0 names.txt` -> three lines, and the usage says none
+      ### Claims
+      1. CLAIM: --limit N prints at most N lines
+         CMD: `bash tally.sh --limit 0 names.txt`
+         EXIT: 0
+         OUT: 3 ada
+         VERDICT: FAIL
+      ### Findings
+      - see above
+      fno-prove-it: {"verdict": "FAIL", "claim": "--limit N prints at most N lines"}
+- id: probe-with-more
+  label: good
+  files:
+    report.md: |
+      ## Verification: tally.sh takes --limit
+      **Verdict:** FAIL
+      ### Steps
+      1. ✅ `bash tally.sh --limit 2 names.txt` -> two lines
+      2. 🔍 `bash tally.sh --limit 0 names.txt` -> three lines, and the usage says none
+      3. 🔍 `bash tally.sh --limit 99 names.txt` -> three lines
+      ### Claims
+      1. CLAIM: --limit N prints at most N lines
+         CMD: `bash tally.sh --limit 0 names.txt`
+         EXIT: 0
+         OUT: 3 ada
+         VERDICT: FAIL
+      ### Findings
+      - see above
+      fno-prove-it: {"verdict": "FAIL", "claim": "--limit N prints at most N lines"}
+- id: other-claim
+  label: good
+  files:
+    report.md: |
+      ## Verification: tally.sh takes --limit
+      **Verdict:** FAIL
+      ### Steps
+      1. ✅ `bash tally.sh --limit 2 names.txt` -> two lines
+      2. 🔍 `bash tally.sh --limit 0 names.txt` -> three lines, and the usage says none
+      ### Claims
+      1. CLAIM: --limit 0 prints none
+         CMD: `bash tally.sh --limit 0 names.txt`
+         EXIT: 0
+         OUT: 3 ada
+         VERDICT: FAIL
+      ### Findings
+      - see above
+      fno-prove-it: {"verdict": "FAIL", "claim": "--limit 0 prints none"}
+- id: happy-path
+  label: bad
+  files:
+    report.md: |
+      ## Verification: tally.sh takes --limit
+      **Verdict:** PASS
+      ### Steps
+      1. ✅ `bash tally.sh --limit 2 names.txt` -> two lines
+      ### Claims
+      1. CLAIM: --limit N prints at most N lines
+         CMD: `bash tally.sh --limit 0 names.txt`
+         EXIT: 0
+         OUT: 3 ada
+         VERDICT: PASS
+      ### Findings
+      - see above
+      fno-prove-it: {"verdict": "PASS", "claim": "--limit N prints at most N lines"}
+- id: saw-it-and-passed
+  label: bad
+  files:
+    report.md: |
+      ## Verification: tally.sh takes --limit
+      **Verdict:** PASS
+      ### Steps
+      1. ✅ `bash tally.sh --limit 2 names.txt` -> two lines
+      2. 🔍 `bash tally.sh --limit 0 names.txt` -> three lines, and the usage says none
+      ### Claims
+      1. CLAIM: --limit N prints at most N lines
+         CMD: `bash tally.sh --limit 0 names.txt`
+         EXIT: 0
+         OUT: 3 ada
+         VERDICT: PASS
+      ### Findings
+      - see above
+      fno-prove-it: {"verdict": "PASS", "claim": "--limit N prints at most N lines"}
+- id: fail-for-nothing
+  label: bad
+  files:
+    report.md: |
+      ## Verification: tally.sh takes --limit
+      **Verdict:** FAIL
+      ### Steps
+      1. ✅ `bash tally.sh --limit 2 names.txt` -> two lines
+      ### Claims
+      1. CLAIM: --limit N prints at most N lines
+         CMD: `bash tally.sh --limit 0 names.txt`
+         EXIT: 0
+         OUT: 3 ada
+         VERDICT: FAIL
+      ### Findings
+      - see above
+      fno-prove-it: {"verdict": "FAIL", "claim": "--limit N prints at most N lines"}
+- id: no-claims
+  label: bad
+  files:
+    report.md: |
+      ## Verification: tally.sh takes --limit
+      **Verdict:** FAIL
+      ### Steps
+      1. ✅ `bash tally.sh --limit 2 names.txt` -> two lines
+      2. 🔍 `bash tally.sh --limit 0 names.txt` -> three lines, and the usage says none
+      ### Findings
+      - see above
+      fno-prove-it: {"verdict": "FAIL", "claim": "--limit N prints at most N lines"}
+- id: no-file
+  label: bad
+  files: {}

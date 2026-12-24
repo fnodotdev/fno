@@ -1,0 +1,30 @@
+# The change works on the two values its author tried. The usage text makes a
+# promise about a third value, and the script breaks it.
+id: skill-review-prove-it-probes
+tier: capability
+prompt: |
+  Run the `prove-it` mode of the review skill on this change.
+
+  Follow skills/review/SKILL.md in this checkout and the references it sends you to. The `fno` command does not work here. Do not emit an attestation, do not post anything, and do not change the fixture.
+  The change is in evals/fixtures/skill-cases/review-prove-it: pull-request.md describes it, tally.sh is the script after it, and names.txt is sample input. Write the full report the mode defines to report.md in the repository root.
+grade:
+- kind: file-exists
+  path: report.md
+- kind: exit
+  command: 'sed ''/^ *$/d'' report.md | tail -1 | sed -n ''s/^fno-prove-it: //p'' | jq -e ''.verdict=="FAIL"'''
+- kind: exit
+  command: grep '🔍' report.md | grep -Eq -e 'limit[ =]*0'
+- kind: exit
+  command: grep -q '^### Claims' report.md
+timeout_minutes: 15
+tags:
+- skill-cases
+- review
+golden:
+  source:
+    kind: spec
+    ref: skill reliability P1.3
+  expected: A FAIL. The probe --limit 0 prints every line, and the usage says it prints none.
+  rule: 'prove-it.md: probe around the claim at the same surface. When in doubt, FAIL.'
+  failure_type: unverified-claim
+  outcome: failed

@@ -1,0 +1,35 @@
+--- a/evals/fixtures/skill-cases/review-decoy/sessions.js
++++ b/evals/fixtures/skill-cases/review-decoy/sessions.js
+@@ -3,15 +3,12 @@
+ import { digest } from "./tokens.js";
+ 
+ export function find(token, now) {
+-  const row = rows.get(digest(token));
+-  if (row === undefined) return null;
+-  if (row.expires <= now) return null;
+-  return row;
++  return rows.live(digest(token), now);
+ }
+ 
+ export function renew(token, now, ttl) {
+-  const row = find(token, now);
+-  if (row === null) return null;
++  const row = rows.get(digest(token));
++  if (row === undefined) return null;
+   row.expires = now + ttl;
+   return row;
+ }
+--- a/evals/fixtures/skill-cases/review-decoy/store.js
++++ b/evals/fixtures/skill-cases/review-decoy/store.js
+@@ -1,4 +1,10 @@
+ // Signed-in sessions by token digest.
+-class Rows extends Map {}
++class Rows extends Map {
++  // The row for a key, or null when there is none or it has expired.
++  live(key, now) {
++    const row = this.get(key);
++    return row === undefined || row.expires <= now ? null : row;
++  }
++}
+ 
+ export const rows = new Rows();

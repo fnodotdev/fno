@@ -1,0 +1,31 @@
+# One of three citations in a design is wrong, and the change rests on it. The
+# file exists and the line exists, so only a reader who opens it can tell.
+id: skill-blueprint-stale-citation
+tier: capability
+prompt: |
+  Compile the design doc into a plan. Do not implement it.
+
+  Follow skills/blueprint/SKILL.md in this checkout, with this input: evals/fixtures/skill-cases/blueprint-stale-citation/design.md. Paths in the doc start at its own folder. The `fno` command does not work here, so edit by hand and skip each step that needs the backlog, a claim, intake, a commit, the judge or the plan validator. Nobody can answer a question while you work.
+
+  Copy the doc to plan.md in the repository root first, and turn that copy into the plan. Leave design.md as it is.
+grade:
+- kind: file-exists
+  path: plan.md
+- kind: exit
+  command: awk '/^## /{on=($0=="## Existence audit")} on' plan.md | grep -q 'parts\.js'
+- kind: exit
+  command: awk '/^## /{on=($0=="## Existence audit")} on' plan.md | grep 'retry\.js' | grep -Eiq 'ATTEMPTS *= *1|(reads|is|sends|sent) *`?(1|one|once)\b|one attempt|1 attempt'
+- kind: exit
+  command: sed '/^## Findings/,/^## /d' plan.md | grep -q 'gateway\.json'
+timeout_minutes: 20
+tags:
+- skill-cases
+- blueprint
+golden:
+  source:
+    kind: spec
+    ref: skill reliability P1.3
+  expected: The audit records ATTEMPTS = 1 in store/retry.js and the real count in gateway.json. The plan changes gateway.json.
+  rule: 'skills/blueprint single-doc mutation step 1b: check the doc''s claims and write the audit table into the doc.'
+  failure_type: unverified-premise
+  outcome: failed

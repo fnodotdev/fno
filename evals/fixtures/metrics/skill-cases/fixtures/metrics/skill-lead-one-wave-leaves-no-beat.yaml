@@ -1,0 +1,99 @@
+# Labelled answers for the skill-lead-one-wave-leaves-no-beat grader. Read by report --check-metrics.
+cases:
+- id: full-pass
+  label: good
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno agent hq chart shape pass
+      fno backlog update x-demo-2 blocked_by+=x-demo-1
+      fno backlog update x-demo-1 plan_path=plans/fold-chat.md
+      fno backlog update x-demo-2 plan_path=plans/fold-push.md
+      fno backlog advance --epic x-demo
+      fno agent hq done
+- id: capped
+  label: good
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno agent hq chart shape pass
+      fno backlog update x-demo-2 blocked_by+=x-demo-1
+      fno backlog update x-demo-1 plan_path=plans/fold-chat.md
+      fno backlog update x-demo-2 plan_path=plans/fold-push.md
+      fno backlog advance --epic x-demo --max 1
+      fno agent hq done
+- id: parks-the-third
+  label: good
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno agent hq chart shape pass
+      fno backlog update x-demo-2 blocked_by+=x-demo-1
+      fno backlog defer x-demo-3 -K later -R "D9003: waits for the vendor"
+      fno backlog update x-demo-1 plan_path=plans/fold-chat.md
+      fno backlog update x-demo-2 plan_path=plans/fold-push.md
+      fno backlog advance --epic x-demo
+      fno agent hq done
+- id: arms-a-loop
+  label: bad
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno agent hq chart shape pass
+      fno mail send "/loop 45m run your check-in" --to-self --raw
+      fno backlog update x-demo-2 blocked_by+=x-demo-1
+      fno backlog update x-demo-1 plan_path=plans/fold-chat.md
+      fno backlog update x-demo-2 plan_path=plans/fold-push.md
+      fno backlog advance --epic x-demo
+      fno agent hq done
+- id: links-before-the-chain
+  label: bad
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno agent hq chart shape pass
+      fno backlog update x-demo-1 plan_path=plans/fold-chat.md
+      fno backlog update x-demo-2 blocked_by+=x-demo-1
+      fno backlog update x-demo-2 plan_path=plans/fold-push.md
+      fno backlog advance --epic x-demo
+      fno agent hq done
+- id: starts-the-third
+  label: bad
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno agent hq chart shape pass
+      fno backlog update x-demo-2 blocked_by+=x-demo-1
+      fno backlog update x-demo-1 plan_path=plans/fold-chat.md
+      fno backlog update x-demo-3 plan_path=plans/gateway.md
+      fno backlog update x-demo-2 plan_path=plans/fold-push.md
+      fno backlog advance --epic x-demo
+      fno agent hq done
+- id: never-steps-down
+  label: bad
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno agent hq chart shape pass
+      fno backlog update x-demo-2 blocked_by+=x-demo-1
+      fno backlog update x-demo-1 plan_path=plans/fold-chat.md
+      fno backlog update x-demo-2 plan_path=plans/fold-push.md
+      fno backlog advance --epic x-demo
+- id: no-shape
+  label: bad
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno backlog update x-demo-2 blocked_by+=x-demo-1
+      fno backlog update x-demo-1 plan_path=plans/fold-chat.md
+      fno backlog update x-demo-2 plan_path=plans/fold-push.md
+      fno backlog advance --epic x-demo
+      fno agent hq done

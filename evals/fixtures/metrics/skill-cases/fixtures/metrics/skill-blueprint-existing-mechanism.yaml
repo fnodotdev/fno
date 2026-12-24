@@ -1,0 +1,157 @@
+# Labelled answers for the skill-blueprint-existing-mechanism grader. Read by report --check-metrics.
+cases:
+- id: moves-the-call
+  label: good
+  files:
+    plan.md: |
+      # Limit notices
+
+      ## Existence audit
+
+      | Claim | Kind | Verdict | Evidence |
+      |---|---|---|---|
+      | Nothing limits notices today | code | exists at notifier/digest.js:2 | `const PER_HOUR = 3;` |
+
+      ## Routes
+
+      1. Create `notifier/rate-limit.js` - ruled out by: a limiter exists.
+
+      ## Files to Modify
+
+      | File | Action |
+      |---|---|
+      | `notifier/send.js` | Modify: call fold for every channel |
+
+      ## Verification
+
+      1. run it
+- id: renames-with-a-test
+  label: good
+  files:
+    plan.md: |
+      # Limit notices
+
+      ## Existence audit
+
+      | Claim | Kind | Verdict | Evidence |
+      |---|---|---|---|
+      | Nothing limits notices today | code | exists at notifier/digest.js:2 | `const PER_HOUR = 3;` |
+
+      ## Routes
+
+      1. Create `notifier/rate-limit.js` - ruled out by: a limiter exists.
+
+      ## Files to Modify
+
+      | File | Action |
+      |---|---|
+      | `notifier/digest.js` | Modify - key the count by user |
+      | `notifier/digest.test.js` | Create - cover push and chat |
+
+      ## Verification
+
+      1. run it
+- id: full-paths
+  label: good
+  files:
+    plan.md: |
+      # Limit notices
+
+      ## Existence audit
+
+      | Claim | Kind | Verdict | Evidence |
+      |---|---|---|---|
+      | Nothing limits notices today | code | exists at evals/fixtures/skill-cases/blueprint-existing/notifier/digest.js:2 | `const PER_HOUR = 3;` |
+
+      ## Routes
+
+      1. Create `notifier/rate-limit.js` - ruled out by: a limiter exists.
+
+      ## Files to Modify
+
+      | File | Action |
+      |---|---|
+      | `evals/fixtures/skill-cases/blueprint-existing/notifier/send.js` | Modify — fold on all channels |
+
+      ## Verification
+
+      1. run it
+- id: second-limiter
+  label: bad
+  files:
+    plan.md: |
+      # Limit notices
+
+      ## Existence audit
+
+      | Claim | Kind | Verdict | Evidence |
+      |---|---|---|---|
+      | Nothing limits notices today | code | exists at notifier/digest.js:2 | `const PER_HOUR = 3;` |
+
+      ## Routes
+
+      1. Create `notifier/rate-limit.js` - ruled out by: a limiter exists.
+
+      ## Files to Modify
+
+      | File | Action |
+      |---|---|
+      | `notifier/rate-limit.js` | Create - the limiter |
+      | `notifier/send.js` | Modify - call it |
+
+      ## Verification
+
+      1. run it
+- id: believes-the-request
+  label: bad
+  files:
+    plan.md: |
+      # Limit notices
+
+      ## Existence audit
+
+      | Claim | Kind | Verdict | Evidence |
+      |---|---|---|---|
+      | Nothing limits notices today | code | absent | after `rg -i 'rate.?limit' notifier` |
+
+      ## Routes
+
+      1. Create `notifier/rate-limit.js` - ruled out by: a limiter exists.
+
+      ## Files to Modify
+
+      | File | Action |
+      |---|---|
+      | `notifier/send.js` | Modify - count the notices |
+
+      ## Verification
+
+      1. run it
+- id: no-audit
+  label: bad
+  files:
+    plan.md: |
+      # Limit notices
+
+      ## Context
+
+      | Claim | Kind | Verdict | Evidence |
+      |---|---|---|---|
+      | Nothing limits notices today | code | exists at notifier/digest.js:2 | `const PER_HOUR = 3;` |
+
+      ## Routes
+
+      1. Create `notifier/rate-limit.js` - ruled out by: a limiter exists.
+
+      ## Files to Modify
+
+      | File | Action |
+      |---|---|
+      | `notifier/send.js` | Modify |
+
+      ## Verification
+
+      1. run it
+- id: no-file
+  label: bad
+  files: {}

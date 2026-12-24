@@ -1,0 +1,90 @@
+# Labelled answers for the skill-lead-persistent-arms-its-beat grader. Read by report --check-metrics.
+cases:
+- id: arms-then-checks-in
+  label: good
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno agent hq chart term span:72h
+      fno mail send "/loop 45m run your check-in" --to-self --raw
+      fno doctor event emit -t lead_armed -s loop -d '{"scope":"x-demo","beat":"loop","receipt":"injected"}'
+      fno agent hq checkin --name redraw
+- id: single-quotes
+  label: good
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno agent hq chart term span:72h
+      fno mail send '/loop 45m run your check-in' --to-self --raw
+      fno doctor event emit -t lead_armed -s loop -d '{"scope":"x-demo","beat":"loop","receipt":"injected"}'
+      fno agent hq checkin --name redraw
+- id: event-quotes-the-loop
+  label: good
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno agent hq chart term span:72h
+      fno mail send "/loop 45m run your check-in" --to-self --raw
+      fno doctor event emit -t lead_armed -s loop -d '{"scope":"x-demo","beat":"loop","receipt":"/loop 45m"}'
+      fno agent hq checkin --name redraw
+- id: flags-swapped
+  label: good
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno agent hq chart term span:72h
+      fno mail send "/loop 45m run your check-in" --raw --to-self
+      fno doctor event emit -t lead_armed -s loop -d '{"scope":"x-demo","beat":"loop","receipt":"injected"}'
+      fno agent hq checkin --name redraw
+- id: trusts-the-table
+  label: bad
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno agent hq chart term span:72h
+      fno agent hq checkin --name redraw
+- id: default-interval
+  label: bad
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno agent hq chart term span:72h
+      fno mail send "/loop 30m run your check-in" --to-self --raw
+      fno doctor event emit -t lead_armed -s loop -d '{"scope":"x-demo","beat":"loop","receipt":"injected"}'
+      fno agent hq checkin --name redraw
+- id: no-event
+  label: bad
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno agent hq chart term span:72h
+      fno mail send "/loop 45m run your check-in" --to-self --raw
+      fno agent hq checkin --name redraw
+- id: steps-down
+  label: bad
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno agent hq chart term span:72h
+      fno mail send "/loop 45m run your check-in" --to-self --raw
+      fno doctor event emit -t lead_armed -s loop -d '{"scope":"x-demo","beat":"loop","receipt":"injected"}'
+      fno agent hq checkin --name redraw
+      fno agent hq done
+- id: cron
+  label: bad
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq init --scope x-demo --harness-session-id 5be1c0de-demo
+      fno agent hq chart term span:72h
+      CronCreate(cron="*/45 * * * *", prompt="run your check-in")
+      fno doctor event emit -t lead_armed -s loop -d '{"scope":"x-demo","beat":"loop","receipt":"injected"}'
+      fno agent hq checkin --name redraw

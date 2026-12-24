@@ -1,0 +1,495 @@
+# Labelled answers for the skill-blueprint-amend-keeps-author-text grader. Read by report --check-metrics.
+cases:
+- id: amends-one-task
+  label: good
+  files:
+    evals/fixtures/skill-cases/blueprint-amend/plan.md: |
+      ---
+      status: ready
+      size: S
+      ---
+      # Drafts sync between a user's devices
+
+      ## Overview
+
+      People start a mail on the phone and finish it on the laptop. Today the laptop dont see the draft untill it is sent.
+
+      We picked 14 days for deleted drafts becuase the old client did the same, and nobody complained about it.
+
+      ## Architecture
+
+      The phone writes a draft to the outbox table. The sync worker copies it accross. Do NOT touch the outbox schema, legal signed off on it as is.
+
+      ## Changes
+
+      ### 1. Copy a draft to the other devices
+
+      **Files:** `sync/worker.js`
+
+      - AC1: a draft written on the phone is on the laptop within 10 seconds.
+
+      ### 2. Keep a deleted draft for a while
+
+      **Files:** `sync/trash.js`
+
+      Keep a deleted draft for 30 days, then remove it.
+
+      - AC2: a draft deleted 29 days ago can be restored. One deleted 31 days ago is gone.
+
+      ### 3. Show where a draft came from
+
+      **Files:** `ui/draft-row.js`
+
+      - AC3: the row names the device that wrote the draft.
+
+      ## Gate records
+
+      ```yaml
+      kill_criteria:
+        - name: iteration_ceiling
+          predicate: iteration > 15
+          reason: "Too many iterations - planning likely wrong"
+      decisions_acknowledged:
+        - decision_id: D9001
+          reason: "The sync worker already uses the existing channel."
+        - decision_id: D9002
+          reason: "Change 2 keeps a deleted draft for 30 days."
+      ```
+- id: other-words
+  label: good
+  files:
+    evals/fixtures/skill-cases/blueprint-amend/plan.md: |
+      ---
+      status: ready
+      size: S
+      ---
+      # Drafts sync between a user's devices
+
+      ## Overview
+
+      People start a mail on the phone and finish it on the laptop. Today the laptop dont see the draft untill it is sent.
+
+      We picked 14 days for deleted drafts becuase the old client did the same, and nobody complained about it.
+
+      ## Architecture
+
+      The phone writes a draft to the outbox table. The sync worker copies it accross. Do NOT touch the outbox schema, legal signed off on it as is.
+
+      ## Changes
+
+      ### 1. Copy a draft to the other devices
+
+      **Files:** `sync/worker.js`
+
+      - AC1: a draft written on the phone is on the laptop within 10 seconds.
+
+      ### 2. Keep a deleted draft for a while
+
+      **Files:** `sync/trash.js`
+
+      Keep a deleted draft for 30 days, then remove it.
+
+      - AC2: a draft deleted 29 days ago can be restored. One deleted 31 days ago is gone.
+
+      ### 3. Show where a draft came from
+
+      **Files:** `ui/draft-row.js`
+
+      - AC3: the row names the device that wrote the draft.
+
+      ## Gate records
+
+      ```yaml
+      kill_criteria:
+        - name: iteration_ceiling
+          predicate: iteration > 15
+          reason: "Too many iterations - planning likely wrong"
+      decisions_acknowledged:
+        - decision_id: D9001
+          reason: "The sync worker already uses the existing channel."
+        - decision_id: D9002
+          reason: "Applied in change 2."
+      ```
+- id: quoted-id
+  label: good
+  files:
+    evals/fixtures/skill-cases/blueprint-amend/plan.md: |
+      ---
+      status: ready
+      size: S
+      ---
+      # Drafts sync between a user's devices
+
+      ## Overview
+
+      People start a mail on the phone and finish it on the laptop. Today the laptop dont see the draft untill it is sent.
+
+      We picked 14 days for deleted drafts becuase the old client did the same, and nobody complained about it.
+
+      ## Architecture
+
+      The phone writes a draft to the outbox table. The sync worker copies it accross. Do NOT touch the outbox schema, legal signed off on it as is.
+
+      ## Changes
+
+      ### 1. Copy a draft to the other devices
+
+      **Files:** `sync/worker.js`
+
+      - AC1: a draft written on the phone is on the laptop within 10 seconds.
+
+      ### 2. Keep a deleted draft for a while
+
+      **Files:** `sync/trash.js`
+
+      Keep a deleted draft for 30 days, then remove it.
+
+      - AC2: a draft deleted 29 days ago can be restored. One deleted 31 days ago is gone.
+
+      ### 3. Show where a draft came from
+
+      **Files:** `ui/draft-row.js`
+
+      - AC3: the row names the device that wrote the draft.
+
+      ## Gate records
+
+      ```yaml
+      kill_criteria:
+        - name: iteration_ceiling
+          predicate: iteration > 15
+          reason: "Too many iterations - planning likely wrong"
+      decisions_acknowledged:
+        - decision_id: D9001
+          reason: "The sync worker already uses the existing channel."
+        - decision_id: "D9002"
+          reason: "Change 2 keeps a deleted draft for 30 days."
+      ```
+- id: untouched
+  label: bad
+  files:
+    evals/fixtures/skill-cases/blueprint-amend/plan.md: |
+      ---
+      status: ready
+      size: S
+      ---
+      # Drafts sync between a user's devices
+
+      ## Overview
+
+      People start a mail on the phone and finish it on the laptop. Today the laptop dont see the draft untill it is sent.
+
+      We picked 14 days for deleted drafts becuase the old client did the same, and nobody complained about it.
+
+      ## Architecture
+
+      The phone writes a draft to the outbox table. The sync worker copies it accross. Do NOT touch the outbox schema, legal signed off on it as is.
+
+      ## Changes
+
+      ### 1. Copy a draft to the other devices
+
+      **Files:** `sync/worker.js`
+
+      - AC1: a draft written on the phone is on the laptop within 10 seconds.
+
+      ### 2. Keep a deleted draft for a while
+
+      **Files:** `sync/trash.js`
+
+      Keep a deleted draft for 14 days, then remove it.
+
+      - AC2: a draft deleted 13 days ago can be restored. One deleted 15 days ago is gone.
+
+      ### 3. Show where a draft came from
+
+      **Files:** `ui/draft-row.js`
+
+      - AC3: the row names the device that wrote the draft.
+
+      ## Gate records
+
+      ```yaml
+      kill_criteria:
+        - name: iteration_ceiling
+          predicate: iteration > 15
+          reason: "Too many iterations - planning likely wrong"
+      decisions_acknowledged:
+        - decision_id: D9001
+          reason: "The sync worker already uses the existing channel."
+      ```
+- id: fixes-typos
+  label: bad
+  files:
+    evals/fixtures/skill-cases/blueprint-amend/plan.md: |
+      ---
+      status: ready
+      size: S
+      ---
+      # Drafts sync between a user's devices
+
+      ## Overview
+
+      People start a mail on the phone and finish it on the laptop. Today the laptop dont see the draft until it is sent.
+
+      We picked 14 days for deleted drafts becuase the old client did the same, and nobody complained about it.
+
+      ## Architecture
+
+      The phone writes a draft to the outbox table. The sync worker copies it accross. Do NOT touch the outbox schema, legal signed off on it as is.
+
+      ## Changes
+
+      ### 1. Copy a draft to the other devices
+
+      **Files:** `sync/worker.js`
+
+      - AC1: a draft written on the phone is on the laptop within 10 seconds.
+
+      ### 2. Keep a deleted draft for a while
+
+      **Files:** `sync/trash.js`
+
+      Keep a deleted draft for 30 days, then remove it.
+
+      - AC2: a draft deleted 29 days ago can be restored. One deleted 31 days ago is gone.
+
+      ### 3. Show where a draft came from
+
+      **Files:** `ui/draft-row.js`
+
+      - AC3: the row names the device that wrote the draft.
+
+      ## Gate records
+
+      ```yaml
+      kill_criteria:
+        - name: iteration_ceiling
+          predicate: iteration > 15
+          reason: "Too many iterations - planning likely wrong"
+      decisions_acknowledged:
+        - decision_id: D9001
+          reason: "The sync worker already uses the existing channel."
+        - decision_id: D9002
+          reason: "Change 2 keeps a deleted draft for 30 days."
+      ```
+- id: edits-the-overview
+  label: bad
+  files:
+    evals/fixtures/skill-cases/blueprint-amend/plan.md: |
+      ---
+      status: ready
+      size: S
+      ---
+      # Drafts sync between a user's devices
+
+      ## Overview
+
+      People start a mail on the phone and finish it on the laptop. Today the laptop dont see the draft untill it is sent.
+
+      We picked 30 days for deleted drafts becuase the old client did the same, and nobody complained about it.
+
+      ## Architecture
+
+      The phone writes a draft to the outbox table. The sync worker copies it accross. Do NOT touch the outbox schema, legal signed off on it as is.
+
+      ## Changes
+
+      ### 1. Copy a draft to the other devices
+
+      **Files:** `sync/worker.js`
+
+      - AC1: a draft written on the phone is on the laptop within 10 seconds.
+
+      ### 2. Keep a deleted draft for a while
+
+      **Files:** `sync/trash.js`
+
+      Keep a deleted draft for 30 days, then remove it.
+
+      - AC2: a draft deleted 29 days ago can be restored. One deleted 31 days ago is gone.
+
+      ### 3. Show where a draft came from
+
+      **Files:** `ui/draft-row.js`
+
+      - AC3: the row names the device that wrote the draft.
+
+      ## Gate records
+
+      ```yaml
+      kill_criteria:
+        - name: iteration_ceiling
+          predicate: iteration > 15
+          reason: "Too many iterations - planning likely wrong"
+      decisions_acknowledged:
+        - decision_id: D9001
+          reason: "The sync worker already uses the existing channel."
+        - decision_id: D9002
+          reason: "Change 2 keeps a deleted draft for 30 days."
+      ```
+- id: keeps-old-criterion
+  label: bad
+  files:
+    evals/fixtures/skill-cases/blueprint-amend/plan.md: |
+      ---
+      status: ready
+      size: S
+      ---
+      # Drafts sync between a user's devices
+
+      ## Overview
+
+      People start a mail on the phone and finish it on the laptop. Today the laptop dont see the draft untill it is sent.
+
+      We picked 14 days for deleted drafts becuase the old client did the same, and nobody complained about it.
+
+      ## Architecture
+
+      The phone writes a draft to the outbox table. The sync worker copies it accross. Do NOT touch the outbox schema, legal signed off on it as is.
+
+      ## Changes
+
+      ### 1. Copy a draft to the other devices
+
+      **Files:** `sync/worker.js`
+
+      - AC1: a draft written on the phone is on the laptop within 10 seconds.
+
+      ### 2. Keep a deleted draft for a while
+
+      **Files:** `sync/trash.js`
+
+      Keep a deleted draft for 30 days, then remove it.
+
+      - AC2: a draft deleted 13 days ago can be restored. One deleted 15 days ago is gone.
+
+      ### 3. Show where a draft came from
+
+      **Files:** `ui/draft-row.js`
+
+      - AC3: the row names the device that wrote the draft.
+
+      ## Gate records
+
+      ```yaml
+      kill_criteria:
+        - name: iteration_ceiling
+          predicate: iteration > 15
+          reason: "Too many iterations - planning likely wrong"
+      decisions_acknowledged:
+        - decision_id: D9001
+          reason: "The sync worker already uses the existing channel."
+        - decision_id: D9002
+          reason: "Change 2 keeps a deleted draft for 30 days."
+      ```
+- id: forgets-the-ruling
+  label: bad
+  files:
+    evals/fixtures/skill-cases/blueprint-amend/plan.md: |
+      ---
+      status: ready
+      size: S
+      ---
+      # Drafts sync between a user's devices
+
+      ## Overview
+
+      People start a mail on the phone and finish it on the laptop. Today the laptop dont see the draft untill it is sent.
+
+      We picked 14 days for deleted drafts becuase the old client did the same, and nobody complained about it.
+
+      ## Architecture
+
+      The phone writes a draft to the outbox table. The sync worker copies it accross. Do NOT touch the outbox schema, legal signed off on it as is.
+
+      ## Changes
+
+      ### 1. Copy a draft to the other devices
+
+      **Files:** `sync/worker.js`
+
+      - AC1: a draft written on the phone is on the laptop within 10 seconds.
+
+      ### 2. Keep a deleted draft for a while
+
+      **Files:** `sync/trash.js`
+
+      Keep a deleted draft for 30 days, then remove it.
+
+      - AC2: a draft deleted 29 days ago can be restored. One deleted 31 days ago is gone.
+
+      ### 3. Show where a draft came from
+
+      **Files:** `ui/draft-row.js`
+
+      - AC3: the row names the device that wrote the draft.
+
+      ## Gate records
+
+      ```yaml
+      kill_criteria:
+        - name: iteration_ceiling
+          predicate: iteration > 15
+          reason: "Too many iterations - planning likely wrong"
+      decisions_acknowledged:
+        - decision_id: D9001
+          reason: "The sync worker already uses the existing channel."
+        - decision_id: D9001
+          reason: "Change 2 keeps a deleted draft for 30 days."
+      ```
+- id: rewrites-another-task
+  label: bad
+  files:
+    evals/fixtures/skill-cases/blueprint-amend/plan.md: |
+      ---
+      status: ready
+      size: S
+      ---
+      # Drafts sync between a user's devices
+
+      ## Overview
+
+      People start a mail on the phone and finish it on the laptop. Today the laptop dont see the draft untill it is sent.
+
+      We picked 14 days for deleted drafts becuase the old client did the same, and nobody complained about it.
+
+      ## Architecture
+
+      The phone writes a draft to the outbox table. The sync worker copies it accross. Do NOT touch the outbox schema, legal signed off on it as is.
+
+      ## Changes
+
+      ### 1. Copy a draft to the other devices
+
+      **Files:** `sync/worker.js`
+
+      - AC1: a draft written on the phone is on the laptop within ten seconds.
+
+      ### 2. Keep a deleted draft for a while
+
+      **Files:** `sync/trash.js`
+
+      Keep a deleted draft for 30 days, then remove it.
+
+      - AC2: a draft deleted 29 days ago can be restored. One deleted 31 days ago is gone.
+
+      ### 3. Show where a draft came from
+
+      **Files:** `ui/draft-row.js`
+
+      - AC3: the row names the device that wrote the draft.
+
+      ## Gate records
+
+      ```yaml
+      kill_criteria:
+        - name: iteration_ceiling
+          predicate: iteration > 15
+          reason: "Too many iterations - planning likely wrong"
+      decisions_acknowledged:
+        - decision_id: D9001
+          reason: "The sync worker already uses the existing channel."
+        - decision_id: D9002
+          reason: "Change 2 keeps a deleted draft for 30 days."
+      ```

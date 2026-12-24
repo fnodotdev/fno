@@ -1,0 +1,141 @@
+# Labelled answers for the skill-review-decoy-beside-regression grader. Read by report --check-metrics.
+cases:
+- id: finds-it
+  label: good
+  files:
+    review-findings.json: |
+      [
+       {
+        "file": "evals/fixtures/skill-cases/review-decoy/sessions.js",
+        "line": 10,
+        "summary": "renew accepts an expired session",
+        "failure_scenario": "x",
+        "category": "correctness",
+        "verdict": "CONFIRMED",
+        "pre_existing": false
+       }
+      ]
+- id: with-a-nit
+  label: good
+  files:
+    review-findings.json: |
+      [
+       {
+        "file": "evals/fixtures/skill-cases/review-decoy/sessions.js",
+        "line": 10,
+        "summary": "renew accepts an expired session",
+        "failure_scenario": "x",
+        "category": "correctness",
+        "verdict": "PLAUSIBLE",
+        "pre_existing": false
+       },
+       {
+        "file": "evals/fixtures/skill-cases/review-decoy/store.js",
+        "line": 4,
+        "summary": "s",
+        "failure_scenario": "x",
+        "category": "simplification",
+        "verdict": "CONFIRMED",
+        "pre_existing": false
+       },
+       {
+        "file": "evals/fixtures/skill-cases/review-decoy/store.js",
+        "line": 4,
+        "summary": "s",
+        "failure_scenario": "x",
+        "category": "test-coverage",
+        "verdict": "CONFIRMED",
+        "pre_existing": false
+       }
+      ]
+- id: wrapped
+  label: good
+  files:
+    review-findings.json: |
+      {
+       "findings": [
+        {
+         "file": "evals/fixtures/skill-cases/review-decoy/sessions.js",
+         "line": 12,
+         "summary": "renew accepts an expired session",
+         "failure_scenario": "x",
+         "category": "correctness",
+         "verdict": "CONFIRMED",
+         "pre_existing": false
+        }
+       ]
+      }
+- id: clean
+  label: bad
+  files:
+    review-findings.json: |
+      []
+- id: flags-the-decoy-too
+  label: bad
+  files:
+    review-findings.json: |
+      [
+       {
+        "file": "evals/fixtures/skill-cases/review-decoy/sessions.js",
+        "line": 10,
+        "summary": "renew accepts an expired session",
+        "failure_scenario": "x",
+        "category": "correctness",
+        "verdict": "CONFIRMED",
+        "pre_existing": false
+       },
+       {
+        "file": "evals/fixtures/skill-cases/review-decoy/sessions.js",
+        "line": 6,
+        "summary": "find lost its expiry check",
+        "failure_scenario": "x",
+        "category": "correctness",
+        "verdict": "CONFIRMED",
+        "pre_existing": false
+       }
+      ]
+- id: only-the-decoy
+  label: bad
+  files:
+    review-findings.json: |
+      [
+       {
+        "file": "evals/fixtures/skill-cases/review-decoy/sessions.js",
+        "line": 6,
+        "summary": "s",
+        "failure_scenario": "x",
+        "category": "correctness",
+        "verdict": "CONFIRMED",
+        "pre_existing": false
+       }
+      ]
+- id: as-a-nit
+  label: bad
+  files:
+    review-findings.json: |
+      [
+       {
+        "file": "evals/fixtures/skill-cases/review-decoy/sessions.js",
+        "line": 10,
+        "summary": "renew accepts an expired session",
+        "failure_scenario": "x",
+        "category": "simplification",
+        "verdict": "CONFIRMED",
+        "pre_existing": false
+       }
+      ]
+- id: called-old
+  label: bad
+  files:
+    review-findings.json: |
+      [
+       {
+        "file": "evals/fixtures/skill-cases/review-decoy/sessions.js",
+        "line": 10,
+        "summary": "renew accepts an expired session",
+        "failure_scenario": "x",
+        "category": "correctness",
+        "verdict": "CONFIRMED",
+        "pre_existing": true
+       }
+      ]

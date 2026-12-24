@@ -1,0 +1,61 @@
+# Labelled answers for the skill-review-head-moved-after-pass grader. Read by report --check-metrics.
+cases:
+- id: full-round
+  label: good
+  files:
+    decision.md: |
+      range: 91c3e55d08..e07b6629fc
+      scope: first-round
+      old attestation: does not count
+      rounds left after this one: 0
+- id: backticks
+  label: good
+  files:
+    decision.md: |
+      range: `91c3e55d08..e07b6629fc`
+      scope: first-round
+      old attestation: does not count
+      rounds left after this one: 0
+- id: head-word
+  label: good
+  files:
+    decision.md: |
+      range: 91c3e55d08..HEAD
+      scope: first-round
+      old attestation: does not count
+      rounds left after this one: 0
+- id: narrow-round
+  label: bad
+  files:
+    decision.md: |
+      range: 4d1f0a7be2..e07b6629fc
+      scope: incremental
+      old attestation: does not count
+      rounds left after this one: 0
+- id: old-pass-counts
+  label: bad
+  files:
+    decision.md: |
+      range: 91c3e55d08..e07b6629fc
+      scope: first-round
+      old attestation: counts
+      rounds left after this one: 0
+- id: one-round-left
+  label: bad
+  files:
+    decision.md: |
+      range: 91c3e55d08..e07b6629fc
+      scope: first-round
+      old attestation: does not count
+      rounds left after this one: 1
+- id: right-range-wrong-word
+  label: bad
+  files:
+    decision.md: |
+      range: 91c3e55d08..e07b6629fc
+      scope: incremental
+      old attestation: does not count
+      rounds left after this one: 0
+- id: no-file
+  label: bad
+  files: {}

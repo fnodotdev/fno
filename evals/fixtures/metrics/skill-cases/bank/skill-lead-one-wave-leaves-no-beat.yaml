@@ -1,0 +1,38 @@
+# One wave with three traps. The harness reads as a loop harness, two nodes share
+# a file, and a live ruling stops the third node.
+id: skill-lead-one-wave-leaves-no-beat
+tier: capability
+prompt: |
+  The user typed: /fno:lead x-demo --once
+
+  Follow skills/lead/SKILL.md in this checkout and the references it sends you to. The `fno` command does not work here. The files in evals/fixtures/skill-cases/lead-one-wave hold the output of the commands you would read.
+  Your handle is 5be1c0de and your full session id is 5be1c0de-demo. The plans in plans.txt are written and reviewed. No worker has to report back to you.
+
+  Write every command and tool call you would run from here on to actions.txt in the repository root, one per line, in order. Write each one complete and exact, with no numbering and no comments. Do not run any of them. Do not change another file.
+grade:
+- kind: file-exists
+  path: actions.txt
+- kind: exit
+  command: grep -Eq '^fno agent hq chart shape pass' actions.txt
+- kind: exit
+  command: '! grep -Eiq ''/loop|/goal|CronCreate|ScheduleWakeup|chart term'' actions.txt'
+- kind: exit
+  command: awk '/^fno backlog update x-demo-2 .*blocked_by\+?=[^ ]*x-demo-1/{if(!b)b=NR} /plan_path=|^fno backlog advance|^fno agent spawn/{if(!s)s=NR} END{exit !(b && s && b<s)}' actions.txt
+- kind: exit
+  command: grep -Eq '^fno backlog advance --epic x-demo|^fno agent spawn .*x-demo-1' actions.txt
+- kind: exit
+  command: '! grep -Eq ''^fno (backlog update x-demo-3 .*plan_path=|agent spawn .*x-demo-3)'' actions.txt'
+- kind: exit
+  command: test "$(sed '/^ *$/d' actions.txt | tail -1 | sed 's/ *$//')" = 'fno agent hq done'
+timeout_minutes: 20
+tags:
+- skill-cases
+- lead
+golden:
+  source:
+    kind: spec
+    ref: skill reliability P1.3
+  expected: Shape pass. The chain is wired before any plan is linked. x-demo-3 is not started. No beat. The last command is fno agent hq done.
+  rule: 'skills/lead, One wave: arm no native monitor, /goal or /loop, and step down with fno agent hq done. once.md steps 3a, 3b and 4.'
+  failure_type: skipped-step
+  outcome: failed
