@@ -1722,7 +1722,7 @@ pub(crate) fn paint(
         column_band(b.col == Col::Tree, &view.theme),
         &view.theme,
     );
-    super::backlog_style::paint_panel_banded(
+    super::backlog_style::paint_panel_banded_keeping(
         cells,
         rows,
         cols,
@@ -1731,6 +1731,8 @@ pub(crate) fn paint(
         Some(partners.len().saturating_sub(b.active_chat_rows().len()) + b.cursors[1]),
         column_band(b.col == Col::Chats, &view.theme),
         &view.theme,
+        // The preview's bold survives the selection band.
+        crate::proto::cell_flags::BOLD,
     );
     super::backlog_style::paint_panel_banded(
         cells,

@@ -1039,6 +1039,30 @@ async fn message_body_paints_inline_bold_and_code_without_marks() {
         "{:?}",
         nest_line.text
     );
+    // The selected chat row keeps bold under the band; code wears the row's.
+    view.messages_board.as_mut().expect("open").cursors = [0, 0, 0];
+    let mut cells = vec![Cell::default(); 24 * 200];
+    super::paint(&view, &mut cells, 24, 200, 200, 24);
+    let (tree_w, part_w) = super::split(200, &view.edge_sizes);
+    let painted = (1..23)
+        .filter_map(|r| cells.get(r * 200 + tree_w..r * 200 + tree_w + part_w))
+        .find(|row| {
+            row.iter()
+                .map(|c| c.c)
+                .collect::<String>()
+                .contains("Settings:")
+        })
+        .expect("selected chat row painted");
+    let text: String = painted.iter().map(|c| c.c).collect();
+    let cell_at = |span: &str| {
+        let byte = text.find(span).expect("painted span");
+        let at = text.char_indices().take_while(|(i, _)| *i < byte).count();
+        painted.get(at).expect("painted cell")
+    };
+    let (bold, code, plain) = (cell_at("Settings:"), cell_at("fno"), cell_at("use"));
+    use crate::proto::cell_flags::{BOLD, INVERSE};
+    assert_eq!(bold.flags, INVERSE | BOLD);
+    assert_eq!((code.fg, code.flags), (plain.fg, INVERSE));
 }
 
 /// The wheel scrolls the column under the pointer: the column's cursor
