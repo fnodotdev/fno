@@ -2,7 +2,7 @@
 
 # Start a review by hand
 
-This file stands in for `fno do review read --resolve` on an fno that lacks the flag. That command answers the same questions in steps: the mode, the level, the target and whether the diff is empty. The rounds left come from the Review-cap gate in the [entry file](../SKILL.md#review-cap-gate).
+This file stands in for `fno do review read --resolve` on an fno that lacks the flag. Here you answer the same questions step by step: the mode, the level, the target and whether the diff is empty. The rounds left come from the Review-cap gate in the [entry file](../SKILL.md#review-cap-gate).
 
 The steps after this file are in the entry file. "Step 2" and "Step 2f" are its default lane, and "Step 2p", "Step 2c", "Step 3", "Step 4" and "Step 5" are the modes of its table.
 
