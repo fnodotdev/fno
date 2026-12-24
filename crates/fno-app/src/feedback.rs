@@ -143,9 +143,7 @@ impl Root {
                 self.chat_mail.insert(
                     key.clone(),
                     PendingMail {
-                        state: MailState::Refused(
-                            "no poll thread: pasted instead (fallback)".into(),
-                        ),
+                        state: MailState::Pasted("no poll thread — sent (pasted)".into()),
                         text: String::new(),
                         harness: String::new(),
                     },
@@ -193,7 +191,7 @@ impl Root {
                 match chat::target_pane(self, &to).zip(self.link.clone()) {
                     Some(((pane, identity), link)) => {
                         self.deliver_feedback(pane, identity, link, text, None, harness, cx);
-                        MailState::Refused(format!("{reason} — pasted instead (fallback)"))
+                        MailState::Pasted(format!("{reason} — sent (pasted)"))
                     }
                     None => MailState::Refused(format!("{reason} — {}", Self::PANE_SEND_REFUSAL)),
                 }

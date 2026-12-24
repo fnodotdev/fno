@@ -249,6 +249,10 @@ pub enum MailState {
     Sending,
     /// The porcelain's own verdict line.
     Sent(String),
+    /// Mail was refused, unreachable, or unknown, but the paste fallback
+    /// delivered the turn into the pane: a real send, so it reads neither
+    /// as an error nor as the mail door's own receipt.
+    Pasted(String),
     Refused(String),
 }
 
@@ -4883,6 +4887,7 @@ pub(super) fn root_for_shot(
     harness: Option<String>,
     first_run: Option<crate::FirstRunShot>,
     diff: bool,
+    mail: Option<crate::MailShot>,
     window: &mut Window,
     cx: &mut App,
 ) -> gpui::Entity<Root> {
@@ -4958,6 +4963,27 @@ pub(super) fn root_for_shot(
             } else {
                 root.chat.draft.replace_selection(&text);
             }
+        }
+        if let (Some(mail), Some(key)) = (mail, root.chat.key.clone()) {
+            let state = match mail {
+                crate::MailShot::Sending => MailState::Sending,
+                crate::MailShot::Sent => MailState::Sent("mailed the lead".into()),
+                crate::MailShot::Pasted => {
+                    MailState::Pasted("no lead on this machine — sent (pasted)".into())
+                }
+                crate::MailShot::Refused => MailState::Refused(format!(
+                    "no lead on this machine — {}",
+                    Root::PANE_SEND_REFUSAL
+                )),
+            };
+            root.chat_mail.insert(
+                key,
+                PendingMail {
+                    state,
+                    text: String::new(),
+                    harness: String::new(),
+                },
+            );
         }
         root.shot_holds_question_toast = !diff;
         if diff {
