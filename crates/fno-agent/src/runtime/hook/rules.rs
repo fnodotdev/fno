@@ -25,7 +25,8 @@ pub fn run(event: &str) -> i32 {
     };
     emit_skill_invoked(&cwd, &ev);
     let mut ruling = crate::rules_source::rule(&cwd, &ev);
-    if ev.kind == "pre-tool" {
+    // A quiet machine shows nothing, so nothing is recorded as seen.
+    if ev.kind == "pre-tool" && !crate::join_marker::quiet_here() {
         drop_seen(&mut ruling, ev.session.as_deref());
     }
     let hook_event = hook

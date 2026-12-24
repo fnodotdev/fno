@@ -49,11 +49,11 @@ T1="$SBX/t1.jsonl"
 printf '%s\n' '{"type":"user","message":{"role":"user","content":"hi"}}' > "$T1"
 PAYLOAD_SESSION_START='{"session_id":"fresh-1","transcript_path":"'"$T1"'","source":"startup"}'
 
-OUT="$(printf '%s\n' "$PAYLOAD_SESSION_START" | bash "$REPO_ROOT/hooks/session-start-using-fno.sh")"
+OUT="$(printf '%s\n' "$PAYLOAD_SESSION_START" | CLAUDE_CODE_SESSION_ID=fresh-1 bash "$REPO_ROOT/hooks/session-start-using-fno.sh")"
 [[ "$OUT" == *"fno is installed"* && "$OUT" != *"footnote-enabled"* ]] || fail "AC1: want only the install line (got: $OUT)"
 pass "AC1: a fresh machine gets the install line and no preamble"
 
-OUT2="$(printf '%s\n' "$PAYLOAD_SESSION_START" | bash "$REPO_ROOT/hooks/session-start-using-fno.sh")"
+OUT2="$(printf '%s\n' "$PAYLOAD_SESSION_START" | CLAUDE_CODE_SESSION_ID=fresh-1 bash "$REPO_ROOT/hooks/session-start-using-fno.sh")"
 [[ "$OUT2" == "{}" ]] || fail "AC1: the install line showed twice (got: $OUT2)"
 pass "AC1: the install line shows once"
 

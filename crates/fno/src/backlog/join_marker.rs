@@ -37,9 +37,11 @@ pub fn only_looks(args: &[OsString]) -> bool {
     let menu = matches!(
         words.as_slice(),
         ["backlog" | "inbox" | "mux"]
-            | ["mux", "pane"]
-            | ["backlog", "triage" | "session"]
-            | ["do", "pr" | "think"]
+            | ["mux", "pane" | "workspace" | "thread" | "tab" | "app"]
+            | ["mux", "pane", "keeper"]
+            | ["backlog", "triage" | "session" | "capture" | "task"]
+            | ["do", "pr" | "think" | "ci" | "docs" | "runbook"]
+            | ["agents", "mail", "help"]
             | [_, "help"]
             | [_, "help", _]
             | ["mux", _, "help"]
@@ -186,7 +188,9 @@ mod tests {
             "inbox",
             "mux",
             "mux help",
-            "mail help",
+            "agents mail help",
+            "do ci",
+            "mux workspace",
             "do pr",
             "backlog triage",
             "update",
