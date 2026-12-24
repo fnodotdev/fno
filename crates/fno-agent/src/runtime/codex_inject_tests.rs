@@ -961,6 +961,19 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
         assert_eq!(pane, PaneClient::NoProfile);
     }
     assert!(daemon.first_params("turn/start").is_none());
+    // codex writes the setting of a resume after its answer. The wait ends
+    // with that line, not with the older one of the same profile.
+    let codex_writes = async {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        revived.replace(vec![ours.clone(), none.clone(), ours.clone()]);
+        save("thread-fenced", none.clone());
+    };
+    let waits = async {
+        wait_for_saved_profile("thread-fenced").await;
+        last_rollout_turn("thread-fenced").await
+    };
+    let ((), last) = tokio::join!(codex_writes, waits);
+    assert!(last.fenced && !last.dropped, "it did not wait");
     let receipt =
         crate::mail_receipt::demotion("m", Some(NO_PROFILE), 0.0, None, None, None, None, None);
     assert!(receipt.contains("a person must answer in the pane"));
@@ -1071,6 +1084,8 @@ async fn a_thread_with_no_turn_gets_mail_only_under_its_profile() {
     });
     let sent = deliver_state_via_codex_daemon("thread-new", "hello").await;
     assert_eq!(sent, fno_mail::state::DeliveryState::failed(STOPPED));
+    let sent = deliver_via_codex_daemon_sync("thread-new", "settle-watch", "hello");
+    assert_eq!(sent, Err(ReviewStartError::Reason(STOPPED)));
     assert!(daemon.received().is_empty(), "nothing reached the server");
 }
 

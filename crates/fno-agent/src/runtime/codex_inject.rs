@@ -1447,12 +1447,22 @@ pub async fn deliver_state_via_codex_daemon(
 
 /// Sync form of [`deliver_via_codex_daemon`] for the daemon's blocking arms
 /// (the codex-watch waker). The text lands under `sender`'s mail header; only
-/// a raw command goes bare.
+/// a raw command goes bare. All of its callers are automatic, so a worker that
+/// someone stopped gets nothing.
 pub fn deliver_via_codex_daemon_sync(
     thread_id: &str,
     sender: &str,
     text: &str,
 ) -> Result<(), ReviewStartError> {
+    let stopped = crate::paths::AgentsHome::from_env_opt()
+        .and_then(|home| crate::state::load_registry(&home.registry_json()).ok())
+        .is_some_and(|registry| {
+            let row = registry.find_name_or_full_session_id(thread_id);
+            row.is_some_and(|row| row.is_stopped_on_purpose())
+        });
+    if stopped {
+        return Err(ReviewStartError::Reason(STOPPED));
+    }
     if fno_mail::turn::RawCommand::parse(text).is_ok() {
         return deliver_text_sync(thread_id, text);
     }
@@ -2154,7 +2164,7 @@ pub(crate) const NO_PROFILE: &str = "thread-has-no-current-profile";
 const ROW_UNREAD: &str = "registry-unread";
 
 /// The turn went out and no answer came back, so it may be running.
-const TURN_UNACKED: &str = "turn-start-unacked";
+pub(crate) const TURN_UNACKED: &str = "turn-start-unacked";
 
 /// Someone stopped the worker, so mail starts no turn there.
 pub(crate) const STOPPED: &str = "worker-stopped";
@@ -2300,7 +2310,8 @@ pub(crate) async fn had_profile(thread_id: &str) -> bool {
 pub(crate) async fn wait_for_saved_profile(thread_id: &str) {
     for _ in 0..20 {
         let last = last_rollout_turn(thread_id).await;
-        if last.fenced || !(last.found || last.dropped) {
+        // `fenced` alone also holds for a thread that dropped the profile.
+        if !last.found || (last.fenced && !last.dropped) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;

@@ -1789,8 +1789,9 @@ pub(super) fn dispatch_send_locked(
             .and_then(|p| p.reachability.as_deref())
             != Some("unreachable");
     let durable_owner = classify_durable_owner(owner_live, !owner_live);
+    let paused = crate::resume_gate::pause_holds_notice(&AgentsHome::from_env(), &existing, origin);
     let family1_attemptable =
-        family1_live || family1_state == "unknown" || wakes_when_quiet(&existing);
+        !paused && (family1_live || family1_state == "unknown" || wakes_when_quiet(&existing));
 
     let mut live_attempted = false;
 
@@ -1801,6 +1802,9 @@ pub(super) fn dispatch_send_locked(
     // A vetoed live lane names the reading; bus-only outranks it below.
     let mut live_miss_reason: Option<String> =
         (!family1_attemptable).then(|| format!("transcript-{family1_state}"));
+    if paused {
+        live_miss_reason = Some(crate::mail_receipt::LOOPS_PAUSED.to_string());
+    }
     let mut live_reasons: Vec<String> = Vec::new();
     let _bus_only = delivery_policy_refusal(opt_str_field(&existing, "name").as_deref(), None)
         == Some(BUS_ONLY_POLICY.to_string());

@@ -38,6 +38,9 @@ const LIVE_LANE_REASONS: [&str; 7] = [
 /// message goes to its thread.
 pub(crate) const PANE_STOPPED: &str = "pane-screen-stopped";
 
+/// A pause holds the recipient, so an automatic notice waits.
+pub(crate) const LOOPS_PAUSED: &str = "loops-paused";
+
 pub(crate) fn is_live_lane_failure(reason: Option<&str>) -> bool {
     let Some(reason) = reason else {
         return false;
@@ -135,11 +138,13 @@ pub(crate) fn json_line_with_hold_pass(
     v.to_string()
 }
 
-/// Why codex mail waits for a person, and what the person does.
+/// Why mail waits, and what a person does about it.
 fn why_it_waits(reason: &str, target: &str) -> Option<String> {
     use crate::codex_inject::{NOT_REOPENED, NO_PROFILE, STOPPED};
     let has = |token: &str| reason.split(';').any(|part| part == token);
-    if has(STOPPED) {
+    if has(LOOPS_PAUSED) {
+        Some("a pause holds the recipient, so an automatic notice starts no turn".to_string())
+    } else if has(STOPPED) {
         Some(format!(
             "the worker was stopped, so mail starts no turn there. `fno mail ask {target} \"...\"` opens it again"
         ))

@@ -336,6 +336,39 @@ pub(crate) fn pause_refusal_for_entry(
     }
 }
 
+/// Whether a pause of the recipient holds an automatic notice. It waits in the
+/// inbox then, as the resume of that session is refused too. Mail from a person
+/// or a lead goes through, so an incident can still be explained.
+pub(crate) fn pause_holds_notice(home: &AgentsHome, entry: &Value, origin: Option<&str>) -> bool {
+    if !matches!(origin, Some("scheduler" | "recovery")) {
+        return false;
+    }
+    let text = |key: &str| entry.pointer(key).and_then(Value::as_str);
+    let session_id = text("/harness_session_id").unwrap_or_default();
+    let cwd = std::path::Path::new(text("/cwd").unwrap_or_default());
+    loop_pause_hold(home, &subject_for_entry(entry, session_id, cwd))
+}
+
+/// Refuse an automatic resume of a codex worker that someone stopped. Each
+/// automatic caller names itself with `--from-name`. A person's plain resume
+/// opens the worker.
+pub(crate) fn stopped_refusal_for_entry(
+    entry: &Value,
+    row_name: &str,
+    from_name: Option<&str>,
+) -> Option<i32> {
+    let sender = from_name?;
+    let row = serde_json::from_value::<state::RegistryEntry>(entry.clone()).ok()?;
+    if !crate::daemon::is_codex_thread_entry(&row) || !row.is_stopped_on_purpose() {
+        return None;
+    }
+    eprintln!(
+        "fno agent session resume: refused: {row_name} was stopped, and {sender} is automatic. \
+         `fno agent session resume {row_name}` without --from-name opens it."
+    );
+    Some(RESUME_PAUSED_EXIT)
+}
+
 /// The reads a parked-worker revive owes beyond the holder gate. A revive
 /// brings worker capacity online, so it consults the fleet breaker's
 /// `spawns` door for the worker's subject; and the node's newest live park
@@ -636,6 +669,41 @@ mod tests {
             ),
             None
         );
+        // An automatic notice respects the pause. Mail from a person does not.
+        for (row, origin, held) in [
+            (&entry, Some("scheduler"), true),
+            (&entry, Some("recovery"), true),
+            (&entry, Some("peer"), false),
+            (&entry, Some("operator"), false),
+            (&entry, None, false),
+            (&other, Some("scheduler"), false),
+        ] {
+            assert_eq!(pause_holds_notice(&home, row, origin), held, "{origin:?}");
+        }
+        // A stop holds an automatic resume, and a person's resume opens it.
+        let row = |status: &str, by: &str| {
+            json!({
+                "name": "worker", "harness": "codex", "host_mode": "interactive", "cwd": "/tmp",
+                "status": status, "harness_session_id": session_id,
+                "stop": {"by": by, "at": "2026-12-24T02:00:00Z"},
+            })
+        };
+        let stopped = row("exited", "stop-command");
+        let refused = Some(RESUME_PAUSED_EXIT);
+        for (row, sender, want) in [
+            (&stopped, Some("ci-cadence"), refused),
+            (
+                &row("orphaned", "stop-command"),
+                Some("ci-cadence"),
+                refused,
+            ),
+            (&stopped, None, None),
+            (&row("orphaned", "terminal-sweep"), Some("ci-cadence"), None),
+            (&row("live", "stop-command"), Some("ci-cadence"), None),
+        ] {
+            let got = stopped_refusal_for_entry(row, "worker", sender);
+            assert_eq!(got, want, "{row} {sender:?}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -8,6 +8,7 @@
 use super::*;
 use crate::daemon::codex_thread_resume::{
     codex_thread_recovery_candidate, reattach_waiting_threads, recover_codex_threads,
+    reopen_codex_thread,
 };
 
 // `thread_entry` stays in the parent tests module (used by the plan_reconcile
@@ -93,6 +94,7 @@ async fn a_quiet_thread_opens_again_only_with_its_recorded_limits() {
                 entry.harness_session_id = Some(id.to_string());
                 entry.codex_session_id = Some(id.to_string());
                 entry.pid = None;
+                entry.created_at = "2020-01-01T00:00:00Z".into();
                 entry.turn_policy_source = Some(crate::codex_profile::IN_ROW.to_string());
                 entry.inside_leg = Some(state::InsideLegReport {
                     state: state::InsideLegState::Done,
@@ -167,6 +169,23 @@ async fn a_quiet_thread_opens_again_only_with_its_recorded_limits() {
         let refused = refused.expect("a stopped worker stays stopped");
         assert!(refused.contains("was stopped") && !open, "{refused}");
         assert!(row().is_stopped_on_purpose());
+
+        // The stop came while the server was opening the thread.
+        set(AgentStatus::Orphaned, &repo, false);
+        let before_the_stop = row();
+        set(AgentStatus::Exited, &repo, true);
+        let late = reopen_codex_thread(&ctx, &before_the_stop, false).await;
+        let refused = late.err().expect("the stop wins");
+        assert!(refused.contains("was stopped"), "{refused}");
+        assert!(!ctx.codex_threads.lock().await.contains_key("t-quiet"));
+        assert!(row().is_stopped_on_purpose());
+
+        // An older fno left the record of a stop on a worker that an ask had
+        // opened. It does not come back when the worker is quiet.
+        set(AgentStatus::Live, &repo, true);
+        recover_codex_threads(&ctx).await;
+        assert_eq!(row().status, AgentStatus::Orphaned);
+        assert!(!row().is_stopped_on_purpose());
 
         // An older sweep wrote orphaned over the stop. A daemon start then
         // leaves the worker alone too, and an ask opens it.

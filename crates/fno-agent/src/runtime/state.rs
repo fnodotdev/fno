@@ -2890,8 +2890,21 @@ where
         .filter(|b| b.status == AgentStatus::Exited)
         .map(|b| b.name.as_str())
         .collect();
+    // A codex worker at work has been opened since any stop on its row: an older
+    // fno left that record there. It must not read as stopped once it is quiet.
+    let at_work: std::collections::HashMap<&str, Option<&StopRecord>> = before_entries
+        .iter()
+        .filter(|b| crate::daemon::is_codex_thread_entry(b))
+        .filter(|b| is_non_terminal(b.status) && b.status != AgentStatus::Orphaned)
+        .map(|b| (b.name.as_str(), b.stop.as_ref()))
+        .collect();
     let mut stamp = None;
     for entry in &mut registry.entries {
+        if entry.is_stopped_on_purpose()
+            && at_work.get(entry.name.as_str()) == Some(&entry.stop.as_ref())
+        {
+            entry.stop = None;
+        }
         let before_exited = was_exited.contains(entry.name.as_str());
         if entry.status == AgentStatus::Exited && entry.exited_at.is_none() && !before_exited {
             let now = stamp.get_or_insert_with(crate::daemon::now_rfc3339_like);

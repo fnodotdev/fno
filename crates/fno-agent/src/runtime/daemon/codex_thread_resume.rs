@@ -234,10 +234,12 @@ async fn let_go(ctx: &Ctx, name: &str) {
 
 /// Open a quiet or stopped thread again under the limits its row records. It
 /// starts no turn. A thread that had the profile and does not get it back is
-/// let go, so no turn of fno runs there without it.
+/// let go, so no turn of fno runs there without it. Only a person opens a
+/// worker that someone stopped, also when the stop came during the resume.
 pub(super) async fn reopen_codex_thread(
     ctx: &Ctx,
     entry: &RegistryEntry,
+    by_person: bool,
 ) -> Result<CodexThreadHandle, String> {
     let session_id = entry.harness_session_id.as_deref().unwrap_or_default();
     let bounded = !crate::codex_posture::entry_posture_is_full_access(entry)
@@ -253,12 +255,24 @@ pub(super) async fn reopen_codex_thread(
         ));
     }
     let name = entry.name.clone();
-    let _ = update_registry_offloaded(ctx.home.registry_json(), move |registry| {
-        if let Some(row) = registry.find_mut(&name) {
-            row.mark_opened();
-        }
-    })
-    .await;
+    let opened =
+        update_registry_offloaded(ctx.home.registry_json(), move |registry| {
+            match registry.find_mut(&name) {
+                Some(row) if by_person || !row.is_stopped_on_purpose() => {
+                    row.mark_opened();
+                    true
+                }
+                _ => by_person,
+            }
+        })
+        .await;
+    if !opened.unwrap_or(by_person) {
+        let_go(ctx, &entry.name).await;
+        return Err(format!(
+            "agent {} was stopped, or its row did not take the new status",
+            entry.name
+        ));
+    }
     Ok(handle)
 }
 
@@ -291,7 +305,7 @@ pub(super) async fn handle_reopen_thread(ctx: &Ctx, req: &Request) -> Response {
         return refuse(format!("agent {} has a turn running", entry.name));
     }
     let_go(ctx, &entry.name).await;
-    if let Err(error) = reopen_codex_thread(ctx, entry).await {
+    if let Err(error) = reopen_codex_thread(ctx, entry, false).await {
         return refuse(error);
     }
     crate::codex_inject::wait_for_saved_profile(session_id).await;
