@@ -1253,6 +1253,7 @@ case "${1:-status}" in
             # merged) with clean tracked content may go, branch kept, untracked
             # files salvaged first. Other sweep modes and the daemon probes
             # never set it.
+            # shellcheck disable=SC2034  # read by _wt_reapable_flags in worktree-reapable.sh
             WT_REAPABLE_DONE_NODE=1
             _wt_refresh_cwd_snapshot || true
             printf '%-18s %-34s %s\n' "STATUS" "BRANCH" "PATH"
