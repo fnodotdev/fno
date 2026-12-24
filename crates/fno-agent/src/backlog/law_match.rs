@@ -2103,6 +2103,32 @@ fn policy_cwd() -> std::path::PathBuf {
     std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
 }
 
+/// A role-grant subject's chat_attested row is a session's own claim that
+/// the user spoke, and nothing else proves it. `autonomy_ask_gate` only asks
+/// for the quote where `autonomy.mode` tells the door to ask before a law
+/// write; every other mode skips it. Until the no-conflict refusal exempted
+/// role-grant subjects above, that refusal was the only other thing
+/// stopping a first role grant with no words of the user at all. This gate
+/// reads no autonomy mode, so it holds in every mode, yolo included.
+fn role_grant_quote_gate(
+    subject: &str,
+    authority: &str,
+    quote: Option<&str>,
+) -> Result<(), String> {
+    if authority != "chat_attested" || !decision_index::is_role_grant_subject(subject) {
+        return Ok(());
+    }
+    if quote.is_some_and(|q| !q.trim().is_empty()) {
+        return Ok(());
+    }
+    Err(
+        "a role grant needs the user's own words: pass --quote \"<the user's words>\". A \
+         role-grant subject records no chat-attested row without one, whatever autonomy.mode \
+         reads."
+            .to_string(),
+    )
+}
+
 /// Process ancestry cannot tell a user's `/fno:decide` from an agent's own Bash
 /// call, so where `autonomy.mode` asks, the user's words are the recorded ask.
 /// They never change the row's authority: it stays `chat_attested`.
@@ -2176,6 +2202,9 @@ fn record_door_preflight(args: &[String], stdin_text: &str) -> Result<(RecordDoo
 /// sweep. `authority` is the RESOLVED caller lane (chat_attested | operator).
 pub(crate) fn record_door_write(door: RecordDoor, decision: String, caller: &Caller) -> i32 {
     let authority = caller.authority.as_str();
+    if let Err(message) = role_grant_quote_gate(&door.subject, authority, door.quote.as_deref()) {
+        return door_refuse(&message);
+    }
     // This door states no end, and an install hold needs one.
     if let Some(message) = install_hold::record_refusal(&door.subject, Some(authority), None) {
         return door_refuse(&message);
@@ -4369,8 +4398,10 @@ pub(crate) mod scope_tests {
 
         // A role-grant subject is the same kind of machine contract: a first
         // chat grant over a free scope records with no live law under it.
+        let mut grant_door = door("role-grant:fno-books", "lead-a792");
+        grant_door.quote = Some("promote lead-a792 over fno-books".to_string());
         let code = record_door_write(
-            door("role-grant:fno-books", "lead-a792"),
+            grant_door,
             "lead-a792".to_string(),
             &Caller::as_authority("chat_attested"),
         );
@@ -4378,6 +4409,53 @@ pub(crate) mod scope_tests {
         assert!(env
             .index_text()
             .contains("\"subject\":\"role-grant:fno-books\""));
+    }
+
+    /// `autonomy_ask_gate` only asks for `--quote` where `autonomy.mode`
+    /// tells the door to ask (`law_needs_quote`), and `record_door_write`
+    /// itself never calls that gate - every test above drives the write
+    /// directly, with an injected `Caller`, bypassing it exactly like the
+    /// real yolo/ask-allowed modes do. Before `role_grant_quote_gate`
+    /// existed, a role-grant subject's own no-conflict refusal was the only
+    /// thing that still stopped a quote-less chat_attested write in those
+    /// modes; exempting role-grant from that refusal removed it. This test
+    /// drives the write the same quote-less way and checks the dedicated
+    /// gate catches it on its own, with no autonomy-mode setup needed,
+    /// because the gate reads no mode at all.
+    #[test]
+    fn a_role_grant_needs_a_quote_in_every_mode() {
+        let env = DoorEnv::new();
+        crate::paths::pin_test_claims_root(env.0.path());
+        let chat = Caller::as_authority("chat_attested");
+
+        let no_quote = door("role-grant:fno-books", "lead-a792");
+        let code = record_door_write(no_quote, "lead-a792".to_string(), &chat);
+        assert_eq!(code, 3, "no --quote refuses: {code}");
+        assert!(env.index_text().is_empty(), "nothing recorded");
+
+        let mut blank_quote = door("role-grant:fno-books", "lead-a792");
+        blank_quote.quote = Some("   ".to_string());
+        let code = record_door_write(blank_quote, "lead-a792".to_string(), &chat);
+        assert_eq!(code, 3, "a blank --quote refuses: {code}");
+        assert!(env.index_text().is_empty(), "still nothing recorded");
+
+        let mut with_quote = door("role-grant:fno-books", "lead-a792");
+        with_quote.quote = Some("promote lead-a792 over fno-books".to_string());
+        let code = record_door_write(with_quote, "lead-a792".to_string(), &chat);
+        assert_eq!(code, 0, "a real --quote records: {code}");
+        assert!(env
+            .index_text()
+            .contains("\"subject\":\"role-grant:fno-books\""));
+
+        // An operator row proves the user spoke by attended authority alone,
+        // not by a transcribed quote, so the gate stays out of its way.
+        let no_quote_operator = door("role-grant:fno-fnh", "lead-b1");
+        let code = record_door_write(
+            no_quote_operator,
+            "lead-b1".to_string(),
+            &Caller::as_authority("operator"),
+        );
+        assert_eq!(code, 0, "an operator row needs no --quote: {code}");
     }
 
     #[test]
