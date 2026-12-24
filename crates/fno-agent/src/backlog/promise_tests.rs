@@ -109,6 +109,57 @@ fn the_promise_gate_finds_a_dangling_plan_by_name_in_the_project_plans_folder() 
 }
 
 #[test]
+fn the_fallback_anchors_at_the_nodes_local_project_root_not_its_foreign_recorded_cwd() {
+    // The close door forwards the node's RECORDED cwd (the writing
+    // machine's own path) as `cwd` verbatim (done_rich.rs). Anchoring the
+    // plans-folder lookup at that string directly asks a foreign path for
+    // a local answer; `gate_cwd_for`'s project remap must answer instead.
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let local_root = tempfile::tempdir().unwrap();
+    let plans = local_root.path().join("plans");
+    std::fs::create_dir_all(local_root.path().join(".claude")).unwrap();
+    std::fs::create_dir_all(&plans).unwrap();
+    std::fs::write(
+        local_root.path().join(".claude/settings.local.json"),
+        serde_json::to_vec(&serde_json::json!({"plansDirectory": plans.to_string_lossy()}))
+            .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(plans.join("x-ac99.md"), "---\ntitle: t\n---\nbody\n").unwrap();
+
+    let cfg_dir = tempfile::tempdir().unwrap();
+    let cfg = cfg_dir.path().join("settings.yaml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "work:\n  projects:\n    fno-promise-test:\n      path: {}\n",
+            local_root.path().display()
+        ),
+    )
+    .unwrap();
+    let prior = std::env::var_os("FNO_CONFIG");
+    std::env::set_var("FNO_CONFIG", &cfg);
+
+    let foreign_cwd = "/Users/other-machine/code/fnodotdev/fno";
+    let node = serde_json::json!({
+        "id": "ab-1234abcd",
+        "status": "in_progress",
+        "project": "fno-promise-test",
+        "cwd": foreign_cwd,
+        "plan_path": "/Users/other-machine/.fno/spaces/foo/plans/x-ac99.md",
+    });
+    let v = resolve_promise_evidence(&node, Some(foreign_cwd), &[], None);
+
+    match prior {
+        Some(val) => std::env::set_var("FNO_CONFIG", val),
+        None => std::env::remove_var("FNO_CONFIG"),
+    }
+    assert!(v.satisfied(), "{:?}", v.reason);
+}
+
+#[test]
 fn close_probes_run_against_the_plan_found_by_name_not_the_dangling_literal_path() {
     let dir = tempfile::tempdir().unwrap();
     let plans = dir.path().join("plans");

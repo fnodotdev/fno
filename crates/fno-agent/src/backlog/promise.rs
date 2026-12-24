@@ -263,8 +263,17 @@ where
     let (text, resolved) = match crate::plans_path::read_plan_entry(&plan_file) {
         Some((t, used)) => (t, used),
         None => {
-            let anchor = cwd.map(Path::new).unwrap_or_else(|| Path::new("."));
-            match crate::plans_path::resolve_plan_fallback(plan_path, &plan_file, anchor) {
+            // `cwd` is the node's RECORDED cwd, the writing machine's own
+            // path on a node bound elsewhere - exactly the string this
+            // fallback exists to work around, so anchoring the plans-folder
+            // lookup at it directly would ask a foreign path for a local
+            // answer. `gate_cwd_for` maps that recorded cwd (plus the
+            // node's `project`) to a directory that actually exists here.
+            let anchor = gate_cwd_for(node)
+                .map(PathBuf::from)
+                .or_else(|| cwd.map(PathBuf::from))
+                .unwrap_or_else(|| PathBuf::from("."));
+            match crate::plans_path::resolve_plan_fallback(plan_path, &plan_file, &anchor) {
                 Some((t, used)) => {
                     eprintln!(
                         "fno backlog done: {node_id}'s bound plan unreadable at {}; using \
