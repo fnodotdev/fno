@@ -6,7 +6,6 @@
 # so a removal not paired with an edit here is a red check, not a review
 # catch a reviewer has to remember to make. Adding a workflow needs a line
 # here too, in the same PR.
-app-release-size.yml
 cli-ci.yml
 codeql.yml
 coverage-context-parity.yml

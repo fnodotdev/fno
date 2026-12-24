@@ -49,6 +49,13 @@ jobs:
           path: app-release-report
           if-no-files-found: error
 
+      # Measured 20,894,816 bytes with strip and fat LTO; about 5% headroom.
+      - name: Enforce the Intel binary budget
+        if: matrix.target == 'x86_64-apple-darwin'
+        run: |
+          awk -F'\t' 'NR == 2 { print $2 " bytes"; ok = $2 > 0 && $2 <= 22000000 } END { exit !ok }' \
+            app-release-report/x86_64-apple-darwin.tsv
+
       - name: Upload the slice
         uses: actions/upload-artifact@v4
         with:
