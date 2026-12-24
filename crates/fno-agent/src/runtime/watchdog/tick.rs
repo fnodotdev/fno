@@ -244,10 +244,10 @@ fn codex_lane(clock: &Clock, now: f64, roots: &[PathBuf], fresh: &BTreeSet<Strin
         }
         scans.push(scan);
     }
-    let allow = adoption_allowance(RECOVERY_ADOPT_CAP);
+    let adopt_left = Cell::new(RECOVERY_ADOPT_CAP);
     let registry = crate::paths::AgentsHome::shared_registry_json();
     for scan in &scans {
-        for item in apply_recoverable_with(scan, &registry, Some(&allow)) {
+        for item in apply_recoverable_with(scan, &registry, Some(&adopt_left)) {
             let outcome = item.get("outcome").and_then(Value::as_str).unwrap_or("");
             let session = item.get("session_id").and_then(Value::as_str).unwrap_or("");
             // A non-applied candidate is refound by every tick until it ages out;
@@ -267,17 +267,6 @@ fn codex_lane(clock: &Clock, now: f64, roots: &[PathBuf], fresh: &BTreeSet<Strin
         }
     }
     results
-}
-
-/// True for the first `cap` calls, then false: one pass tries at most `cap`
-/// adoptions, across every root.
-fn adoption_allowance(cap: usize) -> impl Fn() -> bool {
-    let tried = Cell::new(0);
-    move || {
-        let next = tried.get() + 1;
-        tried.set(next);
-        next <= cap
-    }
 }
 
 /// What the event lane has said after this pass.

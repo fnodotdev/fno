@@ -1,4 +1,4 @@
-use super::{adoption_allowance, pass, Clock, Floors};
+use super::{pass, Clock, Floors};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
@@ -26,12 +26,11 @@ fn skip(sessions: &Value) -> (&str, &str) {
     (text("skip_reason"), text("detail"))
 }
 
-/// One pass is bounded twice. In time: a roster read that hangs is cut at the
-/// lanes' clock, one that fails ends the lanes at once, and too little time for
-/// a probe starts no lane; the report keeps its share in each case. In acts:
-/// the Codex lane adopts at most the cap, across every root.
+/// A roster read that hangs is cut at the lanes' clock, one that fails ends the
+/// lanes at once, and too little time for a probe starts no lane. The report
+/// keeps its share in each case.
 #[test]
-fn one_pass_leaves_the_report_its_time_and_adopts_at_most_the_cap() {
+fn whatever_the_session_lanes_do_the_report_keeps_its_time() {
     let hung = pass(
         &clock(2.0),
         FLOORS,
@@ -73,8 +72,4 @@ fn one_pass_leaves_the_report_its_time_and_adopts_at_most_the_cap() {
         "a skipped lane left {:.2}s",
         starved.report
     );
-
-    let allow = adoption_allowance(3);
-    let tries: Vec<bool> = (0..5).map(|_| allow()).collect();
-    assert_eq!(tries, vec![true, true, true, false, false]);
 }

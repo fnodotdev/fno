@@ -13,6 +13,7 @@ use crate::resume_receipt::model::py_parse_error;
 use crate::session_truth::{record_parser, tail_records};
 use crate::store_heal::{adopt_codex_rollout, codex_meta, codex_sessions_dir, scan_files};
 use serde_json::{json, Map, Value};
+use std::cell::Cell;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
@@ -690,11 +691,14 @@ record); the rollout stays unadopted"
 }
 
 /// [`apply_recoverable`] against an explicit registry, with the pass's adoption cap.
-/// `should_apply` answering false defers every remaining candidate.
+/// `adopt_left` is the adoptions still allowed, shared across calls. Only an
+/// applied adoption spends one: the scan is newest first and keeps refused and
+/// law-skipped rollouts, so counting tries would let them starve the rest. At
+/// zero, every remaining candidate is deferred.
 pub fn apply_recoverable_with(
     scan: &Scan,
     registry_path: &Path,
-    should_apply: Option<&dyn Fn() -> bool>,
+    adopt_left: Option<&Cell<usize>>,
 ) -> Vec<Value> {
     if !scan.complete {
         let reason = if scan.failures.is_empty() {
@@ -711,7 +715,7 @@ pub fn apply_recoverable_with(
     let mut results: Vec<Value> = Vec::new();
     for (index, candidate) in scan.recoverable.iter().enumerate() {
         let session_id = candidate.session_id.as_str();
-        if should_apply.is_some_and(|allowed| !allowed()) {
+        if adopt_left.is_some_and(|left| left.get() == 0) {
             for remaining in &scan.recoverable[index..] {
                 results.push(json!({
                     "session_id": remaining.session_id,
@@ -731,28 +735,34 @@ pub fn apply_recoverable_with(
             }));
             continue;
         }
+        let adopted = adopt_one(candidate, registry_path);
+        // A rolled-back adoption is also `Ok`; only `applied` spends the cap.
+        let applied = adopted
+            .as_ref()
+            .is_ok_and(|item| item.pointer("/outcome").and_then(Value::as_str) == Some("applied"));
+        if let (true, Some(left)) = (applied, adopt_left) {
+            left.set(left.get().saturating_sub(1));
+        }
         // One vanished row never aborts the batch.
-        results.push(
-            adopt_one(candidate, registry_path).unwrap_or_else(|detail| {
-                if detail.starts_with("law_refused") {
-                    json!({
-                        "session_id": session_id,
-                        "outcome": "skipped",
-                        "reason": "law_refused",
-                        "transcript_usable": true,
-                        "detail": detail,
-                    })
-                } else {
-                    json!({
-                        "session_id": session_id,
-                        "outcome": "refused",
-                        "reason": "adoption_failed",
-                        "transcript_usable": true,
-                        "detail": detail,
-                    })
-                }
-            }),
-        );
+        results.push(adopted.unwrap_or_else(|detail| {
+            if detail.starts_with("law_refused") {
+                json!({
+                    "session_id": session_id,
+                    "outcome": "skipped",
+                    "reason": "law_refused",
+                    "transcript_usable": true,
+                    "detail": detail,
+                })
+            } else {
+                json!({
+                    "session_id": session_id,
+                    "outcome": "refused",
+                    "reason": "adoption_failed",
+                    "transcript_usable": true,
+                    "detail": detail,
+                })
+            }
+        }));
     }
     results
 }
