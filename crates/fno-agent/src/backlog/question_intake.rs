@@ -1347,11 +1347,6 @@ outcome; do not ask {who}. Read the record: fno inbox outstanding list."
     // A rung row that lacks the card fields would read not-ready once its
     // lease ran out and never reach the board, so it skips the ladder. A
     // machine blocker never reaches the board, so it needs none of them.
-    let leads_only = crate::question_ladder::is_machine_blocker(
-        subject.as_deref(),
-        parsed.class.trim(),
-        has_options,
-    );
     if let Some(rung) = &req.rung {
         let missing: Vec<&str> = [
             ("class", &parsed.class),
