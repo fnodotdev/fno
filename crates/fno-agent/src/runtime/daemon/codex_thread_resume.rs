@@ -63,6 +63,39 @@ fn live_handle(
     threads.get(name).filter(|h| !h.is_gone()).cloned()
 }
 
+/// Resume the thread with what its row records. A row that says the thread had
+/// the bounded profile lets no turn start without it.
+async fn resume_recorded(
+    entry: &RegistryEntry,
+    session_id: &str,
+    cwd: PathBuf,
+    posture: &crate::codex_posture::CodexPosture,
+) -> Result<crate::codex_thread::CodexThread, String> {
+    let carry = crate::codex_thread::parse_harness_args(&entry.harness_args).map_err(|reason| {
+        format!(
+            "codex thread '{}' stored harness_args refuse to re-parse: {reason}",
+            entry.name
+        )
+    })?;
+    let mut driver = crate::codex_thread::CodexThread::resume_with_state_dirs(
+        cwd,
+        session_id,
+        entry.model.as_deref(),
+        posture,
+        entry.effort.as_deref(),
+        &entry.granted_writable_roots,
+        &carry.add_dirs,
+        Some(&carry.config),
+    )
+    .await
+    .map_err(|error| format!("codex thread '{}' resume refused: {error}", entry.name))?;
+    let bounded = !crate::codex_posture::entry_posture_is_full_access(entry);
+    if bounded && entry.turn_policy_source.as_deref() == Some(crate::codex_profile::IN_ROW) {
+        driver.had_profile();
+    }
+    Ok(driver)
+}
+
 pub(super) async fn ensure_codex_thread_handle(
     ctx: &Ctx,
     entry: &RegistryEntry,
@@ -91,12 +124,6 @@ pub(super) async fn ensure_codex_thread_handle(
     // `codex_threads` is the map every other codex ask, stop and retask goes
     // through. Holding it across that await let one slow connect stall every
     // other codex thread on the machine, including the recovery loop.
-    let carry = crate::codex_thread::parse_harness_args(&entry.harness_args).map_err(|reason| {
-        format!(
-            "codex thread '{}' stored harness_args refuse to re-parse: {reason}",
-            entry.name
-        )
-    })?;
     let bounded = !crate::codex_posture::entry_posture_is_full_access(entry);
     // AC3-EDGE: read the spawn-time record BEFORE the resume runs, so the
     // write-back after it can never overwrite the only durable copy of the
@@ -110,22 +137,7 @@ pub(super) async fn ensure_codex_thread_handle(
         entry.requested_permission_mode.as_deref(),
         entry.sandbox_posture.as_deref(),
     );
-    let config = carry.config;
-    let mut driver = crate::codex_thread::CodexThread::resume_with_state_dirs(
-        cwd,
-        &session_id,
-        entry.model.as_deref(),
-        &posture,
-        entry.effort.as_deref(),
-        &recorded_roots,
-        &carry.add_dirs,
-        Some(&config),
-    )
-    .await
-    .map_err(|error| format!("codex thread '{}' resume refused: {error}", entry.name))?;
-    if bounded && entry.turn_policy_source.as_deref() == Some(crate::codex_profile::IN_ROW) {
-        driver.had_profile();
-    }
+    let driver = resume_recorded(entry, &session_id, cwd, &posture).await?;
     // The event narrows to its true meaning: a row that CARRIED nothing to
     // restore. A row with recorded roots got them re-applied (state_dirs
     // above), and a full-access thread needs no grant, so neither fires.

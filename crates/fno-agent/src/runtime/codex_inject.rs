@@ -2467,7 +2467,7 @@ async fn inject(
         turn
     };
     let unknown = turn.unknown(record.as_ref());
-    let fenced = turn.fenced || unknown.is_some();
+    let mut fenced = turn.fenced || unknown.is_some();
     let last = turn.policy;
     let (mut sink, mut stream) = connect_app_server(sock)
         .await
@@ -2486,26 +2486,7 @@ async fn inject(
     {
         policy = Some(echo.clone());
     } else {
-        // A seed turn brings the spawner's own cwd: a fresh no-turn thread is
-        // where thread/read is least certain, and the spawner knows the cwd
-        // it launched the TUI with.
-        let (cwd, is_held) = match cwd_hint {
-            Some(hint) => (hint.to_string_lossy().into_owned(), true),
-            None => match round_trip(
-                &mut sink,
-                &mut stream,
-                THREAD_READ_ID,
-                thread_read_request_json(THREAD_READ_ID, thread_id),
-            )
-            .await
-            {
-                Ok(raw) => (
-                    parse_thread_read_cwd(&raw).unwrap_or_default(),
-                    thread_status_held(&raw).unwrap_or(false),
-                ),
-                Err(_) => (String::new(), false),
-            },
-        };
+        let (cwd, is_held) = cwd_and_held(&mut sink, &mut stream, thread_id, cwd_hint).await;
         // The server knows best whether the thread still has the profile. A
         // bare resume would load a thread the server dropped, so only a held
         // one is asked.
@@ -2572,6 +2553,28 @@ async fn inject(
             start_turn(&mut sink, &mut stream, thread_id, text, policy.as_ref()).await
         }
         result => result,
+    }
+}
+
+/// The thread's folder, and whether the server holds it. A seed turn brings the
+/// spawner's own cwd: a fresh no-turn thread is where thread/read is least
+/// certain, and the spawner knows the cwd it launched the TUI with.
+async fn cwd_and_held(
+    sink: &mut AppServerSink,
+    stream: &mut AppServerStream,
+    thread_id: &str,
+    cwd_hint: Option<&Path>,
+) -> (String, bool) {
+    if let Some(hint) = cwd_hint {
+        return (hint.to_string_lossy().into_owned(), true);
+    }
+    let frame = thread_read_request_json(THREAD_READ_ID, thread_id);
+    match round_trip(sink, stream, THREAD_READ_ID, frame).await {
+        Ok(raw) => (
+            parse_thread_read_cwd(&raw).unwrap_or_default(),
+            thread_status_held(&raw).unwrap_or(false),
+        ),
+        Err(_) => (String::new(), false),
     }
 }
 
