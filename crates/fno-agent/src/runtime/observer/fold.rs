@@ -634,7 +634,10 @@ impl InvocationFold {
             };
             Some(call.name)
         } else {
-            args.subagent_type.as_deref().or(block.name.as_deref())
+            args.subagent_type
+                .as_deref()
+                .or(block.name.as_deref())
+                .map(str::to_owned)
         };
         let node = if skill {
             crate::rules_source::node_in_text(args.args.as_deref().unwrap_or(""))
@@ -642,7 +645,7 @@ impl InvocationFold {
             crate::rules_source::node_in_text(args.description.as_deref().unwrap_or(""))
                 .or_else(|| crate::rules_source::node_in_text(args.prompt.as_deref().unwrap_or("")))
         };
-        let Some(name) = name.filter(|name| !name.is_empty()).map(str::to_owned) else {
+        let Some(name) = name.filter(|name| !name.is_empty()) else {
             return;
         };
         self.rows.push(Invocation {
