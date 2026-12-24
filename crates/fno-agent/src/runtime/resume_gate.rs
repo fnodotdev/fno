@@ -349,6 +349,19 @@ pub(crate) fn pause_holds_notice(home: &AgentsHome, entry: &Value, origin: Optio
     loop_pause_hold(home, &subject_for_entry(entry, session_id, cwd))
 }
 
+/// [`pause_holds_notice`] for a notice that goes to a codex thread without the
+/// mail door. A thread without a row still has its session id to match.
+pub(crate) fn pause_holds_thread(
+    home: &AgentsHome,
+    thread_id: &str,
+    row: Option<&state::RegistryEntry>,
+) -> bool {
+    let entry = row
+        .and_then(|row| serde_json::to_value(row).ok())
+        .unwrap_or_else(|| serde_json::json!({"harness_session_id": thread_id}));
+    pause_holds_notice(home, &entry, Some("scheduler"))
+}
+
 /// Refuse an automatic resume of a codex worker that someone stopped. Each
 /// automatic caller names itself with `--from-name`. A person's plain resume
 /// opens the worker.
@@ -600,7 +613,7 @@ pub(crate) fn release_revival_claims(session_id: &str) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
     use std::collections::HashMap;
@@ -619,7 +632,7 @@ mod tests {
         })
     }
 
-    fn write_session_pause(home: &AgentsHome, session_id: &str) {
+    pub(crate) fn write_session_pause(home: &AgentsHome, session_id: &str) {
         let dir = home.root().join("fleet-stop.d");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(

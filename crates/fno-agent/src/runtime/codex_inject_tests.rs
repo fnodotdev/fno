@@ -270,7 +270,7 @@ async fn dead_socket_connect_reads_no_daemon_not_io_error() {
         Err(ReviewStartError::Reason("no-daemon"))
     );
     assert_eq!(
-        inject(&socket, "t", "hi", None).await,
+        inject(&socket, "t", "hi", None, &AtomicBool::new(false)).await,
         Err(ReviewStartError::Reason("no-daemon"))
     );
     assert_eq!(discover(&socket).await, Err("no-daemon"));
@@ -522,24 +522,28 @@ async fn deliver_carries_the_writable_roots_grant_on_the_turn() {
 #[tokio::test]
 async fn seed_delivery_names_an_unacked_turn_start() {
     let _guard = crate::path_test_guard();
-    let daemon = crate::codex_fake_daemon::FakeDaemon::start(
-        crate::codex_fake_daemon::Behavior::quick().with_unacked_turn_start(),
-    );
-    let result =
-        deliver_seed_via_codex_daemon("thread-t", "hello", Path::new("/tmp/fno-t14-cwd")).await;
-    assert_eq!(
-        result,
-        Err(ReviewStartError::Reason("turn-start-unacked")),
-        "an ack loss must be named, not read as io-error"
-    );
-    assert_eq!(
-        daemon
-            .received()
-            .iter()
-            .filter(|f| f["method"] == "turn/start")
-            .count(),
-        1
-    );
+    // The connection closes, or it stays open and the time runs out.
+    let closed = crate::codex_fake_daemon::Behavior::quick().with_unacked_turn_start();
+    let mut late = crate::codex_fake_daemon::Behavior::quick();
+    late.silent_turn_start = true;
+    for behavior in [closed, late] {
+        let daemon = crate::codex_fake_daemon::FakeDaemon::start(behavior);
+        let cwd = Some(Path::new("/tmp/fno-t14-cwd"));
+        let result = deliver_within(Duration::from_secs(3), "thread-t", "hello", cwd).await;
+        assert_eq!(
+            result,
+            Err(ReviewStartError::Reason("turn-start-unacked")),
+            "an ack loss must be named, not read as io-error"
+        );
+        assert_eq!(
+            daemon
+                .received()
+                .iter()
+                .filter(|f| f["method"] == "turn/start")
+                .count(),
+            1
+        );
+    }
 }
 
 #[tokio::test]
@@ -1086,6 +1090,23 @@ async fn a_thread_with_no_turn_gets_mail_only_under_its_profile() {
     assert_eq!(sent, fno_mail::state::DeliveryState::failed(STOPPED));
     let sent = deliver_via_codex_daemon_sync("thread-new", "settle-watch", "hello");
     assert_eq!(sent, Err(ReviewStartError::Reason(STOPPED)));
+    // A pause of its loops holds a direct notice as well, with a row or without.
+    let paused = Err(ReviewStartError::Reason(crate::mail_receipt::LOOPS_PAUSED));
+    crate::resume_gate::tests::write_session_pause(
+        &crate::paths::AgentsHome::at(home.path()),
+        "thread-new",
+    );
+    for has_row in [true, false] {
+        crate::state::update_registry(&registry, |registry| {
+            registry.entries.retain(|_| has_row);
+            if let Some(row) = registry.entries.first_mut() {
+                row.mark_opened();
+            }
+        })
+        .unwrap();
+        let sent = deliver_via_codex_daemon_sync("thread-new", "settle-watch", "hello");
+        assert_eq!(sent, paused, "row: {has_row}");
+    }
     assert!(daemon.received().is_empty(), "nothing reached the server");
 }
 

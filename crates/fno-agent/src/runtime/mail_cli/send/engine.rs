@@ -1378,6 +1378,19 @@ pub(super) fn queue_durable_fallback(
     }
 }
 
+/// A codex worker that someone stopped while its mail was on the way stays
+/// stopped.
+pub(super) fn stamp_row(row: &mut Value, delivery: &str) {
+    let stopped = serde_json::from_value::<crate::state::RegistryEntry>(row.clone())
+        .is_ok_and(|row| crate::daemon::is_codex_thread_entry(&row) && row.is_stopped_on_purpose());
+    if let Some(obj) = row.as_object_mut() {
+        obj.insert("last_message_at".to_string(), json!(utc_now_iso()));
+        if delivery == "hosted" && !stopped {
+            obj.insert("status".to_string(), json!("live"));
+        }
+    }
+}
+
 /// Python `_stamp_after_delivery`: bump last_message_at (and status for a
 /// hosted send) after delivery. Best-effort: a failure here cannot make the
 /// send retryable, but it must stay visible on stderr.
@@ -1406,12 +1419,7 @@ pub(super) fn stamp_after_delivery(name: &str, delivery: &str, expected_identity
                     );
                     continue;
                 }
-                if let Some(obj) = row.as_object_mut() {
-                    obj.insert("last_message_at".to_string(), json!(utc_now_iso()));
-                    if delivery == "hosted" {
-                        obj.insert("status".to_string(), json!("live"));
-                    }
-                }
+                stamp_row(row, delivery);
             }
         }
         if !hit || identity_changed {

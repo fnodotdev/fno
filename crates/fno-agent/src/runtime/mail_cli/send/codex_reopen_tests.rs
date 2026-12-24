@@ -73,6 +73,14 @@ fn mail_opens_a_quiet_codex_thread_once_or_waits() {
     assert!(stopped(&row("orphaned", "stop-command")));
     // An older fno left the record on a worker that an ask opened again.
     assert!(!stopped(&row("live", "stop-command")));
+    // The stop came while the mail was on its way.
+    for (by, stays) in [("stop-command", true), ("terminal-sweep", false)] {
+        let mut delivered = row("exited", by);
+        stamp_row(&mut delivered, "hosted");
+        assert_eq!(stopped(&delivered), stays, "{delivered}");
+        let status = delivered.pointer("/status").and_then(Value::as_str);
+        assert_eq!(status == Some("live"), !stays, "{delivered}");
+    }
     let mut pane = quiet;
     pane.as_object_mut()
         .expect("a row")

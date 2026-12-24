@@ -2281,6 +2281,7 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
             &row_name,
             &identity,
             home,
+            from_name.is_none(),
         );
         if let Some(code) = route {
             return code;

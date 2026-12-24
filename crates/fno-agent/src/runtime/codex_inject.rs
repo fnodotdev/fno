@@ -27,6 +27,7 @@
 use crate::harness::Harness;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::protocol::{Request, ResponsePayload};
@@ -1447,21 +1448,24 @@ pub async fn deliver_state_via_codex_daemon(
 
 /// Sync form of [`deliver_via_codex_daemon`] for the daemon's blocking arms
 /// (the codex-watch waker). The text lands under `sender`'s mail header; only
-/// a raw command goes bare. All of its callers are automatic, so a worker that
-/// someone stopped gets nothing.
+/// a raw command goes bare. All of its callers are automatic, so nothing goes to
+/// a worker that someone stopped or that a loops pause holds.
 pub fn deliver_via_codex_daemon_sync(
     thread_id: &str,
     sender: &str,
     text: &str,
 ) -> Result<(), ReviewStartError> {
-    let stopped = crate::paths::AgentsHome::from_env_opt()
-        .and_then(|home| crate::state::load_registry(&home.registry_json()).ok())
-        .is_some_and(|registry| {
-            let row = registry.find_name_or_full_session_id(thread_id);
-            row.is_some_and(|row| row.is_stopped_on_purpose())
-        });
-    if stopped {
-        return Err(ReviewStartError::Reason(STOPPED));
+    if let Some(home) = crate::paths::AgentsHome::from_env_opt() {
+        let registry = crate::state::load_registry(&home.registry_json()).ok();
+        let row = registry
+            .as_ref()
+            .and_then(|registry| registry.find_name_or_full_session_id(thread_id));
+        if row.is_some_and(|row| row.is_stopped_on_purpose()) {
+            return Err(ReviewStartError::Reason(STOPPED));
+        }
+        if crate::resume_gate::pause_holds_thread(&home, thread_id, row) {
+            return Err(ReviewStartError::Reason(crate::mail_receipt::LOOPS_PAUSED));
+        }
     }
     if fno_mail::turn::RawCommand::parse(text).is_ok() {
         return deliver_text_sync(thread_id, text);
@@ -1515,6 +1519,18 @@ async fn deliver(
     text: &str,
     cwd_hint: Option<&Path>,
 ) -> Result<(), ReviewStartError> {
+    // The question to codex for an unloaded thread must not use up the time of
+    // the turn that follows it.
+    let limit = HANDSHAKE_TIMEOUT + 2 * crate::codex_profile::ASK_LIMIT;
+    deliver_within(limit, thread_id, text, cwd_hint).await
+}
+
+async fn deliver_within(
+    limit: Duration,
+    thread_id: &str,
+    text: &str,
+    cwd_hint: Option<&Path>,
+) -> Result<(), ReviewStartError> {
     match codex_native_command_refusal(text).map_err(|error| {
         ReviewStartError::Server(format!("native-command policy unreadable: {error}"))
     })? {
@@ -1522,11 +1538,12 @@ async fn deliver(
         None => {}
     }
     let sock = codex_app_server_socket_path();
-    // The question to codex for an unloaded thread must not use up the time of
-    // the turn that follows it.
-    let limit = HANDSHAKE_TIMEOUT + 2 * crate::codex_profile::ASK_LIMIT;
-    match tokio::time::timeout(limit, inject(&sock, thread_id, text, cwd_hint)).await {
+    let unanswered = AtomicBool::new(false);
+    let sent = inject(&sock, thread_id, text, cwd_hint, &unanswered);
+    match tokio::time::timeout(limit, sent).await {
         Ok(r) => r,
+        // codex can answer a turn late, so that turn is possibly running.
+        Err(_) if unanswered.load(Ordering::Relaxed) => Err(ReviewStartError::Reason(TURN_UNACKED)),
         Err(_) => Err(ReviewStartError::Reason("io-error")),
     }
 }
@@ -2494,6 +2511,7 @@ async fn inject(
     thread_id: &str,
     text: &str,
     cwd_hint: Option<&Path>,
+    unanswered: &AtomicBool,
 ) -> Result<(), ReviewStartError> {
     let record = recorded_thread(thread_id)
         .await
@@ -2580,7 +2598,8 @@ async fn inject(
         }
     }
 
-    match start_turn(&mut sink, &mut stream, thread_id, text, policy.as_ref()).await {
+    let turn = turn_start_request_json_with_policy(TURN_START_ID, thread_id, text, policy.as_ref());
+    match start_turn(&mut sink, &mut stream, &turn, unanswered).await {
         Err(ReviewStartError::Reason("thread-not-loaded")) => {
             // Only an explicit rejection permits replay; an unacked turn may
             // already be running.
@@ -2593,7 +2612,7 @@ async fn inject(
                 None => None,
             };
             load_dropped_thread(&mut sink, &mut stream, thread_id, saved.as_ref()).await?;
-            start_turn(&mut sink, &mut stream, thread_id, text, policy.as_ref()).await
+            start_turn(&mut sink, &mut stream, &turn, unanswered).await
         }
         result => result,
     }
@@ -2649,22 +2668,23 @@ async fn load_dropped_thread(
     Ok(())
 }
 
+/// `unanswered` holds from the send to the answer, for a caller whose time runs
+/// out in between.
 async fn start_turn(
     sink: &mut AppServerSink,
     stream: &mut AppServerStream,
-    thread_id: &str,
-    text: &str,
-    policy: Option<&serde_json::Value>,
+    turn: &str,
+    unanswered: &AtomicBool,
 ) -> Result<(), ReviewStartError> {
-    sink.send(Message::Text(
-        turn_start_request_json_with_policy(TURN_START_ID, thread_id, text, policy).into(),
-    ))
-    .await
-    .map_err(|_| ReviewStartError::Reason("io-error"))?;
+    unanswered.store(true, Ordering::Relaxed);
+    sink.send(Message::Text(turn.to_string().into()))
+        .await
+        .map_err(|_| ReviewStartError::Reason("io-error"))?;
     // Once sent, a missing acknowledgment never authorizes another turn.
     let raw = read_until_id(stream, &json!(TURN_START_ID))
         .await
         .map_err(|_| ReviewStartError::Reason(TURN_UNACKED))?;
+    unanswered.store(false, Ordering::Relaxed);
     classify_turn_start_response(&raw)
 }
 

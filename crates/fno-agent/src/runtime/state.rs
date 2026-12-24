@@ -2839,8 +2839,10 @@ where
     update_registry_retiring(path, &BTreeSet::new(), f)
 }
 
-/// A codex worker at work has been opened since any stop on its row: an older
-/// fno left that record there. It must not read as stopped once it is quiet.
+/// A codex worker at work with a stop on its row was opened by an older fno,
+/// which left the record there. It must not read as stopped once it is quiet.
+/// An older sweep also wrote live over a stop for an open PR. The row looks the
+/// same then, so that stop is lost, once, at the update.
 fn drop_outlived_stops(before: &[RegistryEntry], after: &mut [RegistryEntry]) {
     let at_work: std::collections::HashMap<&str, Option<&StopRecord>> = before
         .iter()
