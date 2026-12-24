@@ -306,6 +306,57 @@ fn the_checkin_naming_and_theme_flows() {
         );
         let used = history_names(&store).unwrap();
         assert!(used.is_empty(), "a refused check-in wrote {used:?}");
+        // With no flag at all, one refusal names both missing facts.
+        let err =
+            apply_team_naming(&store, &registry, None, None, None, Some(0), "fno").unwrap_err();
+        assert!(
+            err.contains("--name redraw") && err.contains("--theme <theme>"),
+            "{err}"
+        );
+    }
+
+    fn a_record_left_by_another_session_never_asks_for_a_redraw() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store = store_path(tmp.path());
+        let registry = registry_path(tmp.path());
+        let check_in = |name: Option<&str>| {
+            apply_team_naming(
+                &store,
+                &registry,
+                name,
+                None,
+                Some("fleet ops"),
+                Some(2),
+                "x-aaaa",
+            )
+        };
+        write_registry(
+            tmp.path(),
+            json!([team_row("valentina", "x-aaaa", 2, "sess-v")]),
+        );
+        name_team(&store, &registry, "x-aaaa", "valentina").unwrap();
+        // Another live session holds the record: the refusal names it and the
+        // flag that works, and the theme never lands in that record.
+        write_registry(
+            tmp.path(),
+            json!([
+                team_row("gus", "x-aaaa", 2, "sess-g"),
+                team_row("valentina", "x-bbbb", 2, "sess-v"),
+            ]),
+        );
+        let err = check_in(None).unwrap_err();
+        assert!(
+            err.contains("sess-v") && err.contains("--name gus") && !err.contains("redraw"),
+            "{err}"
+        );
+        assert_eq!(theme_for(&store, "x-aaaa"), None);
+        // That session is gone: the record is this team's own.
+        write_registry(
+            tmp.path(),
+            json!([team_row("lead-b", "x-aaaa", 2, "sess-b")]),
+        );
+        check_in(None).unwrap();
+        assert_eq!(theme_for(&store, "x-aaaa").as_deref(), Some("fleet ops"));
     }
 
     fn binder_reclaims_own_name_through_the_rename_door() {
@@ -640,6 +691,7 @@ fn the_checkin_naming_and_theme_flows() {
     an_org_promote_rescope_carries_the_record_and_the_carry_names_an_unnamed_team();
     a_resumed_lead_rebinds_the_name_its_own_session_held();
     a_refused_checkin_binds_nothing();
+    a_record_left_by_another_session_never_asks_for_a_redraw();
     binder_reclaims_own_name_through_the_rename_door();
     binder_rebinds_own_name_on_checkin();
     an_unnamed_live_team_cannot_complete_checkin();
