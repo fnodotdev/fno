@@ -609,22 +609,25 @@ fn a_preview_remembers_a_settled_merge_answer_for_the_same_inputs_only() {
 #[test]
 fn a_check_of_one_pr_does_not_stop_the_check_of_the_next() {
     let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str], at: &Path| {
+        let (tool, rest) = args.split_first()?;
+        let mut cmd = Command::new(tool);
+        cmd.args(rest).current_dir(at);
+        run_probe(cmd)
+    };
     let git = |repo: &str, args: &[&str]| {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(dir.path().join(repo))
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
+        let mut argv = vec!["git"];
+        argv.extend_from_slice(args);
+        let out = run(&argv, &dir.path().join(repo)).unwrap();
+        assert!(out.ok, "{argv:?}: {}", out.stderr);
+        out.stdout.trim().to_string()
     };
     std::fs::create_dir(dir.path().join("origin")).unwrap();
     git("origin", &["init", "-q", "-b", "main"]);
     git("origin", &["config", "user.name", "t"]);
     git("origin", &["config", "user.email", "t@example.invalid"]);
     git("origin", &["commit", "-q", "--allow-empty", "-m", "base"]);
-    let mut heads = Vec::new();
-    for n in ["1", "2"] {
+    let [first, second] = ["1", "2"].map(|n| {
         git("origin", &["checkout", "-q", "--detach", "main"]);
         std::fs::write(dir.path().join("origin").join(n), n).unwrap();
         git("origin", &["add", n]);
@@ -633,8 +636,8 @@ fn a_check_of_one_pr_does_not_stop_the_check_of_the_next() {
             "origin",
             &["update-ref", &format!("refs/pull/{n}/head"), "HEAD"],
         );
-        heads.push(git("origin", &["rev-parse", "HEAD"]));
-    }
+        git("origin", &["rev-parse", "HEAD"])
+    });
     git("origin", &["checkout", "-q", "main"]);
     git(
         "origin",
@@ -649,17 +652,12 @@ fn a_check_of_one_pr_does_not_stop_the_check_of_the_next() {
         clone.join("scripts/ci/check-merge-result.sh"),
     )
     .unwrap();
-    let run = |args: &[&str], at: &Path| {
-        let mut cmd = Command::new(args[0]);
-        cmd.args(&args[1..]).current_dir(at);
-        run_probe(cmd)
-    };
     let check = |n: u64, head: &str| {
         let mut facts = facts(n);
         facts.head_sha = head.to_string();
         merge_result_verdict(&clone, &facts, RefReads::Live, &run)
     };
-    for (n, head) in [(1, &heads[0]), (2, &heads[1]), (1, &heads[0])] {
+    for (n, head) in [(1, &first), (2, &second), (1, &first)] {
         let (verdict, reason) = check(n, head);
         assert_eq!(verdict, "ok", "PR {n}: {reason}");
     }
