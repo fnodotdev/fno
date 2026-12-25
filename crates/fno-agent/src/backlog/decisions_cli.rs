@@ -12,6 +12,7 @@ use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
 use super::node_ref::{is_wellformed_node_id, ResolutionIndex};
+use super::row_facts::RowFacts;
 
 const LABEL: &str = "inbox decisions";
 
@@ -455,15 +456,24 @@ fn expiry_lifecycle(expiry: &Value, entries: &ExpiryIndex) -> (String, Option<Va
 /// tracks only its primary PR, so a node carrying several PRs must not
 /// answer an expiry on one of them with another's state.
 fn merge_status_for_pr(node: &Value, number: i64) -> String {
-    if node.get("pr_number").and_then(Value::as_i64) == Some(number) {
-        return rows_str(node, "merge_status").to_string();
+    let Some(facts) = RowFacts::of(node) else {
+        return String::new();
+    };
+    if facts.pr_number().as_i64() == Some(number) {
+        return facts
+            .merge_status()
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
     }
-    node.get("additional_prs")
-        .and_then(Value::as_array)
+    facts
+        .additional_prs()
+        .as_array()
         .into_iter()
         .flatten()
-        .find(|extra| extra.get("number").and_then(Value::as_i64) == Some(number))
-        .map(|extra| rows_str(extra, "merge_status").to_string())
+        .filter_map(RowFacts::of)
+        .find(|extra| extra.number().as_i64() == Some(number))
+        .and_then(|extra| extra.merge_status().as_str().map(str::to_string))
         .unwrap_or_default()
 }
 
