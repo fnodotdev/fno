@@ -1,10 +1,17 @@
-//! The daemon's own git store, for the diffs it serves to a bounded worker.
+//! fno's own git store, for the diffs that a review reads and is measured by.
 //!
-//! A worker can write its checkout's git config, hooks and attributes, so the
-//! daemon never runs git there. It reads the worker's objects as an alternate
-//! of a bare store in `trust/`, which no worker is granted.
+//! Every worker shares the objects and refs of its repository, and a worker can
+//! write its checkout's git config, hooks and attributes. So a review read runs
+//! git here, in a bare store in `trust/`, which no worker is granted. The base
+//! comes from the remote. The rest is copied out of the worker's object folder
+//! through a pack, and git names each copy by its content: what came under
+//! another object's name is missing here. No read has the worker's folder.
 
-use crate::bounded_cmd::OutputBounded;
+use crate::bounded_cmd::{OutputBounded, PIPE_KEEP_BYTES};
+use crate::spawn::accounts::state::lock;
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, SystemTime};
@@ -16,17 +23,23 @@ const MAX_DIFF_BYTES: usize = 11 * 1024 * 1024;
 /// Past either limit the store is deleted and fetched again.
 const MAX_STORE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_STORE_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// How long one process waits while another uses the store.
+const LOCK_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ObjectsError {
     #[error("git {0} did not run: {1}")]
-    Spawn(&'static str, std::io::Error),
+    Spawn(String, std::io::Error),
     #[error("git {0} gave no answer: {1}")]
-    Git(&'static str, String),
+    Git(String, String),
     #[error("a git object does not match its name: {0}")]
     Forged(String),
-    #[error("the diff is {0} bytes, over the {MAX_DIFF_BYTES} byte limit")]
-    TooLarge(usize),
+    #[error("the diff is {0} bytes, over the {1} byte limit")]
+    TooLarge(usize, usize),
+    #[error("the review store: {0}")]
+    Store(String),
+    #[error("another process holds the review store")]
+    Busy,
 }
 
 #[derive(Debug)]
@@ -35,18 +48,45 @@ pub(crate) struct Diff {
     pub(crate) bytes: Vec<u8>,
 }
 
+/// What [`ObjectStore::copy_changes`] copies.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Changes {
+    /// Folders only, which is all that a list of names reads.
+    Names,
+    Files,
+}
+
 pub(crate) struct ObjectStore<'a> {
     dir: PathBuf,
     remote: &'a str,
+    /// One process at a time: a store past its limits is deleted.
+    _lock: File,
+}
+
+/// Where the store of a state root is.
+pub(crate) fn store_dir(root: &Path) -> PathBuf {
+    root.join("trust/objects.git")
 }
 
 impl<'a> ObjectStore<'a> {
     /// `remote` is the URL prefix a repo name completes.
-    pub(crate) fn new(root: &Path, remote: &'a str) -> Self {
-        Self {
-            dir: root.join("trust/objects.git"),
+    pub(crate) fn open(root: &Path, remote: &'a str) -> Result<Self, ObjectsError> {
+        let dir = store_dir(root);
+        crate::live_store_fence::refuse_worktree_build_on_operator_store(&dir)
+            .map_err(ObjectsError::Store)?;
+        let locked = lock(&dir, LOCK_WAIT).map_err(|e| ObjectsError::Store(e.to_string()))?;
+        let store = Self {
+            dir,
             remote,
+            _lock: locked.ok_or(ObjectsError::Busy)?,
+        };
+        if store.is_spent() {
+            std::fs::remove_dir_all(&store.dir).map_err(|e| ObjectsError::Store(e.to_string()))?;
         }
+        if !store.dir.join("HEAD").is_file() {
+            store.read(&["init", "--quiet", "--bare"])?;
+        }
+        Ok(store)
     }
 
     /// The diff a review at `head` must read: from the newest of `reviewed`
@@ -59,81 +99,152 @@ impl<'a> ObjectStore<'a> {
         head: &str,
         reviewed: &[String],
     ) -> Result<Diff, ObjectsError> {
-        self.fetch_base(repo)?;
-        let read = |step, args: &[&str]| {
-            run(
-                step,
-                self.git(Some(objects)).arg(step).args(args),
-                READ_SECS,
-            )
+        let tip = self.fetch_base(repo, None)?;
+        self.copy_history(objects, &tip, head)?;
+        let merge_base = self.merge_base(&tip, head)?;
+        let within = |older: &str, newer: &str| {
+            self.read(&["merge-base", "--is-ancestor", older, newer])
+                .is_ok()
         };
-        let tip = format!("refs/bases/{repo}");
-        let merge_base = String::from_utf8_lossy(&read("merge-base", &[&tip, head])?.stdout)
-            .trim()
-            .to_string();
-        // The worker's folder also answers for ancestry. Our own copy of the
-        // default branch must hold the base too.
-        let ours = ["--is-ancestor", merge_base.as_str(), tip.as_str()];
-        run(
-            "merge-base",
-            self.git(None).arg("merge-base").args(ours),
-            READ_SECS,
-        )?;
-        let within =
-            |older: &str, newer: &str| read("merge-base", &["--is-ancestor", older, newer]).is_ok();
         let base = reviewed
             .iter()
             .find(|prior| within(&merge_base, prior) && within(prior, head))
             .cloned()
             .unwrap_or(merge_base);
-        // The worker can plant a file under another object's name. Git reports
-        // the mismatch on stderr, and for a blob it still exits 0.
-        let checked = read(
-            "rev-list",
-            &[
-                "--objects",
-                "--verify-objects",
-                "--quiet",
-                "--no-walk",
-                &base,
-                head,
-            ],
-        )?;
-        let mut said = std::str::from_utf8(&checked.stderr).unwrap_or("?").lines();
-        if let Some(line) = said.find(|line| !line.starts_with("warning:")) {
-            return Err(ObjectsError::Forged(line.to_string()));
-        }
-        let bytes = read(
-            "diff",
-            &[
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-color",
-                "--ignore-submodules=none",
-                &base,
-                head,
-            ],
-        )?
-        .stdout;
+        let bytes = self.diff_of(objects, &base, head)?;
         if bytes.len() > MAX_DIFF_BYTES {
-            return Err(ObjectsError::TooLarge(bytes.len()));
+            return Err(ObjectsError::TooLarge(bytes.len(), MAX_DIFF_BYTES));
         }
         Ok(Diff { base, bytes })
     }
 
-    /// The default branch's commits, without trees or files: those come from
-    /// the worker and are checked by hash.
-    fn fetch_base(&self, repo: &str) -> Result<(), ObjectsError> {
-        if self.is_spent() {
-            std::fs::remove_dir_all(&self.dir).map_err(|e| ObjectsError::Spawn("clean", e))?;
+    /// The diff between two commits of the repository that has `objects`.
+    pub(crate) fn diff_of(
+        &self,
+        objects: &Path,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<u8>, ObjectsError> {
+        self.copy(objects, [from, to].map(str::to_string).into())?;
+        self.copy_changes(objects, from, to, Changes::Files)?;
+        self.read(&[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--ignore-submodules=none",
+            from,
+            to,
+        ])
+    }
+
+    pub(crate) fn merge_base(&self, base: &str, head: &str) -> Result<String, ObjectsError> {
+        Ok(text(&self.read(&["merge-base", base, head])?))
+    }
+
+    /// Copy the commits of `head` that `base` does not have.
+    pub(crate) fn copy_history(
+        &self,
+        objects: &Path,
+        base: &str,
+        head: &str,
+    ) -> Result<(), ObjectsError> {
+        let commits = self.list(objects, &["rev-list", head, "--not", base])?;
+        let commits = text(&commits);
+        self.copy(objects, commits.lines().map(str::to_string).collect())
+    }
+
+    /// Copy what git reads to compare two commits that are here already. The
+    /// worker's folder says what differs. When it says too little, the read
+    /// here misses an object and fails.
+    pub(crate) fn copy_changes(
+        &self,
+        objects: &Path,
+        from: &str,
+        to: &str,
+        what: Changes,
+    ) -> Result<(), ObjectsError> {
+        let mut ids = BTreeSet::new();
+        for commit in [from, to] {
+            let commit = text(&self.read(&["cat-file", "commit", commit])?);
+            let tree = commit.lines().find_map(|line| line.strip_prefix("tree "));
+            ids.extend(tree.map(str::to_string));
         }
-        if !self.dir.join("HEAD").is_file() {
-            run(
-                "init",
-                self.git(None).args(["init", "--quiet", "--bare"]),
-                READ_SECS,
-            )?;
+        let args = [
+            "diff-tree",
+            "-r",
+            "-t",
+            "--raw",
+            "--no-abbrev",
+            "--no-renames",
+            from,
+            to,
+        ];
+        let changed = self.list(objects, &args)?;
+        for line in String::from_utf8_lossy(&changed).lines() {
+            let mut fields = line.trim_start_matches(':').split_whitespace();
+            let modes = [fields.next(), fields.next()];
+            for (mode, id) in modes.into_iter().zip(fields) {
+                let wanted = match mode {
+                    // No such side, and the commit of a nested repository.
+                    None | Some("000000" | "160000") => false,
+                    Some("040000") => true,
+                    Some(_) => what == Changes::Files,
+                };
+                if wanted {
+                    ids.insert(id.to_string());
+                }
+            }
         }
+        self.copy(objects, ids)
+    }
+
+    /// Copy the objects with these names. The pack carries content and no
+    /// name, so git gives each copy the name its content has.
+    fn copy(&self, objects: &Path, ids: BTreeSet<String>) -> Result<(), ObjectsError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let list: String = ids.iter().map(|id| format!("{id}\n")).collect();
+        let list = list.as_bytes();
+        let args = ["pack-objects", "--quiet", "--stdout"];
+        let pack = run_from(self.git(Some(objects)).args(args), args[0], list)?;
+        let args = ["unpack-objects", "-q"];
+        run_from(self.git(None).args(args), args[0], &pack)?;
+        let args = ["cat-file", "--batch-check"];
+        let held = text(&run_from(self.git(None).args(args), args[0], list)?);
+        match held.lines().find_map(|line| line.strip_suffix(" missing")) {
+            Some(id) => Err(ObjectsError::Forged(id.to_string())),
+            None => Ok(()),
+        }
+    }
+
+    /// The ref that holds `branch` here. No fetch when it has `seen` already,
+    /// the commit that the asker's repository has for the branch.
+    pub(crate) fn base_with(
+        &self,
+        repo: &str,
+        branch: &str,
+        seen: &str,
+    ) -> Result<String, ObjectsError> {
+        let held = format!("refs/branches/{repo}/{branch}");
+        let has = ["merge-base", "--is-ancestor", seen, &held];
+        if !seen.is_empty() && self.read(&has).is_ok() {
+            return Ok(held);
+        }
+        self.fetch_base(repo, Some(branch))
+    }
+
+    /// Fetch `branch`, else the default branch, and name the ref that holds it
+    /// here. Commits only: folders and files are copied from the worker.
+    fn fetch_base(&self, repo: &str, branch: Option<&str>) -> Result<String, ObjectsError> {
+        let (from, to) = match branch {
+            None => ("HEAD".to_string(), format!("refs/bases/{repo}")),
+            Some(name) => (
+                format!("refs/heads/{name}"),
+                format!("refs/branches/{repo}/{name}"),
+            ),
+        };
         let mut fetch = self.git(None);
         fetch
             .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
@@ -142,8 +253,22 @@ impl<'a> ObjectStore<'a> {
             .args(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"])
             .arg("--filter=tree:0")
             .arg(format!("{}{repo}.git", self.remote))
-            .arg(format!("+HEAD:refs/bases/{repo}"));
-        run("fetch", &mut fetch, FETCH_SECS).map(drop)
+            .arg(format!("+{from}:{to}"));
+        succeeded("fetch", fetch.output_bounded(FETCH_SECS))?;
+        Ok(to)
+    }
+
+    /// The stdout of one git command on this store alone.
+    pub(crate) fn read(&self, args: &[&str]) -> Result<Vec<u8>, ObjectsError> {
+        let output = self.git(None).args(args).output_bounded(READ_SECS);
+        succeeded(args.first().copied().unwrap_or_default(), output)
+    }
+
+    /// [`ObjectStore::read`], where git also finds what is in `objects`. Its
+    /// answer only names what to copy.
+    fn list(&self, objects: &Path, args: &[&str]) -> Result<Vec<u8>, ObjectsError> {
+        let output = self.git(Some(objects)).args(args).output_bounded(READ_SECS);
+        succeeded(args.first().copied().unwrap_or_default(), output)
     }
 
     fn is_spent(&self) -> bool {
@@ -159,7 +284,7 @@ impl<'a> ObjectStore<'a> {
     /// never made, so no version of git reads attributes from a tree.
     fn git(&self, objects: Option<&Path>) -> Command {
         // The store is fno's own, so nothing here needs the common settings.
-        let mut command = fno_proto::git::git_in(".");
+        let mut command = fno_proto::git::git_in(self.dir.parent().unwrap_or(&self.dir));
         command.env_clear();
         for key in [
             "HOME",
@@ -193,14 +318,36 @@ impl<'a> ObjectStore<'a> {
     }
 }
 
-fn run(step: &'static str, command: &mut Command, secs: u64) -> Result<Output, ObjectsError> {
-    let output = command
-        .output_bounded(secs)
-        .map_err(|error| ObjectsError::Spawn(step, error))?;
-    if !output.status.success() {
-        return Err(ObjectsError::Git(step, last_line(&output.stderr)));
+/// The stdout of a command that reads `input`.
+fn run_from(command: &mut Command, step: &str, input: &[u8]) -> Result<Vec<u8>, ObjectsError> {
+    let file = tempfile::tempfile().and_then(|mut file| {
+        file.write_all(input)?;
+        file.rewind()?;
+        Ok(file)
+    });
+    succeeded(
+        step,
+        file.and_then(|file| command.output_bounded_from(file, READ_SECS)),
+    )
+}
+
+fn succeeded(step: &str, output: std::io::Result<Output>) -> Result<Vec<u8>, ObjectsError> {
+    let step = step.to_string();
+    match output {
+        Err(error) => Err(ObjectsError::Spawn(step, error)),
+        Ok(output) if !output.status.success() => {
+            Err(ObjectsError::Git(step, last_line(&output.stderr)))
+        }
+        // The rest of a longer answer is cut off.
+        Ok(output) if output.stdout.len() >= PIPE_KEEP_BYTES => {
+            Err(ObjectsError::TooLarge(output.stdout.len(), PIPE_KEEP_BYTES))
+        }
+        Ok(output) => Ok(output.stdout),
     }
-    Ok(output)
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).trim().to_string()
 }
 
 fn last_line(stderr: &[u8]) -> String {

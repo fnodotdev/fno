@@ -14,6 +14,7 @@
 use std::path::Path;
 
 use crate::loopcheck::{git_bounded, is_documentation_path};
+use crate::trust_coverage::{Known, Question};
 
 /// Whether a review verdict still describes the code at HEAD.
 ///
@@ -269,6 +270,17 @@ fn diff_git_line_path(line: &str) -> Option<&str> {
     rest.split(" b/").next().map(|p| p.trim_matches('"'))
 }
 
+/// One git read: the stdout, or `None` when git failed or gave no answer.
+pub(crate) type Read<'r> = dyn Fn(&[&str]) -> Option<Vec<u8>> + 'r;
+
+/// [`Read`] on the repository at `cwd`.
+fn local<'r>(git_bin: &'r str, cwd: &'r Path) -> impl Fn(&[&str]) -> Option<Vec<u8>> + 'r {
+    move |args| {
+        let out = git_bounded(git_bin, args, cwd)?;
+        out.status.success().then_some(out.stdout)
+    }
+}
+
 /// Content lines of the PR's own CODE patch at `sha`: the three-dot patch
 /// from `merge-base(base, sha)`, documentation file sections dropped, the
 /// header scaffolding (`diff --git`, `index`, `---`, `+++`, `@@`) dropped.
@@ -277,22 +289,18 @@ fn diff_git_line_path(line: &str) -> Option<&str> {
 /// nothing) means only documentation changed at this sha; the caller pairs it
 /// with the identity check, which is `None` on the same shape, so an empty
 /// patch never reaches a comparison (the absence rule above).
-fn code_patch_lines(git_bin: &str, cwd: &Path, base: &str, sha: &str) -> Option<Vec<String>> {
-    let out = git_bounded(
-        git_bin,
-        &[
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-renames",
-            &format!("{base}...{sha}"),
-        ],
-        cwd,
-    )?;
-    if !out.status.success() || out.stdout.len() > PATCH_READ_CAP_BYTES {
+fn code_patch_lines(read: &Read, base: &str, sha: &str) -> Option<Vec<String>> {
+    let patch = read(&[
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-renames",
+        &format!("{base}...{sha}"),
+    ])?;
+    if patch.len() > PATCH_READ_CAP_BYTES {
         return None;
     }
-    let text = String::from_utf8_lossy(&out.stdout);
+    let text = String::from_utf8_lossy(&patch);
     let mut lines = Vec::new();
     let mut in_docs_section = false;
     for line in text.lines() {
@@ -325,8 +333,12 @@ pub fn interdiff_lines_between(
     reviewed_sha: &str,
     head_sha: &str,
 ) -> Option<usize> {
-    let reviewed_patch = code_patch_lines(git_bin, cwd, base, reviewed_sha)?;
-    let head_patch = code_patch_lines(git_bin, cwd, base, head_sha)?;
+    interdiff_lines(&local(git_bin, cwd), base, reviewed_sha, head_sha)
+}
+
+fn interdiff_lines(read: &Read, base: &str, reviewed_sha: &str, head_sha: &str) -> Option<usize> {
+    let reviewed_patch = code_patch_lines(read, base, reviewed_sha)?;
+    let head_patch = code_patch_lines(read, base, head_sha)?;
     Some(multiset_symmetric_difference(&reviewed_patch, &head_patch))
 }
 
@@ -353,21 +365,18 @@ pub(crate) fn pr_code_diff_identity(
     base: &str,
     sha: &str,
 ) -> Option<CodeDiffIdentity> {
-    let out = git_bounded(
-        git_bin,
-        &[
-            "diff",
-            "--raw",
-            "--no-abbrev",
-            "--no-renames",
-            &format!("{base}...{sha}"),
-        ],
-        cwd,
-    )?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    code_identity(&local(git_bin, cwd), base, sha)
+}
+
+fn code_identity(read: &Read, base: &str, sha: &str) -> Option<CodeDiffIdentity> {
+    let diff = read(&[
+        "diff",
+        "--raw",
+        "--no-abbrev",
+        "--no-renames",
+        &format!("{base}...{sha}"),
+    ])?;
+    let text = String::from_utf8_lossy(&diff).to_string();
     let raw: Vec<String> = text
         .lines()
         .map(|l| l.trim_end().to_string())
@@ -399,18 +408,65 @@ pub(crate) fn raw_diff_line_path(line: &str) -> &str {
 }
 
 /// Paths differing between two TREES (two-dot), or `None` on git failure.
-fn git_tree_paths(git_bin: &str, cwd: &Path, a: &str, b: &str) -> Option<Vec<String>> {
-    let out = git_bounded(git_bin, &["diff", "--name-only", "--no-renames", a, b], cwd)?;
-    if !out.status.success() {
-        return None;
-    }
+fn git_tree_paths(read: &Read, a: &str, b: &str) -> Option<Vec<String>> {
+    let names = read(&["diff", "--name-only", "--no-renames", a, b])?;
     Some(
-        String::from_utf8_lossy(&out.stdout)
+        String::from_utf8_lossy(&names)
             .lines()
             .map(|l| l.trim().to_string())
             .filter(|l| !l.is_empty())
             .collect(),
     )
+}
+
+/// Whether a review at `reviewed_sha` still describes `head_sha`, from the
+/// repository that `read` reads. Every failed read makes it `Stale`.
+pub(crate) fn measure(
+    read: &Read,
+    base: &str,
+    reviewed_sha: &str,
+    head_sha: &str,
+    carry_interdiff_lines: usize,
+) -> Freshness {
+    let head_identity = code_identity(read, base, head_sha);
+    measure_with(
+        read,
+        base,
+        reviewed_sha,
+        head_sha,
+        carry_interdiff_lines,
+        head_identity,
+    )
+}
+
+/// [`measure`] for a caller that has read the head already.
+fn measure_with(
+    read: &Read,
+    base: &str,
+    reviewed_sha: &str,
+    head_sha: &str,
+    carry_interdiff_lines: usize,
+    head_identity: Option<CodeDiffIdentity>,
+) -> Freshness {
+    let reviewed_identity = code_identity(read, base, reviewed_sha);
+    // The interdiff read costs a full patch fetch per side, so it runs only
+    // when the arm can possibly fire: two present, UNEQUAL identities. The
+    // fresh and carried-identity paths - the common cases - pay no extra
+    // git.
+    let interdiff_lines = match (&reviewed_identity, &head_identity) {
+        (Some(r), Some(h)) if r.hash != h.hash && !r.lines.is_empty() && !h.lines.is_empty() => {
+            interdiff_lines(read, base, reviewed_sha, head_sha)
+        }
+        _ => None,
+    };
+    let facts = FreshnessFacts {
+        reviewed_identity,
+        head_identity,
+        tree_paths: git_tree_paths(read, reviewed_sha, head_sha),
+        interdiff_lines,
+        carry_interdiff_lines,
+    };
+    review_freshness(reviewed_sha, head_sha, &facts)
 }
 
 /// Resolves `reviewed_sha -> Freshness` against one HEAD, memoized so N
@@ -516,7 +572,7 @@ impl<'a> FreshnessResolver<'a> {
                 eprintln!(
                     "freshness: commit {short} is not in the local object store and fetch failed"
                 );
-                self.unmeasured.borrow_mut().insert(sha.to_string());
+                self.set_unmeasured(sha);
             }
             ok
         };
@@ -525,7 +581,7 @@ impl<'a> FreshnessResolver<'a> {
     }
 
     /// The shas this resolver probed and could not measure: neither local nor
-    /// fetchable from `origin`. A coverage verdict computed while this is
+    /// fetchable from `origin`, or with no answer from fno's own store. A coverage verdict computed while this is
     /// non-empty read absences, not zeros, so the caller demotes a
     /// `Covered(0)` to `Coverage::Unknown` instead of storing it.
     pub fn unmeasured(&self) -> Vec<String> {
@@ -552,44 +608,55 @@ impl<'a> FreshnessResolver<'a> {
         if let Some(hit) = self.cache.borrow().get(reviewed_sha) {
             return *hit;
         }
+        let verdict = self.resolve(reviewed_sha);
+        self.cache
+            .borrow_mut()
+            .insert(reviewed_sha.to_string(), verdict);
+        verdict
+    }
+
+    /// The local repository's no stands. Its yes counts only when fno's own
+    /// store gives it too, where that store can be asked.
+    fn resolve(&self, reviewed_sha: &str) -> Freshness {
+        let question = Question::review(
+            self.cwd,
+            &self.base_ref,
+            reviewed_sha,
+            &self.head_sha,
+            self.carry_interdiff_lines,
+        );
+        let remembered = question.as_ref().and_then(|q| q.remembered(self.cwd));
+        if let Some(Known::Review(verdict)) = remembered {
+            return verdict;
+        }
         // A commit the store cannot read is not staleness evidence until the
         // store had its one chance to fetch it; a verdict over an absence
         // never carries, so measure what is present.
         self.ensure_local(reviewed_sha);
         self.ensure_local(&self.head_sha);
-        let reviewed_identity =
-            pr_code_diff_identity(self.git_bin, self.cwd, &self.base_ref, reviewed_sha);
-        let head_identity = self.head_identity();
-        // The interdiff read costs a full patch fetch per side, so it runs only
-        // when the arm can possibly fire: two present, UNEQUAL identities. The
-        // fresh and carried-identity paths - the common cases - pay no extra
-        // git.
-        let interdiff_lines = match (&reviewed_identity, &head_identity) {
-            (Some(r), Some(h))
-                if r.hash != h.hash && !r.lines.is_empty() && !h.lines.is_empty() =>
-            {
-                interdiff_lines_between(
-                    self.git_bin,
-                    self.cwd,
-                    &self.base_ref,
-                    reviewed_sha,
-                    &self.head_sha,
-                )
+        let verdict = measure_with(
+            &local(self.git_bin, self.cwd),
+            &self.base_ref,
+            reviewed_sha,
+            &self.head_sha,
+            self.carry_interdiff_lines,
+            self.head_identity(),
+        );
+        let Some(question) = question.filter(|_| verdict.counts()) else {
+            return verdict;
+        };
+        match question.ask(self.cwd) {
+            Some(Known::Review(verdict)) => verdict,
+            _ => {
+                self.set_unmeasured(reviewed_sha);
+                Freshness::Stale
             }
-            _ => None,
-        };
-        let facts = FreshnessFacts {
-            reviewed_identity,
-            head_identity,
-            tree_paths: git_tree_paths(self.git_bin, self.cwd, reviewed_sha, &self.head_sha),
-            interdiff_lines,
-            carry_interdiff_lines: self.carry_interdiff_lines,
-        };
-        let verdict = review_freshness(reviewed_sha, &self.head_sha, &facts);
-        self.cache
-            .borrow_mut()
-            .insert(reviewed_sha.to_string(), verdict);
-        verdict
+        }
+    }
+
+    /// Record that no answer about `sha` came from where it has to come from.
+    pub(crate) fn set_unmeasured(&self, sha: &str) {
+        self.unmeasured.borrow_mut().insert(sha.to_string());
     }
 }
 

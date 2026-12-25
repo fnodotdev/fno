@@ -8,6 +8,7 @@ use std::path::Path;
 
 use super::{git_bounded, in_scope_chain, rounds_since_last_pass};
 use crate::review_freshness::FreshnessResolver;
+use crate::trust_coverage::{Commits, Known, Question};
 
 /// The union-of-ranges coverage answer over a branch's attestations: whether
 /// the `reviewed_base_sha..reviewed_head_sha` ranges on the branch's
@@ -117,8 +118,49 @@ pub fn compute_range_tiling(
     tiling.rounds_used = rounds_since_last_pass(events_text, head_branch, head_sha, None);
     tiling.rounds_exhausted = tiling.rounds_used >= max_rounds.max(1);
     tiling.rounds_max = max_rounds;
-    // The merge base decides where coverage must start. An unresolvable one
-    // answers the whole question fail-closed.
+    let question =
+        resolver.and_then(|resolver| Question::commits(cwd, &resolver.base_ref, head_sha));
+    let remembered = question.as_ref().and_then(|q| q.remembered(cwd));
+    let is_remembered = remembered.is_some();
+    let commits = match remembered {
+        Some(Known::Commits(commits)) => Some(commits),
+        _ => local_commits(git_bin, cwd, base_ref, head_sha),
+    };
+    // Without them the whole question is answered fail-closed.
+    let Some(commits) = commits else {
+        return tiling;
+    };
+    let tiles = |commits: &Commits| {
+        let rounds = tiling.clone();
+        tile(
+            rounds,
+            commits,
+            events_text,
+            head_branch,
+            head_sha,
+            resolver,
+        )
+    };
+    let tiled = tiles(&commits);
+    let Some(question) = question.filter(|_| tiled.tiled && !is_remembered) else {
+        return tiled;
+    };
+    // The local yes counts only over the commits that fno's own store lists.
+    match question.ask(cwd) {
+        Some(Known::Commits(proven)) if proven == commits => tiled,
+        Some(Known::Commits(proven)) => tiles(&proven),
+        _ => {
+            if let Some(resolver) = resolver {
+                resolver.set_unmeasured(head_sha);
+            }
+            tiling
+        }
+    }
+}
+
+/// The commits of `head_sha` as the repository at `cwd` lists them. The merge
+/// base decides where coverage must start.
+fn local_commits(git_bin: &str, cwd: &Path, base_ref: &str, head_sha: &str) -> Option<Commits> {
     let merge_out = git_bounded(git_bin, &["merge-base", head_sha, base_ref], cwd);
     let merge_base = merge_out
         .and_then(|o| {
@@ -128,15 +170,25 @@ pub fn compute_range_tiling(
                 None
             }
         })
-        .filter(|s| !s.is_empty());
-    let Some(merge_base) = merge_base else {
-        return tiling;
-    };
+        .filter(|s| !s.is_empty())?;
     let walk_spec = format!("{merge_base}..{head_sha}");
-    let Some(walk) = git_rev_list(git_bin, cwd, &["--ancestry-path", "--reverse", &walk_spec])
-    else {
-        return tiling;
-    };
+    let since = git_rev_list(git_bin, cwd, &["--ancestry-path", "--reverse", &walk_spec])?;
+    Some(Commits { merge_base, since })
+}
+
+/// Lay the attested ranges over `commits`. `tiling` brings the round budget.
+fn tile(
+    mut tiling: RangeTiling,
+    commits: &Commits,
+    events_text: &str,
+    head_branch: &str,
+    head_sha: &str,
+    resolver: Option<&FreshnessResolver>,
+) -> RangeTiling {
+    let Commits {
+        merge_base,
+        since: walk,
+    } = commits;
     let mut position: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for (i, sha) in walk.iter().enumerate() {
         position.insert(sha.as_str(), i);
@@ -173,7 +225,7 @@ pub fn compute_range_tiling(
     let mut valid: Vec<(usize, usize, String)> = Vec::new();
     for (base, head) in ranges {
         let head_pos = position.get(head.as_str()).copied();
-        let base_pos = if base == merge_base {
+        let base_pos = if base == *merge_base {
             Some(usize::MAX) // sentinel: covers the walk from its first commit
         } else {
             position.get(base.as_str()).copied()
