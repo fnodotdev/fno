@@ -45,7 +45,7 @@ const PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <array>
     <string>{fno_binary}</string>
     <string>inbox</string>
-    <string>law</string>
+    <string>decisions</string>
     <string>upkeep</string>
     <string>run</string>
     <string>--apply</string>
@@ -419,14 +419,13 @@ fn render_plist(fno_binary: &str, install_path: &str, hour: i64, workdir: Option
 /// Write the plist and bootstrap it into launchd, on the groom installer's
 /// bounce without its kickstart: the pass mutates the law store, so forcing
 /// a run at install time would act outside its nightly window.
-fn install_agent(hour: i64, dry_run: bool) -> Value {
+fn install_agent(hour: i64, workdir: Option<String>, dry_run: bool) -> Value {
     let fno_binary = which("fno").unwrap_or_else(|| "fno".into());
     let install_path = refresh::default_agent_path(&fno_binary);
     let state = super::settings::state_dir().unwrap_or_else(home);
     if let Err(e) = std::fs::create_dir_all(crate::state_layout::logs_dir(&home().join(".fno"))) {
         eprintln!("fno inbox decisions upkeep install: could not create the logs dir ({e})");
     }
-    let workdir = repo_root();
     let rendered = render_plist(&fno_binary, &install_path, hour, workdir.as_deref());
     if dry_run {
         return json!({"status": "dry-run", "plist": rendered});
@@ -464,6 +463,27 @@ fn install_agent(hour: i64, dry_run: bool) -> Value {
         "workdir": workdir,
         "detail": msg,
     })
+}
+
+/// The hour and working directory of an installed plist, or None when there is
+/// no plist to refresh.
+fn installed(plist_path: &Path) -> Option<(i64, Option<String>)> {
+    if !plist_path.is_file() {
+        return None;
+    }
+    let (hour, workdir) = super::groom::installed_agent_settings(plist_path);
+    Some((hour.unwrap_or(HOUR_DEFAULT), workdir))
+}
+
+/// Re-render an installed plist onto the current command and binary: part of
+/// the tail of `fno update`. None when no agent is installed here.
+pub(super) fn refresh_agent() -> Option<Value> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let plist_path = launch_agents_dir().join(crate::launchd_labels::LAW_UPKEEP_PLIST_FILENAME);
+    let (hour, workdir) = installed(&plist_path)?;
+    Some(install_agent(hour, workdir, false))
 }
 
 /// Truthful installed state: the plist on disk AND the label loaded in
@@ -599,7 +619,7 @@ pub(crate) fn run_upkeep(argv: &[String]) -> i32 {
                     }
                 }
             }
-            println!("{}", install_agent(hour, dry_run));
+            println!("{}", install_agent(hour, repo_root(), dry_run));
             0
         }
         "propose" => super::law_prune::run_propose(rest),
