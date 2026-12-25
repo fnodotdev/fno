@@ -1003,8 +1003,8 @@ pub(super) fn dispatch_send_to_project(
     }
     let (recipient, _candidates, _durable) = resolve_to_project(project, any_flag)?;
     if let Some(recipient) = recipient {
-        // The same cross-host choice x-7e1e added for a session-id send and
-        // a reply's local fallback: a resolved peer the shared bus last saw
+        // The same cross-host choice a session-id send and a reply's local
+        // fallback already take: a resolved peer the shared bus last saw
         // on another host relays there, so a stale or handed-off registry
         // row never reads as "known" and falls to a silent local write.
         // `--to-project` never passes through the front door's relay claim
