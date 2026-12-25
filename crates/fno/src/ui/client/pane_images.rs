@@ -35,6 +35,10 @@ const MIN_H: u16 = 4;
 const REACH: usize = 12;
 const IN_FLIGHT: usize = 2;
 const CACHE_BYTES: usize = 64 << 20;
+/// A failed decode retries after this, at most [`TRIES`] times: the file may
+/// have been half written when its path printed.
+const RETRY: Duration = Duration::from_secs(2);
+const TRIES: u8 = 3;
 
 /// What one spot shows, in pane-local cells.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,7 +52,7 @@ enum Shown {
 enum Thumb {
     Running,
     Ready(Rendered),
-    Failed,
+    Failed { at: Instant, tries: u8 },
 }
 
 type ThumbKey = (String, Rect);
@@ -72,7 +76,7 @@ struct State {
     cache_bytes: usize,
     /// The keys the last compose drew, kept when the cache trims.
     used: HashSet<ThumbKey>,
-    done: Arc<Mutex<Vec<(ThumbKey, Option<Rendered>)>>>,
+    done: Arc<Mutex<Vec<(ThumbKey, Option<Rendered>, u8)>>>,
     running: usize,
     wake: Option<Instant>,
     hits: Vec<Hit>,
@@ -136,7 +140,7 @@ pub(super) fn paint(
     now: Instant,
 ) {
     let mut st = view.pane_images.0.borrow_mut();
-    st.collect();
+    st.collect(now);
     st.hits.clear();
     st.used.clear();
     st.wake = None;
@@ -201,7 +205,7 @@ pub(super) fn paint(
             let thumb = matches!(how, Shown::Thumb(_));
             match how {
                 Shown::Thumb(r) => {
-                    st.draw(spot, term(r), cells, cols);
+                    st.draw(spot, term(r), cells, cols, now);
                     st.hits.push(Hit {
                         pane: *pid,
                         rect: r,
@@ -227,7 +231,7 @@ pub(super) fn paint(
             let hovered = hover.is_some_and(|(p, span)| p == pid && span.contains(&at));
             if hovered && !thumb && !chips_only {
                 if let Some(r) = preview_rect(spot, dims, font) {
-                    st.draw(spot, term(r), cells, cols);
+                    st.draw(spot, term(r), cells, cols, now);
                     let hit = Hit {
                         pane: *pid,
                         rect: r,
@@ -251,19 +255,35 @@ impl State {
     }
 
     /// Paint the encoded thumbnail, or start its encode.
-    fn draw(&mut self, spot: &PaneImage, rect: Rect, cells: &mut [Cell], cols: usize) {
+    fn draw(
+        &mut self,
+        spot: &PaneImage,
+        rect: Rect,
+        cells: &mut [Cell],
+        cols: usize,
+        now: Instant,
+    ) {
         let key = (spot.key.clone(), rect);
         self.used.insert(key.clone());
-        if let Some(Thumb::Ready(rendered)) = self.cache.get(&key) {
-            return image_layer::paint(rendered, rect, cells, cols);
-        }
+        let failed = match self.cache.get(&key) {
+            Some(Thumb::Ready(rendered)) => return image_layer::paint(rendered, rect, cells, cols),
+            Some(Thumb::Running) => return,
+            Some(Thumb::Failed { at, tries }) => Some((*at, *tries)),
+            None => None,
+        };
+        let tries = match failed {
+            Some((_, tries)) if tries >= TRIES => return,
+            Some((at, _)) if now < at + RETRY => return self.wake_at(at + RETRY),
+            Some((_, tries)) => tries,
+            None => 0,
+        };
         // At the cap, a free slot starts it on the next poll.
-        if !self.cache.contains_key(&key) && self.running < IN_FLIGHT {
-            self.start(key, spot.path.clone());
+        if self.running < IN_FLIGHT {
+            self.start(key, spot.path.clone(), tries + 1);
         }
     }
 
-    fn start(&mut self, key: ThumbKey, path: String) {
+    fn start(&mut self, key: ThumbKey, path: String, tries: u8) {
         self.cache.insert(key.clone(), Thumb::Running);
         self.running += 1;
         let done = self.done.clone();
@@ -273,26 +293,26 @@ impl State {
                 .and_then(|img| image_layer::render(&img, rect));
             done.lock()
                 .unwrap_or_else(|poison| poison.into_inner())
-                .push((key, rendered));
+                .push((key, rendered, tries));
         });
     }
 
     /// Keep the encodes that finished, and trim the cache past its budget.
-    fn collect(&mut self) {
+    fn collect(&mut self, now: Instant) {
         let finished = std::mem::take(
             &mut *self
                 .done
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner()),
         );
-        for (key, rendered) in finished {
+        for (key, rendered, tries) in finished {
             self.running = self.running.saturating_sub(1);
             let thumb = match rendered {
                 Some(r) => {
                     self.cache_bytes += rendered_bytes(&r);
                     Thumb::Ready(r)
                 }
-                None => Thumb::Failed,
+                None => Thumb::Failed { at: now, tries },
             };
             self.cache.insert(key, thumb);
         }
