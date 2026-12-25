@@ -678,6 +678,12 @@ async fn a_mail_turn_has_the_access_that_codex_wrote_down() {
         .nth(2)
         .expect("daemon home resolves from the control socket")
         .join("sessions/2026/11/06");
+    // A store that cannot be walked can hold a turn, so nothing is sent.
+    let store = sessions.ancestors().nth(3).expect("the store");
+    std::fs::write(store, "").unwrap();
+    let waits = deliver_via_codex_daemon("thread-t", "hello").await;
+    assert_eq!(waits, Err(ReviewStartError::Reason(ACCESS_UNREAD)));
+    std::fs::remove_file(store).unwrap();
     std::fs::create_dir_all(&sessions).unwrap();
     let file = sessions.join("rollout-2026-11-06T03-19-27-thread-t.jsonl");
     let context = |policy: &str| {

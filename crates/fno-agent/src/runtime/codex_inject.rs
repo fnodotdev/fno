@@ -2092,7 +2092,7 @@ struct LastTurn {
     /// The rollout showed a turn. A new thread has none yet.
     found: bool,
     /// There is no rollout, or it was read to its first line without a turn. A
-    /// rollout that cannot be read sets neither this nor `found`.
+    /// store or rollout that cannot be read sets neither this nor `found`.
     none_yet: bool,
     policy: Option<serde_json::Value>,
     /// The bounded profile was active in that turn, or codex saved it for the
@@ -2475,7 +2475,7 @@ fn profile_roots(record: Option<&ThreadRecord>, cwd: &Path) -> Vec<String> {
 async fn last_rollout_turn(thread_id: &str) -> LastTurn {
     let thread_id = thread_id.to_string();
     tokio::task::spawn_blocking(move || {
-        let Some(path) = crate::codex_store::codex_rollout_path(None, &thread_id) else {
+        let Some(path) = crate::codex_store::find_codex_rollout(None, &thread_id).ok()? else {
             return Some(LastTurn {
                 none_yet: true,
                 ..Default::default()
