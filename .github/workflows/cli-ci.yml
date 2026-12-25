@@ -334,13 +334,9 @@ jobs:
         # keeper cannot spawn, read_graph raises, and the merge-guard read
         # swallows it and answers None - so any packet selecting a
         # keeper-dependent test file reds for a setup reason, not a real one.
+        # It also leaves crates/fno/target/debug/fno, which the Python
+        # emission tests commit through.
         uses: ./.github/actions/smoke-setup
-
-      - name: Build the fno front for the Python emission path
-        # Same reason as the pytest shards: append_event commits through the
-        # native store binary, and the changed subset selects Python
-        # emission tests that degrade to unrecorded without it.
-        run: cargo build --quiet --manifest-path crates/fno/Cargo.toml --bin fno
 
       - name: Changed packet (CHANGED SUBSET)
         env:
@@ -471,10 +467,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # The stress harness builds the three test binaries at the shard's
-      # tail; on 2026-11-04 shard 1 died there with "No space left on
-      # device" before a test ran, the same class the other shards fixed
-      # on 2026-10-24. The image's unused toolchains are about 25 GB.
+      # On 2026-10-24 the integration shards died with "No space left on
+      # device". The image's unused toolchains are about 25 GB.
       - name: Free runner disk
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
@@ -485,29 +479,13 @@ jobs:
         uses: ./.github/actions/smoke-setup
 
       - name: "Smoke shard: everything except pytest (${{ matrix.shard }}/4)"
-        # Same trap, same reason as the pytest shard above.
-        #
-        # Measured on the 1750s run that hit the cap, not guessed: of 1733s of
-        # reported step time, the stress harness alone was 756s. It builds the
-        # three test binaries once (38s) and then costs a flat 35.9s per trial,
-        # so 20 trials is 718s of the shard on their own. Three trials is 146s,
-        # which still left the then-unsharded shard near 1120s; the four legs
-        # below are what bring it under the cap.
-        #
-        # The 20-trial contract did not move to a smaller number, it moved to
-        # rust-ci's `stress` job, which is path-triggered on the crates and on
-        # the harness itself. The two fixed lifecycle waits are excluded from
-        # repeated CI sampling; the crate integration jobs still run them once.
-        # A local `fno doctor test smoke` leaves STRESS_SKIP_SLOW unset and still
-        # runs those waits.
-        env:
-          STRESS_TRIALS: "3"
-          STRESS_SKIP_SLOW: "1"
+        # Same trap, same reason as the pytest shard above. The stress harness
+        # runs in smoke-stress: it needs neither binary built above.
         run: |
           start=$SECONDS
           trap 'bash scripts/ci/smoke-duration-report.sh smoke-rest-${{ matrix.shard }} "$(( SECONDS - start ))" 30 || true' EXIT
           : "$start"
-          "$FNO_AGENT_FRONT" test-run doctor smoke --skip 'Pytest*' --shard ${{ matrix.shard }}/4
+          "$FNO_AGENT_FRONT" test-run doctor smoke --skip 'Pytest*,scripts/tests/stress-rust-e2e-concurrency.sh' --shard ${{ matrix.shard }}/4
 
       # Static dead-import guard: a module move down a layer can leave
       # test-only callers on the old `from fno.agents import moved` path that
@@ -518,17 +496,55 @@ jobs:
       - name: Dead import paths (module-move guard)
         run: bash scripts/ci/check-import-paths.sh
 
+  # The stress harness builds its own three test binaries in its own directory
+  # and reads nothing smoke-setup builds, so it starts at once on its own
+  # runner. Three trials here; rust-ci's `stress` job owns the 20-trial
+  # contract. The two fixed lifecycle waits run once in the crate integration
+  # jobs and are skipped here.
+  smoke-stress:
+    needs: [pr-affected]
+    if: ${{ !cancelled() && needs.pr-affected.outputs.python_full == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free runner disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium
+          df -h /
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Stress the process-backed e2e binaries
+        # The harness exits 0 without a trial on a dirty tree, so the gate is
+        # its summary line and not its exit code alone. The log lives outside
+        # the checkout: a new file inside it is a dirty tree.
+        shell: bash
+        env:
+          STRESS_TRIALS: "3"
+          STRESS_SKIP_SLOW: "1"
+        run: |
+          bash scripts/tests/stress-rust-e2e-concurrency.sh 2>&1 | tee "$RUNNER_TEMP/stress.log"
+          grep -q "^stress_summary trials=$STRESS_TRIALS failures=0 " "$RUNNER_TEMP/stress.log"
+
   # Keeps the required check named `smoke`. Branch protection and the review
-  # gate key on that exact name, so publishing only `tests-py` and
-  # `smoke-rest` would make the required check stop appearing rather than fail
-  # loudly.
+  # gate key on that exact name, so publishing only `tests-py`,
+  # `smoke-rest` and `smoke-stress` would make the required check stop
+  # appearing rather than fail loudly.
   #
   # The condition is load-bearing in BOTH directions and `always()` is wrong.
   # Omit it and GitHub skips this job when a shard fails, and a skipped
   # required check is not a red one. Use `always()` and this job also runs
   # after a CANCELLED run - `cancel-in-progress` is on at the top of this file,
   # so every superseding push cancels its predecessor - where it reads
-  # `result: cancelled` for both shards and exits 1. That publishes a FAILED
+  # `result: cancelled` for every shard and exits 1. That publishes a FAILED
   # `smoke` for a run nobody let finish, which is the phantom red the history
   # above is about. `!cancelled()` gives the same protection: a failed shard
   # does not make the run cancelled, so the gate still runs and still blocks.
@@ -536,7 +552,7 @@ jobs:
   # Each shard must pass unless the PR selector deliberately skipped the full
   # Python lane. Cancelled and unexpected skipped results still block.
   smoke:
-    needs: [pr-affected, tests-py, smoke-rest]
+    needs: [pr-affected, tests-py, smoke-rest, smoke-stress]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     # These result checks stay in a short aggregator. A cap this tight is a
@@ -546,7 +562,7 @@ jobs:
     # cap at all.
     timeout-minutes: 5
     steps:
-      - name: Both shards passed
+      - name: Every shard passed
         run: |
           # A lone `cancelled` on a shard means the job was cancelled. This
           # gate cannot see why. The pytest shard step carries its own
@@ -559,9 +575,10 @@ jobs:
             echo "$1 read cancelled. This gate cannot tell what stopped the job."
             echo "Its smoke-duration line in that job's log gives the seconds and verdict. verdict=ok means the run was under its time threshold; the pytest result in that log shows pass or fail."
           }
-          echo "pr-affected=${{ needs.pr-affected.result }} tests-py=${{ needs.tests-py.result }} smoke-rest=${{ needs.smoke-rest.result }}"
+          echo "pr-affected=${{ needs.pr-affected.result }} tests-py=${{ needs.tests-py.result }} smoke-rest=${{ needs.smoke-rest.result }} smoke-stress=${{ needs.smoke-stress.result }}"
           capped tests-py "${{ needs.tests-py.result }}"
           capped smoke-rest "${{ needs.smoke-rest.result }}"
+          capped smoke-stress "${{ needs.smoke-stress.result }}"
           # A cancelled or abandoned selector (queue-storm cancellation or
           # abandonment, or its own job cap) leaves every output empty: the
           # shards skip on `== 'true'`, and this aggregator used to read that
@@ -582,40 +599,103 @@ jobs:
                 || [ "${{ needs.pr-affected.result }}" = "cancelled" ] \
                 || [ "${{ needs.pr-affected.result }}" = "abandoned" ]; }
           } || exit 1
+          [ "${{ needs.smoke-stress.result }}" = "success" ] || {
+            [ "${{ needs.smoke-stress.result }}" = "skipped" ] \
+              && [ "${{ github.event_name }}" = "pull_request" ] \
+              && { [ "${{ needs.pr-affected.outputs.python_full }}" = "false" ] \
+                || [ "${{ needs.pr-affected.result }}" = "cancelled" ] \
+                || [ "${{ needs.pr-affected.result }}" = "abandoned" ]; }
+          } || exit 1
 
-  hook-latency:
-    name: per-turn hook latency budgets
+  # The two release builds take 8 to 14 minutes each and share nothing: each
+  # crate is its own workspace. So they run side by side and hand their
+  # binaries to hook-latency through this run's artifacts.
+  hook-latency-build:
+    name: release build for the hook budgets (${{ matrix.crate }})
     needs: [pr-affected]
     if: ${{ !cancelled() && needs.pr-affected.outputs.cargo_agents == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [fno-agent, fno]
     runs-on: ubuntu-24.04
-    # With the shared cache key missing release artifacts, every run paid
-    # the full release build cold: passing runs reached 18.1 to 19.2m by
-    # 2026-10-30 (12.6m release build, 6.1m native build, 0.8m budgets) and
-    # one run was cancelled just past the cap. The dedicated release cache
-    # above should return warm runs to minutes; the cap stays 20m until a
-    # warm run says otherwise. History: the cold release build of fno-agent
-    # outgrew 10m once the crate grew the native decisions listing, then
-    # outgrew 15m twice on 2026-10-08 under fleet load, dying inside cargo
-    # before any budget ran each time. 2026-11-04: the residue port grew the
-    # crate again and nine branch runs died at this cap before the save step
-    # could land a warm tree, so the cap moved to 25m to give one cold run
-    # room to save. 2026-11-11: three budget scenarios stacked 60s retry
-    # gaps onto the cold build and the job died at 25m on a branch run and
-    # a main run alike, seconds before the last scenario reported, so the
-    # cap moved to 30m. 2026-11-14: two main runs were cancelled at 30m with
-    # the cache restore missing (the entry was evicted) and a 20m cold build.
-    # The budgets then spent 10m, most of it retry gaps the verdict could not
-    # use (the retry trigger read raw readings the gate never asserts, now
-    # fixed). Budgets are about 8m without those retries, so 40m leaves a
-    # cold build room to finish and report.
-    timeout-minutes: 40
+    # A cold cache put both builds past 20 minutes together on 2026-11-14.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - name: Restore compiled dependencies
         uses: ./.github/actions/cargo-deps
         with:
-          name: release
+          name: release-${{ matrix.crate }}
+      - name: Build the fno-agent binary and the budget harness
+        # One build: the test target compiles the lib, the binary and the
+        # harness together. Cargo names the harness by hash, so the copy gives
+        # it a fixed path.
+        if: matrix.crate == 'fno-agent'
+        run: |
+          cargo test --release --manifest-path crates/fno-agent/Cargo.toml --no-run --test hook_latency \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          harness="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "hook_latency") | .executable // empty' "$RUNNER_TEMP/build.json" | tail -1)"
+          cp "$harness" crates/fno-agent/target/release/hook_latency
+          tar -C crates/fno-agent/target/release -cf "$RUNNER_TEMP/bin.tar" hook_latency fno-agent
+      - name: Build native fno (guard rows)
+        # The guards commit their guard_decision rows through the
+        # native `fno doctor event emit-envelope` command. Without this binary
+        # the rows are dropped (best-effort by contract) and the dispatch
+        # fixture sees only the Rust guards' rows.
+        if: matrix.crate == 'fno'
+        run: |
+          cargo build --release --manifest-path crates/fno/Cargo.toml --bin fno
+          tar -C crates/fno/target/release -cf "$RUNNER_TEMP/bin.tar" fno
+      - name: Hand over the binaries
+        # tar keeps the exec bit; the artifact store drops it.
+        uses: actions/upload-artifact@v4
+        with:
+          name: hook-latency-${{ matrix.crate }}
+          path: ${{ runner.temp }}/bin.tar
+          if-no-files-found: error
+          retention-days: 1
+          # A rerun of this job uploads the same name in the same run.
+          overwrite: true
+      - name: Save compiled dependencies
+        uses: ./.github/actions/cargo-deps
+        with:
+          name: release-${{ matrix.crate }}
+          save: true
+
+  hook-latency:
+    name: per-turn hook latency budgets
+    needs: [pr-affected, hook-latency-build]
+    if: ${{ !cancelled() && needs.pr-affected.outputs.cargo_agents == 'true' }}
+    runs-on: ubuntu-24.04
+    # Budgets run 2 minutes, and 10 when every scenario takes its retry gaps.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Fetch the fno-agent binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: hook-latency-fno-agent
+          path: ${{ runner.temp }}/agent
+      - name: Fetch the fno binary
+        uses: actions/download-artifact@v4
+        with:
+          name: hook-latency-fno
+          path: ${{ runner.temp }}/front
+      - name: Put the binaries where cargo left them
+        # The harness holds the absolute path of its own fno-agent from the
+        # build, so the file goes back to that path. The PATH copy serves the
+        # freshness step: the matrix regen execs the binary this checkout
+        # built, so the verdict carries the checkout's capability table.
+        run: |
+          mkdir -p crates/fno-agent/target/release crates/fno/target/release "$HOME/.cargo/bin"
+          tar -C crates/fno-agent/target/release -xf "$RUNNER_TEMP/agent/bin.tar"
+          tar -C crates/fno/target/release -xf "$RUNNER_TEMP/front/bin.tar"
+          # Runner-only: replayed locally this overwrites the deployed binary
+          # in place and macOS SIGKILLs every launch. Pin a local build with
+          # FNO_AGENT_FRONT instead.
+          if [ "$CI" = true ]; then cp crates/fno-agent/target/release/fno-agent "$HOME/.cargo/bin/"; fi
       - name: Install strace
         # Bounded: apt-get update can hang on the hosted runner for the whole
         # job budget. A stall now fails here in minutes, named.
@@ -625,28 +705,6 @@ jobs:
         run: |
           sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt || true
           bash scripts/ci/apt-install.sh strace
-      - name: Build release binary
-        # Build ONCE through the test target: `cargo test --no-run` compiles
-        # the fno-agent lib, bin, and the hook_latency harness in one pass,
-        # so the latency step below pays a cache hit instead of a second
-        # full compile of the crate (x-ed99: the double build outgrew the
-        # 15m cap on cold runners). The copy onto PATH installs the build
-        # for the freshness steps below: the matrix regen execs the binary
-        # this checkout just built, so the freshness verdict is only honest
-        # when that binary carries the checkout's capability table.
-        run: |
-          cargo test --release --manifest-path crates/fno-agent/Cargo.toml --no-run --test hook_latency
-          # Runner-only: replayed locally this overwrites the deployed binary
-          # in place and macOS SIGKILLs every launch. Pin a local build with
-          # FNO_AGENT_FRONT instead.
-          if [ "$CI" = true ]; then cp crates/fno-agent/target/release/fno-agent "$HOME/.cargo/bin/"; fi
-      - name: Build native fno (guard rows)
-        # The guards commit their guard_decision rows through the
-        # native `fno doctor event emit-envelope` command. Without this binary
-        # the rows are dropped (best-effort by contract) and the dispatch
-        # fixture sees only the Rust guards' rows. The compiled deps come
-        # from the cached build base, so this pays mostly the final link.
-        run: cargo build --release --manifest-path crates/fno/Cargo.toml --bin fno
       - name: Generated copies match their sources
         run: |
           crates/fno-agent/target/release/fno-agent harness-matrix --write --root "$GITHUB_WORKSPACE"
@@ -662,19 +720,14 @@ jobs:
         # The legacy `latency_` fixtures remain quarantined. The Bash hook
         # budget fixture is named separately and measures the consolidated
         # dispatcher with this job's exec trace and timing artifact.
-        run: cargo test --release --manifest-path crates/fno-agent/Cargo.toml --test hook_latency -- --ignored --skip latency_ --test-threads=1 --nocapture
+        working-directory: crates/fno-agent
+        run: target/release/hook_latency --ignored --skip latency_ --test-threads=1 --nocapture
       - name: Upload samples
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: hook-latency-samples
           path: ${{ runner.temp }}/hook-latency
-
-      - name: Save compiled dependencies
-        uses: ./.github/actions/cargo-deps
-        with:
-          name: release
-          save: true
 
   test-agents:
     name: cargo test (fno-agent) + schema parity
@@ -1015,18 +1068,20 @@ jobs:
   test-agents-integration:
     needs: [pr-affected]
     if: ${{ !cancelled() && needs.pr-affected.outputs.cargo_agents == 'true' }}
-    name: cargo test integration (fno-agent) ${{ matrix.shard }}/4
+    name: cargo test integration (fno-agent) ${{ matrix.shard }}/6
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-24.04
     # The real-process integration tests run apart from test-agents, in
-    # four shards split by test name (scripts/ci/cargo-test-shard.sh). One
+    # shards split by test name (scripts/ci/cargo-test-shard.sh). One
     # job used to run them all serially, and one binary, tests/loop_check.rs,
     # took 997 of the suite's 1734 test seconds on 2026-09-24, so a split by
-    # binary could not beat that one file. Split by name, each shard runs
-    # about 7 minutes of tests after a 5 minute build.
+    # binary could not beat that one file. On 2026-12-25 four shards each
+    # compiled for 12 minutes and ran 3 to 9 minutes of tests. Six cost about
+    # the same runner time as those four did, because each now compiles once
+    # less. More shards queue: the account runs about 180 jobs at once.
     # Provisioning mirrors test-agents step for step: verify_evidence_parity
     # and tests/common spawn bare python3 (yaml, psutil), blueprint_judge
     # shells rg, and the real-process tests spawn both built binaries. The aggregator reads
@@ -1108,11 +1163,10 @@ jobs:
           cargo build --manifest-path crates/fno/Cargo.toml --bin fno
           echo "$PWD/crates/fno/target/debug" >> "$GITHUB_PATH"
 
-      - name: Build fno-agent binary
-        working-directory: crates/fno-agent
-        run: cargo build --bin fno-agent
-
       - name: cargo test --test '*' --test-threads=1 (fno-agent real-process integration)
+        # This build also writes target/debug/fno-agent, the binary the tests
+        # drive. A `cargo build --bin fno-agent` before it compiles the crate
+        # a second time, because the dev-dependencies change the features.
         # Under the job's own cap: a job cancelled at its cap keeps no log,
         # while a step that times out keeps it, and with one test thread
         # the last "test <name> ..." line names the test that hung.
@@ -1122,7 +1176,7 @@ jobs:
           CARGO_HOME: /home/runner/.cargo
           RUSTUP_HOME: /home/runner/.rustup
           FNO_TEST_HERMETIC: "0"
-        run: bash scripts/ci/cargo-test-shard.sh crates/fno-agent ${{ matrix.shard }} 4 --test-threads=1
+        run: bash scripts/ci/cargo-test-shard.sh crates/fno-agent ${{ matrix.shard }} 6 --test-threads=1
 
   test-mux:
     needs: [pr-affected]
