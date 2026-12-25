@@ -707,10 +707,25 @@ fn unwritten(run: &Run<'_>, rid: &str, status: &str, state: Option<&State>) -> s
     })
 }
 
+/// `report` with `fields` set over what it already holds.
+fn with_fields<const N: usize>(
+    mut report: serde_json::Value,
+    fields: [(&str, serde_json::Value); N],
+) -> serde_json::Value {
+    if let Some(map) = report.as_object_mut() {
+        map.extend(fields.map(|(key, value)| (key.to_string(), value)));
+    }
+    report
+}
+
 fn unread(run: &Run<'_>, rid: &str, state: &State, why: String) -> End {
-    let mut report = unwritten(run, rid, "error", Some(state));
-    report["next_action"] = json!("fno do wizard");
-    report["error"] = json!(format!("terminal read failed: {why}"));
+    let report = with_fields(
+        unwritten(run, rid, "error", Some(state)),
+        [
+            ("next_action", json!("fno do wizard")),
+            ("error", json!(format!("terminal read failed: {why}"))),
+        ],
+    );
     write_report(&report);
     setup_run::append_setup_event(
         "wizard",
@@ -858,10 +873,17 @@ pub fn run<H: Host>(host: &mut H, run: &Run<'_>) -> End {
         .map(|path| path.display().to_string())
         .collect();
     let part = |pass: Option<Applied>| pass.map_or(serde_json::Value::Null, |p| p.report);
-    let mut report = unwritten(run, &rid, "finished", Some(&state));
-    report["next_action"] = json!(next);
-    report["files_written"] = json!(files);
-    report["apply"] = json!({ "join": part(joined), "wizard": part(wrote) });
+    let report = with_fields(
+        unwritten(run, &rid, "finished", Some(&state)),
+        [
+            ("next_action", json!(next)),
+            ("files_written", json!(files)),
+            (
+                "apply",
+                json!({ "join": part(joined), "wizard": part(wrote) }),
+            ),
+        ],
+    );
     let report = setup_profile::redact(&report);
     write_report(&report);
     log_end(run, &rid, &state, "finished");
