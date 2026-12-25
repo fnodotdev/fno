@@ -209,7 +209,7 @@ fn transcript_file(dir: &std::path::Path, lines: &[&str]) -> Vec<PathBuf> {
 fn a_passing_mention_does_not_veto_the_launch_prompt() {
     let dir = tempfile::tempdir().expect("tempdir");
     let paths = transcript_file(
-        &dir,
+        dir.path(),
         &[
             r#"{"type":"user","message":{"content":"work on x-42bd please"}}"#,
             r#"{"type":"assistant","message":{"content":"saw x-cf20 mentioned in passing"}}"#,
@@ -236,7 +236,7 @@ fn a_passing_mention_does_not_veto_the_launch_prompt() {
 fn a_passing_mention_alone_resolves_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");
     let paths = transcript_file(
-        &dir,
+        dir.path(),
         &[
             r#"{"type":"user","message":{"content":"smoke test, read-only"}}"#,
             r#"{"type":"assistant","message":{"content":"checked x-2d51 in passing"}}"#,
@@ -255,7 +255,7 @@ fn a_passing_mention_alone_resolves_nothing() {
 fn a_passing_mention_of_the_same_node_corroborates() {
     let dir = tempfile::tempdir().expect("tempdir");
     let paths = transcript_file(
-        &dir,
+        dir.path(),
         &[
             r#"{"type":"user","message":{"content":"work on x-42bd please"}}"#,
             r#"{"type":"assistant","message":{"content":"finished x-42bd"}}"#,
