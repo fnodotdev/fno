@@ -719,6 +719,7 @@ const PROTECTED_AGENTS: &[&str] = &[
     "machine_key.pk8",
     "machine_pins.json",
     "remote",
+    "sandboxed.sock",
     "supervisor.sock",
     "user_cert.txt",
 ];

@@ -465,14 +465,14 @@ fn ask_daemon(
     if budget.is_zero() {
         return None;
     }
-    let sock = crate::client::client_sock(&crate::paths::AgentsHome::from_env());
-    let result = crate::protocol::blocking_call(
-        &sock,
+    let response = crate::client::blocking_ask(
+        &crate::paths::AgentsHome::from_env(),
         "agent.truth",
         serde_json::json!({ "handles": handles }),
         budget,
-    )?;
-    let answers = result.get("answers")?.as_object()?;
+    )
+    .ok()?;
+    let answers = response.result()?.get("answers")?.as_object()?;
     Some(
         answers
             .iter()

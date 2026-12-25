@@ -1,6 +1,7 @@
 //! Connection admission and request framing for the daemon's local socket.
 
 use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -39,10 +40,88 @@ impl RequestAdmission {
 /// never sends a frame self-terminates rather than holding the task forever.
 const CONN_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Which of the daemon's sockets a request came in on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Door {
+    Main,
+    Sandboxed,
+}
+
+/// What the socket for sandboxed workers answers. Each of these reads, or
+/// records only what the daemon has checked itself. None starts, stops or
+/// changes a worker. Everything else is refused there, a new request too.
+pub(super) const SANDBOXED: [&str; 5] = [
+    "agent.list",
+    "agent.status",
+    "agent.truth",
+    "agent.watch",
+    crate::trust_broker::METHOD,
+];
+
+/// The sockets that the daemon listens on.
+pub(super) struct Doors {
+    main: UnixListener,
+    sandboxed: Option<UnixListener>,
+}
+
+impl Doors {
+    /// Open the second socket beside `main`. The caller holds the singleton
+    /// lock, so a file that is there is a dead daemon's. The daemon serves
+    /// without this socket when it does not open.
+    pub(super) fn open(main: UnixListener, home: &AgentsHome) -> Self {
+        let path = home.sandboxed_sock();
+        let _ = std::fs::remove_file(&path);
+        let bound = UnixListener::bind(&path).and_then(|listener| {
+            paths::set_file_mode_0600(&path)?;
+            Ok(listener)
+        });
+        if let Err(e) = &bound {
+            let _ = std::fs::remove_file(&path);
+            eprintln!("daemon: no socket for sandboxed workers: {e}");
+        }
+        Self {
+            main,
+            sandboxed: bound.ok(),
+        }
+    }
+
+    pub(super) async fn accept(&self) -> std::io::Result<(UnixStream, Door)> {
+        let sandboxed = async {
+            match &self.sandboxed {
+                Some(listener) => listener.accept().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            accepted = self.main.accept() => accepted.map(|(stream, _)| (stream, Door::Main)),
+            accepted = sandboxed => accepted.map(|(stream, _)| (stream, Door::Sandboxed)),
+        }
+    }
+}
+
+/// Serve one accepted connection in its own task, so a slow or hung client
+/// cannot block the accept loop, SIGTERM, or other clients. `live` counts it
+/// until it ends.
+pub(super) fn serve(
+    ctx: &Arc<Ctx>,
+    admission: &Arc<RequestAdmission>,
+    live: &Arc<AtomicUsize>,
+    stream: UnixStream,
+    door: Door,
+) {
+    let (ctx, admission, live) = (Arc::clone(ctx), Arc::clone(admission), Arc::clone(live));
+    live.fetch_add(1, Ordering::SeqCst);
+    tokio::spawn(async move {
+        serve_connection(ctx, admission, stream, door).await;
+        live.fetch_sub(1, Ordering::SeqCst);
+    });
+}
+
 pub(super) async fn serve_connection(
     ctx: Arc<Ctx>,
     admission: Arc<RequestAdmission>,
     mut stream: UnixStream,
+    door: Door,
 ) {
     // One request per accepted connection (clients open per RPC). A read fault
     // is mapped to a structured error response so callers get a deterministic
@@ -60,6 +139,17 @@ pub(super) async fn serve_connection(
             return;
         }
     };
+
+    // Before every branch below: some of them answer without `dispatch`.
+    if door == Door::Sandboxed && !SANDBOXED.contains(&req.method.as_str()) {
+        let why = format!(
+            "the daemon does not take `{}` from a sandboxed worker. Ask your lead by mail",
+            req.method
+        );
+        let response = Response::err(req.id, ErrorCode::InvalidStatus, why);
+        let _ = write_response(&mut stream, &response).await;
+        return;
+    }
 
     let _permit = match admission.try_acquire(&req.method) {
         Ok(permit) => permit,
