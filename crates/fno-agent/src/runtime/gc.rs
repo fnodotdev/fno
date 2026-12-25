@@ -1303,6 +1303,21 @@ pub fn maybe_state_sweep(
     });
 }
 
+/// Elapsed wall time and child-launch count since the previous mark, read
+/// off the in-flight `retirement_sweep` pass. Lets one sweep report which
+/// of its stages actually pays for the governor's cost_ns, instead of one
+/// opaque total: `arm_pass::launches_for` returns the live, still-growing
+/// count for the pass that is on the stack when this runs.
+fn stage_mark(launches_before: &mut u64, clock: &mut Instant) -> (u64, u64) {
+    let elapsed_ms = clock.elapsed().as_millis() as u64;
+    *clock = Instant::now();
+    let now =
+        crate::runtime::arm_pass::launches_for("retirement_sweep").unwrap_or(*launches_before);
+    let delta = now.saturating_sub(*launches_before);
+    *launches_before = now;
+    (elapsed_ms, delta)
+}
+
 pub fn maybe_retirement_sweep(
     last_sweep: &mut Instant,
     in_flight: &Arc<AtomicBool>,
@@ -1347,14 +1362,27 @@ pub fn maybe_retirement_sweep(
 
         let grace_secs = crate::agents_config::retire_grace_secs(&grace_cwd) as i64;
         let retain_days = crate::agents_config::reap_receipt_retain_days(&grace_cwd);
+        // Per-stage cost, read off the pass this closure is already running
+        // under: which stage's launches and wall time the governor's
+        // cost_ns is actually paying for, instead of one opaque total.
+        let mut stage_launches =
+            crate::runtime::arm_pass::launches_for("retirement_sweep").unwrap_or(0);
+        let mut stage_clock = Instant::now();
+        let mut stages: Vec<(&'static str, u64, u64)> = Vec::with_capacity(8);
         // The dead-team sweep runs BEFORE the registry sweep: a vacated
         // team frees the territory this tick, so the registry pass reads a
         // world that already answers for it.
         let teams = team_sweep(&home, &grace_cwd);
+        let (ms, launches) = stage_mark(&mut stage_launches, &mut stage_clock);
+        stages.push(("teams", ms, launches));
         // A zombie row's claims release first, so this tick's registry sweep
         // can reap the row they were holding.
         crate::session_zombie::sweep(&home, &emitter, &grace_cwd);
+        let (ms, launches) = stage_mark(&mut stage_launches, &mut stage_clock);
+        stages.push(("zombie", ms, launches));
         let summary = gc_sweep(&home, &emitter, grace_secs, retain_days);
+        let (ms, launches) = stage_mark(&mut stage_launches, &mut stage_clock);
+        stages.push(("gc", ms, launches));
         // Locked Decision 5: the nudge ladder rides the daemon's retire arm
         // only, after the sweep that classified the open-PR rows. A manual
         // command run never nudges; its dry run prints the plan. The ladder's
@@ -1362,13 +1390,19 @@ pub fn maybe_retirement_sweep(
         // dead-worker rows, in one slice so `cleanup_state_files` sees both.
         let ladder_rows = summary.open_pr_rows.clone();
         crate::pr_nudge::run_ladder(&home, &emitter, &ladder_rows, grace_secs);
+        let (ms, launches) = stage_mark(&mut stage_launches, &mut stage_clock);
+        stages.push(("nudge", ms, launches));
         unowned_sweeps(&home, &emitter, &grace_cwd);
+        let (ms, launches) = stage_mark(&mut stage_launches, &mut stage_clock);
+        stages.push(("unowned", ms, launches));
         // The roster sweep runs AFTER the registry sweep: a row the registry
         // sweep retires this pass is already gone from the registry the
         // roster sweep loads. A session the roster sweep removes becomes a
         // corpse for the NEXT registry pass, through `origin_corpse`.
         let scope = crate::agents_config::roster_scope(&grace_cwd);
         let roster = roster_sweep(&home, &grace_cwd, grace_secs, scope);
+        let (ms, launches) = stage_mark(&mut stage_launches, &mut stage_clock);
+        stages.push(("roster", ms, launches));
         let scope_off = scope == crate::agents_config::RosterScope::Off;
         let mut builds_reclaimed = 0usize;
         let mut builds_bytes = 0u64;
@@ -1383,6 +1417,8 @@ pub fn maybe_retirement_sweep(
             builds_bytes += report.reclaimed_bytes;
             builds_unread |= report.unread.is_some();
         }
+        let (ms, launches) = stage_mark(&mut stage_launches, &mut stage_clock);
+        stages.push(("builds", ms, launches));
         let builds_detail = if builds_unread {
             "builds=unread".to_string()
         } else {
@@ -1393,6 +1429,8 @@ pub fn maybe_retirement_sweep(
         // cadence, so the operator never runs the manual
         // reap command just to clear tabs.
         let mux = tab_sweep();
+        let (ms, launches) = stage_mark(&mut stage_launches, &mut stage_clock);
+        stages.push(("mux", ms, launches));
         let mux_detail = match &mux {
             crate::reap_render::MuxSweep::Ran { receipt } => {
                 format!("mux=ran closed={}", receipt.closed)
@@ -1487,6 +1525,22 @@ pub fn maybe_retirement_sweep(
                 }),
             );
         }
+        // Per-stage cost breakdown for this tick: which of the sweep's own
+        // stages spent the launches and wall time the governor's gaps()
+        // charges "retirement_sweep" for. One row per tick, never gated on
+        // any threshold, so a quiet tick is as visible as a costly one.
+        let _ = journal.append(
+            "retire_stage_cost",
+            serde_json::json!({
+                "scheduler": "daemon",
+                "stages": stages
+                    .iter()
+                    .map(|(stage, ms, launches)| serde_json::json!({
+                        "stage": stage, "ms": ms, "launches": launches,
+                    }))
+                    .collect::<Vec<_>>(),
+            }),
+        );
     });
 }
 
@@ -2029,6 +2083,7 @@ mod tests {
             // can land long past the 5 s deadline the empty-home tests use.
             wait_for_line(&home.events_jsonl(), "\"arm\":\"retire\"", 90);
             wait_for_line(&home.events_jsonl(), "\"type\":\"retire_holds\"", 90);
+            wait_for_line(&home.events_jsonl(), "\"type\":\"retire_stage_cost\"", 90);
         });
         let holds_row = crate::events::committed_journal_text(&home.events_jsonl())
             .lines()
@@ -2040,6 +2095,36 @@ mod tests {
         assert_eq!(holds[0]["id"], "bp-x-h1-a");
         assert_eq!(holds[0]["reason"], "probe unread");
         assert_eq!(holds_row["data"]["scheduler"], "daemon");
+        // Every stage the sweep ran names its own launches and wall time,
+        // so a slow tick is diagnosed by stage instead of guessed at.
+        #[derive(serde::Deserialize, Debug)]
+        struct StageEntry {
+            stage: String,
+        }
+        #[derive(serde::Deserialize, Debug)]
+        struct StageCostData {
+            stages: Vec<StageEntry>,
+        }
+        #[derive(serde::Deserialize, Debug)]
+        struct StageCostRow {
+            data: StageCostData,
+        }
+        let cost_row: StageCostRow = crate::events::committed_journal_text(&home.events_jsonl())
+            .lines()
+            .find(|l| l.contains("\"type\":\"retire_stage_cost\""))
+            .map(|l| serde_json::from_str(l).unwrap())
+            .expect("one retire_stage_cost row per tick");
+        let names: Vec<&str> = cost_row
+            .data
+            .stages
+            .iter()
+            .map(|s| s.stage.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["teams", "zombie", "gc", "nudge", "unowned", "roster", "builds", "mux"],
+            "{cost_row:?}"
+        );
         let _ = std::fs::remove_dir_all(dir.path());
     }
 
