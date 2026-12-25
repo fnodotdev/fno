@@ -10,6 +10,7 @@
 
 use crate::pr_status_facts::GhProbe;
 use crate::protocol::{ErrorCode, Request, Response, ResponsePayload};
+use crate::trust_coverage::{is_github_repo, Known, Question};
 use crate::trust_objects::{Diff, ObjectStore, ObjectsError};
 use crate::trust_store::{Review, TrustError, TrustStore};
 use base64::engine::general_purpose::STANDARD;
@@ -34,7 +35,8 @@ const ROW_BUDGET: Duration = Duration::from_secs(20);
 const ASK_TRIES: u32 = 20;
 
 /// What a bounded worker may ask for. No grant, ruling, waiver, coverage row
-/// or retraction is on this list, so none can be asked for.
+/// or retraction is on this list, so none can be asked for. `Covered` records
+/// nothing that counts for a gate: it reads commits.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "ask", rename_all = "snake_case")]
 pub enum Ask {
@@ -44,6 +46,11 @@ pub enum Ask {
         repo: String,
         branch: String,
         head: String,
+        objects: PathBuf,
+    },
+    /// A fact about the caller's own commits against the repo's base branch.
+    Covered {
+        question: Question,
         objects: PathBuf,
     },
     Review {
@@ -77,6 +84,7 @@ struct Answer {
     base: String,
     /// The verdict the daemon recorded for a review.
     passed: Option<bool>,
+    known: Option<Known>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -92,22 +100,35 @@ pub enum AskError {
 impl Ask {
     /// Ask the running daemon. It is never started for this.
     fn send(&self) -> Result<Answer, AskError> {
+        self.send_until(None)
+    }
+
+    /// [`Ask::send`], for a caller that waits until `until` at most.
+    fn send_until(&self, until: Option<Instant>) -> Result<Answer, AskError> {
         let sock = crate::client::client_sock(&crate::paths::AgentsHome::from_env());
         let params = serde_json::to_value(self).map_err(|_| AskError::Unreadable)?;
         let budget = match self {
-            Self::Diff { .. } => DIFF_BUDGET,
+            Self::Diff { .. } | Self::Covered { .. } => DIFF_BUDGET,
             _ => ROW_BUDGET,
+        };
+        const PAUSE: Duration = Duration::from_secs(3);
+        let left = || {
+            until.map_or(budget, |until| {
+                budget.min(until.saturating_duration_since(Instant::now()))
+            })
         };
         let mut tries = 0;
         loop {
             tries += 1;
-            let answer = crate::protocol::blocking_response(&sock, METHOD, params.clone(), budget)?;
+            let answer = crate::protocol::blocking_response(&sock, METHOD, params.clone(), left())?;
             match answer.payload {
                 ResponsePayload::Ok(value) => {
                     return serde_json::from_value(value).map_err(|_| AskError::Unreadable)
                 }
-                ResponsePayload::Err(e) if e.code == ErrorCode::Busy && tries < ASK_TRIES => {
-                    std::thread::sleep(Duration::from_secs(3));
+                ResponsePayload::Err(e)
+                    if e.code == ErrorCode::Busy && tries < ASK_TRIES && left() > PAUSE =>
+                {
+                    std::thread::sleep(PAUSE);
                 }
                 ResponsePayload::Err(e) => return Err(AskError::Refused(e.message)),
             }
@@ -129,6 +150,11 @@ impl Ask {
             }
             Ok(_) => {}
         }
+    }
+
+    /// What the daemon read in its store.
+    pub(crate) fn read_known(&self, until: Option<Instant>) -> Result<Known, AskError> {
+        self.send_until(until)?.known.ok_or(AskError::Unreadable)
     }
 
     /// The bytes of the diff the daemon served and recorded a receipt for.
@@ -156,6 +182,7 @@ impl Ask {
                  `bash skills/review/scripts/emit-attestation.sh code-review --findings-file <file>`",
                 head.get(..12).unwrap_or(head)
             ),
+            Self::Covered { .. } => "in this checkout, run `fno do pr status`".to_string(),
             Self::Resolve { finding, .. } => {
                 format!("check the fix, then `fno backlog note --resolve {finding}`")
             }
@@ -198,7 +225,7 @@ pub(crate) fn handle(request: &Request, peer: Option<i32>) -> Response {
         Ok(answer) => Response::ok(request.id, json!(answer)),
         Err(error) => {
             let code = match error {
-                BrokerError::Busy => ErrorCode::Busy,
+                BrokerError::Busy | BrokerError::Objects(ObjectsError::Busy) => ErrorCode::Busy,
                 BrokerError::Refused(_) => ErrorCode::InvalidParams,
                 BrokerError::Store(_) | BrokerError::Objects(_) => ErrorCode::Internal,
             };
@@ -265,6 +292,17 @@ impl Broker<'_> {
                 let subject = Subject::of(repo, branch, head, session)?;
                 self.diff(&store, &subject, objects)
             }
+            Ask::Covered { question, objects } => {
+                if !question.is_plain() {
+                    return refuse("the question does not name a GitHub repo and full commit ids");
+                }
+                check_object_folder(objects)?;
+                let _building = building()?;
+                Ok(Answer {
+                    known: Some(question.answer(self.root, self.remote, objects, None)?),
+                    ..Default::default()
+                })
+            }
             Ask::Review {
                 session,
                 repo,
@@ -329,11 +367,7 @@ impl Broker<'_> {
     ) -> Result<Answer, BrokerError> {
         self.witness(store, &subject.node, subject.session)?;
         self.check_quota(store, &subject.node)?;
-        // A colon would name a second folder.
-        let named = objects.to_str().is_some_and(|text| !text.contains(':'));
-        if !named || !objects.is_absolute() || !objects.is_dir() {
-            return refuse("the object folder is not one absolute folder");
-        }
+        check_object_folder(objects)?;
         let reviewed = store.reviewed_heads(&subject.row(""))?;
         let served = served_diff(self, subject, objects, reviewed)?;
         let sha = {
@@ -351,7 +385,7 @@ impl Broker<'_> {
         Ok(Answer {
             diff: STANDARD.encode(&served.bytes),
             base: served.base.clone(),
-            passed: None,
+            ..Default::default()
         })
     }
 
@@ -512,10 +546,7 @@ impl<'a> Subject<'a> {
         head: &'a str,
         session: &'a str,
     ) -> Result<Self, BrokerError> {
-        let plain = |c: char| c.is_ascii_alphanumeric() || "_.-".contains(c);
-        let part = |p: &str| p.chars().all(plain) && !p.is_empty() && !p.starts_with(['.', '-']);
-        let parts: Vec<&str> = repo.split('/').collect();
-        if !matches!(parts.as_slice(), ["github.com", owner, name] if part(owner) && part(name)) {
+        if !is_github_repo(repo) {
             return refuse("the repo is not one on github.com");
         }
         if head.len() != 40 || !head.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -598,6 +629,23 @@ static HELD: Mutex<VecDeque<Held>> = Mutex::new(VecDeque::new());
 /// One fetch and one diff at a time, for the whole daemon.
 static BUILDING: Mutex<()> = Mutex::new(());
 
+fn building() -> Result<MutexGuard<'static, ()>, BrokerError> {
+    match BUILDING.try_lock() {
+        Ok(guard) => Ok(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => Err(BrokerError::Busy),
+    }
+}
+
+fn check_object_folder(objects: &Path) -> Result<(), BrokerError> {
+    // A colon would name a second folder.
+    let named = objects.to_str().is_some_and(|text| !text.contains(':'));
+    if !named || !objects.is_absolute() || !objects.is_dir() {
+        return refuse("the object folder is not one absolute folder");
+    }
+    Ok(())
+}
+
 fn held() -> MutexGuard<'static, VecDeque<Held>> {
     HELD.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -624,12 +672,8 @@ fn served_diff(
     if let Some(diff) = held_diff(&key) {
         return Ok(diff);
     }
-    let _building = match BUILDING.try_lock() {
-        Ok(guard) => guard,
-        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        Err(TryLockError::WouldBlock) => return Err(BrokerError::Busy),
-    };
-    let store = ObjectStore::new(broker.root, broker.remote);
+    let _building = building()?;
+    let store = ObjectStore::open(broker.root, broker.remote, None)?;
     let diff = Arc::new(store.diff(subject.repo, objects, subject.head, &key.3)?);
     let mut held = held();
     held.truncate(HELD_DIFFS - 1);
