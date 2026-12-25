@@ -64,11 +64,6 @@ impl Profile {
     }
 }
 
-/// Where the temp folders of all workers are. No worker is granted this folder.
-pub(crate) fn temp_folders(state_root: &Path) -> PathBuf {
-    state_root.join("state").join("tmp")
-}
-
 /// The temp folder that goes with the profile `name`. codex names the profile
 /// in each reply, so the folder of a running thread is found from there. Only a
 /// name that [`Profile::new`] made has one.
@@ -76,7 +71,8 @@ fn temp_folder(name: &str) -> Option<PathBuf> {
     let id = name.strip_prefix(PREFIX)?.strip_prefix('-')?;
     let is_ours = id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit());
     let home = crate::paths::AgentsHome::from_env_opt()?;
-    let folders = crate::paths::resolve_loose(&temp_folders(home.root().parent()?));
+    let folders = crate::state_layout_home::worker_temps_dir(home.root().parent()?);
+    let folders = crate::paths::resolve_loose(&folders);
     is_ours.then(|| folders.join(id))
 }
 

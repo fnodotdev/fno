@@ -56,6 +56,17 @@ pub fn logs_dir(root: &Path) -> PathBuf {
     }
 }
 
+/// Where the temp folders of bounded workers are. No worker is granted this
+/// folder. The default root keeps it outside itself: a test or a build refuses
+/// every path inside that root, and a worker's scratch files are not state.
+pub(crate) fn worker_temps_dir(root: &Path) -> PathBuf {
+    if is_default_root(root) {
+        crate::paths_cli::state_home(&class_cwd(root)).join("tmp")
+    } else {
+        root.join("state").join("tmp")
+    }
+}
+
 /// A root-relative table destination as a path. Only a class name reads the
 /// environment or config, so every other name costs one join.
 pub fn home_of(root: &Path, rel: &str) -> PathBuf {

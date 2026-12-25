@@ -318,7 +318,7 @@ fn expire_stale_reaps_cursor_locks_and_eval_project_dirs_in_one_pass() {
     std::fs::create_dir_all(&fresh).unwrap();
     std::fs::write(aged.join("session.jsonl"), b"{}").unwrap();
     age_dir(&aged, 8);
-    let temps = crate::codex_profile::temp_folders(&base);
+    let temps = crate::state_layout_home::worker_temps_dir(&base);
     let (unused, used) = (temps.join("unused"), temps.join("used"));
     std::fs::create_dir_all(unused.join("deep")).unwrap();
     std::fs::create_dir_all(&used).unwrap();

@@ -4528,7 +4528,7 @@ fn reap_state_files_with_roots(
     }
     reap_dirs_family(
         &roots.agents_root,
-        &crate::codex_profile::temp_folders(&roots.agents_root),
+        &crate::state_layout_home::worker_temps_dir(&roots.agents_root),
         config.locks_retain_days,
         apply,
         &mut summary.worker_temps,
