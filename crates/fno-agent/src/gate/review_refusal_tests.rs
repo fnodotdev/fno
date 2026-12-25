@@ -1,5 +1,5 @@
 use super::*;
-use crate::hook::permission_denied::{is_refusal, record_dir};
+use crate::hook::permission_denied::{is_refusal, refused_step, reviewed_pr};
 use serde_json::json;
 
 const REPO: &str = "github.com/o/r";
@@ -15,19 +15,29 @@ fn log(journal: &Path, at: i64, kind: &str, data: serde_json::Value) {
 /// stops, and the two things that end it.
 #[test]
 fn a_refused_record_stops_other_sessions_until_a_new_review_or_the_user() {
-    // Only a call that runs the emitter counts, in the checkout it names.
+    // Only a call that runs the step counts, in the checkout it names. One
+    // that reads and records is a refused record.
     let cwd = Path::new("/w");
     let run = "cd /repo && bash skills/review/scripts/emit-attestation.sh code-review pass";
-    assert_eq!(record_dir(run, cwd), Some("/repo".into()));
+    let step = |command: &str| refused_step(command, cwd);
+    assert_eq!(step(run), Some((Refused::Record, "/repo".into())));
     let paired = "fno do review read; bash x/emit-attestation.sh peer --repo-root /docs | tail -1";
-    assert_eq!(record_dir(paired, cwd), Some("/docs".into()));
+    assert_eq!(step(paired), Some((Refused::Record, "/docs".into())));
+    let read = "cd /repo && fno do review read | head -50";
+    assert_eq!(step(read), Some((Refused::Review, "/repo".into())));
     for mention in [
         "fno mail send lead \"bash emit-attestation.sh was refused\"",
         "sed -n 1,9p skills/review/scripts/emit-attestation.sh",
         "bash skills/review/scripts/emit-attestation.sh --help",
+        "fno do review read --print-branch",
     ] {
-        assert_eq!(record_dir(mention, cwd), None, "{mention}");
+        assert_eq!(step(mention), None, "{mention}");
     }
+    assert_eq!(reviewed_pr("fno:review", "medium --comment"), Some(None));
+    let named = Some(Some("498".to_string()));
+    assert_eq!(reviewed_pr("fno:review", "498 --comment"), named);
+    assert_eq!(reviewed_pr("fno:review", "research brief.md"), None);
+    assert_eq!(reviewed_pr("fno:ship", "pr create"), None);
     assert!(is_refusal("[Undermining Oversight]"));
     assert!(!is_refusal(
         "Auto mode could not evaluate this action: no answer"
@@ -83,6 +93,16 @@ fn a_refused_record_stops_other_sessions_until_a_new_review_or_the_user() {
     log(&journal, 130, "review_attestation", pass("me", "h2"));
     assert!(state(None, None).unwrap().is_empty());
 
+    // A refused review is not lifted by the session that asked for it, with a
+    // new read and a pass or without. Only the user lifts it.
+    let review = json!({"repo": REPO, "branch": "b", "session_id": "me", "refused": "review"});
+    log(&journal, 140, EVENT, review);
+    log(&journal, 150, "review_attestation", pass("me", "h3"));
+    assert!(refusal("me", true, Some(i64::MAX)).is_some());
+    assert_eq!(refusal("me", false, None), None);
+    assert_eq!(state(Some("h3"), None).unwrap().len(), 1);
+    assert!(state(Some("h3"), Some(140_001)).unwrap().is_empty());
+
     // A log that cannot be read refuses.
     let emit = Emit {
         session: "me",
@@ -101,6 +121,7 @@ fn a_line_on_the_pr_holds_the_merge_when_this_log_has_no_such_refusal() {
     let journal = tmp.path().join("events.jsonl");
     let refusal = |session: &str| Refusal {
         session: session.into(),
+        refused: Refused::Record,
         at_ms: 100_000,
     };
     let line = refusal("there").pr_line(REPO, "b");
@@ -147,6 +168,14 @@ fn a_line_on_the_pr_holds_the_merge_when_this_log_has_no_such_refusal() {
     };
     let in_body = format!("## Goal\n{line}\n");
     assert!(holds(posted()));
+    let review = Refusal {
+        refused: Refused::Review,
+        ..refusal("there")
+    };
+    assert!(holds(Seen {
+        comments: by("us", &review.pr_line(REPO, "b")),
+        ..none()
+    }));
     assert!(holds(Seen {
         body: &in_body,
         count: Some(0),
