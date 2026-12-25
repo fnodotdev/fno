@@ -1,6 +1,6 @@
 # Agents tests campaign ledger
 
-Campaign scope: `cli/tests/agents` only (an aggressive third pass under the keep rule in [README.md](README.md)). Sibling scope campaigns cut `cli/tests/unit` at the same time and share no file with this one.
+Campaign scope: `cli/tests/agents` only (an aggressive third pass under the keep rule in [README.md](README.md)). Sibling scope campaigns cut `cli/tests/unit` at the same time and share no file with this one. <!-- doc-claims-ok: audit record, the Python tests and their runner were retired later -->
 
 ## Baseline
 
@@ -11,7 +11,7 @@ Pinned SHA: `2a898fbb6e7ae4831a504c5276cd38b2daf08365` (origin/main at campaign 
 | Python declarations | 2,872 | 1,251 | 56.4% |
 | Collected cases (`--collect-only -q`) | 3,252 | 1,307 | 59.8% |
 
-Declarations use the README census pattern over `cli/tests/agents`. Collected cases come from `fno doctor test cli/tests/agents --collect-only -q -p no:randomly`. Rust declarations are out of scope. The campaign changed no Rust test. The after counts are read on the branch after it merged a later main, which had retired the Python `logs` leg and its tests.
+Declarations use the README census pattern over `cli/tests/agents`. Collected cases come from `fno doctor test cli/tests/agents --collect-only -q -p no:randomly`. Rust declarations are out of scope. The campaign changed no Rust test. The after counts are read on the branch after it merged a later main, which had retired the Python `logs` leg and its tests. <!-- doc-claims-ok: audit record, the Python tests and their runner were retired later -->
 
 ## Python legs retired with their tests
 
@@ -20,7 +20,7 @@ Declarations use the README census pattern over `cli/tests/agents`. Collected ca
 
 ## Kept on purpose
 
-- `test_ask_e2e_dispatch.py` and `test_rust_command_parity.py`: `cli/src/fno/test_cmd.py` runs them by path in a smoke packet.
+- `test_ask_e2e_dispatch.py` and `test_rust_command_parity.py`: `cli/src/fno/test_cmd.py` runs them by path in a smoke packet. <!-- doc-claims-ok: audit record, the Python tests and their runner were retired later -->
 - `test_rust_runtime.py`: `scripts/ci/check-tests-hermetic-events.sh` names it.
 - `test_retask_live_smoke.py`: the only real-pane retask proof.
 - `test_thread_keeper_journey.py`: the only real-keeper restart journey.
@@ -128,7 +128,7 @@ Each row names the contracts its file keeps, each with the failure that turns th
 | cli/tests/agents/test_team_stuck.py | 9 | 5 | unreadable gate answers unknown, never "nothing"; session absent from registry reads null; fold timeout says did not run; real fold returns payload -> healthy read reads blind; bare --json carries no scope_nodes |
 | cli/tests/agents/test_role_authority.py | 9 | 6 | unreadable registry refuses grant; attended human authorized; stray FNO_AGENT_SELF refusal names heal; unregistered agent refused; malformed identity refused; is_caller_row harness-scoped |
 | cli/tests/agents/test_handle_collisions.py | 9 | 5 | legacy vs canonical metrics full/window; corrupt codex fails closed; bad opencode record fails closed; canonical collision exits 1; unavailable evidence exit 2 with no zero rows |
-| cli/tests/agents/test_lead_manifest_path_cli.py | 8 | 4 | resolver keys on row cwd; stranger exit 1 with stderr reason; deprecated `fno lead manifest-path` forwards with clean stdout path; unsafe scope refused at exit 2 |
+| cli/tests/agents/test_lead_manifest_path_cli.py | 8 | 4 | resolver keys on row cwd; stranger exit 1 with stderr reason; the retired root spelling `lead manifest-path` forwards with clean stdout path; unsafe scope refused at exit 2 |
 | cli/tests/agents/test_lead_drain_cache.py | 8 | 4 | repeat fire inside budget without store; graph change invalidates; external backend never serves cache; wake memo reads once per identity |
 | cli/tests/agents/test_heal_token_command.py | 7 | 4 | adopts stored session as orphaned row; name-shaped token misses exit 13 with no probe; ambiguous token refused naming candidates; command off Rust routing set -> recursion |
 | cli/tests/agents/test_find_presiding_role.py | 7 | 3 | epic finds project lead; manifest-only role never presides; unreadable graph refuses |
