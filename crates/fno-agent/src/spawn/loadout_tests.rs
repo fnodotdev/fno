@@ -95,7 +95,28 @@ fn a_project_only_skill_and_a_symlinked_one_are_left_out() {
     assert!(resolved
         .left_out
         .iter()
-        .any(|l| l.id == "linked" && l.reason.contains("symlink")));
+        .any(|l| l.id == "linked" && l.reason.contains("leaves")));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_skill_folder_linked_into_agents_resolves_from_its_real_path() {
+    let plugin_root = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    write_pack(
+        plugin_root.path(),
+        "test-pack",
+        "kits:\n  - id: t\n    skills:\n      - {id: linked, from: home}\n",
+    );
+    let real = home.path().join(".agents").join("skills").join("linked");
+    write_skill(&real, "", "body");
+    let claude_skills = home.path().join(".claude").join("skills");
+    fs::create_dir_all(&claude_skills).unwrap();
+    std::os::unix::fs::symlink(&real, claude_skills.join("linked")).unwrap();
+
+    let resolved = resolve("t", plugin_root.path(), home.path()).expect("resolves");
+    assert_eq!(resolved.loaded.len(), 1);
+    assert_eq!(resolved.loaded.first().unwrap().dir, real);
 }
 
 #[test]
@@ -247,4 +268,79 @@ fn cleanup_keeps_a_named_folder_and_a_fresh_one_and_removes_the_rest() {
     assert!(!old.exists());
     assert!(kept.exists());
     assert!(fresh.exists());
+}
+
+#[test]
+fn an_old_dot_prefixed_build_is_pruned_by_age_alone() {
+    let kits_dir = tempfile::tempdir().unwrap();
+    let half_built = kits_dir.path().join(".worker-aaaaaa");
+    let fresh_half_built = kits_dir.path().join(".worker-bbbbbb");
+    for dir in [&half_built, &fresh_half_built] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let two_days_ago = SystemTime::now() - Duration::from_secs(48 * 60 * 60);
+    std::fs::File::open(&half_built)
+        .unwrap()
+        .set_modified(two_days_ago)
+        .unwrap();
+    // `named` never matches a dot-prefixed name: nothing but age decides it.
+    let named = |_: &str| true;
+    prune(kits_dir.path(), &named, SystemTime::now());
+    assert!(
+        !half_built.exists(),
+        "a crashed build past MAX_AGE is never kept"
+    );
+    assert!(fresh_half_built.exists(), "a build still in flight stays");
+}
+
+#[test]
+fn an_unreadable_saved_job_keeps_its_kit_folder() {
+    let kits_dir = tempfile::tempdir().unwrap();
+    let folder = kits_dir.path().join("worker-aaaaaa");
+    fs::create_dir_all(&folder).unwrap();
+    let two_days_ago = SystemTime::now() - Duration::from_secs(48 * 60 * 60);
+    std::fs::File::open(&folder)
+        .unwrap()
+        .set_modified(two_days_ago)
+        .unwrap();
+
+    let jobs_root = tempfile::tempdir().unwrap();
+    // A directory named state.json fails neither "not found" nor "not a
+    // directory", the same shape a permission error or a mid-write
+    // truncation leaves: saved_job_texts cannot tell what it would have
+    // said, so it must read as "keep", never "nobody names it".
+    fs::create_dir_all(jobs_root.path().join("job1").join("state.json")).unwrap();
+
+    let named =
+        |name: &str| kit_folder_named(name, kits_dir.path(), &[jobs_root.path().to_path_buf()]);
+    prune(kits_dir.path(), &named, SystemTime::now());
+    assert!(
+        folder.exists(),
+        "an unreadable saved job must keep the folder, never delete it"
+    );
+}
+
+#[test]
+fn skill_frontmatter_accepts_crlf_and_refuses_a_missing_closing_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let crlf = dir.path().join("crlf.md");
+    fs::write(
+        &crlf,
+        "---\r\nname: x\r\nhooks:\r\n  PostToolUse: []\r\n---\r\nbody\r\n",
+    )
+    .unwrap();
+    let frontmatter = read_skill_frontmatter(&crlf).expect("CRLF frontmatter parses");
+    assert!(
+        frontmatter.hooks.is_some(),
+        "a CRLF hooks line must still be read, never silently skipped"
+    );
+
+    let unclosed = dir.path().join("unclosed.md");
+    fs::write(
+        &unclosed,
+        "---\nname: x\ndescription: x\nbody with no closing line\n",
+    )
+    .unwrap();
+    let err = read_skill_frontmatter(&unclosed).unwrap_err();
+    assert!(err.to_string().contains("closing"));
 }

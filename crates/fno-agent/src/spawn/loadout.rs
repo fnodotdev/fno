@@ -214,8 +214,42 @@ fn resolve_skill(
             LeftOutReason::new("not under the user's own skill or plugin folders")
         })?,
     };
+    let dir = real_path_if_allowed(&dir, home)?;
     check_skill_folder(&dir)?;
     Ok(dir)
+}
+
+/// A skill folder that is itself a symlink loads from its real path, kept
+/// only when that real path stays under `~/.claude/skills`, `~/.agents` or
+/// `~/.claude/plugins` (plan decision 4). A symlink elsewhere inside the
+/// folder still refuses, via `walk_files` below. A non-symlink folder
+/// passes through unchanged.
+fn real_path_if_allowed(dir: &Path, home: &Path) -> Result<PathBuf, LeftOutReason> {
+    if !dir
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return Ok(dir.to_path_buf());
+    }
+    let real = std::fs::canonicalize(dir)
+        .map_err(|e| LeftOutReason::new(format!("the skill folder's link target: {e}")))?;
+    // `real` is canonicalized, so each root is too (macOS's /tmp -> /private/tmp
+    // is the live case: an uncanonicalized root would never prefix-match a
+    // folder actually under it). A root that cannot canonicalize (missing) is
+    // kept as-is; it only needs to match an existing, canonicalized `real`.
+    let canon_or_self = |p: PathBuf| std::fs::canonicalize(&p).unwrap_or(p);
+    let allowed = [
+        canon_or_self(home.join(".claude").join("skills")),
+        canon_or_self(home.join(".agents")),
+        canon_or_self(home.join(".claude").join("plugins")),
+    ];
+    if allowed.iter().any(|root| real.starts_with(root)) {
+        Ok(real)
+    } else {
+        Err(LeftOutReason::new(
+            "the skill folder's real path leaves ~/.claude/skills, ~/.agents or ~/.claude/plugins",
+        ))
+    }
 }
 
 /// `~/.claude/skills/<id>` then `~/.agents/skills/<id>`: the first with a
@@ -302,11 +336,20 @@ struct SkillFrontmatter {
 fn read_skill_frontmatter(skill_md: &Path) -> Result<SkillFrontmatter, LeftOutReason> {
     let text = std::fs::read_to_string(skill_md)
         .map_err(|e| LeftOutReason::new(format!("SKILL.md did not read: {e}")))?;
-    let Some(rest) = text.strip_prefix("---\n") else {
-        return Ok(SkillFrontmatter::default());
+    // CRLF opens the same block: a bare "\n" check would miss it and read
+    // the file as carrying no frontmatter at all, hiding a real hooks or
+    // allowed-tools line instead of refusing it.
+    let rest = match text
+        .strip_prefix("---\r\n")
+        .or_else(|| text.strip_prefix("---\n"))
+    {
+        Some(rest) => rest,
+        None => return Ok(SkillFrontmatter::default()),
     };
     let Some(end) = rest.find("\n---") else {
-        return Ok(SkillFrontmatter::default());
+        return Err(LeftOutReason::new(
+            "SKILL.md opens a frontmatter block with no closing line",
+        ));
     };
     serde_yaml_ng::from_str(&rest[..end])
         .map_err(|e| LeftOutReason::new(format!("SKILL.md frontmatter did not parse: {e}")))
@@ -318,12 +361,6 @@ fn read_skill_frontmatter(skill_md: &Path) -> Result<SkillFrontmatter, LeftOutRe
 /// folder (`CLAUDE_PLUGIN_ROOT`, or `SKILL.md` naming `../`). Read-only;
 /// fails closed on unreadable or unparseable frontmatter.
 fn check_skill_folder(dir: &Path) -> Result<(), LeftOutReason> {
-    if dir
-        .symlink_metadata()
-        .is_ok_and(|m| m.file_type().is_symlink())
-    {
-        return Err(LeftOutReason::new("the skill folder is a symlink"));
-    }
     if dir.join("hooks").join("hooks.json").is_file() {
         return Err(LeftOutReason::new("the skill folder carries its own hooks"));
     }
@@ -452,9 +489,6 @@ pub fn prune(kits_dir: &Path, named: &dyn Fn(&str) -> bool, now: SystemTime) {
         let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if file_name.starts_with('.') {
-            continue;
-        }
         let Ok(metadata) = entry.metadata() else {
             continue;
         };
@@ -462,7 +496,11 @@ pub fn prune(kits_dir: &Path, named: &dyn Fn(&str) -> bool, now: SystemTime) {
             continue;
         };
         let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
-        if age < MAX_AGE || named(file_name) {
+        // A dot-prefixed folder is `build`'s own staging sibling: nothing
+        // ever names it by that path, so one past MAX_AGE is a crashed or
+        // interrupted build, not a live kit, and is always removed - the
+        // `named` check below only applies to a build's final, renamed name.
+        if age < MAX_AGE || (!file_name.starts_with('.') && named(file_name)) {
             continue;
         }
         if let Err(e) = std::fs::remove_dir_all(&path) {
@@ -482,10 +520,13 @@ fn kit_folder_named(folder_name: &str, kits_dir: &Path, jobs_roots: &[PathBuf]) 
     if crate::census::live_argv_contains(&needle) {
         return true;
     }
-    crate::runtime::resume_reroute::saved_job_texts(jobs_roots)
-        .unwrap_or_default()
-        .iter()
-        .any(|text| text.contains(needle.as_ref()))
+    // `None` means a saved job's state.json did not read: that job could be
+    // the one naming this folder, so an unreadable job means keep, the same
+    // sense resume_reroute.rs's own callers give it, never "nobody names it".
+    match crate::runtime::resume_reroute::saved_job_texts(jobs_roots) {
+        Some(texts) => texts.iter().any(|text| text.contains(needle.as_ref())),
+        None => true,
+    }
 }
 
 /// The client's one entry point: with no `kit` param, returns at once and
