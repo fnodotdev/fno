@@ -166,15 +166,12 @@ fn entered_and_exited_workers_are_symmetric_set_differences() {
         exited_workers(Some(&empty_reachable), Some(&previous)),
         vec!["a".to_string(), "b".to_string()]
     );
-}
 
-#[test]
-fn a_failed_or_unreachable_reading_never_exits_a_still_parked_worker() {
     // scarlett, x-97ab round 2: a failed reading (current absent) or an
-    // unreachable mux (server_reachable: false) both give empty rows. Read
-    // either as "everyone answered" and a true outage withdraws every
+    // unreachable mux (server_reachable: false) both give empty rows too.
+    // Read either as "everyone answered" and a true outage withdraws every
     // standing notice. Both must instead exit nobody.
-    let previous = json!({"server_reachable": true, "rows": [{"holder": "a"}, {"holder": "b"}]});
+    //
     // The beat's own reading errored outright: data carries no
     // "prompt_parked" key at all this beat.
     assert!(exited_workers(None, Some(&previous)).is_empty());
@@ -185,19 +182,15 @@ fn a_failed_or_unreachable_reading_never_exits_a_still_parked_worker() {
     // (a malformed or stale row) reads the same safe way: not reachable.
     let malformed = json!({"rows": []});
     assert!(exited_workers(Some(&malformed), Some(&previous)).is_empty());
-}
 
-#[test]
-fn an_unread_holder_never_exits_but_its_sibling_still_does() {
-    // scarlett, x-97ab round 2: the mux answered (server_reachable: true)
-    // but this one holder's own pane could not be classified this beat
-    // (manifest unusable, or the grid text itself unreadable). Its absence
-    // from `rows` is a blank, not a clear, so it must not withdraw - while
-    // a sibling holder genuinely absent (and not unread) still does.
-    let previous = json!({"server_reachable": true, "rows": [{"holder": "a"}, {"holder": "b"}]});
-    let current = json!({"server_reachable": true, "rows": [], "unread": ["a"]});
+    // The mux answered (server_reachable: true) but one holder's own pane
+    // could not be classified this beat (manifest unusable, or the grid
+    // text itself unreadable). Its absence from `rows` is a blank, not a
+    // clear, so it must not withdraw - while a genuinely-absent sibling
+    // still does.
+    let one_unread = json!({"server_reachable": true, "rows": [], "unread": ["a"]});
     assert_eq!(
-        exited_workers(Some(&current), Some(&previous)),
+        exited_workers(Some(&one_unread), Some(&previous)),
         vec!["b".to_string()],
         "a stays held open (unread), only b exits"
     );
