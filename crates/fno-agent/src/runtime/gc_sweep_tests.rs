@@ -318,6 +318,13 @@ fn expire_stale_reaps_cursor_locks_and_eval_project_dirs_in_one_pass() {
     std::fs::create_dir_all(&fresh).unwrap();
     std::fs::write(aged.join("session.jsonl"), b"{}").unwrap();
     age_dir(&aged, 8);
+    let temps = crate::codex_profile::temp_folders(&base);
+    let (unused, used) = (temps.join("unused"), temps.join("used"));
+    std::fs::create_dir_all(unused.join("deep")).unwrap();
+    std::fs::create_dir_all(&used).unwrap();
+    age_dir(&unused, 4);
+    age_dir(&used, 4);
+    crate::codex_profile::renew(&used).unwrap();
     let stray = legacy.join("stray.json");
     std::fs::write(&stray, b"not a transcript dir").unwrap();
     age_file(&stray, 8);
@@ -349,6 +356,8 @@ fn expire_stale_reaps_cursor_locks_and_eval_project_dirs_in_one_pass() {
             && entry.reason.contains("held")));
     assert!(!aged.exists());
     assert!(fresh.exists(), "a fresh transcript dir stays");
+    assert!(!unused.exists());
+    assert!(used.exists(), "a turn renewed this worker's temp folder");
     assert!(
         stray.exists(),
         "a bare file at the root is not this family's to touch"

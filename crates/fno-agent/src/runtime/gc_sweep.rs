@@ -350,6 +350,7 @@ pub struct StateFilesReapSummary {
     pub eval_projects: StateReapFamilySummary,
     pub pr_status_cache: StateReapFamilySummary,
     pub claim_tmp: StateReapFamilySummary,
+    pub worker_temps: StateReapFamilySummary,
     pub totals: StateReapTotals,
     pub applied: bool,
     pub dry_run: bool,
@@ -367,6 +368,7 @@ impl Default for StateFilesReapSummary {
             eval_projects: StateReapFamilySummary::default(),
             pr_status_cache: StateReapFamilySummary::default(),
             claim_tmp: StateReapFamilySummary::default(),
+            worker_temps: StateReapFamilySummary::default(),
             totals: StateReapTotals::default(),
             applied: false,
             dry_run: true,
@@ -4037,7 +4039,8 @@ fn reap_mtime_family(
 /// a pinned claude eval worker wrote. An aged dir is a transcript of a run
 /// that ended; a bare file at the root is not a transcript dir, so the
 /// family never touches one. Same window as the locks (`locks_retain_days`).
-fn reap_eval_projects_family(
+/// The temp folders of bounded codex workers are whole dirs too.
+fn reap_dirs_family(
     shared_root: &std::path::Path,
     dir: &std::path::Path,
     retain_days: u64,
@@ -4106,6 +4109,10 @@ fn reap_eval_projects_family(
 /// from a holder killed in that gap. Deliberately not a config leaf - the
 /// margin is five orders of magnitude and a knob would need six mirrors.
 const CLAIM_TMP_RETAIN_DAYS: u64 = 1;
+
+/// Each turn renews the temp folder of its worker, so this counts from the last
+/// one. macOS removes what nobody used for three days from its own.
+const WORKER_TEMP_RETAIN_DAYS: u64 = 3;
 
 /// Both temp shapes the claim writers mint: `.claim-tmp-*` from the exclusive
 /// create (claims.rs create_via_link, io.py atomic_create_exclusive) and
@@ -4352,7 +4359,7 @@ fn reap_lock_family(
 /// missing every consumer.
 pub fn state_reap_families(
     summary: &StateFilesReapSummary,
-) -> [(&'static str, &StateReapFamilySummary); 8] {
+) -> [(&'static str, &StateReapFamilySummary); 9] {
     let StateFilesReapSummary {
         expired_claims,
         plan_locks,
@@ -4362,6 +4369,7 @@ pub fn state_reap_families(
         eval_projects,
         pr_status_cache,
         claim_tmp,
+        worker_temps,
         totals: _,
         applied: _,
         dry_run: _,
@@ -4376,6 +4384,7 @@ pub fn state_reap_families(
         ("eval_projects", eval_projects),
         ("pr_status_cache", pr_status_cache),
         ("claim_tmp", claim_tmp),
+        ("worker_temps", worker_temps),
     ]
 }
 
@@ -4512,7 +4521,7 @@ fn reap_state_files_with_roots(
     // Eval claude-config projects: one family over the legacy dir while it
     // exists plus the layout answer, whole dirs past locks_retain_days.
     for dir in &roots.eval_projects_dirs {
-        reap_eval_projects_family(
+        reap_dirs_family(
             &roots.state_root,
             dir,
             config.locks_retain_days,
@@ -4520,6 +4529,13 @@ fn reap_state_files_with_roots(
             &mut summary.eval_projects,
         );
     }
+    reap_dirs_family(
+        &roots.agents_root,
+        &crate::codex_profile::temp_folders(&roots.agents_root),
+        WORKER_TEMP_RETAIN_DAYS,
+        apply,
+        &mut summary.worker_temps,
+    );
     reap_pr_status_rows(
         &roots.state_root,
         &roots.pr_status_dir,

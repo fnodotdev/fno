@@ -955,6 +955,8 @@ pub struct CodexThread {
     state_dirs: Vec<String>,
     /// The bounded profile is active, so turns carry no policy of their own.
     fenced: bool,
+    /// The thread's own temp folder, which each turn needs to be there.
+    temp: Option<PathBuf>,
     /// The thread had the bounded profile and has it no longer, so it takes no
     /// turn from fno.
     lost_profile: bool,
@@ -1044,6 +1046,7 @@ impl CodexThread {
             .map(str::to_string);
         driver.state_dirs = granted;
         driver.fenced = confirm_profile(profile.is_some(), &response)?;
+        driver.temp = crate::codex_profile::temp_of_reply(&response);
         driver.requested = posture.clone();
         driver.resolved_sandbox = parse_resolved_sandbox(&response);
         driver.resolved_sandbox_type = parse_resolved_sandbox_type(&response);
@@ -1113,6 +1116,7 @@ impl CodexThread {
         driver.thread_id = confirmed_id;
         driver.rollout_path = PathBuf::from(rollout_path);
         driver.fenced = crate::codex_profile::reply_is_fenced(&response);
+        driver.temp = crate::codex_profile::temp_of_reply(&response);
         driver.resolved_sandbox = parse_resolved_sandbox(&response);
         driver.resolved_sandbox_type = parse_resolved_sandbox_type(&response);
         Ok(driver)
@@ -1172,6 +1176,7 @@ impl CodexThread {
         // A thread the server still holds keeps the setting it started with, and
         // its turns then carry the older policy.
         driver.fenced = crate::codex_profile::reply_is_fenced(&response);
+        driver.temp = crate::codex_profile::temp_of_reply(&response);
         driver.requested = posture.clone();
         driver.resolved_sandbox = resumed_sandbox(profile.is_some(), &response);
         driver.resolved_sandbox_type = parse_resolved_sandbox_type(&response);
@@ -1221,6 +1226,7 @@ impl CodexThread {
             effort: None,
             state_dirs: Vec::new(),
             fenced: false,
+            temp: None,
             lost_profile: false,
             requested: CodexPosture::bounded(),
             resolved_sandbox: None,
@@ -1351,12 +1357,16 @@ impl CodexThread {
     }
 
     /// What a turn's policy is built from. A fenced thread names nothing, so
-    /// its turns carry no policy: one would replace the profile.
+    /// its turns carry no policy: one would replace the profile. Its temp folder
+    /// is renewed for the turn.
     fn turn_grant(&self) -> Result<(&[String], Option<&Value>), ThreadDriverError> {
         if self.lost_profile {
             return Err(ThreadDriverError::NoProfile);
         }
         Ok(if self.fenced {
+            if let Some(dir) = &self.temp {
+                crate::codex_profile::renew(dir).ok();
+            }
             (&[], None)
         } else {
             (&self.state_dirs, self.resolved_sandbox.as_ref())

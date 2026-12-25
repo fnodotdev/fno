@@ -553,6 +553,7 @@ fn run_codex(
     use std::process::{Command, Stdio};
 
     let started = Instant::now();
+    let _temp = crate::codex_profile::TempOf(argv);
 
     // Open the tee BEFORE Popen so path/permission errors surface as
     // structured CodexAskError::TeeOpen rather than a raw panic.
