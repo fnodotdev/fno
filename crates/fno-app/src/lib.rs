@@ -16,6 +16,7 @@ mod goto;
 mod grid;
 mod hosts;
 mod hq;
+mod hq_page;
 mod inbox;
 pub mod keys;
 pub(crate) mod launch;
@@ -130,6 +131,12 @@ pub struct ShotOptions {
     pub settings: Option<SettingsShot>,
     /// The update card the frame paints.
     pub update: Option<UpdateShot>,
+    /// The window's size in points.
+    pub size: (f32, f32),
+    /// The HQ state the frame opens, through the click that opens it.
+    pub hq: Option<HqShot>,
+    /// Paint a sample fleet of this many agents instead of the world's.
+    pub agents: Option<usize>,
     /// Keys typed into the focused pane before the capture, a script
     /// where `\n` is Enter. Needs `own_world`.
     pub keys: Option<String>,
@@ -146,6 +153,21 @@ pub enum MailShot {
     /// A delivered paste fallback: mail was refused, but the pane got it.
     Pasted,
     Refused,
+}
+
+/// The `--shot-hq` states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum HqShot {
+    /// The Projects map.
+    Map,
+    /// The map with one agent's detail open.
+    Agent,
+    Machines,
+    Subway,
+    /// The Work page with a plan open, or its list in one pane.
+    Work,
+    /// The Work page with a question open.
+    WorkQuestion,
 }
 
 /// The --shot-update values.
@@ -366,6 +388,9 @@ pub fn run(opts: Options) -> i32 {
             settings: shot.settings,
             hosts: shot.hosts,
             update: shot.update,
+            size: shot.size,
+            hq: shot.hq,
+            agents: shot.agents,
             keys: shot.keys,
             mail: shot.mail,
         });

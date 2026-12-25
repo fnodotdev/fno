@@ -875,7 +875,7 @@ fn context_card(a: &AgentRow, p: &Palette) -> (String, Option<usize>, Div) {
             ));
             if let Some((used, total)) = a.context_tokens {
                 out = out.child(ui::text(
-                    format!("{} / {}", tokens(used), tokens(total)),
+                    format!("{} / {}", ui::count(used), ui::count(total)),
                     Role::Fact,
                     p,
                 ));
@@ -891,19 +891,6 @@ fn context_card(a: &AgentRow, p: &Palette) -> (String, Option<usize>, Div) {
         }
     };
     ("Context".into(), None, body)
-}
-
-/// A token count the way the title bar reads them: 620k, 1M.
-fn tokens(n: u64) -> String {
-    if n >= 1_000_000 && n % 1_000_000 == 0 {
-        format!("{}M", n / 1_000_000)
-    } else if n >= 1_000_000 {
-        format!("{:.1}M", n as f64 / 1_000_000.0)
-    } else if n >= 1_000 {
-        format!("{}k", n / 1_000)
-    } else {
-        n.to_string()
-    }
 }
 
 fn outputs_card(

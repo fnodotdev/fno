@@ -10,8 +10,6 @@ pub(super) fn remote_root(window: &mut Window, cx: &mut Context<Root>) -> Root {
         HashSet::new(),
         GroupBy::Workspaces,
         None,
-        None,
-        None,
         Metrics {
             font: gpui::font("Menlo"),
             font_size: px(13.0),
