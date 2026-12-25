@@ -14,11 +14,15 @@ use inner::Refusal;
 
 /// The settings travel in the environment, so an argument list stays as its
 /// caller wrote it. git older than 2.31 does not read them there.
-const SETTINGS: [(&str, &str); 4] = [
+const SETTINGS: [(&str, &str); 8] = [
     ("core.fsmonitor", "false"),
     ("safe.bareRepository", "explicit"),
     ("diff.ignoreSubmodules", "dirty"),
     ("fetch.recurseSubmodules", "false"),
+    ("diff.submodule", "short"),
+    ("push.recurseSubmodules", "no"),
+    ("status.submoduleSummary", "false"),
+    ("submodule.recurse", "false"),
 ];
 
 /// The variables that name a repository in place of the working directory.
@@ -548,6 +552,21 @@ mod tests {
                 let ours = read(tool(git, &at, &scratch.0, &env), &home);
                 assert_eq!(ours, plain, "-C {folder}: {args:?}");
             }
+        }
+
+        // A person's settings for submodules do not count in any repository.
+        for (key, value) in [
+            ("diff.submodule", "short"),
+            ("push.recurseSubmodules", "no"),
+            ("status.submoduleSummary", "false"),
+            ("submodule.recurse", "false"),
+        ] {
+            let dir = scratch.0.join("outer");
+            let mut set = Command::new("git");
+            set.current_dir(&dir).args(["config", key, "check"]);
+            assert_eq!(read(set, &home).0, Some(0));
+            let get = tool(OsStr::new("git"), &["config", "--get", key], &dir, &env);
+            assert_eq!(read(get, &home), (Some(0), format!("{value}\n")));
         }
 
         // git does not start where an inner repository makes a setting that is

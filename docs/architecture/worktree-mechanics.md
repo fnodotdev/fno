@@ -65,6 +65,17 @@ The projects in `work.workspaces` of your own `~/.fno/config.toml` are known pla
 
 If you delete a linked worktree by hand and put another repository in its place, git's list still names the old one. Then `fno` treats the new one as a repository inside another one. Use another folder name, or remove the old entry from `<project>/.git/worktrees/`.
 
+### Submodules
+
+`fno`'s git works on the repository that you name, and leaves its submodules alone. That holds in every repository, also when your git settings ask for more:
+
+- `push.recurseSubmodules`: a push neither checks nor pushes the commits of a submodule.
+- `submodule.recurse`: a checkout, a merge or a reset leaves the files of a submodule as they are. Run `git submodule update` to bring them up to date.
+- `diff.submodule`: a diff names the two commits of a submodule, and not the changes in it.
+- `status.submoduleSummary`: a status has no summary of submodule commits.
+
+A commit can name a submodule commit that is not on its remote yet. If your settings ask for a check at push, `fno do pr push` prints one line that names the setting. Push the new submodule commit on its own then. Your own `git` commands keep your settings.
+
 ## Branch names
 
 A node's work branches at `<kind>/<node>-<mini-slug>`, for example `feature/x-aaaa-install-channels`. The kind comes from the node row. Type `bug` gives `bugfix/`. Type `chore` or `docs` (or a docs domain) gives `chore/`. Everything else gives `feature/`. The mini-slug is up to 4 words of the node's immutable slug. Words keep only `[a-z0-9]`, and the joined tail caps at 30 chars. The node id stays whole, so the branch maps back. A slug word that parses as a second node id (`fix-dead`, `beef`) drops from the tail. Every scanner then reads exactly the node back.
