@@ -3358,7 +3358,42 @@ pub(crate) fn node_carries_tag(entry: &Value, tag: &str) -> bool {
 /// than release.
 pub(crate) fn pr_bound_entry(cwd: &Path, pr: u64) -> Option<Value> {
     let graph_path = crate::org_board::scope::graph_json_path(cwd);
-    let rows = pr_bound_rows(&graph_path, pr)?;
+    // The version is read before the rows, so a write between the two leaves
+    // an old key and the next call reads again.
+    let version = crate::backlog::api_version(&graph_path).ok();
+    let Some(version) = version.filter(|version| *version > 0) else {
+        return read_pr_bound_entry(cwd, &graph_path, pr);
+    };
+    let key = (graph_path, version, cwd.to_path_buf(), pr);
+    let known = || BOUND_ENTRIES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, _, entry)) = known()
+        .iter()
+        .find(|(held, at, _)| *held == key && at.elapsed() < BOUND_ENTRY_REUSE)
+    {
+        return Some(entry.clone());
+    }
+    // No node can also mean a read that failed, so it is not remembered.
+    let entry = read_pr_bound_entry(cwd, &key.0, pr)?;
+    let mut known = known();
+    known.retain(|(held, at, _)| *held != key && at.elapsed() < BOUND_ENTRY_REUSE);
+    if known.len() >= BOUND_ENTRY_CAP {
+        known.clear();
+    }
+    known.push((key, std::time::Instant::now(), entry.clone()));
+    Some(entry)
+}
+
+/// One pass over a PR asks for its node from five places. The graph version
+/// is in the key. The bound keeps the origin and the aliases current.
+const BOUND_ENTRY_REUSE: std::time::Duration = std::time::Duration::from_secs(5);
+const BOUND_ENTRY_CAP: usize = 16;
+
+type BoundEntryKey = (PathBuf, i64, PathBuf, u64);
+static BOUND_ENTRIES: std::sync::Mutex<Vec<(BoundEntryKey, std::time::Instant, Value)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn read_pr_bound_entry(cwd: &Path, graph_path: &Path, pr: u64) -> Option<Value> {
+    let rows = pr_bound_rows(graph_path, pr)?;
     let here = crate::pr_list::origin_slug(cwd, None).ok();
     // A node filed under the repo's former name carries old-name refs; seed
     // the alias map (one bounded probe per unknown old slug, cached) before

@@ -1315,6 +1315,40 @@ pub fn worktree_space_dir(cwd: &Path) -> PathBuf {
     }
 }
 
+/// The space folders of one repository's linked checkouts, for a caller that
+/// walks them all: the config and the repository are resolved once, not once
+/// per checkout.
+pub(crate) struct LinkedSpaces {
+    admin: PathBuf,
+    spaces: PathBuf,
+}
+
+impl LinkedSpaces {
+    /// None when git discovery is redirected or `cwd` is in no repository.
+    pub(crate) fn of(cwd: &Path) -> Option<Self> {
+        if git_discovery_redirected() {
+            return None;
+        }
+        let root = canonical_repo_root(cwd)?;
+        Some(Self {
+            admin: root.join(".git").join("worktrees"),
+            spaces: space_dir(&root).join("worktrees"),
+        })
+    }
+
+    /// The answer of [`worktree_space_dir`] for `checkout`, or None when its
+    /// `.git` file does not name this repository and that has to answer.
+    pub(crate) fn dir(&self, checkout: &Path) -> Option<PathBuf> {
+        let dot_git = std::fs::read_to_string(checkout.join(".git")).ok()?;
+        let admin = Path::new(dot_git.lines().next()?.strip_prefix("gitdir:")?.trim());
+        if admin.parent()? != self.admin || !admin.join("commondir").is_file() {
+            return None;
+        }
+        let checkout = std::fs::canonicalize(checkout).ok()?;
+        Some(self.spaces.join(checkout.file_name()?))
+    }
+}
+
 /// [`worktree_space_dir`] for best-effort readers, over [`space_dir_opt`]:
 /// `None` when no state root is declared (a hermetic test), the durable
 /// answer everywhere else. A read-only gate skips on `None` instead of
