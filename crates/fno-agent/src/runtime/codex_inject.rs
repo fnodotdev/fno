@@ -2306,6 +2306,9 @@ async fn ask_profile(
             .map_err(|_| NO_SANDBOX_ANSWER)?;
     }
     if crate::codex_profile::reply_is_fenced(&raw) {
+        if let Some(dir) = crate::codex_profile::temp_of_reply(&raw) {
+            crate::codex_profile::renew(&dir).ok();
+        }
         return Ok(());
     }
     let answered = parse_thread_start_response(&raw).is_ok();

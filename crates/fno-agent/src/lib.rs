@@ -1034,8 +1034,9 @@ mod tests {
         // cannot see a cfg(test) lib fn (client_tests); and the plan writer's
         // production mode-preserve on its atomic plan-file replace
         // (plan_doc/codec); the state-root mover's staging dir, private
-        // from its create (state_layout_move); and that copy's test,
-        // which only chmods data files (state_layout).
+        // from its create (state_layout_move); the temp folder of a codex
+        // worker, private from its create too (codex_profile); and the mover's
+        // test, which only chmods data files (state_layout).
         const ALLOWED: &[(&str, usize)] = &[
             ("gate/install_verify.rs", 1),
             ("paths.rs", 1),
@@ -1050,6 +1051,7 @@ mod tests {
             ("sandbox/transcript.rs", 1),
             ("runtime/hook/save_session.rs", 1),
             ("runtime/state_layout_move.rs", 1),
+            ("spawn/codex_profile.rs", 1),
             ("runtime/state_layout.rs", 1),
             // the test-sibling copies of the claims restore and the
             // state_layout chmod helper (package-size test motion)

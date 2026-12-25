@@ -20,7 +20,11 @@ const OPEN: Open = Open {
 
 fn named(table: Value) -> Profile {
     let name = format!("{PREFIX}-1");
-    Profile { name, table }
+    Profile {
+        name,
+        table,
+        temp: None,
+    }
 }
 
 /// Puts a stand-in for codex first on `PATH`. It answers the question about the
@@ -34,7 +38,7 @@ fn codex_stub(dir: &Path, script: &str) -> crate::claims::EnvVarGuard {
 /// The profile of a worker in a folder no entry names.
 fn made(git: &GitDirs, roots: &[&str]) -> Value {
     let roots: Vec<String> = roots.iter().map(|root| root.to_string()).collect();
-    definition_for(git, Path::new("/w"), &roots, OPEN)
+    definition_for(git, Path::new("/w"), &roots, OPEN, None)
 }
 
 fn files(definition: &Value) -> &Map<String, Value> {
@@ -134,6 +138,12 @@ fn a_worker_in_the_main_checkout_keeps_its_index_and_still_cannot_steer_git() {
 /// the entry that protects it.
 #[test]
 fn a_granted_folder_inside_a_git_dir_is_dropped() {
+    // Of the temp folders, a worker writes its own, whatever else it writes.
+    let own = Path::new("/w/state/tmp/a");
+    let wide = definition_for(&linked(), Path::new("/w"), &["/w".into()], OPEN, Some(own));
+    assert_eq!(access(&wide, "/w/state/tmp/a/x"), "write");
+    assert_eq!(access(&wide, "/w/state/tmp/b"), "read");
+    assert_eq!(access(&wide, "/w/x"), "write");
     let named = [
         "/r/.git/hooks",
         "/r/.git",
@@ -395,6 +405,8 @@ fn a_recorded_grant_never_widens_a_saved_threads_profile() {
 /// Every argv lane, as its own builder returns it with the profile in force.
 #[test]
 fn every_bounded_argv_lane_carries_the_profile_and_no_older_setting() {
+    let state = tempfile::tempdir().unwrap();
+    let _agents = crate::AgentsHomeEnvGuard::set(&state.path().join("agents"));
     let _guard = crate::path_test_guard();
     let repo = tempfile::tempdir().unwrap();
     let cwd = repo.path();
@@ -450,6 +462,17 @@ fn every_bounded_argv_lane_carries_the_profile_and_no_older_setting() {
         assert!(flags
             .iter()
             .any(|token| *token == "shell_environment_policy.set.GIT_CONFIG_COUNT=\"2\""));
+        // The temp folder is the one that codex's reply leads to, and it ends
+        // with the command.
+        let name = |token: &&String| Some(token.strip_prefix("default_permissions=")?.to_string());
+        let name: Value = serde_json::from_str(&flags.iter().find_map(name).unwrap()).unwrap();
+        let reply = json!({"result": {"activePermissionProfile": {"id": name}}}).to_string();
+        let temp = temp_of_reply(&reply).unwrap();
+        let set = format!("shell_environment_policy.set.TMPDIR={}", json!(temp));
+        assert_eq!(flags.iter().any(|token| **token == set), has_room(&temp));
+        assert_eq!(temp.is_dir(), has_room(&temp));
+        drop(TempOf(&fenced));
+        assert!(!temp.exists());
         for old in ["--sandbox", "--add-dir"] {
             assert!(
                 !flags.iter().any(|token| *token == old),
@@ -506,7 +529,10 @@ fn a_config_key_cannot_drop_the_profile_of_a_bounded_flag() {
 
 #[test]
 fn a_request_cannot_replace_the_profile_with_its_own_config() {
-    let profile = named(made(&linked(), &[]));
+    let state = tempfile::tempdir().unwrap();
+    let temp = state.path().join("tmp/a");
+    let mut profile = named(made(&linked(), &[]));
+    profile.temp = Some(temp.clone());
     let mut params = json!({
         "cwd": "/w",
         "sandbox": "workspace-write",
@@ -522,6 +548,9 @@ fn a_request_cannot_replace_the_profile_with_its_own_config() {
     fence_params(&mut params, &profile);
     let mut env = Map::from_iter([("MINE".to_string(), json!("1"))]);
     env.extend(GIT_SETTINGS.map(|(name, value)| (name.to_string(), json!(value))));
+    env.insert("TMPDIR".into(), json!(temp));
+    env.insert("TMPPREFIX".into(), json!(temp.join("zsh")));
+    assert!(temp.is_dir());
     assert_eq!(
         params,
         json!({
@@ -537,19 +566,35 @@ fn a_request_cannot_replace_the_profile_with_its_own_config() {
     );
 
     // No config can name the next profile, and a saved thread takes a new one.
-    let next = Profile::new(json!({})).unwrap();
-    assert_ne!(next.name, Profile::new(json!({})).unwrap().name);
+    let next = Profile::new(true, |_| json!({})).unwrap();
+    assert_ne!(next.name, Profile::new(true, |_| json!({})).unwrap().name);
     let saved = Value::Object(resume_config(&next));
     assert_eq!(saved.get("default_permissions"), Some(&json!(next.name)));
+
+    // A link in the place of the temp folder leaves what it leads to alone.
+    std::fs::remove_dir(&temp).unwrap();
+    std::os::unix::fs::symlink(state.path(), &temp).unwrap();
+    let modified = || state.path().metadata().unwrap().modified().unwrap();
+    let before = modified();
+    assert!(renew(&temp).is_err());
+    assert_eq!(modified(), before);
 }
 
 #[test]
 fn only_a_reply_that_names_the_profile_counts_as_fenced() {
     let named = |id: Value| json!({"id": 1, "result": {"activePermissionProfile": id}}).to_string();
     assert!(reply_is_fenced(&named(
-        json!({"id": Profile::new(json!({})).unwrap().name, "extends": null})
+        json!({"id": Profile::new(true, |_| json!({})).unwrap().name, "extends": null})
     )));
     assert!(reply_is_fenced(&named(json!({"id": "fno-bounded"}))));
+    // Such a name leads to no temp folder, and so does a path in it.
+    for id in [
+        "fno-bounded",
+        "fno-bounded-1",
+        "fno-bounded-../../../agents",
+    ] {
+        assert_eq!(temp_of_reply(&named(json!({"id": id}))), None);
+    }
     assert!(!reply_is_fenced(&named(json!({"id": "fno-boundedly"}))));
     assert!(!reply_is_fenced(&named(json!({"id": ":workspace"}))));
     assert!(!reply_is_fenced(&named(Value::Null)));

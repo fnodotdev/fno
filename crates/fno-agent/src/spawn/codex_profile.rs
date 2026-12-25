@@ -31,14 +31,99 @@ pub(crate) const ASK_LIMIT: std::time::Duration = std::time::Duration::from_secs
 pub(crate) struct Profile {
     pub(crate) name: String,
     pub(crate) table: Value,
+    /// The worker's own temp folder, where [`takes_own_temp`] allows one.
+    temp: Option<PathBuf>,
 }
 
 impl Profile {
-    fn new(table: Value) -> Option<Self> {
+    /// `table` gets the temp folder to write an entry for.
+    fn new(own_temp: bool, table: impl FnOnce(Option<&Path>) -> Value) -> Option<Self> {
         let mut random = [0u8; 8];
         getrandom::fill(&mut random).ok()?;
         let name = format!("{PREFIX}-{:016x}", u64::from_ne_bytes(random));
-        Some(Self { name, table })
+        let temp = own_temp.then(|| temp_folder(&name)).flatten();
+        Some(Self {
+            table: table(temp.as_deref()),
+            name,
+            temp,
+        })
+    }
+
+    /// The environment that goes with the profile. It makes the temp folder, so
+    /// only a caller that sends the profile asks for it.
+    fn env(&self) -> Vec<(&'static str, String)> {
+        let mut env = GIT_SETTINGS
+            .map(|(name, value)| (name, value.to_string()))
+            .to_vec();
+        if let Some(dir) = self.temp.as_deref().filter(|dir| renew(dir).is_ok()) {
+            env.push(("TMPDIR", dir.to_string_lossy().into_owned()));
+            // zsh keeps its here-documents in /tmp unless it is told.
+            env.push(("TMPPREFIX", dir.join("zsh").to_string_lossy().into_owned()));
+        }
+        env
+    }
+}
+
+/// The temp folder that goes with the profile `name`. codex names the profile
+/// in each reply, so the folder of a running thread is found from there. Only a
+/// name that [`Profile::new`] made has one.
+fn temp_folder(name: &str) -> Option<PathBuf> {
+    let id = name.strip_prefix(PREFIX)?.strip_prefix('-')?;
+    let is_ours = id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let home = crate::paths::AgentsHome::from_env_opt()?;
+    let folders = crate::state_layout_home::worker_temps_dir(home.root().parent()?);
+    let folders = crate::paths::resolve_loose(&folders);
+    is_ours.then(|| folders.join(id))
+}
+
+/// Whether a tool can make its socket in `dir`. macOS takes 103 bytes for the
+/// whole path, and `tsx` adds the longest name of the common tools.
+fn has_room(dir: &Path) -> bool {
+    dir.as_os_str().len() + "/tsx-4294967295/99999.pipe".len() <= 103
+}
+
+/// Whether a worker in `cwd` gets a temp folder of its own. A graph with a very
+/// long path has fno's socket in the shared temp folder, and a worker with
+/// another one would not find it.
+fn takes_own_temp(cwd: &Path) -> bool {
+    let graph = crate::backlog::settings::graph_path_at(Some(cwd));
+    let socket = crate::graph_keeper::store_socket_for(&graph);
+    let longest = temp_folder(&format!("{PREFIX}-{}", "0".repeat(16)));
+    socket.parent() == graph.parent() && longest.is_none_or(|dir| has_room(&dir))
+}
+
+/// Make the temp folder when it is not there, and mark it as used now. A link in
+/// its place is refused.
+pub(crate) fn renew(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(dir)?
+        .set_modified(std::time::SystemTime::now())
+}
+
+/// The temp folder of the thread that a start or resume reply describes.
+pub(crate) fn temp_of_reply(raw: &str) -> Option<PathBuf> {
+    temp_folder(&active_profile(raw)?.id)
+}
+
+/// Removes the temp folder of a headless worker when its command ended.
+pub(crate) struct TempOf<'a>(pub(crate) &'a [String]);
+
+impl Drop for TempOf<'_> {
+    fn drop(&mut self) {
+        let mut names = self
+            .0
+            .iter()
+            .filter_map(|token| token.strip_prefix("default_permissions="));
+        if let Some(dir) = names.find_map(|name| temp_folder(name.trim_matches('"'))) {
+            std::fs::remove_dir_all(dir).ok();
+        }
     }
 }
 
@@ -177,6 +262,12 @@ pub(crate) fn repo_notes(cwd: &Path) -> Vec<String> {
     }
     if shared.is_some_and(|dir| dir.join("reftable").is_dir()) {
         lost.push("this repo stores refs as reftable: a bounded codex worker cannot commit in it");
+    }
+    if !takes_own_temp(cwd) {
+        lost.push(
+            "the path of fno's state folder is too long for a temp folder of the worker's own: a \
+             bounded codex worker uses the shared one",
+        );
     }
     lost.into_iter().map(String::from).collect()
 }
@@ -454,7 +545,9 @@ pub(crate) fn definition(cwd: &Path, roots: &[String], open: Open) -> Option<Pro
         .collect();
     let roots = crate::spawn_seam::narrow_roots_at(cwd, &roots);
     let cwd = crate::paths::resolve_loose(cwd);
-    Profile::new(definition_for(&git, &cwd, &roots, open))
+    Profile::new(takes_own_temp(&cwd), |temp| {
+        definition_for(&git, &cwd, &roots, open, temp)
+    })
 }
 
 /// The roots of a saved thread's profile: what a worker in `cwd` is granted
@@ -486,7 +579,13 @@ fn common_roots(today: &[String], recorded: &[String], typed: &[String]) -> Vec<
     out
 }
 
-fn definition_for(git: &GitDirs, cwd: &Path, roots: &[String], open: Open) -> Value {
+fn definition_for(
+    git: &GitDirs,
+    cwd: &Path,
+    roots: &[String],
+    open: Open,
+    temp: Option<&Path>,
+) -> Value {
     let mut files = Map::from_iter([(":root".to_string(), json!("read"))]);
     for (path, is_open) in [(":tmpdir", open.tmpdir), (":slash_tmp", open.slash_tmp)] {
         if is_open {
@@ -538,6 +637,10 @@ fn definition_for(git: &GitDirs, cwd: &Path, roots: &[String], open: Open) -> Va
     for path in &git.config {
         files.insert(path.to_string_lossy().into_owned(), json!("read"));
     }
+    if let Some((own, all)) = temp.and_then(|own| Some((own, own.parent()?))) {
+        files.insert(all.to_string_lossy().into_owned(), json!("read"));
+        files.insert(own.to_string_lossy().into_owned(), json!("write"));
+    }
     files.insert(
         ":workspace_roots".into(),
         json!({".": "write", ".git": "read"}),
@@ -578,7 +681,7 @@ fn add_profile(config: &mut Map<String, Value>, profile: &Profile) {
     let table = json!({profile.name.as_str(): profile.table});
     config.insert("permissions".to_string(), table);
     let set = format!("{SHELL_ENV}.set");
-    for (name, value) in GIT_SETTINGS {
+    for (name, value) in profile.env() {
         // codex applies a table and a dotted key for the same table in no
         // fixed order, so a table that is there takes the names itself.
         let table = if config.get(&set).is_some_and(Value::is_object) {
@@ -625,6 +728,10 @@ fn remote_resume_thread(argv: &[String]) -> Option<&str> {
 /// Whether a start or resume reply names the profile as the active one. The name
 /// is enough: a worker cannot write the config that could define it otherwise.
 pub(crate) fn reply_is_fenced(raw: &str) -> bool {
+    active_profile(raw).is_some_and(|profile| profile.is_ours())
+}
+
+fn active_profile(raw: &str) -> Option<Named> {
     #[derive(serde::Deserialize)]
     struct Reply {
         result: Active,
@@ -637,7 +744,6 @@ pub(crate) fn reply_is_fenced(raw: &str) -> bool {
     serde_json::from_str::<Reply>(raw)
         .ok()
         .and_then(|reply| reply.result.profile)
-        .is_some_and(|profile| profile.is_ours())
 }
 
 /// Whether `frame` tells that thread `thread_id` no longer has the profile, or
@@ -687,7 +793,8 @@ fn is_sandbox_key(key: &str) -> bool {
 
 /// The `-c` tokens that carry the profile on an argv lane.
 pub(crate) fn argv_tokens(profile: &Profile) -> Vec<String> {
-    let env = GIT_SETTINGS.map(|(name, value)| format!("{SHELL_ENV}.set.{name}={}", json!(value)));
+    let env = profile.env().into_iter();
+    let env = env.map(|(name, value)| format!("{SHELL_ENV}.set.{name}={}", json!(value)));
     [
         format!("default_permissions={}", json!(profile.name)),
         definition_token(profile),

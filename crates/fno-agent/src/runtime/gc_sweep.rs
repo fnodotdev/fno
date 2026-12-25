@@ -350,6 +350,7 @@ pub struct StateFilesReapSummary {
     pub eval_projects: StateReapFamilySummary,
     pub pr_status_cache: StateReapFamilySummary,
     pub claim_tmp: StateReapFamilySummary,
+    pub worker_temps: StateReapFamilySummary,
     pub totals: StateReapTotals,
     pub applied: bool,
     pub dry_run: bool,
@@ -367,6 +368,7 @@ impl Default for StateFilesReapSummary {
             eval_projects: StateReapFamilySummary::default(),
             pr_status_cache: StateReapFamilySummary::default(),
             claim_tmp: StateReapFamilySummary::default(),
+            worker_temps: StateReapFamilySummary::default(),
             totals: StateReapTotals::default(),
             applied: false,
             dry_run: true,
@@ -4037,7 +4039,9 @@ fn reap_mtime_family(
 /// a pinned claude eval worker wrote. An aged dir is a transcript of a run
 /// that ended; a bare file at the root is not a transcript dir, so the
 /// family never touches one. Same window as the locks (`locks_retain_days`).
-fn reap_eval_projects_family(
+/// The temp folders of bounded codex workers are whole dirs too, and each turn
+/// that fno starts renews the one of its worker.
+fn reap_dirs_family(
     shared_root: &std::path::Path,
     dir: &std::path::Path,
     retain_days: u64,
@@ -4352,7 +4356,7 @@ fn reap_lock_family(
 /// missing every consumer.
 pub fn state_reap_families(
     summary: &StateFilesReapSummary,
-) -> [(&'static str, &StateReapFamilySummary); 8] {
+) -> [(&'static str, &StateReapFamilySummary); 9] {
     let StateFilesReapSummary {
         expired_claims,
         plan_locks,
@@ -4362,6 +4366,7 @@ pub fn state_reap_families(
         eval_projects,
         pr_status_cache,
         claim_tmp,
+        worker_temps,
         totals: _,
         applied: _,
         dry_run: _,
@@ -4376,6 +4381,7 @@ pub fn state_reap_families(
         ("eval_projects", eval_projects),
         ("pr_status_cache", pr_status_cache),
         ("claim_tmp", claim_tmp),
+        ("worker_temps", worker_temps),
     ]
 }
 
@@ -4431,6 +4437,40 @@ fn eval_projects_dirs(state_root: &std::path::Path) -> Vec<PathBuf> {
         dirs.push(evals.join("claude-config").join("projects"));
     }
     dirs
+}
+
+/// The rows of the PR status cache, each kind's own folder, and their locks.
+fn reap_pr_status_family(
+    roots: &StateReapRoots,
+    config: &crate::agents_config::StateReapConfig,
+    apply: bool,
+    family: &mut StateReapFamilySummary,
+) {
+    reap_pr_status_rows(
+        &roots.state_root,
+        &roots.pr_status_dir,
+        config.pr_status_cache_retain_days,
+        apply,
+        family,
+    );
+    for kind in crate::pr_status::memo::KINDS {
+        reap_pr_status_rows(
+            &roots.state_root,
+            &roots.pr_status_dir.join(kind),
+            config.pr_status_cache_retain_days,
+            apply,
+            family,
+        );
+    }
+    reap_lock_family(
+        &roots.state_root,
+        &roots.pr_status_dir,
+        config.locks_retain_days,
+        &is_lock_extension,
+        apply,
+        family,
+        &|_| {},
+    );
 }
 
 fn reap_state_files_with_roots(
@@ -4512,7 +4552,7 @@ fn reap_state_files_with_roots(
     // Eval claude-config projects: one family over the legacy dir while it
     // exists plus the layout answer, whole dirs past locks_retain_days.
     for dir in &roots.eval_projects_dirs {
-        reap_eval_projects_family(
+        reap_dirs_family(
             &roots.state_root,
             dir,
             config.locks_retain_days,
@@ -4520,31 +4560,14 @@ fn reap_state_files_with_roots(
             &mut summary.eval_projects,
         );
     }
-    reap_pr_status_rows(
-        &roots.state_root,
-        &roots.pr_status_dir,
-        config.pr_status_cache_retain_days,
-        apply,
-        &mut summary.pr_status_cache,
-    );
-    for kind in crate::pr_status::memo::KINDS {
-        reap_pr_status_rows(
-            &roots.state_root,
-            &roots.pr_status_dir.join(kind),
-            config.pr_status_cache_retain_days,
-            apply,
-            &mut summary.pr_status_cache,
-        );
-    }
-    reap_lock_family(
-        &roots.state_root,
-        &roots.pr_status_dir,
+    reap_dirs_family(
+        &roots.agents_root,
+        &crate::state_layout_home::worker_temps_dir(&roots.agents_root),
         config.locks_retain_days,
-        &is_lock_extension,
         apply,
-        &mut summary.pr_status_cache,
-        &|_| {},
+        &mut summary.worker_temps,
     );
+    reap_pr_status_family(&roots, &config, apply, &mut summary.pr_status_cache);
     summary.totals = state_reap_totals(&summary);
     summary
 }
