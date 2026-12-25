@@ -170,6 +170,41 @@ pub(crate) fn resolve<T>(cwd: &Path, extract: impl Fn(&toml::Table) -> Option<T>
     None
 }
 
+/// `resolve`, but for a merge-deciding review leaf: `cwd`'s own
+/// `.fno/config.toml` is skipped, never consulted, even when it sets `key`.
+/// Only the main checkout (`crate::paths::main_checkout_config_path`, the
+/// same path `resolve_review_inputs` reads these leaves from) and the
+/// global file count. When `cwd` carries a real file of its own and sets
+/// `key`, that is named on stderr once per process rather than applied.
+pub(crate) fn resolve_main_checkout_only<T>(
+    cwd: &Path,
+    key: &str,
+    extract: impl Fn(&toml::Table) -> Option<T>,
+) -> Option<T> {
+    let cwd_local_path = cwd.join(".fno/config.toml");
+    let scope_path = crate::paths::main_checkout_config_path(cwd);
+    if scope_path != cwd_local_path {
+        if let Some(table) = parsed_config(&cwd_local_path) {
+            if extract(&table).is_some() {
+                crate::paths::warn_main_checkout_only_once(key, &cwd_local_path, &scope_path);
+            }
+        }
+    }
+    if let Some(table) = parsed_config(&scope_path) {
+        if let Some(v) = extract(&table) {
+            return Some(v);
+        }
+    }
+    if let Some(g) = global_config_path() {
+        if let Some(table) = parsed_config(&g) {
+            if let Some(v) = extract(&table) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
 static PARSED_CONFIGS: crate::stamp_cache::StampCache<Option<std::sync::Arc<toml::Table>>> =
     crate::stamp_cache::StampCache::new();
 
@@ -1426,7 +1461,8 @@ final-head code review. {FLOOR_REMEDY}"
     };
 
     // Explicit leaf wins, mirroring `resolve_review_posture`'s first arm.
-    let explicit_posture: Option<String> = resolve(cwd, |t| {
+    // Main-checkout-only: a worktree's own file may never move this floor.
+    let explicit_posture: Option<String> = resolve_main_checkout_only(cwd, "review.posture", |t| {
         t.get("review")?
             .as_table()?
             .get("posture")
@@ -1443,15 +1479,16 @@ final-head code review. {FLOOR_REMEDY}"
         return None;
     }
 
-    let self_review_required: Option<bool> = resolve(cwd, |t| {
-        t.get("review")?
-            .as_table()?
-            .get("self_review_required")
-            .and_then(|v| v.as_bool())
-    });
+    let self_review_required: Option<bool> =
+        resolve_main_checkout_only(cwd, "review.self_review_required", |t| {
+            t.get("review")?
+                .as_table()?
+                .get("self_review_required")
+                .and_then(|v| v.as_bool())
+        });
     let floor_off = self_review_required == Some(false);
 
-    let github_named: Option<bool> = resolve(cwd, |t| {
+    let github_named: Option<bool> = resolve_main_checkout_only(cwd, "review.github_apps", |t| {
         t.get("review")?
             .as_table()?
             .get("github_apps")
@@ -1461,7 +1498,7 @@ final-head code review. {FLOOR_REMEDY}"
     let github = github_named.unwrap_or(false);
     let declared_none = github_named == Some(false);
 
-    let peers: Option<bool> = resolve(cwd, |t| {
+    let peers: Option<bool> = resolve_main_checkout_only(cwd, "review.peers", |t| {
         t.get("review")?
             .as_table()?
             .get("peers")
@@ -1565,9 +1602,11 @@ pub fn visual_paint_paths(cwd: &Path) -> Vec<String> {
 /// Finalize reads this list only to decide whether it may arm GitHub's native
 /// auto-merge. Missing or malformed configuration resolves to an empty list;
 /// an explicit empty list remains a real project-level override and masks any
-/// lower-precedence global list.
+/// lower-precedence global list. Main-checkout-only, like the posture floor
+/// above: a worktree's own file may never move this.
 pub fn review_optional_apps(cwd: &Path) -> Vec<String> {
-    resolve(cwd, table_review_optional_apps).unwrap_or_default()
+    resolve_main_checkout_only(cwd, "review.optional_apps", table_review_optional_apps)
+        .unwrap_or_default()
 }
 
 /// The `config.auto_merge.*` block, the knobs that shape the `gh pr merge`
