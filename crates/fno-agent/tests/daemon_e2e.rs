@@ -7,7 +7,7 @@
 
 // Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
 #![allow(clippy::disallowed_methods)]
-use fno_agent::client::{call, ensure_daemon, ClientError};
+use fno_agent::client::{blocking_ask, call, ensure_daemon, ClientError};
 use fno_agent::paths::AgentsHome;
 use fno_agent::protocol::{ErrorCode, Request};
 use fno_agent::state;
@@ -410,8 +410,33 @@ async fn client_declines_to_spawn_while_the_singleton_lock_is_held() {
         !marker.exists(),
         "a held lock must stop the client forking a competitor for it"
     );
-
     drop(lock);
+
+    // The same when the system closes the main socket to the client, as a
+    // sandbox does. The daemon's second socket answers its short list then,
+    // and the client is told when nobody answers there either.
+    let status = Request::new(1, "agent.status", json!({}));
+    let daemon = start_daemon(&home);
+    let closed = std::fs::Permissions::from_mode(0o000);
+    std::fs::set_permissions(home.supervisor_sock(), closed).expect("close the main socket");
+    let answer = call(&home, &fake, &status).await.expect("status answers");
+    assert!(answer.result().is_some(), "{answer:?}");
+    let handles = json!({"handles": []});
+    let truth = blocking_ask(&home, "agent.truth", handles, Duration::from_secs(10));
+    assert!(truth.expect("truth answers").result().is_some());
+    let spawn = Request::new(2, "agent.spawn", json!({"name": "one"}));
+    let answer = call(&home, &fake, &spawn).await.expect("spawn is answered");
+    let code = answer.error().map(|e| e.code);
+    assert_eq!(code, Some(ErrorCode::InvalidStatus), "{answer:?}");
+    drop(daemon);
+    match call(&home, &fake, &status).await {
+        Err(ClientError::Io(e)) => assert!(e.to_string().contains("does not answer"), "{e}"),
+        other => panic!("nobody listens, got {other:?}"),
+    }
+    assert!(
+        !marker.exists(),
+        "a closed socket is no reason to start one"
+    );
     std::fs::remove_dir_all(home.root()).ok();
 }
 
