@@ -619,6 +619,6 @@ When the head of the PR on GitHub is the reviewed head, the read compares the wh
 
 For a repository on GitHub, the diff comes from fno's own git store, `trust/objects.git` under the state root. fno copies the commits, folders and files of the range into that store and reads the diff there. If an object does not match its name, the read stops and says so, and no receipt is recorded. A worker that cannot write the store gets the diff from the daemon. Other repositories are read in place.
 
-Coverage uses the same store. If the local repository says that an earlier review still covers a head, fno asks the store the same question, with the base branch as GitHub has it. The store's answer counts. fno remembers it for that base and head, so a later `fno do pr status` reads one file and starts no git for it. With no answer the head reads as not measured.
+Coverage uses the same store. The local repository can say that an earlier review still covers a head. fno then asks the store the same question, with the base branch as GitHub has it, and the store's answer counts. fno remembers it for that base and head, so a later `fno do pr status` reads one file and starts no git for it. With no answer the head reads as not measured.
 
 The attestation record measures from the same base. `emit-attestation.sh` asks `fno do review read --base`, and a receipt for the head answers that with no network read. The local `origin/HEAD` cannot select the base of the record either. A clone made from another checkout points that ref at the branch the checkout was on.

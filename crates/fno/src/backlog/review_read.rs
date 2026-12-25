@@ -51,7 +51,7 @@ pub(crate) struct Claim<'a> {
 pub(crate) enum ScopeError {
     Git(&'static str),
     /// fno's own store could not give the diff.
-    Store(String),
+    Store(fno_agent::trust_coverage::NotRead),
     Journal(String),
     /// The range holds other files than the PR does on GitHub.
     Files {

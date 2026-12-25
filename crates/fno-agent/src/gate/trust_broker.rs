@@ -140,9 +140,8 @@ impl Ask {
     }
 
     /// What the daemon read in its store.
-    pub(crate) fn read_known(&self) -> Result<Known, String> {
-        let answer = self.send().map_err(|error| error.to_string())?;
-        answer.known.ok_or_else(|| AskError::Unreadable.to_string())
+    pub(crate) fn read_known(&self) -> Result<Known, AskError> {
+        self.send()?.known.ok_or(AskError::Unreadable)
     }
 
     /// The bytes of the diff the daemon served and recorded a receipt for.

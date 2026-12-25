@@ -198,7 +198,10 @@ impl Question {
                 Known::Review(measure(&read, &base, at, &self.head, *cap))
             }
         };
-        // An answer that is not kept is asked again.
+        // A failed read is stale too, so that answer is asked again.
+        if known == Known::Review(Freshness::Stale) {
+            return Ok(known);
+        }
         let kept = serde_json::to_string(&known).unwrap_or_default();
         crate::spawn::accounts::state::write_atomic(&self.memory(root), &kept).ok();
         Ok(known)
