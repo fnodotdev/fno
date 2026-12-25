@@ -137,3 +137,32 @@ fn a_codex_thread_row_comes_from_its_approval_record_and_never_from_its_viewer_p
         Some(&json!(["accept", "cancel"]))
     );
 }
+
+#[test]
+fn entered_and_exited_workers_are_symmetric_set_differences() {
+    let previous = json!({"rows": [{"holder": "a"}, {"holder": "b"}]});
+    let current = json!({"rows": [{"holder": "b"}, {"holder": "c"}]});
+    // b stayed parked both beats: present on neither side.
+    assert_eq!(
+        entered_workers(Some(&current), Some(&previous)),
+        vec!["c".to_string()]
+    );
+    assert_eq!(
+        exited_workers(Some(&current), Some(&previous)),
+        vec!["a".to_string()]
+    );
+    // No previous beat: everything parked now reads as entered, nothing as
+    // exited (there is no prior row to have left).
+    assert_eq!(
+        entered_workers(Some(&current), None),
+        vec!["b".to_string(), "c".to_string()]
+    );
+    assert!(exited_workers(Some(&current), None).is_empty());
+    // The prompt answered with nothing new parked: everyone from the
+    // previous beat exits, nobody enters.
+    assert!(entered_workers(None, Some(&previous)).is_empty());
+    assert_eq!(
+        exited_workers(None, Some(&previous)),
+        vec!["a".to_string(), "b".to_string()]
+    );
+}

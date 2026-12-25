@@ -187,6 +187,86 @@ fn python_parses_the_rust_line_key_for_key() {
     std::fs::remove_dir_all(&f.root).ok();
 }
 
+#[test]
+fn leads_scope_resolves_to_only_the_role_level_row() {
+    // x-97ab: a prompt-parked announce must reach the lead, never a plain
+    // worker with no part in the prompt.
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let f = fixture("leads-scope");
+    let rows = vec![
+        agent_row(
+            "lead",
+            "11112222-3333-4444-5555-666677778888",
+            json!({"role_level": "lead"}),
+        ),
+        agent_row("worker", "99990000-1111-2222-3333-444455556666", json!({})),
+    ];
+    let (code, id) = send_via(&f.paths, &send_flags("leads"), "waiting on x", &rows);
+    assert_eq!(code, 0, "{id}");
+    let bus = read_bus_segments(&f.paths.bus_live);
+    let audience = bus[0]
+        .get("meta")
+        .and_then(|m| m.get("audience"))
+        .and_then(Value::as_array)
+        .unwrap();
+    assert_eq!(audience.len(), 1, "only the lead row: {audience:?}");
+    std::fs::remove_dir_all(&f.root).ok();
+}
+
+#[test]
+fn a_same_subject_and_scope_resend_withdraws_the_standing_row() {
+    // x-97ab: the withdrawal a prompt's exit sends is just a same-subject,
+    // same-scope resend; the stale entry must stop standing once it lands.
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let f = fixture("withdraw");
+    let rows = vec![agent_row(
+        "lead",
+        "11112222-3333-4444-5555-666677778888",
+        json!({"role_level": "lead"}),
+    )];
+    write_registry(&f.paths, &rows);
+    let flags: Vec<String> = vec![
+        "--scope".into(),
+        "leads".into(),
+        "--subject".into(),
+        "waiting on approval: worker".into(),
+        "--from".into(),
+        "fno/prompt-parked".into(),
+        "--sender-kind".into(),
+        "operator".into(),
+    ];
+    let parsed = parse_send_args(&flags).unwrap();
+    let entry = send_announcement(
+        &parsed,
+        "WAITING ON APPROVAL: worker",
+        &f.paths,
+        Some(&HashMap::new()),
+    )
+    .expect("entry send");
+    let withdraw = send_announcement(
+        &parsed,
+        "worker answered the prompt; the notice above is withdrawn.",
+        &f.paths,
+        Some(&HashMap::new()),
+    )
+    .expect("withdraw send");
+    assert_eq!(
+        withdraw.superseded,
+        vec![entry.id.clone()],
+        "the resend must supersede the entry by subject+scope"
+    );
+    let bus = read_bus_segments(&f.paths.bus_live);
+    let now = chrono::Utc::now();
+    let (standing, _) = standing_announcements(&bus, now);
+    assert_eq!(
+        standing.len(),
+        1,
+        "only the withdrawal stands: {standing:?}"
+    );
+    assert_eq!(row_str(standing[0], "id"), Some(withdraw.id.as_str()));
+    std::fs::remove_dir_all(&f.root).ok();
+}
+
 /// The lock spans load through save, so threads that race on one cursor
 /// keep every insert. Without the lock, the barrier plus the in-closure
 /// sleep put every thread's load before any thread's save and the last

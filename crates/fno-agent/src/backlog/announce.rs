@@ -684,13 +684,20 @@ fn send_announcement_in(
     })
 }
 
-/// One urgent `all`-scope announcement from an in-crate operator door (the
-/// test hold). Same line, rate limit and supersede as `announce send`.
-pub(crate) fn announce_all(from: &str, subject: &str, body: &str) -> Result<String, String> {
+/// One urgent announcement, scoped as the caller names, from an in-crate
+/// operator door. Same line, rate limit and supersede as `announce send`: a
+/// later call with the same `scope` and `subject` supersedes the standing
+/// row, which is how a caller withdraws one (x-97ab).
+pub(crate) fn announce_scope(
+    from: &str,
+    scope: &str,
+    subject: &str,
+    body: &str,
+) -> Result<String, String> {
     let paths = AnnouncePaths::from_env_opt().ok_or("no agents home")?;
     fence_test_bus(&paths.bus_live)?;
     let args = SendArgs {
-        scope: "all".into(),
+        scope: scope.into(),
         subject: subject.into(),
         expires_raw: DEFAULT_EXPIRES.into(),
         urgent: true,
@@ -702,6 +709,12 @@ pub(crate) fn announce_all(from: &str, subject: &str, body: &str) -> Result<Stri
     send_announcement(&args, body, &paths, None)
         .map(|receipt| receipt.id)
         .map_err(|(_, message)| message)
+}
+
+/// One urgent `all`-scope announcement (the test hold, succession, incident
+/// claim). Thin wrapper over [`announce_scope`].
+pub(crate) fn announce_all(from: &str, subject: &str, body: &str) -> Result<String, String> {
+    announce_scope(from, "all", subject, body)
 }
 
 /// A test build must never mail the live fleet: the bus has to sit under the

@@ -26,6 +26,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// `fno/` prefix is what marks the row system in the read model.
 const ANNOUNCE_FROM: &str = "fno/prompt-parked";
 
+/// The lead's own check-in already carries the live row to the user; a
+/// worker with no part in the prompt never gets paged (x-97ab).
+const ANNOUNCE_SCOPE: &str = "leads";
+
 /// One worker parked on a prompt.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ParkedRow {
@@ -328,17 +332,33 @@ fn entered_workers(current: Option<&Value>, previous: Option<&Value>) -> Vec<Str
     entered
 }
 
-/// Announce to the bell every worker that ENTERED a prompt this beat (present
-/// now, absent from the previous beat's rows). Best-effort: a failed announce
-/// prints to stderr and never fails the beat; the check-in lines stay the
-/// live truth either way. Announcements expire on their own, so an answered
-/// prompt needs no clear send.
-pub(super) fn announce_entries(data: &Map<String, Value>, previous_data: Option<&Value>) {
-    let entered = entered_workers(
-        data.get("prompt_parked"),
-        previous_data.and_then(|p| p.get("prompt_parked")),
-    );
-    if entered.is_empty() {
+/// The workers parked in the previous beat that are NOT parked now (the
+/// prompt was answered, or the worker left). Pure, symmetric to
+/// [`entered_workers`], so the exit-detection a withdrawal needs is testable
+/// without a bus.
+fn exited_workers(current: Option<&Value>, previous: Option<&Value>) -> Vec<String> {
+    let now = parked_workers(current);
+    let before = parked_workers(previous);
+    let mut exited: Vec<String> = before.difference(&now).cloned().collect();
+    exited.sort();
+    exited
+}
+
+/// Announce to the lead every worker that ENTERED a prompt this beat
+/// (present now, absent from the previous beat's rows), and withdraw the
+/// notice for every worker that EXITED one (the prompt was answered).
+/// Best-effort: a failed announce prints to stderr and never fails the beat;
+/// the check-in lines stay the live truth either way. The withdrawal is a
+/// same-subject, same-scope send: [`crate::announce::announce_scope`]
+/// supersedes the prior standing row by subject+scope, so a session that
+/// reads at the NEXT beat after the prompt is answered never sees the stale
+/// notice, instead of relying on the notice's own expiry alone (x-97ab).
+pub(super) fn announce_transitions(data: &Map<String, Value>, previous_data: Option<&Value>) {
+    let current = data.get("prompt_parked");
+    let previous = previous_data.and_then(|p| p.get("prompt_parked"));
+    let entered = entered_workers(current, previous);
+    let exited = exited_workers(current, previous);
+    if entered.is_empty() && exited.is_empty() {
         return;
     }
     let rows = data
@@ -355,8 +375,19 @@ pub(super) fn announce_entries(data: &Map<String, Value>, previous_data: Option<
         }
         let line = row.get("line").and_then(Value::as_str).unwrap_or(holder);
         let subject = format!("waiting on approval: {holder}");
-        if let Err(e) = crate::announce::announce_all(ANNOUNCE_FROM, &subject, line) {
+        if let Err(e) =
+            crate::announce::announce_scope(ANNOUNCE_FROM, ANNOUNCE_SCOPE, &subject, line)
+        {
             eprintln!("fno-agent lead-checkin: prompt-parked announce failed: {e}");
+        }
+    }
+    for holder in &exited {
+        let subject = format!("waiting on approval: {holder}");
+        let body = format!("{holder} answered the prompt; the notice above is withdrawn.");
+        if let Err(e) =
+            crate::announce::announce_scope(ANNOUNCE_FROM, ANNOUNCE_SCOPE, &subject, &body)
+        {
+            eprintln!("fno-agent lead-checkin: prompt-parked withdraw failed: {e}");
         }
     }
 }
