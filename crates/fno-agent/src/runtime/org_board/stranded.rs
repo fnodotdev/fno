@@ -197,7 +197,7 @@ pub(crate) fn read_stranded_trees(
     spent_err: &str,
 ) -> SourceRead {
     let mut rows: Vec<Value> = Vec::new();
-    let mut failed: Vec<String> = Vec::new();
+    let mut failed: Vec<(&Path, String)> = Vec::new();
     for repo in repos {
         if Budget::spawn_bound(dl).is_zero() {
             return SourceRead::over_budget(spent_err.to_string());
@@ -214,7 +214,7 @@ pub(crate) fn read_stranded_trees(
             Ok(out) => String::from_utf8_lossy(&out).into_owned(),
             Err(e) if e.over_budget() => return SourceRead::over_budget(e.message().to_string()),
             Err(e) => {
-                failed.push(e.message().to_string());
+                failed.push((repo.as_path(), e.message().to_string()));
                 continue;
             }
         };
@@ -263,11 +263,18 @@ pub(crate) fn read_stranded_trees(
             }
         }
     }
-    // One repository without an answer does not take the others' rows away.
-    match failed.pop() {
-        Some(why) if failed.len() + 1 == repos.len() => SourceRead::err(why),
-        _ => SourceRead::ok(Value::Array(rows)),
+    // One repository without an answer does not take the others' rows away. It
+    // gets a row of its own, so nobody reads it as one with nothing stranded.
+    if failed.len() == repos.len() {
+        if let Some((_, why)) = failed.pop() {
+            return SourceRead::err(why);
+        }
     }
+    let unread = failed.into_iter();
+    rows.extend(
+        unread.map(|(repo, why)| json!({"repo": repo.display().to_string(), "unread": why})),
+    );
+    SourceRead::ok(Value::Array(rows))
 }
 
 /// How many trees probe at once.

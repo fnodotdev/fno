@@ -125,6 +125,7 @@ fn settle(command: &mut Command, dir: &Path, env: &dyn Fn(&str) -> Option<OsStri
     let until = Instant::now() + READ_LIMIT;
     let home = env("HOME").map(PathBuf::from);
     let shared = SETTINGS.map(|(key, value)| (OsString::from(key), OsString::from(value)));
+    // The caller names the repository itself with GIT_DIR.
     let inner = env("GIT_DIR").is_none() && inner::is_inner(dir, home.as_deref());
     let own = if inner {
         inner::settings(dir, env, until)
@@ -241,6 +242,8 @@ fn same_repository(at: &Path, dir: &Path, env: &dyn Fn(&str) -> Option<OsString>
     if let Some(home) = env("HOME") {
         git.env("HOME", home);
     }
+    // With it `git config` reads one file and not the settings.
+    git.env_remove("GIT_CONFIG");
     git
 }
 

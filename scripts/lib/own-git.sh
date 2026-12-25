@@ -58,6 +58,7 @@ _own_git_names() {
     local top source
     # This runs in a subshell of its own.
     [[ -z "${inner:-}" ]] || export GIT_NO_LAZY_FETCH=1
+    unset GIT_CONFIG
     # awk reads to the end: a reader that stops early fails the pipe.
     command git -C "$1" ls-files --stage :/ 2>/dev/null \
         | awk '/^160000 / { found = 1 } END { exit !found }' || return 0
@@ -117,18 +118,22 @@ _own_git_real() {
 }
 
 # The git directory of the folder $1 and the one that it shares with its
-# worktrees, in dirs. Exits non-zero when $1 is not the top of a repository.
+# worktrees, in dirs. Exits non-zero when $1 is not the top of a repository and
+# not a git directory itself.
 _own_git_dirs() {
-    local dir="$1/.git" shared
-    dirs=()
-    if [[ ! -d "$dir" ]]; then
-        [[ -f "$dir" ]] || return 1
+    local dir="$1/.git"
+    if [[ -f "$dir" ]]; then
         _own_git_path_in "$dir"
-        [[ "$REPLY" == "gitdir: "* ]] || return 1
         dir="${REPLY#gitdir: }"
         [[ "$dir" == /* ]] || dir="$1/$dir"
+        [[ "$REPLY" == "gitdir: "* ]] || dir="$1"
     fi
-    shared="$dir"
+    _own_git_dirs_from "$dir" || _own_git_dirs_from "$1"
+}
+
+_own_git_dirs_from() {
+    local dir="$1" shared="$1"
+    dirs=()
     if [[ -f "$dir/commondir" ]]; then
         _own_git_path_in "$dir/commondir"
         shared="$REPLY"
@@ -164,7 +169,7 @@ _own_git_is_inner() {
     places=("$REPLY")
     place="$REPLY"
     while [[ -n "$place" && "$place" != "$home" ]]; do
-        if [[ -e "$place/.git" ]] && _own_git_dirs "$place"; then
+        if _own_git_dirs "$place"; then
             own=("${dirs[@]}")
             break
         fi
@@ -173,7 +178,7 @@ _own_git_is_inner() {
     ((${#own[@]})) || return 1
     for place in "${places[@]}" "${own[@]}"; do
         while [[ -n "$place" && "$place" != "$home" ]]; do
-            if [[ -e "$place/.git" ]] && _own_git_dirs "$place"; then
+            if _own_git_dirs "$place"; then
                 for mine in "${own[@]}"; do
                     _own_git_in_dirs "$mine" || return 0
                 done
@@ -188,7 +193,8 @@ _own_git_is_inner() {
 # the shared settings, as in git/inner.rs. Exits non-zero, with one line of
 # text, when git gave no answer or when a setting is not known.
 _own_git_inner_settings() {
-    local REPLY scope entry key value theirs same ended="" helpers="" hooks=/dev/null files="" i j
+    local REPLY scope entry key value theirs same ended="" helpers="" hooks=/dev/null kinds="" i j
+    local allow=() kind
     local own=() keys=() values=() own_values=()
     while IFS= read -r -d '' scope; do
         if [[ "$scope" == end ]]; then ended=1; break; fi
@@ -200,7 +206,7 @@ _own_git_inner_settings() {
             local | worktree) own+=("$key"); own_values+=("$value") ;;
             *) keys+=("$key"); values+=("$value") ;;
         esac
-    done < <(command git -C "$1" config --list --show-scope -z 2>/dev/null && printf 'end\0')
+    done < <(unset GIT_CONFIG; command git -C "$1" config --list --show-scope -z 2>/dev/null && printf 'end\0')
     if [[ -z "$ended" ]]; then
         _own_git_real "$1" || REPLY="$1"
         printf 'own-git: git does not start in %q. It did not read its settings there.\n' "$REPLY" >&2
@@ -216,6 +222,8 @@ _own_git_inner_settings() {
             theirs="${values[j]}"
             if [[ "$theirs" == "$value" ]]; then same=1; fi
         done
+        # The value alone says nothing about a setting that adds others.
+        case "$key" in extensions.* | include.* | includeif.*) same="" ;; esac
         case "$key" in
             core.hookspath) ;;
             core.sshcommand) _own_git_set "$key" "$theirs" ;;
@@ -238,7 +246,8 @@ _own_git_inner_settings() {
                     *) hooks=/dev/null ;;
                 esac
                 ;;
-            protocol.allow | protocol.file.allow) files=1 ;;
+            protocol.allow) kinds="${values[j]}" ;;
+            protocol.*.allow) allow+=("${keys[j]}" "${values[j]}") ;;
             credential.helper | credential.*.helper)
                 [[ -z "$helpers" ]] || _own_git_set "${keys[j]}" "${values[j]}"
                 ;;
@@ -246,15 +255,29 @@ _own_git_inner_settings() {
     done
     _own_git_set core.hookspath "$hooks"
     _own_git_set diff.submodule short
+    _own_git_set push.recurseSubmodules no
+    _own_git_set status.submoduleSummary false
     _own_git_set submodule.recurse false
-    [[ -n "$files" ]] || _own_git_set protocol.file.allow never
+    # The kinds of remote, as PROTOCOLS in git/inner.rs.
+    _own_git_set protocol.allow never
+    _own_git_set protocol.ext.allow never
+    for kind in file ftp ftps git http https ssh; do
+        value="$kinds"
+        [[ -n "$value" || "$kind" == file ]] || value=always
+        for ((j = 0; j < ${#allow[@]}; j += 2)); do
+            if [[ "${allow[j]}" == "protocol.$kind.allow" ]]; then value="${allow[j + 1]}"; fi
+        done
+        _own_git_set "protocol.$kind.allow" "${value:-never}"
+    done
 }
 
 # Whether the setting $1 with the value $2 is known, as is_known in git/inner.rs.
 _own_git_is_known() {
     local kind
+    # One editor's notes on a branch, under more names than one.
+    if [[ "$1" == branch.*.* && "${1##*.}" == gk-* ]]; then return 0; fi
     case "$1" in
-        branch.*.merge | branch.*.rebase | branch.*.vscode-merge-base | branch.*.gk-*) ;;
+        branch.*.merge | branch.*.rebase | branch.*.vscode-merge-base) ;;
         commit.gpgsign | fetch.prune | pull.rebase | push.autosetupremote | push.default) ;;
         core.autocrlf | core.bare | core.eol | core.filemode | core.ignorecase) ;;
         core.logallrefupdates | core.precomposeunicode | core.repositoryformatversion | core.symlinks) ;;
@@ -262,7 +285,7 @@ _own_git_is_known() {
         remote.*.fetch | remote.*.gh-resolved | remote.*.tagopt) ;;
         submodule.active | submodule.*.active | user.email | user.name | user.signingkey) ;;
         branch.*.pushremote | branch.*.remote | remote.*.pushurl | remote.*.url | submodule.*.url)
-            # An address of a kind that git serves itself.
+            # An address of a known kind.
             kind="${2%%::*}"
             [[ "$kind" == "$2" || "$kind" == *[!a-zA-Z0-9+.-]* ]] || return 1
             kind="${2%%://*}"

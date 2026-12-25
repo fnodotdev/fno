@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 /// The known settings, as section and last word. git compares both parts
-/// without case and prints them in lower case. None of them holds the name of a
-/// program or changes which other settings git reads, and a new one must not.
+/// without case and prints them in lower case. Before a new one goes in, read
+/// all that git-config(1) says about it.
 const KNOWN: &[(&str, &[&str])] = &[
     (
         "branch",
@@ -53,9 +53,21 @@ const KNOWN: &[(&str, &[&str])] = &[
 /// The known settings that hold an address.
 const ADDRESSES: &[&str] = &["pushremote", "pushurl", "remote", "url"];
 
-/// The kinds of address that git serves itself.
+/// The kinds of address that are known.
 const SCHEMES: &[&str] = &[
     "file", "ftp", "ftps", "git", "git+ssh", "http", "https", "ssh", "ssh+git",
+];
+
+/// The kinds of remote that git can use there, when the person's settings do
+/// not say it.
+const PROTOCOLS: &[(&str, &str)] = &[
+    ("protocol.file.allow", "never"),
+    ("protocol.ftp.allow", "always"),
+    ("protocol.ftps.allow", "always"),
+    ("protocol.git.allow", "always"),
+    ("protocol.http.allow", "always"),
+    ("protocol.https.allow", "always"),
+    ("protocol.ssh.allow", "always"),
 ];
 
 /// Why git does not start in a repository inside another one.
@@ -114,17 +126,22 @@ pub(super) fn is_inner(dir: &Path, home: Option<&Path>) -> bool {
 }
 
 /// The git directory of `folder` and the one that it shares with its worktrees.
-/// `None` when `folder` is not the top of a repository. A path that does not
-/// resolve stays as written.
+/// `None` when `folder` is not the top of a repository and not a git directory
+/// itself. A path that does not resolve stays as written.
 fn git_dirs(folder: &Path) -> Option<Vec<PathBuf>> {
-    let git_dir = git_dir_of(folder)?;
+    let named = git_dir_of(folder).and_then(dirs_from);
+    named.or_else(|| dirs_from(folder.to_path_buf()))
+}
+
+fn dirs_from(git_dir: PathBuf) -> Option<Vec<PathBuf>> {
     let shared = git_dir.join("commondir");
     let shared = if shared.is_file() {
         git_dir.join(path_in(&std::fs::read(shared).ok()?))
     } else {
         git_dir.clone()
     };
-    // git asks for both, and a `.git` without them is no repository.
+    // Without them it is no repository. git asks for a folder `objects` too,
+    // but that one can lie in another place.
     git_dir.join("HEAD").symlink_metadata().ok()?;
     shared.join("refs").symlink_metadata().ok()?;
     let dirs = [git_dir, shared].into_iter();
@@ -142,22 +159,31 @@ pub(super) fn settings(
         let set = entries.iter().rev().find(|set| !set.own && set.key == key);
         set.map(|set| set.value.as_slice())
     };
-    // Two settings of the person's that send git into a nested repository.
+    // Settings of the person's that send git into a nested repository.
     let mut given: Vec<(&[u8], &[u8])> = Vec::new();
     given.push((b"diff.submodule", b"short"));
+    given.push((b"push.recurseSubmodules", b"no"));
+    given.push((b"status.submoduleSummary", b"false"));
     given.push((b"submodule.recurse", b"false"));
     // The hooks folder needs no setting: git looks into the repository itself,
     // and so it does for a path that is not a full one.
     let hooks = theirs(b"core.hookspath").filter(|path| matches!(path.first(), Some(b'/' | b'~')));
     given.push((b"core.hookspath", hooks.unwrap_or(b"/dev/null")));
-    // A remote that is a folder is one more repository with settings of its own.
-    let files = theirs(b"protocol.file.allow").or_else(|| theirs(b"protocol.allow"));
-    if files.is_none() {
-        given.push((b"protocol.file.allow", b"never"));
+    // The kinds of remote. One that is a folder is one more repository with
+    // settings of its own, so it needs the person's word.
+    let kinds = theirs(b"protocol.allow");
+    given.push((b"protocol.allow", b"never"));
+    given.push((b"protocol.ext.allow", b"never"));
+    for (key, unset) in PROTOCOLS {
+        let allow = theirs(key.as_bytes()).or(kinds);
+        given.push((key.as_bytes(), allow.unwrap_or(unset.as_bytes())));
     }
     let is_helper = |key: &[u8]| parts(key) == (&b"credential"[..], &b"helper"[..]);
     for set in entries.iter().filter(|set| set.own) {
-        let same = |other: &Entry| !other.own && other.key == set.key && other.value == set.value;
+        // The value alone says nothing about a setting that adds others.
+        let adds = [&b"extensions"[..], b"include", b"includeif"].contains(&parts(&set.key).0);
+        let same =
+            |other: &Entry| !adds && !other.own && other.key == set.key && other.value == set.value;
         if set.key == b"core.sshcommand" {
             given.push((&set.key, theirs(&set.key).unwrap_or(b"ssh")));
         } else if is_helper(&set.key) {
@@ -191,8 +217,7 @@ fn is_known(key: &[u8], value: &[u8]) -> bool {
     listed && (!ADDRESSES.iter().any(named) || is_plain_address(value))
 }
 
-/// Whether git serves this address itself. For every other kind it starts a
-/// program that the address names.
+/// Whether the kind of this address is known.
 fn is_plain_address(value: &[u8]) -> bool {
     let kind = |mark: &[u8]| {
         let at = value.windows(mark.len()).position(|part| part == mark)?;
