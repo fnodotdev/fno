@@ -79,9 +79,15 @@ fn configured_carry_interdiff(cwd: &Path) -> i64 {
             .ok()
             .and_then(|s| s.carry_interdiff_opt())
     };
+    // The extractor goes through the same typed parse `read` above uses
+    // (round-tripped through `toml::to_string`) rather than a raw table
+    // `.get()` walk: `Settings` is the one owner of this leaf's shape, so a
+    // second hand-rolled walk here cannot silently disagree with it.
     let candidates =
         crate::agents_config::main_checkout_candidates(cwd, "review.carry_interdiff_lines", |t| {
-            t.get("review")?.get("carry_interdiff_lines").cloned()
+            crate::loopcheck::settings::parse_settings_result(&toml::to_string(t).ok()?)
+                .ok()?
+                .carry_interdiff_opt()
         });
     candidates.iter().find_map(|p| read(p)).unwrap_or(100)
 }

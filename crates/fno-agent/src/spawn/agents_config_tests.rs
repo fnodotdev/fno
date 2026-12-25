@@ -1269,21 +1269,15 @@ fn main_checkout_candidates_honors_a_pinned_fno_config() {
     clear_config_env();
     let Some(linked) = linked_worktree_with_canonical_config(
         "fno-config-pin-scope",
-        "[auto_merge]\nrequire_checks_pass = false\n",
+        "[auto_merge]\nenabled = false\n",
     ) else {
         return;
     };
-    let pinned = write_file(
-        "fno-config-pin-file",
-        "[auto_merge]\nrequire_checks_pass = true\n",
-    );
+    let pinned = write_file("fno-config-pin-file", "[auto_merge]\nenabled = true\n");
     std::env::set_var("FNO_CONFIG", &pinned);
 
-    let candidates = main_checkout_candidates(&linked, "auto_merge.require_checks_pass", |t| {
-        t.get("auto_merge")?
-            .as_table()?
-            .get("require_checks_pass")
-            .cloned()
+    let candidates = main_checkout_candidates(&linked, "auto_merge.enabled", |t| {
+        auto_merge_enabled_leaf(t).ok().flatten().cloned()
     });
     assert_eq!(
         candidates,
@@ -1291,7 +1285,7 @@ fn main_checkout_candidates_honors_a_pinned_fno_config() {
         "a pinned FNO_CONFIG must be the sole candidate, never the main checkout"
     );
     assert!(
-        auto_merge_require_checks_pass(&linked),
+        auto_merge_enabled(&linked),
         "the pinned file's true must win over the main checkout's false"
     );
     clear_config_env();
