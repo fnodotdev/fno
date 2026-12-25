@@ -54,6 +54,8 @@ The change log is pruned. Once a minute each daemon writes its replica's cursor 
 
 If the primary cannot be reached, backlog writes still land in the replica and wait in the outbox. The next flush that reaches the primary sends them, and a peer's newer change refuses them then. Reads keep working from the replica. To work alone for good, unset `store.share_backlog`.
 
+A primary can answer `database is locked` when another write holds its lock too long. That answer judges no row, so it takes nothing back. Every queued change stays in the outbox with the session that wrote it, and the next flush sends it. After an hour of such answers, the daemon log prints one line and `fno doctor` names the wait.
+
 ## Start sharing
 
 1. Run `fno update` on every machine and restart its daemon. Once the store shares, an older `fno-agent` client or `fno` image cannot write the backlog.

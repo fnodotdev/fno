@@ -3027,7 +3027,7 @@ fn locked_mutate_flavored(
 pub struct MutateSnapshot {
     pub rows: Vec<Value>,
     pub(crate) raw: Vec<Value>,
-    pub(crate) row_versions: std::collections::BTreeMap<String, i64>,
+    pub(crate) row_versions: std::collections::BTreeMap<String, crate::backlog::nodes::RowMark>,
     /// Set when `rows` holds only what the write can change and its context.
     pub(crate) scope: Option<crate::backlog::write_scope::WriteScope>,
 }
@@ -3080,7 +3080,7 @@ struct PreparedMutate {
     base_version: String,
     /// Each row's stored write count, read BEFORE `raw`: a row whose count
     /// differs at commit was written after the snapshot began.
-    row_versions: std::collections::BTreeMap<String, i64>,
+    row_versions: std::collections::BTreeMap<String, crate::backlog::nodes::RowMark>,
     dropped: usize,
     closure_releases: Vec<(String, String)>,
     is_canonical: bool,
@@ -3122,7 +3122,7 @@ fn prepare_mutate(
             (snapshot.row_versions, base_version.clone(), snapshot.raw)
         }
         None => {
-            let row_versions = crate::backlog::row_versions(path, None).map_err(StoreError::Db)?;
+            let row_versions = crate::backlog::row_marks(path).map_err(StoreError::Db)?;
             let begin_version = crate::backlog::version(path).map_err(StoreError::Db)?;
             let raw = if stored_statuses {
                 crate::backlog::read_entries_stored(path).map_err(StoreError::Db)?

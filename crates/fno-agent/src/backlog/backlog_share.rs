@@ -31,12 +31,13 @@
 //! Unset, [`attach`] drops any guard a past share left, so an older build
 //! can write again, and opens no socket.
 
+use crate::backlog::StoreDbError;
 use crate::store_remote::{Remote, Reply, SqlValue};
 use rusqlite::config::DbConfig;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -100,6 +101,15 @@ const CURSOR: &str = "backlog_share_cursor";
 /// flush resends exactly that batch, so the primary can answer that it
 /// already landed.
 const SENDING: &str = "backlog_share_sending";
+
+/// The graph_meta key that says since when the primary answers busy, in ms.
+/// The doctor reads it too. [`BUSY_TOLD`] names the wait the daemon log told.
+const BUSY_SINCE: &str = "backlog_share_busy_since";
+const BUSY_TOLD: &str = "backlog_share_busy_told";
+
+/// How long the primary can stay busy before the daemon log says so.
+const BUSY_TELL_MS: i64 = 60 * 60 * 1000;
+
 /// The function every guard trigger calls.
 const WRITER: &str = "fno_backlog_writer";
 const PAGE: i64 = 200;
@@ -123,8 +133,139 @@ const FLUSH_WAIT: Duration = Duration::from_secs(30);
 
 const OUTBOX_DDL: &str = "CREATE TABLE IF NOT EXISTS main.backlog_outbox (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  change TEXT NOT NULL
+  change TEXT NOT NULL,
+  session TEXT
 );";
+
+/// Create the outbox, and give one from before the writer column that column.
+fn ensure_outbox(connection: &Connection) -> Result<(), StoreDbError> {
+    connection.execute_batch(OUTBOX_DDL)?;
+    let columns = column_info(connection, "backlog_outbox")?;
+    if columns.iter().any(|(name, _)| name == "session") {
+        return Ok(());
+    }
+    match connection.execute_batch("ALTER TABLE main.backlog_outbox ADD COLUMN session TEXT") {
+        // Two first opens can race; the other one added the column.
+        Err(error) if !error.to_string().contains("duplicate column name") => Err(error.into()),
+        _ => Ok(()),
+    }
+}
+
+/// One outbox row: a change and the sessions that wrote it, comma-joined.
+struct Queued {
+    id: i64,
+    change: Change,
+    session: Option<String>,
+}
+
+impl Queued {
+    fn writers(&self) -> Vec<String> {
+        let joined = self.session.as_deref().unwrap_or_default();
+        let names = joined.split(',').filter(|s| !s.is_empty());
+        names.map(str::to_string).collect()
+    }
+}
+
+/// The outbox up to `last`, oldest first.
+fn queued(connection: &Connection, last: i64) -> Result<Vec<Queued>, StoreDbError> {
+    let mut statement = connection
+        .prepare("SELECT id, change, session FROM backlog_outbox WHERE id <= ?1 ORDER BY id")?;
+    let rows = statement
+        .query_map([last], |r| {
+            Ok((r.get(0)?, r.get::<_, String>(1)?, r.get(2)?))
+        })?
+        .collect::<Result<Vec<(i64, String, Option<String>)>, _>>()?;
+    rows.into_iter()
+        .map(|(id, text, session)| {
+            let change = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            Ok(Queued {
+                id,
+                change: Change::from_json(&change)?,
+                session,
+            })
+        })
+        .collect()
+}
+
+fn queue(
+    connection: &Connection,
+    change: &Change,
+    session: Option<&str>,
+) -> Result<(), StoreDbError> {
+    connection
+        .execute(
+            "INSERT INTO backlog_outbox (change, session) VALUES (?1, ?2)",
+            rusqlite::params![change.to_json().to_string(), session],
+        )
+        .map(drop)
+        .map_err(StoreDbError::from)
+}
+
+/// The session a write of this process belongs to. A write that the primary
+/// does not keep must reach the one who made it. The daemon can inherit the
+/// session that started it, and its own writes belong to nobody. Asked at the
+/// first shared write, because the answer can read the process table.
+fn writer_session() -> Option<String> {
+    #[cfg(test)]
+    if let Some(session) = TEST_SESSION.with(|s| s.borrow().clone()) {
+        return Some(session);
+    }
+    static SESSION: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    SESSION
+        .get_or_init(|| {
+            let words: Vec<String> = std::env::args().skip(1).take(5).collect();
+            let named = |word: &str| words.iter().any(|w| w == word);
+            if named("runtime") && named("daemon") {
+                return None;
+            }
+            crate::claims::resolve_identity().0
+        })
+        .clone()
+}
+
+/// Every table that holds one node's rows, with the column that names the node.
+const NODE_TABLES: &[(&str, &str)] = &[
+    ("nodes", "id"),
+    ("nodes_raw", "id"),
+    ("node_dispatch", "node_id"),
+    ("node_provenance", "node_id"),
+    ("supersessions", "node_id"),
+    ("sessions", "node_id"),
+    ("comments", "node_id"),
+    ("encounters", "node_id"),
+    ("findings", "node_id"),
+    ("pull_requests", "node_id"),
+    ("node_costs", "node_id"),
+    ("relations", "listed_on"),
+    ("relations_unresolved", "listed_on"),
+];
+
+/// The node `change` belongs to. `None` for a row no node owns.
+fn owner(change: &Change) -> Option<String> {
+    let (_, column) = NODE_TABLES.iter().find(|(t, _)| *t == change.table)?;
+    let at = change.columns.iter().position(|c| c == column)?;
+    let image = if change.old.is_empty() {
+        &change.new
+    } else {
+        &change.old
+    };
+    image.get(at)?.text().map(str::to_string)
+}
+
+/// Who wrote each part of a batch, by the node that owns it.
+struct Writers(BTreeMap<Option<String>, BTreeSet<String>>);
+
+impl Writers {
+    fn of(&self, change: &Change) -> Option<String> {
+        let names: Vec<&str> = self
+            .0
+            .get(&owner(change))?
+            .iter()
+            .map(String::as_str)
+            .collect();
+        (!names.is_empty()).then(|| names.join(","))
+    }
+}
 
 /// The dead-letter side of the outbox: a refused batch's statements land
 /// here, exactly as [`publish`] sent them, so a take-back never destroys the
@@ -254,6 +395,8 @@ impl Change {
 thread_local! {
     static TEST_PRIMARY: std::cell::RefCell<Option<(Remote, std::path::PathBuf)>> =
         const { std::cell::RefCell::new(None) };
+    static TEST_SESSION: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Test seam: share the store at `db` (a graph.db path) with `remote` on
@@ -374,8 +517,11 @@ pub(crate) fn attach(connection: &Connection, graph: &Path) -> Result<(), String
             Some(_) => Ok(()),
         };
     }
+    ensure_outbox(connection)?;
     connection
-        .execute_batch(OUTBOX_DDL)
+        .create_scalar_function("fno_backlog_session", 0, FunctionFlags::SQLITE_UTF8, |_| {
+            Ok(writer_session())
+        })
         .map_err(|e| e.to_string())?;
     let columns = shared_columns(connection)?;
     guard(connection, &columns)?;
@@ -432,8 +578,9 @@ pub(crate) fn attach(connection: &Connection, graph: &Path) -> Result<(), String
         ] {
             triggers.push_str(&format!(
                 "CREATE TEMP TRIGGER IF NOT EXISTS fno_share_{table}_{op} AFTER {event} ON main.\"{table}\" \
-                 BEGIN INSERT INTO main.backlog_outbox (change) \
-                 VALUES (fno_backlog_change('{table}', '{op}', {values})); END;\n"
+                 BEGIN INSERT INTO main.backlog_outbox (change, session) \
+                 VALUES (fno_backlog_change('{table}', '{op}', {values}), fno_backlog_session()); \
+                 END;\n"
             ));
         }
     }
@@ -724,9 +871,14 @@ fn publish(remote: &Remote, origin: &str, batch: &str, changes: &[Change]) -> Re
 /// was read as a timestamp or schema CHECK (a live 2026-10-27 bind refusal,
 /// 2026-10-27), so a refused row names its table.
 fn refusal_message(error: &str, changes: &[Change], change: Option<usize>) -> String {
+    // No primary refused anything here. With the prefix, no caller knew the
+    // text, and one lost request took the whole batch back.
+    if crate::store_remote::is_unreachable(error) {
+        return error.to_string();
+    }
     let hint = if unseeded(error) {
         " The primary holds no seeded backlog: run `fno agent claim backlog seed` on one machine first.".to_string()
-    } else if crate::store_remote::is_unreachable(error) || landed_before(error) {
+    } else if keeps_outbox(error) || landed_before(error) {
         String::new()
     } else {
         match change {
@@ -757,6 +909,61 @@ fn refusal_message(error: &str, changes: &[Change], change: Option<usize>) -> St
         _ => error.to_string(),
     };
     format!("{REFUSED}: {said}.{hint}")
+}
+
+/// The primary judged no row: it cannot be reached, holds no backlog, or was
+/// busy. The outbox stays for the next flush.
+fn keeps_outbox(error: &str) -> bool {
+    crate::store_remote::is_unreachable(error) || unseeded(error) || busy(error)
+}
+
+/// Another write held the primary's lock past its wait. That says nothing
+/// about the rows in the batch.
+fn busy(error: &str) -> bool {
+    error.contains("database is locked")
+}
+
+/// Remember since when the primary answers busy. Another answer ends the wait,
+/// and a primary that cannot be reached gives none.
+fn note_busy(connection: &Connection, error: Option<&str>) -> Result<(), StoreDbError> {
+    let since = crate::backlog::meta(connection, BUSY_SINCE)?;
+    match (error, since) {
+        (Some(error), None) if busy(error) => {
+            let now = crate::backlog::now_ms().to_string();
+            crate::backlog::stamp_meta(connection, BUSY_SINCE, &now)?;
+        }
+        (Some(error), _) if busy(error) || crate::store_remote::is_unreachable(error) => {}
+        (_, Some(_)) => {
+            connection.execute(
+                "DELETE FROM graph_meta WHERE key IN (?1, ?2)",
+                [BUSY_SINCE, BUSY_TOLD],
+            )?;
+        }
+        (_, None) => {}
+    }
+    Ok(())
+}
+
+/// The daemon log's one line for a primary that is busy for an hour. The next
+/// one comes only after the primary answered in between.
+fn busy_notice(graph: &Path) -> Result<Option<String>, StoreDbError> {
+    let connection = replica(graph)?;
+    let Some(since) = crate::backlog::meta(&connection, BUSY_SINCE)? else {
+        return Ok(None);
+    };
+    let started = since.parse::<i64>().unwrap_or(0);
+    if crate::backlog::now_ms() as i64 - started < BUSY_TELL_MS
+        || crate::backlog::meta(&connection, BUSY_TOLD)?.is_some()
+    {
+        return Ok(None);
+    }
+    let waiting: i64 =
+        connection.query_row("SELECT COUNT(*) FROM backlog_outbox", [], |r| r.get(0))?;
+    crate::backlog::stamp_meta(&connection, BUSY_TOLD, &since)?;
+    Ok(Some(format!(
+        "the shared primary answers busy for an hour or more. {waiting} change(s) wait on this \
+         machine and go when it answers. `fno agent claim backlog probe` times one read and one write."
+    )))
 }
 
 fn unseeded(error: &str) -> bool {
@@ -792,10 +999,9 @@ fn replica(graph: &Path) -> Result<Connection, String> {
         .set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)
         .map_err(|e| e.to_string())?;
     connection
-        .execute_batch(&format!(
-            "PRAGMA foreign_keys=OFF;\n{OUTBOX_DDL}\n{REFUSED_DDL}"
-        ))
+        .execute_batch(&format!("PRAGMA foreign_keys=OFF;\n{REFUSED_DDL}"))
         .map_err(|e| e.to_string())?;
+    ensure_outbox(&connection)?;
     Ok(connection)
 }
 
@@ -806,8 +1012,8 @@ fn replica(graph: &Path) -> Result<Connection, String> {
 /// for the next flush, keeps the refused statements in `backlog_refused`,
 /// names the take-back in an operator notice (stderr plus a
 /// `backlog_refused_flush` journal event), clears the batch, and returns the
-/// refusal. An unreachable or unseeded primary keeps the outbox for the next
-/// flush.
+/// refusal. An unreachable, unseeded or busy primary keeps the outbox for the
+/// next flush.
 pub fn flush(graph: &Path) -> Result<usize, String> {
     let Some(remote) = primary_for(graph)? else {
         return Ok(0);
@@ -850,30 +1056,16 @@ fn send(remote: &Remote, db: &Path, connection: &mut Connection) -> Result<Optio
             sending = None;
         }
     }
-    let rows: Vec<(i64, String)> = {
-        let mut statement = connection
-            .prepare("SELECT id, change FROM backlog_outbox WHERE id <= ?1 ORDER BY id")
-            .map_err(|e| e.to_string())?;
-        let rows = statement
-            .query_map([sending.unwrap_or(i64::MAX)], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        rows
-    };
-    let Some(&(last, _)) = rows.last() else {
+    let rows = queued(connection, sending.unwrap_or(i64::MAX))?;
+    let Some(last) = rows.last().map(|q| q.id) else {
         return Ok(Some(0));
     };
-    let mut changes = net(rows
-        .iter()
-        .map(|(_, text)| {
-            serde_json::from_str(text)
-                .map_err(|e| e.to_string())
-                .and_then(|v| Change::from_json(&v))
-        })
-        .collect::<Result<Vec<_>, _>>()?);
+    let mut writers = Writers(BTreeMap::new());
+    for row in &rows {
+        let names = writers.0.entry(owner(&row.change)).or_default();
+        names.extend(row.writers());
+    }
+    let mut changes = net(rows.into_iter().map(|q| q.change).collect());
     narrow_updates(&*connection, &mut changes)?;
     let clear = |connection: &Connection| {
         connection
@@ -896,7 +1088,12 @@ fn send(remote: &Remote, db: &Path, connection: &mut Connection) -> Result<Optio
         fnv1a(ops_json(&changes).as_bytes())
     );
     crate::backlog::stamp_meta(connection, SENDING, &last.to_string())?;
-    match publish(remote, &origin, &batch, &changes) {
+    let answer = publish(remote, &origin, &batch, &changes);
+    note_busy(
+        connection,
+        answer.as_ref().err().map(|r| r.message.as_str()),
+    )?;
+    match answer {
         Ok(()) => {
             clear(&*connection)?;
             Ok(Some(changes.len()))
@@ -905,26 +1102,21 @@ fn send(remote: &Remote, db: &Path, connection: &mut Connection) -> Result<Optio
             clear(&*connection)?;
             Ok(Some(changes.len()))
         }
-        Err(refusal)
-            if crate::store_remote::is_unreachable(&refusal.message)
-                || unseeded(&refusal.message) =>
-        {
-            Err(refusal.message)
-        }
+        Err(refusal) if keeps_outbox(&refusal.message) => Err(refusal.message),
         Err(refusal) => {
             let reader: &Connection = connection;
             let clash = refusal
                 .change
                 .filter(|&i| rowid_clash(reader, &refusal.message, &changes[i]));
             if let Some(i) = clash {
-                renumber(remote, connection, &changes, i, last)?;
+                renumber(remote, connection, &changes, i, last, &writers)?;
                 return Ok(None);
             }
             let appended = refusal
                 .change
                 .filter(|&i| position_clash(reader, &refusal.message, &changes[i]));
             if let Some(i) = appended {
-                reappend(remote, connection, &changes, i, last)?;
+                reappend(remote, connection, &changes, i, last, &writers)?;
                 return Ok(None);
             }
             repair(
@@ -933,6 +1125,7 @@ fn send(remote: &Remote, db: &Path, connection: &mut Connection) -> Result<Optio
                 &changes,
                 refusal.change,
                 last,
+                &writers,
                 &batch,
                 &refusal.message,
             )?;
@@ -983,6 +1176,7 @@ fn renumber(
     changes: &[Change],
     refused: usize,
     last: i64,
+    writers: &Writers,
 ) -> Result<(), String> {
     let change = &changes[refused];
     let table = &change.table;
@@ -1035,12 +1229,7 @@ fn renumber(
         .map_err(|e| e.to_string())?;
     for (i, c) in changes.iter().enumerate() {
         let c = if i == refused { &moved } else { c };
-        transaction
-            .execute(
-                "INSERT INTO backlog_outbox (change) VALUES (?1)",
-                [&c.to_json().to_string()],
-            )
-            .map_err(|e| e.to_string())?;
+        queue(&transaction, c, writers.of(c).as_deref())?;
     }
     stamp_fresh(&transaction, "renumber")?;
     transaction.commit().map_err(|e| e.to_string())?;
@@ -1099,6 +1288,7 @@ fn reappend(
     changes: &[Change],
     refused: usize,
     last: i64,
+    writers: &Writers,
 ) -> Result<(), String> {
     let change = &changes[refused];
     let table = &change.table;
@@ -1184,12 +1374,7 @@ fn reappend(
             .find(|(j, _)| *j == i)
             .map(|(_, m)| m)
             .unwrap_or(c);
-        transaction
-            .execute(
-                "INSERT INTO backlog_outbox (change) VALUES (?1)",
-                [&c.to_json().to_string()],
-            )
-            .map_err(|e| e.to_string())?;
+        queue(&transaction, c, writers.of(c).as_deref())?;
     }
     stamp_fresh(&transaction, "reappend")?;
     transaction.commit().map_err(|e| e.to_string())?;
@@ -1236,12 +1421,14 @@ enum KeepOnEmpty {
 /// snapshot; the take-back already reverted their effects locally, so they
 /// drop with the batch. After the commit, the operator notice (stderr plus a
 /// `backlog_refused_flush` journal event) names what the refusal touched.
+#[allow(clippy::too_many_arguments)]
 fn repair(
     remote: &Remote,
     connection: &mut Connection,
     changes: &[Change],
     refused: Option<usize>,
     last: i64,
+    writers: &Writers,
     batch: &str,
     error: &str,
 ) -> Result<(), String> {
@@ -1425,12 +1612,7 @@ fn repair(
         .map(|(_, c)| c)
         .collect();
     for change in &requeued {
-        transaction
-            .execute(
-                "INSERT INTO backlog_outbox (change) VALUES (?1)",
-                [&change.to_json().to_string()],
-            )
-            .map_err(|e| e.to_string())?;
+        queue(&transaction, change, writers.of(change).as_deref())?;
     }
     let mut dropped_newer = 0usize;
     if !refused_ids.is_empty() {
@@ -1693,11 +1875,7 @@ fn node_ids_of(change: &Change) -> Vec<String> {
 pub(crate) fn publish_after_write(graph: &Path) -> Result<(), String> {
     match flush(graph) {
         Ok(_) => Ok(()),
-        Err(error)
-            if error.starts_with(REFUSED)
-                && !crate::store_remote::is_unreachable(&error)
-                && !unseeded(&error) =>
-        {
+        Err(error) if error.starts_with(REFUSED) && !keeps_outbox(&error) => {
             if let Err(sync_error) = sync(graph) {
                 eprintln!("backlog-share: sync after a refusal: {sync_error}");
             }
@@ -1722,11 +1900,7 @@ pub(crate) fn publish_after_write(graph: &Path) -> Result<(), String> {
 pub fn publish_close(graph: &Path) -> bool {
     match flush(graph) {
         Ok(_) => true,
-        Err(error)
-            if error.starts_with(REFUSED)
-                || crate::store_remote::is_unreachable(&error)
-                || unseeded(&error) =>
-        {
+        Err(error) if error.starts_with(REFUSED) || keeps_outbox(&error) => {
             eprintln!(
                 "Error: {error}\nThe shared board has not taken this close: \
                  other machines still read the node open. The close was not \
@@ -2503,6 +2677,11 @@ pub fn maybe_tick(arm: &Arm) {
             if let Err(error) = flush(&graph) {
                 unreachable |= crate::store_remote::is_unreachable(&error);
                 eprintln!("backlog-share: flush: {error}");
+                match busy_notice(&graph) {
+                    Ok(Some(line)) => eprintln!("backlog-share: {line}"),
+                    Ok(None) => {}
+                    Err(error) => eprintln!("backlog-share: busy mark: {error}"),
+                }
             }
             if let Err(error) = sync(&graph) {
                 unreachable |= crate::store_remote::is_unreachable(&error);
