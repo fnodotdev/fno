@@ -215,6 +215,18 @@ pub(crate) struct NameLaneArgs<'a> {
     pub(crate) steer: bool,
 }
 
+/// The bus lookup key for a relay candidate: a session-shaped token's
+/// canonical handle (the form a session stamps when it sends with
+/// `--from-self`), or a plain name verbatim. Shared by every relay call
+/// site so the key a sender stamps and the key a lookup reads never drift.
+fn relay_lookup_key(token: &str) -> String {
+    if is_session_shaped(token) {
+        crate::identity::canonical_handle(token)
+    } else {
+        token.to_string()
+    }
+}
+
 /// The ONE choke point every delivery ladder rung
 /// lives in. Returns the lane outcome; the caller prints the exit refusals.
 #[allow(clippy::too_many_lines)]
@@ -341,17 +353,9 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
         let key = if let Some(resolved) = &args.resolved {
             Some(crate::identity::canonical_handle(&resolved.session_id))
         } else if let Some(token) = args.token {
-            Some(if is_session_shaped(token) {
-                crate::identity::canonical_handle(token)
-            } else {
-                token.to_string()
-            })
+            Some(relay_lookup_key(token))
         } else if args.recipient.is_some() {
-            Some(if is_session_shaped(&recipient) {
-                crate::identity::canonical_handle(&recipient)
-            } else {
-                recipient.clone()
-            })
+            Some(relay_lookup_key(&recipient))
         } else {
             None
         };
@@ -999,6 +1003,42 @@ pub(super) fn dispatch_send_to_project(
     }
     let (recipient, _candidates, _durable) = resolve_to_project(project, any_flag)?;
     if let Some(recipient) = recipient {
+        // The same cross-host choice a session-id send and a reply's local
+        // fallback already take: a resolved peer the shared bus last saw
+        // on another host relays there, so a stale or handed-off registry
+        // row never reads as "known" and falls to a silent local write.
+        // `--to-project` never passes through the front door's relay claim
+        // (unlike a plain-name `mail send`), so this is the first and only
+        // host check a resolved project peer gets, named or session-shaped.
+        if self_recipient(&recipient, None, false).is_none() {
+            let key = relay_lookup_key(&recipient);
+            if let Some(code) =
+                crate::mail_remote::relay_send_if_known_remote(&key, message, from_name, None)
+            {
+                // The relay already printed its own receipt or refusal
+                // (`cmd_send`'s own paths), so this result must print
+                // nothing more: `delivery` names no "hosted" branch, and
+                // `to: None` makes `print_project_demotion` a no-op.
+                return if code == 0 {
+                    Ok((
+                        DispatchSendResult {
+                            msg_id: String::new(),
+                            delivery: String::new(),
+                            reason: None,
+                            durable_owner: None,
+                            to: None,
+                            to_harness: None,
+                            to_session: None,
+                            state: DeliveryState::Queued,
+                            fallback_receipt: None,
+                        },
+                        None,
+                    ))
+                } else {
+                    Err((String::new(), code))
+                };
+            }
+        }
         let mut result = dispatch_send(
             &recipient,
             message,
