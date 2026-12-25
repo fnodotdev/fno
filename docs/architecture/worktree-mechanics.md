@@ -61,6 +61,10 @@ For any other setting, git does not start there. That includes `git status` thro
 
 In such a repository `fno` uses the hooks folder, SSH command and credential helper of your own git settings. It uses remotes over HTTP, SSH, FTP and the git protocol. A remote that is a folder on the same machine needs `protocol.file.allow` in your own settings. A submodule that keeps its own `.git` folder counts as such a repository.
 
+The projects in `work.workspaces` of your own `~/.fno/config.toml` are known places. In a project and in its linked worktrees, the project always counts as the repository around a folder, also when the files there name another one. `fno` finds a linked worktree in git's list by the name of its folder. When git added a number to that name, only the files say which repository it is. The same is true for a repository that is no project, and when the config does not read. The scripts ask `fno-agent canonical-check --projects` one time for these places.
+
+If you delete a linked worktree by hand and put another repository in its place, git's list still names the old one. Then `fno` treats the new one as a repository inside another one. Use another folder name, or remove the old entry from `<project>/.git/worktrees/`.
+
 ## Branch names
 
 A node's work branches at `<kind>/<node>-<mini-slug>`, for example `feature/x-aaaa-install-channels`. The kind comes from the node row. Type `bug` gives `bugfix/`. Type `chore` or `docs` (or a docs domain) gives `chore/`. Everything else gives `feature/`. The mini-slug is up to 4 words of the node's immutable slug. Words keep only `[a-z0-9]`, and the joined tail caps at 30 chars. The node id stays whole, so the branch maps back. A slug word that parses as a second node id (`fix-dead`, `beef`) drops from the tail. Every scanner then reads exactly the node back.
