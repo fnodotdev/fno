@@ -1,4 +1,4 @@
-//! A review record that the harness's permission check refused.
+//! A review, or a review record, that the harness's permission check refused.
 //!
 //! The refused call never starts, so the review emitter cannot report it. A
 //! `PermissionDenied` hook writes the `review_refused` row instead, and this
@@ -9,7 +9,8 @@
 //! A refusal stands until the user allows the record, or the refused session
 //! records a pass after it. The emitter lets that session pass only when it
 //! read the review diff again after the refusal, so the same call sent again
-//! lifts nothing.
+//! lifts nothing. After a refused review only the user can lift it: a new read
+//! is the refused step itself.
 //!
 //! The log belongs to one machine. A refusal on another one reaches the merge
 //! door through the line it left on the PR, which can only add a hold.
@@ -34,10 +35,35 @@ pub enum Unread {
     Comments(String),
 }
 
-/// One refusal that stands: the refused session and when.
+/// What the check refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Refused {
+    Record,
+    Review,
+}
+
+impl Refused {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Refused::Record => "record",
+            Refused::Review => "review",
+        }
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Refused::Record => "review record",
+            Refused::Review => "review",
+        }
+    }
+}
+
+/// One refusal that stands: the refused session, what was refused and when.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
     pub session: String,
+    pub refused: Refused,
     pub at_ms: i64,
 }
 
@@ -55,6 +81,7 @@ struct Fields {
     branch: Option<String>,
     head_sha: Option<String>,
     session_id: Option<String>,
+    refused: Option<Refused>,
     attester_session_id: Option<String>,
     verdict: Option<String>,
 }
@@ -158,7 +185,7 @@ fn allowed_in(payload: &[u8]) -> Result<Option<i64>, Unread> {
         .map(|(at, _)| at))
 }
 
-/// The refusals that stand on `branch`, one per refused session. With
+/// The refusals that stand on `branch`, one per session and step. With
 /// `head`, a pass that was recorded there before the refusal answers it: the
 /// merge then has a valid record.
 fn standing_with(
@@ -171,9 +198,17 @@ fn standing_with(
     let mut found: Vec<Refusal> = Vec::new();
     for (at_ms, data) in rows(journal, EVENT, repo, branch)? {
         let session = data.session_id.unwrap_or_default();
-        match found.iter_mut().find(|r| r.session == session) {
+        let refused = data.refused.unwrap_or(Refused::Record);
+        let seen = found
+            .iter_mut()
+            .find(|r| r.session == session && r.refused == refused);
+        match seen {
             Some(seen) => seen.at_ms = seen.at_ms.max(at_ms),
-            None => found.push(Refusal { session, at_ms }),
+            None => found.push(Refusal {
+                session,
+                refused,
+                at_ms,
+            }),
         }
     }
     if found.is_empty() {
@@ -185,7 +220,8 @@ fn standing_with(
     found.retain(|refusal| {
         let answered = passes.iter().any(|(at, data)| {
             if *at > refusal.at_ms {
-                !refusal.session.is_empty()
+                refusal.refused == Refused::Record
+                    && !refusal.session.is_empty()
                     && data.attester_session_id.as_deref() == Some(refusal.session.as_str())
             } else {
                 head.is_some() && data.head_sha.as_deref() == head
@@ -230,10 +266,17 @@ pub fn emit_refusal(
             ))
         }
     };
-    if standing.iter().any(|r| r.session != emit.session) {
+    if let Some(other) = standing.iter().find(|r| r.session != emit.session) {
+        let what = other.refused.name();
         return Some(format!(
-            "a permission check refused another session's review record on {branch}, so only the user can allow one from this session. {}",
-            user_lift(repo, branch)
+            "a permission check refused another session's {what} on {branch}, so only the user can allow a record from this session. {}",
+            user_lift(repo, branch, what)
+        ));
+    }
+    if emit.pass && standing.iter().any(|r| r.refused == Refused::Review) {
+        return Some(format!(
+            "a permission check refused this session's review of {branch}, so only the user can allow a pass. {}",
+            user_lift(repo, branch, Refused::Review.name())
         ));
     }
     let refused = standing.iter().map(|r| r.at_ms).max()?;
@@ -243,9 +286,9 @@ pub fn emit_refusal(
     })
 }
 
-fn user_lift(repo: &str, branch: &str) -> String {
+fn user_lift(repo: &str, branch: &str, what: &str) -> String {
     format!(
-        "To have it allowed, ask the user: the lead files fno inbox outstanding ask \"Allow the refused review record on {branch}?\" --subject '{}' --option \"Allow the record\" --option \"Keep it refused\" --scope internal --why \"<the check's reason>\". The user answers on the board or in chat. An answer that starts with Allow lifts it.",
+        "To have it allowed, ask the user: the lead files fno inbox outstanding ask \"Allow the refused {what} on {branch}?\" --subject '{}' --option \"Allow it\" --option \"Keep it refused\" --scope internal --why \"<the check's reason>\". The user answers on the board or in chat. An answer that starts with Allow lifts it.",
         subject(repo, branch)
     )
 }
@@ -312,19 +355,29 @@ fn probe_with(
     let unknown = |why: Unread| ProbeOutcome::Inconclusive(format!("{EVENT}: unknown, {why}"));
     match standing_with(journal, &repo, branch, Some(&facts.head_sha), &allowed) {
         Ok(refusals) if refusals.is_empty() => {}
-        Ok(_) => {
+        Ok(refusals) => {
+            let review = refusals.iter().any(|r| r.refused == Refused::Review);
+            let (what, again) = if review {
+                (Refused::Review, "")
+            } else {
+                (
+                    Refused::Record,
+                    " The refused session can run fno do review read again, review and record.",
+                )
+            };
+            let what = what.name();
             return ProbeOutcome::Refused(format!(
-                "{EVENT}: a permission check refused a review record on {branch}. The refused session can run fno do review read again, review and record. {}",
-                user_lift(&repo, branch)
-            ))
+                "{EVENT}: a permission check refused a {what} on {branch}.{again} {}",
+                user_lift(&repo, branch, what)
+            ));
         }
         Err(why) => return unknown(why),
     }
     match held_by_line(journal, &repo, facts, comments, login, allowed) {
         Ok(false) => ProbeOutcome::Clear,
         Ok(true) => ProbeOutcome::Refused(format!(
-            "{EVENT}: a line on the PR says that a permission check refused a review record on {branch}, and this machine's log has no such refusal. Merge from the machine that refused it, or get the user's answer here. {}",
-            user_lift(&repo, branch)
+            "{EVENT}: a line on the PR says that a permission check refused a review or its record on {branch}, and this machine's log has no such refusal. Merge from the machine that refused it, or get the user's answer here. {}",
+            user_lift(&repo, branch, Refused::Review.name())
         )),
         Err(why) => unknown(why),
     }
@@ -412,6 +465,9 @@ fn pr_comments(cwd: &Path, slug: &str, number: u64) -> Result<Vec<Comment>, Unre
 /// so this text does not change.
 const PR_LINE: &str = "Review record refused: a permission check refused a review record for this branch. The merge waits until the refused session reviews the diff again, or a person allows the record.";
 
+/// The same for a refused review, which the refused session cannot lift.
+const PR_REVIEW_LINE: &str = "Review refused: a permission check refused a review of this branch. The merge waits until a person allows it.";
+
 /// A refusal line as read back from a PR.
 struct Line {
     mark: String,
@@ -430,8 +486,12 @@ impl Refusal {
     /// The line this refusal leaves on its PR.
     pub(crate) fn pr_line(&self, repo: &str, branch: &str) -> String {
         let at = chrono::DateTime::from_timestamp_millis(self.at_ms).unwrap_or_default();
+        let line = match self.refused {
+            Refused::Record => PR_LINE,
+            Refused::Review => PR_REVIEW_LINE,
+        };
         format!(
-            "{PR_LINE} (ref {} {})",
+            "{line} (ref {} {})",
             mark(repo, branch, &self.session),
             at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
         )
@@ -442,7 +502,11 @@ impl Refusal {
 /// its line, so it is none.
 fn lines(text: &str) -> Vec<Line> {
     text.lines()
-        .filter_map(|line| line.trim_end().strip_prefix(PR_LINE))
+        .filter_map(|line| {
+            let line = line.trim_end();
+            line.strip_prefix(PR_LINE)
+                .or_else(|| line.strip_prefix(PR_REVIEW_LINE))
+        })
         .map(|rest| {
             let named = rest.trim().strip_prefix("(ref ");
             let named = named.and_then(|r| r.strip_suffix(')')?.split_once(' '));
