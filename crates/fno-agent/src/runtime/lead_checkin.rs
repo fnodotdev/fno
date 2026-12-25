@@ -3474,8 +3474,10 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
     }
     let derived = derive_change(previous_data, &data, &previous_error);
     let change = finish_change(derived.clone(), model_change.as_deref(), &mut data);
-    // A worker ENTERING a prompt announces to the bell once; a failed announce never fails the beat.
-    prompt_parked::announce_entries(&data, previous_data);
+    // A worker ENTERING a prompt announces to the lead once; a worker LEAVING
+    // one gets the notice withdrawn, so a late reader never sees a stale
+    // approval wait. A failed announce never fails the beat.
+    prompt_parked::announce_transitions(&data, previous_data);
     // The lineup's remaining reads: the registry for a seated row's
     // harness/model and the manifest for the recorded queue. The graph read
     // already happened before the --queue write. A failed read is a named
