@@ -143,9 +143,10 @@ fn the_vault_anchor_is_the_nodes_checkout_not_job_tmp() {
 
 #[test]
 fn a_job_tmp_cwd_files_shots_under_the_nodes_project_or_refuses() {
-    let harness = vec![PathBuf::from("/home/w/harness-config")];
+    let config = PathBuf::from("/home/w/harness-config");
+    let job_tmp = config.join("jobs/3a6d/tmp");
+    let harness = vec![config];
     let vroot = Path::new("/vault");
-    let job_tmp = harness[0].join("jobs/3a6d/tmp");
     assert_eq!(
         pick_mux_dir(Some("fno"), Some(vroot), &job_tmp, &harness),
         MuxDir::Project(vroot.join("internal/fno/mux")),
