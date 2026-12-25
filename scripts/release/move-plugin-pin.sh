@@ -14,15 +14,28 @@ sha=${2:?full sha of the tag commit}
 version=${tag#v}
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "sha must be a full 40-hex commit sha" >&2; exit 2; }
 
+# The whole source object, never two fields of an existing one: the fno
+# entry moves from a whole-repo fetch (url/github) to a subdirectory of the
+# tag's own tree (git-subdir), so url, path and source type all move with
+# ref and sha, in one write.
+source_obj=$(jq -n --arg tag "$tag" --arg sha "$sha" '{
+  source: "git-subdir",
+  url: "https://github.com/fnodotdev/fno.git",
+  path: "plugin-dist/fno",
+  ref: $tag,
+  sha: $sha
+}')
+
 for f in .claude-plugin/marketplace.json .agents/plugins/marketplace.json; do
   tmp=$(mktemp)
-  jq --arg tag "$tag" --arg sha "$sha" '
-    .plugins |= map(if .name == "fno" then .source.ref = $tag | .source.sha = $sha else . end)
+  jq --argjson source "$source_obj" '
+    .plugins |= map(if .name == "fno" then .source = $source else . end)
   ' "$f" > "$tmp" && mv "$tmp" "$f"
   got_ref=$(jq -r '.plugins[] | select(.name == "fno") | .source.ref' "$f")
   got_sha=$(jq -r '.plugins[] | select(.name == "fno") | .source.sha' "$f")
-  if [[ "$got_ref" != "$tag" || "$got_sha" != "$sha" ]]; then
-    echo "pin edit did not land in $f (ref=$got_ref sha=$got_sha)" >&2
+  got_path=$(jq -r '.plugins[] | select(.name == "fno") | .source.path' "$f")
+  if [[ "$got_ref" != "$tag" || "$got_sha" != "$sha" || "$got_path" != "plugin-dist/fno" ]]; then
+    echo "pin edit did not land in $f (ref=$got_ref sha=$got_sha path=$got_path)" >&2
     exit 1
   fi
 done

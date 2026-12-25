@@ -1196,7 +1196,7 @@ check_consolidation_file() {
         else
             local stage_out
             stage_out=$(printf '{"mode":"stage","hook":{"hook_event_name":"PreToolUse","tool_name":"Skill","tool_input":{"skill":"fno:blueprint","args":"%s"}}}' "$stage_node" \
-                | "$stage_bin" inbox law stage 2>/dev/null) || stage_out=""
+                | "$stage_bin" inbox decisions stage 2>/dev/null) || stage_out=""
             if [[ -z "$stage_out" ]]; then
                 warn "$label: stage-law check NOT CHECKED (fno inbox decisions stage returned nothing) - not a pass"
             else
