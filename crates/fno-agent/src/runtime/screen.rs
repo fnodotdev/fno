@@ -11,7 +11,7 @@
 //! ## Terminal-emulator crate choice
 //!
 //! This module uses [`rio_vt`], the same engine the mux runs
-//! (`crates/fno/src/mux/vt.rs`), pinned to the same `=0.5.29`.
+//! (`crates/fno/src/mux/vt.rs`), pinned to the same `=0.5.32`.
 //! One VT engine across both surfaces: the mux swapped off
 //! `alacritty_terminal` first and this seam followed, deleting the second
 //! parser leg. Headless via `Crosswords<VoidEvents>` +
