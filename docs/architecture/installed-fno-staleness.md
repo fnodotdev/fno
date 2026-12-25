@@ -162,6 +162,14 @@ Whenever either stage directory exists, `fno update` now restages it after a suc
 
 **A mixed pair is its own finding.** A stage at the source tip reads fresh, whatever binary runs beside it. An older binary can lack a command that the scripts call. The check compares the `crates/` rev of the stage's commit with the rev the binary was built from. When they differ, `fno doctor` prints a blocker that names both commits.
 
+## The Codex plugin cache: what a refresh costs and what keeps trust
+
+A Codex app-server checks each git marketplace for a new commit on every start, and any new commit on `main` counts, related or not. Codex then reinstalls the plugin with a fresh `git clone`, even at the same version. The old catalog shape pinned the whole repository, so every such clone carried fresh `.git` bytes. The fingerprint Codex hashes to decide hook trust covers that whole folder. A changed `.git` alone flipped every hook from `trusted` to `modified`, with no change to a single skill or hook file.
+
+The catalog now pins a `git-subdir` folder built by `scripts/release/build-plugin-payload.sh`. It carries no `.git` and no Rust source, only what a session loads. A refresh's fresh clone of that folder is byte-identical whenever the payload tree itself is unchanged. The fingerprint is then unchanged too, so a refresh triggered by unrelated commits on `main` leaves every hook `trusted`. The fingerprint covers the whole folder. A real change to one hook's command flips every hook to `modified`, not only that one. Codex asks for approval again before running any of them.
+
+`fno`'s own update of the live Codex copy is a second writer into that same cache. It is tracked separately in `crates/fno-agent/src/runtime/codex_converge.rs`. That update copies the live version folder aside during its own converge, rather than moving it. A hook can fire in the gap between `fno update` dropping its old cache and Codex materializing the new one. It still finds a complete, trusted copy in place.
+
 ## Which copy a running session loads
 
 A machine can host several full copies of the footnote plugin tree, and they drift apart silently. A running Claude session loads the marketplace root recorded in `~/.claude/plugins/known_marketplaces.json`. The dev stage records it under `fno-dev`, the GitHub release under `fno`, and an install from before the rename under `footnote`. Its `source.source` reads `directory` (or `file`). A local marketplace is loaded in place, where it sits. That recorded path IS the live root, and in the standard install it is `~/.fno/install/plugin-stage/fno`. `fno agent internal harness plugin-install --check` with no `--stage` enumerates every copy: marketplace, registry, orphan. It byte-checks each against source HEAD, marks the live root, and exits on the worst status.
