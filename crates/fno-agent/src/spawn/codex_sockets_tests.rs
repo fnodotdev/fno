@@ -116,6 +116,10 @@ fn only_a_codex_that_keeps_the_list_starts_a_worker() {
     assert!(why.contains("left local sockets open") && why.contains(LAST_GOOD));
     // Without network codex closes them by itself.
     assert_eq!(ask(LEAKY_CODEX, &["-c", "a=b"]), Kept::Yes);
+    let long = bin.path().join("n".repeat(100));
+    std::fs::create_dir(&long).unwrap();
+    let _temp = crate::claims::EnvVarGuard::set("TMPDIR", long.to_str().unwrap());
+    assert_eq!(ask("#!/bin/sh\necho asked\n", &on), Kept::Yes);
 }
 
 /// codex's own ssh command wins over the repo's and does not say so.

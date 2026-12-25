@@ -250,13 +250,16 @@ pub(crate) fn check(name: &str, settings: &[String], cwd: &Path) -> Kept {
             cwd.display()
         ));
     }
-    let bound = tempfile::tempdir().and_then(|dir| {
+    let bind = |folder: PathBuf| {
+        let dir = tempfile::tempdir_in(folder).ok()?;
         let path = dir.path().join("s");
-        let listener = std::os::unix::net::UnixListener::bind(&path)?;
-        listener.set_nonblocking(true)?;
-        Ok((dir, path, listener))
-    });
-    let Ok((_dir, path, listener)) = bound else {
+        let listener = std::os::unix::net::UnixListener::bind(&path).ok()?;
+        listener.set_nonblocking(true).ok()?;
+        Some((dir, path, listener))
+    };
+    // The path of a temp folder can be too long for a socket.
+    let bound = bind(std::env::temp_dir()).or_else(|| bind(slash_tmp()));
+    let Some((_dir, path, listener)) = bound else {
         return Kept::Unknown;
     };
     let mut argv = ["codex", "sandbox", "-P", name].map(String::from).to_vec();
