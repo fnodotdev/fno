@@ -227,7 +227,7 @@ impl<'a> ObjectStore<'a> {
         branch: &str,
         seen: &str,
     ) -> Result<String, ObjectsError> {
-        let held = format!("refs/branches/{repo}/{branch}");
+        let held = branch_ref(repo, branch);
         let has = ["merge-base", "--is-ancestor", seen, &held];
         if !seen.is_empty() && self.read(&has).is_ok() {
             return Ok(held);
@@ -240,10 +240,7 @@ impl<'a> ObjectStore<'a> {
     fn fetch_base(&self, repo: &str, branch: Option<&str>) -> Result<String, ObjectsError> {
         let (from, to) = match branch {
             None => ("HEAD".to_string(), format!("refs/bases/{repo}")),
-            Some(name) => (
-                format!("refs/heads/{name}"),
-                format!("refs/branches/{repo}/{name}"),
-            ),
+            Some(name) => (format!("refs/heads/{name}"), branch_ref(repo, name)),
         };
         let mut fetch = self.git(None);
         fetch
@@ -316,6 +313,11 @@ impl<'a> ObjectStore<'a> {
             .args(["-c", "core.multiPackIndex=false"]);
         command
     }
+}
+
+/// Flat, so a branch that is gone does not block one under its name.
+fn branch_ref(repo: &str, branch: &str) -> String {
+    format!("refs/branches/{repo}/{}", branch.replace('/', "%"))
 }
 
 /// The stdout of a command that reads `input`.
