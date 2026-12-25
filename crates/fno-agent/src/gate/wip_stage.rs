@@ -9,7 +9,6 @@ use std::ffi::OsStr;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Real saves hold a few files. These bounds only stop a pile.
 const MAX_FILES: usize = 500;
@@ -40,7 +39,11 @@ struct NewFile {
 pub(crate) fn stage(cwd: &Path, index: Option<&Path>) -> Option<Staged> {
     let top = git(cwd, index, &["rev-parse", "--show-toplevel"])?;
     let top = Path::new(OsStr::from_bytes(top.trim_ascii_end()));
-    git(top, index, &["add", "--update"])?;
+    let nested = fno_proto::git::nested_repos(top, index)?;
+    let own = fno_proto::git::own_tree(&nested)?;
+    let mut update = vec!["add", "--update", "--"];
+    update.extend(own.iter().map(String::as_str));
+    git(top, index, &update)?;
 
     let cached = ["diff", "--cached", "--no-renames"];
     let added = ["--name-only", "--diff-filter=A", "-z"];
@@ -49,6 +52,18 @@ pub(crate) fn stage(cwd: &Path, index: Option<&Path>) -> Option<Staged> {
     let others = git(top, index, &others)?;
     let mut files = new_files(top, &staged, true);
     files.extend(new_files(top, &others, false));
+
+    // git names a repository that is not tracked yet as a folder.
+    let all = files.len();
+    files.retain(|file| !file.path.as_os_str().as_bytes().ends_with(b"/"));
+    let mut repos = all - files.len();
+    if !nested.is_empty() {
+        let moved = git(top, index, &["diff", "--name-only", "-z"])?;
+        let moved = moved.split(|byte| *byte == 0).map(OsStr::from_bytes);
+        repos += moved
+            .filter(|path| nested.iter().any(|repo| repo.as_os_str() == *path))
+            .count();
+    }
 
     let (work, build, over) = choose(files);
     let add = work.iter().filter(|file| !file.staged);
@@ -66,14 +81,15 @@ pub(crate) fn stage(cwd: &Path, index: Option<&Path>) -> Option<Staged> {
             .lines()
             .map(str::to_string)
             .collect(),
-        left_out: left_out(build.len(), over.len()),
+        left_out: left_out(build.len(), over.len(), repos),
     })
 }
 
-fn left_out(build: usize, over: usize) -> Option<String> {
-    (build + over > 0).then(|| {
+fn left_out(build: usize, over: usize, repos: usize) -> Option<String> {
+    (build + over + repos > 0).then(|| {
         format!(
             "Left out, still on disk: {build} file(s) in build or package folders, \
+             {repos} nested repository(ies), \
              {over} new file(s) over the limit of {MAX_FILES} files and {} MB.",
             MAX_BYTES / (1024 * 1024)
         )
@@ -153,12 +169,11 @@ fn on_paths<'a>(
 
 /// Nobody is present when a save runs, so no hook runs either.
 fn git(dir: &Path, index: Option<&Path>, args: &[&str]) -> Option<Vec<u8>> {
-    let mut cmd = Command::new("git");
-    cmd.args(["-c", crate::git_paths::NO_HOOKS]);
-    cmd.args(args).current_dir(dir);
-    if let Some(index) = index {
-        cmd.env("GIT_INDEX_FILE", index);
-    }
+    let mut cmd = match index {
+        Some(index) => fno_proto::git::git_on_index(dir, index),
+        None => fno_proto::git::git_in(dir),
+    };
+    cmd.args(["-c", crate::git_paths::NO_HOOKS]).args(args);
     let out = cmd.output_bounded(LOCAL_SECS).ok()?;
     out.status.success().then_some(out.stdout)
 }

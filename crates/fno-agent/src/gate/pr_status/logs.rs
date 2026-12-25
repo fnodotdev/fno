@@ -34,7 +34,7 @@ fn gh_failure_reason(stderr: &str) -> String {
 }
 
 fn repo_root(cwd: &Path) -> PathBuf {
-    std::process::Command::new("git")
+    fno_proto::git::git_in(".")
         .args(["rev-parse", "--show-toplevel"])
         .output_bounded(LOCAL_SECS)
         .ok()
@@ -243,9 +243,8 @@ pub(crate) fn resolve_current_pr<P: GhProbe>(
     cwd: &Path,
     slug: &str,
 ) -> Result<u64, String> {
-    let branch = std::process::Command::new("git")
+    let branch = fno_proto::git::git_in(cwd)
         .args(["branch", "--show-current"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|o| o.status.success())

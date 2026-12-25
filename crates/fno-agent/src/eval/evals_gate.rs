@@ -36,7 +36,8 @@
 //! The runs are detached, and the daemon arm never waits on one. A later arm tick reads
 //! the history rows, so a daemon restart loses no run. Plumbing never reads as
 //! a pass: no result by the limit, or a spent budget, is red and names the
-//! cause and the clearing command. A baseline the compare cannot answer reads
+//! cause and the clearing command. The limit starts when the run has the
+//! machine slot. A run that never got the slot reads pending, never red. A baseline the compare cannot answer reads
 //! pending, never red. A run whose rows are all status unavailable is the
 //! lane's gap, not the head's: it reads pending and re-runs.
 //!
@@ -58,8 +59,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::evals::failure_types::{unproved_among, KeptProofs};
+use crate::evals::runner::{slot_wait, SlotWait};
 use crate::evals_trend::{cohort_rows, is_scored, Row};
 use crate::gate_probes::RunProbe;
+use crate::paths_cli::job_worktrees;
 use crate::pr_status_facts::GhProbe;
 
 const CONTEXT: &str = "evals/gate";
@@ -396,6 +399,8 @@ struct Paths<'a> {
     fno_bin: &'a str,
     repo: &'a Path,
     state_dir: PathBuf,
+    /// The folder of the ref checkouts ([`ref_dir`]).
+    slots: PathBuf,
     graph: Option<&'a Path>,
 }
 
@@ -1079,7 +1084,10 @@ pub(crate) fn head_owes_status(repo: &Path, history: &Path, files: &[String]) ->
     if !readable {
         return false;
     }
-    let ref_bank = dir.join("ref-main").join("evals").join("bank");
+    let ref_bank = job_worktrees(repo)
+        .join("ref-main")
+        .join("evals")
+        .join("bank");
     let bank = if ref_bank.is_dir() {
         ref_bank
     } else {
@@ -1124,25 +1132,12 @@ fn commit_present(p: &Paths, d: &Deps, sha: &str) -> bool {
     (d.slot_run)(&["git", "cat-file", "-e", &spec], p.repo).is_some_and(|r| r.ok)
 }
 
-const REF_PREFIX: &str = "ref-";
-
 fn ref_dir(p: &Paths, slot: &str) -> PathBuf {
-    p.state_dir.join(format!("{REF_PREFIX}{slot}"))
-}
-
-/// True for a checkout the gate keeps for itself (`ref_dir`), whatever the slot.
-pub(crate) fn owns_checkout(tree: &Path) -> bool {
-    let named = tree
-        .file_name()
-        .is_some_and(|n| n.to_string_lossy().starts_with(REF_PREFIX));
-    named
-        && tree.parent().is_some_and(|parent| {
-            crate::paths::same_place(parent, &state_dir(&crate::evals::history_path()))
-        })
+    p.slots.join(format!("ref-{slot}"))
 }
 
 /// The checkout of `sha` the gate reads the bank at: a detached worktree
-/// under the state dir, one fixed slot per leg, reused when the slot already
+/// among fno's own, one fixed slot per leg, reused when the slot already
 /// sits at that sha. The repo the daemon runs from can sit behind the ref,
 /// and a tag read from its working tree misses a golden the ref added. A sha
 /// the repo has never fetched (a head pushed from another machine) is fetched
@@ -1201,6 +1196,15 @@ fn ref_checkout(
         if let Err(e) = std::fs::remove_dir_all(&dir) {
             log_ref_failure(p, d, &format!("leftover {slot} folder stays: {e}"));
         }
+    }
+    // An older release kept the slot beside the gate's state.
+    let old = p.state_dir.join(format!("ref-{slot}"));
+    if old != dir && old.exists() {
+        let old = old.to_string_lossy();
+        (d.slot_run)(
+            &["git", "worktree", "remove", "--force", "--force", &old],
+            p.repo,
+        );
     }
     // Both legs fetch the ref they grade before this point; the guard keeps a
     // sha only GitHub knows from failing the add anyway.
@@ -1421,7 +1425,7 @@ fn settle_main_run(p: &Paths, d: &Deps, state: &mut State) -> Option<String> {
         return None;
     };
     let alive = (d.alive)(run.pid);
-    if alive && d.now.timestamp() - run.started <= MAIN_LIMIT_S {
+    if alive && !over_limit(p, d, MAIN_LOG, run.started, MAIN_LIMIT_S) {
         return None;
     }
     let _lock = SettleLock::acquire_or_sync(&p.state_dir, state)?;
@@ -1429,7 +1433,7 @@ fn settle_main_run(p: &Paths, d: &Deps, state: &mut State) -> Option<String> {
         return None;
     };
     let alive = (d.alive)(run.pid);
-    if alive && d.now.timestamp() - run.started <= MAIN_LIMIT_S {
+    if alive && !over_limit(p, d, MAIN_LOG, run.started, MAIN_LIMIT_S) {
         return None;
     }
     if alive {
@@ -1450,7 +1454,7 @@ fn settle_main_run(p: &Paths, d: &Deps, state: &mut State) -> Option<String> {
 
 fn main_leg(p: &Paths, d: &Deps, state: &mut State, can_launch: bool, daily_usd: f64) -> String {
     if let Some(run) = state.main_run.clone() {
-        let over = d.now.timestamp() - run.started > MAIN_LIMIT_S;
+        let over = over_limit(p, d, MAIN_LOG, run.started, MAIN_LIMIT_S);
         let alive = (d.alive)(run.pid);
         if alive && !over {
             return format!("main {} running", run.cohort);
@@ -1996,6 +2000,17 @@ fn own_grade(p: &Paths, cohort: &str, tasks: &[String], sha: &str) -> (&'static 
     )
 }
 
+/// Whether a live run is past its limit. The clock starts when the run has the
+/// machine slot: the wait behind another run says nothing about this one.
+fn over_limit(p: &Paths, d: &Deps, log: &str, started: i64, limit: i64) -> bool {
+    let from = match slot_wait(&p.state_dir.join(log)) {
+        SlotWait::Never => started,
+        SlotWait::Queued => return false,
+        SlotWait::Taken(at) => at,
+    };
+    d.now.timestamp() - from > limit
+}
+
 /// The in-flight head run: drop it when its head moved, read it when done.
 fn settle_head_run(p: &Paths, d: &Deps, state: &mut State, slug: &str, prs: &[Pr]) {
     let Some(run) = state.head_run.clone() else {
@@ -2005,7 +2020,7 @@ fn settle_head_run(p: &Paths, d: &Deps, state: &mut State, slug: &str, prs: &[Pr
         .iter()
         .any(|pr| pr.number == run.pr && pr.sha == run.sha);
     let alive = (d.alive)(run.pid);
-    let over = alive && d.now.timestamp() - run.started > HEAD_LIMIT_S;
+    let over = alive && over_limit(p, d, HEAD_LOG, run.started, HEAD_LIMIT_S);
     // A run still in flight on a current head is nobody's settle; skip
     // before the lock so the minute sweep's cost is one probe.
     if current && alive && !over {
@@ -2032,7 +2047,7 @@ fn settle_head_run(p: &Paths, d: &Deps, state: &mut State, slug: &str, prs: &[Pr
         return;
     }
     // A run that exited is graded on its rows, however late the settle tick comes.
-    let over = alive && d.now.timestamp() - run.started > HEAD_LIMIT_S;
+    let over = alive && over_limit(p, d, HEAD_LOG, run.started, HEAD_LIMIT_S);
     if alive && !over {
         return;
     }
@@ -2046,6 +2061,11 @@ fn settle_head_run(p: &Paths, d: &Deps, state: &mut State, slug: &str, prs: &[Pr
                 &run.sha,
                 &format!("over the {}-minute limit", HEAD_LIMIT_S / 60),
             ),
+        ),
+        // It ended in the queue, so nothing measured this head.
+        (_, false) if slot_wait(&p.state_dir.join(HEAD_LOG)) == SlotWait::Queued => (
+            "pending",
+            "not run: it ended in the queue for the evals slot; the gate runs it again".into(),
         ),
         (_, false) => {
             // Refused workers are the machine's gap, not the head's: a task
@@ -2565,6 +2585,7 @@ pub(crate) fn tick(
         fno_bin,
         repo,
         state_dir: state_dir(history),
+        slots: job_worktrees(repo),
         graph,
     };
     with_live_deps(|d| tick_with(&paths, d, can_launch));
@@ -2582,6 +2603,7 @@ pub(crate) fn daemon_settle(history: &Path, fno_bin: &str, repo: &Path) -> Strin
         fno_bin,
         repo,
         state_dir: state_dir(history),
+        slots: job_worktrees(repo),
         graph: None,
     };
     with_live_deps(|d| daemon_settle_with(&paths, d))
@@ -2609,7 +2631,7 @@ fn daemon_settle_with(paths: &Paths, d: &Deps) -> String {
         }
         if let Some(run) = state.head_run.clone() {
             let alive = (d.alive)(run.pid);
-            let over = alive && d.now.timestamp() - run.started > HEAD_LIMIT_S;
+            let over = alive && over_limit(paths, d, HEAD_LOG, run.started, HEAD_LIMIT_S);
             if alive && !over {
                 notes.push(format!("head {} in flight", short(&run.sha)));
             } else {
@@ -2770,6 +2792,7 @@ pub(crate) fn run_head(rest: &[String]) -> i32 {
         fno_bin: &fno_bin,
         repo: &repo,
         state_dir: state_dir(&history),
+        slots: job_worktrees(&repo),
         graph: None,
     };
     let can_launch = crate::evals_arm::launch_admitted();

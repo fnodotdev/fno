@@ -19,7 +19,6 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::backlog_ready::detect_project;
 use crate::claims::{self, ClaimState};
@@ -1562,16 +1561,12 @@ pub(crate) fn preview_walk_with<P: Probes>(
     // (9) the CI verdict gate, same precondition as the effect path.
     if checks.verdict == "red" {
         let word = ci_blocker_word(&checks.verdict, request.supplied_counts.as_ref());
-        let detail = format!("checks are {}; a red head never merges", checks.verdict);
-        if checks.verdict == "red" && request.authority.as_deref() == Some("durable_grant") {
+        if request.authority.as_deref() == Some("durable_grant") {
             // The durable-grant lane holds on red (a working session pushes
             // fixes); the interactive lane refuses. Class follows the lane.
-            blockers.push(Blocker::held(
-                word.as_str(),
-                "checks are red; the healer or the worker owns the next push",
-            ));
+            blockers.push(Blocker::held(word.as_str(), RED_CI_HELD_DETAIL));
         } else {
-            blockers.push(Blocker::refused(word.as_str(), detail));
+            blockers.push(Blocker::refused(word.as_str(), RED_CI_REFUSED_DETAIL));
         }
     }
 
@@ -1770,16 +1765,22 @@ fn process_warnings<P: Probes>(
     (warnings, holds)
 }
 
+/// The one place both red-CI detail strings live, so a test can pin
+/// pr.md's quoted prose against them instead of restating them blind.
+pub(crate) const RED_CI_HELD_DETAIL: &str =
+    "checks are red; the healer or the worker owns the next push";
+pub(crate) const RED_CI_REFUSED_DETAIL: &str = "checks are red; a red head never merges";
+
 /// The refusal for a red head. The durable-grant lane holds (a working
 /// session pushes the fix); every other lane fails.
 fn red_checks_outcome(request: &Request) -> Outcome {
     match request.authority.as_deref() {
         Some("durable_grant") => Outcome::Held {
-            reason: "checks are red; the healer or the worker owns the next push".to_string(),
+            reason: RED_CI_HELD_DETAIL.to_string(),
             warnings: Vec::new(),
         },
         _ => Outcome::Failed {
-            reason: "checks are red; a red head never merges".to_string(),
+            reason: RED_CI_REFUSED_DETAIL.to_string(),
             warnings: Vec::new(),
         },
     }
@@ -2543,9 +2544,7 @@ fn merge_result_with(
 ) -> ProbeOutcome {
     let _step = step_timer::step("merge_result");
     let run = |args: &[&str], dir: &Path| {
-        let mut cmd = Command::new(args[0]);
-        cmd.args(&args[1..]).current_dir(dir);
-        crate::gate_probes::run_probe(cmd)
+        crate::gate_probes::run_probe(fno_proto::git::argv_in(args, dir))
     };
     crate::gate_probes::merge_result(cwd, facts, reads, &run)
 }
@@ -2695,9 +2694,7 @@ impl Probes for RealProbes {
     fn base_lineage(&self, cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
         let _step = step_timer::step("base_lineage");
         let run = |args: &[&str], dir: &Path| {
-            let mut cmd = Command::new(args[0]);
-            cmd.args(&args[1..]).current_dir(dir);
-            crate::gate_probes::run_probe(cmd)
+            crate::gate_probes::run_probe(fno_proto::git::argv_in(args, dir))
         };
         crate::gate_probes::base_lineage(cwd, facts, &run)
     }
@@ -3008,8 +3005,7 @@ impl Probes for RealProbes {
             {
                 return Ok((ok, out.into_bytes(), err));
             }
-            let mut cmd = Command::new("gh");
-            cmd.args(spawn_args).current_dir(cwd);
+            let cmd = fno_proto::git::tool_in("gh", spawn_args, cwd);
             let out = crate::gh_budget::output(cmd).map_err(|error| error.to_string())?;
             Ok((
                 out.status.success(),
@@ -3031,8 +3027,7 @@ impl Probes for RealProbes {
             crate::gate::gh_files_cache::remember_page(cwd, args, (ok, text.clone()));
             return Ok((ok, text));
         }
-        let mut cmd = Command::new("gh");
-        cmd.args(args).current_dir(cwd);
+        let cmd = fno_proto::git::tool_in("gh", args, cwd);
         let out = crate::gh_budget::output(cmd).map_err(|error| error.to_string())?;
         // stdout rides alone on success: every success-path consumer parses
         // it as JSON, and the fno gh proxy's stderr banner appended to a
@@ -3363,7 +3358,42 @@ pub(crate) fn node_carries_tag(entry: &Value, tag: &str) -> bool {
 /// than release.
 pub(crate) fn pr_bound_entry(cwd: &Path, pr: u64) -> Option<Value> {
     let graph_path = crate::org_board::scope::graph_json_path(cwd);
-    let rows = pr_bound_rows(&graph_path, pr)?;
+    // The version is read before the rows, so a write between the two leaves
+    // an old key and the next call reads again.
+    let version = crate::backlog::api_version(&graph_path).ok();
+    let Some(version) = version.filter(|version| *version > 0) else {
+        return read_pr_bound_entry(cwd, &graph_path, pr);
+    };
+    let key = (graph_path, version, cwd.to_path_buf(), pr);
+    let known = || BOUND_ENTRIES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, _, entry)) = known()
+        .iter()
+        .find(|(held, at, _)| *held == key && at.elapsed() < BOUND_ENTRY_REUSE)
+    {
+        return Some(entry.clone());
+    }
+    // No node can also mean a read that failed, so it is not remembered.
+    let entry = read_pr_bound_entry(cwd, &key.0, pr)?;
+    let mut known = known();
+    known.retain(|(held, at, _)| *held != key && at.elapsed() < BOUND_ENTRY_REUSE);
+    if known.len() >= BOUND_ENTRY_CAP {
+        known.clear();
+    }
+    known.push((key, std::time::Instant::now(), entry.clone()));
+    Some(entry)
+}
+
+/// One pass over a PR asks for its node from five places. The graph version
+/// is in the key. The bound keeps the origin and the aliases current.
+const BOUND_ENTRY_REUSE: std::time::Duration = std::time::Duration::from_secs(5);
+const BOUND_ENTRY_CAP: usize = 16;
+
+type BoundEntryKey = (PathBuf, i64, PathBuf, u64);
+static BOUND_ENTRIES: std::sync::Mutex<Vec<(BoundEntryKey, std::time::Instant, Value)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn read_pr_bound_entry(cwd: &Path, graph_path: &Path, pr: u64) -> Option<Value> {
+    let rows = pr_bound_rows(graph_path, pr)?;
     let here = crate::pr_list::origin_slug(cwd, None).ok();
     // A node filed under the repo's former name carries old-name refs; seed
     // the alias map (one bounded probe per unknown old slug, cached) before
@@ -3478,7 +3508,7 @@ pub(crate) fn pr_bound_index(
 /// answers both the bound-node exemption and the lane sentence.
 fn main_repair_hold_probe(cwd: &Path, facts: &PrFacts) -> Option<String> {
     let graph_path = crate::org_board::scope::graph_json_path(cwd);
-    let Some(entries) = node_binding_entries(&graph_path, facts) else {
+    let Some(entries) = node_binding_entries(&graph_path, cwd, facts) else {
         return Some(format!(
             "the graph is unreadable; tag the repair node: \
              fno backlog update <node> tags+={MAIN_REPAIR_TAG}"
@@ -3553,7 +3583,7 @@ fn main_repair_hold_from_entries(cwd: &Path, entries: &[Value], facts: &PrFacts)
 fn node_binding_probe(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
     let root = canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
     let graph_path = crate::org_board::scope::graph_json_path(cwd);
-    match node_binding_entries(&graph_path, facts) {
+    match node_binding_entries(&graph_path, cwd, facts) {
         None => {
             ProbeOutcome::Inconclusive("graph unreadable; refusing to assume bound".to_string())
         }
@@ -3571,9 +3601,9 @@ fn node_binding_probe(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
 /// questions, or a tagged node reads as a tag-less twin of itself. The
 /// union answers every question the full read answered for this PR; the
 /// rest of the store never enters the decision.
-fn node_binding_entries(graph_path: &Path, facts: &PrFacts) -> Option<Vec<Value>> {
+fn node_binding_entries(graph_path: &Path, cwd: &Path, facts: &PrFacts) -> Option<Vec<Value>> {
     let mut entries = node_projection(graph_path).ok()?.as_ref().clone();
-    let mut carriers = bound_node_rows(graph_path, facts)?;
+    let mut carriers = bound_node_rows(graph_path, cwd, facts)?;
     entries.append(&mut carriers);
     Some(entries)
 }
@@ -3593,9 +3623,22 @@ pub(crate) fn node_projection(
 
 /// Full rows of every node the PR binds to: the nodes whose pull_requests
 /// rows name it, plus the exact ids its head ref and closure line name.
-fn bound_node_rows(graph_path: &Path, facts: &PrFacts) -> Option<Vec<Value>> {
-    let mut carriers =
-        crate::backlog::read_pr_entries(graph_path, Some(facts.number as i64)).ok()?;
+fn bound_node_rows(graph_path: &Path, cwd: &Path, facts: &PrFacts) -> Option<Vec<Value>> {
+    let carriers = crate::backlog::read_pr_entries(graph_path, Some(facts.number as i64)).ok()?;
+    let here = crate::backlog::pr_link::repo_slug_from_url(Some(&facts.url));
+    let aliases = crate::backlog::pr_link::repo_alias_map(Some(cwd));
+    let root = canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    let project = node_projection(graph_path).ok().and_then(|entries| {
+        let refs: Vec<&Value> = entries.iter().collect();
+        detect_project(&refs, &root.to_string_lossy())
+    });
+    let mut carriers = carriers_in_repo(
+        carriers,
+        facts.number,
+        here.as_deref(),
+        &aliases,
+        project.as_deref(),
+    );
     let mut named = crate::backlog::node_branch::node_ids(&facts.head_ref);
     if let Some(body) = facts.body.as_deref() {
         named.extend(crate::org_board::pr_closure::parse(body));
@@ -3631,12 +3674,53 @@ fn bound_node_rows(graph_path: &Path, facts: &PrFacts) -> Option<Vec<Value>> {
     Some(carriers)
 }
 
+/// The PR-number carrier rows [`read_pr_entries`] found that actually
+/// belong to this PR's repository. PR numbers collide across the repos
+/// this graph spans (the specimen: one repo's PR read `blocked_by` because
+/// another repo's PR, its docs pair on a different node, carried the same
+/// number), so a plain number match is a superset, never a bind. A
+/// located ref (its url names a repository) keeps only when it names this
+/// one, renames included, OR when this PR's own url did not resolve to a
+/// slug (an unreadable own url must not drop a real blocker). A bare ref
+/// (no url) keeps only inside its own project: a graph that names no
+/// project for this root scopes nothing, so every bare row stays a
+/// candidate.
+fn carriers_in_repo(
+    carriers: Vec<Value>,
+    pr_number: u64,
+    here: Option<&str>,
+    aliases: &BTreeMap<String, String>,
+    project: Option<&str>,
+) -> Vec<Value> {
+    carriers
+        .into_iter()
+        .filter(|row| {
+            crate::merge_gates::pr_refs_of(row).iter().any(|r| {
+                r.number == pr_number
+                    && match crate::backlog::pr_link::repo_slug_from_url(r.url.as_deref()) {
+                        // A readable carrier URL that matches `here` is kept outright.
+                        // When OUR OWN url did not resolve to a slug, we cannot rule
+                        // the carrier out either: keep the row rather than silently
+                        // drop a real blocker because our own repo is unreadable.
+                        Some(theirs) => match here {
+                            Some(here) => {
+                                crate::backlog::pr_link::same_repo_slug(&theirs, here, aliases)
+                            }
+                            None => true,
+                        },
+                        None => crate::backlog_ready::row_matches_project(row, project),
+                    }
+            })
+        })
+        .collect()
+}
+
 /// A PR whose bound node waits on an open `blocked_by` node does not merge.
 /// The edge is the whole hold: no decision row, no question. It lifts when
 /// the blocker closes, so the verdict is `Held`, never `Refused`.
 fn blocked_by_probe(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
     let graph_path = crate::org_board::scope::graph_json_path(cwd);
-    let Some(bound) = bound_node_rows(&graph_path, facts) else {
+    let Some(bound) = bound_node_rows(&graph_path, cwd, facts) else {
         return ProbeOutcome::Inconclusive(
             "blocked_by: graph unreadable; refusing to assume unblocked".to_string(),
         );

@@ -128,8 +128,8 @@ struct PrHeadView {
 }
 
 fn cwd_head(cwd: &Path) -> Option<String> {
-    let mut cmd = std::process::Command::new("git");
-    cmd.args(["rev-parse", "HEAD"]).current_dir(cwd);
+    let mut cmd = fno_proto::git::git_in(cwd);
+    cmd.args(["rev-parse", "HEAD"]);
     let o = crate::bounded_cmd::output_with_timeout(cmd, 10)?;
     o.status
         .success()

@@ -156,7 +156,7 @@ struct Options {
 /// The guide file inside a plugin root. The session-start hook injects only
 /// the stub SKILL.md; this file carries the full guide, and reading it from
 /// the installed plugin keeps the guide matched to the deployed fno.
-const GUIDE_REL: &str = "skills/using-fno/GUIDE.md";
+pub(crate) const GUIDE_REL: &str = "skills/using-fno/GUIDE.md";
 
 fn guide_render(topic: Option<&str>) -> i32 {
     let env = plugin_root_from_env();
@@ -284,7 +284,9 @@ fn slug_of(heading: &str) -> String {
 
 /// One section: the heading line plus its body, up to the next `## ` or EOF.
 /// Content before the first heading (the file preamble) belongs to no topic.
-fn guide_section(text: &str, want: &str) -> Option<String> {
+/// Shared with the session-start hook, which injects one section by its slug
+/// the same way `fno whoami guide <topic>` prints one.
+pub(crate) fn guide_section(text: &str, want: &str) -> Option<String> {
     let mut out = String::new();
     let mut collecting = false;
     for line in text.lines() {
@@ -385,8 +387,8 @@ fn load_agent_context(
 /// same one the Python leg paid, so a wedged git cannot hang orientation.
 fn detect_project_root(warnings: &mut Vec<String>) -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let mut cmd = std::process::Command::new("git");
-    cmd.args(["rev-parse", "--show-toplevel"]).current_dir(&cwd);
+    let mut cmd = fno_proto::git::git_in(&cwd);
+    cmd.args(["rev-parse", "--show-toplevel"]);
     if let Some(out) = crate::bounded_cmd::output_with_timeout(cmd, 2) {
         if out.status.success() {
             let text = String::from_utf8_lossy(&out.stdout).trim().to_string();

@@ -20,11 +20,12 @@ use fno::search_query::fuzzy_hit;
 
 use gpui::{div, prelude::*, px, rgb, rgba, Context, Div, Stateful};
 
+use super::hq_page::{self, Act, Item};
 use super::launch;
 use super::left_pane::{agent_identity, agent_row_action, agent_status_word, workspace_detail};
 use super::link::Layout;
 use super::tabs::VIEWS;
-use super::window::{Action, MainView, Root};
+use super::window::{Action, Root};
 
 use super::keys;
 use super::palette::Palette;
@@ -92,6 +93,8 @@ pub(super) const COMMANDS: &[(&str, &str, fn() -> Action)] = &[
 pub(super) struct SeatRef<'a> {
     name: &'a str,
     host: &'a str,
+    /// The agent's key on the HQ map.
+    key: String,
     work_id: Option<&'a str>,
     work_title: Option<&'a str>,
     local: Option<&'a AgentRow>,
@@ -120,6 +123,7 @@ pub(super) fn targets(layout: &Layout, board: &Board, now: u64) -> Vec<Target> {
                         l.seats.iter().map(|s| SeatRef {
                             name: &s.name,
                             host: &m.host,
+                            key: hq_page::seat_key(m, s),
                             work_id: s.work.as_ref().map(|w| w.id.as_str()),
                             work_title: s.work.as_ref().and_then(|w| w.title.as_deref()),
                             local: s.local.as_ref(),
@@ -164,7 +168,7 @@ fn catalog(
             kind: Kind::Agent,
             label: format!("{}@{}", s.name, s.host),
             detail: s.status.to_string(),
-            action: Action::Show(MainView::Orchestration),
+            action: Action::Hq(Act::OpenAgent(s.key.clone())),
         });
     }
     // Workspaces next.
@@ -182,7 +186,8 @@ fn catalog(
 }
 
 /// The node rows: one per distinct id across agents, seats and questions.
-/// The action goes to the agent working it when one is local, else HQ.
+/// The action goes to the agent working it when one is local, else to the
+/// node on the HQ Work page.
 fn catalog_nodes(
     out: &mut Vec<Target>,
     agents: &[AgentRow],
@@ -223,7 +228,7 @@ fn catalog_nodes(
                     })
                 })
             })
-            .unwrap_or(Action::Show(MainView::Orchestration));
+            .unwrap_or_else(|| Action::Hq(Act::OpenItem(Item::Node(id.clone()))));
         let label = match title {
             Some(t) => format!("{id} {t}"),
             None => id.clone(),
@@ -523,6 +528,7 @@ fn row(
 
 #[cfg(test)]
 mod tests {
+    use super::super::window::MainView;
     use super::*;
 
     fn agent(name: &str, node: Option<&str>) -> AgentRow {
@@ -554,6 +560,7 @@ mod tests {
         SeatRef {
             name: "seat-name",
             host,
+            key: format!("{host}/seat-name"),
             work_id: Some(node),
             work_title: Some(title),
             local,
@@ -568,8 +575,10 @@ mod tests {
             .collect();
         let squads = vec![squad(1, "fno"), squad(2, "c3po")];
         let local = agent("t-worker", Some("x-aaaa"));
-        let seat = seat("imac", "x-aaaa", "one palette to rule them", Some(&local));
-        let seats = [seat];
+        let seats = [
+            seat("imac", "x-aaaa", "one palette to rule them", Some(&local)),
+            seat("studio", "x-bbbb", "far work", None),
+        ];
         let questions = [QuestionItem {
             title: "pick the shot key".into(),
             kind: "question".into(),
@@ -577,13 +586,26 @@ mod tests {
         }];
         let qrefs: Vec<&QuestionItem> = questions.iter().collect();
         let targets = catalog(&agents, &squads, &qrefs, &seats, 0);
-        assert_eq!(targets.iter().filter(|t| t.kind == Kind::Agent).count(), 12);
+        // The twelve here, and the one on another machine.
+        assert_eq!(targets.iter().filter(|t| t.kind == Kind::Agent).count(), 13);
+        let action = |label: &str| {
+            let hit = targets.iter().find(|t| t.label.starts_with(label));
+            hit.map(|t| t.action.clone())
+        };
+        assert_eq!(
+            action("seat-name@studio"),
+            Some(Action::Hq(Act::OpenAgent("studio/seat-name".into())))
+        );
+        assert_eq!(
+            action("x-bbbb"),
+            Some(Action::Hq(Act::OpenItem(Item::Node("x-bbbb".into()))))
+        );
         assert_eq!(
             targets.iter().filter(|t| t.kind == Kind::Workspace).count(),
             2
         );
         let node_rows: Vec<&Target> = targets.iter().filter(|t| t.kind == Kind::Node).collect();
-        assert_eq!(node_rows.len(), 1);
+        assert_eq!(node_rows.len(), 2);
         let node_row = node_rows.first().expect("the seat's node row exists");
         assert!(node_row.label.starts_with("x-aaaa"));
         assert_eq!(

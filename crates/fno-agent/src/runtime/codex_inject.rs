@@ -27,6 +27,7 @@
 use crate::harness::Harness;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::protocol::{Request, ResponsePayload};
@@ -1404,6 +1405,9 @@ pub async fn deliver_state_via_codex_daemon(
     text: &str,
 ) -> fno_mail::state::DeliveryState {
     use fno_mail::state::{DeliveryState, Parked};
+    if let Ok(Some(ThreadRecord { stopped: true, .. })) = recorded_thread(thread_id).await {
+        return DeliveryState::failed(STOPPED);
+    }
     let rollout = crate::codex_store::codex_rollout_path(None, thread_id);
     let baseline = rollout
         .as_ref()
@@ -1444,12 +1448,25 @@ pub async fn deliver_state_via_codex_daemon(
 
 /// Sync form of [`deliver_via_codex_daemon`] for the daemon's blocking arms
 /// (the codex-watch waker). The text lands under `sender`'s mail header; only
-/// a raw command goes bare.
+/// a raw command goes bare. All of its callers are automatic, so nothing goes to
+/// a worker that someone stopped or that a loops pause holds.
 pub fn deliver_via_codex_daemon_sync(
     thread_id: &str,
     sender: &str,
     text: &str,
 ) -> Result<(), ReviewStartError> {
+    if let Some(home) = crate::paths::AgentsHome::from_env_opt() {
+        let registry = crate::state::load_registry(&home.registry_json()).ok();
+        let row = registry
+            .as_ref()
+            .and_then(|registry| registry.find_name_or_full_session_id(thread_id));
+        if row.is_some_and(|row| row.is_stopped_on_purpose()) {
+            return Err(ReviewStartError::Reason(STOPPED));
+        }
+        if crate::resume_gate::pause_holds_thread(&home, thread_id, row) {
+            return Err(ReviewStartError::Reason(crate::mail_receipt::LOOPS_PAUSED));
+        }
+    }
     if fno_mail::turn::RawCommand::parse(text).is_ok() {
         return deliver_text_sync(thread_id, text);
     }
@@ -1502,6 +1519,18 @@ async fn deliver(
     text: &str,
     cwd_hint: Option<&Path>,
 ) -> Result<(), ReviewStartError> {
+    // The question to codex for an unloaded thread must not use up the time of
+    // the turn that follows it.
+    let limit = HANDSHAKE_TIMEOUT + 2 * crate::codex_profile::ASK_LIMIT;
+    deliver_within(limit, thread_id, text, cwd_hint).await
+}
+
+async fn deliver_within(
+    limit: Duration,
+    thread_id: &str,
+    text: &str,
+    cwd_hint: Option<&Path>,
+) -> Result<(), ReviewStartError> {
     match codex_native_command_refusal(text).map_err(|error| {
         ReviewStartError::Server(format!("native-command policy unreadable: {error}"))
     })? {
@@ -1509,11 +1538,12 @@ async fn deliver(
         None => {}
     }
     let sock = codex_app_server_socket_path();
-    // The question to codex for an unloaded thread must not use up the time of
-    // the turn that follows it.
-    let limit = HANDSHAKE_TIMEOUT + 2 * crate::codex_profile::ASK_LIMIT;
-    match tokio::time::timeout(limit, inject(&sock, thread_id, text, cwd_hint)).await {
+    let unanswered = AtomicBool::new(false);
+    let sent = inject(&sock, thread_id, text, cwd_hint, &unanswered);
+    match tokio::time::timeout(limit, sent).await {
         Ok(r) => r,
+        // codex can answer a turn late, so that turn is possibly running.
+        Err(_) if unanswered.load(Ordering::Relaxed) => Err(ReviewStartError::Reason(TURN_UNACKED)),
         Err(_) => Err(ReviewStartError::Reason("io-error")),
     }
 }
@@ -2000,6 +2030,8 @@ struct ThreadRecord {
     typed_roots: Vec<String>,
     /// The thread ran under the bounded profile, now or earlier.
     had_profile: bool,
+    /// Someone stopped the worker, and nothing opened it since.
+    stopped: bool,
 }
 
 /// The row for `thread_id`. A `None` home (tests, stray callers) and a row miss
@@ -2023,6 +2055,7 @@ async fn recorded_thread(thread_id: &str) -> Result<Option<ThreadRecord>, &'stat
                 .map(|carry| carry.add_dirs)
                 .unwrap_or_default(),
             had_profile: entry.turn_policy_source.as_deref() == Some(crate::codex_profile::IN_ROW),
+            stopped: entry.is_stopped_on_purpose(),
         }))
     })
     .await
@@ -2148,7 +2181,13 @@ pub(crate) const NO_PROFILE: &str = "thread-has-no-current-profile";
 const ROW_UNREAD: &str = "registry-unread";
 
 /// The turn went out and no answer came back, so it may be running.
-const TURN_UNACKED: &str = "turn-start-unacked";
+pub(crate) const TURN_UNACKED: &str = "turn-start-unacked";
+
+/// Someone stopped the worker, so mail starts no turn there.
+pub(crate) const STOPPED: &str = "worker-stopped";
+
+/// The thread lost the profile, and fno could not open it again with it.
+pub(crate) const NOT_REOPENED: &str = "thread-not-reopened";
 
 /// Whether a delivery failed on a thread that codex has. Its mail waits. It is
 /// not an unknown session.
@@ -2157,6 +2196,8 @@ pub(crate) fn thread_waits(reason: &str) -> bool {
         NO_SANDBOX_ANSWER,
         NO_FOLDER,
         NO_PROFILE,
+        STOPPED,
+        NOT_REOPENED,
         ROW_UNREAD,
         TURN_UNACKED,
     ];
@@ -2273,6 +2314,25 @@ async fn ask_profile(
     } else {
         NO_SANDBOX_ANSWER
     })
+}
+
+/// Whether the rollout shows that the thread had the bounded profile.
+pub(crate) async fn had_profile(thread_id: &str) -> bool {
+    let last = last_rollout_turn(thread_id).await;
+    last.fenced || last.dropped
+}
+
+/// The next send reads the setting of a resume from the rollout, and codex
+/// writes it there after its answer. Waits for that line, two seconds at most.
+pub(crate) async fn wait_for_saved_profile(thread_id: &str) {
+    for _ in 0..20 {
+        let last = last_rollout_turn(thread_id).await;
+        // `fenced` alone also holds for a thread that dropped the profile.
+        if !last.found || (last.fenced && !last.dropped) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// The config that lets the server load `thread_id` when it holds it no
@@ -2451,6 +2511,7 @@ async fn inject(
     thread_id: &str,
     text: &str,
     cwd_hint: Option<&Path>,
+    unanswered: &AtomicBool,
 ) -> Result<(), ReviewStartError> {
     let record = recorded_thread(thread_id)
         .await
@@ -2537,7 +2598,8 @@ async fn inject(
         }
     }
 
-    match start_turn(&mut sink, &mut stream, thread_id, text, policy.as_ref()).await {
+    let turn = turn_start_request_json_with_policy(TURN_START_ID, thread_id, text, policy.as_ref());
+    match start_turn(&mut sink, &mut stream, &turn, unanswered).await {
         Err(ReviewStartError::Reason("thread-not-loaded")) => {
             // Only an explicit rejection permits replay; an unacked turn may
             // already be running.
@@ -2550,7 +2612,7 @@ async fn inject(
                 None => None,
             };
             load_dropped_thread(&mut sink, &mut stream, thread_id, saved.as_ref()).await?;
-            start_turn(&mut sink, &mut stream, thread_id, text, policy.as_ref()).await
+            start_turn(&mut sink, &mut stream, &turn, unanswered).await
         }
         result => result,
     }
@@ -2606,22 +2668,23 @@ async fn load_dropped_thread(
     Ok(())
 }
 
+/// `unanswered` holds from the send to the answer, for a caller whose time runs
+/// out in between.
 async fn start_turn(
     sink: &mut AppServerSink,
     stream: &mut AppServerStream,
-    thread_id: &str,
-    text: &str,
-    policy: Option<&serde_json::Value>,
+    turn: &str,
+    unanswered: &AtomicBool,
 ) -> Result<(), ReviewStartError> {
-    sink.send(Message::Text(
-        turn_start_request_json_with_policy(TURN_START_ID, thread_id, text, policy).into(),
-    ))
-    .await
-    .map_err(|_| ReviewStartError::Reason("io-error"))?;
+    unanswered.store(true, Ordering::Relaxed);
+    sink.send(Message::Text(turn.to_string().into()))
+        .await
+        .map_err(|_| ReviewStartError::Reason("io-error"))?;
     // Once sent, a missing acknowledgment never authorizes another turn.
     let raw = read_until_id(stream, &json!(TURN_START_ID))
         .await
         .map_err(|_| ReviewStartError::Reason(TURN_UNACKED))?;
+    unanswered.store(false, Ordering::Relaxed);
     classify_turn_start_response(&raw)
 }
 

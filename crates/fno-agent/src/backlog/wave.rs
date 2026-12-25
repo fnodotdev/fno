@@ -205,9 +205,7 @@ pub fn declared_wave_count(plan: &Path) -> Option<usize> {
 }
 
 fn git(cwd: &Path, args: &[&OsStr]) -> Result<Output, String> {
-    Command::new("git")
-        .arg("-C")
-        .arg(cwd)
+    fno_proto::git::git_at(cwd)
         .args(args)
         .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("could not run git: {e}"))
@@ -1047,9 +1045,7 @@ fn run_join_at(
     }
     let mut lines = Vec::new();
     for (task_id, branch, _) in &branches {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(&cwd)
+        let out = fno_proto::git::git_at(&cwd)
             .args(["merge", "--no-ff", "--no-edit", branch.as_str()])
             .output_bounded(LOCAL_SECS)
             .map_err(|e| e.to_string())?;

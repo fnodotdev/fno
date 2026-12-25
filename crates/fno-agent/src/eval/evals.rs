@@ -318,6 +318,45 @@ fn without_tag<'a>(
     }
 }
 
+/// How far back the order reads: about ten main runs of history.
+const ORDER_WINDOW: u64 = 16 << 20;
+
+/// Longest task first, by the mean of its newest `repeat` attempts. A long
+/// task that starts last runs alone while every other worker is idle. A task
+/// with no attempt yet can be the longest, so it goes before them.
+fn longest_first(
+    selected: &mut [&crate::evals::bank::TaskSpec],
+    history: &std::path::Path,
+    repeat: u32,
+) {
+    #[derive(serde::Deserialize)]
+    struct Timed {
+        task_id: String,
+        duration_s: f64,
+        #[serde(default)]
+        status: Option<String>,
+    }
+    let mut walls: std::collections::BTreeMap<&str, (u32, f64)> =
+        selected.iter().map(|t| (t.id.as_str(), (0, 0.0))).collect();
+    crate::node_route::walk_lines_backward(history, ORDER_WINDOW, |line| {
+        let Ok(row) = serde_json::from_str::<Timed>(line) else {
+            return false;
+        };
+        if let Some((count, total)) = walls.get_mut(row.task_id.as_str()) {
+            if *count < repeat && row.status.as_deref() != Some("unavailable") {
+                *count += 1;
+                *total += row.duration_s;
+            }
+        }
+        walls.values().all(|(count, _)| *count >= repeat)
+    });
+    let mean = |task: &crate::evals::bank::TaskSpec| match walls.get(task.id.as_str()) {
+        Some((count, total)) if *count > 0 => total / f64::from(*count),
+        _ => f64::INFINITY,
+    };
+    selected.sort_by(|a, b| mean(b).total_cmp(&mean(a)));
+}
+
 fn run_command(rest: &[String]) -> i32 {
     // Selection falls through to live runs, so help must return first.
     if rest.iter().any(|a| a == "--help" || a == "-h") {
@@ -387,7 +426,7 @@ fn run_command(rest: &[String]) -> i32 {
         .unwrap_or(1)
         .max(1);
     let exclude_tag = flag_lookup(rest, "--exclude-tag");
-    let selected = without_tag(
+    let mut selected = without_tag(
         select_tasks(
             &tasks,
             task_filter.as_deref(),
@@ -451,6 +490,9 @@ fn run_command(rest: &[String]) -> i32 {
         println!("swept {swept} orphaned eval worktree(s) from a prior run");
     }
     let history = history_path();
+    if workers > 1 {
+        longest_first(&mut selected, &history, repeat);
+    }
     rotate_history(&history);
     let cohort = flag_lookup(rest, "--cohort");
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -700,9 +742,8 @@ pub(crate) fn canonical_repo_root() -> std::path::PathBuf {
         }
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let main_root = std::process::Command::new("git")
+    let main_root = fno_proto::git::git_in(&cwd)
         .args(["worktree", "list", "--porcelain"])
-        .current_dir(&cwd)
         .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|o| o.status.success())
@@ -736,22 +777,8 @@ pub(crate) fn daemon_repo_root_from(
 
 /// The first `work.workspaces` project whose checkout holds `evals/bank`.
 fn workspace_bank_root() -> Option<std::path::PathBuf> {
-    #[derive(serde::Deserialize)]
-    struct Workspace {
-        #[serde(default)]
-        projects: Vec<Project>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Project {
-        path: Option<String>,
-    }
-    let workspaces = crate::agents_config::config_lookup_global(&["work", "workspaces"])?;
-    let workspaces: std::collections::BTreeMap<String, Workspace> = workspaces.try_into().ok()?;
-    workspaces
-        .into_values()
-        .flat_map(|ws| ws.projects)
-        .filter_map(|project| project.path)
-        .map(|path| crate::github_app::expand_tilde(std::path::Path::new(&path)))
+    crate::agents_config::projects()
+        .into_iter()
         .find(|root| root.join("evals").join("bank").is_dir())
 }
 

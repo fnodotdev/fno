@@ -907,6 +907,18 @@ pub fn passthrough_value<'t>(
     found.filter(|v| !v.is_empty())
 }
 
+/// `--disallowedTools` for a claude thread, bg or headless worker: nobody is
+/// there to answer an `AskUserQuestion` prompt, so every such spawn denies
+/// the tool, beside any tool the caller already named with `--deny-tools`.
+/// An attended pane never calls this - it is routed before the client-side
+/// spawn this feeds, so it keeps the tool.
+pub fn deny_ask_user_question(harness_args: &[String]) -> String {
+    match passthrough_value(harness_args, "--deny-tools", None) {
+        Some(existing) => format!("{existing},AskUserQuestion"),
+        None => "AskUserQuestion".to_string(),
+    }
+}
+
 /// The mode a claude row records for its resume to replay: the spawn's resolved
 /// mode (`--yolo` already folded to bypassPermissions), else the fenced flag.
 pub(crate) fn recorded_permission_mode(

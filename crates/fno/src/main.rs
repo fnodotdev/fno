@@ -314,6 +314,11 @@ enum Role {
     /// native in-process against the events journals. The tail passes
     /// through byte-verbatim, help included.
     ReviewPriorHead(Vec<OsString>),
+    /// `fno do review prior-findings <tail>`: the finding_key set an
+    /// earlier head already raised on this branch, native in-process
+    /// against the events journals. The tail passes through byte-verbatim,
+    /// help included.
+    ReviewPriorFindings(Vec<OsString>),
     /// `fno do review read <tail>`: serve the scoped diff and record the
     /// session's receipt, native in-process.
     ReviewRead(Vec<OsString>),
@@ -889,15 +894,16 @@ fn classify_whoami(args: &[OsString]) -> Option<Vec<OsString>> {
     if args.first()?.to_str()? != "whoami" {
         return None;
     }
-    // args[0] is `whoami` itself; the exec action re-prefixes the group name,
-    // so the tail is everything after it.
-    Some(claimed_tail(args.get(1..)?, root_json))
-}
-
-/// The claimed tail, with a root `-J` folded into the group's own spelling.
-fn claimed_tail(tail: &[OsString], root_json: bool) -> Vec<OsString> {
-    let json = root_json.then(|| OsString::from("--json"));
-    json.into_iter().chain(tail.iter().cloned()).collect()
+    // The seam runs this argv again, so the group word stays first. A tail
+    // without it runs `fno guide`, or drops `status` and `--json`.
+    Some(
+        args.iter()
+            .take(1)
+            .cloned()
+            .chain(root_json.then(|| OsString::from("--json")))
+            .chain(args.iter().skip(1).cloned())
+            .collect(),
+    )
 }
 
 /// `fno whoami context`: the context probe, exec'd as `context-run --probe
@@ -1171,6 +1177,20 @@ fn classify_review_prior_head(args: &[OsString]) -> Option<Vec<OsString>> {
     Some(rest.to_vec())
 }
 
+/// `fno do review prior-findings <tail>`: the finding-key read, claimed by
+/// the same literal three-token prefix as its siblings. Runs in-process
+/// against the events journals; no Python leg.
+fn classify_review_prior_findings(args: &[OsString]) -> Option<Vec<OsString>> {
+    let [root, group, action, rest @ ..] = args else {
+        return None;
+    };
+    if root.to_str()? != "do" || group.to_str()? != "review" || action.to_str()? != "prior-findings"
+    {
+        return None;
+    }
+    Some(rest.to_vec())
+}
+
 /// `fno do review read <tail>`: the receipt command, claimed by the same
 /// literal three-token prefix as its siblings.
 fn classify_review_read(args: &[OsString]) -> Option<Vec<OsString>> {
@@ -1197,6 +1217,7 @@ fn classify_review_root(args: &[OsString]) -> Option<(bool, Vec<OsString>)> {
                 | "invocations"
                 | "resolve-level"
                 | "prior-head"
+                | "prior-findings"
                 | "read"
         )
     ) {
@@ -1504,6 +1525,9 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     }
     if let Some(rest) = classify_review_prior_head(args) {
         return Role::ReviewPriorHead(rest);
+    }
+    if let Some(rest) = classify_review_prior_findings(args) {
+        return Role::ReviewPriorFindings(rest);
     }
     if let Some(rest) = classify_review_read(args) {
         return Role::ReviewRead(rest);
@@ -1846,6 +1870,7 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
 }
 
 fn main() {
+    fno_proto::git::know_projects(fno_agent::agents_config::projects);
     fno::chokepoint_events::install();
     let args = apply_isolation_flags(env::args_os().skip(1).collect());
     // git replace refs show other content than a commit holds. Every git a
@@ -1882,7 +1907,7 @@ fn main() {
     let is_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let env_session = mux_cli::env_server();
     let args = front_door_argv(args);
-    fno::join_marker::join_if_needed();
+    fno::join_marker::join_if_needed(&args);
     let role = decide_role(&args, is_tty);
     if !matches!(role, Role::RemoteMail(_)) {
         std::env::remove_var(fno::remote_target::MAIL_HOP_ENV);
@@ -2569,6 +2594,9 @@ fn run_review_role(role: Role) -> ControlFlow<(), Role> {
             &rest,
         )),
         Role::ReviewPriorHead(rest) => fno::cli_usage::exit(fno::review_prior_head::run(&rest)),
+        Role::ReviewPriorFindings(rest) => {
+            fno::cli_usage::exit(fno::review_prior_findings::run(&rest))
+        }
         Role::ReviewRead(rest) => fno::cli_usage::exit(fno::review_read::run(&rest)),
         Role::ReviewHelp => {
             println!(
@@ -2581,6 +2609,7 @@ fn run_review_role(role: Role) -> ControlFlow<(), Role> {
             println!("  classify <args>                   the findings classifier");
             println!("  invocations <action>              parse, join, reserve, emit, settle");
             println!("  prior-head [--branch B] [--head H]  the prior reviewed head read");
+            println!("  prior-findings [--branch B] [--head H]  an earlier head's finding_key set");
             println!(
                 "  read                              serve the round's diff, record a receipt"
             );
@@ -3017,6 +3046,13 @@ mod tests {
         assert_eq!(
             decide_role(&os(&["do", "review", "prior-head", "--branch", "b"]), false),
             Role::ReviewPriorHead(os(&["--branch", "b"]))
+        );
+        assert_eq!(
+            decide_role(
+                &os(&["do", "review", "prior-findings", "--branch", "b"]),
+                false
+            ),
+            Role::ReviewPriorFindings(os(&["--branch", "b"]))
         );
         // A leaf spelled later is a flag value, not a subcommand: claimed.
         assert_eq!(

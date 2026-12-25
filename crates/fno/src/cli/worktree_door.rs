@@ -193,9 +193,8 @@ fn agents_launch(op: &str, rest: &[String]) -> Option<Launch> {
 /// `.claude/worktrees/<name>` arm) resolve from a subdirectory too.
 fn repo_root() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(&cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(&cwd)
         .output_bounded(LOCAL_SECS);
     match out {
         Ok(o) if o.status.success() => PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()),

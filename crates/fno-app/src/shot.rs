@@ -15,8 +15,13 @@ use crate::{MainView, ShotOptions};
 const THEME_DARK: &str = "footnote-superscript";
 const THEME_LIGHT: &str = "footnote-paper";
 
-/// The shot window's frame in points.
-const SHOT_SIZE: (f32, f32) = (1280.0, 800.0);
+/// The shot window's frame in points, set once from the options.
+static SHOT_SIZE: std::sync::OnceLock<(f32, f32)> = std::sync::OnceLock::new();
+
+fn shot_size() -> (f32, f32) {
+    // The default window's size, so a shot shows what a user sees at launch.
+    *SHOT_SIZE.get_or_init(|| (1360.0, 840.0))
+}
 
 /// How long the shot waits for the board feeds to settle. The questions
 /// read alone may take its own 30 s timeout on a busy machine, so the
@@ -49,6 +54,8 @@ const RAISE_SETTLE: Duration = Duration::from_millis(50);
 
 pub fn run(opts: ShotOptions) -> i32 {
     let hold = opts.hold;
+    SHOT_SIZE.get_or_init(|| opts.size);
+    let (hq, agents) = (opts.hq, opts.agents);
     // The PR-row demo stamp: the shot frames paint one agent row's PR
     // tokens and can open its sheet without a world that has PR rows.
     crate::pr_sheet::enable_demo();
@@ -60,6 +67,13 @@ pub fn run(opts: ShotOptions) -> i32 {
         return 2;
     };
     let mode = opts.mode.unwrap_or(MainView::Orchestration);
+    let mods_state = (mode == MainView::Mods).then(|| {
+        opts.out
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    });
     let find = opts.find;
     let out = opts.out.clone();
     let family = opts.font.clone();
@@ -74,6 +88,7 @@ pub fn run(opts: ShotOptions) -> i32 {
     let draft = opts.draft.clone();
     let harness = opts.harness.clone();
     let diff = opts.diff;
+    let mail = opts.mail;
     // Pre-warm before gpui starts: connect and drain to the world's
     // first layout on plain sockets, so the one frame the window paints
     // synchronously at open carries the world's data. gpui draws once at
@@ -104,9 +119,13 @@ pub fn run(opts: ShotOptions) -> i32 {
         let family = family.clone();
         let open = cx.open_window(shot_window_options(), move |window, cx| {
             configure_shot_window(cx);
-            crate::window::root_for_shot(
+            let root = crate::window::root_for_shot(
                 &session,
-                mode,
+                if mods_state.is_some() {
+                    MainView::Terminal
+                } else {
+                    mode
+                },
                 pinned,
                 warmed,
                 family,
@@ -122,12 +141,32 @@ pub fn run(opts: ShotOptions) -> i32 {
                 harness,
                 first_run,
                 diff,
+                agents,
+                mail,
                 window,
                 cx,
-            )
+            );
+            if let Some(state) = mods_state {
+                let state = [
+                    "connectors",
+                    "skills",
+                    "confirm",
+                    "failed",
+                    "sign-in",
+                    "fno",
+                ]
+                .into_iter()
+                .find(|s| state.contains(s))
+                .unwrap_or("plugins");
+                root.update(cx, |root, _| {
+                    crate::mods::seed_claude_shot(&mut root.ext, state);
+                    root.main = MainView::Mods;
+                });
+            }
+            root
         });
         cx.spawn(async move |cx| {
-            finish_shot(cx, open, hold, tap, ui, keys.as_deref(), &out).await;
+            finish_shot(cx, open, hold, hq, tap, ui, keys.as_deref(), &out).await;
         })
         .detach();
     });
@@ -138,6 +177,7 @@ async fn finish_shot(
     cx: &mut gpui::AsyncApp,
     open: gpui::Task<gpui::Result<gpui::WindowHandle<crate::window::Root>>>,
     hold: bool,
+    hq: Option<crate::HqShot>,
     tap: Option<(f64, f64)>,
     ui: Option<crate::UiShot>,
     keys: Option<&str>,
@@ -176,7 +216,7 @@ async fn finish_shot(
     // refresh once the feeds land, then capture. The display link keeps running
     // at visible occlusion so the refresh presents for real. The optional tap
     // posts after the settle so the fold it opens presents before the capture.
-    if !settle_then_tap(cx, &handle, w, tap, ui, keys).await {
+    if !settle_then_tap(cx, &handle, w, hq, tap, ui, keys).await {
         eprintln!("fno-app --shot: the board feeds never settled; no frame captured");
         remove_pin_dir(&pin_dir());
         cx.update(|app| app.quit());
@@ -238,12 +278,12 @@ fn configure_shot_window(cx: &mut App) {
     let _: () = unsafe { msg_send![w, setAlphaValue: 0.01f64] };
 }
 
-/// The shot window: a fixed, undecorated 1280x800 tile at (60, 60).
+/// The shot window: a fixed, undecorated tile at (60, 60).
 fn shot_window_options() -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             point(px(60.0), px(60.0)),
-            size(px(SHOT_SIZE.0), px(SHOT_SIZE.1)),
+            size(px(shot_size().0), px(shot_size().1)),
         ))),
         titlebar: None,
         focus: false,
@@ -301,9 +341,7 @@ fn write_pin(dir: &std::path::Path, theme: &str) -> std::io::Result<()> {
 fn seed_repo(dir: &std::path::Path) {
     let git = |args: &[&str]| {
         fno::process_admission::std_output(
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(dir)
+            fno_proto::git::git_at(dir)
                 .args(["-c", "commit.gpgsign=false", "-c", "user.name=demo"])
                 .args(["-c", "user.email=demo@example.invalid"])
                 .args(args)
@@ -483,12 +521,24 @@ async fn settle_then_tap(
     cx: &mut gpui::AsyncApp,
     handle: &gpui::WindowHandle<crate::window::Root>,
     w: *mut AnyObject,
+    hq: Option<crate::HqShot>,
     tap: Option<(f64, f64)>,
     ui: Option<crate::UiShot>,
     keys: Option<&str>,
 ) -> bool {
     if !wait_settled(cx, handle).await {
         return false;
+    }
+    // The HQ state opens after the settle, because it opens a row of the
+    // board, and repaints twice: the legend reads the map's last paint.
+    if let Some(hq) = hq {
+        handle.update(cx, |root, _, cx| root.shot_hq(hq, cx)).ok();
+        for _ in 0..2 {
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+            handle.update(cx, |_, window, _| window.refresh()).ok();
+        }
     }
     // The keys land after the settle, so the pane already holds the
     // window's full width (the first render sent the Resize); the capture
@@ -986,7 +1036,7 @@ unsafe fn shot_window_id() -> Option<(u32, f64, usize, *mut AnyObject)> {
             frame.origin.x, frame.origin.y, frame.size.width, frame.size.height
         );
         let is_shot =
-            frame.size.width == SHOT_SIZE.0 as f64 && frame.size.height == SHOT_SIZE.1 as f64;
+            frame.size.width == shot_size().0 as f64 && frame.size.height == shot_size().1 as f64;
         if is_shot && chosen.is_none() {
             chosen = Some((w, num));
         }
@@ -1018,6 +1068,59 @@ impl crate::window::Root {
         cx: &mut gpui::Context<Self>,
     ) {
         match ui {
+            crate::UiShot::RemoteHosts
+            | crate::UiShot::RemoteCode
+            | crate::UiShot::RemoteChat
+            | crate::UiShot::RemoteTerminal
+            | crate::UiShot::RemoteOldServer
+            | crate::UiShot::RemoteReconnect => {
+                self.board = fno::app_api::web_hq::Board::default();
+                self.target = crate::link::Target::Remote {
+                    host: fno::app_api::gateway_dial::PairedHost {
+                        name: "demo-host".into(),
+                        host: "demo-host".into(),
+                        port: 443,
+                        path: "/gateway".into(),
+                        gateway_public: [0; 32],
+                        device_private: [0; 32],
+                        session: "demo".into(),
+                        paired_at: 0,
+                    },
+                    session: "demo".into(),
+                };
+                self.main = if ui == crate::UiShot::RemoteTerminal {
+                    crate::MainView::Terminal
+                } else {
+                    crate::MainView::Chat
+                };
+                match ui {
+                    crate::UiShot::RemoteHosts | crate::UiShot::RemoteCode => {
+                        self.open_hosts(cx);
+                        if ui == crate::UiShot::RemoteCode {
+                            if let Some(state) = self.hosts.as_mut() {
+                                state.pairing = true;
+                                state.code = Some("123456".into());
+                                state.note = None;
+                            }
+                        }
+                    }
+                    crate::UiShot::RemoteOldServer => {
+                        self.closed = Some(
+                            crate::link::ServerTooOld {
+                                session: "demo-host".into(),
+                                found: Some(130),
+                                need: 131,
+                            }
+                            .to_string(),
+                        )
+                    }
+                    crate::UiShot::RemoteReconnect => {
+                        self.closed = Some("demo-host disconnected. Reconnecting…".into());
+                        self._retry = Some(gpui::Task::ready(()));
+                    }
+                    _ => {}
+                }
+            }
             crate::UiShot::RowMenu | crate::UiShot::RowMenuNode => {
                 // The row with a session id offers the full menu.
                 let name = self

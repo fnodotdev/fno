@@ -85,8 +85,9 @@ pub struct PrefixError(pub String);
 /// Parse one config file into a JSON value: TOML by suffix, YAML otherwise.
 /// `Err` names the path when the file exists but will not read or parse;
 /// the loud prefix resolver needs that split and the best-effort readers
-/// cannot carry it.
-fn read_flat_result(path: &std::path::Path) -> Result<Value, PrefixError> {
+/// cannot carry it. `tracking::chosen` reuses this exact parse so a
+/// project-id read and the prefix resolver report a bad file the same way.
+pub(crate) fn read_flat_result(path: &std::path::Path) -> Result<Value, PrefixError> {
     read_flat_shared(path).map(|parsed| (*parsed).clone())
 }
 
@@ -675,7 +676,7 @@ fn door_canonical_root(root: &std::path::Path) -> Option<PathBuf> {
 
 /// config_cli::global_settings_path: FNO_GLOBAL_SETTINGS_PATH when set, else
 /// ~/.fno/settings.yaml.
-fn door_global_path() -> PathBuf {
+pub(crate) fn door_global_path() -> PathBuf {
     match std::env::var_os("FNO_GLOBAL_SETTINGS_PATH") {
         Some(v) if !v.is_empty() => PathBuf::from(v),
         _ => match std::env::var_os("HOME") {
@@ -729,9 +730,8 @@ fn door_repo_root() -> PathBuf {
         }
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if let Ok(out) = std::process::Command::new("git")
+    if let Ok(out) = fno_proto::git::git_in(&cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(&cwd)
         .output_bounded(LOCAL_SECS)
     {
         if out.status.success() {

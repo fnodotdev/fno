@@ -1,0 +1,5 @@
+{
+  "url": "https://edge.example.invalid/parts",
+  "part_retries": 5,
+  "retry_wait_seconds": 2
+}

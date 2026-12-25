@@ -13,6 +13,9 @@
 //! so the consent card and its prompt stay the CLI's: the app never installs
 //! on its own.
 
+mod claude;
+mod harness;
+
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Sender};
@@ -39,6 +42,7 @@ type Rows = Vec<(String, Component)>;
 
 /// Work for the plugins thread.
 pub(super) enum Ask {
+    Claude(claude::Work),
     Installed,
     Gallery,
     Recipe(String),
@@ -60,6 +64,7 @@ pub(super) enum Ask {
 
 /// What the plugins thread read or did.
 pub(super) enum Reply {
+    Claude(claude::Answer),
     Installed(Result<Rows, ReadFailed>),
     Gallery(Result<Vec<Published>, ReadFailed>),
     Recipe(String, Result<String, ReadFailed>),
@@ -88,6 +93,22 @@ pub(super) fn start() -> std::io::Result<(Sender<Ask>, UnboundedReceiver<Reply>)
         .spawn(move || {
             for ask in ask_rx {
                 let reply = match ask {
+                    // Each harness call runs on its own thread, so a slow one
+                    // holds neither the others nor the mod reads.
+                    Ask::Claude(work) => {
+                        let sender = out.clone();
+                        let failed = work.clone();
+                        let started = std::thread::Builder::new()
+                            .name("fno-app-harness".into())
+                            .spawn(move || {
+                                // A failed send means the page is gone.
+                                drop(sender.send(Reply::Claude(claude::perform(work))));
+                            });
+                        match started {
+                            Ok(_) => continue,
+                            Err(e) => Reply::Claude(claude::start_failed(failed, e.to_string())),
+                        }
+                    }
                     Ask::Installed => {
                         Reply::Installed(feed::parse_installed(feed::fno_read_json(&feed::LS)))
                     }
@@ -148,6 +169,7 @@ enum Gallery {
 /// A click in the view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Act {
+    Claude(claude::Click),
     Select(String),
     /// Turn `pack/mod` on (`true`) or off (`false`).
     Set(String, bool),
@@ -171,6 +193,7 @@ pub(super) enum Act {
 /// (`fno::ui_usage`). One constant per control, never a label.
 fn click_id(act: &Act) -> &'static str {
     match act {
+        Act::Claude(_) => "mod_claude",
         Act::Select(_) => "mod_select",
         Act::Set(_, true) => "mod_add",
         Act::Set(_, false) => "mod_off",
@@ -191,6 +214,7 @@ fn click_id(act: &Act) -> &'static str {
 /// switches still out and the install pane being watched.
 #[derive(Default)]
 pub(super) struct Page {
+    claude: claude::Page,
     rows: Rows,
     error: Option<ReadFailed>,
     read: bool,
@@ -337,6 +361,9 @@ impl Page {
     pub(super) fn apply(&mut self, reply: Reply) -> Landed {
         let mut landed = Landed::default();
         match reply {
+            Reply::Claude(answer) => {
+                self.claude.apply(answer);
+            }
             Reply::Installed(read) => {
                 self.reading = false;
                 self.read = true;
@@ -552,6 +579,7 @@ impl Page {
 pub(super) fn act(root: &mut Root, act: Act, cx: &mut Context<Root>) {
     fno::ui_usage::click("app", click_id(&act));
     match act {
+        Act::Claude(click) => claude::act(root, click),
         Act::Select(t) => root.ext.select(t),
         Act::Set(t, on) => root.ext.press(t, on),
         Act::Uninstall(pack) => {
@@ -619,6 +647,9 @@ fn pane(root: &mut Root, args: Vec<String>, what: String, install: bool) {
 
 /// A key in the view. True when the page took it.
 pub(super) fn key(root: &mut Root, key: &Key, cx: &mut Context<Root>) -> bool {
+    if root.ext.claude.section != 0 {
+        return claude::key(root, key, cx);
+    }
     if root.ext.url.is_some() {
         let text = key.key_char.filter(|_| !key.ctrl && !key.cmd);
         match root.ext.edit(key.key, text) {
@@ -655,6 +686,11 @@ pub(super) fn key(root: &mut Root, key: &Key, cx: &mut Context<Root>) -> bool {
 
 /// A paste while the view shows goes to the URL field, or nowhere.
 pub(super) fn paste(root: &mut Root, text: &str, cx: &mut Context<Root>) {
+    if root.ext.claude.section == 1 {
+        root.ext.claude.install.edit("", Some(text));
+        cx.notify();
+        return;
+    }
     if root.ext.url.is_some() {
         root.ext.edit("", Some(text));
         cx.notify();
@@ -1238,6 +1274,25 @@ pub(super) fn view_block(block: &DeclaredBlock, p: &Palette) -> Div {
 /// its own and set apart by space alone. The bottom pad keeps the last row
 /// whole above the window edge.
 pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .child(claude::sections(root, cx))
+        .child(if root.ext.claude.section == 0 {
+            render_fno(root, cx)
+        } else {
+            claude::render(root, cx)
+        })
+}
+
+pub(super) fn seed_claude_shot(page: &mut Page, state: &str) {
+    claude::seed(page, state);
+}
+
+fn render_fno(root: &Root, cx: &mut Context<Root>) -> Div {
     let column = |id: &'static str| -> Stateful<Div> {
         div()
             .id(id)

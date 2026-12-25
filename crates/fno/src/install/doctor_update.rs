@@ -203,9 +203,8 @@ fn run_bounded(
     let keep = |p: &Path| {
         let _ = std::fs::remove_file(p);
     };
-    let mut command = crate::process_admission::std_command(bin);
+    let mut command = fno_proto::git::tool_in(bin, args, ".");
     command
-        .args(args)
         .stdout(create_exclusive(&out_path).map_err(|e| format!("{}: {e}", out_path.display()))?);
     command
         .stderr(create_exclusive(&err_path).map_err(|e| format!("{}: {e}", err_path.display()))?);
@@ -641,8 +640,8 @@ fn command_for(bin: &Path, args: &[String]) -> std::io::Result<Command> {
 
 /// `git <args>` in `dir`; stdout trimmed, None on any failure.
 fn git_in(dir: &Path, args: &[&str]) -> Option<String> {
-    let mut cmd = crate::process_admission::std_command("git");
-    cmd.arg("-C").arg(dir).args(args);
+    let mut cmd = fno_proto::git::git_at(dir);
+    cmd.args(args);
     let out = crate::process_admission::output_bounded(&mut cmd, GIT_LOCAL_SECS).ok()?;
     let rev = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if out.status.success() && !rev.is_empty() {
@@ -662,10 +661,8 @@ fn source_rev(source: &Path) -> Option<String> {
 /// than guess.
 pub(crate) fn rev_on_origin_main(repo: &Path, rev: &str) -> Option<bool> {
     for name in ["origin/main", "origin/HEAD"] {
-        let mut cmd = crate::process_admission::std_command("git");
-        cmd.arg("-C")
-            .arg(repo)
-            .args(["merge-base", "--is-ancestor", rev, name]);
+        let mut cmd = fno_proto::git::git_at(repo);
+        cmd.args(["merge-base", "--is-ancestor", rev, name]);
         let out = crate::process_admission::output_bounded(&mut cmd, GIT_LOCAL_SECS).ok()?;
         match out.status.code() {
             Some(0) => return Some(true),
@@ -690,10 +687,8 @@ fn rust_subtree_rev(source: &Path) -> Option<String> {
 /// (installed is the ancestor, or the two diverge). None when git cannot
 /// answer, so the caller refuses to guess.
 pub(crate) fn published_is_older(repo: &Path, newest: &str, installed: &str) -> Option<bool> {
-    let mut cmd = crate::process_admission::std_command("git");
-    cmd.arg("-C")
-        .arg(repo)
-        .args(["merge-base", "--is-ancestor", newest, installed]);
+    let mut cmd = fno_proto::git::git_at(repo);
+    cmd.args(["merge-base", "--is-ancestor", newest, installed]);
     let out = crate::process_admission::output_bounded(&mut cmd, GIT_LOCAL_SECS).ok()?;
     match out.status.code() {
         Some(0) => Some(true),
@@ -4027,18 +4022,11 @@ mod component_refresh_contracts {
     /// anything.
     fn stub_front_door(bin_dir: &Path, rev: &str) {
         std::fs::create_dir_all(bin_dir).expect("bin dir");
-        let stub = bin_dir.join("fno");
-        std::fs::write(
-            &stub,
-            format!("#!/bin/sh\necho '{{\"git_rev\":\"{rev}\"}}'\n"),
-        )
-        .expect("stub write");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755))
-                .expect("stub chmod");
-        }
+        crate::write_exec_stub(
+            bin_dir,
+            "fno",
+            &format!("#!/bin/sh\necho '{{\"git_rev\":\"{rev}\"}}'\n"),
+        );
     }
 
     /// One repo at a detached checkout of its OLDER commit: HEAD (the

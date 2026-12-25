@@ -417,7 +417,7 @@ fn embedded_schema_is_stale(root: &Path) -> Option<PathBuf> {
 
 /// Git toplevel of the cwd (the repo the docs belong to), else the cwd.
 fn repo_root() -> PathBuf {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(".")
         .args(["rev-parse", "--show-toplevel"])
         .output_bounded(LOCAL_SECS);
     if let Ok(out) = out {

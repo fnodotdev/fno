@@ -31,6 +31,10 @@ if [[ -f "$_CBD_LIB_DIR/git-common-dir.sh" ]]; then
     # shellcheck source=/dev/null
     source "$_CBD_LIB_DIR/git-common-dir.sh"
 fi
+if [[ -f "$_CBD_LIB_DIR/own-git.sh" ]]; then
+    # shellcheck source=/dev/null
+    source "$_CBD_LIB_DIR/own-git.sh"
+fi
 
 INPUT=$(cat)
 WORKTREE_PATH=$(printf '%s' "$INPUT" | jq -r '.worktree_path // empty' 2>/dev/null || echo "")

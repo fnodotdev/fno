@@ -743,15 +743,12 @@ fn path_winner_outside_the_deploy_reach_refuses_and_reached_admits() {
 
 #[test]
 fn a_restart_that_never_finishes_fails_the_closing_verdict_of_a_fresh_daemon() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let verdict_after = |restart: &str, limit: Duration| {
-        let bin = dir.path().join("fno-agent");
         let script = format!(
             "#!/bin/sh\ncase \"$1\" in\nrestart) {restart} ;;\nversion) echo '{{\"git_rev\":\"abc123\"}}' ;;\nstatus) echo '{{\"daemon\":{{\"pid\":7}},\"drift\":\"fresh\"}}' ;;\nesac\n"
         );
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = crate::write_exec_stub(dir.path(), "fno-agent", &script);
         let args = ["restart".to_string(), "--if-drifted".to_string()];
         daemon_verdict(&bin, restart_failure(&bin, &args, limit).as_ref())
     };
@@ -772,20 +769,17 @@ fn a_restart_that_never_finishes_fails_the_closing_verdict_of_a_fresh_daemon() {
 /// one line about a cut that waits reaches the person who updates.
 #[test]
 fn the_update_cleanup_shows_only_what_waits_for_a_person() {
-    use std::os::unix::fs::PermissionsExt;
     let _lock = crate::model_catalog::state_env_lock();
     let dir = tempfile::tempdir().unwrap();
-    let stub = dir.path().join("fno-agent");
     let waits = format!(
         "{}25.0 GB of cargo build folders",
         fno_agent::reclaim::WAITS
     );
-    std::fs::write(
-        &stub,
-        format!("#!/bin/sh\necho \"$*\" > \"$0.argv\"\necho '  0.0 GB  a lane'\necho '{waits}'\n"),
-    )
-    .unwrap();
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let stub = crate::write_exec_stub(
+        dir.path(),
+        "fno-agent",
+        &format!("#!/bin/sh\necho \"$*\" > \"$0.argv\"\necho '  0.0 GB  a lane'\necho '{waits}'\n"),
+    );
     let before = std::env::var_os("FNO_AGENT_BIN");
     std::env::set_var("FNO_AGENT_BIN", &stub);
     let lines = run_janitor();

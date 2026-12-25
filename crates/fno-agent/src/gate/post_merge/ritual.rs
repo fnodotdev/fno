@@ -54,9 +54,8 @@ fn receipt_line(step: &str, status: &str, detail: &str) -> String {
 
 /// `git rev-parse` text, empty on any failure (the ported `_git_text`).
 fn git_text(argv: &[&str], cwd: &Path) -> String {
-    let out = Command::new("git")
+    let out = fno_proto::git::git_in(cwd)
         .args(argv)
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS);
     match out {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),

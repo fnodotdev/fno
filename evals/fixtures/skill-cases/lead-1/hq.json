@@ -1,0 +1,18 @@
+{
+  "conflicts": [],
+  "graph_readable": true,
+  "registry_readable": true,
+  "roles": [
+    {
+      "agree": true,
+      "grantor": "human",
+      "holder": "marta",
+      "level": 1,
+      "manifest_session": "77aa0011-demo",
+      "role_source": "both",
+      "scope": "demo",
+      "stale": false,
+      "status": "live"
+    }
+  ]
+}

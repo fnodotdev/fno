@@ -304,9 +304,8 @@ pub(crate) fn why_text_refusal(label: &str, why: &str) -> Option<String> {
 /// worktree, else the cwd. A backlog node outlives the worktree it was
 /// filed from.
 pub(crate) fn repo_root(cwd: &Path) -> String {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(cwd)
         .args(["worktree", "list", "--porcelain"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS);
     if let Ok(out) = out {
         if out.status.success() {
@@ -1513,10 +1512,19 @@ fn check_filing_flags(args: &AddArgs) -> Result<(String, &'static str), Refusal>
     // a target start - so a filer who has only seen a symptom never guesses
     // an acceptance. A carried scope still refuses a missing why.
     if args.why.as_deref().map(str::trim).unwrap_or("").is_empty() {
-        return Err(refused(
-            "Error: --why is required: the goal behind the ask, quoted from the user's words when the ask came from him.",
-            1,
-        ));
+        let message = if args.audience.is_none() && args.parent.is_none() {
+            "Error: --why and --audience are required. --why is the goal behind the ask, \
+             quoted from the user's words when the ask came from him. If nobody asked to track \
+             this, save nothing. --audience is who the node serves: pass what the user or the \
+             plan names, or --audience ask to file now and let the operator answer. Accepted: \
+             internal, customers, customer:<persona>."
+                .to_string()
+        } else {
+            "Error: --why is required: the goal behind the ask, quoted from the user's words \
+             when the ask came from him. If nobody asked to track this, save nothing."
+                .to_string()
+        };
+        return Err(refused(message, 1));
     }
     if let Some(m) = why_text_refusal("--why", args.why.as_deref().unwrap_or_default()) {
         return Err(refused(m, 1));
@@ -1733,20 +1741,18 @@ pub(crate) fn create_node(
         ) {
             Ok(s) => s,
             Err(e) => {
-                // The tester path: name the prompt door when no audience was
-                // passed at all, so the refusal points at --audience ask.
-                let hint = if effective_scope.is_none() {
-                    " Pass --audience ask to file now: the node mints at audience? and the operator answers the question."
+                // No audience was passed at all (and none carried from a
+                // parent): point the refusal at --audience ask, never guess.
+                let message = if effective_scope.is_none() {
+                    "Error: --audience is required. Pass what the user or the plan names. If \
+                     neither names it, pass --audience ask: the node files now and the operator \
+                     answers. Never infer it from the code. Accepted: internal, customers, \
+                     customer:<persona>. --scope is an accepted alias of --audience."
+                        .to_string()
                 } else {
-                    ""
+                    format!("Error: {} --scope is an accepted alias of --audience.", e.0)
                 };
-                return Err(refused(
-                    format!(
-                        "Error: {}{hint} --scope is an accepted alias of --audience.",
-                        e.0
-                    ),
-                    1,
-                ));
+                return Err(refused(message, 1));
             }
         }
     };

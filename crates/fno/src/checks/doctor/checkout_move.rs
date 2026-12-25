@@ -5,7 +5,6 @@
 use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// A refusal or failed step, printed as one line.
 #[derive(Debug)]
@@ -151,7 +150,7 @@ fn usage(message: &str) -> i32 {
 /// The canonical checkout of the repo holding the cwd, whichever of its
 /// worktrees the cwd sits in.
 fn canonical_checkout() -> Result<PathBuf, MoveError> {
-    let out = Command::new("git")
+    let out = fno_proto::git::git_in(".")
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("git did not run: {e}"))?;
@@ -320,8 +319,7 @@ fn execute(step: &Step) -> Result<(), MoveError> {
             if dirs.is_empty() {
                 return Ok(());
             }
-            let status = Command::new("git")
-                .current_dir(repo)
+            let status = fno_proto::git::git_in(repo)
                 .args(["worktree", "repair"])
                 .args(&dirs)
                 .status()
@@ -349,6 +347,7 @@ fn execute(step: &Step) -> Result<(), MoveError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn git(dir: &Path, args: &[&str]) {
         let ok = Command::new("git")

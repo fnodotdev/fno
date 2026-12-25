@@ -1,4 +1,5 @@
 use super::*;
+use std::process::Command;
 
 fn git_checkout(origin: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();

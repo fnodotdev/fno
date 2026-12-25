@@ -185,12 +185,12 @@ pub(super) fn review_journal_text(
     let global_text = if repo_slug.is_empty() {
         String::new()
     } else {
-        crate::event_store::repo_attestation_text(global_events_path, repo_slug)
+        crate::event_store::repo_attestation_text(global_events_path, repo_slug, &[])
     };
     merge_attestation_text(
         &project_text,
         &global_text,
-        primary_attestation_text(repo_slug),
+        primary_attestation_text(repo_slug, &[]),
         repo_slug,
     )
 }
@@ -217,17 +217,18 @@ pub(super) fn pr_review_journal_text(
     if !plain(head_branch) || !plain(head_sha) {
         return review_journal_text(events_path, global_events_path, repo_slug);
     }
+    let names = [head_sha, head_branch];
     let project =
         crate::event_store::journal_text(events_path, &["review_attestation", "review_invocation"]);
     let global = if repo_slug.is_empty() {
         String::new()
     } else {
-        crate::event_store::repo_attestation_text(global_events_path, repo_slug)
+        crate::event_store::repo_attestation_text(global_events_path, repo_slug, &names)
     };
     let (project, global, primary) = cut_to_pr(
         &project,
         &global,
-        primary_attestation_text(repo_slug),
+        primary_attestation_text(repo_slug, &names),
         head_branch,
         head_sha,
     );
@@ -265,12 +266,12 @@ fn cut_to_pr(
 /// The remote half of [`review_journal_text`], isolated so the pure merge
 /// stays unit-testable: `configured()` answers None on an unshared store
 /// and under test, and a failed pull degrades to no primary rows.
-fn primary_attestation_text(repo_slug: &str) -> Option<String> {
+fn primary_attestation_text(repo_slug: &str, names: &[&str]) -> Option<String> {
     if repo_slug.is_empty() {
         return None;
     }
     let remote = crate::store_remote::configured().ok()??;
-    crate::attest::pull_lines(repo_slug, &remote)
+    crate::attest::pull_lines(repo_slug, &remote, names)
         .map(|lines| lines.join("\n"))
         .ok()
 }

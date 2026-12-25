@@ -1319,14 +1319,13 @@ fn row_matches_line(harness: &str) -> LineVerdict {
     ]);
     sweep.current_dir(&root);
     let sweep_result = output_with_timeout_result(sweep, INSTRUMENT_TIMEOUT_S);
-    let mut fresh = Command::new("git");
+    let mut fresh = fno_proto::git::git_in(&root);
     fresh.args([
         "diff",
         "--exit-code",
         "--",
         "crates/fno/src/harness_capabilities.toml",
     ]);
-    fresh.current_dir(&root);
     let fresh_result = output_with_timeout_result(fresh, INSTRUMENT_TIMEOUT_S);
     let (sweep_clean, sweep_detail) = match sweep_result {
         Ok(out) if out.status.success() => (

@@ -1350,7 +1350,7 @@ pub(crate) fn repo_root() -> PathBuf {
         }
         return path;
     }
-    if let Ok(out) = std::process::Command::new("git")
+    if let Ok(out) = fno_proto::git::git_in(".")
         .args(["rev-parse", "--show-toplevel"])
         .output_bounded(LOCAL_SECS)
     {
@@ -1387,10 +1387,7 @@ fn pinned_diff_argv(tail: &[&str]) -> Vec<String> {
 /// is also the clean answer, so an unchecked return code turns any git error
 /// into a green gate. Returns (stdout, stderr).
 fn run_git(argv: &[String], repo: &std::path::Path, label: &str) -> Result<(String, String), i32> {
-    let out = std::process::Command::new(&argv[0])
-        .args(&argv[1..])
-        .current_dir(repo)
-        .output_bounded(LOCAL_SECS);
+    let out = fno_proto::git::argv_in(argv, repo).output_bounded(LOCAL_SECS);
     match out {
         Err(e) => {
             eprintln!("style: {label} failed: {e}");
@@ -1494,9 +1491,7 @@ fn resolve_lenient(p: &str) -> PathBuf {
 /// the call, so NOT routed through run_git: any failure reads as "not at the
 /// base", which keeps the refusal above fail-closed.
 fn existed_at_base(rel: &str, diff_base: &str, repo: &std::path::Path) -> bool {
-    std::process::Command::new("git")
-        .args(["-C"])
-        .arg(repo)
+    fno_proto::git::git_at(repo)
         .args(["cat-file", "-e", &format!("{diff_base}:{rel}")])
         .output_bounded(LOCAL_SECS)
         .map(|o| o.status.success())

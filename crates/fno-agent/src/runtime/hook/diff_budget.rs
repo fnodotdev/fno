@@ -18,7 +18,6 @@
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// The share of the budget at which the simplicity rule prints.
 const WARN_PCT: u64 = 70;
@@ -220,9 +219,8 @@ fn branch_numstat(cwd: &Path) -> Option<(u64, u64)> {
 }
 
 pub(super) fn git_out(cwd: &Path, args: &[&str]) -> String {
-    Command::new("git")
+    fno_proto::git::git_in(cwd)
         .args(args)
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .map(|o| {
             if o.status.success() {
