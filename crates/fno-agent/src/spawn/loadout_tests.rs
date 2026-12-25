@@ -72,10 +72,10 @@ fn a_project_only_skill_and_a_symlinked_one_are_left_out() {
     write_pack(
         plugin_root.path(),
         "test-pack",
-        "kits:\n  - id: t\n    skills:\n      - {id: ghost, from: home}\n      \
+        "kits:\n  - id: t\n    skills:\n      - {id: ghost, from: home, required: false}\n      \
          - {id: linked, from: home, required: false}\n",
     );
-    // `ghost` exists nowhere under home: left out.
+    // `ghost` exists nowhere under home: left out, not required, kit still resolves.
     // `linked` is a symlink under ~/.claude/skills pointing outside home.
     let outside = tempfile::tempdir().unwrap();
     write_skill(&outside.path().join("real"), "", "body");
