@@ -6,11 +6,12 @@ name: cli-ci
 # once, and a run per merge spent a third of its main minutes on commits that
 # a waiting newer one already replaced. rust-ci keeps a run per merge, and
 # release.yml picks from those. The group names the push, so a nightly or a
-# manual run on main never takes the waiting place. The repo is user-owned, so
-# GitHub has no merge queue for it: the main run and the fno merge queue are
-# the batch that runs every lane.
+# manual run on main never takes the waiting place. Its colon keeps a branch
+# name from matching it, because a pull request run cancels its group. The repo
+# is user-owned, so GitHub has no merge queue for it: the main run and the fno
+# merge queue are the batch that runs every lane.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && 'main-push' || github.head_ref || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && 'push:main' || github.head_ref || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 on:

@@ -17,7 +17,7 @@ on:
 # Main pushes share one group: the running analysis finishes, and GitHub keeps
 # only the newest waiting one. A scheduled or manual run has its own group.
 concurrency:
-  group: codeql-${{ github.event_name == 'push' && 'main-push' || github.run_id }}
+  group: codeql-${{ github.event_name == 'push' && 'push:main' || github.run_id }}
   cancel-in-progress: false
 
 permissions:
