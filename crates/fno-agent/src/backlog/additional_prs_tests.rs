@@ -75,6 +75,17 @@ fn plan_stamps_closed_and_lets_open_and_none_go() {
     assert_eq!(stamps.len(), 1);
     assert_eq!(stamps[0].number, 7);
     assert_eq!(stamps[0].merge_status, "closed");
+    // The one-node settle the roster reaper asks: an open or unread extra
+    // leaves the node held, and only an all-settled node releases.
+    let primaries = primary_index(&entries);
+    let held = entries.first().expect("the held row");
+    let (stamps, settled) = extra_stamps(held, "x-hold", &primaries, "/repo/wt", &mut read);
+    assert_eq!(stamps.len(), 1);
+    assert!(!settled);
+    let mut merged = |_: &str, _: &str| Some(PrState::Merged);
+    let (stamps, settled) = extra_stamps(held, "x-hold", &primaries, "/repo/wt", &mut merged);
+    assert_eq!(stamps.len(), 3);
+    assert!(settled);
 }
 
 #[test]
