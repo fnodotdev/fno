@@ -1037,11 +1037,14 @@ struct OpenPullNumberRow {
 /// Every currently open PR number in one repo, through the ETag door
 /// `gh_etag` documents for exactly this shape (an open-pulls listing,
 /// almost always one page) - never `gh pr list`, which spends a
-/// different, pricier GraphQL quota. The door's own contract makes the
-/// answer complete whether it came from one cached page or a full
-/// paginated fetch, so a number absent from it is never ambiguous: it is
-/// not open. `None` on any read failure, so the caller falls back to the
-/// per-PR read for every key in that repo.
+/// different, pricier GraphQL quota. The caller only trusts a positive
+/// hit here (the PR is open). A number absent from this set is NOT
+/// evidence the PR is closed: `owner/repo` is read off the cwd's own
+/// remote, and a PR filed against a different repo (a fork, a renamed
+/// remote) never appears here even while open. Reading absence as
+/// closed would retire a row whose session is still live. `None` on any
+/// read failure, so the caller falls back to the per-PR read for every
+/// key in that repo.
 fn open_pr_numbers_for_cwd(cwd: &str) -> Option<std::collections::HashSet<u64>> {
     let pages = crate::pr_push::gh_api_pages_conditional(
         "gh",
@@ -1135,10 +1138,15 @@ fn prefetch_open_pr_reads(
         };
         let representative = representative.clone();
         match open_pr_numbers_for_cwd(&representative) {
+            // The batch answers "open" only: a PR it does not list still
+            // takes the per-PR read below, never a batched "closed".
             Some(open) => {
                 for (cwd, pr) in group {
-                    let is_open = open.contains(&pr);
-                    answers_all.push(((cwd, pr), Some(is_open)));
+                    if open.contains(&pr) {
+                        answers_all.push(((cwd, pr), Some(true)));
+                    } else {
+                        remaining.push((cwd, pr));
+                    }
                 }
             }
             None => remaining.extend(group),
