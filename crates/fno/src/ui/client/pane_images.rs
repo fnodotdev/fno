@@ -271,8 +271,7 @@ impl State {
                     }
                 }),
             }
-            let Some((font, span)) = preview.filter(|(_, span)| !thumb && span.contains(&cell))
-            else {
+            let Some((font, _)) = preview.filter(|(_, span)| !thumb && span.contains(&cell)) else {
                 continue;
             };
             if let Some(r) = preview_rect(spot, at.dims, font) {
