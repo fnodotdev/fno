@@ -914,7 +914,73 @@ fn seed_transcript(
         eprintln!("fno mux app shot: the transcript seed failed to write: {e}");
         return false;
     }
-    chat_harness.is_none_or(|harness| seed_pi_family(root, harness))
+    chat_harness.is_none_or(|harness| seed_chat_harness(root, harness))
+}
+
+fn seed_chat_harness(root: &Path, harness: &str) -> bool {
+    use serde_json::json;
+    let (dir, filename, rows) = match harness {
+        "footnote" => {
+            let records = [
+                (
+                    "header",
+                    json!({"session_id": DEMO_PI_SESSION, "harness": "footnote", "cwd": "/demo"}),
+                ),
+                (
+                    "user_input",
+                    json!({"text": "Review the demo notes.", "origin": "operator"}),
+                ),
+                (
+                    "model_response",
+                    json!({"content": [
+                        {"type": "thinking", "thinking": "Read the notes before drawing a conclusion."},
+                        {"type": "text", "text": "I will check the demo notes and the missing file."}
+                    ]}),
+                ),
+                (
+                    "tool_call",
+                    json!({"tool_call_uid": "read-notes", "name": "Read", "input": {"file_path": "notes.txt"}}),
+                ),
+                (
+                    "tool_result",
+                    json!({"tool_call_uid": "read-notes", "is_error": false, "model_text": "The demo notes are ready for review."}),
+                ),
+                (
+                    "tool_call",
+                    json!({"tool_call_uid": "read-missing", "name": "Read", "input": {"file_path": "missing.txt"}}),
+                ),
+                (
+                    "tool_result",
+                    json!({"tool_call_uid": "read-missing", "is_error": true, "model_text": "File not found: missing.txt"}),
+                ),
+                ("terminal", json!({"state": "done"})),
+            ];
+            let rows = records
+                .into_iter()
+                .enumerate()
+                .map(|(seq, (kind, data))| {
+                    json!({"v": 1, "seq": seq, "id": format!("demo-{seq}"),
+                    "ts": "2026-11-08T00:00:00.000Z", "session_id": DEMO_PI_SESSION,
+                    "type": kind, "data": data})
+                    .to_string()
+                        + "\n"
+                })
+                .collect::<String>();
+            (
+                root.join(".fno/sessions/demo"),
+                format!("{DEMO_PI_SESSION}.jsonl"),
+                rows,
+            )
+        }
+        _ => return seed_pi_family(root, harness),
+    };
+    match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join(filename), rows)) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("fno mux app shot: the {harness} transcript seed failed: {e}");
+            false
+        }
+    }
 }
 
 /// A pi or omp session file in the world's own HOME, where the server's
@@ -1188,6 +1254,52 @@ fn close(common: &crate::cli_args::MuxCommon) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn harness_shot_seeds_reach_the_real_chat_readers() {
+        use crate::chat_events::{ChatRoots, SessionReader};
+        use crate::proto::chat_event::{ChatBody, SessionKey};
+        let dir = tempfile::tempdir().unwrap();
+        for harness in ["footnote"] {
+            assert!(seed_transcript(dir.path(), None, false, Some(harness)));
+            let roots = ChatRoots {
+                transcripts: vec![dir.path().join(".fno/sessions")],
+                opencode_stores: Vec::new(),
+            };
+            let key = SessionKey {
+                harness: harness.into(),
+                session_id: DEMO_PI_SESSION.into(),
+                subagent: None,
+            };
+            let events = SessionReader::open(&key, &roots, 0)
+                .unwrap()
+                .poll()
+                .unwrap();
+            let bodies: Vec<_> = events.into_iter().map(|event| event.body).collect();
+
+            assert!(bodies
+                .iter()
+                .any(|body| matches!(body, ChatBody::UserMessage { .. })));
+            assert!(bodies
+                .iter()
+                .any(|body| matches!(body, ChatBody::TextDelta { .. })));
+            assert!(bodies
+                .iter()
+                .any(|body| matches!(body, ChatBody::ThinkingDelta { .. })));
+            assert_eq!(
+                bodies
+                    .iter()
+                    .filter(|body| matches!(body, ChatBody::ToolCalled { .. }))
+                    .count(),
+                2
+            );
+            for expected in [true, false] {
+                assert!(bodies.iter().any(
+                    |body| matches!(body, ChatBody::ToolFinished { ok, .. } if *ok == expected)
+                ));
+            }
+        }
+    }
 
     #[test]
     fn notice_seed_ends_the_transcript_on_a_task_notification_row() {
