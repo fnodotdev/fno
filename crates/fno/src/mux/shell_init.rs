@@ -164,7 +164,8 @@ mod tests {
 
     /// The shell-init hook is behavioral: with the pane's theme pinned, a
     /// plain `claude` call grows the `--settings` flag; a `--settings` the
-    /// user passed wins; unpinned calls preserve saved preferences on dark ground. bash runs
+    /// user passed wins; nothing pinned passes through untouched, except a
+    /// saved Superscript theme on light ground, which gets its light twin. bash runs
     /// everywhere this suite runs; zsh may be absent on CI images, and the
     /// zsh hook carries the same body. dash (the ubuntu /bin/sh) has no
     /// DEBUG trap, so the bash snippet runs under bash.
@@ -222,6 +223,14 @@ mod tests {
         assert!(
             !stdout.contains("footnote-paper"),
             "bash user-settings: the pinned theme must not leak past a user --settings: {stdout:?}"
+        );
+
+        // Nothing pinned: passthrough, no injection.
+        let (ok, stdout) = run(BASH_SHELL_INIT, "", "--version", "bash");
+        assert!(ok, "bash unpinned: script failed");
+        assert!(
+            !stdout.contains("--settings"),
+            "bash unpinned: passthrough must not inject: {stdout:?}"
         );
 
         for (ground, expected) in [
