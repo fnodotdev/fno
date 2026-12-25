@@ -566,8 +566,8 @@ fn a_request_cannot_replace_the_profile_with_its_own_config() {
     );
 
     // No config can name the next profile, and a saved thread takes a new one.
-    let next = Profile::new(|_| json!({})).unwrap();
-    assert_ne!(next.name, Profile::new(|_| json!({})).unwrap().name);
+    let next = Profile::new(true, |_| json!({})).unwrap();
+    assert_ne!(next.name, Profile::new(true, |_| json!({})).unwrap().name);
     let saved = Value::Object(resume_config(&next));
     assert_eq!(saved.get("default_permissions"), Some(&json!(next.name)));
 }
@@ -576,7 +576,7 @@ fn a_request_cannot_replace_the_profile_with_its_own_config() {
 fn only_a_reply_that_names_the_profile_counts_as_fenced() {
     let named = |id: Value| json!({"id": 1, "result": {"activePermissionProfile": id}}).to_string();
     assert!(reply_is_fenced(&named(
-        json!({"id": Profile::new(|_| json!({})).unwrap().name, "extends": null})
+        json!({"id": Profile::new(true, |_| json!({})).unwrap().name, "extends": null})
     )));
     assert!(reply_is_fenced(&named(json!({"id": "fno-bounded"}))));
     // Such a name leads to no temp folder, and so does a path in it.

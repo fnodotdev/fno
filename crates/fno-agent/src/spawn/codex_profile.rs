@@ -31,17 +31,17 @@ pub(crate) const ASK_LIMIT: std::time::Duration = std::time::Duration::from_secs
 pub(crate) struct Profile {
     pub(crate) name: String,
     pub(crate) table: Value,
-    /// The worker's own temp folder, when its path leaves room for a socket.
+    /// The worker's own temp folder, where [`takes_own_temp`] allows one.
     temp: Option<PathBuf>,
 }
 
 impl Profile {
     /// `table` gets the temp folder to write an entry for.
-    fn new(table: impl FnOnce(Option<&Path>) -> Value) -> Option<Self> {
+    fn new(own_temp: bool, table: impl FnOnce(Option<&Path>) -> Value) -> Option<Self> {
         let mut random = [0u8; 8];
         getrandom::fill(&mut random).ok()?;
         let name = format!("{PREFIX}-{:016x}", u64::from_ne_bytes(random));
-        let temp = temp_folder(&name).filter(|dir| has_room(dir));
+        let temp = own_temp.then(|| temp_folder(&name)).flatten();
         Some(Self {
             table: table(temp.as_deref()),
             name,
@@ -84,6 +84,16 @@ fn temp_folder(name: &str) -> Option<PathBuf> {
 /// whole path, and `tsx` adds the longest name of the common tools.
 fn has_room(dir: &Path) -> bool {
     dir.as_os_str().len() + "/tsx-4294967295/99999.pipe".len() <= 103
+}
+
+/// Whether a worker in `cwd` gets a temp folder of its own. A graph with a very
+/// long path has fno's socket in the shared temp folder, and a worker with
+/// another one would not find it.
+fn takes_own_temp(cwd: &Path) -> bool {
+    let graph = crate::backlog::settings::graph_path_at(Some(cwd));
+    let socket = crate::graph_keeper::store_socket_for(&graph);
+    let longest = temp_folder(&format!("{PREFIX}-{}", "0".repeat(16)));
+    socket.parent() == graph.parent() && longest.is_none_or(|dir| has_room(&dir))
 }
 
 /// Make the temp folder when it is not there, and mark it as used now.
@@ -252,7 +262,7 @@ pub(crate) fn repo_notes(cwd: &Path) -> Vec<String> {
     if shared.is_some_and(|dir| dir.join("reftable").is_dir()) {
         lost.push("this repo stores refs as reftable: a bounded codex worker cannot commit in it");
     }
-    if temp_folder(&format!("{PREFIX}-{:016x}", 0)).is_some_and(|dir| !has_room(&dir)) {
+    if !takes_own_temp(cwd) {
         lost.push(
             "the path of fno's state folder is too long for a temp folder of the worker's own: a \
              bounded codex worker uses the shared one",
@@ -534,7 +544,9 @@ pub(crate) fn definition(cwd: &Path, roots: &[String], open: Open) -> Option<Pro
         .collect();
     let roots = crate::spawn_seam::narrow_roots_at(cwd, &roots);
     let cwd = crate::paths::resolve_loose(cwd);
-    Profile::new(|temp| definition_for(&git, &cwd, &roots, open, temp))
+    Profile::new(takes_own_temp(&cwd), |temp| {
+        definition_for(&git, &cwd, &roots, open, temp)
+    })
 }
 
 /// The roots of a saved thread's profile: what a worker in `cwd` is granted
