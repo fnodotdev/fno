@@ -289,11 +289,10 @@ pub(crate) const BLANK_SLATE_ENV: [(&str, &str); 2] = [
 /// `opencode run --dangerously-skip-permissions [--model <m>] <tail>` - the
 /// headless one-shot argv (matches `OpencodeProvider::create_argv`). The bypass
 /// flag auto-approves permissions so an unattended worker never wedges on an
-/// approval prompt; confirmed against opencode v1.14.50's `run --help` (the
-/// docs' `--auto` is stale - the shipped binary renamed it). The trailing argv
-/// is built by `opencode_run_tail`: a footnote slash command rides `--command`
-/// (opencode expands the plugin command), a prose prompt stays the message
-/// positional (/ codex P1).
+/// approval prompt; still a hidden alias for `--auto` on 2.0.20 and 2.5.1
+/// (x-4f05). The trailing argv is built by `opencode_run_tail`: both a
+/// footnote slash command and a prose prompt stay the message positional -
+/// 2.x `run` dropped `--command` (x-4f05).
 fn build_opencode_argv(prompt: &str, model: Option<&str>, harness_args: &[String]) -> Vec<String> {
     let mut argv = vec![
         "opencode".to_string(),

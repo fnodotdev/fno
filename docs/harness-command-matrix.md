@@ -316,7 +316,7 @@ test "$reply" = "$marker"
 fno agent list --json | jq -e --arg sid "$sid" '.agents | any(.harness == "codex" and .harness_session_id == $sid and .last_message_at != null)'
 ```
 - **agy** emits plain text with no parseable session ID, so it is **stateless**: the live pane works while attached, but there is nothing to re-enter after it settles. `ask`-by-name is refused; use a fresh `--once`.
-- **opencode** is pane-hostable with a readiness detector and badge manifest. Its `ses_` session id is captured at spawn through a best-effort store lookup. An ambiguous or missed capture leaves the row live-only. The row is probed for store membership and resumable via `opencode --session <id>`. The fno install registers the footnote commands as `fno:<command>.md` command files in opencode's global config dir. The names appear in the command palette AND headlessly. Dispatch renders the native `/fno:command`, not a prose brief. The headless spawn routes it through `opencode run --command fno:command <args>`. A bare `run <message>` treats a leading slash as prose (verified against opencode v1.14.50). The routing makes a rendered slash command actually invoke the command.
+- **opencode** is pane-hostable with a readiness detector and badge manifest. Its `ses_` session id is captured at spawn through a best-effort store lookup. An ambiguous or missed capture leaves the row live-only. The row is probed for store membership and resumable via `opencode --session <id>`. The fno install registers the footnote commands as `fno:<command>.md` command files in opencode's global config dir. The names appear in the command palette AND headlessly. Dispatch renders the native `/fno:command`, not a prose brief. 1.x routed it through `opencode run --command fno:command <args>`. 2.x `run` dropped `--command` (x-4f05). The rendered `/fno:command <args>` string now rides as the plain message positional. `run`'s non-interactive path forwards it verbatim to the same `session.prompt` call the serve lane's `/prompt` route makes. The server expands the slash command either way. A bare `run <message>` on 1.x treats a leading slash as prose, verified against opencode v1.14.50. 2.x has no such prose fallback: the message always rides to `session.prompt`.
 
 ## Dispatch command surface
 
@@ -325,7 +325,7 @@ This table shows how autonomous dispatch renders a footnote `/command` for each 
 | Harness | Rendered invocation | Notes |
 |---|---|---|
 | claude, agy | `/command ...` | Native slash command (verbatim). |
-| opencode | `/fno:command ...` | Global command-file namespace: the install writes `fno:<command>.md` files into `~/.config/opencode/command/`, and headless dispatch routes them through `opencode run --command fno:<command>`. |
+| opencode | `/fno:command ...` | Global command-file namespace. The install writes `fno:<command>.md` files into `~/.config/opencode/command/`. 2.x headless dispatch has no `--command` flag (x-4f05). It sends `/fno:<command> <args>` as the plain message positional. The server expands it the same way it does over the `/prompt` route. |
 | codex | `$fno:command ...` | `codex exec` expands the plugin skill. |
 | gemini | **refused** | Deprecated; the dispatch lane is a loud error naming its successor (agy). No prose build brief is generated. |
 

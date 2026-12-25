@@ -76,39 +76,80 @@ fn existing_opencode_row_refuses_by_registry_lookup_alone() {
 }
 
 #[test]
-fn argv_routes_footnote_slash_command_via_command_flag() {
-    // A rendered `/fno:command` rides `--command` so opencode expands the plugin
-    // command instead of running it as prose (/ codex P1). A
-    // LEADING-DASH args tail rides as separate WORDS behind a `--`
-    // separator (a single "--no-merge x" element would read as an unknown
-    // flag to the CLI's argv parser, round 7); any other args keep
-    // the one-positional shape (round 11).
+fn argv_routes_footnote_slash_command_as_plain_message() {
+    // The installed `opencode run` (2.0.20, 2.5.1: x-4f05) has no `--command`
+    // flag: a rendered `/fno:command args` rides as the plain message
+    // positional, one argv element, exactly as opencode's own CLI received
+    // it - `run`'s non-interactive path forwards it verbatim to
+    // `session.prompt`, the same call the `/prompt` HTTP route makes for the
+    // pane/thread lane, so the server expands the slash command either way.
     assert_eq!(
         build_opencode_argv("/fno:target --no-merge x-aaaa", None, &[]),
         vec![
             "opencode",
             "run",
             "--dangerously-skip-permissions",
-            "--command",
-            "fno:target",
-            "--",
-            "--no-merge",
-            "x-aaaa"
+            "/fno:target --no-merge x-aaaa"
         ]
     );
-    // No leading dash: no separator, one positional - multiword free-text
-    // args reach the command exactly as before the separator existed.
     assert_eq!(
         build_opencode_argv("/fno:blueprint my multi word idea", None, &[]),
         vec![
             "opencode",
             "run",
             "--dangerously-skip-permissions",
-            "--command",
-            "fno:blueprint",
-            "my multi word idea"
+            "/fno:blueprint my multi word idea"
         ]
     );
+}
+
+/// Every flag `opencode run` registers, verified against `packages/cli/src/
+/// commands/commands.ts` at tags v2.0.20 and v2.5.1 (x-4f05: both raw files
+/// read live this session; identical `run` flag set except v2.5.1 added
+/// `--archived`). `--command` is absent from both - the one the node's
+/// report named ("Unrecognized flag: --command in command opencode run").
+const OPENCODE_RUN_FLAGS: &[&str] = &[
+    "--continue",
+    "-c",
+    "--session",
+    "-s",
+    "--fork",
+    "--worktree",
+    "-w",
+    "--model",
+    "-m",
+    "--agent",
+    "--format",
+    "--file",
+    "-f",
+    "--title",
+    "--archived",
+    "--thinking",
+    "--auto",
+    "--yolo",
+    "--dangerously-skip-permissions",
+    "--standalone",
+    "--server",
+];
+
+#[test]
+fn headless_argv_only_uses_flags_opencode_run_accepts() {
+    for message in [
+        "build feature X",
+        "/fno:target --no-merge x-aaaa",
+        "/fno:blueprint my multi word idea",
+        "/fno:ship",
+    ] {
+        let argv = build_opencode_argv(message, Some("zai-coding-plan/glm-5.3-flash"), &[]);
+        for token in &argv[3..] {
+            if token != "--" && token.starts_with('-') {
+                assert!(
+                    OPENCODE_RUN_FLAGS.contains(&token.as_str()),
+                    "{token:?} is not a flag opencode run v2.0.20/v2.5.1 accepts (argv={argv:?})"
+                );
+            }
+        }
+    }
 }
 
 #[test]

@@ -1406,11 +1406,10 @@ impl ProviderWithPty for AgyProvider {
 /// A non-slash prompt (a plain `ask`/build message) passes through unchanged.
 pub fn opencode_run_tail(message: &str) -> Vec<String> {
     if let Some(rest) = message.strip_prefix('/') {
-        let mut parts = rest.splitn(2, ' ');
         // Keep the complete slash command as one message. The installed
         // `opencode run` has no `--command` flag, and splitting the tail would
         // change the command's argument boundary.
-        if let Some(cmd) = parts.next().filter(|c| !c.is_empty()) {
+        if !rest.trim().is_empty() {
             return vec![message.to_string()];
         }
     }
