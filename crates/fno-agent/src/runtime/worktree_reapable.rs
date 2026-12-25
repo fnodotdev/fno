@@ -479,9 +479,6 @@ fn done_node_arm(
     if matches!(base.reason.as_str(), "unmerged" | "unborn" | "probe-failed") {
         return base;
     }
-    if machine_checkout(target) {
-        return Verdict::block("machine-owned", "a machine job keeps this checkout");
-    }
     // A modified tracked file keeps the tree under `balanced` (the default):
     // the diff is uncommitted work nobody named. Under `aggressive`
     // (`worktree.prune_done`) the caller's salvage pass writes it to a
@@ -596,11 +593,10 @@ fn done_node_arm(
     }
 }
 
-/// A checkout some machine job keeps and rebuilds for itself. Each place comes
-/// from the job's own path function, so a moved folder stays covered.
+/// A checkout that a machine job makes or keeps for itself.
 fn machine_checkout(target: &Path) -> bool {
     crate::paths::same_place(target, &crate::paths::last_green_dir())
-        || crate::evals_gate::owns_checkout(target)
+        || crate::paths_cli::is_job_worktree(target)
 }
 
 /// The target manifest of a tree: in the repo's space, or inside a tree older
@@ -682,6 +678,9 @@ pub(crate) fn reapable_opts_with(
     let target = Path::new(path);
     if !target.is_dir() {
         return Verdict::block("probe-failed", "path is not a directory");
+    }
+    if machine_checkout(target) {
+        return Verdict::block("machine-owned", "a machine job keeps this checkout");
     }
     // `-uall`, so every untracked entry is a FILE. The default collapses a
     // directory to one line, and judging that from disk asks about children

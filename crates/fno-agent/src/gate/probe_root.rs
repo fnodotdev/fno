@@ -17,6 +17,7 @@ use std::time::Duration;
 use crate::bounded_cmd::output_with_timeout;
 use crate::canonical_check::{is_canonical_checkout, probe};
 use crate::claims::PidProbe;
+use crate::paths_cli::{is_job_worktree, job_worktrees};
 
 const GIT_SECS: u64 = 30;
 
@@ -29,11 +30,14 @@ const TREE_PREFIX: &str = "fno-probe-root-";
 const LEFTOVER_AGE: Duration = Duration::from_secs(300);
 
 /// Run git in `dir`. An inherited `GIT_DIR` would win over `-C` and move that
-/// repo's HEAD, so none of its kind gets through.
+/// repo's HEAD, so none of its kind gets through. The ceiling keeps git out of
+/// a repo around a temporary tree that lost its `.git`.
 fn git_ok<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> bool {
     let mut cmd = fno_proto::git::git_only_at(dir);
-    cmd.args(args)
-        .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
+    cmd.args(args);
+    if let Some(folder) = dir.parent().filter(|_| is_job_worktree(dir)) {
+        cmd.env("GIT_CEILING_DIRECTORIES", folder);
+    }
     output_with_timeout(cmd, GIT_SECS).is_some_and(|o| o.status.success())
 }
 
@@ -116,8 +120,7 @@ impl Drop for ProbeRoot {
 
 impl Tree {
     /// Put the tree at `target` with nothing left of the last probe list.
-    /// `--detach` moves no branch a probe checked out. The ceiling keeps git
-    /// out of a repo around the temp dir if a probe removed the tree's `.git`.
+    /// `--detach` moves no branch a probe checked out.
     fn reset_to(&self, target: &str) -> bool {
         let git = |args: &[&str]| git_ok(&self.dir, args);
         git(&["checkout", "--quiet", "--force", "--detach", target]) && git(&["clean", "-ffdxq"])
@@ -223,11 +226,8 @@ pub(crate) fn resolve(cwd: &Path) -> ProbeRoot {
     if let Some(tree) = kept.filter(|tree| tree.canonical == cwd && tree.reset_to(&target)) {
         return ProbeRoot::in_tree(tree);
     }
-    let dir = std::env::temp_dir().join(format!(
-        "{TREE_PREFIX}{}-{}",
-        std::process::id(),
-        now_nanos()
-    ));
+    let name = format!("{TREE_PREFIX}{}-{}", std::process::id(), now_nanos());
+    let dir = job_worktrees(cwd).join(name);
     // Built before the add: a failed or killed add drops it, entry and all.
     let tree = Tree {
         dir,

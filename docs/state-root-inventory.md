@@ -284,7 +284,7 @@ The rule above governs the state root, but its shape repeats inside a checkout: 
 |---|---|---|
 | `.claude/worktrees/preflight` (or `<worktrees_base>/<repo>/preflight` when configured) | `scripts/ci/preflight.sh` | permanent; hard-reset to the candidate SHA each run, caches deliberately preserved |
 
-Two more checkouts are permanent, and they sit under the state root: `install/last-green` (`crates/fno/src/install/doctor_update.rs`) and `evals-gate/ref-*` (`crates/fno-agent/src/eval/evals_gate.rs`). The cleanup gate keeps them as `reason=machine-owned`.
+More checkouts are permanent, and they sit under the state root: `install/last-green` (`crates/fno/src/install/doctor_update.rs`) and the eval gate's `<worktrees_base>/fno-short/ref-*` (`crates/fno-agent/src/eval/evals_gate.rs`). The cleanup gate keeps them as `reason=machine-owned`, with everything else in `fno-short`.
 
 The sweep's matching keep rule is `kept (permanent)` in `scripts/lib/worktree-lifecycle.sh`, keyed on the basename so it follows the worktree base wherever config puts it.
 

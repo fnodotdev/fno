@@ -62,6 +62,7 @@ use crate::evals::failure_types::{unproved_among, KeptProofs};
 use crate::evals::runner::{slot_wait, SlotWait};
 use crate::evals_trend::{cohort_rows, is_scored, Row};
 use crate::gate_probes::RunProbe;
+use crate::paths_cli::job_worktrees;
 use crate::pr_status_facts::GhProbe;
 
 const CONTEXT: &str = "evals/gate";
@@ -398,6 +399,8 @@ struct Paths<'a> {
     fno_bin: &'a str,
     repo: &'a Path,
     state_dir: PathBuf,
+    /// The folder of the ref checkouts ([`ref_dir`]).
+    slots: PathBuf,
     graph: Option<&'a Path>,
 }
 
@@ -1081,7 +1084,10 @@ pub(crate) fn head_owes_status(repo: &Path, history: &Path, files: &[String]) ->
     if !readable {
         return false;
     }
-    let ref_bank = dir.join("ref-main").join("evals").join("bank");
+    let ref_bank = job_worktrees(repo)
+        .join("ref-main")
+        .join("evals")
+        .join("bank");
     let bank = if ref_bank.is_dir() {
         ref_bank
     } else {
@@ -1126,25 +1132,12 @@ fn commit_present(p: &Paths, d: &Deps, sha: &str) -> bool {
     (d.slot_run)(&["git", "cat-file", "-e", &spec], p.repo).is_some_and(|r| r.ok)
 }
 
-const REF_PREFIX: &str = "ref-";
-
 fn ref_dir(p: &Paths, slot: &str) -> PathBuf {
-    p.state_dir.join(format!("{REF_PREFIX}{slot}"))
-}
-
-/// True for a checkout the gate keeps for itself (`ref_dir`), whatever the slot.
-pub(crate) fn owns_checkout(tree: &Path) -> bool {
-    let named = tree
-        .file_name()
-        .is_some_and(|n| n.to_string_lossy().starts_with(REF_PREFIX));
-    named
-        && tree.parent().is_some_and(|parent| {
-            crate::paths::same_place(parent, &state_dir(&crate::evals::history_path()))
-        })
+    p.slots.join(format!("ref-{slot}"))
 }
 
 /// The checkout of `sha` the gate reads the bank at: a detached worktree
-/// under the state dir, one fixed slot per leg, reused when the slot already
+/// among fno's own, one fixed slot per leg, reused when the slot already
 /// sits at that sha. The repo the daemon runs from can sit behind the ref,
 /// and a tag read from its working tree misses a golden the ref added. A sha
 /// the repo has never fetched (a head pushed from another machine) is fetched
@@ -1203,6 +1196,15 @@ fn ref_checkout(
         if let Err(e) = std::fs::remove_dir_all(&dir) {
             log_ref_failure(p, d, &format!("leftover {slot} folder stays: {e}"));
         }
+    }
+    // An older release kept the slot beside the gate's state.
+    let old = p.state_dir.join(format!("ref-{slot}"));
+    if old != dir && old.exists() {
+        let old = old.to_string_lossy();
+        (d.slot_run)(
+            &["git", "worktree", "remove", "--force", "--force", &old],
+            p.repo,
+        );
     }
     // Both legs fetch the ref they grade before this point; the guard keeps a
     // sha only GitHub knows from failing the add anyway.
@@ -2583,6 +2585,7 @@ pub(crate) fn tick(
         fno_bin,
         repo,
         state_dir: state_dir(history),
+        slots: job_worktrees(repo),
         graph,
     };
     with_live_deps(|d| tick_with(&paths, d, can_launch));
@@ -2600,6 +2603,7 @@ pub(crate) fn daemon_settle(history: &Path, fno_bin: &str, repo: &Path) -> Strin
         fno_bin,
         repo,
         state_dir: state_dir(history),
+        slots: job_worktrees(repo),
         graph: None,
     };
     with_live_deps(|d| daemon_settle_with(&paths, d))
@@ -2788,6 +2792,7 @@ pub(crate) fn run_head(rest: &[String]) -> i32 {
         fno_bin: &fno_bin,
         repo: &repo,
         state_dir: state_dir(&history),
+        slots: job_worktrees(&repo),
         graph: None,
     };
     let can_launch = crate::evals_arm::launch_admitted();

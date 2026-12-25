@@ -221,6 +221,7 @@ pub(crate) fn read_stranded_trees(
         let trees: Vec<(PathBuf, Option<String>, String, bool)> =
             parse_worktree_porcelain(&listing)
                 .into_iter()
+                .filter(|(tree, _)| !crate::paths_cli::is_job_worktree(tree))
                 .filter_map(|(tree, branch)| {
                     let (id, resumable) = tree_node_id(&tree, branch.as_deref(), candidates)?;
                     candidates
