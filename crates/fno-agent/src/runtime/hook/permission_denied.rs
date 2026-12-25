@@ -35,6 +35,7 @@ struct Input {
 #[derive(Deserialize)]
 struct Pr {
     number: u64,
+    state: String,
     head: Head,
 }
 
@@ -149,15 +150,16 @@ fn output(dir: &Path, cmd: &[&str], secs: u64) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// The repo and PR that a review call names by number or URL.
+/// The repo and open PR that a review call names by number or URL. A number
+/// meant for another repo can hit an old PR here, and that one is not open.
 fn named_pr(dir: &Path, target: &str) -> Option<(String, Pr)> {
     let repo = crate::merge_grant::qualified_repo_from_pr_url(target)
         .or_else(|| crate::finalize::repo_identity_from_git_remote(dir))?;
     let number = target.trim_end_matches('/').rsplit('/').next()?;
     let (_, slug) = repo.split_once('/')?;
     let path = format!("repos/{slug}/pulls/{number}");
-    let pr = serde_json::from_str(&output(dir, &["gh", "api", &path], 15)?).ok()?;
-    Some((repo, pr))
+    let pr: Pr = serde_json::from_str(&output(dir, &["gh", "api", &path], 15)?).ok()?;
+    (pr.state == "open").then_some((repo, pr))
 }
 
 fn record(refused: Refused, dir: &Path, target: Option<&str>, session: &str) {
@@ -165,7 +167,7 @@ fn record(refused: Refused, dir: &Path, target: Option<&str>, session: &str) {
     let (repo, branch, head, mut pr) = if let Some(target) = target {
         // A wrong branch would hold somebody else's merge, so no guess here.
         let Some((repo, pr)) = named_pr(dir, target) else {
-            eprintln!("permission-denied: PR {target} could not be read, so its refused review is not recorded");
+            eprintln!("permission-denied: no open PR {target} could be read, so its refused review is not recorded");
             return;
         };
         (repo, pr.head.r#ref.clone(), pr.head.sha.clone(), Some(pr))

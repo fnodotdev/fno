@@ -544,10 +544,10 @@ The harness can refuse the call that records a review, or the review itself. The
 While the refusal stands:
 
 - The emitter refuses a record from any other session, a fail included. A successor after a handover is another session. A retraction of an earlier pass stays open to every session.
-- The refused session can record a fail. It can record a pass only after it ran `fno do review read` again at that head. The same call sent again is refused.
+- The refused session can record a fail. After a refused record, it can record a pass only after it ran `fno do review read` again at that head. The same call sent again is refused.
 - The merge door holds with `review_refused`. If the review rounds are used up, it still holds. A pass recorded at the head before the refusal clears it. CI keeps running.
 
-A refused `fno do review read` and a refused review skill call both count as a refused review. If the skill call names a PR, the row is for that PR's branch. A command that reads and records in one call is a refused record. So read first, and record in a second call.
+A refused `fno do review read` and a refused review skill call both count as a refused review. If the skill call names an open PR, the row is for that PR's branch. A command that reads and records in one call is a refused record. So read first, and record in a second call.
 
 Two things lift a refused record: a later pass from the refused session, or the user's answer. Only the user's answer lifts a refused review, because a new read is the refused step itself. That session can still record a fail. For the answer, the lead files a question with `fno inbox outstanding ask` and the subject `review-refused:<repo>#<branch>`. The user answers it on the board, or in chat and a session closes it with `--authority chat_attested --quote`. An answer that starts with `Allow` lifts the refusal. A lead's own answer does not, and neither does one from a phone. If the log cannot be read, the emitter and the merge door both refuse.
 
