@@ -199,10 +199,50 @@ pub(crate) struct GatePayload {
     pub(crate) rows: Vec<GateRow>,
     #[serde(default, deserialize_with = "opt_map_lenient")]
     pub(crate) lanes: Option<BTreeMap<String, Lane>>,
-    #[serde(default, deserialize_with = "opt_string")]
-    pub(crate) cap_clause: Option<String>,
     #[serde(default, deserialize_with = "opt_u64")]
     pub(crate) yours: Option<u64>,
+    #[serde(default, deserialize_with = "opt_u64")]
+    pub(crate) slots: Option<u64>,
+    #[serde(default, deserialize_with = "opt_u64")]
+    pub(crate) headroom: Option<u64>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) headroom_note: Option<String>,
+    #[serde(default, deserialize_with = "opt_u64")]
+    pub(crate) effective: Option<u64>,
+    #[serde(default, deserialize_with = "opt_u64")]
+    pub(crate) effective_ceiling: Option<u64>,
+    #[serde(default, deserialize_with = "opt_u64")]
+    pub(crate) leads: Option<u64>,
+    #[serde(default, deserialize_with = "vec_lenient")]
+    pub(crate) slot_rows: Vec<SlotRow>,
+    #[serde(default, deserialize_with = "opt_struct")]
+    pub(crate) dropped: Option<SlotsDropped>,
+}
+
+/// One held worker slot: a registry row, or a reservation that has no row.
+#[derive(Deserialize, Default)]
+pub(crate) struct SlotRow {
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) kind: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) name: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) node: Option<String>,
+}
+
+/// The live-status rows the gate left out of the count. Present only when it
+/// read the registry.
+#[derive(Deserialize, Default)]
+pub(crate) struct SlotsDropped {
+    #[serde(default, deserialize_with = "opt_u64")]
+    pub(crate) reported_done: Option<u64>,
+}
+
+/// The rendered slot lines, off the capacity reading.
+#[derive(Deserialize, Default)]
+pub(crate) struct SlotLines {
+    #[serde(default, deserialize_with = "vec_lenient")]
+    pub(crate) slot_lines: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]

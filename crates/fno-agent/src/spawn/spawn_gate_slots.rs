@@ -109,6 +109,12 @@ pub(crate) fn slot_tick_line(slots: usize, cap: usize, burst: Option<&Burst>) ->
     )
 }
 
+/// The admitted slot reading: the count, the cap, and what this spawn leaves.
+pub(crate) fn slots_ok(slots: usize, cap: usize) -> String {
+    let free = cap.saturating_sub(slots + 1);
+    format!("{slots}/{cap} ok, {free} free after this one")
+}
+
 /// The admitted slot reading when a burst passes the ceiling.
 pub(crate) fn burst_slot_reading(slots: usize, cap: usize, ceiling: usize) -> String {
     format!("{slots}/{cap} ok (burst past agents.max_live {ceiling}: CPU and RAM have room)")
