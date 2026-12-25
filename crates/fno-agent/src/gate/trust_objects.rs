@@ -27,7 +27,7 @@ const MAX_STORE_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum ObjectsError {
+pub enum ObjectsError {
     #[error("git {0} did not run: {1}")]
     Spawn(String, std::io::Error),
     #[error("git {0} gave no answer: {1}")]

@@ -7,13 +7,26 @@
 //! measured. A bounded worker cannot write the store, so it asks the daemon.
 
 use crate::review_freshness::{measure, Freshness};
-use crate::trust_broker::Ask;
+use crate::trust_broker::{Ask, AskError};
 use crate::trust_objects::{store_dir, Changes, ObjectStore, ObjectsError};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// The one host a base is fetched from.
 const HOST: &str = "github.com";
+
+/// Why the store gave nothing.
+#[derive(Debug, thiserror::Error)]
+pub enum NotRead {
+    #[error("git named no object folder")]
+    NoObjects,
+    #[error("there is no state root")]
+    NoStateRoot,
+    #[error(transparent)]
+    Store(#[from] ObjectsError),
+    #[error(transparent)]
+    Daemon(#[from] AskError),
+}
 
 /// One question about two commits. The answer never changes for one base.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,16 +155,14 @@ impl Question {
         answer.ok()
     }
 
-    fn answer_at(&self, cwd: &Path) -> Result<Known, String> {
-        let common = crate::git_paths::common_dir(cwd).ok_or("git named no object folder")?;
-        let objects = common.join("objects");
+    fn answer_at(&self, cwd: &Path) -> Result<Known, NotRead> {
+        let objects = object_folder(cwd)?;
         if crate::trust_store::is_bounded() {
             let question = self.clone();
-            return Ask::Covered { question, objects }.read_known();
+            return Ok(Ask::Covered { question, objects }.read_known()?);
         }
-        let root = crate::agents_config::state_dir(cwd).ok_or("no state root")?;
-        self.answer(&root, "https://", &objects)
-            .map_err(|error| error.to_string())
+        let root = crate::agents_config::state_dir(cwd).ok_or(NotRead::NoStateRoot)?;
+        Ok(self.answer(&root, "https://", &objects)?)
     }
 
     /// Answer from the store under `root`, and remember it.
@@ -196,19 +207,22 @@ impl Question {
 
 /// The diff between two commits of the repository at `cwd`, from the store.
 /// `None` where the local repository is the one to answer.
-pub fn diff_between(cwd: &Path, from: &str, to: &str) -> Option<Result<Vec<u8>, String>> {
+pub fn diff_between(cwd: &Path, from: &str, to: &str) -> Option<Result<Vec<u8>, NotRead>> {
     let repo = crate::finalize::repo_identity_from_git_remote(cwd)?;
     if !is_github_repo(&repo) || crate::trust_store::is_bounded() {
         return None;
     }
-    let read = || -> Result<Vec<u8>, String> {
-        let common = crate::git_paths::common_dir(cwd).ok_or("git named no object folder")?;
-        let root = crate::agents_config::state_dir(cwd).ok_or("no state root")?;
-        ObjectStore::open(&root, "https://")
-            .and_then(|store| store.diff_of(&common.join("objects"), from, to))
-            .map_err(|error| error.to_string())
+    let read = || -> Result<Vec<u8>, NotRead> {
+        let objects = object_folder(cwd)?;
+        let root = crate::agents_config::state_dir(cwd).ok_or(NotRead::NoStateRoot)?;
+        Ok(ObjectStore::open(&root, "https://")?.diff_of(&objects, from, to)?)
     };
     Some(read())
+}
+
+fn object_folder(cwd: &Path) -> Result<PathBuf, NotRead> {
+    let common = crate::git_paths::common_dir(cwd).ok_or(NotRead::NoObjects)?;
+    Ok(common.join("objects"))
 }
 
 #[cfg(test)]
