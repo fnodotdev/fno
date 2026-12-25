@@ -3,10 +3,14 @@
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+mod inner;
+use inner::Refusal;
 
 /// The settings travel in the environment, so an argument list stays as its
 /// caller wrote it. git older than 2.31 does not read them there.
@@ -118,44 +122,74 @@ fn tool(
 
 /// Give `command`, which works on the repository at `dir`, the settings.
 fn settle(command: &mut Command, dir: &Path, env: &dyn Fn(&str) -> Option<OsString>) {
-    let shared = SETTINGS.map(|(key, value)| (OsString::from(key), value));
+    let until = Instant::now() + READ_LIMIT;
+    let home = env("HOME").map(PathBuf::from);
+    let shared = SETTINGS.map(|(key, value)| (OsString::from(key), OsString::from(value)));
+    // The caller names the repository itself with GIT_DIR.
+    let inner = env("GIT_DIR").is_none() && inner::is_inner(dir, home.as_deref());
+    let own = if inner {
+        inner::settings(dir, env, until)
+    } else {
+        Ok(Vec::new())
+    };
+    let own = match own {
+        Ok(own) => own,
+        Err(why) => return refuse(command, dir, &why),
+    };
     // A tree can name a value for one nested repository, and that one wins over
     // the shared setting. So each of them gets the shared value by its name.
-    let Some(names) = nested_names(dir, env) else {
-        // git refuses to start on a count that is no number. So the caller gets
-        // an error, and never a command that has only some of the settings.
-        command.env("GIT_CONFIG_COUNT", "unread");
-        return;
+    let Some(names) = nested_names(dir, inner, env, until) else {
+        return refuse(command, dir, &Refusal::Unread);
     };
     let named = names.into_iter().map(|name| {
         let mut key = OsString::from("submodule.");
         key.push(name);
         key.push(".ignore");
-        (key, "dirty")
+        (key, "dirty".into())
     });
     // A worker's environment can hold settings of its own, so these come after.
     let mut count: usize = env("GIT_CONFIG_COUNT")
         .and_then(|count| count.to_str()?.trim().parse().ok())
         .unwrap_or(0);
-    for (key, value) in shared.into_iter().chain(named) {
+    for (key, value) in own.into_iter().chain(shared).chain(named) {
         command.env(format!("GIT_CONFIG_KEY_{count}"), key);
         command.env(format!("GIT_CONFIG_VALUE_{count}"), value);
         count += 1;
     }
     command.env("GIT_CONFIG_COUNT", count.to_string());
     if env("GIT_DIR").is_none() {
-        let home = env("HOME").map(PathBuf::from);
         if let Some(root) = bare_root(dir, home.as_deref()) {
             command.env("GIT_DIR", root);
         }
     }
 }
 
+/// Keep `command` from starting, and say why one time for each folder.
+fn refuse(command: &mut Command, dir: &Path, why: &Refusal) {
+    static SAID: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    // git refuses to start on a count that is no number. So the caller gets an
+    // error, and never a command that has only some of the settings.
+    command.env("GIT_CONFIG_COUNT", "unread");
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let said = SAID.lock().map(|mut said| !said.insert(dir.clone()));
+    if !said.unwrap_or(false) {
+        writeln!(
+            std::io::stderr(),
+            "fno: git does not start in {dir:?}. {why}"
+        )
+        .ok();
+    }
+}
+
 /// The names under which the tree at `dir` describes nested repositories. Most
 /// trees have none, and then this reads their index and starts nothing. `None`
 /// when the reads did not end in time.
-fn nested_names(dir: &Path, env: &dyn Fn(&str) -> Option<OsString>) -> Option<BTreeSet<OsString>> {
-    let until = Instant::now() + READ_LIMIT;
+fn nested_names(
+    dir: &Path,
+    inner: bool,
+    env: &dyn Fn(&str) -> Option<OsString>,
+    until: Instant,
+) -> Option<BTreeSet<OsString>> {
     let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
     let named = |name: &str| env(name).map(|path| dir.join(path));
     // git skips a `.git` that holds no repository and goes on up. A name too
@@ -178,16 +212,12 @@ fn nested_names(dir: &Path, env: &dyn Fn(&str) -> Option<OsString>) -> Option<BT
             ["--blob".into(), ":.gitmodules".into()],
             ["--blob".into(), "HEAD:.gitmodules".into()],
         ] {
-            let mut read = Command::new("git");
-            read.arg("-C").arg(&top).arg("config").args(source);
-            read.args(["-z", "--name-only", "--get-regexp", r"^submodule\."]);
-            // The same repository as the caller's command, from another folder.
-            for name in REPOSITORY {
-                match named(name) {
-                    Some(path) => read.env(name, path),
-                    None => read.env_remove(name),
-                };
+            let mut read = same_repository(&top, &dir, env);
+            read.arg("config").args(source);
+            if inner {
+                read.env("GIT_NO_LAZY_FETCH", "1");
             }
+            read.args(["-z", "--name-only", "--get-regexp", r"^submodule\."]);
             let (_, keys) = answer(&mut read, until)?;
             names.extend(keys.split(|byte| *byte == 0).filter_map(|key| {
                 let key = key.strip_prefix(b"submodule.")?;
@@ -197,6 +227,24 @@ fn nested_names(dir: &Path, env: &dyn Fn(&str) -> Option<OsString>) -> Option<BT
         }
     }
     Some(names)
+}
+
+/// Plain git at `at`, on the repository that the caller's command reads at `dir`.
+fn same_repository(at: &Path, dir: &Path, env: &dyn Fn(&str) -> Option<OsString>) -> Command {
+    let mut git = Command::new("git");
+    git.arg("-C").arg(at);
+    for name in REPOSITORY {
+        match env(name) {
+            Some(path) => git.env(name, dir.join(path)),
+            None => git.env_remove(name),
+        };
+    }
+    if let Some(home) = env("HOME") {
+        git.env("HOME", home);
+    }
+    // With it `git config` reads one file and not the settings.
+    git.env_remove("GIT_CONFIG");
+    git
 }
 
 /// Whether `command` succeeded, and its stdout. `None` when it did not start or
@@ -254,8 +302,26 @@ fn git_dir_of(folder: &Path) -> Option<PathBuf> {
     if !git.is_file() {
         return None;
     }
-    let text = std::fs::read_to_string(git).ok()?;
-    Some(folder.join(text.strip_prefix("gitdir:")?.trim()))
+    let text = std::fs::read(git).ok()?;
+    Some(folder.join(path_in(text.strip_prefix(b"gitdir: ")?)))
+}
+
+/// The path that one of git's own files holds, as git reads it: without the
+/// line ends after it, and only up to a zero byte.
+fn path_in(text: &[u8]) -> PathBuf {
+    let last = text.iter().rposition(|byte| !b"\r\n".contains(byte));
+    let text = last.and_then(|last| text.get(..=last)).unwrap_or_default();
+    as_path(text.split(|byte| *byte == 0).next().unwrap_or_default())
+}
+
+/// Whether the files at `dir` or above it are a repository. A caller asks this
+/// when git gave no answer: "git did not start there" is not "there is none".
+pub fn has_repository(dir: &Path) -> bool {
+    let Ok(dir) = dir.canonicalize() else {
+        return false;
+    };
+    let mut folders = dir.ancestors();
+    folders.any(|folder| folder.join(".git").exists() || is_bare_layout(folder))
 }
 
 /// The bare repository that `dir` is in, which git reads under these settings
@@ -374,7 +440,7 @@ mod tests {
             }
         }
         let child = git
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_GLOBAL", home.join(".gitconfig"))
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -391,6 +457,11 @@ mod tests {
         std::fs::remove_dir_all(&base).ok();
         std::fs::create_dir_all(&base).unwrap();
         let scratch = Scratch(base.canonicalize().unwrap());
+        let home = scratch.0.join("home");
+        std::fs::create_dir(&home).unwrap();
+        // A filter of the person's own, for the repository inside another one.
+        let filter = "[filter \"up\"]\n\tclean = tr a-z A-Z\n\tsmudge = tr A-Z a-z\n";
+        std::fs::write(home.join(".gitconfig"), filter).unwrap();
         let made = Command::new("/bin/sh")
             .arg("-ec")
             .arg(
@@ -402,11 +473,15 @@ mod tests {
                 git -C main.git worktree add -q inside -b inside 2>/dev/null
                 mkdir folder; git clone -q --bare seed folder/.bare
                 echo 'gitdir: ./.bare' > folder/.git
-                mkdir home; git init -q home; git clone -q --bare seed home/own.git
+                git init -q home; git clone -q --bare seed home/own.git
+                git init -q outer; git init -q -b main outer/inner; cd outer/inner
+                echo 'a filter=up' > .gitattributes; echo a > a; git add .; git commit -qm a
+                echo b > a; git config remote.origin.url elsewhere
+                git config filter.up.clean 'tr a-z A-Z'
                 "#,
             )
             .current_dir(&scratch.0)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_GLOBAL", home.join(".gitconfig"))
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
             .env("GIT_COMMITTER_NAME", "t")
@@ -415,7 +490,6 @@ mod tests {
             .unwrap();
         assert!(made.success());
 
-        let home = scratch.0.join("home");
         let env = |name: &str| {
             let held = worker(&home).into_iter().find(|(set, _)| *set == name);
             held.map(|(_, value)| value)
@@ -431,6 +505,7 @@ mod tests {
             "folder",
             "folder/.bare",
             "home/own.git",
+            "outer/inner",
         ] {
             let dir = scratch.0.join(folder);
             for args in [
@@ -456,6 +531,17 @@ mod tests {
                 let ours = read(tool(git, &at, &scratch.0, &env), &home);
                 assert_eq!(ours, plain, "-C {folder}: {args:?}");
             }
+        }
+
+        // git does not start where an inner repository makes a setting that is
+        // not known here. An ordinary repository can make every setting.
+        for (folder, code) in [("outer", 0), ("outer/inner", 128)] {
+            let dir = scratch.0.join(folder);
+            let mut set = Command::new("git");
+            set.current_dir(&dir).args(["config", "core.editor", "vi"]);
+            assert_eq!(read(set, &home).0, Some(0));
+            let status = tool(OsStr::new("git"), &["status"], &dir, &env);
+            assert_eq!(read(status, &home).0, Some(code), "{folder}");
         }
     }
 }

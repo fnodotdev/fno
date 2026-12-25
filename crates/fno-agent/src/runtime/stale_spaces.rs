@@ -181,22 +181,22 @@ fn probe_candidate(path: &Path, now: SystemTime) -> Option<(Duration, u64)> {
 /// `git worktree list --porcelain`, unioned. A slug with a dash segment can
 /// decode to more than one live dir, and a slice is only spared when NO
 /// answered repo registers its name, so trusting one repo's registry could
-/// judge another's live slice dead. `None` when no repo answers: git is the
-/// one authority on where a worktree lives, and an unreadable authority
-/// keeps every slice.
+/// judge another's live slice dead. `None` when one of them gives no answer, or
+/// none is a repository: git is the one authority on where a worktree lives,
+/// and an unreadable authority keeps every slice.
 fn registered_worktree_names(repos: &[PathBuf]) -> Option<Vec<String>> {
     let mut names: Vec<String> = Vec::new();
     let mut answered = false;
     for repo in repos {
-        let Ok(out) = fno_proto::git::git_at(repo)
+        let out = fno_proto::git::git_at(repo)
             .args(["worktree", "list", "--porcelain"])
-            .output_bounded(LOCAL_SECS)
-        else {
+            .output_bounded(LOCAL_SECS);
+        let Some(out) = out.ok().filter(|out| out.status.success()) else {
+            if fno_proto::git::has_repository(repo) {
+                return None;
+            }
             continue;
         };
-        if !out.status.success() {
-            continue;
-        }
         answered = true;
         names.extend(
             String::from_utf8_lossy(&out.stdout)

@@ -1049,7 +1049,7 @@ pub(crate) fn consume_merge_cleanup_requests(
             &json!({"op": "close_ship_rows", "node": node, "error": error}),
         );
     }
-    let worktrees_by_root: HashMap<String, Vec<(String, std::path::PathBuf)>> = roots
+    let worktrees_by_root: HashMap<String, Option<Vec<(String, std::path::PathBuf)>>> = roots
         .iter()
         .filter(|root| pending.iter().any(|request| request.repo == **root))
         .map(|root| {
@@ -1066,7 +1066,7 @@ pub(crate) fn consume_merge_cleanup_requests(
         let Some(branch) = request.branch.as_deref() else {
             continue;
         };
-        let Some(worktrees) = worktrees_by_root.get(&request.repo) else {
+        let Some(Some(worktrees)) = worktrees_by_root.get(&request.repo) else {
             continue;
         };
         if let Some((_, path)) = worktrees
@@ -1162,6 +1162,14 @@ pub(crate) fn consume_merge_cleanup_requests(
                     }),
                 );
                 let _ = std::fs::remove_file(hold_stamp_path(home, &request.request_id));
+                continue;
+            }
+            // git did not say whether the branch has a tree, so the request waits.
+            let unlisted = matches!(worktrees_by_root.get(root), Some(None))
+                && fno_proto::git::has_repository(std::path::Path::new(root));
+            if unlisted && request.worktree.is_none() && request.branch.is_some() {
+                emit_hold_once_per_hour(home, emitter, request, "tree-held:git-unreadable", now);
+                held_requests += 1;
                 continue;
             }
             let seams = RequestSeams {

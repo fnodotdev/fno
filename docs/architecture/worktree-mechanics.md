@@ -53,6 +53,14 @@ Forbidden locations (regardless of config):
 
 A bare repository works as the main repository, and so does a `.bare` folder beside a `.git` file that points to it. A bare repository inside the working tree of another repository is different: `fno` does not read it from its own root. Keep it outside that tree, or work in one of its worktrees.
 
+### A repository inside another one
+
+A repository can lie in the working tree of another one without being its submodule or its worktree. `fno` works there on one condition: it knows each setting that is made in that repository. The known ones are the usual ones, such as remotes, branches and the user name. If your own git settings hold the same value, the setting passes too. A setting that adds other settings, such as an include, never passes.
+
+For any other setting, git does not start there. That includes `git status` through `fno`. One line then names the folder and the setting. Run `git config --list --show-origin` in that folder to see where each setting comes from. To work there with `fno`, move the setting to your own git settings, or move the repository out of the other one.
+
+In such a repository `fno` uses the hooks folder, SSH command and credential helper of your own git settings. It uses remotes over HTTP, SSH, FTP and the git protocol. A remote that is a folder on the same machine needs `protocol.file.allow` in your own settings. A submodule that keeps its own `.git` folder counts as such a repository.
+
 ## Branch names
 
 A node's work branches at `<kind>/<node>-<mini-slug>`, for example `feature/x-aaaa-install-channels`. The kind comes from the node row. Type `bug` gives `bugfix/`. Type `chore` or `docs` (or a docs domain) gives `chore/`. Everything else gives `feature/`. The mini-slug is up to 4 words of the node's immutable slug. Words keep only `[a-z0-9]`, and the joined tail caps at 30 chars. The node id stays whole, so the branch maps back. A slug word that parses as a second node id (`fix-dead`, `beef`) drops from the tail. Every scanner then reads exactly the node back.

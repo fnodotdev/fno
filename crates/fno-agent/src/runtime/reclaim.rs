@@ -389,18 +389,15 @@ fn stale_test_scratch() -> Vec<PathBuf> {
         .collect()
 }
 
-fn registered_worktrees() -> Vec<String> {
+/// `None` when git gives no answer.
+fn registered_worktrees() -> Option<Vec<String>> {
     let out = fno_proto::git::git_in(".")
         .args(["worktree", "list", "--porcelain"])
         .output_bounded(LOCAL_SECS);
-    let Ok(out) = out else {
-        return Vec::new();
-    };
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| l.strip_prefix("worktree "))
-        .map(str::to_string)
-        .collect()
+    let out = out.ok().filter(|out| out.status.success())?;
+    let listing = String::from_utf8_lossy(&out.stdout);
+    let trees = listing.lines().filter_map(|l| l.strip_prefix("worktree "));
+    Some(trees.map(str::to_string).collect())
 }
 
 fn untracked_worktree_targets() -> Vec<PathBuf> {
@@ -412,7 +409,9 @@ fn untracked_worktree_targets() -> Vec<PathBuf> {
     let Some(repo) = canonical_repo_root(&cwd) else {
         return Vec::new();
     };
-    let registered = registered_worktrees();
+    let Some(registered) = registered_worktrees() else {
+        return Vec::new();
+    };
     let home = dirs_home();
     let mut found = Vec::new();
     let repo_name = repo.file_name().unwrap_or_default().to_string_lossy();
