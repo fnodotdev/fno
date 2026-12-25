@@ -1258,3 +1258,41 @@ fn cross_model_enabled_is_main_checkout_only_from_a_worktree() {
     };
     assert!(crate::review_policy::cross_model_enabled(&malformed));
 }
+
+/// A pinned `$FNO_CONFIG` must be the sole candidate for a main-checkout-
+/// only leaf too, same as the ordinary `config_candidates` chain: the
+/// defect found in review of #1786, where every reader here built its own
+/// list from the main checkout first, ahead of the pin.
+#[test]
+fn main_checkout_candidates_honors_a_pinned_fno_config() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_config_env();
+    let Some(linked) = linked_worktree_with_canonical_config(
+        "fno-config-pin-scope",
+        "[auto_merge]\nrequire_checks_pass = false\n",
+    ) else {
+        return;
+    };
+    let pinned = write_file(
+        "fno-config-pin-file",
+        "[auto_merge]\nrequire_checks_pass = true\n",
+    );
+    std::env::set_var("FNO_CONFIG", &pinned);
+
+    let candidates = main_checkout_candidates(&linked, "auto_merge.require_checks_pass", |t| {
+        t.get("auto_merge")?
+            .as_table()?
+            .get("require_checks_pass")
+            .cloned()
+    });
+    assert_eq!(
+        candidates,
+        vec![pinned],
+        "a pinned FNO_CONFIG must be the sole candidate, never the main checkout"
+    );
+    assert!(
+        auto_merge_require_checks_pass(&linked),
+        "the pinned file's true must win over the main checkout's false"
+    );
+    clear_config_env();
+}

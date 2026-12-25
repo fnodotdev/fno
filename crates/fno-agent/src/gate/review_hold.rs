@@ -69,8 +69,9 @@ pub(crate) fn configured_ttl_ms(cwd: &Path) -> i64 {
 
 /// The carried interdiff budget: `review.carry_interdiff_lines`, default
 /// 100. A merge-deciding leaf (it waives a review round), so main-checkout-
-/// only, unlike `configured_ttl_ms`/`config_leaf` above: a worktree's own
-/// file may never move it.
+/// only through `crate::agents_config::main_checkout_candidates` (honors a
+/// pinned `$FNO_CONFIG`), unlike `configured_ttl_ms`/`config_leaf` above: a
+/// worktree's own file may never move it.
 fn configured_carry_interdiff(cwd: &Path) -> i64 {
     let read = |path: &Path| -> Option<i64> {
         let content = std::fs::read_to_string(path).ok()?;
@@ -78,20 +79,11 @@ fn configured_carry_interdiff(cwd: &Path) -> i64 {
             .ok()
             .and_then(|s| s.carry_interdiff_opt())
     };
-    let cwd_local_path = cwd.join(".fno/config.toml");
-    let scope_path = crate::paths::main_checkout_config_path(cwd);
-    if crate::paths::resolve_loose(&scope_path) != crate::paths::resolve_loose(&cwd_local_path) {
-        if read(&cwd_local_path).is_some() {
-            crate::paths::warn_main_checkout_only_once(
-                "review.carry_interdiff_lines",
-                &cwd_local_path,
-                &scope_path,
-            );
-        }
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let global = read(&PathBuf::from(home).join(".fno/config.toml"));
-    read(&scope_path).or(global).unwrap_or(100)
+    let candidates =
+        crate::agents_config::main_checkout_candidates(cwd, "review.carry_interdiff_lines", |t| {
+            t.get("review")?.get("carry_interdiff_lines").cloned()
+        });
+    candidates.iter().find_map(|p| read(p)).unwrap_or(100)
 }
 
 // ── the chain read the round-cap surfaces share ─────────────────────────────

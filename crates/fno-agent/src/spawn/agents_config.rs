@@ -171,37 +171,19 @@ pub(crate) fn resolve<T>(cwd: &Path, extract: impl Fn(&toml::Table) -> Option<T>
 }
 
 /// `resolve`, but for a merge-deciding review leaf: `cwd`'s own
-/// `.fno/config.toml` is skipped, never consulted, even when it sets `key`.
+/// `.fno/config.toml` is skipped, never consulted, even when it sets `key`,
+/// through [`main_checkout_candidates`] below (which also honors a pinned
+/// `$FNO_CONFIG` as the sole candidate, and prints the ignored-leaf line).
 /// Only the main checkout (`crate::paths::main_checkout_config_path`, the
 /// same path `resolve_review_inputs` reads these leaves from) and the
-/// global file count. When `cwd` carries a real file of its own and sets
-/// `key`, that is named on stderr once per process rather than applied.
+/// global file count.
 pub(crate) fn resolve_main_checkout_only<T>(
     cwd: &Path,
     key: &str,
     extract: impl Fn(&toml::Table) -> Option<T>,
 ) -> Option<T> {
-    let cwd_local_path = cwd.join(".fno/config.toml");
-    let scope_path = crate::paths::main_checkout_config_path(cwd);
-    // `resolve_loose`, not `!=`: on the main checkout itself,
-    // `main_checkout_config_path` returns a canonicalized root while
-    // `cwd_local_path` keeps cwd's own form, so a raw comparison can read
-    // the main checkout as "a distinct scope" on an unresolved symlink
-    // (macOS `/var` -> `/private/var`) and print a false "ignored" line.
-    if crate::paths::resolve_loose(&scope_path) != crate::paths::resolve_loose(&cwd_local_path) {
-        if let Some(table) = parsed_config(&cwd_local_path) {
-            if extract(&table).is_some() {
-                crate::paths::warn_main_checkout_only_once(key, &cwd_local_path, &scope_path);
-            }
-        }
-    }
-    if let Some(table) = parsed_config(&scope_path) {
-        if let Some(v) = extract(&table) {
-            return Some(v);
-        }
-    }
-    if let Some(g) = global_config_path() {
-        if let Some(table) = parsed_config(&g) {
+    for path in main_checkout_candidates(cwd, key, &extract) {
+        if let Some(table) = parsed_config(&path) {
             if let Some(v) = extract(&table) {
                 return Some(v);
             }
@@ -1350,40 +1332,59 @@ fn merge_disposition(cwd: &Path) -> crate::autonomy_policy::Disposition {
         .disposition(crate::autonomy_policy::Action::Merge)
 }
 
-/// Main-checkout-and-global-only candidates for the merge-deciding
-/// `auto_merge`/`dispatch` readers below: this family's veto-on-unreadable
-/// semantics (a present malformed file blocks rather than falls through,
-/// unlike `resolve_main_checkout_only`'s plain extractor) keeps the original
-/// per-candidate loop, just over this narrower scope.
-fn main_checkout_veto_scope(cwd: &Path) -> Vec<PathBuf> {
-    let mut out = vec![crate::paths::main_checkout_config_path(cwd)];
-    if let Some(g) = global_config_path() {
-        out.push(g);
-    }
-    out
-}
-
-/// Warn once, on stderr, when `cwd`'s own file sets `key` but a real main
-/// checkout exists and decides it instead.
-fn warn_if_cwd_sets_ignored_leaf<T>(
+/// The main-checkout-only candidates for a merge-deciding leaf: the SAME
+/// list [`config_candidates`] resolves - `$FNO_CONFIG` sole when set,
+/// honoring `FNO_NO_CANONICAL_CONFIG` and the search ceiling, the same
+/// dead-worktree anchor fallback - with the worktree's own
+/// `<cwd>/.fno/config.toml` dropped, UNLESS no real main checkout resolves
+/// (no git root, or the canonical tier is suppressed): then cwd's own file
+/// IS the main checkout, the same fallback
+/// [`crate::paths::main_checkout_config_path`] documents, and it stays.
+///
+/// A pinned `$FNO_CONFIG` is never touched: `config_candidates` already
+/// makes it the sole candidate, and every caller below used to build its
+/// OWN list from `main_checkout_config_path` first, ahead of the pin - a
+/// real defect `resolve_main_checkout_only`, `resolve_for_merge`,
+/// `cross_model_enabled` and `configured_carry_interdiff` all carried,
+/// found in review of #1786. This is now the one place that comparison
+/// runs, so a second copy cannot drift from it again.
+///
+/// Prints the once-per-process ignored-key line when cwd's own file sets
+/// `key` but a real main checkout exists and decides instead.
+pub(crate) fn main_checkout_candidates<T>(
     cwd: &Path,
     key: &str,
     extract: impl Fn(&toml::Table) -> Option<T>,
-) {
+) -> Vec<PathBuf> {
+    let full = config_candidates(cwd);
+    if non_empty_env("FNO_CONFIG").is_some() {
+        return full;
+    }
+    let main_checkout = crate::paths::main_checkout_config_path(cwd);
     let cwd_local_path = cwd.join(".fno/config.toml");
-    let scope_path = crate::paths::main_checkout_config_path(cwd);
-    if crate::paths::resolve_loose(&scope_path) == crate::paths::resolve_loose(&cwd_local_path) {
-        return;
+    if crate::paths::resolve_loose(&main_checkout) == crate::paths::resolve_loose(&cwd_local_path) {
+        return full;
     }
-    let Ok(content) = std::fs::read_to_string(&cwd_local_path) else {
-        return;
-    };
-    let Some(table) = parse_config(&content) else {
-        return;
-    };
-    if extract(&table).is_some() {
-        crate::paths::warn_main_checkout_only_once(key, &cwd_local_path, &scope_path);
+    let mut dropped = None;
+    let candidates: Vec<PathBuf> = full
+        .into_iter()
+        .filter(|p| {
+            let keep =
+                crate::paths::resolve_loose(p) != crate::paths::resolve_loose(&cwd_local_path);
+            if !keep {
+                dropped = Some(p.clone());
+            }
+            keep
+        })
+        .collect();
+    if let Some(removed) = dropped {
+        if let Some(table) = parsed_config(&removed) {
+            if extract(&table).is_some() {
+                crate::paths::warn_main_checkout_only_once(key, &removed, &main_checkout);
+            }
+        }
     }
+    candidates
 }
 
 /// `auto_merge.enabled`'s raw leaf in one candidate table: `Ok(None)` when
@@ -1405,10 +1406,10 @@ fn auto_merge_enabled_leaf(table: &toml::Table) -> Result<Option<&toml::Value>, 
 /// Main-checkout-only, like the posture floor below: a worktree's own file
 /// may never move this, stricter or not.
 fn auto_merge_configured(cwd: &Path) -> Option<bool> {
-    warn_if_cwd_sets_ignored_leaf(cwd, "auto_merge.enabled", |t| {
+    let candidates = main_checkout_candidates(cwd, "auto_merge.enabled", |t| {
         auto_merge_enabled_leaf(t).ok().flatten().cloned()
     });
-    for path in main_checkout_veto_scope(cwd) {
+    for path in candidates {
         let content = match std::fs::read_to_string(&path) {
             Ok(content) => content,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -1458,13 +1459,15 @@ fn legacy_dispatch_auto_merge_leaf(table: &toml::Table) -> Option<&toml::Value> 
 /// only, same as `auto_merge_configured` above: a worktree's own file may
 /// never move this, in either its canonical or legacy spelling.
 fn auto_merge_grant_configured(cwd: &Path) -> Option<bool> {
-    warn_if_cwd_sets_ignored_leaf(cwd, "auto_merge.grant", |t| {
+    let candidates = main_checkout_candidates(cwd, "auto_merge.grant", |t| {
         auto_merge_grant_leaf(t).cloned()
     });
-    warn_if_cwd_sets_ignored_leaf(cwd, "dispatch.auto_merge", |t| {
+    // Same candidates either way; this second call's return is unused, kept
+    // only for its ignored-leaf warning on the legacy spelling.
+    let _ = main_checkout_candidates(cwd, "dispatch.auto_merge", |t| {
         legacy_dispatch_auto_merge_leaf(t).cloned()
     });
-    for path in main_checkout_veto_scope(cwd) {
+    for path in candidates {
         let content = match std::fs::read_to_string(&path) {
             Ok(content) => content,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,

@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use crate::agents_config::{config_candidates, global_config_path, parse_config};
+use crate::agents_config::{config_candidates, parse_config};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -144,39 +144,25 @@ pub fn resolve(cwd: &Path) -> Policy {
     }
 }
 
-/// `resolve`, but scoped to the main checkout's file
-/// (`crate::paths::main_checkout_config_path`) then the global one, for the
-/// merge disposition only: `autonomy.mode`/`autonomy.allow` decide whether a
-/// merge may run unasked, so a worktree's own file may never move them, same
-/// as every other merge-deciding leaf. The restart and law dispositions keep
-/// reading the worktree-first `resolve` above - only the merge action moved.
+/// `resolve`, but scoped to `crate::agents_config::main_checkout_candidates`
+/// (the main checkout, honoring a pinned `$FNO_CONFIG`, then the global
+/// file), for the merge disposition only: `autonomy.mode`/`autonomy.allow`
+/// decide whether a merge may run unasked, so a worktree's own file may
+/// never move them, same as every other merge-deciding leaf. The restart and
+/// law dispositions keep reading the worktree-first `resolve` above - only
+/// the merge action moved.
 pub fn resolve_for_merge(cwd: &Path) -> Policy {
-    let cwd_local_path = cwd.join(".fno/config.toml");
-    let scope_path = crate::paths::main_checkout_config_path(cwd);
-    if crate::paths::resolve_loose(&scope_path) != crate::paths::resolve_loose(&cwd_local_path) {
-        if let Ok(content) = std::fs::read_to_string(&cwd_local_path) {
-            if let Some(table) = parse_config(&content) {
-                let (mode_leaf, allow_leaf) = autonomy_leaves(&table);
-                if mode_leaf.is_some() {
-                    crate::paths::warn_main_checkout_only_once(
-                        "autonomy.mode",
-                        &cwd_local_path,
-                        &scope_path,
-                    );
-                }
-                if allow_leaf.is_some() {
-                    crate::paths::warn_main_checkout_only_once(
-                        "autonomy.allow",
-                        &cwd_local_path,
-                        &scope_path,
-                    );
-                }
-            }
-        }
-    }
+    let candidates = crate::agents_config::main_checkout_candidates(cwd, "autonomy.mode", |t| {
+        autonomy_leaves(t).0.cloned()
+    });
+    // Same candidates either way; this second call's return is unused, kept
+    // only for its ignored-leaf warning on `autonomy.allow`.
+    let _ = crate::agents_config::main_checkout_candidates(cwd, "autonomy.allow", |t| {
+        autonomy_leaves(t).1.cloned()
+    });
     let mut mode = None;
     let mut allow = None;
-    for path in std::iter::once(scope_path).chain(global_config_path()) {
+    for path in candidates {
         let content = match std::fs::read_to_string(&path) {
             Ok(content) => content,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
