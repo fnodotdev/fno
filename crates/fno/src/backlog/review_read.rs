@@ -436,10 +436,11 @@ pub(crate) fn serve(scope: &Scope) -> Result<Served, ScopeError> {
     const GIT: ScopeError = ScopeError::Git("the scoped diff");
     let range = format!("{}..{}", scope.base, scope.head);
     let cwd = std::env::current_dir().map_err(|_| ScopeError::Git("the current folder"))?;
-    let own = fno_agent::trust_coverage::diff_between(&cwd, &scope.base, &scope.head);
-    let diff = match own {
-        Some(diff) => diff.map_err(ScopeError::Store)?,
-        None => git_bytes(&["diff", &range]).ok_or(GIT)?,
+    // First, because in a partial clone this read fetches the files.
+    let local = git_bytes(&["diff", &range]).ok_or(GIT)?;
+    let diff = match fno_agent::trust_coverage::diff_between(&cwd, &scope.base, &scope.head) {
+        Some(own) => own.map_err(ScopeError::Store)?,
+        None => local,
     };
     let names = git_bytes(&["diff", "--name-only", &range]).ok_or(GIT)?;
     let names = String::from_utf8(names).map_err(|_| GIT)?;

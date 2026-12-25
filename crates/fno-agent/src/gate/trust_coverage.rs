@@ -189,13 +189,26 @@ impl Question {
             }
             About::Review { at, cap } => {
                 store.copy_history(objects, &base, at)?;
-                for commit in [at, &self.head] {
-                    let from = store.merge_base(&base, commit)?;
-                    store.copy_changes(objects, &from, commit, Changes::Files)?;
-                }
-                store.copy_changes(objects, at, &self.head, Changes::Names)?;
+                let copy = |what| {
+                    for commit in [at, &self.head] {
+                        let from = store.merge_base(&base, commit)?;
+                        store.copy_changes(objects, &from, commit, what)?;
+                    }
+                    Ok::<(), ObjectsError>(())
+                };
                 let read = |args: &[&str]| store.read(args).ok();
-                Known::Review(measure(&read, &base, at, &self.head, *cap))
+                let compare = || measure(&read, &base, at, &self.head, *cap);
+                copy(Changes::Names)?;
+                store.copy_changes(objects, at, &self.head, Changes::Names)?;
+                let mut verdict = compare();
+                // Only a count of changed lines reads files. A folder names
+                // each file by its content, and a partial clone has no file
+                // that its own git did not read.
+                if verdict == Freshness::Stale {
+                    copy(Changes::Files)?;
+                    verdict = compare();
+                }
+                Known::Review(verdict)
             }
         };
         // A failed read is stale too, so that answer is asked again.

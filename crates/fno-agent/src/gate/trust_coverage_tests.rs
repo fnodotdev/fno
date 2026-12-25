@@ -150,7 +150,6 @@ fn the_base_is_the_remote_s_and_not_the_one_the_repository_names() {
 #[test]
 fn an_object_under_another_name_is_no_answer_and_is_not_remembered() {
     for (name, other) in [
-        ("work:src/two.rs", "work:src/one.rs"),
         ("work:src", "main:src"),
         ("work^{tree}", "main^{tree}"),
         ("work~1", "main"),
@@ -163,6 +162,23 @@ fn an_object_under_another_name_is_no_answer_and_is_not_remembered() {
         assert!(fixture.answer(&review).is_err(), "{name} as {other}");
         assert!(review.remembered_in(&fixture.root()).is_none());
     }
+}
+
+/// The count of changed lines is the one answer that reads files.
+#[test]
+fn a_small_change_is_counted_from_files_that_match_their_names() {
+    let mut fixture = Fixture::new();
+    fixture.head = fixture.commit("src/two.rs", "two again\n");
+    let at = fixture.at.clone();
+    let review = fixture.question(About::Review { at, cap: 100 });
+    let carried = Freshness::CarriedInterdiff { lines: 2, cap: 100 };
+    let known = fixture.answer(&review).unwrap();
+    assert_eq!(known, Known::Review(carried));
+
+    std::fs::remove_dir_all(fixture.root()).unwrap();
+    fixture.plant("work:src/two.rs", "work:src/one.rs");
+    let refused = fixture.answer(&review).unwrap_err();
+    assert!(refused.contains("does not match its name"), "{refused}");
 }
 
 #[test]
