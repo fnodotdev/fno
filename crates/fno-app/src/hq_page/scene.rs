@@ -1355,10 +1355,18 @@ mod tests {
     #[test]
     fn every_agent_count_fits_every_width() {
         for n in [0, 2, 10, 40] {
-            for (w, h) in [(1040.0, 440.0), (680.0, 440.0), (440.0, 330.0)] {
+            for (w, h) in [
+                (1040.0, 440.0),
+                (1040.0, 370.0),
+                (1040.0, 320.0),
+                (680.0, 440.0),
+                (680.0, 370.0),
+                (680.0, 320.0),
+                (440.0, 330.0),
+            ] {
                 let agents = fleet(n);
                 for (view, s) in scenes(&agents, &frame(w, h)) {
-                    let at = format!("{view}, {n} agents at {w}");
+                    let at = format!("{view}, {n} agents at {w} by {h}");
                     assert_eq!(s.dots.len(), n, "{at}");
                     if n <= 10 {
                         for l in s.labels.iter().filter(|l| l.kind == LabelKind::Hub) {

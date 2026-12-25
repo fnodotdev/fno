@@ -312,6 +312,13 @@ impl Palette {
         }
     }
 
+    /// Five steps of ink from nearly the ground to `fg`: a count's strength
+    /// on HQ's grid of days and its bars. No hue, because a hue on that page
+    /// is an agent's state.
+    pub fn shades(&self) -> [u32; 5] {
+        [0.08, 0.28, 0.48, 0.70, 1.0].map(|t| mix(self.bg, self.fg, t))
+    }
+
     /// A status glyph's color: blocked reads as an error, work in progress
     /// as ok, the rest muted. The word beside it stays muted text.
     pub fn status(&self, word: &str) -> u32 {
@@ -426,6 +433,12 @@ mod tests {
             for (a, b) in [(p.bg, p.panel), (p.panel, p.raised)] {
                 let c = contrast(a, b);
                 assert!(c >= 1.06, "{name}: {a:06x} and {b:06x} step {c:.3}:1");
+            }
+            let mut below = p.bg;
+            for s in p.shades() {
+                let c = contrast(s, p.bg) / contrast(below, p.bg);
+                assert!(c >= 1.1, "{name}: shade {s:06x} steps only {c:.2}x");
+                below = s;
             }
             let step = contrast(p.fg, p.bg) / contrast(p.muted, p.bg);
             assert!(step >= 2.0, "{name}: fg over muted is only {step:.2}x");

@@ -196,7 +196,7 @@ The desktop app is a better-drawn TUI, not a second look. Its rows, ids, numbers
 
 ### Luminance, not boxes
 
-The app separates surfaces by a luminance step: ground, panel and raised. It keeps hairlines for the sidebar edge, the title bar baseline and split dividers. A 1px box is the exception, and two remain: the framed mod preview and the code-mod confirm. One hued accent marks links, the installed check, the recommended answer and the one primary control. Status hue goes on glyphs, never on words.
+The app separates surfaces by a luminance step: ground, panel and raised. It keeps hairlines for the sidebar edge, the title bar baseline and split dividers. A 1px box is the exception, and two remain: the framed mod preview and the code-mod confirm. One hued accent marks links, the installed check, the recommended answer and the one primary control. Status hue goes on glyphs, never on words. HQ's grid of days and its two bars show a count's strength in five steps of ink and take no hue.
 
 ### A panel shows state, never a toggle
 

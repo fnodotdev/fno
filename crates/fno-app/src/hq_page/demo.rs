@@ -4,10 +4,10 @@
 
 use serde_json::{json, Value};
 
-use super::{two_panes, work, Act, MapView, Page};
+use super::{two_panes, work, Act, MapView, Metric, Page, Period};
 use crate::window::Root;
 use crate::HqShot;
-use fno::app_api::token_totals::TokenTotals;
+use fno::app_api::token_totals::{TokenCell, TokenTotals};
 use fno::app_api::web_hq::Board;
 use fno::backlog_model::Inputs;
 use fno::needs_overlay::{
@@ -206,18 +206,42 @@ impl DemoFleet {
             now,
             &rows,
         );
-        let first = chrono::Local::now().date_naive() - chrono::Days::new(83);
-        board.set_tokens(TokenTotals {
-            tokens: 48_200_000_000,
-            since: Some(first.to_string()),
-            counted: 100,
-            on_disk: 100,
-        });
+        board.set_tokens(TokenTotals::of(tokens(), 100, 100));
         DemoFleet {
             board,
             agents: rows,
         }
     }
+}
+
+/// A number that looks picked at random and is the same on every run.
+fn noise(n: u64) -> u64 {
+    let n = (n + 7).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    (n ^ (n >> 29)).wrapping_mul(0xbf58_476d_1ce4_e5b9) >> 40
+}
+
+/// About 48B tokens over 84 days, on the harnesses the real count covers.
+fn tokens() -> Vec<TokenCell> {
+    let today = chrono::Local::now().date_naive();
+    let models = [
+        ("claude", OPUS, 77_000_000),
+        ("codex", SOL, 30_000_000),
+        ("claude", "claude-sonnet-5-6", 17_000_000),
+    ];
+    (0..84)
+        .flat_map(|back| {
+            models.map(|(harness, model, size)| {
+                let tokens = size * (1 + noise(back) % 9);
+                TokenCell {
+                    day: today.checked_sub_days(chrono::Days::new(back)),
+                    harness: harness.into(),
+                    model: Some(model.into()),
+                    tokens,
+                    cache_read: tokens / 100 * 94,
+                }
+            })
+        })
+        .collect()
 }
 
 fn session(name: &str) -> String {
@@ -306,15 +330,26 @@ fn nodes() -> Vec<Value> {
     out
 }
 
-/// 412 merged PRs and 1,284 sessions over 143 days, the last 16 in a row.
+/// 412 merged PRs over 200 days, some of them quiet, and 1,284 sessions over
+/// 143 days, the last 16 in a row.
 fn closed() -> Vec<Value> {
     let today = chrono::Utc::now();
     let day = |i: i64| {
         let back = if i < 16 { i } else { i + 1 };
         (today - chrono::Duration::days(back)).to_rfc3339()
     };
+    // How many PRs closed on each day back from today. The oldest day has one,
+    // and the walk starts over until every PR has a day.
+    let busy = |back: u64| match noise(back + 500) % 6 {
+        _ if back == 199 => 1,
+        n => n.saturating_sub(1),
+    };
+    let closed_on = (0..200u64)
+        .flat_map(move |back| (0..busy(back)).map(move |_| back))
+        .cycle();
     (0..412)
-        .map(|pr| {
+        .zip(closed_on)
+        .map(|(pr, back)| {
             let sessions: Vec<Value> = (pr..1_284)
                 .step_by(412)
                 .map(|s| json!({"session_id": format!("done-{s}"), "started_at": day(s % 143)}))
@@ -322,6 +357,7 @@ fn closed() -> Vec<Value> {
             json!({
                 "id": format!("x-d{pr:03}"), "status": "done", "merge_status": "merged",
                 "pr_url": format!("https://github.com/demo/shop/pull/{}", 100 + pr),
+                "completed_at": (today - chrono::Duration::days(back as i64)).to_rfc3339(),
                 "sessions": sessions,
             })
         })
@@ -386,7 +422,9 @@ fn questions(agents: &[(String, Agent)], now: u64) -> QuestionsFold {
 pub(crate) fn opens(root: &Root, shot: HqShot) -> Option<Act> {
     let item = |section| work::first(&root.board, section);
     match shot {
-        HqShot::Map => None,
+        HqShot::Map | HqShot::Counting => None,
+        HqShot::Tokens => Some(Act::Metric(Metric::Tokens)),
+        HqShot::Week => Some(Act::Period(Period::Week)),
         HqShot::Machines => Some(Act::View(MapView::Machines)),
         HqShot::Subway => Some(Act::View(MapView::Subway)),
         HqShot::Agent => super::map::first_agent(root).map(Act::OpenAgent),
@@ -413,6 +451,14 @@ mod tests {
         let f = board.figures().unwrap();
         assert_eq!((f.prs_merged.n, f.sessions.n), (412, 1_284));
         assert_eq!((f.active_days.n, f.streak), (143, 16));
+        assert_eq!(f.prs_merged.days.values().sum::<u64>(), 412);
+        let spent = board.tokens().unwrap();
+        assert!(spent.is_whole());
+        assert_eq!(spent.tokens / 1_000_000_000, 48);
+        let today = chrono::Local::now().date_naive();
+        for (since, days) in [(f.prs_merged.since(), 199), (spent.since, 83)] {
+            assert_eq!((today - since.unwrap()).num_days(), days);
+        }
         for n in [0, 2, 40] {
             let demo = DemoFleet::new(n, 1_794_096_000);
             assert_eq!(demo.board.fleet().unwrap().seats().count(), n);
