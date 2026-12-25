@@ -18,7 +18,7 @@ use fno::app_api::web_hq::{Board, Count};
 
 /// The band's own side padding, and the space between two figures.
 const PAD: f32 = 20.0;
-const GAP: f32 = 20.0;
+const GAP: f32 = 16.0;
 /// The space between the figures and the grid, and between the two splits.
 const COLS_GAP: f32 = 28.0;
 /// The room at which the grid sits beside the figures and the splits above
@@ -28,7 +28,7 @@ const WIDE: f32 = 640.0;
 /// the grid a year of weeks.
 const LEFT_MOST_W: f32 = 380.0;
 /// The least room for the metric choice and the line under the grid.
-const CHOICE_W: f32 = 270.0;
+const CHOICE_W: f32 = 250.0;
 const LINE_H: f32 = 14.0;
 
 /// One figure over its label and the time it covers. `value` is empty for a
@@ -143,7 +143,7 @@ fn calendar(board: &Board, today: NaiveDate, metric: Metric, room: f32) -> Optio
         }
     }
     let width = days::span(prs, today).max(days::span(&tokens, today));
-    let width = width.max(CHOICE_W).min(room);
+    let width = days::whole_weeks(width.max(CHOICE_W).min(room));
     let mut grids: Vec<(Metric, Grid)> = [(Metric::Prs, prs), (Metric::Tokens, &tokens)]
         .into_iter()
         .filter_map(|(metric, counts)| Some((metric, days::grid(counts, today, width)?)))
@@ -386,11 +386,18 @@ fn figure(s: &Shown, p: &Palette) -> Div {
                 div()
                     .flex()
                     .flex_row()
-                    .items_baseline()
+                    .items_end()
                     .gap(px(6.0))
-                    .line_height(px(height))
-                    .when(s.about, |d| d.child(ui::text("about", Role::Fact, p)))
-                    .child(ui::text(s.value.clone(), size, p).font_family(ui::PROSE)),
+                    .when(s.about, |d| {
+                        // The pad puts it on the value's baseline.
+                        let about = ui::text("about", Role::Fact, p);
+                        d.child(about.line_height(px(LINE_H)).pb(px(2.0)))
+                    })
+                    .child(
+                        ui::text(s.value.clone(), size, p)
+                            .line_height(px(height))
+                            .font_family(ui::PROSE),
+                    ),
             )
         })
         .child(line(&s.label))
@@ -401,6 +408,9 @@ fn draw_calendar(root: &Root, c: Calendar, cx: &mut Context<Root>) -> Div {
     let p = root.palette;
     let today = chrono::Local::now().date_naive();
     let line = c.line(root.hq.day, today);
+    // The line stays by the grid: under its left end when the grid fills the
+    // box, else at the right edge, where the newest week is.
+    let fills = c.grid.left() < 1.0;
     let mut choices = div().flex().flex_row().gap(px(2.0));
     for metric in &c.choices {
         let label = match metric {
@@ -420,6 +430,8 @@ fn draw_calendar(root: &Root, c: Calendar, cx: &mut Context<Root>) -> Div {
         .child(days::body(root, c.grid, c.width, cx))
         .child(
             ui::text(line, Role::Fact, &p)
+                .flex()
+                .when(!fills, |d| d.justify_end())
                 .h(px(LINE_H))
                 .line_height(px(LINE_H))
                 .whitespace_nowrap(),
@@ -435,7 +447,7 @@ mod tests {
     use fno::needs_overlay::QuestionsFold;
     use serde_json::json;
 
-    const ADV: f32 = 7.22;
+    const ADV: f32 = 7.42;
     const OPEN: (Metric, Period) = (Metric::Prs, Period::All);
 
     fn date(m: u32, d: u32) -> NaiveDate {

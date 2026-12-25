@@ -417,14 +417,32 @@ fn questions(agents: &[(String, Agent)], now: u64) -> QuestionsFold {
     }
 }
 
+/// Put the page into a state that no click opens: what a read found, the
+/// pointer on a day, or the page scrolled down.
+pub(crate) fn pose(root: &mut Root, shot: HqShot) {
+    let today = chrono::Local::now().date_naive();
+    match shot {
+        HqShot::Counting => root.board.set_tokens(TokenTotals::of(Vec::new(), 24, 100)),
+        HqShot::NoTokens => {
+            let week = Period::Week.start(today);
+            let mut cells = tokens();
+            cells.retain(|c| c.day < week);
+            root.board.set_tokens(TokenTotals::of(cells, 100, 100));
+        }
+        HqShot::Day => root.hq.day = today.pred_opt(),
+        HqShot::Bars => root.hq.scroll.scroll_to_bottom(),
+        _ => {}
+    }
+}
+
 /// The click that opens the state a shot asks for. None when the page
 /// already shows it.
 pub(crate) fn opens(root: &Root, shot: HqShot) -> Option<Act> {
     let item = |section| work::first(&root.board, section);
     match shot {
-        HqShot::Map | HqShot::Counting => None,
+        HqShot::Map | HqShot::Counting | HqShot::Day | HqShot::Bars => None,
         HqShot::Tokens => Some(Act::Metric(Metric::Tokens)),
-        HqShot::Week => Some(Act::Period(Period::Week)),
+        HqShot::Week | HqShot::NoTokens => Some(Act::Period(Period::Week)),
         HqShot::Machines => Some(Act::View(MapView::Machines)),
         HqShot::Subway => Some(Act::View(MapView::Subway)),
         HqShot::Agent => super::map::first_agent(root).map(Act::OpenAgent),

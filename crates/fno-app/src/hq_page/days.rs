@@ -61,6 +61,12 @@ fn monday(day: NaiveDate) -> Option<NaiveDate> {
     day.checked_sub_days(Days::new(day.weekday().num_days_from_monday().into()))
 }
 
+/// `width` cut to a whole number of columns.
+pub(super) fn whole_weeks(width: f32) -> f32 {
+    let gap = STEP - CELL;
+    ((width + gap) / STEP).floor() * STEP - gap
+}
+
 /// The width that shows every week of a count, up to a year of them.
 pub(super) fn span(days: &BTreeMap<NaiveDate, u64>, today: NaiveDate) -> f32 {
     let weeks = days.keys().next().and_then(|first| weeks(*first, today));
@@ -113,6 +119,11 @@ pub(super) fn grid(days: &BTreeMap<NaiveDate, u64>, today: NaiveDate, width: f32
 }
 
 impl Grid {
+    /// Where its first week starts in its box.
+    pub(super) fn left(&self) -> f32 {
+        self.days.iter().map(|d| d.at.x).fold(f32::MAX, f32::min)
+    }
+
     /// The day under a point of the grid. Between two cells there is none.
     pub(super) fn day_at(&self, at: Pt) -> Option<NaiveDate> {
         let on = |from: f32, at: f32| at >= from && at < from + CELL;

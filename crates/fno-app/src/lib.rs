@@ -168,6 +168,12 @@ pub enum HqShot {
     Tokens,
     /// The map with the last 7 days' figures.
     Week,
+    /// The last 7 days when none of them has a token.
+    NoTokens,
+    /// The grid with the pointer on yesterday.
+    Day,
+    /// The page scrolled down, where a narrow one has the token bars.
+    Bars,
     /// The map while the first token count runs.
     Counting,
     /// The Work page with a plan open, or its list in one pane.

@@ -20,7 +20,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use chrono::{Days, NaiveDate};
-use gpui::{div, prelude::*, px, rgb, Context, Div, ElementId, FontWeight, Stateful};
+use gpui::{div, prelude::*, px, rgb, Context, Div, ElementId, FontWeight, ScrollHandle, Stateful};
 
 use super::hq::CountGate;
 use super::palette::Palette;
@@ -31,7 +31,7 @@ use fno::app_api::lattice::{lattice_glyph, LatticeState};
 use fno::app_api::web_hq::{Board, OpenQuestion};
 use scene::Scene;
 
-pub(crate) use demo::{opens, DemoFleet};
+pub(crate) use demo::{opens, pose, DemoFleet};
 pub use work::{Item, Section};
 
 /// The room at which a page shows two panes.
@@ -150,6 +150,8 @@ pub(crate) struct State {
     /// The day under the pointer, and the grid as last painted.
     day: Option<NaiveDate>,
     days: Rc<RefCell<days::Placed>>,
+    /// The Fleet page's own scroll.
+    scroll: ScrollHandle,
     /// Holds the token count while HQ is off screen.
     gate: Arc<CountGate>,
     /// The token count may read the user's transcripts.
@@ -380,6 +382,7 @@ fn fleet(root: &Root, cx: &mut Context<Root>) -> Div {
         let fleet = map::read(root);
         out = out.child(
             column("hq-fleet")
+                .track_scroll(&root.hq.scroll)
                 .flex_1()
                 .flex()
                 .flex_col()
