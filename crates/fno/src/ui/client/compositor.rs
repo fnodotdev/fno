@@ -22,8 +22,8 @@ pub(super) struct Compositor {
     /// ignore the OSC still show it. `None` = the kill switch or the
     /// terminal theme paints no ground.
     ground: Option<Color>,
-    /// The image the terminal shows now, as last written.
-    shown: Option<Placement>,
+    /// The images the terminal shows now, as last written.
+    shown: Vec<Placement>,
 }
 
 impl Compositor {
@@ -31,7 +31,7 @@ impl Compositor {
         Compositor {
             last: None,
             ground,
-            shown: None,
+            shown: Vec::new(),
         }
     }
 
@@ -54,15 +54,15 @@ impl Compositor {
         drawn
     }
 
-    /// The frame, then the image layer. While the placement's rect still
-    /// holds only `HOLE` cells, rows write nothing over it and its bytes go
-    /// out once, again only after a full redraw or a new placement. A modal
-    /// painted over part of the rect hides the whole image until it closes.
+    /// The frame, then the image layer. While a placement's rect still holds
+    /// only `HOLE` cells, rows write nothing over it and its bytes go out
+    /// once, again only after a full redraw or when it changes. A modal
+    /// painted over part of a rect hides that image alone until it closes.
     pub(super) fn draw_to(
         &mut self,
         out: &mut impl Write,
         frame: &Frame,
-        placed: Option<Placement>,
+        placed: Vec<Placement>,
     ) -> std::io::Result<()> {
         let editor_returned = super::editor::take_repaint();
         let full = editor_returned
@@ -70,20 +70,22 @@ impl Compositor {
                 Some(prev) => prev.rows != frame.rows || prev.cols != frame.cols,
                 None => true,
             };
-        let placed = placed.filter(|p| holes_intact(frame, p.rect));
-        let skip = placed.as_ref().map(|p| p.rect);
-        let fresh = placed
-            .as_ref()
-            .is_some_and(|p| full || !self.shown.as_ref().is_some_and(|s| s.same(p)));
-        // The image on screen goes: every row it covered redraws, even rows
-        // whose cells did not change, so no part of it outlives its rect.
-        let retired = self
+        let placed: Vec<Placement> = placed
+            .into_iter()
+            .filter(|p| holes_intact(frame, p.rect))
+            .collect();
+        let skip: Vec<image_layer::Rect> = placed.iter().map(|p| p.rect).collect();
+        // An image that goes: every row it covered redraws, even rows whose
+        // cells did not change, so no part of it outlives its rect.
+        let retired: Vec<&Placement> = self
             .shown
-            .as_ref()
-            .map(|s| s.rect)
-            .filter(|_| placed.is_none() || fresh);
+            .iter()
+            .filter(|s| full || !placed.iter().any(|p| p.same(s)))
+            .collect();
         let under_retired = |r: usize| {
-            retired.is_some_and(|s| (usize::from(s.row)..usize::from(s.row + s.h)).contains(&r))
+            retired
+                .iter()
+                .any(|s| (usize::from(s.rect.row)..usize::from(s.rect.row + s.rect.h)).contains(&r))
         };
         if full {
             queue!(out, terminal::Clear(terminal::ClearType::All))?;
@@ -98,14 +100,22 @@ impl Compositor {
                     continue;
                 }
             }
-            self.draw_row(out, frame, r, skip)?;
+            self.draw_row(out, frame, r, &skip)?;
         }
-        if retired.is_some() && self.shown.as_ref().is_some_and(|s| s.kitty) {
-            out.write_all(image_layer::KITTY_DELETE)?;
+        // A kitty image outlives its cells until deleted. An unreadable id
+        // deletes them all, so every kitty image placed now goes out again.
+        let mut kitty_wiped = false;
+        for gone in retired.iter().filter(|s| s.kitty) {
+            let (delete, all) = image_layer::kitty_delete(&gone.bytes);
+            out.write_all(&delete)?;
+            kitty_wiped |= all;
         }
-        if let Some(p) = placed.as_ref().filter(|_| fresh) {
-            self.blank_rect(out, p.rect)?;
-            out.write_all(&p.bytes)?;
+        for p in &placed {
+            let fresh = full || (kitty_wiped && p.kitty) || !self.shown.iter().any(|s| s.same(p));
+            if fresh {
+                self.blank_rect(out, p.rect)?;
+                out.write_all(&p.bytes)?;
+            }
         }
         self.shown = placed;
         queue!(out, cursor::MoveTo(frame.cursor_col, frame.cursor_row))?;
@@ -119,29 +129,29 @@ impl Compositor {
         Ok(())
     }
 
-    /// One row, writing nothing over `skip`'s columns when the row crosses
-    /// it: the image layer owns those cells on the terminal.
+    /// One row, writing nothing over the `skip` rects it crosses: the image
+    /// layer owns those cells on the terminal.
     pub(super) fn draw_row(
         &self,
         out: &mut impl Write,
         frame: &Frame,
         r: usize,
-        skip: Option<image_layer::Rect>,
+        skip: &[image_layer::Rect],
     ) -> std::io::Result<()> {
         queue!(out, cursor::MoveTo(0, r as u16))?;
         let w = frame.cols as usize;
-        let hole = skip
+        let holes: Vec<(usize, usize)> = skip
+            .iter()
             .filter(|s| (usize::from(s.row)..usize::from(s.row) + usize::from(s.h)).contains(&r))
-            .map(|s| (usize::from(s.col), usize::from(s.col) + usize::from(s.w)));
+            .map(|s| (usize::from(s.col), usize::from(s.col) + usize::from(s.w)))
+            .collect();
         let mut style_of: Option<(Color, Color, u8)> = None;
         for (c, cell) in frame.cells[r * w..(r + 1) * w].iter().enumerate() {
-            if let Some((from, to)) = hole {
-                if c == from {
-                    queue!(out, cursor::MoveTo(to as u16, r as u16))?;
-                }
-                if (from..to).contains(&c) {
-                    continue;
-                }
+            if let Some(&(_, to)) = holes.iter().find(|(from, _)| *from == c) {
+                queue!(out, cursor::MoveTo(to as u16, r as u16))?;
+            }
+            if holes.iter().any(|(from, to)| (*from..*to).contains(&c)) {
+                continue;
             }
             if cell.flags & proto::cell_flags::WIDE_SPACER != 0 {
                 continue; // the wide glyph before it already covers this column
@@ -292,38 +302,62 @@ mod tests {
         }
     }
 
-    fn draw(comp: &mut Compositor, frame: &Frame, p: Option<Placement>) -> String {
+    /// A second image at columns 6..8 of the same rows, which names its id.
+    fn other() -> Placement {
+        Placement {
+            rect: image_layer::Rect {
+                row: 1,
+                col: 6,
+                w: 2,
+                h: 2,
+            },
+            bytes: Arc::from(&b"\x1b_Gq=2,i=7,a=T<TWO>"[..]),
+            kitty: true,
+        }
+    }
+
+    fn draw(comp: &mut Compositor, frame: &Frame, p: Vec<Placement>) -> String {
         let mut out = Vec::new();
         comp.draw_to(&mut out, frame, p).expect("draw into memory");
         String::from_utf8(out).unwrap()
     }
 
     #[test]
-    fn the_layer_writes_once_and_again_after_a_full_redraw() {
+    fn each_image_writes_once_and_goes_alone() {
         let mut comp = Compositor::new(None);
-        let frame = holed();
-        let p = placement();
-        let first = draw(&mut comp, &frame, Some(p.clone()));
+        let mut frame = holed();
+        for r in 1..3 {
+            for c in 6..8 {
+                frame.cells[r * 8 + c] = image_layer::HOLE;
+            }
+        }
+        let (p, two) = (placement(), other());
+        let first = draw(&mut comp, &frame, vec![p.clone(), two.clone()]);
         assert_eq!(first.matches("<IMG>").count(), 1, "{first:?}");
+        assert_eq!(first.matches("<TWO>").count(), 1, "{first:?}");
         assert!(
             !first.contains('\u{FDD0}'),
             "a hole never reaches the terminal"
         );
-        // Row 1 changes outside the rect: it redraws, jumping past the image.
+        // Row 0 changes outside both rects: no image is re-sent.
         let mut edited = frame.clone();
-        edited.cells[8].c = 'y';
-        let second = draw(&mut comp, &edited, Some(p.clone()));
+        edited.cells[0].c = 'y';
+        let second = draw(&mut comp, &edited, vec![p.clone(), two.clone()]);
         assert!(second.contains('y'));
-        assert!(
-            !second.contains("<IMG>"),
-            "an unchanged placement is not re-sent"
-        );
-        assert!(second.contains("\x1b[2;6H"), "{second:?}");
+        assert!(!second.contains("<IMG>") && !second.contains("<TWO>"));
+        // Text covers the second rect: it goes by its id, and the first stays.
+        let mut covered = edited.clone();
+        covered.cells[8 + 6].c = 'z';
+        let third = draw(&mut comp, &covered, vec![p.clone(), two]);
+        assert!(third.contains("\x1b_Ga=d,d=I,i=7,q=2"), "{third:?}");
+        assert!(third.contains('z'));
+        assert!(!third.contains("<IMG>"), "the other image is not re-sent");
+        assert!(third.contains("\x1b[2;6H"), "{third:?}");
         let mut shorter = holed();
         shorter.rows = 3;
         shorter.cells.truncate(24);
-        draw(&mut comp, &shorter, Some(p.clone()));
-        let regrown = draw(&mut comp, &frame, Some(p));
+        draw(&mut comp, &shorter, vec![p.clone()]);
+        let regrown = draw(&mut comp, &holed(), vec![p]);
         assert_eq!(
             regrown.matches("<IMG>").count(),
             1,
