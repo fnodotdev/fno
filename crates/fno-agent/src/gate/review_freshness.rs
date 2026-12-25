@@ -581,9 +581,10 @@ impl<'a> FreshnessResolver<'a> {
     }
 
     /// The shas this resolver probed and could not measure: neither local nor
-    /// fetchable from `origin`, or with no answer from fno's own store. A coverage verdict computed while this is
-    /// non-empty read absences, not zeros, so the caller demotes a
-    /// `Covered(0)` to `Coverage::Unknown` instead of storing it.
+    /// fetchable from `origin`, or with no answer from fno's own store. A
+    /// coverage verdict computed while this is non-empty read absences, not
+    /// zeros, so the caller demotes a `Covered(0)` to `Coverage::Unknown`
+    /// instead of storing it.
     pub fn unmeasured(&self) -> Vec<String> {
         self.unmeasured.borrow().iter().cloned().collect()
     }
