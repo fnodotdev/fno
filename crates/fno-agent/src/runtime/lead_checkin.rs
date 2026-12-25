@@ -55,6 +55,9 @@ pub(crate) mod prompt_parked;
 #[path = "lead_checkin_review_board.rs"]
 mod review_board;
 
+#[path = "lead_checkin_slots.rs"]
+mod slots;
+
 #[path = "lead_checkin_rate_limits.rs"]
 mod rate_limits;
 
@@ -622,6 +625,8 @@ fn r_capacity() -> Result<Value, String> {
 fn r_capacity_pair(footprint_payload: &Value, gate_payload: &Value) -> Result<Value, String> {
     let fp = de::parse::<de::FootprintPayload>(footprint_payload);
     let gate = de::parse::<de::GatePayload>(gate_payload);
+    let lanes = slots::lanes_text(&gate);
+    let slot_lines = slots::slot_lines(&gate);
     let footprint = fp.admission.and_then(|a| a.verdict).unwrap_or(Value::Null);
     let gate_verdict = gate.verdict.unwrap_or_default();
     let gate_cpu = gate
@@ -645,39 +650,6 @@ fn r_capacity_pair(footprint_payload: &Value, gate_payload: &Value) -> Result<Va
             _ => None,
         }
     }
-    let lanes = gate
-        .lanes
-        .map(|lanes| {
-            let mut rows = lanes
-                .iter()
-                .filter(|(provider, _)| provider.as_str() != "quota_source")
-                .filter_map(|(provider, lane)| {
-                    let live = lane.live?;
-                    let cap = lane
-                        .cap
-                        .map(|value| value.to_string())
-                        .unwrap_or_else(|| "-".into());
-                    let quota = lane.quota.as_deref().unwrap_or("unmeasured");
-                    let blocked = if lane.quota_blocked.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" blocked: {}", lane.quota_blocked.join(", "))
-                    };
-                    Some(format!("{provider} {live}/{cap} {quota}{blocked}"))
-                })
-                .collect::<Vec<_>>();
-            rows.sort();
-            if rows.is_empty() {
-                "lanes unreadable".into()
-            } else {
-                rows.join(", ")
-            }
-        })
-        .unwrap_or_else(|| "lanes unreadable".into());
-    let cap = gate
-        .cap_clause
-        .as_deref()
-        .map(|clause| format!(" | {clause}"));
     let cpu_str = gate_cpu.as_str().unwrap_or("").to_string();
     let disagree = match (meaning(&fp_str), meaning(&cpu_str)) {
         (Some(a), Some(b)) => a != b,
@@ -694,7 +666,8 @@ fn r_capacity_pair(footprint_payload: &Value, gate_payload: &Value) -> Result<Va
         // apart (decision D3 revised). The probe answers at top level; an
         // older probe without the field reads as none.
         "occupants_yours": gate.yours.unwrap_or(0),
-        "lanes": format!("{lanes}{}", cap.unwrap_or_default()),
+        "lanes": lanes,
+        "slot_lines": slot_lines,
     }))
 }
 
@@ -2456,7 +2429,7 @@ fn render_lines_with(
             lines.push(format!("territory: {} scopes", rows.len()));
             for row in rows.iter().take(MAX_ORG_ROWS) {
                 lines.push(format!(
-                    "  {} rung {} mission {} live {}/{}{}{}",
+                    "  {} rung {} mission {} live {} of team cap {}{}{}",
                     dash(row.scope.as_ref()),
                     dash(row.rung.as_ref()),
                     dash(row.mission.as_ref()),
@@ -2486,7 +2459,10 @@ fn render_lines_with(
     }
 
     match failed("capacity") {
-        Some(r) => lines.push(format!("READER FAILED capacity: {}", r.error)),
+        Some(r) => {
+            lines.push(format!("READER FAILED capacity: {}", r.error));
+            lines.push("slots: unknown (capacity unread)".into());
+        }
         None => {
             let mut text = format!(
                 "capacity: footprint {} / gate {}",
@@ -2508,6 +2484,9 @@ fn render_lines_with(
             }
             text.push_str(&format!(" | lanes {}", dash(beat.capacity_lanes.as_ref())));
             lines.push(text);
+            if let Some(capacity) = by_name("capacity") {
+                lines.extend(de::parse::<de::SlotLines>(&capacity.value).slot_lines);
+            }
         }
     }
 
