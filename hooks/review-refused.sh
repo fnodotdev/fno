@@ -8,6 +8,6 @@ case "$stdin" in *review_attestation* | *emit-attestation*) ;; *) exit 0 ;; esac
 for bin in "$(command -v fno-agent 2>/dev/null)" "${FNO_AGENT_BIN:-}" \
     "$PWD"/crates/fno-agent/target/{release,debug}/fno-agent; do
     [[ -n "$bin" && -x "$bin" ]] || continue
-    printf '%s' "$stdin" | "$bin" hook permission-denied >/dev/null 2>&1 && exit 0
+    printf '%s' "$stdin" 2>/dev/null | "$bin" hook permission-denied >/dev/null 2>&1 && exit 0
 done
 exit 0
