@@ -22,6 +22,26 @@ exercised for the Phase 7+ deferral.
 
 `fno-agent` and `fno` on crates.io are the publish targets. The supervisor crate is `fno-agent`. The front door crate `fno` publishes on crates.io too, for `cargo install fno fno-agent`. That command installs the four binaries into one bin dir.
 
+### Symbols and CPU samples
+
+The binaries ship without symbols, so a CPU sample of the daemon shows `???` for each function. The symbols of each build are in a file of their own. Fetch the file of your exact build and put it beside the binary. Then `sample` prints function names again.
+
+```bash
+bin="$(dirname "$(readlink -f "$(command -v fno-agent)")")"
+# A release or an rc, by its tag:
+gh release download <tag> -R fnodotdev/fno -p 'fno-symbols-macos-arm64.tar.gz' -O symbols.tar.gz
+# A main build from `fno update`, by the `crates_rev` that `fno version --json` prints:
+gh release download bin-cache -R fnodotdev/fno -p 'fno-sym-<crates_rev>-macos-arm64.tar.gz' -O symbols.tar.gz
+tar -xzf symbols.tar.gz -C "$bin"
+sample <daemon pid> 5
+```
+
+- Names are still missing: the symbols are from another build. `dwarfdump --uuid` must print the same id for `fno-agent` and `fno-agent.dSYM`.
+- On Linux the files are `fno.debug` and `fno-agent.debug`. `gdb` and `perf` find them beside the binary.
+- A panic log also shows addresses without the symbols.
+- The bin-cache keeps the newest 15 main builds. Each release after v0.0.23 keeps its symbols.
+- `cargo install` and a source build keep their symbols, so they need none of this.
+
 ## The frozen wheel (legacy)
 
 PyPI stopped taking fno releases. The last wheel is 0.4.8, and none was built after, so the release needs no PyPI token. The wheel stays up for old installs. `uv tool install fno` puts a working front door on PATH. That front door (0.4.7+) moves the install to `~/.fno/install/bin` on its next call and retires the uv tool. No wheel is built or uploaded by this repo. The wheel workflow is deleted.
