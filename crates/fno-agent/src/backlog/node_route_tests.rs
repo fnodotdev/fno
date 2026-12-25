@@ -201,7 +201,7 @@ fn transcript_file(dir: &std::path::Path, lines: &[&str]) -> Vec<PathBuf> {
     vec![path]
 }
 
-// AC-HP (x-b226): the launch prompt's node (TranscriptFirst) governs even
+// AC-HP: the launch prompt's node (TranscriptFirst) governs even
 // when a passing mention elsewhere (TranscriptLast) names a different one -
 // the mention corroborates on agreement and is dropped on disagreement,
 // never a veto.
@@ -229,7 +229,7 @@ fn a_passing_mention_does_not_veto_the_launch_prompt() {
     );
 }
 
-// AC-EDGE (x-b226): no launch-prompt node at all, only a passing mention
+// AC-EDGE: no launch-prompt node at all, only a passing mention
 // (TranscriptLast alone) - too weak to stand in on its own, so no node
 // resolves rather than reading open work on a session that never carried it.
 #[test]
@@ -250,7 +250,7 @@ fn a_passing_mention_alone_resolves_nothing() {
     assert_eq!(route.work_state(&g.statuses), WorkState::NoProvenance);
 }
 
-// AC-HP (x-b226): a later mention of the SAME node still corroborates.
+// AC-HP: a later mention of the SAME node still corroborates.
 #[test]
 fn a_passing_mention_of_the_same_node_corroborates() {
     let dir = tempfile::tempdir().expect("tempdir");
