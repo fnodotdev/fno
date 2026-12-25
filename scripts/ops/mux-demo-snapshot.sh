@@ -796,6 +796,15 @@ mkdir -p "$ROOT/code/checkout/plans"
 printf -- '---\nstatus: ready\n---\n# Rate limit the checkout api per key\n' >"$ROOT/code/checkout/plans/rate-limit.md"
 "$FNO" backlog update "${IDS[0]}" 'plan_path=~/code/checkout/plans/rate-limit.md' >/dev/null
 "$FNO" backlog rank "${IDS[0]}" --top --operator >/dev/null
+# HQ's Work page lists plans in flight and ready nodes apart: one ready,
+# unclaimed node with a plan gives its Next section a row.
+case " $* " in
+  *" --view org-work "*)
+    printf -- '---\nstatus: ready\n---\n# Add an audit log for refunds\n' >"$ROOT/code/checkout/plans/refund-audit.md"
+    "$FNO" backlog update "${IDS[6]}" 'plan_path=~/code/checkout/plans/refund-audit.md' >/dev/null
+    "$FNO" backlog update "${IDS[6]}" --status ready >/dev/null
+    ;;
+esac
 # A PR on the first claimed node, so its pane's row carries one and the
 # navigator-pr view has a number to find.
 "$FNO" backlog update "${IDS[0]}" pr_url=https://github.com/demo/checkout/pull/412 pr_number=412 >/dev/null
