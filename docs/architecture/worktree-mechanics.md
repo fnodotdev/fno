@@ -67,7 +67,7 @@ If you delete a linked worktree by hand and put another repository in its place,
 
 ### Submodules
 
-`fno`'s git works on the repository that you name, and leaves its submodules alone. That holds in every repository, also when your git settings ask for more:
+`fno`'s git works on the repository that you name, and leaves its submodules alone. It does not use these four of your git settings, in any repository:
 
 - `push.recurseSubmodules`: a push neither checks nor pushes the commits of a submodule.
 - `submodule.recurse`: a checkout, a merge or a reset leaves the files of a submodule as they are. Run `git submodule update` to bring them up to date.
