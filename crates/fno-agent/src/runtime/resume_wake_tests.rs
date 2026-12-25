@@ -295,8 +295,8 @@ fn tmp_home(tag: &str) -> AgentsHome {
 
 /// The wake route answers whenever the daemon can reach the thread: the
 /// loaded arm (the original gate), the not-loaded arm once the daemon is
-/// ensured (the reboot gap, where the promoted row's turn re-asserts the
-/// recorded full-access policy), and the launch-failure arm rebinds the
+/// ensured (the reboot gap, where the promoted worker's turn re-asserts the
+/// full access of its last turn), and the launch-failure arm rebinds the
 /// row to the thread lane. The terminal-exec fallback would strand the
 /// thread outside the daemon under the rollout's narrowed sandbox.
 #[test]
@@ -361,8 +361,8 @@ fn a_promoted_resume_wakes_over_the_daemon_whether_loaded_or_not() {
     std::fs::remove_dir_all(&home.registry_json().parent().unwrap()).ok();
 
     // Arm B: the reboot gap - the pane is dead and the thread is NOT
-    // loaded, but the ensure arm answers. A promoted row's wake carries
-    // the recorded dangerFullAccess policy, and the row keeps its mux.
+    // loaded, but the ensure arm answers. A promoted worker's wake carries
+    // the dangerFullAccess policy of its last turn, and the row keeps its mux.
     let home = tmp_home("wake-reboot");
     push_codex_pane_row(&home, "w1", "sess-1");
     state::update_registry(&home.registry_json(), |r| {
@@ -370,6 +370,18 @@ fn a_promoted_resume_wakes_over_the_daemon_whether_loaded_or_not() {
             row.sandbox_posture = Some("danger-full-access".to_string());
         }
     })
+    .unwrap();
+    let socket = daemon.socket_path();
+    let sessions = socket
+        .ancestors()
+        .nth(2)
+        .expect("the fake's home")
+        .join("sessions/2026/11/06");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        sessions.join("rollout-2026-11-06T03-19-27-sess-1.jsonl"),
+        "{\"type\":\"turn_context\",\"payload\":{\"sandbox_policy\":{\"type\":\"danger-full-access\"}}}\n",
+    )
     .unwrap();
     let io = ScriptedViewport::new("idle codex tui");
     let loaded_empty = || Ok(Vec::new());
@@ -423,7 +435,7 @@ fn a_promoted_resume_wakes_over_the_daemon_whether_loaded_or_not() {
     assert_eq!(
         turn["sandboxPolicy"],
         serde_json::json!({"type": "dangerFullAccess"}),
-        "a promoted row's wake re-asserts the promoted policy"
+        "a promoted worker's wake re-asserts the policy of its last turn"
     );
     {
         let launched = io.launched.lock().unwrap();
