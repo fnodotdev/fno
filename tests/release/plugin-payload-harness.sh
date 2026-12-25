@@ -48,6 +48,9 @@ command -v git >/dev/null 2>&1 || { echo "git is required" >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "jq is required" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "python3 is required" >&2; exit 1; }
 
+# A filtered clone from a shallow stand-in makes git call itself without end.
+[[ "$(git rev-parse --is-shallow-repository)" == false ]] ||
+  { echo "a full checkout is required: git fetch --unshallow" >&2; exit 1; }
 candidate_sha="$(git rev-parse --verify "${CANDIDATE}^{commit}")"
 log "candidate: $candidate_sha"
 
