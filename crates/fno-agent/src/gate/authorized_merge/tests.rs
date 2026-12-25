@@ -3075,3 +3075,24 @@ fn the_merge_path_keeps_its_total_deadline() {
         }
     }
 }
+
+#[test]
+fn release_bot_repair_branch_matches_only_the_release_workflow_shapes() {
+    for head_ref in ["plugin-pin/v0.0.23", "version-sync/v0.0.23"] {
+        assert!(
+            release_bot_repair_branch(head_ref),
+            "{head_ref} should match"
+        );
+    }
+    for head_ref in [
+        "feature/plugin-pin-lookalike",
+        "version-syncer/v1",
+        "my-plugin-pin/v1",
+        "",
+    ] {
+        assert!(
+            !release_bot_repair_branch(head_ref),
+            "{head_ref} should not match"
+        );
+    }
+}
