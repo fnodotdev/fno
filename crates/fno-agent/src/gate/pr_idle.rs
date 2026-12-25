@@ -379,6 +379,14 @@ fn pr_owner_session(
 /// The pure core of [`pr_owner_session`], over already-read graph entries:
 /// testable with no graph database. `entries` is every node a raw PR-number
 /// read named, which [`node_carries_pr`] then scopes to `slug`.
+/// The one field this function reads off a node entry, as a typed
+/// deserialize rather than an ad-hoc indexed read (rust-style R1).
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct NodeId {
+    id: String,
+}
+
 fn pr_owner_from_entries(
     entries: &[Value],
     registry: &crate::state::Registry,
@@ -392,9 +400,9 @@ fn pr_owner_from_entries(
     let [node] = owners[..] else {
         return None;
     };
-    let node_id = node.get("id").and_then(Value::as_str)?;
+    let node_id = NodeId::deserialize(node).ok()?.id;
     registry.entries.iter().find_map(|row| {
-        (row.node.as_deref() == Some(node_id)
+        (row.node.as_deref() == Some(node_id.as_str())
             && crate::spawn_gate::status_is_liveish(&row.status)
             && row
                 .harness_session_id
