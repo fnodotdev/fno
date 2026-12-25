@@ -1196,19 +1196,7 @@ fn send(
         }
         Err(refusal) if keeps_outbox(&refusal.message) => Err(refusal.message.into()),
         Err(refusal) => {
-            let reader: &Connection = connection;
-            let clash = refusal
-                .change
-                .filter(|&i| rowid_clash(reader, &refusal.message, &changes[i]));
-            if let Some(i) = clash {
-                renumber(remote, connection, &whole, i, &ids, &writers)?;
-                return Ok(Step::Renumbered);
-            }
-            let appended = refusal
-                .change
-                .filter(|&i| position_clash(reader, &refusal.message, &changes[i]));
-            if let Some(i) = appended {
-                reappend(remote, connection, &whole, i, &ids, &writers)?;
+            if clear_clash(remote, connection, &whole, &refusal, &ids, &writers)? {
                 return Ok(Step::Renumbered);
             }
             let node = refusal.change.and_then(|i| changes.get(i));
@@ -1231,6 +1219,33 @@ fn send(
             Err(refusal.message.into())
         }
     }
+}
+
+/// Settle a refused insert that is no conflict: a decision the primary holds
+/// already, a taken rowid key, or a taken list position. True when the batch
+/// is queued again without the clash.
+fn clear_clash(
+    remote: &Remote,
+    connection: &mut Connection,
+    changes: &[Change],
+    refusal: &Refusal,
+    sent: &[i64],
+    writers: &Writers,
+) -> Result<bool, StoreDbError> {
+    let error = refusal.message.as_str();
+    let Some((i, change)) = refusal.change.and_then(|i| Some((i, changes.get(i)?))) else {
+        return Ok(false);
+    };
+    if held_already(error, change) {
+        rebase::adopt(remote, connection, changes, i, sent, writers)?;
+    } else if rowid_clash(connection, error, change) {
+        renumber(remote, connection, changes, i, sent, writers)?;
+    } else if position_clash(connection, error, change) {
+        reappend(remote, connection, changes, i, sent, writers)?;
+    } else {
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 /// The primary refused `change`, an insert, because its rowid key (an
@@ -1337,6 +1352,18 @@ fn renumber(
     Ok(())
 }
 
+/// The primary refused `change`, an insert, because it holds that decision or
+/// that link of a decision to a node already. A second copy of a fact is no
+/// conflict, and it must not hold up the rest of the queue.
+fn held_already(error: &str, change: &Change) -> bool {
+    let key = match change.table.as_str() {
+        "decisions" => "decisions.event_id",
+        "node_decisions" => "node_decisions.node_id, node_decisions.event_id",
+        _ => return false,
+    };
+    change.op == Op::Insert && error.contains(&format!("UNIQUE constraint failed: {key}"))
+}
+
 /// The primary refused `change`, an insert, because its per-node list
 /// position is taken: a composite key led by `node_id` (`PRIMARY KEY
 /// (node_id, seq)`, `comments`, `pull_requests`). Each replica counts its
@@ -1358,9 +1385,8 @@ fn position_clash(connection: &Connection, error: &str, change: &Change) -> bool
     if change.op != Op::Insert || change.table != table || table != second_table {
         return false;
     }
-    // The refused pair is the table's whole composite key, led by
-    // node_id. The two-column check keeps rowid_clash's single-key case,
-    // and a three-column key, out of this path.
+    // The refused pair is the table's whole key, and its second column is the
+    // position. `node_decisions` has two key columns and no position.
     let Ok(columns) = column_info(connection, table) else {
         return false;
     };
@@ -1370,7 +1396,7 @@ fn position_clash(connection: &Connection, error: &str, change: &Change) -> bool
         .collect();
     pk.sort_by_key(|&(n, _)| n);
     let names: Vec<&str> = pk.into_iter().map(|(_, c)| c).collect();
-    names.len() == 2 && names == [first, second] && names[0] == "node_id"
+    names == [first, second] && names == ["node_id", "seq"]
 }
 
 /// Re-append the node's queued inserts past the primary's highest

@@ -6,8 +6,8 @@
 
 use super::merge::{self, Kept, Loss, NodeRows, Row};
 use super::{
-    column_info, drop_sent, owner, queue, quoted, remove, replace, retain_refused, shared_columns,
-    stamp_fresh, Change, Op, Queued, SqlValue, NODE_TABLES, SENDING,
+    column_info, drop_sent, match_all, owner, queue, quoted, remove, replace, retain_refused,
+    shared_columns, stamp_fresh, Change, Op, Queued, SqlValue, Writers, NODE_TABLES, SENDING,
 };
 use crate::backlog::StoreDbError;
 use crate::store_remote::Remote;
@@ -349,6 +349,75 @@ pub(super) fn rebase(
         node: node.to_string(),
         lost_life: losses.iter().any(|l| l.life),
     }))
+}
+
+/// The primary holds the decision or the decision link that `changes[held]`
+/// inserts. Take its row, and queue the rest of the batch again. Two answers
+/// to one question take one number, so the primary can hold another ruling:
+/// the first one stays, and the writer of the second is told.
+pub(super) fn adopt(
+    remote: &Remote,
+    connection: &mut Connection,
+    changes: &[Change],
+    held: usize,
+    sent: &[i64],
+    writers: &Writers,
+) -> Result<(), StoreDbError> {
+    let Some(change) = changes.get(held) else {
+        return Ok(());
+    };
+    let (table, columns) = (&change.table, &change.columns);
+    let key: Vec<String> = ["node_id", "event_id"]
+        .iter()
+        .filter(|name| table == "node_decisions" || **name == "event_id")
+        .map(|name| name.to_string())
+        .collect();
+    let at = |row: &[SqlValue], name: &str| {
+        let at = columns.iter().position(|c| c == name)?;
+        row.get(at).cloned()
+    };
+    let owner: Vec<SqlValue> = key.iter().filter_map(|k| at(&change.new, k)).collect();
+    let filter = match_all(&key, 1);
+    let reply = remote.execute(
+        &format!("SELECT {} FROM \"{table}\" WHERE {filter}", quoted(columns)),
+        &owner,
+    )?;
+    let Some(row) = reply.rows.first() else {
+        return Err(format!(
+            "backlog-share: a {table} row left the primary. The next try sends it."
+        )
+        .into());
+    };
+    let ruling =
+        |row: &[SqlValue]| -> Option<Value> { serde_json::from_str(at(row, "data")?.text()?).ok() };
+    let (ours, theirs) = (ruling(&change.new), ruling(row));
+
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    remove(&transaction, table, &filter, &owner)?;
+    replace(&transaction, table, columns, row)?;
+    drop_sent(&transaction, sent.iter().copied())?;
+    transaction.execute("DELETE FROM graph_meta WHERE key = ?1", [SENDING])?;
+    for (i, other) in changes.iter().enumerate() {
+        if i != held {
+            queue(&transaction, other, writers.of(other).as_deref())?;
+        }
+    }
+    let id = at(&change.new, "event_id");
+    let id = id.as_ref().and_then(SqlValue::text).unwrap_or(table);
+    if ours != theirs {
+        let text = ours.as_ref().and_then(|r| r.pointer("/decision")?.as_str());
+        let text: String = text.unwrap_or("no text").chars().take(300).collect();
+        let body = format!(
+            "{id}: another machine recorded a different ruling under this number first. That one \
+             stays. Yours is not kept: `{text}`. Read both, and record yours again if it still applies."
+        );
+        eprintln!("backlog-share: {body}");
+        for writer in writers.of(change).iter().flat_map(|names| names.split(',')) {
+            tell(&transaction, Some(writer), id, None, &body)?;
+        }
+    }
+    stamp_fresh(&transaction, "adopt")?;
+    transaction.commit().map_err(StoreDbError::from)
 }
 
 fn queued_for(connection: &Connection, node: &str) -> Result<Vec<Queued>, StoreDbError> {
