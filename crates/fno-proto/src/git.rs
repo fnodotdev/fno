@@ -555,18 +555,18 @@ mod tests {
         }
 
         // A person's settings for submodules do not count in any repository.
-        for (key, value) in [
-            ("diff.submodule", "short"),
-            ("push.recurseSubmodules", "no"),
-            ("status.submoduleSummary", "false"),
-            ("submodule.recurse", "false"),
+        for (key, theirs, ours) in [
+            ("diff.submodule", "log", "short"),
+            ("push.recurseSubmodules", "check", "no"),
+            ("status.submoduleSummary", "true", "false"),
+            ("submodule.recurse", "true", "false"),
         ] {
             let dir = scratch.0.join("outer");
             let mut set = Command::new("git");
-            set.current_dir(&dir).args(["config", key, "check"]);
+            set.current_dir(&dir).args(["config", key, theirs]);
             assert_eq!(read(set, &home).0, Some(0));
             let get = tool(OsStr::new("git"), &["config", "--get", key], &dir, &env);
-            assert_eq!(read(get, &home), (Some(0), format!("{value}\n")));
+            assert_eq!(read(get, &home), (Some(0), format!("{ours}\n")));
         }
 
         // git does not start where an inner repository makes a setting that is
