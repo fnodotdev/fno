@@ -1543,11 +1543,7 @@ pub(super) fn run_dispatch_then_name_lane(
     // shaped token still reaches this lane unrouted.
     if is_session_shaped(token) {
         let key = crate::identity::canonical_handle(token);
-        let is_self = own_identity()
-            .map(|(sid, _)| crate::identity::canonical_handle(&sid))
-            .as_deref()
-            == Some(key.as_str());
-        if !is_self {
+        if self_recipient(token, None, false).is_none() {
             if let Some(code) = crate::mail_remote::relay_send_if_known_remote(
                 &key,
                 body,
