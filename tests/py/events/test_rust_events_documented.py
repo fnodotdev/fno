@@ -66,6 +66,8 @@ RUST_CLIENT_EVENT_SOURCES = {
     "lead_orphan_block": "hook",
     "context_flush_nudge": "hook",
     "context_flush_refused": "hook",
+    # The PermissionDenied hook writes it, because the refused call never starts.
+    "review_refused": "hook",
     "pr_opened": "target",
     "node_done": "backlog",
 }

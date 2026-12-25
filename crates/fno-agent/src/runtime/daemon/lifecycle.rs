@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 /// Resolve the lifecycle target the way the session-connecting commands do:
 /// registry first, then a best-effort harness-store heal for session-shaped
 /// tokens. `for_stop` tries the
-/// rm tombstone FIRST: a session `fno agent rm` just removed resolves from
+/// rm tombstone FIRST: a session `fno agent session rm` just removed resolves from
 /// the tombstone the daemon itself stamped (short id, full session id, cwd),
 /// never through the adopting heal, whose rm grace window refuses exactly
 /// this session and whose adoption would resurrect the removed row. rm and

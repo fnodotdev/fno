@@ -82,6 +82,8 @@ pub fn actor_kind_from_authority(authority_source: Option<&str>) -> &'static str
     match authority_source {
         Some("operator") => "user",
         Some("role") => "lead",
+        // The program that replayed the answer acted, not the user.
+        Some(crate::decision_index::UNPROVEN) => "sweep",
         _ => "worker",
     }
 }
@@ -141,7 +143,7 @@ pub fn emit_span_to(
 // --- the mail-record leaf ------------------------------------------------
 
 /// Args for `fno-agent mail-record`, the one-shot chokepoint leaf
-/// `fno agent mail send/reply` calls binary-direct. It writes the same
+/// `fno mail send/reply` calls binary-direct. It writes the same
 /// `mail_origin_classified` row the Python body wrote, then records the
 /// ask/route spans the traced-decision envelope needs.
 pub struct MailRecordArgs {

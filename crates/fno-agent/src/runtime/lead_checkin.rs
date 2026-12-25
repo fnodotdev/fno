@@ -8,8 +8,7 @@
 //!
 //! Python resolves the paths Python owns (journals, graph, handoffs, FAQs)
 //! and relays here, the same split `lead-history` applies; the caller's
-//! team scope, level and board state are resolved NATIVELY when `--scope`
-//! is not passed (the scope fold's `resolve_scope`); the gather and
+//! team scope, level and board state use the native scope resolver; the gather and
 //! the row write are native so the Python-tree ratchet holds. The scope fold
 //! is the `org-fold` fold in process, the previous row comes through the
 //! `lead-history` scan, and the board is the `board` payload read in
@@ -55,6 +54,9 @@ pub(crate) mod prompt_parked;
 
 #[path = "lead_checkin_review_board.rs"]
 mod review_board;
+
+#[path = "lead_checkin_slots.rs"]
+mod slots;
 
 #[path = "lead_checkin_rate_limits.rs"]
 mod rate_limits;
@@ -425,7 +427,7 @@ fn r_board(
 
 /// The lead's own undispositioned operator turns (law d-2d9ee096): the queue
 /// payload for the session this beat runs in, resolved the same way
-/// `fno inbox operator status` resolves it. Unreadable is a named failure,
+/// `fno inbox user status` resolves it. Unreadable is a named failure,
 /// never a zero. The read rides the reading closure inline: a named `fn`
 /// signature would add one more String-error alias the R6 ratchet refuses.
 
@@ -612,7 +614,7 @@ fn r_capacity() -> Result<Value, String> {
     }
     let payload: Value = serde_json::from_str(out.trim())
         .map_err(|e| format!("footprint payload did not parse: {e}"))?;
-    let (_, gate_out, gate_err) = fno_command(&["agents", "admit", "status"])?;
+    let (_, gate_out, gate_err) = fno_command(&["agent", "admit", "status"])?;
     let gate: Value = serde_json::from_str(gate_out.trim())
         .map_err(|e| format!("gate payload did not parse: {e}: {}", gate_err.trim()))?;
     r_capacity_pair(&payload, &gate)
@@ -623,6 +625,8 @@ fn r_capacity() -> Result<Value, String> {
 fn r_capacity_pair(footprint_payload: &Value, gate_payload: &Value) -> Result<Value, String> {
     let fp = de::parse::<de::FootprintPayload>(footprint_payload);
     let gate = de::parse::<de::GatePayload>(gate_payload);
+    let lanes = slots::lanes_text(&gate);
+    let slot_lines = slots::slot_lines(&gate);
     let footprint = fp.admission.and_then(|a| a.verdict).unwrap_or(Value::Null);
     let gate_verdict = gate.verdict.unwrap_or_default();
     let gate_cpu = gate
@@ -646,39 +650,6 @@ fn r_capacity_pair(footprint_payload: &Value, gate_payload: &Value) -> Result<Va
             _ => None,
         }
     }
-    let lanes = gate
-        .lanes
-        .map(|lanes| {
-            let mut rows = lanes
-                .iter()
-                .filter(|(provider, _)| provider.as_str() != "quota_source")
-                .filter_map(|(provider, lane)| {
-                    let live = lane.live?;
-                    let cap = lane
-                        .cap
-                        .map(|value| value.to_string())
-                        .unwrap_or_else(|| "-".into());
-                    let quota = lane.quota.as_deref().unwrap_or("unmeasured");
-                    let blocked = if lane.quota_blocked.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" blocked: {}", lane.quota_blocked.join(", "))
-                    };
-                    Some(format!("{provider} {live}/{cap} {quota}{blocked}"))
-                })
-                .collect::<Vec<_>>();
-            rows.sort();
-            if rows.is_empty() {
-                "lanes unreadable".into()
-            } else {
-                rows.join(", ")
-            }
-        })
-        .unwrap_or_else(|| "lanes unreadable".into());
-    let cap = gate
-        .cap_clause
-        .as_deref()
-        .map(|clause| format!(" | {clause}"));
     let cpu_str = gate_cpu.as_str().unwrap_or("").to_string();
     let disagree = match (meaning(&fp_str), meaning(&cpu_str)) {
         (Some(a), Some(b)) => a != b,
@@ -695,12 +666,13 @@ fn r_capacity_pair(footprint_payload: &Value, gate_payload: &Value) -> Result<Va
         // apart (decision D3 revised). The probe answers at top level; an
         // older probe without the field reads as none.
         "occupants_yours": gate.yours.unwrap_or(0),
-        "lanes": format!("{lanes}{}", cap.unwrap_or_default()),
+        "lanes": lanes,
+        "slot_lines": slot_lines,
     }))
 }
 
 fn r_team() -> Result<Value, String> {
-    let (_, out, err) = fno_command(&["agents", "hq", "--json"])?;
+    let (_, out, err) = fno_command(&["agent", "hq", "--json"])?;
     let payload: Value = serde_json::from_str(out.trim())
         .map_err(|e| format!("org payload did not parse: {e}: {}", err.trim()))?;
     let hq = de::parse::<de::HqPayload>(&payload);
@@ -815,18 +787,18 @@ fn team_split_fields(
                             None => String::new(),
                         };
                         format!(
-                            "stale team {} on {} (stored status {}): session {} stopped inside a {} call made at {}{}; fno agent resume {} relaunches it, fno agent rm {} drops the row and its team",
+                            "stale team {} on {} (stored status {}): session {} stopped inside a {} call made at {}{}; fno agent session resume {} relaunches it, fno agent session rm {} drops the row and its team",
                             s.scope, s.row, s.stored_status, session_id, tool, at, boot_clause, s.row, s.row
                         )
                     }
                     Some(crate::team_split::DeadCallReading::Unread(reason)) => {
                         format!(
-                            "stale team {} on {} (stored status {}); fno agent rm {} (tool-call reading: {})",
+                            "stale team {} on {} (stored status {}); fno agent session rm {} (tool-call reading: {})",
                             s.scope, s.row, s.stored_status, s.row, reason
                         )
                     }
                     _ => format!(
-                        "stale team {} on {} (stored status {}); fno agent rm {}",
+                        "stale team {} on {} (stored status {}); fno agent session rm {}",
                         s.scope, s.row, s.stored_status, s.row
                     ),
                 })
@@ -1055,8 +1027,8 @@ fn control_plane_attention(
         .collect();
     if let (false, Some(p)) = (paused.is_empty(), trace.pause.as_ref()) {
         let command = match p {
-            crate::loops_pause::DispatchPause::Manual { .. } => "fno do loops status",
-            _ => "fno agent incident status",
+            crate::loops_pause::DispatchPause::Manual { .. } => "fno agent loop control status",
+            _ => "fno agent audit incident status",
         };
         // The tail reads the breaker's typed reach, never a fixed claim:
         // what is held and what proceeds come from the record the moment
@@ -2293,7 +2265,7 @@ fn render_lines_with(
                 lines.push(text);
                 if age.is_some_and(|s| s > 86_400) {
                     lines.push(
-                        "operator turns ATTENTION: oldest undispositioned turn is past 24h; disposition it before the tick ends (fno inbox operator list)".into(),
+                        "operator turns ATTENTION: oldest undispositioned turn is past 24h; disposition it before the tick ends (fno inbox user list)".into(),
                     );
                 }
                 if let Some(excerpt) = v
@@ -2457,7 +2429,7 @@ fn render_lines_with(
             lines.push(format!("territory: {} scopes", rows.len()));
             for row in rows.iter().take(MAX_ORG_ROWS) {
                 lines.push(format!(
-                    "  {} rung {} mission {} live {}/{}{}{}",
+                    "  {} rung {} mission {} live {} of team cap {}{}{}",
                     dash(row.scope.as_ref()),
                     dash(row.rung.as_ref()),
                     dash(row.mission.as_ref()),
@@ -2487,7 +2459,10 @@ fn render_lines_with(
     }
 
     match failed("capacity") {
-        Some(r) => lines.push(format!("READER FAILED capacity: {}", r.error)),
+        Some(r) => {
+            lines.push(format!("READER FAILED capacity: {}", r.error));
+            lines.push("slots: unknown (capacity unread)".into());
+        }
         None => {
             let mut text = format!(
                 "capacity: footprint {} / gate {}",
@@ -2509,6 +2484,9 @@ fn render_lines_with(
             }
             text.push_str(&format!(" | lanes {}", dash(beat.capacity_lanes.as_ref())));
             lines.push(text);
+            if let Some(capacity) = by_name("capacity") {
+                lines.extend(de::parse::<de::SlotLines>(&capacity.value).slot_lines);
+            }
         }
     }
 
@@ -3019,8 +2997,7 @@ fn finish_checkin(
 // entry
 
 /// Fill in the caller-team inputs the retired Python shell used to resolve:
-/// the scope when `--scope` was not passed (refusing when the team cannot
-/// be resolved), the team level from the registry row holding that scope,
+/// the scope and any granted role, the team level from its registry row,
 /// and the board-state manifest for the named scope when one exists. The
 /// registry read tolerates unknown keys, so a row carrying a field this
 /// binary predates no longer blinds the resolution.
@@ -3040,9 +3017,10 @@ fn resolve_missing_team_inputs(
             *scope = wider;
         }
     }
-    if scope.is_empty() {
-        *scope = crate::lead_verdict_inputs::resolve_scope(None, &registry_path)?;
-    }
+    *scope = crate::lead_verdict_inputs::resolve_scope(
+        (!scope.is_empty()).then_some(scope.as_str()),
+        &registry_path,
+    )?;
     if level.is_none() {
         match crate::state::load_registry(&registry_path) {
             Ok(registry) => {
@@ -3300,6 +3278,20 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
         }
     }
 
+    // A missing name or theme refuses here, before the long reads.
+    let home = crate::paths::AgentsHome::from_env();
+    if let Err(e) = crate::team_names::naming_gaps(
+        &home.team_names_json(),
+        &home.registry_json(),
+        team_name.is_some() || keep_name_from.is_some(),
+        theme.as_deref(),
+        ctx.level,
+        &ctx.scope,
+    ) {
+        eprintln!("fno-agent lead-checkin: {e}");
+        return 2;
+    }
+
     // The two long reads (graph, board) share ONE graph materialization: the
     // beat reads the rows once, then hands the same Arc to the board fetch,
     // so the board never runs its own full scan. On a 7,693-row board each
@@ -3399,7 +3391,6 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
     }
 
     let ts = iso_now();
-    let home = crate::paths::AgentsHome::from_env();
     if let Err(e) = crate::team_names::apply_team_naming(
         &home.team_names_json(),
         &home.registry_json(),

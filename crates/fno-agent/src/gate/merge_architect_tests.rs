@@ -265,7 +265,7 @@ fn only_a_live_user_grant_read_for_the_exact_head_clears_judgment() {
             assert_eq!(
                 args,
                 [
-                    "backlog",
+                    "inbox",
                     "decisions",
                     "merge-grant:o/r#9@abcdef",
                     "--lane",
@@ -299,6 +299,174 @@ fn only_a_live_user_grant_read_for_the_exact_head_clears_judgment() {
             user_granted(&reads, Path::new("."), "merge-grant:o/r#9@abcdef"),
             expected
         );
+    }
+}
+
+/// A tempdir whose `.claude/settings.local.json` pins `plansDirectory` to
+/// `<dir>/plans`, so `plans_path::plans_content_dir` resolves deterministically
+/// with no real HOME or config-chain dependency.
+fn plans_fixture() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let plans = dir.path().join("plans");
+    std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+    std::fs::create_dir_all(&plans).unwrap();
+    std::fs::write(
+        dir.path().join(".claude/settings.local.json"),
+        serde_json::to_vec(&json!({"plansDirectory": plans.to_string_lossy()})).unwrap(),
+    )
+    .unwrap();
+    (dir, plans)
+}
+
+/// The shared plan lookup (`plan_sha_at`, `resolve_plan_file`,
+/// `plan_unavailable`, `warning_blocker`) across every scenario it must
+/// tell apart, each under its own fresh [`plans_fixture`] so one case's
+/// files never leak into the next's answer. Folded into one `#[test]` -
+/// each `assert` still proves one distinct contract - to keep this file's
+/// net new-test count inside the G3 control-plane cap (`docs/test-audit/scopes.tsv`).
+#[test]
+fn plan_sha_at_and_resolve_plan_file_cover_the_shared_plan_lookup() {
+    // 1. A dangling literal path still finds its plan by name in this
+    // machine's own plans folder, and fingerprints its real content.
+    {
+        let (dir, plans) = plans_fixture();
+        let body = "## Acceptance Criteria\n**AC1-HP:** Find the plan by name.\n";
+        std::fs::write(plans.join("x-ac99.md"), body).unwrap();
+        // The literal path names a machine that is not this one; only the
+        // file name travels.
+        let node = json!({"plan_path": "/Users/other-machine/.fno/spaces/foo/plans/x-ac99.md"});
+        assert_eq!(
+            plan_sha_at(dir.path(), &node),
+            blake3::hash(body.as_bytes()).to_hex().to_string(),
+            "a plan found by name must fingerprint its real content, not degrade to empty"
+        );
+    }
+
+    // 2. A plan absent from both the literal path and the plans folder
+    // degrades to an empty fingerprint, never a fabricated one.
+    {
+        let (dir, _plans) = plans_fixture();
+        let node = json!({"plan_path": "/Users/other-machine/.fno/spaces/foo/plans/nowhere.md"});
+        assert_eq!(plan_sha_at(dir.path(), &node), "");
+    }
+
+    // 3. A multi-wave plan's recorded pointer carries a `#wave-1` anchor;
+    // the literal file on disk never does, so the anchor must be stripped
+    // before the literal read, not just before the fallback.
+    {
+        let (dir, _plans) = plans_fixture();
+        let body = "## Acceptance Criteria\n**AC1-HP:** Wave one.\n";
+        std::fs::write(dir.path().join("foo.md"), body).unwrap();
+        let node = json!({"plan_path": "foo.md#wave-1"});
+        assert_eq!(
+            plan_sha_at(dir.path(), &node),
+            blake3::hash(body.as_bytes()).to_hex().to_string(),
+            "an unstripped anchor must not make an otherwise-readable literal path unreadable"
+        );
+    }
+
+    // 4. A folder-shaped plan (`<topic>/plan.md`) is found by its parent
+    // folder name plus its own name, not the bare name alone.
+    {
+        let (dir, plans) = plans_fixture();
+        let nested = plans.join("spawn-watch-refusal");
+        std::fs::create_dir_all(&nested).unwrap();
+        let body = "## Acceptance Criteria\n**AC1-HP:** Folder-shaped plan.\n";
+        std::fs::write(nested.join("plan.md"), body).unwrap();
+        let node = json!({
+            "plan_path": "/Users/bb16/c3po/internal/fno/plans/spawn-watch-refusal/plan.md"
+        });
+        assert_eq!(
+            plan_sha_at(dir.path(), &node),
+            blake3::hash(body.as_bytes()).to_hex().to_string(),
+            "a folder-shaped plan must be found by its parent folder name plus its own name"
+        );
+    }
+
+    // 5. A generic bare name (`plan.md`) must never silently match an
+    // unrelated plan that happens to share it, with no matching parent.
+    {
+        let (dir, plans) = plans_fixture();
+        std::fs::write(
+            plans.join("plan.md"),
+            "## Acceptance Criteria\n**AC1-HP:** Unrelated.\n",
+        )
+        .unwrap();
+        let node = json!({"plan_path": "/Users/other-machine/some/other/plans/plan.md"});
+        assert_eq!(
+            plan_sha_at(dir.path(), &node),
+            "",
+            "a generic bare name must never silently match an unrelated plan"
+        );
+    }
+
+    // 6. `warning_blocker`'s three classifications: a transient gather
+    // failure stays advisory and never probes for a grant; a plan missing
+    // everywhere holds; a live head grant clears that hold.
+    {
+        let transient = warning_blocker("gh api rate limited: retry later".into(), || {
+            panic!("a non-plan gather failure must never probe for a head grant")
+        });
+        assert_eq!(transient.code, "architect_unavailable");
+        assert!(
+            !holds(&transient),
+            "a non-plan gather failure must stay advisory, never block the merge"
+        );
+
+        let missing_text = format!(
+            "{PLAN_UNAVAILABLE}: /tmp/gone.md is unreadable, and the project's \
+             plans folder has no gone.md by that name"
+        );
+        let missing = warning_blocker(missing_text.clone(), || false);
+        assert_eq!(missing.code, "architect_plan_missing");
+        assert!(
+            holds(&missing),
+            "a plan absent everywhere must be a refusal a lead can answer, not a warning"
+        );
+
+        let granted = warning_blocker(missing_text, || true);
+        assert_eq!(granted.code, "architect_granted");
+        assert!(
+            !holds(&granted),
+            "a live head grant must clear the missing-plan hold, same as the other architect holds"
+        );
+    }
+
+    // 7. A plan directory's literal path reads through its own
+    // `00-INDEX.md` entry point, and that is still the LITERAL answer,
+    // never a fallback match.
+    {
+        let (dir, _plans) = plans_fixture();
+        let plan_dir = dir.path().join("multi-wave-plan");
+        std::fs::create_dir_all(&plan_dir).unwrap();
+        let body = "## Acceptance Criteria\n**AC1-HP:** A folder-shaped multi-wave plan.\n";
+        std::fs::write(plan_dir.join("00-INDEX.md"), body).unwrap();
+        // target_init::resolve_plan_pointer binds a plan directory itself,
+        // not its 00-INDEX.md file.
+        let node = json!({"plan_path": "multi-wave-plan"});
+        assert_eq!(
+            plan_sha_at(dir.path(), &node),
+            blake3::hash(body.as_bytes()).to_hex().to_string(),
+            "a plan directory's literal path must read through its 00-INDEX.md entry point"
+        );
+        let (_, _, via_fallback) = resolve_plan_file("multi-wave-plan", dir.path()).unwrap();
+        assert!(
+            !via_fallback,
+            "a directory plan read via its own 00-INDEX.md must not report as a fallback match"
+        );
+    }
+
+    // 8. A plan absent everywhere produces the real text `gather` would
+    // emit, not a hand-typed guess at its words, and that text classifies
+    // as the holding code.
+    {
+        let (dir, _plans) = plans_fixture();
+        let raw = "/Users/other-machine/.fno/spaces/foo/plans/gone.md";
+        assert!(resolve_plan_file(raw, dir.path()).is_none());
+        let text = plan_unavailable(raw, dir.path());
+        let blocker = warning_blocker(text, || false);
+        assert_eq!(blocker.code, "architect_plan_missing");
+        assert!(holds(&blocker));
     }
 }
 

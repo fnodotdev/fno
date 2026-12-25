@@ -93,9 +93,15 @@ pub fn run_scoreboard(args: &[String]) -> i32 {
             nid.map(|n| pnodes.contains(n)).unwrap_or(false)
         }
     };
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let touch_paths = super::readers::touch_paths(&inputs.events_paths, &cwd);
     let read = |kinds: &[&str]| {
-        let (events, coverage) =
-            super::readers::read_events_with_coverage(&inputs.events_paths, kinds);
+        let paths = if kinds.contains(&"human_touch") {
+            &touch_paths
+        } else {
+            &inputs.events_paths
+        };
+        let (events, coverage) = super::readers::read_events_with_coverage(paths, kinds);
         let events: Vec<Value> = events.into_iter().filter(|e| in_scope(e)).collect();
         (events, coverage)
     };

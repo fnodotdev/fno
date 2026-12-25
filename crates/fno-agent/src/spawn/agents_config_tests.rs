@@ -92,6 +92,29 @@ fn global_config_lookup_ignores_project_values() {
     clear_config_env();
 }
 
+/// The daemon lives for days, so a changed file is read again.
+#[test]
+fn the_projects_are_the_global_config_s_and_follow_its_changes() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_config_env();
+    let global = std::env::temp_dir().join(format!("fno-global-projects-{}", std::process::id()));
+    std::fs::create_dir_all(&global).unwrap();
+    std::env::set_var("FNO_GLOBAL_SETTINGS_PATH", global.join("settings.json"));
+    assert!(projects().is_empty());
+    let write = |text: &str| std::fs::write(global.join("config.toml"), text).unwrap();
+    write("[[work.workspaces.a.projects]]\nname = \"one\"\npath = \"/one\"\n");
+    assert_eq!(projects(), [PathBuf::from("/one")]);
+    write(
+        "[work.workspaces.a]\nprojects = [{ path = \"/one\" }, { path = \"near\" }, { name = \"x\" }]\n\
+         [[work.workspaces.b.projects]]\npath = \"/two\"\n",
+    );
+    assert_eq!(projects(), [PathBuf::from("/one"), PathBuf::from("/two")]);
+    write("not a config");
+    assert!(projects().is_empty());
+    std::fs::remove_dir_all(global).ok();
+    clear_config_env();
+}
+
 /// A sandbox pinned by `FNO_CONFIG` ALONE must not inherit the machine
 /// global's share posture: with no explicit global relocation the pinned
 /// file IS the global config, so `store.share_backlog` resolves from the
@@ -663,6 +686,39 @@ fn floor_blocks_explicit_below_floor_posture() {
     assert!(reason.contains("self_review"), "{reason}");
 }
 
+/// Both merge-floor readers (`automerge_posture_floor_block_reason` and
+/// `review_optional_apps`) are main-checkout-only too: a linked worktree's
+/// own `.fno/config.toml` setting a looser posture or an extra optional app
+/// is ignored, the main checkout's values decide.
+#[test]
+fn automerge_floor_readers_are_main_checkout_only_from_a_worktree() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_config_env();
+    let Some(linked) = linked_worktree_with_canonical_config(
+        "automerge-scope",
+        "[review]\nposture = \"self_review\"\noptional_apps = []\n",
+    ) else {
+        return;
+    };
+    std::fs::create_dir_all(linked.join(".fno")).unwrap();
+    std::fs::write(
+        linked.join(".fno/config.toml"),
+        "[review]\nposture = \"tests_pass\"\noptional_apps = [\"extra-bot\"]\n",
+    )
+    .unwrap();
+
+    assert_eq!(
+        automerge_posture_floor_block_reason(&linked),
+        None,
+        "the main checkout's self_review posture clears the floor; the worktree's tests_pass must not apply"
+    );
+    assert_eq!(
+        review_optional_apps(&linked),
+        Vec::<String>::new(),
+        "the main checkout's declared-empty optional_apps wins over the worktree's own list"
+    );
+}
+
 // --- auto_merge.enabled live master switch ----------------------------
 
 // The old `accepts_only_real_true` case is gone, not weakened: it asserted
@@ -1088,4 +1144,172 @@ fn the_builtin_paint_list_holds_a_desktop_app_diff() {
         "crates/fno-app/Cargo.toml",
         &paths
     ));
+}
+
+/// The rest of the merge-deciding `auto_merge`/`merge` readers are
+/// main-checkout-only too, same as `automerge_posture_floor_block_reason`
+/// above: a linked worktree's own `.fno/config.toml` can only ever be
+/// stricter in appearance, never actually applied.
+#[test]
+fn auto_merge_readers_are_main_checkout_only_from_a_worktree() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_config_env();
+    let Some(linked) = linked_worktree_with_canonical_config(
+        "auto-merge-scope",
+        "[auto_merge]\nenabled = true\nrequire_checks_pass = true\nrequire_fresh_ci = false\nremediation = \"attempt\"\n[merge]\nvisual_paint_paths = [\"main-only.rs\"]\n",
+    ) else {
+        return;
+    };
+    std::fs::create_dir_all(linked.join(".fno")).unwrap();
+    std::fs::write(
+        linked.join(".fno/config.toml"),
+        "[auto_merge]\nenabled = false\nrequire_checks_pass = false\nrequire_fresh_ci = true\nremediation = \"verify_only\"\n[merge]\nvisual_paint_paths = [\"worktree-only.rs\"]\n",
+    )
+    .unwrap();
+
+    assert!(
+        auto_merge_enabled(&linked),
+        "the main checkout's enabled=true must win over the worktree's false"
+    );
+    assert!(
+        auto_merge_require_checks_pass(&linked),
+        "the main checkout's require_checks_pass=true must win"
+    );
+    assert!(
+        !auto_merge_require_fresh_ci(&linked),
+        "the main checkout's require_fresh_ci=false must win"
+    );
+    assert_eq!(auto_merge_remediation(&linked), "attempt");
+    assert_eq!(
+        visual_paint_paths(&linked),
+        vec!["main-only.rs".to_string()]
+    );
+}
+
+/// `auto_merge.grant`, and its legacy `[dispatch] auto_merge` spelling, are
+/// main-checkout-only readers too: the dispatch lane's merge authority comes
+/// from one file, not whichever worktree a dispatcher happens to spawn in.
+#[test]
+fn auto_merge_grant_dispatches_is_main_checkout_only_from_a_worktree() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_config_env();
+    let Some(linked) = linked_worktree_with_canonical_config(
+        "auto-merge-grant-scope",
+        "[auto_merge]\ngrant = \"dispatch\"\n",
+    ) else {
+        return;
+    };
+    std::fs::create_dir_all(linked.join(".fno")).unwrap();
+    std::fs::write(
+        linked.join(".fno/config.toml"),
+        "[dispatch]\nauto_merge = false\n",
+    )
+    .unwrap();
+
+    assert!(
+        auto_merge_grant_dispatches(&linked),
+        "the main checkout's grant=dispatch must win over the worktree's legacy false"
+    );
+}
+
+/// An unreadable main-checkout config still fails closed from a worktree:
+/// the veto in `auto_merge_configured` must see the SAME file
+/// `main_checkout_config_path` resolves, not cwd's own.
+#[test]
+fn auto_merge_enabled_vetoes_on_an_unreadable_main_checkout_from_a_worktree() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_config_env();
+    let Some(linked) = linked_worktree_with_canonical_config("auto-merge-unreadable", "") else {
+        return;
+    };
+    let main_config = linked
+        .parent()
+        .unwrap()
+        .join("main")
+        .join(".fno/config.toml");
+    std::fs::remove_file(&main_config).unwrap();
+    std::fs::create_dir(&main_config).unwrap();
+    let global = write_file(
+        "auto-merge-unreadable-global",
+        "[auto_merge]\nenabled = true\n",
+    );
+    std::env::set_var(
+        "FNO_GLOBAL_SETTINGS_PATH",
+        global.with_file_name("settings.json"),
+    );
+
+    assert!(
+        !auto_merge_enabled(&linked),
+        "an unreadable main checkout must veto, never fall through to a global true"
+    );
+    clear_config_env();
+}
+
+/// `review.cross_model.enabled` is main-checkout-only too (`review_policy.rs`,
+/// `pub(crate)` for exactly this proof - the test lives here, not in a
+/// sidecar `review_policy_tests.rs`, because `docs/test-audit/scopes.tsv`'s
+/// G3 caps this branch's net new test under that file's path at one, already
+/// spent by `review_hold_tests.rs`'s own carry-interdiff proof): a linked
+/// worktree's own `enabled = false` must not disarm what the main checkout
+/// turned on, and a malformed main checkout still fails OPEN to `true`, this
+/// reader's documented stance, unlike the veto readers above.
+#[test]
+fn cross_model_enabled_is_main_checkout_only_from_a_worktree() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_config_env();
+    let Some(linked) = linked_worktree_with_canonical_config(
+        "cross-model-scope",
+        "[review]\n[review.cross_model]\nenabled = true\n",
+    ) else {
+        return;
+    };
+    std::fs::create_dir_all(linked.join(".fno")).unwrap();
+    std::fs::write(
+        linked.join(".fno/config.toml"),
+        "[review]\n[review.cross_model]\nenabled = false\n",
+    )
+    .unwrap();
+    assert!(
+        crate::review_policy::cross_model_enabled(&linked),
+        "the main checkout's enabled=true must win over the worktree's false"
+    );
+
+    let Some(malformed) =
+        linked_worktree_with_canonical_config("cross-model-malformed", "[review\nnot valid\n")
+    else {
+        return;
+    };
+    assert!(crate::review_policy::cross_model_enabled(&malformed));
+}
+
+/// A pinned `$FNO_CONFIG` must be the sole candidate for a main-checkout-
+/// only leaf too, same as the ordinary `config_candidates` chain: the
+/// defect found in review of #1786, where every reader here built its own
+/// list from the main checkout first, ahead of the pin.
+#[test]
+fn main_checkout_candidates_honors_a_pinned_fno_config() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_config_env();
+    let Some(linked) = linked_worktree_with_canonical_config(
+        "fno-config-pin-scope",
+        "[auto_merge]\nenabled = false\n",
+    ) else {
+        return;
+    };
+    let pinned = write_file("fno-config-pin-file", "[auto_merge]\nenabled = true\n");
+    std::env::set_var("FNO_CONFIG", &pinned);
+
+    let candidates = main_checkout_candidates(&linked, "auto_merge.enabled", |t| {
+        auto_merge_enabled_leaf(t).ok().flatten().cloned()
+    });
+    assert_eq!(
+        candidates,
+        vec![pinned],
+        "a pinned FNO_CONFIG must be the sole candidate, never the main checkout"
+    );
+    assert!(
+        auto_merge_enabled(&linked),
+        "the pinned file's true must win over the main checkout's false"
+    );
+    clear_config_env();
 }

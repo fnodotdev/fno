@@ -65,6 +65,7 @@ impl Probes for FakeGitHub {
             body: Some("Backlog-Closure: x-c676\n".to_string()),
             state: self.state.borrow().clone(),
             armed: *self.armed.borrow(),
+            comments: Some(0),
         })
     }
     fn node_binding(&self, _cwd: &Path, _facts: &PrFacts) -> ProbeOutcome {

@@ -51,14 +51,14 @@ pub const HELP_TEXT: &str = "\
 fno doctor [leaf] [flags]
 
 Install health and maintenance. Bare `fno doctor` prints the health
-report. Leaves answer here (`fno doctor update`, `fno doctor lint`,
+report. Leaves answer here (`fno update`, `fno doctor lint`,
 `fno doctor event`, ...) or hand to their owning family; `fno --help`
 lists every family.
 ";
 
 /// The usage `fno doctor footprint --help` prints.
 pub const FOOTPRINT_HELP: &str = "\
-fno doctor footprint [--spawn-rate | --disk-writes] [--json] [--secs N]
+Usage: fno doctor footprint [--spawn-rate | --disk-writes] [--json] [--secs N]
 
 Measure sustained fleet CPU, process count and spawn rate.
 
@@ -78,6 +78,7 @@ pub fn classify(args: &[OsString]) -> Option<Claim> {
     match second {
         None => Some(Claim::Home(vec![])),
         Some("-h") | Some("--help") => Some(Claim::Help(HELP_TEXT)),
+        Some("schema") => None,
         Some("bundle") | Some("plugin-file") => Some(Claim::Home(args[1..].to_vec())),
         Some(word) if FOREIGN_LEAVES.contains(&word) => None,
         Some("evals") => {
@@ -319,23 +320,19 @@ pub fn classify(args: &[OsString]) -> Option<Claim> {
                     return None;
                 }
                 let mut argv = vec![OsString::from("context-run"), OsString::from("--audit")];
-                let mut i = 1;
-                while i < args.len() {
-                    match args[i].to_str() {
+                let mut words = args.iter().skip(1);
+                while let Some(word) = words.next() {
+                    match word.to_str() {
                         Some("--context-audit") => {}
-                        Some("--json") | Some("-J") => argv.push(args[i].clone()),
-                        // --source and --context-budget take a value; the
-                        // audit parser reads only the space-separated form.
-                        Some("--source") | Some("--context-budget") => {
-                            argv.push(args[i].clone());
-                            if let Some(v) = args.get(i + 1) {
-                                argv.push(v.clone());
-                            }
-                            i += 1;
+                        Some("--json" | "-J" | "--delivered") => argv.push(word.clone()),
+                        // These take a value; the audit parser reads only
+                        // the space-separated form.
+                        Some("--source" | "--context-budget" | "--days" | "--until") => {
+                            argv.push(word.clone());
+                            argv.extend(words.next().cloned());
                         }
                         _ => return None,
                     }
-                    i += 1;
                 }
                 return Some(Claim::AgentsExec("fno doctor --context-audit", argv));
             }
@@ -424,10 +421,7 @@ fn usage_error(message: &str) -> i32 {
 fn stall_event_journals() -> Vec<std::path::PathBuf> {
     let mut live: Vec<std::path::PathBuf> = vec![
         report::global_events_path(),
-        match std::env::var_os("FNO_AGENT_HOME") {
-            Some(home) => std::path::PathBuf::from(home).join("events.jsonl"),
-            None => report::home_dir().join(".fno/agents/events.jsonl"),
-        },
+        report::agents_events_path(),
         report::project_events_path(),
     ];
     let mut out: Vec<std::path::PathBuf> = Vec::new();
@@ -538,9 +532,8 @@ pub(crate) fn bounded_command(argv: &[String]) -> Option<(i32, String, String)> 
 
 fn run_bounded(argv: &[String], deadline: std::time::Instant) -> Option<(i32, String, String)> {
     use std::os::unix::process::CommandExt;
-    use std::process::{Command, Stdio};
-    let mut child = Command::new(&argv[0])
-        .args(&argv[1..])
+    use std::process::Stdio;
+    let mut child = fno_proto::git::argv_in(argv, ".")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -737,6 +730,7 @@ fn run_home(args: &[String]) -> i32 {
         if cost_check || codex_bind {
             return usage_error("--codex-hooks may only be combined with --json (and --fix)");
         }
+        let mut fix_code = 0;
         if fix {
             // fno-agent owns the daemon protocol: it writes the trust rows
             // through `config/batchWrite`, so the daemon stays the one
@@ -747,10 +741,10 @@ fn run_home(args: &[String]) -> i32 {
                     "codex".to_string(),
                     "--trust-hooks".to_string(),
                 ];
-                let code = crate::doctor_update::run_inherit(&bin, &args);
-                if code != 0 {
-                    eprintln!("fno doctor: codex-hooks --fix exited {code}");
-                }
+                fix_code = crate::doctor_update::run_inherit(&bin, &args);
+            } else {
+                eprintln!("fno doctor: --codex-hooks --fix needs the installed fno-agent binary; run `fno update`");
+                fix_code = 1;
             }
         }
         let result = report::codex_hooks_report();
@@ -760,7 +754,7 @@ fn run_home(args: &[String]) -> i32 {
         } else {
             human::emit_codex_hooks_report(&result, false);
         }
-        return 0;
+        return fix_code;
     }
     if codex_bind {
         if fix || cost_check {
@@ -946,7 +940,7 @@ fn run_home(args: &[String]) -> i32 {
     }
     if fix {
         // Heal a dead/wedged pr-watch first; the stale --fix path below
-        // execs `fno doctor update` and never returns (doctor.py:4526+).
+        // execs `fno update` and never returns (doctor.py:4526+).
         let pw_verdict = rep
             .value
             .get("pr_watch")
@@ -1037,9 +1031,8 @@ fn run_home(args: &[String]) -> i32 {
                         return 1;
                     }
                     Some(door) => {
-                        echo_stderr("fno doctor: --fix running `fno doctor update`...");
-                        let mut argv =
-                            vec![door.clone(), "doctor".to_string(), "update".to_string()];
+                        echo_stderr("fno doctor: --fix running `fno update`...");
+                        let mut argv = vec![door.clone(), "update".to_string()];
                         if let Some(src) = &source {
                             argv.push("--source".to_string());
                             argv.push(src.clone());
@@ -1173,14 +1166,13 @@ mod tests {
     /// A fall-through is the front door usage refusal, exit 2.
     #[test]
     fn context_audit_is_claimed_natively() {
-        let argv: Vec<std::ffi::OsString> = ["doctor", "--context-audit", "--json"]
-            .iter()
-            .map(std::ffi::OsString::from)
-            .collect();
-        assert!(
-            super::classify(&argv).is_some(),
-            "a fall-through exits 2: the front door refuses an unclaimed argv"
-        );
+        let delivered = ["doctor", "--context-audit", "--delivered", "--days", "7"];
+        for words in [&["doctor", "--context-audit", "--json"][..], &delivered] {
+            let Some(super::Claim::AgentsExec(_, argv)) = super::classify(&os(words)) else {
+                panic!("a fall-through exits 2: the front door refuses an unclaimed argv");
+            };
+            assert!(argv.iter().skip(2).eq(os(words).iter().skip(2)));
+        }
     }
 
     /// The evals leaf claims natively now (the Python forwarder died with

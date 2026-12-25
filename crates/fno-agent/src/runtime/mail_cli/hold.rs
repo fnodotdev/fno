@@ -45,7 +45,7 @@ fn self_identity_or_exit() -> Option<(String, String)> {
 const HOLD_WRITER: &str = "hold_verb"; // verb-wording: allow (event writer enum value)
 
 const HOLD_USAGE: &str =
-    "usage: fno agent mail admin hold (--on | --for <minutes> | --minutes <minutes> | --off | --status)
+    "usage: fno mail admin hold (--on | --for <minutes> | --minutes <minutes> | --off | --status)
   --on         do-not-disturb until the hold ceiling (mail.hold.max_minutes)
   --for N      do-not-disturb for N wall-clock minutes
   --minutes N  do-not-disturb until N quiet minutes pass

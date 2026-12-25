@@ -207,7 +207,7 @@ fn host(b: &Bound, bin: &str, args: &[&str]) -> Res<String> {
 
 /// A git read on the host worktree with external diff and textconv off.
 fn git(b: &Bound, args: &[&str]) -> Res<String> {
-    let mut c = Command::new("git");
+    let mut c = fno_proto::git::git_in(&b.worktree);
     c.args(["-c", "core.hooksPath=/dev/null", "-c", "diff.external="])
         .args(args);
     b.env(&mut c);
@@ -266,7 +266,7 @@ pub fn handle(b: &Bound, op: &Op) -> Res<Value> {
                 .and_then(|v| v.as_str().map(str::to_string))
                 .unwrap_or_default();
             let body = label(b, &kind, text);
-            let mut args = vec!["agent", "mail", "send", to, body.as_str()];
+            let mut args = vec!["mail", "send", to, body.as_str()];
             if !b.name.is_empty() {
                 args.extend(["--from-name", b.name.as_str()]);
             }
@@ -511,6 +511,7 @@ fn push(b: &Bound) -> Res<Value> {
         lease: None,
         remote_branch: Some(branch.clone()),
         source: Some(head.clone()),
+        unattended: true,
     };
     match crate::pr_push::guarded_push(&ctx, &remote_head) {
         crate::pr_push::PushOutcome::Pushed { remote_branch, .. } => {

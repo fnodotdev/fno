@@ -9,8 +9,8 @@
       "source": {
         "source": "url",
         "url": "https://github.com/fnodotdev/fno.git",
-        "ref": "v0.0.21",
-        "sha": "55cdf796c675f13de2557fa2a3727fac8547a966"
+        "ref": "v0.0.23",
+        "sha": "1b3d743a6632075e1cf837a91a7e3435dd806724"
       },
       "policy": {
         "installation": "AVAILABLE",

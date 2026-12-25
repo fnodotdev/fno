@@ -1,4 +1,4 @@
-//! `fno agent watch`: observe a held stream-json thread's turns in real time.
+//! `fno agent session watch`: observe a held stream-json thread's turns in real time.
 //! A read leaf with no action of its own: the router rewrites it into
 //! `status --watch`, because the binary's action list is shrink-only.
 //!
@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-const USAGE: &str = "usage: fno agent watch NAME [--interval SECONDS]";
+const USAGE: &str = "usage: fno agent session watch NAME [--interval SECONDS]";
 
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -78,7 +78,7 @@ pub fn watch_loop(
             return 0;
         }
         let Some(res) = read_frames(cursor) else {
-            eprintln!("fno agent watch: thread not live (worker unreachable)");
+            eprintln!("fno agent session watch: thread not live (worker unreachable)");
             return 1;
         };
         cursor = res.get("next").and_then(Value::as_u64).unwrap_or(cursor);
@@ -150,7 +150,7 @@ pub fn run_watch(args: &[String]) -> i32 {
         Ok(e) => e,
         Err(exc) => {
             eprintln!(
-                "fno agent watch: registry unreadable ({exc}); cannot resolve {}",
+                "fno agent session watch: registry unreadable ({exc}); cannot resolve {}",
                 py_repr_str(&name)
             );
             return 2;
@@ -159,7 +159,7 @@ pub fn run_watch(args: &[String]) -> i32 {
     let entry = match resolve_entry_with_heal(&entries, &name, &registry) {
         Ok(e) => e,
         Err(err) => {
-            eprintln!("fno agent watch: {}", err.message());
+            eprintln!("fno agent session watch: {}", err.message());
             return 2;
         }
     };
@@ -170,7 +170,7 @@ pub fn run_watch(args: &[String]) -> i32 {
     else {
         let row_name = entry.get("name").and_then(Value::as_str).unwrap_or("");
         eprintln!(
-            "fno agent watch: agent {} has no worker short id on file; nothing to watch",
+            "fno agent session watch: agent {} has no worker short id on file; nothing to watch",
             py_repr_str(row_name)
         );
         return 2;

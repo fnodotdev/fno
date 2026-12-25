@@ -26,6 +26,10 @@ pub(super) struct Sheet {
     pub(super) id: String,
     pub(super) pick: Option<u32>,
     pub(super) draft: Draft,
+    /// The question shows on the HQ Work page, not over the window.
+    pub(super) inline: bool,
+    /// The user clicked into an inline question's field, so it has the keys.
+    pub(super) typing: bool,
 }
 
 impl Sheet {
@@ -35,8 +39,33 @@ impl Sheet {
             id,
             pick: None,
             draft: Draft::default(),
+            inline: false,
+            typing: false,
         }
     }
+
+    /// The sheet of a question the Work page shows.
+    pub(super) fn inline(id: String) -> Self {
+        Self {
+            inline: true,
+            ..Self::new(id)
+        }
+    }
+}
+
+/// True while a sheet covers the window.
+pub(super) fn covers(root: &Root) -> bool {
+    root.answer.as_ref().is_some_and(|s| !s.inline)
+}
+
+/// True when typed keys and a paste belong to the sheet. An inline question
+/// has them only after a click into its field, while it is on screen: the
+/// message row under it keeps them otherwise.
+pub(super) fn takes_keys(root: &Root) -> bool {
+    let Some(sheet) = root.answer.as_ref() else {
+        return false;
+    };
+    !sheet.inline || (sheet.typing && super::hq_page::shows_question(root, &sheet.id))
 }
 
 /// The sheet over a dimmed window. The body reads the board's open list; a
@@ -133,12 +162,7 @@ fn sheet(q: &QuestionItem, root: &Root, cx: &mut Context<Root>) -> Stateful<Div>
     if let Some(line) = subtitle(q, root, now) {
         out = out.child(ui::text(line, Role::Meta, &p));
     }
-    // The title is the question's first line; the body shows what follows.
-    let body = q
-        .body
-        .as_deref()
-        .map(|b| b.trim().strip_prefix(q.title.as_str()).unwrap_or(b).trim());
-    if let Some(body) = body.filter(|b| !b.is_empty()) {
+    if let Some(body) = body_text(q) {
         out = out.child(
             div()
                 .font_family(ui::PROSE)
@@ -156,28 +180,52 @@ fn sheet(q: &QuestionItem, root: &Root, cx: &mut Context<Root>) -> Stateful<Div>
         );
     }
     for o in &q.options {
-        out = out.child(choice_row(o, q, root, cx));
+        out = out.child(choice_row(o, q, Action::PickAnswer(o.n), root, cx));
     }
     if let Some(AnswerState::Refused(why)) = state {
         let line = ui::text(format!("answer refused: {why}"), Role::Fact, &p);
         out = out.child(line.text_color(rgb(p.error)));
     }
     if !sending {
-        out = out.child(field(root)).child(buttons(root, cx));
+        out = out.child(field(q, root)).child(buttons(root, cx));
     }
     out
 }
 
+/// The question past its first line, which the title already shows.
+pub(super) fn body_text(q: &QuestionItem) -> Option<&str> {
+    let body = q.body.as_deref()?.trim();
+    let rest = body.strip_prefix(q.title.as_str()).unwrap_or(body).trim();
+    (!rest.is_empty()).then_some(rest)
+}
+
+/// Where a sent answer stands. None while the question still takes one.
+pub(super) fn progress(state: Option<&AnswerState>) -> Option<String> {
+    match state? {
+        AnswerState::Sending(n) => Some(format!("sending option {n}…")),
+        AnswerState::SendingWords => Some("sending your answer…".into()),
+        AnswerState::Done(n) => Some(format!("answered: option {n}")),
+        AnswerState::DoneWords => Some("answered".into()),
+        AnswerState::Refused(_) => None,
+    }
+}
+
+/// The sheet held for this question, if any.
+fn held<'a>(q: &QuestionItem, root: &'a Root) -> Option<&'a Sheet> {
+    root.answer.as_ref().filter(|s| s.id == q.id)
+}
+
 /// One choice row: the picked dot, the recommended chevron, the option's
-/// text, and the recommended tag. A click picks; Answer sends.
-fn choice_row(
+/// text, and the recommended tag. A click runs `pick`; sending is apart.
+pub(super) fn choice_row(
     o: &QuestionOption,
     q: &QuestionItem,
+    pick: Action,
     root: &Root,
     cx: &mut Context<Root>,
 ) -> Stateful<Div> {
     let p = root.palette;
-    let sheet_pick = root.answer.as_ref().and_then(|s| s.pick);
+    let sheet_pick = held(q, root).and_then(|s| s.pick);
     let recommended = q.recommendation.as_ref().map(|r| r.option);
     let picked = sheet_pick == Some(o.n);
     let is_rec = recommended == Some(o.n);
@@ -186,9 +234,8 @@ fn choice_row(
     } else if is_rec {
         ("▸".to_string(), p.accent)
     } else {
-        (String::new(), p.faint)
+        ("○".to_string(), p.faint)
     };
-    let action = Action::PickAnswer(o.n);
     let id = format!("answer-choice-{}", o.n);
     div()
         .id(ElementId::Name(id.into()))
@@ -203,7 +250,7 @@ fn choice_row(
         .when(picked, |d| d.bg(rgb(p.row_fill)))
         .hover(move |s| s.bg(rgb(p.row_fill)))
         .active(move |s| s.bg(rgb(p.pressed)))
-        .on_click(cx.listener(move |root, _, _, cx| root.act(action.clone(), cx)))
+        .on_click(cx.listener(move |root, _, _, cx| root.act(pick.clone(), cx)))
         .child(
             div()
                 .flex_none()
@@ -234,11 +281,11 @@ fn choice_row(
 
 /// The free-text line: a raised field with the typed words or the
 /// placeholder and a caret.
-fn field(root: &Root) -> Div {
+pub(super) fn field(q: &QuestionItem, root: &Root) -> Div {
     let p = root.palette;
-    let draft = root
-        .answer
-        .as_ref()
+    let sheet = held(q, root);
+    let caret = sheet.is_some_and(|s| !s.inline || s.typing);
+    let draft = sheet
         .map(|s| s.draft.text().trim().to_string())
         .unwrap_or_default();
     let (text, role) = if draft.is_empty() {
@@ -259,7 +306,9 @@ fn field(root: &Root) -> Div {
                 .items_center()
                 .gap_1()
                 .child(ui::role(div().flex_1().min_w_0(), role, &p).child(text))
-                .child(div().text_color(rgb(p.faint)).child("|")),
+                .when(caret, |d| {
+                    d.child(div().text_color(rgb(p.faint)).child("|"))
+                }),
         )
 }
 
@@ -283,7 +332,7 @@ fn buttons(root: &Root, cx: &mut Context<Root>) -> Div {
 
 /// The sheet's subtitle: `handle · model · age`, the asker's model joined
 /// off the live roster. A piece with no source drops out of the line.
-fn subtitle(q: &QuestionItem, root: &Root, now: u64) -> Option<String> {
+pub(super) fn subtitle(q: &QuestionItem, root: &Root, now: u64) -> Option<String> {
     let asker = q.asker.as_ref()?;
     let model = asker
         .session_id
@@ -317,9 +366,11 @@ fn subtitle(q: &QuestionItem, root: &Root, now: u64) -> Option<String> {
 /// the board composer edits with. A cmd or ctrl key falls through, so the
 /// shortcuts keep running under the sheet.
 pub(super) fn key(root: &mut Root, key: &Key, cx: &mut Context<Root>) -> bool {
-    let sheet = match root.answer.as_mut() {
-        Some(s) => s,
-        None => return false,
+    if !takes_keys(root) {
+        return false;
+    }
+    let Some(sheet) = root.answer.as_mut() else {
+        return false;
     };
     if sheet.draft.marked().is_some() {
         return true;
@@ -327,7 +378,11 @@ pub(super) fn key(root: &mut Root, key: &Key, cx: &mut Context<Root>) -> bool {
     let (shift, cmd) = (key.shift, key.cmd);
     let mut action = None;
     match key.key {
+        // The question stays on the page, so escape only leaves its field.
+        "escape" if sheet.inline => sheet.typing = false,
         "escape" => action = Some(Action::CloseAnswer),
+        // The page's rows move on these, and a move would drop the words.
+        "up" | "down" if sheet.inline => {}
         "enter" if !shift && !cmd && !key.ctrl => action = Some(Action::SubmitAnswer),
         "backspace" => sheet.draft.backspace(),
         "delete" => sheet.draft.delete(),

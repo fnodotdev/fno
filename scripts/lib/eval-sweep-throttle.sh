@@ -140,13 +140,13 @@ _eval_sweep_run_stages() {
     local report_dir="$state_root/db/evals/plan-report"
     mkdir -p "$report_dir" 2>/dev/null || true
     _eval_sweep_stage "$log" "$EVAL_SWEEP_STAGE_TIMEOUT" bash -c '"$1" whoami scoreboard --plan-report --since 28 --json > "$2.tmp" && mv -f "$2.tmp" "$2"' _ "$fno_cmd" "$report_dir/$(date -u +%Y-%m-%d).json"
-    [[ -n "$claim_key" ]] && "$fno_cmd" agents claim release "$claim_key" --holder "$holder" >/dev/null 2>&1
+    [[ -n "$claim_key" ]] && "$fno_cmd" agent claim release "$claim_key" --holder "$holder" >/dev/null 2>&1
     return 0
 }
 
 # _eval_sweep_paused <fno_cmd> <log>
 # True (0) when the loops kill switch is active, so the fire is skipped. The
-# eval sweep IS loop activity, so `fno do loops pause-all` must stop it. Fail
+# eval sweep IS loop activity, so `fno agent loop control pause-all` must stop it. Fail
 # CLOSED: a failed or unrecognized read also skips the fire, but it writes a
 # line to <log>. A broken read that looks like a pause stops the sweep with
 # no trace, and the stamp never moves to show it.
@@ -154,14 +154,14 @@ _eval_sweep_paused() {
     local fno_cmd="$1" log="$2" status rc=0
     mkdir -p "$(dirname "$log")" 2>/dev/null || true
     _eval_sweep_trim_log "$log"
-    status="$("$fno_cmd" do loops status 2>>"$log")" || rc=$?
+    status="$("$fno_cmd" agent loop control status 2>>"$log")" || rc=$?
     if (( rc == 0 )); then
         case "$status" in
             "not paused"* | "expired"*) return 1 ;;
             "paused by"*) return 0 ;;
         esac
     fi
-    printf '[eval-sweep] %s pause read broken, sweep skipped: fno do loops status rc=%s output=%q\n' \
+    printf '[eval-sweep] %s pause read broken, sweep skipped: fno agent loop control status rc=%s output=%q\n' \
         "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc" "$status" >> "$log" 2>/dev/null
     return 0
 }
@@ -176,7 +176,7 @@ _eval_sweep_paused() {
 # per fire, so a still-held claim yields 1 rather than an idempotent re-acquire.
 _eval_sweep_try_claim() {
     local fno_cmd="$1" key="$2" holder="$3" rc
-    "$fno_cmd" agents claim acquire "$key" --holder "$holder" --ttl "$EVAL_SWEEP_CLAIM_TTL" >/dev/null 2>&1
+    "$fno_cmd" agent claim acquire "$key" --holder "$holder" --ttl "$EVAL_SWEEP_CLAIM_TTL" >/dev/null 2>&1
     rc=$?
     case "$rc" in
         0) echo "acquired" ;;

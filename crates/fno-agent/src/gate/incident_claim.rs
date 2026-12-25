@@ -12,7 +12,7 @@
 //!
 //! Binary command `fno-agent fleet-incident claim <incident> --pr <n>`, one
 //! arm beside the breaker arms in [`crate::fleet_incident`]; the public
-//! surface is the same thin Python adapter, `fno agent incident claim`.
+//! surface is the same thin Python adapter, `fno agent audit incident claim`.
 
 use serde::{Deserialize, Serialize};
 use std::io::Write as _;

@@ -75,7 +75,7 @@ fn pin(question: &str) -> String {
 fn journal_text(root: &Path) -> String {
     // Writes commit to the store beside the journal; the raw file is
     // never appended, so tests read committed rows.
-    crate::events::committed_journal_text(&root.join(".fno/events.jsonl"))
+    crate::events::committed_journal_text(&crate::paths::project_journal(root))
 }
 
 const QUESTION_FILE: &str = "\
@@ -309,6 +309,13 @@ fn only_a_user_set_hold_reads_as_the_users_to_lift() {
     assert!(super::holds_set_by_user("t-0001", &graph));
     assert!(!super::holds_set_by_user("t-0002", &graph));
     assert!(!super::holds_set_by_user("t-0003", &graph));
+    // The card about a hold lives as long as the hold that it names.
+    let key = super::node_hold("t-0001", &graph).unwrap().key();
+    let stands = |key: &str| super::node_hold_stands(key, &graph);
+    assert_eq!(stands(&key), Some(true));
+    assert_eq!(stands("hold-t-0001-00000000"), Some(false), "a new hold");
+    assert_eq!(stands("hold-t-0003-00000000"), Some(false), "a lifted hold");
+    assert_eq!(stands("hold-t-0009-00000000"), None, "no node answers");
 }
 
 fn junk_law() -> crate::law_match::LawRow {
@@ -930,4 +937,52 @@ fn a_generated_question_file_is_admitted() {
     let answer = run_intake(&r, &home);
     assert_eq!(answer.exit_code, 0, "{:?}", answer.lines);
     assert!(answer.qid.is_some());
+}
+
+#[test]
+fn visual_taste_question_requires_screens_but_words_and_names_do_not() {
+    let _env = crate::law_match::scope_tests::DoorEnv::new();
+    let home = tmp_home("visual-taste");
+    let root = tmp_root("visual-taste");
+    for (title, visual) in [
+        (
+            "Does the new Mods page look right to you, so PR 1585 can merge?",
+            true,
+        ),
+        ("How does the new page look in PR 1585?", true),
+        ("Should PR 1585 call it Mods or Extensions?", false),
+        ("Does this wording sound right?", false),
+        ("What name fits the new page in PR 1585?", false),
+        ("Does this wording look right in PR 1585?", false),
+        ("Should I look up a new name for PR 1585?", false),
+    ] {
+        let question = QUESTION_FILE
+            .replace("recommend: 1", "recommend: 1\nclass: taste")
+            .replace("Is a net-zero Python repair legal with no grant?", title)
+            + "\n## Evidence\n/tmp/mods.html\n";
+        let mut r = req(&question, &root);
+        r.node = Some("x-aaaa".to_string());
+        r.subject = Some(title.to_string());
+        let answer = run_intake(&r, &home);
+        if visual {
+            assert_eq!(
+                answer.refusal.as_deref(),
+                Some("screens"),
+                "{:?}",
+                answer.lines
+            );
+            assert_eq!(
+                answer.lines,
+                ["outstanding: refused: attach screenshots with --image <path>."]
+            );
+            let image = root.join("mods.png");
+            std::fs::write(&image, b"\x89PNG\r\n\x1a\n").unwrap();
+            r.images = vec![image];
+            r.screens_dir = Some(root.join("screens"));
+            let admitted = run_intake(&r, &home);
+            assert_eq!(admitted.exit_code, 0, "{:?}", admitted.lines);
+        } else {
+            assert_eq!(answer.exit_code, 0, "{:?}", answer.lines);
+        }
+    }
 }

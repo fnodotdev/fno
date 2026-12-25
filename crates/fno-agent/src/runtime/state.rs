@@ -246,7 +246,7 @@ pub enum StateError {
     UnsupportedSchemaVersion { found: u32, max: u32 },
     #[error(
         "registry writer is too old for {path}: writer_rev={writer_rev}, min_writer={min_writer}; \
-         this fno reader_rev={reader_rev}, understands={understood}. Run `fno doctor update` to upgrade.",
+         this fno reader_rev={reader_rev}, understands={understood}. Run `fno update` to upgrade.",
         writer_rev = writer_rev.as_deref().unwrap_or("unstamped")
     )]
     WriterTooOld {
@@ -267,7 +267,7 @@ pub enum StateError {
          to schema_version={current}: this fno is running from source at {source_root}, \
          not from the deployed install, so the bump exists only on this branch and \
          every deployed reader on the machine would degrade until it merges. Either \
-         deploy this schema (fno doctor update), or point this checkout at its own \
+         deploy this schema (fno update), or point this checkout at its own \
          registry (set FNO_AGENT_HOME)."
     )]
     SourceAheadSchemaBump {
@@ -352,7 +352,7 @@ fn label_matches(e: &RegistryEntry, token: &str) -> bool {
 }
 
 /// Stamp fno's own stop on a row, at the doors that stop a worker without
-/// retiring it: the stop handler (the `fno agent stop` command and the
+/// retiring it: the stop handler (the `fno agent session stop` command and the
 /// provider-cap stop) and the terminal-stop sweep. The record is the row's
 /// memory that fno did this, so the work readers never read the harness
 /// `stopped` state as finished work. A resume clears it.
@@ -362,6 +362,28 @@ pub fn record_stop(e: &mut RegistryEntry, by: &str, reason: Option<String>) {
         at: crate::daemon::now_rfc3339_like(),
         reason,
     });
+}
+
+impl RegistryEntry {
+    /// Someone stopped this worker with `fno agent session stop`, and nothing
+    /// opened it since. Mail then waits. A worker that the terminal sweep
+    /// stopped still takes mail.
+    pub fn is_stopped_on_purpose(&self) -> bool {
+        self.stop
+            .as_ref()
+            .is_some_and(|stop| stop.by == "stop-command")
+            && matches!(
+                self.status,
+                crate::AgentStatus::Exited | crate::AgentStatus::Orphaned
+            )
+    }
+
+    /// Someone opened this worker again, so an earlier stop no longer counts.
+    pub fn mark_opened(&mut self) {
+        self.status = crate::AgentStatus::Live;
+        self.stop = None;
+        self.exited_at = None;
+    }
 }
 
 impl Registry {
@@ -593,7 +615,7 @@ pub struct InsideLegReport {
 
 /// fno's own stop of a worker, so the harness `stopped` state it leaves
 /// behind is never read as finished work. `by` is `stop-command` (the stop
-/// handler serves `fno agent stop` and the provider-cap stop) or
+/// handler serves `fno agent session stop` and the provider-cap stop) or
 /// `terminal-sweep` (the finalize-marked bg worker teardown). A resume
 /// clears the record; absence means fno never stopped the row.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1288,7 +1310,7 @@ pub struct RegistryEntry {
     /// DELIVERY-POLICY fact, never a liveness verdict - the same distinction
     /// that renamed `NOT_INJECTABLE` off "not-live" (`mail_inject.rs`): a
     /// bus-only session may be alive and mid-turn, it just belongs on the bus.
-    /// Stamped by the session itself via `fno agent register
+    /// Stamped by the session itself via `fno agent registry register
     /// --delivery-policy bus-only`; the delivery gate (`mail_hold::gate`)
     /// reads it. It is a lane capability with no end, never a do-not-disturb
     /// hold: holds live in the fno-mail hold store. Same X3 passthrough as `fno_id`: without this mirror the
@@ -1316,7 +1338,7 @@ pub struct RegistryEntry {
     pub git_grant: Option<String>,
     /// Registration origin (v16), mirroring Python's `AgentEntry`:
     /// `Some("operator")` for a session a human started by hand (`fno agent
-    /// register`, `/fno-me`), `Some("spawn")` for a footnote-created worker,
+    /// registry register`, `/fno-me`), `Some("spawn")` for a footnote-created worker,
     /// `Some("adopted")` for one the harness-store healer found already
     /// running, `None` for a row nothing ever stamped. The reap lane reads it
     /// as a PROTECTOR: an operator row is never reaped. That makes the erasure
@@ -1405,7 +1427,9 @@ pub struct RegistryEntry {
     /// Where the current turn's sandboxPolicy came from (schema v35):
     /// `resolved` when it echoes the server-reported posture, `requested`
     /// when the server named no sandbox and the row's recorded request was
-    /// replayed instead. Stamped at spawn, refreshed by the resume
+    /// replayed instead. `profile` when the worker runs under the bounded codex
+    /// profile, or did before: mail reads it to refuse a worker that lost the
+    /// profile. Stamped at spawn, refreshed by the resume
     /// write-back. `None` on rows that predate the column; readers show
     /// `unknown`, never a posture name and never a permission claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2161,7 +2185,7 @@ impl<'de> Deserialize<'de> for PtyState {
 
 /// Load the registry under a shared lock. A missing file yields an empty
 /// registry (0 agents is a valid steady state, not an error). The shared lock
-/// is the daemon-down read path (`fno agent list` when the socket is down)
+/// is the daemon-down read path (`fno agent session list` when the socket is down)
 /// AND recovery step 1.
 pub fn load_registry(path: &Path) -> Result<Registry, StateError> {
     let (registry, _raw_rows) = load_registry_with_counts(path)?;
@@ -2322,7 +2346,7 @@ pub(crate) fn decode_registry_value(
                 eprintln!(
                     "fno agent: registry schema_version={} requires min_writer_version={}; \
                      this fno understands {}. writer_rev={}; writes are refused until upgrade \
-                     with `fno doctor update`.",
+                     with `fno update`.",
                     reg.schema_version,
                     effective_min_writer(&reg),
                     REGISTRY_SCHEMA_VERSION,
@@ -2549,7 +2573,7 @@ fn in_build_tree(exe: &Path) -> bool {
 /// `.git`. When this build's own OUT_DIR was likewise detached, the exe is a
 /// dev build and the manifest dir - baked in at compile time - recovers the
 /// root. The baked paths cannot tell an install apart on the machine that
-/// built it: `fno doctor update` builds in the shared build base, so the
+/// built it: `fno update` builds in the shared build base, so the
 /// installed binary also has a detached OUT_DIR and a live manifest dir. Only
 /// an exe still inside its build tree takes this arm.
 fn source_root_for_detached_build(exe: &Path) -> Option<PathBuf> {
@@ -2815,6 +2839,26 @@ where
     update_registry_retiring(path, &BTreeSet::new(), f)
 }
 
+/// A codex worker at work with a stop on its row was opened by an older fno,
+/// which left the record there. It must not read as stopped once it is quiet.
+/// An older sweep also wrote live over a stop for an open PR. The row looks the
+/// same then, so that stop is lost, once, at the update.
+fn drop_outlived_stops(before: &[RegistryEntry], after: &mut [RegistryEntry]) {
+    let at_work: std::collections::HashMap<&str, Option<&StopRecord>> = before
+        .iter()
+        .filter(|b| crate::daemon::is_codex_thread_entry(b))
+        .filter(|b| is_non_terminal(b.status) && b.status != AgentStatus::Orphaned)
+        .map(|b| (b.name.as_str(), b.stop.as_ref()))
+        .collect();
+    for entry in after {
+        if entry.is_stopped_on_purpose()
+            && at_work.get(entry.name.as_str()) == Some(&entry.stop.as_ref())
+        {
+            entry.stop = None;
+        }
+    }
+}
+
 /// [`update_registry`] for a writer that removes rows on purpose: the names
 /// in `retiring` are not live-row loss to the write guard. The reaper passes
 /// the rows whose receipts it has already persisted.
@@ -2866,6 +2910,7 @@ where
         .filter(|b| b.status == AgentStatus::Exited)
         .map(|b| b.name.as_str())
         .collect();
+    drop_outlived_stops(&before_entries, &mut registry.entries);
     let mut stamp = None;
     for entry in &mut registry.entries {
         let before_exited = was_exited.contains(entry.name.as_str());

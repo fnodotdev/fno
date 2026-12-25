@@ -674,12 +674,19 @@ fn target_rows() {
     let remote = root.join("remote.git");
     let (code, out, err) = run_command_real(&a, &root);
     assert_eq!(code, 0, "first push: {out}\n{err}");
+    assert!(!err.contains("submodule"), "{err}");
+    // A person's setting for submodules: the push says that it left them out.
+    git_in(&a, &["config", "push.recurseSubmodules", "no"]);
+    git_in(&a, &["config", "submodule.recurse", "true"]);
     git_in(&a, &["checkout", "-b", "x-land", "origin/feature/x"]);
     commit_file(&a, "two.txt", "two\n", "two");
     let head = git_in(&a, &["rev-parse", "HEAD"]);
     let (code, out, err) = run_command_real(&a, &root);
     assert_eq!(code, 0, "{out}\n{err}");
     assert!(out.contains("ref=refs/heads/feature/x pushed=1"), "{out}");
+    let said = err.matches("submodules were not checked").count();
+    assert_eq!(said, 1, "{err}");
+    assert!(err.contains("submodule.recurse=true"), "{err}");
     assert_eq!(
         git_in(&remote, &["rev-parse", "refs/heads/feature/x"]).trim(),
         head.trim()

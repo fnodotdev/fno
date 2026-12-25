@@ -49,7 +49,7 @@ fn decide(host: &str, code: Option<i32>, waited: Duration, delay: Duration) -> N
         Some(FAR_LEFT) => Next::Done,
         Some(FAR_GONE) => Next::Stop(format!("the session on {host} is gone")),
         Some(FAR_USAGE) => Next::Stop(format!(
-            "{host} cannot open this link: its build may predate it. On {host}, run `fno doctor update`"
+            "{host} cannot open this link: its build may predate it. On {host}, run `fno update`"
         )),
         None | Some(SSH_LOST) | Some(FAR_RETRY) if waited >= BUDGET => Next::Stop(format!(
             "gave up on {host} after {} seconds; reopen the row to try again",

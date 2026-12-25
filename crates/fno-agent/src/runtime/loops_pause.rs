@@ -487,7 +487,7 @@ fn parse_pause_options(args: &[String]) -> Result<PauseOptions, String> {
     })
 }
 
-/// One `fno agent mail hold` call, bounded to 10s. Resolve beside this
+/// One `fno mail admin hold` call, bounded to 10s. Resolve beside this
 /// runtime first so a deployed adapter cannot select a stale `fno` on PATH.
 enum MailLeg {
     Ok(String),
@@ -527,7 +527,7 @@ fn run_mail_command(cmd: std::process::Command) -> MailLeg {
 
 fn run_mail_hold(extra: &[&str]) -> MailLeg {
     let mut cmd = std::process::Command::new(mail_hold_binary());
-    cmd.args(["agents", "mail", "hold"]).args(extra);
+    cmd.args(["mail", "admin", "hold"]).args(extra);
     run_mail_command(cmd)
 }
 
@@ -675,7 +675,7 @@ fn release_mail(owned_session: Option<&str>) -> (String, String) {
 }
 
 fn loops_usage() {
-    println!("usage: fno-agent loops paused|status [--json] | pause-all [--who W] [--ttl D|--ttl-ms N] [--reason R] [--json] | resume-all [--json] | arm --session <id> --every <N>m|h|d -- <prompt> | disarm --session <id> | armed [--json] | table [--json|--markdown] | skill-diff-tick --skill <name> | skill-diff-reconcile [--pr-number N]\nFor a smaller halt: fno agent incident stop --session <full-id>|--territory <scope> --reason <why>");
+    println!("usage: fno-agent loops paused|status [--json] | pause-all [--who W] [--ttl D|--ttl-ms N] [--reason R] [--json] | resume-all [--json] | arm --session <id> --every <N>m|h|d -- <prompt> | disarm --session <id> | armed [--json] | table [--json|--markdown] | skill-diff-tick --skill <name> | skill-diff-reconcile [--pr-number N]\nFor a smaller halt: fno agent audit incident stop --session <full-id>|--territory <scope> --reason <why>");
 }
 
 /// Compute the `(action, output)` pair through breaker state and the mail
@@ -704,7 +704,7 @@ fn decide_loops(args: &[String]) -> Result<(String, Value), i32> {
                     action.to_string(),
                     json!({
                         "error": format!(
-                            "legacy pause sentinel is active; run fno agent loops resume-all before pause-all: {}",
+                            "legacy pause sentinel is active; run fno agent loop control resume-all before pause-all: {}",
                             legacy.message()
                         )
                     }),
@@ -724,7 +724,7 @@ fn decide_loops(args: &[String]) -> Result<(String, Value), i32> {
             if previous.state == "stopped" && !previous_pause {
                 return Ok((
                     action.to_string(),
-                    json!({"error": "fleet incident owns the breaker; inspect with fno agent incident status and clear with fno agent incident clear"}),
+                    json!({"error": "fleet incident owns the breaker; inspect with fno agent audit incident status and clear with fno agent audit incident clear"}),
                 ));
             }
             if previous.state == "clear"
@@ -734,7 +734,7 @@ fn decide_loops(args: &[String]) -> Result<(String, Value), i32> {
                 return Ok((
                     action.to_string(),
                     json!({
-                        "error": "a pause-all mail release is pending; run fno agent loops resume-all to retry before pausing again"
+                        "error": "a pause-all mail release is pending; run fno agent loop control resume-all to retry before pausing again"
                     }),
                 ));
             }
@@ -822,7 +822,7 @@ fn decide_loops(args: &[String]) -> Result<(String, Value), i32> {
                 if record.origin.as_deref() != Some("pause-all") {
                     return Ok((
                         action.to_string(),
-                        json!({"error": "fleet incident owns the breaker; clear it with fno agent incident clear"}),
+                        json!({"error": "fleet incident owns the breaker; clear it with fno agent audit incident clear"}),
                     ));
                 }
                 let cleared = match crate::fleet_incident::write_transition_with_metadata(
@@ -1053,11 +1053,12 @@ fn table_daemon_facts(home: &crate::paths::AgentsHome) -> crate::tick_ledger::Da
     }
 }
 
-/// One `fno agent loops table` read: the fold `fno agent status` runs,
+/// One `fno agent loop control table` read: the fold `fno agent session status` runs,
 /// widened with the starved mark and the launchd label fold, printed as one
 /// row per scheduled loop. Exit 1 only when a row reads STALE or FAIL:
 /// `unarmed`, `starved`, `PAUSED` and `UNOBSERVED` exit 0, because none of
-/// them is a loop that stopped while it was supposed to be running.
+/// them is a loop that stopped while it was supposed to be running. An
+/// `UNKNOWN` row exits 1 only when the daemon that runs it is down.
 pub fn run_loops_table(json_out: bool, markdown: bool) -> i32 {
     let home = crate::paths::AgentsHome::from_env();
     let journals = crate::tick_ledger::journals(&home);
@@ -1074,7 +1075,8 @@ pub fn run_loops_table(json_out: bool, markdown: bool) -> i32 {
         !crate::tick_ledger::row_is_unarmed(r)
             && !r.starved
             && r.cause.as_deref() != Some("upstream_down")
-            && (r.stale || r.failing)
+            && r.cause.as_deref() != Some("pass_unread")
+            && (r.stale || r.failing || r.cause.as_deref() == Some("daemon_down"))
     });
     if json_out {
         let launchd_json = match &launchd {
@@ -1097,7 +1099,7 @@ pub fn run_loops_table(json_out: bool, markdown: bool) -> i32 {
         print!("{}", markdown_doc());
         return 0;
     } else {
-        println!("control-plane loops, one row per scheduled loop (regenerate the doc: fno agent loops table --markdown):");
+        println!("control-plane loops, one row per scheduled loop (regenerate the doc: fno agent loop control table --markdown):");
         for row in &rows {
             println!("{}", row.line);
         }
@@ -1127,7 +1129,9 @@ pub fn run_loops_table(json_out: bool, markdown: bool) -> i32 {
             }
             None => println!("launchd: not applicable on this host"),
         }
-        println!("detail per loop: run the row's reader command, or fno agent loops table --json");
+        println!(
+            "detail per loop: run the row's reader command, or fno agent loop control table --json"
+        );
     }
     if any_red {
         1
@@ -1144,7 +1148,7 @@ pub fn run_loops_table(json_out: bool, markdown: bool) -> i32 {
 /// writes the same bytes.
 fn markdown_doc() -> String {
     let mut out = String::from(
-        "# Scheduled loops\n\nThe control plane runs every scheduled loop below. One row names its scheduler, its arming key, its journal receipt, and the command that reads it in detail. This file is generated. Regenerate it with `fno agent loops table --markdown` after changing `KNOWN_ARMS` in `crates/fno-agent/src/eval/tick_ledger.rs`. When a row reads STALE or FAIL, `fno agent loops table` exits 1. Its plain form prints the same rows against the live journals.\n\n",
+        "# Scheduled loops\n\nThe control plane runs every scheduled loop below. One row names its scheduler, its arming key, its journal receipt, and the command that reads it in detail. This file is generated. Regenerate it with `fno agent loop control table --markdown` after changing `KNOWN_ARMS` in `crates/fno-agent/src/eval/tick_ledger.rs`. When a row reads STALE or FAIL, `fno agent loop control table` exits 1. Its plain form prints the same rows against the live journals.\n\n",
     );
     out.push_str("| loop | scheduler | interval (s) | armed by | ends with receipt | reads with |\n|---|---|---|---|---|---|\n");
     for spec in crate::tick_ledger::KNOWN_ARMS {
@@ -1159,13 +1163,13 @@ fn markdown_doc() -> String {
             receipt_event(spec.arm),
             spec.reader
                 .map(|r| format!("`{r}`"))
-                .unwrap_or_else(|| "`fno agent loops table`".to_string()),
+                .unwrap_or_else(|| "`fno agent loop control table`".to_string()),
         ));
     }
     // The markdown doc is a committed generated artifact (generated-artifacts.tsv),
     // so the two derived labels print as stems here: a real suffix would be
     // machine-specific and drift the file on every generator run. The live
-    // `fno agent loops table` keeps the real labels.
+    // `fno agent loop control table` keeps the real labels.
     out.push_str("\nThe launchd labels the pr-watch installer owns, as the table reports them: `sh.fno.pr-watcher.<home-suffix>`, `sh.fno.groom.<home-suffix>`, `sh.fno.autocontinue`, `sh.fno.sync-backlog`, `sh.fno.board-server");
     out.push_str(
         "`. A label the fold shows as `not loaded` cannot run. A nonzero last exit is one run that failed. `fno doctor` lists it under `launch_agents`.\n",
@@ -1174,7 +1178,7 @@ fn markdown_doc() -> String {
         let reader = spec
             .reader
             .map(|r| format!("`{r}`"))
-            .unwrap_or_else(|| "`fno agent loops table`".to_string());
+            .unwrap_or_else(|| "`fno agent loop control table`".to_string());
         out.push_str(&format!(
             "\n### {}\n\nStart: {} fires, every {}s. End: a `{}` receipt lands in the journal. If it looks wrong, run {}. {}.\n",
             spec.arm,

@@ -113,9 +113,8 @@ impl From<std::io::Error> for WalkStop {
 }
 
 fn tracked_files(root: &Path) -> Result<Vec<String>, String> {
-    if let Ok(out) = Command::new("git")
+    if let Ok(out) = fno_proto::git::git_in(root)
         .arg("ls-files")
-        .current_dir(root)
         .output_bounded(LOCAL_SECS)
     {
         if out.status.success() {
@@ -286,7 +285,7 @@ pub fn known_decision_ids() -> Result<HashSet<String>, String> {
 fn unknown_id_failure(id: &str) -> String {
     format!(
         "{id}: no ruling on this machine carries this id. Check it with \
-         fno backlog decisions {id}, cite the live ruling, or write the id \
+         fno inbox decisions {id}, cite the live ruling, or write the id \
          as {} (capitals) when it is an example",
         id.to_uppercase()
     )
@@ -386,9 +385,8 @@ pub fn shell_run(cmd: &str, root: &Path, timeout: u64) -> Result<RunOutcome, Str
 }
 
 fn head_sha(root: &Path) -> String {
-    Command::new("git")
+    fno_proto::git::git_in(root)
         .args(["rev-parse", "HEAD"])
-        .current_dir(root)
         .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|o| o.status.success())
@@ -843,7 +841,7 @@ mod tests {
         assert_eq!(failures.len(), 1, "{failures:?}");
         assert!(failures[0].contains("d-deadbeef"), "{}", failures[0]);
         assert!(
-            failures[0].contains("fno backlog decisions d-deadbeef"),
+            failures[0].contains("fno inbox decisions d-deadbeef"),
             "{}",
             failures[0]
         );

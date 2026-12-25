@@ -81,7 +81,12 @@ pub(crate) fn resolve_manifest_author(cwd: &std::path::Path) -> Option<String> {
 /// unfiltered scan carries a foreign PR's author and every later row of this
 /// PR then classifies against it - a foreign session on this PR reads as
 /// the author's own, which is the laundering this module exists to refuse.
-pub(crate) fn carry_author_session_forward(events_text: &str, pr: i64) -> Option<String> {
+pub(crate) fn carry_author_session_forward(
+    events_text: &str,
+    pr: i64,
+    repo: &str,
+    aliases: &std::collections::BTreeMap<String, String>,
+) -> Option<String> {
     let mut found = None;
     for line in events_text.lines() {
         let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
@@ -93,6 +98,15 @@ pub(crate) fn carry_author_session_forward(events_text: &str, pr: i64) -> Option
         let data = event.get("data").unwrap_or(&event);
         if data.get("pr").and_then(|v| v.as_i64()) != Some(pr) {
             continue;
+        }
+        if let Some(recorded) = data.pointer("/repo").and_then(|v| v.as_str()) {
+            if !crate::backlog::pr_link::same_repo_slug(
+                recorded.trim_start_matches("github.com/"),
+                repo.trim_start_matches("github.com/"),
+                aliases,
+            ) {
+                continue;
+            }
         }
         if let Some(id) = data.get("author_session_id").and_then(|v| v.as_str()) {
             if !id.is_empty() {

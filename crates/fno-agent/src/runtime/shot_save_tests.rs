@@ -124,3 +124,41 @@ fn the_head_comes_from_the_pr_and_a_cwd_on_another_head_refuses() {
         "a node with no PR yet names the shots by the cwd head"
     );
 }
+
+#[test]
+fn the_vault_anchor_is_the_nodes_checkout_not_job_tmp() {
+    let t = std::env::temp_dir().join(format!("shot-save-anchor-{}", std::process::id()));
+    let checkout = t.join("repo");
+    let job_tmp = t.join("jobs").join("tmp");
+    std::fs::create_dir_all(&checkout).unwrap();
+    std::fs::create_dir_all(&job_tmp).unwrap();
+    let node_cwd = checkout.to_string_lossy().into_owned();
+    assert_eq!(vault_anchor(&job_tmp, Some(&node_cwd)), checkout);
+    // A node whose checkout is gone, or that records none, keeps the cwd.
+    let gone = t.join("gone").to_string_lossy().into_owned();
+    assert_eq!(vault_anchor(&job_tmp, Some(&gone)), job_tmp);
+    assert_eq!(vault_anchor(&job_tmp, None), job_tmp);
+    let _ = std::fs::remove_dir_all(&t);
+}
+
+#[test]
+fn a_job_tmp_cwd_files_shots_under_the_nodes_project_or_refuses() {
+    let config = PathBuf::from("/home/w/harness-config");
+    let job_tmp = config.join("jobs/3a6d/tmp");
+    let harness = vec![config];
+    let vroot = Path::new("/vault");
+    assert_eq!(
+        pick_mux_dir(Some("fno"), Some(vroot), &job_tmp, &harness),
+        MuxDir::Project(vroot.join("internal/fno/mux")),
+        "the node's project names the folder, never the harness folder"
+    );
+    assert_eq!(
+        pick_mux_dir(None, Some(vroot), &job_tmp, &harness),
+        MuxDir::HarnessFolder
+    );
+    assert_eq!(
+        pick_mux_dir(Some("other"), Some(vroot), Path::new("/code/fno"), &harness),
+        MuxDir::Anchor,
+        "a checkout keeps naming the folder itself, whatever the node's project"
+    );
+}

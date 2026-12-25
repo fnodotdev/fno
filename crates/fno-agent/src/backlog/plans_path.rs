@@ -148,6 +148,70 @@ pub(crate) fn plan_write_refusal(anchor: &Path, target: &Path) -> Option<String>
     ))
 }
 
+/// Plan file names too generic to trust alone: a real plan uses one of
+/// these inside a dedicated subfolder (the multi-plan `00-INDEX.md`
+/// convention, or an older `<topic>/plan.md` layout), so matching the bare
+/// name by itself risks silently judging against an unrelated plan that
+/// happens to share it. [`resolve_plan_fallback`]'s subfolder-qualified
+/// candidate still finds these; only its bare-name fallback skips them.
+const GENERIC_PLAN_NAMES: &[&str] = &["plan.md", "00-index.md", "index.md", "readme.md"];
+
+/// Read a plan at `path`: its own text, or - a plan directory's entry point
+/// (`target_init::plan_entry_point`'s convention) - its `00-INDEX.md`. The
+/// returned path is whichever file was actually read, for a caller that
+/// reports which one it used.
+pub(crate) fn read_plan_entry(path: &Path) -> Option<(String, PathBuf)> {
+    let target = if path.is_dir() {
+        path.join("00-INDEX.md")
+    } else {
+        path.to_path_buf()
+    };
+    std::fs::read_to_string(&target)
+        .ok()
+        .map(|text| (text, target))
+}
+
+/// The same-name fallback every plan reader shares, once the caller's own
+/// literal candidate (already tried through [`read_plan_entry`]) comes up
+/// unreadable: the recorded `plan_path`'s file name - qualified by its
+/// parent folder first (a folder-shaped plan's `<topic>/plan.md` shape),
+/// then alone when that name is not one of [`GENERIC_PLAN_NAMES`] - inside
+/// this machine's own plans folder, anchored at `anchor`. A node bound on
+/// another machine names a path only that machine has, but every plan
+/// lands under one `plans/` folder, so the name (and a folder-shaped
+/// plan's parent) is the portable part. `None` when nothing here holds a
+/// readable file either.
+pub(crate) fn resolve_plan_fallback(
+    recorded: &str,
+    literal: &Path,
+    anchor: &Path,
+) -> Option<(String, PathBuf)> {
+    let bare = recorded.split('#').next().unwrap_or(recorded);
+    let path = Path::new(bare);
+    let name = path.file_name()?;
+    let plans_dir = plans_content_dir(anchor)?;
+    if let Some(parent_name) = path.parent().and_then(Path::file_name) {
+        let nested = plans_dir.join(parent_name).join(name);
+        if nested != literal {
+            if let Some(found) = read_plan_entry(&nested) {
+                return Some(found);
+            }
+        }
+    }
+    let lname = name.to_string_lossy();
+    if GENERIC_PLAN_NAMES
+        .iter()
+        .any(|g| lname.eq_ignore_ascii_case(g))
+    {
+        return None;
+    }
+    let local = plans_dir.join(name);
+    if local == literal {
+        return None;
+    }
+    read_plan_entry(&local)
+}
+
 /// A pinned render time: epoch seconds, the wire form `--now` carries so a
 /// recompute from a durable timestamp mints the same name on a later day.
 /// Rendered in UTC: the durable stamp it recomputes (a node's `created_at`)
@@ -465,14 +529,8 @@ fn git_remote_slug(root: &Path) -> Option<String> {
 }
 
 fn read_git_remote_slug(root: &Path) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .args([
-            "-C",
-            &root.to_string_lossy(),
-            "config",
-            "--get",
-            "remote.origin.url",
-        ])
+    let out = fno_proto::git::git_at(root)
+        .args(["config", "--get", "remote.origin.url"])
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {

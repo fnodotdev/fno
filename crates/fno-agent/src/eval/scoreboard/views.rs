@@ -617,9 +617,8 @@ pub(crate) fn skill_commit_history(
         }
     }
     let mut history: Vec<(chrono::DateTime<chrono::Local>, String)> = Vec::new();
-    if let Ok(out) = std::process::Command::new("git")
+    if let Ok(out) = fno_proto::git::git_in(root)
         .args(["log", "--follow", "--format=%h %aI", "--", rel])
-        .current_dir(root)
         .output_bounded(LOCAL_SECS)
     {
         if out.status.success() {

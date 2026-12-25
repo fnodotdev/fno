@@ -68,6 +68,15 @@ MISSING=$(cd "$TMP" && bash "$SCRIPT" findings.json out4.json no-such-ref 2>&1 >
 ALLNEW=$(jq '[.[] | select(.pre_existing == false)] | length' "$TMP/out4.json")
 [ "$ALLNEW" = "3" ] && pass "unresolvable base tagged all findings new" || fail "unresolvable base mistagged: $ALLNEW"
 
+echo "== AC-P-UNPROVEN: a security finding with no proof either way reads null"
+echo '[{"category": "Security", "file": "touched.txt", "summary": "s", "failure_scenario": "f"},
+ {"category": "correctness", "file": "touched.txt", "summary": "s", "failure_scenario": "f"}]' > "$TMP/unproven.json"
+for base in HEAD~1 no-such-ref; do
+  (cd "$TMP" && bash "$SCRIPT" unproven.json out5.json "$base") >/dev/null 2>&1
+  TAGS=$(jq -c '[.[].pre_existing]' "$TMP/out5.json")
+  [ "$TAGS" = "[null,false]" ] && pass "$base: only the security finding reads null" || fail "$base: read $TAGS"
+done
+
 echo
 echo "classify-provenance: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

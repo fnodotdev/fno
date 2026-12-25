@@ -103,3 +103,22 @@ def test_real_linked_worktree_never_writes_pointer(tmp_path):
     pointer.write_text(INSTALLED + "\n")
     _run_hook(wt, home)
     assert pointer.read_text().strip() == INSTALLED
+
+
+def test_codex_cached_bundle_never_replaces_a_live_pointer(tmp_path):
+    """Claude workers load the copy the pointer names and write into it, and
+    Codex then refuses every fno hook. The bundle is still recorded when no
+    other copy exists: a marketplace-only Codex install has nothing else."""
+    home = tmp_path / "home"
+    bundle = home / ".codex" / "plugins" / "cache" / "fno" / "fno" / "0.3.0"
+    _make_plugin_root(bundle, None)
+    stage = _make_plugin_root(tmp_path / "stage", None)
+    pointer = home / ".fno" / "install" / "plugin-root"
+    pointer.parent.mkdir(parents=True)
+    pointer.write_text(f"{stage}\n")
+    _run_hook(bundle, home)
+    assert pointer.read_text().strip() == str(stage)
+
+    pointer.write_text(INSTALLED + "\n")
+    _run_hook(bundle, home)
+    assert pointer.read_text().strip() == str(bundle)

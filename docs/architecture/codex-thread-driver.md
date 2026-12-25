@@ -148,6 +148,19 @@ Three facts a future change is likely to get wrong, all measured:
 - **`thread/resume` resolves a session BY its rollout, and `thread/start` writes none.** A turnless thread cannot be opened. That is why a seedless codex spawn takes one warmup turn (`WARMUP_SEED` in `daemon.rs`). It is also why a thread row with no session id on file refuses by naming the rollout. The vendor's bare "no rollout found for thread id" never passes through.
 - **Detaching kills nothing.** The thread lives in the shared daemon. Closing the pane or exiting `codex resume` ends a viewer, not a worker.
 
+### A server born over SSH has no GitHub login
+
+macOS opens the login keychain only to processes of the desktop login session. When the first `codex` command after a reboot comes in over SSH, the shared server starts in launchd's `Background` session. Every thread it hosts then fails `gh` and `git push`, while a desktop shell passes. Measured 2026-12-22 on codex 0.180.0: `launchctl managername` run by the server read `Background`, `security show-keychain-info` exited 36, and `gh auth status` exited 1 with the sandbox off. The same binary started from the desktop read `Aqua` and passed.
+
+`crates/fno-agent/src/spawn/codex_daemon_login.rs` asks the live server through `command/exec`. It reads no token. What fno does with the answer:
+
+- A Codex code spawn on such a server refuses with exit 85 before any row, and the node stays dispatchable. Headless, `--machine` and seedless spawns pass.
+- One `fleet_task` alert reaches the board, whatever the number of workers. The next healthy read closes it. `fno doctor` prints the same line.
+- A worker already on the server reads that line after a failed GitHub call. It is told to file no question.
+- fno refuses to start a server from outside the desktop login, unless the caller itself reaches a GitHub login there.
+
+**When no Codex turn is running, the repair is `fno restart` in a terminal on the Mac's desktop.** It runs `codex app-server daemon bootstrap`, not `restart`. A restart keeps the vendor's updater process, and that updater starts the next server in its own SSH session at the next codex release. Bootstrap replaces both. The new server answers before it has loaded its saved threads back, so the check for lost threads waits up to 30 s. An active turn refuses the swap. A shell outside the desktop login holds it and says where to run.
+
 ### The daemon is ensured at every use, not once at spawn
 
 The control socket FILE outlives the process that bound it, so an `exists()` probe reads healthy against a daemon dead for a day. Read the pid from `~/.codex/app-server-daemon/app-server.pid`, probe that pid, use its `processStartTime` as an incarnation token, and require the `initialize` handshake to return. `codex_inject::probe_codex_app_server` does exactly that.
@@ -218,7 +231,7 @@ A thread started under an approval policy that asks (`--permission-mode read-onl
 
 A held request shows in three places. The lead check-in prints a `WAITING ON APPROVAL` line from the record `<agents home>/codex-approvals/<thread id>.json`. The outstanding question carries the thread, turn, item, whole request and available decisions as its evidence. An attached codex viewer shows its own prompt. When any client answers, the record clears and the question closes. A worker with no node gets no question, since the intake needs one, so the check-in line carries it alone.
 
-Each of those lines prints the command that answers that one request: `fno agent ask <name> --answer <word> --approval <token>`. The token is a digest of the request and of everything it shows. A grant with no token, a spent token or a token of another request is refused, and the refusal lists what is pending. The receipt prints what was approved. A `deny` with no token goes to the request that has waited longest.
+Each of those lines prints the command that answers that one request: `fno mail ask <name> --answer <word> --approval <token>`. The token is a digest of the request and of everything it shows. A grant with no token, a spent token or a token of another request is refused, and the refusal lists what is pending. The receipt prints what was approved. A `deny` with no token goes to the request that has waited longest.
 
 The request is shown on one line as a JSON string. A newline, a control character or a bidirectional mark shows as its escape. So does every mark the question pages drop, such as a backtick, `**` or a second space. After the command come the permissions, the network target, the working directory, every field this build does not know, and the agent's reason. A line over 200 characters is cut. The cut says so and prints the `jq` command that reads all of it from the record.
 
@@ -241,7 +254,7 @@ The viewer pane of a codex thread is never scraped for a prompt and never gets a
 
 ## The sandbox carrier, measured rather than read
 
-A thread worker needs the fno state root writable or it cannot claim a node, deliver mail, or spawn a peer. Every other codex lane grants that as argv. This lane builds no argv, so the grant has to be a protocol field, and which field is not a thing the docs settle.
+A thread worker needs [named folders of the state root](coordination.md#what-a-worker-can-write) writable or it cannot claim a node or deliver mail. Every other codex lane grants that as argv. This lane builds no argv, so the grant has to be a protocol field, and which field is not a thing the docs settle.
 
 Measured against the live app-server on 2026-08-28, codex-cli 0.149.1. The docs and the code disagreed going in, so the daemon's own answers are recorded here verbatim.
 
@@ -353,6 +366,6 @@ The order is fixed. Acquire the provider-daemon lock. Re-read readiness under it
 
 Then, and only then, run the vendor restart with the resolved `CODEX_HOME`. Verify after. The recorded incarnation must have changed. Initialize must answer. Both version readers must agree the daemon now equals the installed CLI. Every snapshot id must re-read with the same cwd. The config bytes must be unchanged. Every check passing makes the receipt `upgraded`. Any failure makes it `failed` with the missing ids named. Never a success-shaped line on failure. Never a blind retry.
 
-`fno agent session restart` runs the transaction as one more component in its own receipt. A current daemon is reused. A stale but unsafe daemon is reported and held, and does not fail the command, because nothing was mutated. A post-restart verification failure DOES fail the command.
+`fno restart` runs the transaction as one more component in its own receipt. A current daemon is reused. A stale but unsafe daemon is reported and held, and does not fail the command, because nothing was mutated. A post-restart verification failure DOES fail the command.
 
 Tests run against `codex_fake_daemon` plus a fake `codex` CLI (`FNO_CODEX_BIN`) that models the vendor commands in `crates/fno-agent/tests/codex_daemon_upgrade.rs`. The live two-version journey is wave 11's operator acceptance, never a probe against the fleet's real daemon.

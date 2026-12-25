@@ -14,13 +14,14 @@
 //! never an empty answer: the commands surface the failure as the card's
 //! notice line.
 
-use crate::keeper_wire::{ErrorKind, KeeperError, KeeperReply, KeeperRequest};
+use crate::keeper_wire::{ErrorKind, KeeperError, KeeperRequest};
 use crate::keeper_wire::{TAG_REQUEST, TAG_RESPONSE};
 #[cfg(feature = "app")]
 use crate::node_row::KanbanColumn;
-use crate::node_row::NodeRow;
+use crate::node_row::{NodeRow, Rows, Status};
 use crate::pid::Pid;
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
@@ -73,7 +74,7 @@ impl From<StoreClientError> for String {
     }
 }
 
-type Reply = Result<Value, StoreClientError>;
+type Reply<T = Value> = Result<T, StoreClientError>;
 
 /// Why a socket connect failed. Absence and a dead listener are positive
 /// proof the keeper is gone, so the request takes the exec lane.
@@ -165,22 +166,33 @@ fn connect(sock: &Path) -> Result<UnixStream, ConnectError> {
     ))
 }
 
-/// The keeper's reply envelope: `result` on `ok`, the refusal otherwise.
+/// The keeper's reply envelope: `result` on `ok`, the refusal otherwise. The
+/// result parses straight into the caller's type; a whole-graph reply read as
+/// a value tree first costs several times its own size.
 /// Bytes that are not JSON are a protocol fault, prefixed `not_json`; JSON
 /// that does not read as an envelope, or a refusal with no message, still
 /// reads as a refusal.
-fn open_reply(body: &[u8], not_json: &str) -> Reply {
-    let outcome = match serde_json::from_slice::<KeeperReply>(body) {
-        Ok(reply) => reply.outcome,
-        Err(e) if e.is_data() => Err(KeeperError::default()),
+fn open_reply<T: DeserializeOwned + Default>(body: &[u8], not_json: &str) -> Reply<T> {
+    #[derive(Deserialize)]
+    struct Envelope<T> {
+        #[serde(default)]
+        ok: Value,
+        result: Option<T>,
+        #[serde(default)]
+        error: Value,
+    }
+    let error = match serde_json::from_slice::<Envelope<T>>(body) {
+        Ok(reply) if reply.ok == Value::Bool(true) => return Ok(reply.result.unwrap_or_default()),
+        Ok(reply) => KeeperError::deserialize(reply.error).unwrap_or_default(),
+        Err(e) if e.is_data() => KeeperError::default(),
         Err(e) => return Err(StoreClientError::Protocol(format!("{not_json}{e}"))),
     };
-    outcome.map_err(|KeeperError { kind, message }| StoreClientError::Refused {
-        kind,
-        message: if message.is_empty() {
+    Err(StoreClientError::Refused {
+        kind: error.kind,
+        message: if error.message.is_empty() {
             "store refused".to_string()
         } else {
-            message
+            error.message
         },
     })
 }
@@ -190,7 +202,11 @@ fn request_bytes(method: &str, params: Value) -> Result<Vec<u8>, StoreClientErro
         .map_err(|e| StoreClientError::Protocol(e.to_string()))
 }
 
-fn round_trip(stream: &mut UnixStream, method: &str, params: Value) -> Reply {
+fn round_trip<T: DeserializeOwned + Default>(
+    stream: &mut UnixStream,
+    method: &str,
+    params: Value,
+) -> Reply<T> {
     let io = |e: std::io::Error| StoreClientError::Io(e.to_string());
     let payload = request_bytes(method, params)?;
     if payload.len() > MAX_FRAME_BYTES {
@@ -262,8 +278,9 @@ const EXEC_DEADLINE: Duration = Duration::from_secs(60);
 /// served, ~3.6 GB/hour on the operator machine). Writer safety keeps the
 /// bounded file flock the publish takes, which is cross-process; the
 /// optimistic version/digest transaction is unchanged. The child reads
-/// stdin to EOF before replying, so write-then-read cannot deadlock.
-fn exec_call(graph: &Path, method: &str, params: Value) -> Reply {
+/// stdin to EOF before replying, so write-then-read cannot deadlock. The
+/// answer is the reply envelope's bytes, for [`open_reply`].
+fn exec_call(graph: &Path, method: &str, params: Value) -> Reply<Vec<u8>> {
     exec_call_within(graph, method, params, EXEC_DEADLINE)
 }
 
@@ -273,7 +290,12 @@ fn exec_call(graph: &Path, method: &str, params: Value) -> Reply {
 /// and kills past the deadline. Stdout is drained on a helper thread: a
 /// reply bigger than the pipe buffer would otherwise wedge the poll against
 /// a child blocked on write.
-fn exec_call_within(graph: &Path, method: &str, params: Value, deadline: Duration) -> Reply {
+fn exec_call_within(
+    graph: &Path,
+    method: &str,
+    params: Value,
+    deadline: Duration,
+) -> Reply<Vec<u8>> {
     use std::io::{Read as _, Write as _};
     use std::os::unix::process::CommandExt;
     use StoreClientError::{Io, Protocol, Unreachable};
@@ -369,8 +391,11 @@ fn exec_call_within(graph: &Path, method: &str, params: Value, deadline: Duratio
             status.code().unwrap_or(-1)
         )));
     }
-    open_reply(&buf, "store-exec reply is not JSON: ")
+    Ok(buf)
 }
+
+/// The prefix on an exec reply that does not parse.
+const EXEC_NOT_JSON: &str = "store-exec reply is not JSON: ";
 
 /// One store request against `graph`: a live keeper's socket is preferred;
 /// when the socket is positively dead, the request rides the one-shot exec
@@ -378,6 +403,11 @@ fn exec_call_within(graph: &Path, method: &str, params: Value, deadline: Duratio
 /// `String` converts with `?` or `.map_err(String::from)`; the text is the
 /// same as before the typed error.
 pub fn call(graph: &Path, method: &str, params: Value) -> Reply {
+    call_as(graph, method, params)
+}
+
+/// [`call`] with the result read as `T`.
+fn call_as<T: DeserializeOwned + Default>(graph: &Path, method: &str, params: Value) -> Reply<T> {
     match connect(&store_socket_for(graph)) {
         Ok(mut stream) => round_trip(&mut stream, method, params),
         Err(ConnectError::Absent | ConnectError::NoListener) => {
@@ -391,14 +421,20 @@ pub fn call(graph: &Path, method: &str, params: Value) -> Reply {
 /// read before the child runs, so a reply is never filed under a version
 /// newer than the rows it holds; a write that lands mid-read only makes the
 /// entry miss on the next call.
-fn exec_call_cached(graph: &Path, method: &str, params: Value) -> Reply {
+fn exec_call_cached<T: DeserializeOwned + Default>(
+    graph: &Path,
+    method: &str,
+    params: Value,
+) -> Reply<T> {
     let slot = reply_cache::Slot::open(graph, method, &params);
-    if let Some(hit) = slot.as_ref().and_then(|s| s.load(reply_cache::now_ms())) {
-        return Ok(hit);
+    let hit = slot.as_ref().and_then(|s| s.load(reply_cache::now_ms()));
+    if let Some(reply) = hit.and_then(|body| open_reply(&body, "").ok()) {
+        return Ok(reply);
     }
-    let reply = exec_call(graph, method, params)?;
+    let body = exec_call(graph, method, params)?;
+    let reply = open_reply(&body, EXEC_NOT_JSON)?;
     if let Some(slot) = slot {
-        slot.store(&reply, reply_cache::now_ms());
+        slot.store(&body, reply_cache::now_ms());
     }
     Ok(reply)
 }
@@ -448,6 +484,13 @@ mod reply_cache {
         None
     }
 
+    /// The first line of an entry: what the reply after it is good for.
+    #[derive(Serialize, Deserialize)]
+    struct Header {
+        version: i64,
+        stored_ms: u64,
+    }
+
     pub(super) struct Slot {
         path: PathBuf,
         version: i64,
@@ -479,20 +522,22 @@ mod reply_cache {
             })
         }
 
-        pub(super) fn load(&self, now: u64) -> Option<Value> {
-            #[derive(Deserialize)]
-            struct Entry {
-                version: i64,
-                stored_ms: u64,
-                reply: Value,
+        /// The filed reply envelope, while its header still holds.
+        pub(super) fn load(&self, now: u64) -> Option<Vec<u8>> {
+            let mut entry = std::fs::read(&self.path).ok()?;
+            let end = entry.iter().position(|b| *b == b'\n')?;
+            let header: Header = serde_json::from_slice(entry.get(..end)?).ok()?;
+            let fresh = now.saturating_sub(header.stored_ms) < TTL_MS;
+            if !fresh || header.version != self.version {
+                return None;
             }
-            let entry: Entry = serde_json::from_slice(&std::fs::read(&self.path).ok()?).ok()?;
-            let fresh = now.saturating_sub(entry.stored_ms) < TTL_MS;
-            (fresh && entry.version == self.version).then_some(entry.reply)
+            entry.drain(..=end);
+            Some(entry)
         }
 
-        /// Best effort: a failed write only costs the next call its hit.
-        pub(super) fn store(&self, reply: &Value, now: u64) {
+        /// File a reply envelope as it arrived, behind one header line. Best
+        /// effort: a failed write only costs the next call its hit.
+        pub(super) fn store(&self, reply: &[u8], now: u64) {
             let Some(dir) = self.path.parent() else {
                 return;
             };
@@ -511,13 +556,21 @@ mod reply_cache {
                     std::fs::remove_file(old.path()).ok();
                 }
             }
-            let body = json!({"version": self.version, "stored_ms": now, "reply": reply});
+            let header = Header {
+                version: self.version,
+                stored_ms: now,
+            };
+            let Ok(mut head) = serde_json::to_vec(&header) else {
+                return;
+            };
+            head.push(b'\n');
             let tmp = self
                 .path
                 .with_extension(format!("{}.tmp", std::process::id()));
-            if std::fs::write(&tmp, body.to_string()).is_ok()
-                && std::fs::rename(&tmp, &self.path).is_err()
-            {
+            let written = std::fs::File::create(&tmp)
+                .and_then(|mut file| file.write_all(&head).and_then(|()| file.write_all(reply)))
+                .and_then(|()| std::fs::rename(&tmp, &self.path));
+            if written.is_err() {
                 std::fs::remove_file(&tmp).ok();
             }
         }
@@ -687,9 +740,9 @@ pub fn end_mission(graph: &Path, node_id: &str) -> Result<String, StoreClientErr
 #[serde(default)]
 struct ApiReply {
     node: Value,
-    nodes: Value,
+    nodes: Rows,
     page_info: Value,
-    rows: Value,
+    rows: Rows,
     version: Value,
     ids: Value,
     underway: Value,
@@ -705,12 +758,6 @@ struct BoardWire {
     ids: Value,
     underway: Value,
     effective_priority: Value,
-}
-
-impl ApiReply {
-    fn of(reply: Value) -> ApiReply {
-        ApiReply::deserialize(reply).unwrap_or_default()
-    }
 }
 
 /// The strings of a JSON array, others dropped.
@@ -738,7 +785,7 @@ pub struct NodeConnection {
 
 /// One node by id, or None when the store holds no such row.
 pub fn node(graph: &Path, id: &str) -> Result<Option<NodeRow>, StoreClientError> {
-    let reply = ApiReply::of(call(graph, "api", json!({ "op": "node", "id": id }))?);
+    let reply: ApiReply = call_as(graph, "api", json!({ "op": "node", "id": id }))?;
     Ok(match reply.node {
         Value::Object(m) => Some(NodeRow::from(m)),
         _ => None,
@@ -772,11 +819,8 @@ pub fn nodes(
     if let Some(fields) = fields {
         params["fields"] = json!(fields);
     }
-    let reply = ApiReply::of(call(graph, "api", params)?);
-    let nodes = match reply.nodes {
-        Value::Array(nodes) => crate::node_row::rows_from_values(nodes),
-        _ => Vec::new(),
-    };
+    let reply: ApiReply = call_as(graph, "api", params)?;
+    let nodes = reply.nodes.0;
     let page_info = match reply.page_info {
         Value::Null => json!({}),
         info => info,
@@ -801,10 +845,8 @@ pub fn rows(
     if let Some(fields) = fields {
         params["fields"] = json!(fields);
     }
-    Ok(match ApiReply::of(call(graph, "api", params)?).rows {
-        Value::Array(rows) => crate::node_row::rows_from_values(rows),
-        _ => Vec::new(),
-    })
+    let reply: ApiReply = call_as(graph, "api", params)?;
+    Ok(reply.rows.0)
 }
 
 /// The store's mutation counter: one bump per write, legacy writers
@@ -815,7 +857,7 @@ pub fn version(graph: &Path) -> Result<i64, StoreClientError> {
     if let Some(version) = reply_cache::read_version(&graph.with_extension("db")) {
         return Ok(version);
     }
-    let reply = ApiReply::of(call(graph, "api", json!({ "op": "version" }))?);
+    let reply: ApiReply = call_as(graph, "api", json!({ "op": "version" }))?;
     reply
         .version
         .as_i64()
@@ -861,37 +903,74 @@ pub fn board_facts(
     if let Some(e) = entries {
         params["entries"] = json!(e);
     }
-    let reply = ApiReply::of(call(graph, "ready", params)?);
+    let reply: ApiReply = call_as(graph, "ready", params)?;
     facts_of(&reply.ids, &reply.underway, &reply.effective_priority).ok_or_else(|| {
         StoreClientError::Protocol(
-            "the store keeper predates the board mode; run fno doctor update".into(),
+            "the store keeper predates the board mode; run fno update".into(),
         )
     })
 }
 
 /// Every row plus the board facts over those same rows, in one store call:
-/// the keeper loads the graph once instead of once per answer. The facts are
-/// `None` when the keeper predates the `board_claimed` option, and the caller
-/// then asks [`board_facts`] the old way.
+/// the keeper loads the graph once instead of once per answer. The call names
+/// the keys [`NodeRow`] types, so the store ships no field this crate cannot
+/// read by name. The facts are `None` when the keeper predates the
+/// `board_claimed` option, and the caller then asks [`board_facts`] the old way.
 pub fn rows_with_board(
     graph: &Path,
     claimed: &[String],
 ) -> Result<(Vec<NodeRow>, Option<BoardFacts>), StoreClientError> {
-    let reply = ApiReply::of(call(
+    let reply: ApiReply = call_as(
         graph,
         "api",
-        json!({"op": "rows", "board_claimed": claimed}),
-    )?);
+        json!({"op": "rows", "board_claimed": claimed, "fields": NodeRow::KEYS}),
+    )?;
     let board = facts_of(
         &reply.board.ids,
         &reply.board.underway,
         &reply.board.effective_priority,
     );
-    let rows = match reply.rows {
-        Value::Array(rows) => crate::node_row::rows_from_values(rows),
-        _ => Vec::new(),
-    };
-    Ok((rows, board))
+    Ok((reply.rows.0, board))
+}
+
+/// What the classifier's flow aggregate reads off a node
+/// (`scoreboard::flow` and `scoreboard::classify_node` in fno-agent). A whole
+/// row is thirty times this size.
+#[derive(Serialize)]
+struct FlowNode<'a> {
+    id: Option<&'a str>,
+    status: Option<&'a Status>,
+    created_at: Option<&'a str>,
+    completed_at: Option<&'a str>,
+    pr_number: Option<u64>,
+    merge_status: Option<&'a str>,
+    /// Left out when unset: the open-PR count asks whether the key is there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merged_at: Option<&'a str>,
+}
+
+impl<'a> From<&'a NodeRow> for FlowNode<'a> {
+    fn from(row: &'a NodeRow) -> Self {
+        Self {
+            id: row.id(),
+            status: row.status.as_ref(),
+            created_at: row.created_at.as_deref(),
+            completed_at: row.completed_at.as_deref(),
+            pr_number: row.pr_number,
+            merge_status: row.merge_status.as_deref(),
+            merged_at: row.merged_at.as_deref(),
+        }
+    }
+}
+
+/// What the flow aggregate reads off a run row, each value as stored.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct FlowRun {
+    graph_node_id: Value,
+    termination_reason: Value,
+    completed: Value,
+    pr_number: Value,
 }
 
 /// The one delivery classifier's `flow` aggregate over the graph rows and
@@ -902,12 +981,17 @@ pub fn flow(
     entries: &[NodeRow],
     ledger: &[Value],
 ) -> Result<Value, StoreClientError> {
-    let reply = call(
+    let nodes: Vec<FlowNode> = entries.iter().map(FlowNode::from).collect();
+    let runs: Vec<FlowRun> = ledger
+        .iter()
+        .filter_map(|run| FlowRun::deserialize(run).ok())
+        .collect();
+    let reply: ApiReply = call_as(
         graph,
         "scoreboard_classify",
-        json!({"entries": entries, "rows": ledger}),
+        json!({"entries": nodes, "rows": runs}),
     )?;
-    ApiReply::of(reply)
+    reply
         .flow
         .ok_or_else(|| StoreClientError::Protocol("the store classifier returned no flow".into()))
 }
@@ -919,15 +1003,39 @@ mod tests {
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-    /// A stub lane image: swallows stdin, answers a fixed reply envelope.
+    /// A stub lane image: files stdin at `<script>.in`, answers a fixed reply
+    /// envelope.
     /// Enough to prove the dead-socket route execs instead of spawning a
     /// resident keeper; the lane's serving half is proven in graph_keeper's
     /// own suite.
+    ///
+    /// A child /bin/sh writes the bytes, never this process: a write fd held
+    /// here is copied into any sibling test thread's fork, and the exec then
+    /// fails with ETXTBSY until that child execs.
     fn stub_worker(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::io::Write;
         let script = dir.join(name);
-        std::fs::write(&script, format!("#!/bin/sh\ncat >/dev/null\n{body}\n")).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut child = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"cat > "$1.tmp.$$" && chmod 755 "$1.tmp.$$" && mv -f "$1.tmp.$$" "$1""#,
+                "sh",
+            ])
+            .arg(&script)
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("#!/bin/sh\ncat >\"$0.in\"\n{body}\n").as_bytes());
+        assert!(
+            child.wait().unwrap().success(),
+            "could not write {}",
+            script.display()
+        );
         script
     }
 
@@ -962,7 +1070,7 @@ mod tests {
     fn a_refusal_keeps_the_keeper_kind_and_message() {
         let refusal = |kind: &str, message: &str| {
             let body = json!({"id": 1, "ok": false, "error": {"kind": kind, "message": message}});
-            open_reply(body.to_string().as_bytes(), "")
+            open_reply::<Value>(body.to_string().as_bytes(), "")
         };
         assert_eq!(
             refusal("conflict", "the graph moved under you"),
@@ -981,14 +1089,59 @@ mod tests {
             }
         ));
         assert_eq!(
-            open_reply(br#"{"ok":false}"#, "").unwrap_err().to_string(),
+            open_reply::<Value>(br#"{"ok":false}"#, "")
+                .unwrap_err()
+                .to_string(),
             "store refused"
         );
         assert!(matches!(
-            open_reply(b"not json", "x: "),
+            open_reply::<Value>(b"not json", "x: "),
             Err(StoreClientError::Protocol(m)) if m.starts_with("x: ")
         ));
     }
+    /// The classifier gets the fields its flow reads and nothing else: a
+    /// whole-graph request carried 46 MB of prose for a 1 KB answer.
+    #[test]
+    fn the_flow_request_carries_only_what_the_flow_reads() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("fno-flow-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let worker = stub_worker(
+            &dir,
+            "worker-flow",
+            "printf '{\"ok\":true,\"result\":{\"by_node\":{},\"flow\":{\"available\":true}}}\n'",
+        );
+        std::env::set_var("FNO_AGENT_WORKER", &worker);
+        let stamp = "2026-10-01T00:00:00Z";
+        let rows = crate::node_row::rows_from_values(vec![
+            json!({"id": "x-1", "status": "in_review", "created_at": stamp, "pr_number": 7,
+                   "details": "long prose", "unknown_key": 1}),
+            json!({"id": "x-2", "status": "done", "merged_at": stamp, "merge_status": "merged"}),
+        ]);
+        let run = json!({"graph_node_id": "x-1", "termination_reason": "DonePRGreen",
+                         "completed": stamp, "pr_number": 7, "cost_usd": 2.5, "model": "m"});
+        let answer = flow(&dir.join("graph.json"), &rows, &[run]).unwrap();
+        assert_eq!(answer, json!({"available": true}));
+        let sent = std::fs::read(dir.join("worker-flow.in")).unwrap();
+        let sent: Value = serde_json::from_slice(&sent).unwrap();
+        assert_eq!(
+            sent.pointer("/params"),
+            Some(&json!({
+                "entries": [
+                    {"id": "x-1", "status": "in_review", "created_at": stamp,
+                     "completed_at": null, "pr_number": 7, "merge_status": null},
+                    {"id": "x-2", "status": "done", "created_at": null, "completed_at": null,
+                     "pr_number": null, "merge_status": "merged", "merged_at": stamp},
+                ],
+                "rows": [{"graph_node_id": "x-1", "termination_reason": "DonePRGreen",
+                          "completed": stamp, "pr_number": 7}],
+            }))
+        );
+        std::env::remove_var("FNO_AGENT_WORKER");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A matching write counter serves the reply from disk with no child; a
     /// bump, an aged entry, or a write method each go back to the worker.
     #[cfg(feature = "app")]
@@ -1056,8 +1209,9 @@ mod tests {
                 "printf '{\"ok\":true,\"result\":{\"backend\":\"sqlite\",\"version\":\"v1\"}}\n'",
             ),
         );
-        let reply =
+        let body =
             exec_call_within(&graph, "export_status", json!({}), Duration::from_secs(1)).unwrap();
+        let reply: Value = open_reply(&body, "").unwrap();
         assert_eq!(reply["backend"], json!("sqlite"));
         std::env::set_var(
             "FNO_AGENT_WORKER",

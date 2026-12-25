@@ -47,15 +47,43 @@ const MAX_FILES_PER_NODE: usize = 200;
 /// (`coverage-audit-20260908/REPORT.md`); deeper nesting is not a report home.
 const MAX_DEPTH: usize = 3;
 
+/// What a verdict read answers: the rows, or why they could not be read.
+pub(crate) type VerdictRows = Result<Vec<Value>, String>;
+
+/// One verdict read shared by every node a sweep judges. A read costs the
+/// whole graph, so it runs on the first node that needs it and never again.
+pub(crate) struct SharedVerdicts<'a> {
+    read: &'a dyn Fn() -> VerdictRows,
+    rows: std::cell::OnceCell<VerdictRows>,
+}
+
+impl<'a> SharedVerdicts<'a> {
+    pub(crate) fn new(read: &'a dyn Fn() -> VerdictRows) -> Self {
+        Self {
+            read,
+            rows: std::cell::OnceCell::new(),
+        }
+    }
+
+    pub(crate) fn rows(&self) -> &VerdictRows {
+        self.rows.get_or_init(self.read)
+    }
+}
+
 /// The verdict rows the promise gate reads, assembled the same way the command
 /// assembles them (graph rows + readiness overlay + rulings + journal), so
 /// the gate and the operator surface can never disagree about what is open.
-pub(crate) fn prove_it_verdict_rows() -> Result<Vec<Value>, String> {
+pub(crate) fn prove_it_verdict_rows() -> VerdictRows {
     let graph_path = default_graph_path();
     let mut entries = graph_store::read_rows(&graph_path).map_err(|e| e.to_string())?;
     graph_store::apply_readiness_overlay(&mut entries);
+    Ok(verdict_rows_of(&graph_path, &entries))
+}
+
+/// The same rows over a graph read the caller already holds.
+pub(crate) fn verdict_rows_of(graph_path: &Path, entries: &[Value]) -> Vec<Value> {
     let journal_bodies: HashMap<String, Vec<String>> =
-        match crate::backlog::note_history::read(&graph_path, None, 0, usize::MAX) {
+        match crate::backlog::note_history::read(graph_path, None, 0, usize::MAX) {
             Ok((records, _)) => {
                 let mut map: HashMap<String, Vec<String>> = HashMap::new();
                 for rec in records {
@@ -75,12 +103,7 @@ pub(crate) fn prove_it_verdict_rows() -> Result<Vec<Value>, String> {
         };
     let mut unreadable: Vec<Value> = Vec::new();
     let rulings = load_rulings();
-    Ok(build_rows(
-        &entries,
-        &mut unreadable,
-        &rulings,
-        &journal_bodies,
-    ))
+    build_rows(entries, &mut unreadable, &rulings, &journal_bodies)
 }
 
 pub fn run_prove_it_verdicts(args: &[String]) -> i32 {

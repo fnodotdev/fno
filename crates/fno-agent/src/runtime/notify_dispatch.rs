@@ -2,8 +2,7 @@
 //! in this crate. The daemon's operator notices run the decision table
 //! in-process (operator_notice is the caller), and `crates/fno` compiles the
 //! generated copy behind the same names, so the front door's `fno inbox
-//! notify` and the deprecated `fno notify` move answer from one
-//! implementation (the deleted Python leg `cli/src/fno/notify/_impl.py`'s
+//! notify` answers from one implementation (the deleted Python leg `cli/src/fno/notify/_impl.py`'s
 //! tables). build.rs `sync_notify_dispatch` generates the copy; the marked
 //! `// @fno-copy:` regions carry the two crate-bound channels, everything
 //! else is shared text.
@@ -16,9 +15,6 @@
 //! the mux and the toast but keeps the channel verdict honest - a host whose
 //! tool is present still answers delivered with the toast suppressed, exactly
 //! as the Python half of the rule did.
-//!
-//! The top-level `fno notify` spelling stays a deprecated move: it prints the
-//! one stderr line and dispatches here as `inbox notify`.
 //!
 //! The journal row commits through [`crate::event_store`] (the owner), the
 //! toast stays a best-effort `osascript`/`notify-send` child, and the two
@@ -35,10 +31,6 @@ use std::time::Duration;
 
 /// The Python `_impl._NO_TOOL_MSG`, byte for byte.
 const NO_TOOL_MSG: &str = "fno inbox notify: no OS notification tool available (need osascript on macOS or notify-send on Linux); notification not sent.";
-
-/// The deprecated root spelling's move line (the Python move table's text,
-/// byte for byte). `pub` so the parity test pins it against the golden.
-pub const DEPRECATED_MOVE_LINE: &str = "fno notify is now fno inbox notify";
 
 /// The Python `events.NOTICE_CAP`: one field of the journal row.
 const NOTICE_CAP: usize = 2000;
@@ -57,16 +49,6 @@ pub fn classify_inbox_notify(args: &[OsString]) -> Option<Vec<OsString>> {
         return None;
     }
     Some(args[2..].to_vec())
-}
-
-/// `["notify", ...rest]` is the deprecated root spelling: same body, one
-/// stderr line first. The Python move table carried this spelling; the front
-/// door owns it now.
-pub fn classify_root_notify(args: &[OsString]) -> Option<Vec<OsString>> {
-    if args.first()?.to_str()? != "notify" {
-        return None;
-    }
-    Some(args[1..].to_vec())
 }
 
 /// Parse and run one notify dispatch; returns the exit code.
@@ -146,7 +128,9 @@ fn usage_error(detail: &str, _flag: &str) -> i32 {
 
 fn print_help() {
     print!(
-        "Send an OS notification.\n\
+        "Usage: fno inbox notify [OPTIONS] <title> <message>\n\
+         \n\
+         Send an OS notification.\n\
          \n\
          Dispatches to the attached mux clients first, then the OS toast \
          (macOS osascript, Linux notify-send), then the status-sink lane. \
@@ -465,6 +449,9 @@ fn run_bounded(command: &mut Command) -> bool {
     let Ok(mut child) = command.spawn() else {
         return false;
     };
+    // @fno-copy:begin launch_accounting
+    crate::runtime::arm_pass::note_launch();
+    // @fno-copy:end launch_accounting
     let deadline = std::time::Instant::now() + TOAST_TIMEOUT;
     loop {
         match child.try_wait() {

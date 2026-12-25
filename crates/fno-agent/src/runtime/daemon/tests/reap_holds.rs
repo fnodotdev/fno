@@ -266,3 +266,102 @@ fn ac1_hp_open_pr_keep_survives_a_terminal_state_through_the_sweep() {
 // ── a row that resolved no node releases on its own done report ─────────
 
 // ── the receipt names a registry it cannot write ────────────────────────
+
+/// The 8769f4a8 shape: a worker with an open execute row on a blocked node
+/// whose record names no PR, a think row behind it, a prose tail, no keep
+/// mark, quiet past the planning window. The PR on its branch keeps it, an
+/// unread branch read keeps it, and with no PR it waits the worker's window,
+/// never the planner's.
+#[test]
+fn a_worker_on_an_unrecorded_pr_keeps_through_the_sweep() {
+    let sid = "dddd8888-1111-2222-3333-444444444444";
+    let graph = |branch: Option<Option<u64>>| {
+        Some(GraphRead {
+            index: HashMap::from([(
+                sid.to_string(),
+                vec![("x-node".to_string(), "blocked".to_string())],
+            )]),
+            work_index: HashMap::from([(
+                sid.to_string(),
+                vec![("x-node".to_string(), "blocked".to_string())],
+            )]),
+            open_do: HashMap::from([(sid.to_string(), vec!["x-node".to_string()])]),
+            phases: HashMap::from([(
+                sid.to_string(),
+                vec!["think".to_string(), "execute".to_string()],
+            )]),
+            statuses: HashMap::from([("x-node".to_string(), "blocked".to_string())]),
+            pr_state: HashMap::from([("x-node".to_string(), (None, 0, 0))]),
+            pr_number: HashMap::from([("x-node".to_string(), None)]),
+            do_nodes: HashMap::from([(
+                sid.to_string(),
+                std::collections::HashSet::from(["x-node".to_string()]),
+            )]),
+            branch_prs: HashMap::from([("/tmp".to_string(), branch)]),
+            ..Default::default()
+        })
+    };
+    let sweep = |branch: Option<Option<u64>>, age: i64| {
+        let home = tmp_home("gc-branch-pr");
+        let emitter = EventEmitter::new(home.events_jsonl(), "daemon");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("worker.jsonl");
+        std::fs::write(
+            &path,
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"PR 1723 stays held until the lead mails the tag."}]}}"#.to_string() + "\n",
+        )
+        .unwrap();
+        let mtime = std::time::SystemTime::now() - std::time::Duration::from_secs(age as u64);
+        std::fs::File::options()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        state::update_registry(&home.registry_json(), |r| {
+            r.entries.push(claude_worker_row("t-worker", "dddd8888"));
+        })
+        .unwrap();
+        let agents = crate::claude_roster::ClaudeAgentsSnapshot::known(vec![
+            crate::claude_roster::ClaudeAgentRow::new("dddd8888", Some("done")),
+        ]);
+        let summary = evidence_sweep(
+            &home,
+            &emitter,
+            900,
+            true,
+            graph(branch),
+            &|_| Some(vec![path.clone()]),
+            agents,
+            &|_| true,
+        );
+        std::fs::remove_dir_all(home.root()).ok();
+        summary
+    };
+
+    let open = sweep(Some(Some(1723)), 6885);
+    assert_eq!(
+        open.kept_open_pr,
+        vec![("dddd8888".to_string(), "x-node".to_string())],
+        "{open:?}"
+    );
+    assert_eq!(find_hold(&open, "dddd8888").detail, "x-node #1723");
+    assert!(open.retired.is_empty(), "{open:?}");
+
+    let unread = sweep(None, 6885);
+    assert!(
+        unread
+            .kept_other
+            .iter()
+            .any(|(id, why)| id == "dddd8888" && why.starts_with("open pr unread")),
+        "{unread:?}"
+    );
+    assert!(unread.retired.is_empty(), "{unread:?}");
+
+    let none = sweep(Some(None), 2000);
+    assert!(
+        none.kept_active.iter().any(|(id, _)| id == "dddd8888"),
+        "{none:?}"
+    );
+    assert!(none.retired.is_empty(), "{none:?}");
+}

@@ -929,7 +929,7 @@ fn drain_parked_once(session_id: &str) -> DrainPoll {
             return DrainPoll::Stalled;
         };
         let mut cmd = Command::new(crate::scrape::fno_bin());
-        cmd.args(["agents", "mail", "send", session_id, &payload, "--raw"]);
+        cmd.args(["mail", "send", session_id, &payload, "--raw"]);
         match cmd.status() {
             Ok(status) if status.success() => {
                 let _ = std::fs::remove_file(&file);

@@ -128,8 +128,8 @@ pub struct IntakeRequest {
     #[serde(default)]
     pub index_path: Option<PathBuf>,
     /// The project journal (`paths.project_log("events.jsonl")`), same
-    /// authority rule as `index_path`. Falls back to the legacy
-    /// `<storage_root>/.fno/events.jsonl`.
+    /// authority rule as `index_path`. Falls back to the project journal of
+    /// `storage_root`.
     #[serde(default)]
     pub journal_path: Option<PathBuf>,
     /// The user's stated name, interpolated into the law-refusal line.
@@ -364,30 +364,125 @@ fn is_reversible_word(word: &str) -> bool {
 /// A node whose `dispatch_hold` the user set: only the user's ruling lifts
 /// it, so a gate-override question about it is the user's to answer.
 pub(crate) fn holds_set_by_user(node: &str, graph: &Path) -> bool {
+    node_hold(node, graph).is_some_and(|hold| hold.set_by.eq_ignore_ascii_case("user"))
+}
+
+/// A live `dispatch_hold`: the node that carries it, and its words.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(crate) struct NodeHold {
+    outcome: String,
+    pub owner: String,
+    pub reason: String,
+    pub release_when: String,
+    pub review_on: String,
+    pub set_by: String,
+}
+
+impl NodeHold {
+    /// The key of the card about this hold. It has no id of its own, so its
+    /// words stand in for one.
+    pub(crate) fn key(&self) -> String {
+        let words = [&*self.reason, &*self.release_when, &*self.review_on].join("|");
+        let digest = crate::gate::loopcheck::digest8(&words);
+        format!("hold-{}-{digest}", self.owner)
+    }
+}
+
+/// Whether the user's hold that `key` names still stands on its node. `None`
+/// when the graph does not answer.
+pub(crate) fn node_hold_stands(key: &str, graph: &Path) -> Option<bool> {
+    let (owner, _) = key.strip_prefix("hold-")?.rsplit_once('-')?;
+    let hold = read_node_hold(owner, graph)?;
+    match hold.outcome.as_str() {
+        "absent" => Some(false),
+        "held" => Some(hold.key() == key && hold.set_by.eq_ignore_ascii_case("user")),
+        _ => None,
+    }
+}
+
+/// The live hold over `node`, its own or an ancestor's, when it names a setter.
+pub(crate) fn node_hold(node: &str, graph: &Path) -> Option<NodeHold> {
+    read_node_hold(node, graph).filter(|hold| !hold.set_by.is_empty())
+}
+
+fn read_node_hold(node: &str, graph: &Path) -> Option<NodeHold> {
     let raw = crate::gate::merge_hold::run(
         "hold-verdict",
         &json!({"node": node, "graph": graph.display().to_string()}),
     );
-    #[derive(Deserialize, Default)]
-    #[serde(default)]
-    struct Verdict {
-        set_by: String,
-    }
-    serde_json::from_str::<Verdict>(&raw).is_ok_and(|v| v.set_by.eq_ignore_ascii_case("user"))
+    serde_json::from_str(&raw).ok()
 }
 
-/// A question that would clear a visual-approval hold: the gate's own
-/// subject (`visual approval PR <n> at <head>`), or a title that names a PR
-/// and the visual hold, the shape a lead writes by hand.
+/// Explicit visual holds and PR questions asking the user to judge a look.
 fn asks_visual_approval(subject: Option<&str>, title: &str) -> bool {
     if subject.is_some_and(|s| s.trim().to_ascii_lowercase().starts_with("visual approval")) {
         return true;
     }
     let t = title.to_ascii_lowercase();
-    let visual = ["visual hold", "visual approval", "visual-approval"]
+    if asks_about_words(&t) {
+        return false;
+    }
+    let visual = [
+        "visual hold",
+        "visual approval",
+        "visual-approval",
+        "look right",
+        "looks right",
+        "look good",
+        "looks good",
+        "appearance",
+        "layout",
+        "screenshot",
+    ]
+    .iter()
+    .any(|w| t.contains(w));
+    (visual || (t.starts_with("how ") && t.contains("look"))) && names_a_pr(&t)
+}
+
+fn asks_about_words(title: &str) -> bool {
+    let words: Vec<_> = title.split(|c: char| !c.is_alphanumeric()).collect();
+    ["wording", "name", "names", "call"]
         .iter()
-        .any(|w| t.contains(w));
-    visual && names_a_pr(&t)
+        .any(|word| words.contains(word))
+        && !["layout", "color", "font", "appearance", "screenshot"]
+            .iter()
+            .any(|word| words.contains(word))
+}
+
+fn node_pr_touches_paint(req: &IntakeRequest) -> bool {
+    #[derive(Deserialize)]
+    struct Node {
+        pr_number: Option<u64>,
+        cwd: Option<PathBuf>,
+    }
+    let Some(node) = req.node.as_deref() else {
+        return false;
+    };
+    let cwd = req.cwd.as_deref().map(Path::new).unwrap_or(Path::new("."));
+    let row = crate::graph_store::read_one(&crate::graph_get::graph_path_for(cwd), node)
+        .ok()
+        .flatten();
+    let Some(node) = row.and_then(|row| serde_json::from_value::<Node>(row).ok()) else {
+        return false;
+    };
+    let Some(pr) = node.pr_number else {
+        return false;
+    };
+    let cwd = node.cwd.as_deref().unwrap_or(cwd);
+    let probes = crate::merge_gates::ScopedReads::for_checkout(cwd);
+    let Ok(facts) = probes.info(cwd, Some(pr)) else {
+        return false;
+    };
+    if !facts.state.eq_ignore_ascii_case("open") {
+        return false;
+    }
+    let paths = crate::agents_config::visual_paint_paths(cwd);
+    crate::merge_gates::pr_file_paths(&probes, cwd, pr).is_some_and(|files| {
+        files
+            .iter()
+            .any(|file| crate::merge_gates::path_matches_paint(file, &paths))
+    })
 }
 
 /// A word-start `pr`, an optional `#`/space run, then a digit.
@@ -544,7 +639,7 @@ fn run_append(req: &IntakeRequest) -> IntakeAnswer {
     let journal_path = req
         .journal_path
         .clone()
-        .unwrap_or_else(|| req.storage_root.join(".fno").join("events.jsonl"));
+        .unwrap_or_else(|| crate::paths::project_journal(&req.storage_root));
     let index = req
         .index_path
         .clone()
@@ -822,8 +917,14 @@ with --question-file and --node together."
     if req.asker.as_deref().is_none_or(|a| a.trim().is_empty()) {
         missing_card.push("an asker (ask from a harness session)");
     }
+    // Only a lead sees a worker's blocker, and its raiser can hold no node.
+    let leads_only = crate::question_ladder::is_machine_blocker(
+        req.subject.as_deref(),
+        asked_class,
+        has_options,
+    );
     if is_pin {
-        if node.is_none() {
+        if node.is_none() && !leads_only {
             missing_card.push("--node");
         }
         if parsed.blocked_because.trim().is_empty() {
@@ -947,8 +1048,8 @@ choice starts>'.",
         let reversible = parsed.reversible.trim().eq_ignore_ascii_case("yes");
         if !user_only && (rules.asker_decides(class) || reversible) && !retraction_ask {
             let decide = match node {
-                Some(n) => format!("fno backlog decide {n} \"<ruling>\""),
-                None => "fno backlog decide <node> \"<ruling>\"".to_string(),
+                Some(n) => format!("fno inbox decide {n} \"<ruling>\""),
+                None => "fno inbox decide <node> \"<ruling>\"".to_string(),
             };
             answer.lines.push(format!(
                 "outstanding: refused: this question is yours to rule. Decide door \
@@ -974,10 +1075,11 @@ with why_user: <class> in the question file.",
         answer.exit_code = 2;
         return answer;
     }
-    let visual = asks_visual_approval(
-        req.subject.as_deref(),
-        &title_of(&req.question, &parsed.title),
-    );
+    let title = title_of(&req.question, &parsed.title).to_ascii_lowercase();
+    let visual = asks_visual_approval(req.subject.as_deref(), &title)
+        || (parsed.class.trim() == "taste"
+            && !asks_about_words(&title)
+            && node_pr_touches_paint(req));
     if visual
         && !req.images.is_empty()
         && req
@@ -996,11 +1098,9 @@ capture from a real terminal (Ghostty, kitty or WezTerm) with --image."
         return answer;
     }
     if req.images.is_empty() && visual {
-        answer.lines.push(
-            "outstanding: refused: a visual-approval question carries the screens the user \
-judges. Pass each screenshot with --image <path>; the page embeds them under ## Screens."
-                .to_string(),
-        );
+        answer
+            .lines
+            .push("outstanding: refused: attach screenshots with --image <path>.".to_string());
         answer.refusal = Some("screens".to_string());
         answer.exit_code = 2;
         return answer;
@@ -1068,9 +1168,10 @@ the alternative path, and the cost of each side under ## Evidence, ## Options an
         }
     }
     let mut amend: Option<(String, Value)> = None;
-    if let (Some(s), Some(n)) = (subject.as_deref(), node) {
+    if let Some(s) = subject.as_deref().filter(|_| node.is_some() || leads_only) {
+        let n = node.unwrap_or("none");
         let dup = open.iter().find(|row| {
-            row.subject.as_deref().map(str::trim) == Some(s) && row.node.as_deref() == Some(n)
+            row.subject.as_deref().map(str::trim) == Some(s) && row.node.as_deref() == node
         });
         if let Some(row) = dup {
             let same_asker = match (req.session_id.as_deref(), row.session_id.as_deref()) {
@@ -1144,7 +1245,7 @@ outcome; do not ask {who}. Read the record: fno inbox outstanding list."
     let journal_path = req
         .journal_path
         .clone()
-        .unwrap_or_else(|| req.storage_root.join(".fno").join("events.jsonl"));
+        .unwrap_or_else(|| crate::paths::project_journal(&req.storage_root));
     let mut route_span_id: Option<String> = None;
     let mut pending_route: Option<(Trace, Map<String, Value>)> = None;
     if let Some(ask_ref) = parsed
@@ -1244,7 +1345,8 @@ outcome; do not ask {who}. Read the record: fno inbox outstanding list."
         data.insert("node".into(), json!(n));
     }
     // A rung row that lacks the card fields would read not-ready once its
-    // lease ran out and never reach the board, so it skips the ladder.
+    // lease ran out and never reach the board, so it skips the ladder. A
+    // machine blocker never reaches the board, so it needs none of them.
     if let Some(rung) = &req.rung {
         let missing: Vec<&str> = [
             ("class", &parsed.class),
@@ -1256,7 +1358,7 @@ outcome; do not ask {who}. Read the record: fno inbox outstanding list."
         .filter(|(_, v)| v.trim().is_empty())
         .map(|(k, _)| k)
         .collect();
-        if missing.is_empty() {
+        if missing.is_empty() || leads_only {
             data.insert("rung".into(), rung.clone());
             answer.rung = Some(rung.clone());
         } else {
@@ -1422,6 +1524,7 @@ outcome; do not ask {who}. Read the record: fno inbox outstanding list."
         .map(str::to_string);
     let (recipient_session, recipient_kind) = match &holder {
         Some(h) => (Some(h.clone()), Some("lead")),
+        None if leads_only => (None, Some("lead")),
         None => (None, Some("user")),
     };
     // On amend with no fresh answers_ask pointer, the original route parent

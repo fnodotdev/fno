@@ -5,7 +5,7 @@
 //! Missing, Failed or Unknown, and name the executable repair command for
 //! each. The probes (`<bin> version --json`, the installed-rev marker) are
 //! instruments the update runs; the classification lives here so
-//! `fno doctor update` and `fno doctor` cannot fork it. A no-op success or an
+//! `fno update` and `fno doctor` cannot fork it. A no-op success or an
 //! attempted build is never convergence: only a post-effect probe matching
 //! the expected revision proves a component.
 
@@ -16,7 +16,7 @@ use std::time::Duration;
 
 pub const MUX_FRONT_DOOR: &str = "fno";
 pub const AGENTS_CLIENT: &str = "fno-agent";
-/// The desktop app. `fno doctor update` never installs it, so only doctor
+/// The desktop app. `fno update` never installs it, so only doctor
 /// asks for its row (`--include-app`), and only when the binary is present.
 pub const DESKTOP_APP: &str = "fno-app";
 
@@ -160,11 +160,11 @@ fn repair_command(component: &str, req: &VerdictRequest) -> Option<String> {
     match component {
         MUX_FRONT_DOOR => Some(match &req.crates_mux_dir {
             Some(dir) => format!("cargo install --path {} --bins", shell_quote(dir)),
-            None => "fno doctor update --rust".to_string(),
+            None => "fno update --rust".to_string(),
         }),
         AGENTS_CLIENT => Some(match &req.crates_agents_dir {
             Some(dir) => format!("cargo install --path {} --bins", shell_quote(dir)),
-            None => "fno doctor update --rust".to_string(),
+            None => "fno update --rust".to_string(),
         }),
         DESKTOP_APP => Some(format!(
             "cargo install --path {} --bins",
@@ -330,15 +330,8 @@ fn rev_is_descendant(expected: &str, observed: &str, repo_dir: &Path) -> Option<
     if expected == observed || expected.is_empty() || observed.is_empty() {
         return None;
     }
-    let out = std::process::Command::new("git")
-        .args([
-            "-C",
-            repo_dir.to_str()?,
-            "merge-base",
-            "--is-ancestor",
-            expected,
-            observed,
-        ])
+    let out = fno_proto::git::git_at(repo_dir.to_str()?)
+        .args(["merge-base", "--is-ancestor", expected, observed])
         .output_bounded(LOCAL_SECS)
         .ok()?;
     match out.status.code() {

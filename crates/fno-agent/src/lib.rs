@@ -133,8 +133,8 @@ pub use eval::{
     lead_checkin_evals, lead_eval, memory_groups, muse, otel_ingest, otel_read, otlp_export,
     prove_it_verdicts, reader_cost, refusal_fold, refusal_rate, refusal_trend, research, retro,
     scoreboard, scoreboard_escalation, scoreboard_provider, session_cost, session_report,
-    skill_diff, skill_drift, skill_use, stability_report, test_census, tick_ledger, usage_events,
-    usage_report, wake_meter,
+    skill_diff, skill_drift, skill_use, stability_report, test_census, tick_ledger, token_totals,
+    usage_events, usage_report, wake_meter,
 };
 pub use gate::{
     acceptance_evidence, approvals, attest, authorized_merge, autonomy_policy, autonomy_status,
@@ -151,12 +151,13 @@ pub use gate::{
     pr_status_facts, pr_steward, pr_verify, pr_watch, pr_worktree, publish_review, quarantine,
     receipt_policy, release_notes, release_record, release_watch, review_capability, review_doors,
     review_findings, review_freshness, review_hold, review_invocation, review_level, review_policy,
-    review_summary, stop_now, stub_manifest, subagent_hold, surface_check, symptom_recheck,
-    target_blast, target_denominator, target_gates, target_init, target_orient, target_start,
-    test_changed, test_command, test_delta, test_env, test_hold, test_run, test_smoke,
-    test_smoke_discovery, test_smoke_registry, verify_advise, verify_evidence,
+    review_refusal, review_summary, stop_now, stub_manifest, subagent_hold, surface_check,
+    symptom_recheck, target_blast, target_denominator, target_gates, target_init, target_orient,
+    target_start, test_changed, test_command, test_delta, test_env, test_hold, test_run,
+    test_smoke, test_smoke_discovery, test_smoke_registry, trust_broker, trust_coverage,
+    trust_store, verify_advise, verify_evidence,
 };
-pub(crate) use gate::{build_marks, pr_idle, stacked_base_stamp};
+pub(crate) use gate::{build_marks, pr_idle, stacked_base_stamp, trust_copy, trust_objects};
 use gate::{cancel_sentinel, completion_output, merge_architect, test_run_journal, test_run_pins};
 /// How a permission question spells a command. Public for the mux page's test,
 /// which proves the page shows every character of it.
@@ -166,9 +167,9 @@ pub use runtime::{
     acp_stdio, agent_ref, agents_seam, agents_top, agy_hooks, agy_transcript, arm_repair,
     arm_watch, attach, attention, attention_arm, attention_chat, attention_file, attention_http,
     attention_reply, attention_route, battery_save, board_render_arm, burn_watch, cargo_build_dirs,
-    chats, claim_cli, claim_commands, claim_lanes_cli, claim_queue, claim_store, claims,
-    claims_root, claude_adopt, claude_attach, claude_drive, claude_records, claude_resume,
-    claude_roster, claude_sessions, claude_stream_entry, claude_supervisor,
+    cargo_build_owners, chats, claim_cli, claim_commands, claim_lanes_cli, claim_queue,
+    claim_store, claims, claims_root, claude_adopt, claude_attach, claude_drive, claude_records,
+    claude_resume, claude_roster, claude_sessions, claude_stream_entry, claude_supervisor,
     claude_transcript_paths, claude_vault, codex_converge, codex_fake_daemon, codex_inject,
     codex_store, codex_thread, codex_watch, compaction, consult, context_run, context_window,
     convert, cutover, daemon, daemon_memory, daemon_predecessor, discovered_sessions, disk_floor,
@@ -188,34 +189,34 @@ pub use runtime::{
     mail_envelope, mail_header, mail_hold, mail_ids, mail_inject, mail_notify_self, mail_paths,
     mail_receipt, mail_remote, mail_sent_core, mail_sent_env, mail_teach, mail_threads, manifest,
     manifest_lookup, mcp, native_adopt, notice_route, notify_dispatch, nudge, observer,
-    opencode_serve, opencode_transcript, opencode_turn, operator_notice, operator_turns,
-    operator_witness, org_board, org_fold, org_remote, org_rivals, orphan_reap, orphans, osc,
-    pane_claim, pane_identity, pane_keeper, pane_loop, pane_rebind, pane_relaunch, pane_stop, peek,
-    pending_session_row, pi_transcript, priority_band, process_owner, process_probe, project,
-    provenance, question_stamp, quiet_retire, readiness, reap_release, reap_render, receipt,
-    reclaim, recovery_sweep, reentry, register, registry_commands, registry_commit, registry_guard,
-    registry_json, registry_read, registry_store, remote_control_watch, removals, rename, reserve,
-    restart_run, resume_args, resume_gate, resume_pin, resume_receipt, resume_wake, rev_front,
-    revival_check, revive_proof, rm_receipt, rm_tombstone, roles, roster_reap, run_import,
-    run_outcome, run_state, scrape, scratch, screen, session_activity, session_backfill,
-    session_join, session_names_fold, session_start_bytes, session_truth, session_zombie, signal,
-    silence_sweep, slot_cutover, source_pin, stale_spaces, stalls, state, state_layout,
-    state_layout_sqlite, state_path, state_root_drift, status_fanout, status_render, status_sinks,
-    stream_worker, stuck_work, subscribe, succession_txn, supervisor, sync_canonical,
-    synthetic_tail, system_sender, task_context, team_alarm, team_identity, team_names, team_read,
-    team_reap, team_rescope, team_settle, team_spend, team_split, team_widen, terminal_stop,
-    territory, tool_activity, tracker, transcript_activity, transcript_resolve, transcript_turns,
-    truth_cli, truth_probe, update_journal, visual_log_reader, visual_screen, wait, wake_name,
-    wake_read, watch, watch_expiry, watchdog, whoami, worker_wake, worktree, worktree_reapable,
-    write_queue,
+    old_spelling, opencode_serve, opencode_transcript, opencode_turn, operator_notice,
+    operator_turns, operator_witness, org_board, org_fold, org_remote, org_rivals, orphan_reap,
+    orphans, osc, pane_claim, pane_identity, pane_keeper, pane_loop, pane_rebind, pane_relaunch,
+    pane_stop, peek, pending_session_row, pi_transcript, priority_band, process_owner,
+    process_probe, project, provenance, question_stamp, quiet_retire, readiness, reap_release,
+    reap_render, receipt, reclaim, recovery_sweep, reentry, register, registry_commands,
+    registry_commit, registry_guard, registry_json, registry_read, registry_store,
+    remote_control_watch, removals, rename, reserve, restart_run, resume_args, resume_gate,
+    resume_pin, resume_receipt, resume_wake, rev_front, revival_check, revive_proof, rm_receipt,
+    rm_tombstone, roles, roster_reap, run_import, run_outcome, run_state, scrape, scratch, screen,
+    session_activity, session_backfill, session_join, session_names_fold, session_start_bytes,
+    session_truth, session_zombie, signal, silence_sweep, slot_cutover, source_pin, stale_spaces,
+    stalls, state, state_layout, state_layout_sqlite, state_path, state_root_drift, status_fanout,
+    status_render, status_sinks, stream_worker, stuck_work, subscribe, succession_txn, supervisor,
+    sync_canonical, synthetic_tail, system_sender, task_context, team_alarm, team_identity,
+    team_names, team_read, team_reap, team_rescope, team_settle, team_spend, team_split,
+    team_widen, terminal_stop, territory, tool_activity, tracker, transcript_activity,
+    transcript_resolve, transcript_turns, truth_cli, truth_probe, update_journal,
+    visual_log_reader, visual_screen, wait, wake_name, wake_read, watch, watch_expiry, watchdog,
+    whoami, worker_wake, worktree, worktree_reapable, write_queue,
 };
 pub(crate) use runtime::{
     adopt_carry, adopt_identity, agents_event, attended, cargo_builds, cargo_orphans,
-    claude_restart_watch, codex_approval, fnod, fnod_tags, footprint_cache, keeper_revival,
-    lead_checkin_batch, lead_checkin_beat_budget, lead_checkin_pick, ledger_register,
-    ledger_workers, opencode_permission, park_sweep, prompt_wait, reap_evidence, resume_reroute,
-    resume_route, retired_lead, served_liveness, session_receipt, shot_save, thread_dialog,
-    thread_permission,
+    claude_restart_watch, codex_approval, codex_restart_watch, fnod, fnod_tags, footprint_cache,
+    keeper_revival, lead_checkin_batch, lead_checkin_beat_budget, lead_checkin_pick,
+    ledger_register, ledger_workers, opencode_permission, park_sweep, prompt_wait, reap_evidence,
+    relaunch_flags, resume_reroute, resume_route, retired_lead, served_liveness, session_receipt,
+    shot_save, thread_dialog, thread_permission,
 };
 use runtime::{
     agent_lock, boot_revival, codex_thread_entry, repo_identity, state_layout_class,
@@ -225,25 +226,25 @@ pub use spawn::reader_route;
 pub use spawn::{
     accounts, agents_config, agy_ask, agy_launch, ask_project, capability_leaves, capacity,
     claude_ask, claude_cloud, claude_config_tmp, claude_login, claude_workspace_trust, codex_ask,
-    codex_daemon_readiness, codex_daemon_upgrade, codex_hook_trust, codex_posture, codex_route,
-    codex_skills, component_update, config_route, cursor_agent, dispatch_credit, dispatch_harness,
-    effort_surface, executor_route, fallback_chain, fleet_lanes, gemini_ask, grok_ask, harness,
-    harness_capabilities, harness_commands, harness_matrix, harness_roster, keeper_spawn,
-    lane_heal, lanes, launch_exec, launch_flags, launch_record, launch_workdir, launchd_labels,
-    loop_dispatch, loops_config, machine_key, model_env_scrub, model_family, model_price,
-    name_draw, name_ledger, naming, native_bg_mint, occupancy_classify, occupancy_login, omp,
-    opencode_ask, opencode_config, opencode_install, opencode_local, pack_profile, pane_spawn, pi,
-    pi_ask, plugin_install, plugins, project_sandbox, provider, provider_cap,
-    provider_cap_commands, provider_key, provider_route, receipt_model, retask, role_cwd,
-    role_grant, role_migration, route_capacity, route_gather, route_inventory, route_node_pin,
-    route_recovery, route_settings, route_slot, sandbox_launch, sandbox_probe, session_role,
-    spawn_admission, spawn_axes, spawn_backends, spawn_bare, spawn_compose, spawn_context,
-    spawn_contract, spawn_cwd, spawn_edge, spawn_gate, spawn_gate_admission, spawn_gate_command,
-    spawn_gate_forced, spawn_gate_lanes, spawn_gate_reservations, spawn_guard, spawn_lineage,
-    spawn_overlay, spawn_payload, spawn_phase, spawn_place, spawn_portal, spawn_promote,
-    spawn_remote, spawn_role, spawn_route, spawn_seam, spawn_transaction, spawn_watch, stale_lane,
-    subprocess_ask, team_spawn, terminal_route, terminal_run, terminal_vocab, thread_host, usage,
-    usage_refresh, zcode, zcode_ask,
+    codex_daemon_login, codex_daemon_readiness, codex_daemon_upgrade, codex_hook_trust,
+    codex_posture, codex_profile, codex_route, codex_skills, component_update, config_route,
+    cursor_agent, dispatch_credit, dispatch_harness, effort_surface, executor_route,
+    fallback_chain, fleet_lanes, gemini_ask, grok_ask, harness, harness_capabilities,
+    harness_commands, harness_matrix, harness_roster, keeper_spawn, lane_heal, lanes, launch_exec,
+    launch_flags, launch_record, launch_workdir, launchd_labels, loop_dispatch, loops_config,
+    machine_key, model_env_scrub, model_family, model_price, name_draw, name_ledger, naming,
+    native_bg_mint, occupancy_classify, occupancy_login, omp, opencode_ask, opencode_config,
+    opencode_install, opencode_local, pack_profile, pane_spawn, pi, pi_ask, plugin_install,
+    plugins, project_sandbox, provider, provider_cap, provider_cap_commands, provider_key,
+    provider_route, receipt_model, retask, role_cwd, role_grant, role_migration, route_capacity,
+    route_gather, route_inventory, route_node_pin, route_recovery, route_settings, route_slot,
+    sandbox_launch, sandbox_probe, session_role, spawn_admission, spawn_axes, spawn_backends,
+    spawn_bare, spawn_compose, spawn_context, spawn_contract, spawn_cwd, spawn_edge, spawn_gate,
+    spawn_gate_admission, spawn_gate_command, spawn_gate_forced, spawn_gate_lanes,
+    spawn_gate_reservations, spawn_guard, spawn_lineage, spawn_overlay, spawn_payload, spawn_phase,
+    spawn_place, spawn_portal, spawn_promote, spawn_remote, spawn_role, spawn_route, spawn_seam,
+    spawn_transaction, spawn_watch, stale_lane, subprocess_ask, team_spawn, terminal_route,
+    terminal_run, terminal_vocab, thread_host, usage, usage_refresh, zcode, zcode_ask,
 };
 use spawn::{bounded_spawn, lifecycle_child, spawn_gate_spend};
 pub(crate) use spawn::{
@@ -1352,7 +1353,7 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     "agent_late_bind_failed",
     // Dead-row GC (daemon/reap-command-emitted): a terminal, past-grace,
     // clean agent-view row was removed from the registry by the GC sweep or
-    // `fno agent reap`. Distinct from `agent_orphan_reaped` (which flips a
+    // `fno agent registry reap`. Distinct from `agent_orphan_reaped` (which flips a
     // live-but-unowned PID to exited); this REMOVES the row entirely.
     "agent_row_reaped",
     // One row per daemon retire tick that held rows: every held id
@@ -1387,7 +1388,8 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     // Emitted even when the counts are zero,
     // so a quiet repo cannot be mistaken for a sweep that never ran.
     "worktree_sweep",
-    // Stale-question reconcile (daemon-emitted): `fno agent stale-escalate`
+    "index_lock_sweep",
+    // Stale-question reconcile (daemon-emitted): `fno agent audit stale-escalate`
     // ran on its 6h floor and reconciled the lane's fleet tasks (the former
     // [watchdog-stale:*] operator question) to the measured fleet through
     // the Rust fleet-task door. Report-only: a lead reads open tasks on the
@@ -1546,7 +1548,7 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     // A team whose holder session is proven dead left its territory: the
     // dead-team sweep journals the vacate with cause holder_dead, the
     // death evidence, and the inheritor (team_reap.rs; the daemon retire
-    // arm and `fno agent reap`). Python's attended `lead done` emits the
+    // arm and `fno agent registry reap`). Python's attended `lead done` emits the
     // same kind through the shared emitter.
     "agent_team_vacated",
     // The retire arm held its vacates and row reaps: this boot's revival
@@ -1561,7 +1563,7 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     "agent_role_vacated",
     // A succession reverted: the reap sweep restored the predecessor's
     // session after a successor died unbound past the window (team_reap.rs;
-    // the daemon retire arm and `fno agent reap`).
+    // the daemon retire arm and `fno agent registry reap`).
     "team_succession_reverted",
     // The succession transaction (succession_txn.rs): announce (plus its
     // failed row), transfer, verify, release (plus the unproven row), and
@@ -1785,6 +1787,8 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     "cli_command",
     "skill_invoked",
     "pr_opened",
+    // A review record the harness refused (hook/permission_denied.rs).
+    "review_refused",
     "node_done",
     // One first-seen rate-limited api_error (status_code 429 or 529) the
     // OTel receiver ingests (eval/otel_ingest.rs); session and node ride

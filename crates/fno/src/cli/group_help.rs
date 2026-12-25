@@ -11,19 +11,14 @@ use std::ffi::OsString;
 /// The `config` group's commands.
 const CONFIG: &[(&str, &str)] = &[
     ("accounts", "harness accounts, failover and routing"),
-    ("active-backlog", "print the backlog this project reads"),
     ("doctor", "check the config files and their paths"),
     ("get", "read a config key"),
     ("history", "the config change log"),
-    ("paths", "the resolved state paths"),
     ("plugin", "install and inspect the plugin"),
-    ("plugins", "the project's plugin list"),
     ("project", "the project registry"),
-    ("route", "provider route lanes"),
-    ("schema", "the config schema"),
+    ("remote", "reach this machine from a paired device"),
     ("set", "write a config key"),
     ("setup", "the setup wizard"),
-    ("status-sinks", "where status events go"),
     ("unset", "remove a config key"),
 ];
 
@@ -68,12 +63,15 @@ const DOCTOR: &[(&str, &str)] = &[
     ),
     ("observer", "skill evals over recorded sessions"),
     ("reclaim", "reclaim disk from stale state"),
+    (
+        "schema",
+        "the config schema: generate or --check committed files",
+    ),
     ("scratch", "sweep or report scratch files"),
     ("skill-diff", "skill drift between installs"),
     ("stalls", "stalled sessions"),
     ("telemetry", "the opt-in daily usage report"),
     ("test", "run tests with the worktree's paths"),
-    ("update", "update fno"),
 ];
 
 /// The `do target` group's commands.
@@ -137,8 +135,120 @@ pub fn root(all: bool) -> String {
 
 /// The group menu for `fno <group> --help` (and a bare `fno config` or
 /// `fno do`), or None when `args` asks for no group menu.
+fn basic_help(words: &[&str]) -> Option<String> {
+    match words {
+        [command @ ("version" | "uninstall"), "--help" | "-h"] => {
+            return Some(crate::cli_args::render_path_help(&[*command]));
+        }
+        ["doctor", "harness", "--help" | "-h"] => {
+            return Some("Usage: fno doctor harness <harness> [options]\n\nProbe a harness and report its readiness.\n".into());
+        }
+        ["doctor", "intel", "--help" | "-h"] => {
+            return Some(
+                "Usage: fno doctor intel\n\nPrint the session provenance report.\n".into(),
+            );
+        }
+        ["doctor", "lint", "--help" | "-h"] => {
+            let mut checks = vec!["style", "menu-caps"];
+            checks.extend_from_slice(crate::repo_lint::CHECKS);
+            return Some(format!(
+                "Usage: fno doctor lint <check> [args]\n\nChecks: {}\n",
+                checks.join(", ")
+            ));
+        }
+        ["doctor", command, "--help" | "-h"] => {
+            let usage = match *command {
+                "bash-census" => "[--days N] [--cwd PATH] [--allow] [--json]",
+                "bundle" => "<build|check|lint> [args]",
+                "builds" => "[--json]",
+                "disk" | "lanes" => "[--json]",
+                "evals" => "<run|trend|report|macro|export|qualify|graduate|grade|candidates|drafts|gate-retry|gate-run|connector-gate|events> [args]",
+                "harness-matrix" => "[--write]",
+                "migrate" => "ids [--check|--dry-run|--apply|--rollback DIR] [--json]\n       fno doctor migrate checkout <new-path> [--from <old-path>] [--apply]",
+                "observer" => "<sweep|judge|replay> [args]",
+                "reclaim" => "[--apply] [--verbose]",
+                "scratch" => "<sweep|report> [args]",
+                "skill-diff" => "<tick|reconcile> [args]",
+                "stalls" => "[--events FILE]... [--since DATE] [--until DATE] [--json]",
+                "telemetry" => "<status|show|on|off>",
+                "test" => "[pytest-args...] | rust [cargo-args...] | <smoke|changed|census> [args]",
+                _ => return None,
+            };
+            return Some(format!("Usage: fno doctor {command} {usage}\n"));
+        }
+        ["config", "project", "--help" | "-h"] => {
+            let (_, note) = CONFIG.iter().find(|(name, _)| *name == "project")?;
+            return Some(format!(
+                "Usage: fno config project <init|resolve|map|sandbox> [args]\n\n{note}\n"
+            ));
+        }
+        _ => None,
+    }
+}
+
 pub fn classify(args: &[OsString]) -> Option<String> {
     let words: Vec<&str> = args.iter().map(|a| a.to_str()).collect::<Option<_>>()?;
+    if let Some(help) = basic_help(&words) {
+        return Some(help);
+    }
+    match words.as_slice() {
+        ["do", "delivery", "--help" | "-h"] => {
+            return Some("Usage: fno do delivery evaluate [args]\n".into());
+        }
+        ["do", "phase", "--help" | "-h"] => {
+            return Some("Usage: fno do phase kill-check [plan-path]\n".into());
+        }
+        ["do", "target", command, "--help" | "-h"] => {
+            let usage = match *command {
+                "denominator-ratio" => "[--since-days N] [--json]",
+                "blast-check" => "<plan> [--quiet]",
+                "request-self-review" => "[--pr-number N]",
+                "resolve-model" => "<node> [--harness HARNESS]",
+                "review-invocation" => "[--harness HARNESS]",
+                "status" => "[node] [--plan-path PATH] [--json]",
+                "check-contained"
+                | "check-dispatch-hold"
+                | "check-review-gate"
+                | "resolve-owned-identity" => "",
+                _ => return None,
+            };
+            let (_, note) = DO_TARGET.iter().find(|(name, _)| name == command)?;
+            return Some(format!(
+                "Usage: fno do target {command} {usage}\n\n{note}\n"
+            ));
+        }
+        ["do", "state", "--help" | "-h"] => {
+            return Some("Usage: fno do state <show|set|init|archive> [--path FILE] [--field NAME] [--value VALUE] [--type TYPE] [--allow-stub] [--force] [--json]\n".into());
+        }
+        ["mux", "pane", "run", "--help" | "-h"] => {
+            return Some(format!(
+                "Usage: fno mux pane run [options] [--] <command> [args...]\n       fno mux pane run [options] --shot <file>\n\nOptions: --cwd <dir>, --worker <name>, --fno-id <id>, --session <name>, --json, --claim, --fit, --workspace <name>, --split <direction>, --tab <name>, --at <pane>, --from <anchor>, --max-panes <n>, --size <cols>x<rows>, --width <n>, --height <n>, --rect <x,y,w,h>, --window-id <n>, --timeout <seconds>.\n\n{}\n",
+                crate::mux_cli::PANE_RUN_WORKER_HELP
+            ));
+        }
+        ["mux", command @ ("serve" | "where"), "--help" | "-h"] => {
+            return Some(crate::cli_args::render_path_help(&["mux", command]));
+        }
+        ["mux", path @ .., "help", "--help" | "-h"] => {
+            let mut full = vec!["mux"];
+            full.extend_from_slice(path);
+            if !crate::cli_args::render_path_help(&full).is_empty() {
+                return Some(format!(
+                    "Usage: fno {} help [command]\n\nPrint help for a command.\n",
+                    full.join(" ")
+                ));
+            }
+        }
+        ["mux", path @ .., "--help" | "-h"] if path.len() >= 2 => {
+            let mut full = vec!["mux"];
+            full.extend_from_slice(path);
+            let body = crate::cli_args::render_path_help(&full);
+            if !body.is_empty() {
+                return Some(body);
+            }
+        }
+        _ => {}
+    }
     let (path, rest) = match words.as_slice() {
         [a, b, rest @ ..] if table(&format!("{a} {b}")).is_some() => (format!("{a} {b}"), rest),
         [a, rest @ ..] => (a.to_string(), rest),
@@ -148,14 +258,28 @@ pub fn classify(args: &[OsString]) -> Option<String> {
     let help = match rest {
         [] => path != "doctor",
         ["--help" | "-h"] => true,
+        ["--help", "--all"] if path == "config" => true,
         _ => false,
     };
     help.then(|| {
-        render(
+        let mut text = render(
             &format!("Usage: fno {path} <command> [args]"),
             rows,
             &format!("Run fno {path} <command> --help for a command's own help.\n"),
-        )
+        );
+        if path == "config" {
+            text.push_str("Run fno config --help --all for the moved spellings.\n");
+            if rest.contains(&"--all") {
+                text.push_str("\nMoved spellings:\n");
+                for (old, new) in crate::command_names::moved_rows()
+                    .into_iter()
+                    .filter(|(old, _)| old.starts_with("config "))
+                {
+                    text.push_str(&format!("  fno {old} -> fno {new}\n"));
+                }
+            }
+        }
+        text
     })
 }
 

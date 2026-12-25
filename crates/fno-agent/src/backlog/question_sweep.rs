@@ -48,9 +48,17 @@ pub fn daemon_tick(home: &AgentsHome, now: i64) {
 
 /// Sweep the question journals against the graph on a fixed cadence.
 pub fn question_sweep(home: &AgentsHome, emitter: &crate::events::EventEmitter, now: i64) -> usize {
+    let repo = crate::backlog::settings::daemon_project_root();
     let stamp = || std::fs::read_to_string(home.root().join("question-sweep.stamp")).ok();
     let before = stamp();
-    let closed = question_sweep_in(home, emitter, now, &read_facts_with_prs, &LIVE_LADDER);
+    let closed = question_sweep_in_at(
+        home,
+        emitter,
+        now,
+        &repo,
+        &read_facts_with_prs,
+        &LIVE_LADDER,
+    );
     // A decision that expired with its node loses its reach copies on the
     // hourly pass (the stamp moved), since no door write marks that moment.
     if stamp() != before {
@@ -59,17 +67,20 @@ pub fn question_sweep(home: &AgentsHome, emitter: &crate::events::EventEmitter, 
     closed
 }
 
-/// The ladder doors the sweep uses, so a test never wakes a live lead.
+/// The doors the sweep uses, so a test never wakes a live lead or mails an
+/// asker. `mail` answers with the send's exit code.
 pub(crate) struct LadderDoors {
     pub on: fn(&Path) -> bool,
     pub place: fn(&Path, Option<&str>, Option<&str>) -> Option<serde_json::Value>,
     pub wake: fn(&serde_json::Value, &str, Option<&str>, &str),
+    pub mail: fn(&[String]) -> i32,
 }
 
 const LIVE_LADDER: LadderDoors = LadderDoors {
     on: crate::question_ladder::ladder_on,
     place: crate::question_ladder::place,
     wake: crate::question_ladder::wake_holder,
+    mail: |argv| crate::outstanding_cmds::mail_send_captured(argv).0 as i32,
 };
 
 /// A head-scoped subject names one commit: its last token, split at the
@@ -121,7 +132,16 @@ pub(crate) struct RungFacts {
     /// question id, or `subject:<subject>` for a subject that is no node id
     /// -> the live decision that answers it.
     pub decided: std::collections::BTreeMap<String, (String, String)>,
-    pub raw: String,
+    pub raw: std::sync::Arc<str>,
+}
+
+impl RungFacts {
+    /// Whether two reads found the same status, title and merged PRs.
+    pub(crate) fn same_rungs(&self, other: &Self) -> bool {
+        self.statuses == other.statuses
+            && self.titles == other.titles
+            && self.merged_prs == other.merged_prs
+    }
 }
 
 /// The live decisions keyed by what they answer: their question id, and
@@ -131,6 +151,8 @@ fn decided_keys() -> std::collections::BTreeMap<String, (String, String)> {
     let Ok(index) = crate::decision_index::default_store_live() else {
         return out;
     };
+    // Resolved once: the prefix comes from the config files.
+    let seq_prefix = crate::backlog::node_ref::sequential_prefix();
     let s = |r: &serde_json::Value, k: &str| {
         r.get(k)
             .and_then(serde_json::Value::as_str)
@@ -152,7 +174,9 @@ fn decided_keys() -> std::collections::BTreeMap<String, (String, String)> {
             );
         }
         let subject = s(row, "subject");
-        if !subject.is_empty() && !crate::law_match::matches_node_id_shape(&subject) {
+        if !subject.is_empty()
+            && !crate::law_match::matches_node_id_shape_under(&subject, seq_prefix.as_deref())
+        {
             // The store reads in no promised order, so the newest row wins:
             // the fold closes an ask only on a decision newer than the ask.
             let slot = out
@@ -170,10 +194,18 @@ fn decided_keys() -> std::collections::BTreeMap<String, (String, String)> {
 /// `pub(crate)`: the bell's clear-settled door reads the same facts through
 /// the same reader, so the sweep keeps the one graph+journal read.
 pub(crate) fn read_closed_rung_facts(cwd: &Path, home: &AgentsHome) -> RungFacts {
-    let graph = crate::org_board::graph_json_path(cwd);
-    let store = crate::backlog::api::Store::new(&graph);
-    let mut facts = statuses_of(&store);
-    facts.raw = journals_raw(&fno_dir_of(home), cwd);
+    let store = crate::backlog::api::Store::new(&crate::org_board::graph_json_path(cwd));
+    let raw = journals_raw(&fno_dir_of(home), cwd);
+    with_answers(statuses_of(&store), raw, home)
+}
+
+/// Join the raw journals, the probe readings and the live decisions.
+pub(crate) fn with_answers(
+    mut facts: RungFacts,
+    raw: std::sync::Arc<str>,
+    home: &AgentsHome,
+) -> RungFacts {
+    facts.raw = raw;
     facts.probes = crate::question_probe::cache_path_for(home)
         .map(|path| crate::question_probe::load_cache(&path))
         .unwrap_or_default();
@@ -193,11 +225,15 @@ pub(crate) fn read_facts_with_prs(cwd: &Path, home: &AgentsHome) -> RungFacts {
     facts
 }
 
-pub(crate) fn statuses_of(store: &crate::backlog::api::Store) -> RungFacts {
-    let mut facts = RungFacts::default();
-    if let Ok(rows) = crate::graph_store::read_rows_where(
-        &store.graph,
+/// The fields `statuses_of` reads, straight from the store.
+fn status_rows(graph: &Path, ids: Option<Vec<String>>) -> Option<Vec<serde_json::Value>> {
+    crate::graph_store::read_rows_where(
+        graph,
         &crate::backlog::RowQuery {
+            filter: crate::backlog::api::NodeFilter {
+                id_in: ids,
+                ..Default::default()
+            },
             fields: Some(
                 [
                     "id",
@@ -215,9 +251,29 @@ pub(crate) fn statuses_of(store: &crate::backlog::api::Store) -> RungFacts {
             ..Default::default()
         },
     )
-    .map_err(|error| crate::backlog::api::ApiError(error.to_string()))
-    {
-        for row in rows {
+    .ok()
+}
+
+/// A background caller borrows the shared rows.
+/// Every other caller, the closing doors among them, reads the store.
+pub(crate) fn statuses_of(store: &crate::backlog::api::Store) -> RungFacts {
+    rung_facts(if crate::gc_sweep::graph_snapshot::background() {
+        crate::gc_sweep::graph_snapshot::working_rows(&store.graph).ok()
+    } else {
+        status_rows(&store.graph, None).map(std::sync::Arc::new)
+    })
+}
+
+/// The rungs of `nodes` alone, read from the store at this moment.
+pub(crate) fn statuses_among(cwd: &Path, nodes: &[String]) -> RungFacts {
+    let graph = crate::org_board::graph_json_path(cwd);
+    rung_facts(status_rows(&graph, Some(nodes.to_vec())).map(std::sync::Arc::new))
+}
+
+fn rung_facts(rows: Option<std::sync::Arc<Vec<serde_json::Value>>>) -> RungFacts {
+    let mut facts = RungFacts::default();
+    if let Some(rows) = rows {
+        for row in rows.iter() {
             let (Some(id), Some(status)) = (
                 row.get("id").and_then(serde_json::Value::as_str),
                 row.get("status").and_then(serde_json::Value::as_str),
@@ -302,7 +358,7 @@ fn fno_dir_of(home: &AgentsHome) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".fno"))
 }
 
-pub(crate) fn journals_raw(fno_dir: &Path, cwd: &Path) -> String {
+pub(crate) fn journals_raw(fno_dir: &Path, cwd: &Path) -> std::sync::Arc<str> {
     crate::needs::question_journals_raw(&crate::needs::question_journals(fno_dir, cwd))
 }
 /// Move each held question to its node's lead and wake that lead. A row whose
@@ -421,13 +477,15 @@ pub(crate) fn not_ready_asks(raw: &str) -> Vec<(String, String, String, Vec<Stri
 }
 
 /// Mail the asker of each not-ready ask once with the fields it lacks. The
-/// ask stays open; `question-sent-back.json` records each id that a send
-/// reached, so a later sweep never repeats the message and an unreachable
-/// asker is tried again.
+/// ask stays open; `question-sent-back.json` records each id a send reached or
+/// whose asker is gone, so a later sweep never repeats the message. NOT LANDED
+/// counts as sent: that exit means the copy is saved in the asker's mailbox. A
+/// send that saved nothing, or timed out, is tried on the next sweep.
 fn send_back_not_ready_asks(
     home: &AgentsHome,
     emitter: &crate::events::EventEmitter,
     facts: &RungFacts,
+    ladder: &LadderDoors,
 ) {
     let path = home.root().join("question-sent-back.json");
     let mut seen: std::collections::BTreeSet<String> = std::fs::read_to_string(&path)
@@ -435,6 +493,7 @@ fn send_back_not_ready_asks(
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
     let mut sent = Vec::new();
+    let mut asker_gone = Vec::new();
     for (qid, token, title, missing) in not_ready_asks(&facts.raw) {
         if seen.contains(&qid) {
             continue;
@@ -455,13 +514,17 @@ It stays open. Re-ask with every field filled: fno inbox outstanding ask.",
             "generated readiness notice naming the missing question fields".to_string(),
             "--from-name".to_string(),
             "fno/questions".to_string(),
+            "--origin".to_string(),
+            "scheduler".to_string(),
         ];
-        if crate::outstanding_cmds::mail_send_captured(&argv).0 == 0 {
-            seen.insert(qid.clone());
-            sent.push(qid);
+        match (ladder.mail)(&argv) {
+            0 | crate::mail_receipt::NOT_LANDED_EXIT => sent.push(qid.clone()),
+            crate::mail_arm::UNKNOWN_HANDLE_EXIT => asker_gone.push(qid.clone()),
+            _ => continue,
         }
+        seen.insert(qid);
     }
-    if sent.is_empty() {
+    if sent.is_empty() && asker_gone.is_empty() {
         return;
     }
     if let Ok(text) = serde_json::to_string(&seen) {
@@ -469,19 +532,19 @@ It stays open. Re-ask with every field filled: fno inbox outstanding ask.",
             eprintln!("question sweep: {} not written ({e})", path.display());
         }
     }
-    if let Err(e) = emitter.emit("question_sweep_sent_back", &json!({"ids": sent})) {
+    if let Err(e) = emitter.emit(
+        "question_sweep_sent_back",
+        &json!({"ids": sent, "asker_gone": asker_gone}),
+    ) {
         eprintln!("question sweep: sent-back event not recorded ({e})");
     }
 }
 
-/// [`question_sweep`] with the reading injected, so tests drive the stamp,
-/// the fold, and the writes against fixtures instead of the live graph.
-/// `pub(crate)`: the reading type is crate-private, so the crate's public
-/// surface never names it.
-pub(crate) fn question_sweep_in(
+fn question_sweep_in_at(
     home: &AgentsHome,
     emitter: &crate::events::EventEmitter,
     now: i64,
+    cwd: &Path,
     read: &dyn Fn(&Path, &AgentsHome) -> RungFacts,
     ladder: &LadderDoors,
 ) -> usize {
@@ -493,8 +556,7 @@ pub(crate) fn question_sweep_in(
     if now.saturating_sub(last) < QUESTION_SWEEP_INTERVAL_SECS {
         return 0;
     }
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let facts = read(&cwd, home);
+    let facts = read(cwd, home);
     let settled = crate::needs::settled_questions(&facts.raw, &facts);
     let task_ids = crate::fleet_task::node_closed_task_ids(&facts.raw, &facts.statuses);
     let legacy_ids = crate::fleet_task::legacy_question_ids(&facts.raw);
@@ -508,7 +570,7 @@ pub(crate) fn question_sweep_in(
     let (moved, move_errors) = move_held_questions(held, &index, now, ladder);
     errors.extend(move_errors);
     nudge_stale_user_asks(home, emitter, &facts, ladder);
-    send_back_not_ready_asks(home, emitter, &facts);
+    send_back_not_ready_asks(home, emitter, &facts, ladder);
     if settled.is_empty()
         && task_ids.is_empty()
         && legacy_ids.is_empty()

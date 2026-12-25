@@ -308,7 +308,7 @@ pub fn parse_verdict_line(text: &str) -> Option<Verdict> {
 /// incident stop that holds spawns (or an unreadable incident state)
 /// refuses before the `FNO_SPAWN_GATE=0` operator bypass, before `--force`,
 /// and before any capacity math. Mail stays ungated so the incident can be
-/// announced and explained; `fno agent incident clear` reopens admission.
+/// announced and explained; `fno agent audit incident clear` reopens admission.
 fn fleet_incident_gate() -> Result<(), Refusal> {
     // A caller with no worker identity is the human's own typed command: their
     // call is the recovery path, so the stop holds agent fan-out only.
@@ -321,7 +321,7 @@ fn fleet_incident_gate() -> Result<(), Refusal> {
             eprintln!(
                 "refused: fleet incident stop is active (generation {}, reason: {}); \
                  in-flight workers continue, no new spawn is admitted. \
-                 Reopen with `fno agent incident clear --reason <text>`",
+                 Reopen with `fno agent audit incident clear --reason <text>`",
                 record.generation, record.reason
             );
             Err(Refusal::code(EXIT_FLEET_STOP)
@@ -865,7 +865,7 @@ fn node_occupied_refusal(node: &str, names: &[String]) -> Refusal {
             "node": node,
             "workers": names.join(", "),
             "remedy": format!(
-                "a live worker holds this node; peek it with `fno agent peek {peek}` and retask or reap it before spawning here"
+                "a live worker holds this node; peek it with `fno agent session peek {peek}` and retask or reap it before spawning here"
             ),
         }),
     )
@@ -2260,7 +2260,7 @@ fn decide_gate(
                                 (_, Some(was), _) => format!(
                                     "{slots}/{cap} ok (learned cap {was} yields: CPU and RAM have room)"
                                 ),
-                                _ => format!("{slots}/{cap} ok"),
+                                _ => crate::spawn_gate_slots::slots_ok(slots, cap),
                             };
                             axes_read.insert("slots".into(), serde_json::json!(slot_reading));
                             // Re-checked on dequeue for the same reason the RAM floor is: a
@@ -2515,7 +2515,7 @@ fn decide_gate(
             } else {
                 eprintln!(
                     "spawn-gate: {reason} after {}s held on {held_on}; \
-                     inspect live workers with `fno agent top`, or retry with --no-wait/--force",
+                     inspect live workers with `fno agent fleet top`, or retry with --no-wait/--force",
                     QUEUE_TIMEOUT.as_secs()
                 );
                 if held_on_cpu {
@@ -2796,7 +2796,7 @@ fn held_progress_line(admission: &AdmissionPayload, waited_secs: u64) -> String 
 #[derive(Debug, Default, Deserialize)]
 pub struct FootprintCausePayload {
     /// The Claude Code background daemon's idle pre-warm pool, for the
-    /// `fno agent status` machine line.
+    /// `fno agent session status` machine line.
     #[serde(default)]
     spare_pool_process_count: u64,
     #[serde(default)]

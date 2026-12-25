@@ -1064,9 +1064,7 @@ fn step_daemon(rep: &mut Report) {
         "restart",
         "--if-down",
     ];
-    // 60s: the ensure budget (10s worst case) plus the quiet fleet tail a
-    // fresh machine no-ops through.
-    match crate::setup_detect::bounded_for(&argv, std::time::Duration::from_secs(60)) {
+    match crate::setup_detect::bounded_for(&argv, fno_agent::restart_run::RESTART_LIMIT) {
         Ok(_) => rep.done.push("daemon: fno-agent daemon serving".into()),
         Err(restart_err) => {
             // A nonzero restart folds every fleet leg into one exit: a
@@ -2762,7 +2760,7 @@ fn step_attention_remote(exe: &Path, prompting: bool, rep: &mut Report) {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
-    let mut tailscale = crate::setup_attention_remote::CmdTailscale;
+    let mut tailnet = crate::remote::tailnet::CliTailnet;
     // The report's `done` lines travel as JSON to an agent host, and redaction is by key name, so only a person at the prompt gets a link that carries the token.
     let bridge_token = if prompting {
         crate::web_core::live_bridge(crate::proto::DEFAULT_SESSION)
@@ -2777,7 +2775,7 @@ fn step_attention_remote(exe: &Path, prompting: bool, rep: &mut Report) {
         &mut crate::setup_messaging::TermAsk::new(),
         &set_sinks,
         &set_invites,
-        &mut tailscale,
+        &mut tailnet,
         &home,
         bridge_token.as_deref(),
     );

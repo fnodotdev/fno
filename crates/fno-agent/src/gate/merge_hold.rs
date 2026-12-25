@@ -27,9 +27,7 @@ use std::time::Duration;
 /// The one lift door a hold refusal teaches. One string, three refusal
 /// sites: when the payload shape changes, every refusal changes with it.
 pub fn release_hint(node_id: &str) -> String {
-    format!(
-        "printf '{{\"op\":\"hold-release\",\"node\":\"{node_id}\",\"evidence\":\"<proof>\"}}' | fno-agent authorized-merge"
-    )
+    format!("fno do pr hold-release {node_id} --evidence <decision-id>")
 }
 
 /// Run one hold op from an `authorized-merge` payload. Always answers with a
@@ -1066,6 +1064,16 @@ fn release_evidence_refusal(
             format!(
                 "decision {evidence} is not superuser lane (authority_source={authority}): \
                  only an operator or chat_attested ruling at {where_a_ruling_lifts} lifts this hold"
+            ),
+        ));
+    }
+    if decision_index::from_device(row) {
+        return Some(receipt(
+            "refused",
+            3,
+            format!(
+                "decision {evidence} was given on a paired device, which lifts no hold: ask again \
+                 and have the user answer on the board, then cite that ruling"
             ),
         ));
     }

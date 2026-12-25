@@ -55,15 +55,6 @@ jobs:
           bash scripts/ci/apt-install.sh musl-tools jq
           python3 -m pip install --quiet cargo-zigbuild
 
-      - uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            crates/fno-agent/target
-            crates/fno/target
-          key: sandbox-e2e-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock') }}
-
       - name: Build fno-agent and fno from the PR head
         run: |
           (cd crates/fno-agent && cargo zigbuild --target x86_64-unknown-linux-musl --bins)
@@ -115,21 +106,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/cache@v5
+      - name: Restore compiled dependencies
+        uses: ./.github/actions/cargo-deps
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            crates/fno/target
-          key: sandbox-config-${{ hashFiles('crates/fno/Cargo.lock') }}
+          name: debug
       - name: Build fno from the PR head
         run: cd crates/fno && cargo build --bin fno
       - name: Regenerate and diff
         run: |
           export PATH="$PWD/crates/fno/target/debug:$PATH"
           export FNO_HOME="$(mktemp -d)" FNO_AGENT_HOME="$(mktemp -d)"
-          fno config schema --markdown --write
-          fno config schema --toml --write
+          fno doctor schema --markdown --write
+          fno doctor schema --toml --write
           bash scripts/ci/regen-config-schema-goldens.sh
           git add -A
           git diff --cached --binary > "$RUNNER_TEMP/config-copies.patch"

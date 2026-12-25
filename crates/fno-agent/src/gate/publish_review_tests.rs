@@ -1,4 +1,5 @@
 use super::*;
+use crate::backlog::create_cli::{parse_idea, ParsedIdea};
 
 /// Scripted gh: pops one GhOut per call and records the argv so tests can
 /// assert both answers and the exact commands (no POST may fire on a
@@ -476,6 +477,121 @@ fn the_repin_moves_the_pin_only_on_a_named_client_refusal() {
             );
             assert!(answer.reason.contains("head222"), "{}", answer.reason);
             assert!(answer.reason.contains("gone111"), "{}", answer.reason);
+        }
+    }
+}
+
+/// The review body and the inline comments, on each visibility answer. An old
+/// finding shows in full only on a repo GitHub names private; a public repo
+/// and an unread one show the count and no byte of the finding. The round
+/// still counts it, and the held text reaches the backlog once.
+#[test]
+fn an_old_finding_stays_off_a_pr_that_is_not_private() {
+    let ok = |stdout: &str| GhOut {
+        ok: true,
+        code: 0,
+        stdout: stdout.to_string(),
+        stderr: String::new(),
+    };
+    let refused = || GhOut {
+        ok: false,
+        code: 1,
+        stdout: String::new(),
+        stderr: "gh: Not Found (HTTP 404)".to_string(),
+    };
+    for (tag, repo, shows_old) in [
+        ("held-public", ok(r#"{"private": false}"#), false),
+        ("held-unread", refused(), false),
+        ("held-private", ok(r#"{"private": true}"#), true),
+    ] {
+        let dir = temp_repo(tag);
+        let journal = dir.join("events.jsonl");
+        let row = json!({"type": "review_attestation", "ts": "2026-11-07T10:00:00Z", "data": {
+        "reviewer": "code-review", "head_sha": "head1", "verdict": "fail", "branch": "feat/x",
+        "findings": [
+            {"finding_key": "src/old.rs:7:correctness", "category": "correctness",
+             "summary": "OLD-FAULT", "pre_existing": true},
+            {"finding_key": "src/untagged.rs:8:security", "category": "security",
+             "summary": "UNTAGGED-FAULT", "pre_existing": null},
+            {"finding_key": "src/new.rs:9:security", "category": "security",
+             "summary": "NEW-FAULT", "pre_existing": false},
+        ]}});
+        std::fs::write(&journal, format!("{row}\n")).unwrap();
+        let fake = GhFake::new(vec![
+            ok(
+                r#"{"number": 931, "headRefOid": "head1", "headRefName": "feat/x", "url": "https://github.com/o/r/pull/931"}"#,
+            ),
+            ok("[]"),
+            repo,
+            post_ok(),
+            post_ok(),
+            post_ok(),
+            post_ok(),
+        ]);
+        let payload = json!({"pr_number": 931, "cwd": dir.to_string_lossy()});
+        let journals = [journal];
+        let answer = publish_round(&payload, &fake, &journals);
+        assert_eq!(answer.status, "posted", "{tag}");
+
+        let calls: Vec<String> = fake.calls().iter().map(|c| c.join(" ")).collect();
+        let sent = |route: &str| -> Vec<&String> {
+            calls
+                .iter()
+                .filter(|c| c.contains("POST") && c.contains(route))
+                .collect()
+        };
+        let (review, inline) = (sent("/reviews"), sent("/comments"));
+        assert_eq!(review.len(), 1, "{tag}");
+        assert!(review.iter().all(|c| c.contains("findings=3")), "{tag}");
+        assert_eq!(inline.len(), if shows_old { 3 } else { 1 }, "{tag}");
+        for (route, texts) in [("review", &review), ("inline", &inline)] {
+            let has = |word: &str| texts.iter().any(|t| t.contains(word));
+            assert!(has("NEW-FAULT"), "{tag} {route}");
+            for word in ["OLD-FAULT", "UNTAGGED-FAULT", "old.rs", "untagged.rs"] {
+                assert_eq!(has(word), shows_old, "{tag} {route} {word}");
+            }
+        }
+        let counted = review
+            .iter()
+            .any(|c| c.contains("2 older findings are held privately."));
+        assert_eq!(counted, !shows_old, "{tag}");
+
+        // A repeat call posts nothing and still names what is held, so a
+        // filing that was cut off runs again.
+        let view = r#"{"number": 931, "headRefOid": "head1", "headRefName": "feat/x", "url": "https://github.com/o/r/pull/931"}"#;
+        let visibility = format!(r#"{{"private": {shows_old}}}"#);
+        let again = GhFake::new(vec![
+            ok(view),
+            ok(&round_marker("feat/x", "head1")),
+            ok(&visibility),
+        ]);
+        let repeat = publish_round(&payload, &again, &journals);
+        assert_eq!(repeat.status, "already-posted", "{tag}");
+        assert_eq!(repeat.held.len(), answer.held.len(), "{tag}");
+
+        let filed = std::sync::Mutex::new(Vec::new());
+        let known = ["review-finding:src/untagged.rs:8:security".to_string()].into();
+        let repo = Path::new("/paired/repo");
+        let receipt = held_findings::file_held(&answer.held, "head1", repo, Some(known), &|args| {
+            let ParsedIdea::Args(idea) = parse_idea(args) else {
+                panic!("the filing did not parse: {args:?}");
+            };
+            assert_eq!(idea.add.cwd.as_deref(), Some("/paired/repo"));
+            filed.lock().unwrap().push(args.join(" "));
+            Ok(())
+        });
+        let filed = filed.into_inner().unwrap();
+        assert_eq!(filed.len(), usize::from(!shows_old), "{tag}: {receipt}");
+        assert!(filed.iter().all(|args| args.contains("OLD-FAULT")), "{tag}");
+        if !shows_old {
+            let refused = held_findings::file_held(
+                &answer.held,
+                "head1",
+                repo,
+                Some(Default::default()),
+                &|_| Err(std::io::Error::other("backlog busy")),
+            );
+            assert!(refused.contains("2 NOT filed"), "{refused}");
         }
     }
 }

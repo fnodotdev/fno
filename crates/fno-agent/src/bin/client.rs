@@ -135,9 +135,17 @@ const ALL_CLIENT_ACTIONS: &[&str] = &[
 ];
 
 fn main() {
+    // git replace refs show other content than a commit holds. Every git this
+    // process starts ignores them.
+    std::env::set_var("GIT_NO_REPLACE_OBJECTS", "1");
+    fno_proto::git::know_projects(fno_agent::agents_config::projects);
     fno_agent::chokepoint_events::install();
     fno_agent::usage_events::take_cli_start();
+    let handed_over = fno_agent::old_spelling::take_front_door();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(moved) = fno_agent::old_spelling::direct(&args).filter(|_| !handed_over) {
+        moved.tell();
+    }
     // Debug breadcrumbs: with `debug = true` in the global config the
     // invocation names the log and records itself before any door can exit
     // early.
@@ -311,8 +319,7 @@ fn run_transport_doors(args: &[String]) {
         fno_agent::usage_events::exit_cli(fno_agent::terminal_vocab::run_terminals(&args[1..]));
     }
     // `remote`: the tailnet door's family (serve, pair, devices, revoke,
-    // status). People reach it as `fno agent workspace remote`; `serve`
-    // builds its own runtime.
+    // status), which its launchd agent runs; `serve` builds its own runtime.
     if args.first().map(String::as_str) == Some("remote") {
         fno_agent::usage_events::exit_cli(fno_agent::remote::run(
             args.get(1..).unwrap_or_default(),
@@ -464,11 +471,21 @@ fn command_help_exit(command: &str, args: &[String]) -> Option<i32> {
             .get(1)
             .is_some_and(|a| STATUS_LEAVES_WITH_HELP.contains(&a.as_str())))
         || (command == "compaction" && args.get(1).is_some_and(|a| a == "outstanding"));
-    if !status_leaf && is_help_request(&args[1..]) {
+    let nested_overlay_op = command == "spawn-overlay"
+        && args.get(1).is_some_and(|op| {
+            fno_agent::spawn::spawn_overlay::NESTED_OPS
+                .iter()
+                .any(|(name, _)| op.as_str() == *name)
+        });
+    if !status_leaf && !nested_overlay_op && is_help_request(args.get(1..).unwrap_or_default()) {
         // A command with a full help body owns its --help; the one-line table
         // entry stays for the top-level list.
         if let Some(body) = command_help(command) {
-            println!("{body}");
+            if body.starts_with("fno agent ") || body.starts_with("fno mail ") {
+                println!("Usage: fno-agent {command} [args]\n\n{body}");
+            } else {
+                println!("{body}");
+            }
             return Some(0);
         }
         if let Some(usage) = command_usage(command) {
@@ -606,7 +623,7 @@ async fn run_daemon_command(
 
     // Resolve the agent name from the PARSED params, not args.get(1): build_request
     // strips leading flags (and their values) when collecting positionals, so
-    // `fno agent stop --force worker-A` yields name="worker-A". Reading args.get(1)
+    // `fno agent session stop --force worker-A` yields name="worker-A". Reading args.get(1)
     // would capture "--force" and print the wrong success line (gemini-code-assist
     // high on PR #361). Falls back to the raw first positional for commands that don't
     // set params.name (none of the formatted commands hit that path today).
@@ -926,7 +943,7 @@ fn run_client_spawn(
     lease: &mut SpawnLease,
     spawn_timing: Option<&mut fno_agent::spawn_seam::SpawnTiming>,
 ) -> Option<i32> {
-    let substrate = match admit_client_spawn(params, agent_name, lease) {
+    let substrate = match admit_client_spawn(args, params, agent_name, lease) {
         Ok(substrate) => substrate,
         Err(code) => return Some(code),
     };
@@ -1023,6 +1040,7 @@ fn run_client_spawn(
 /// trust preflights, and the promote plan. Answers the dispatch substrate
 /// (`thread` reads as its historical `bg` selector), or the refusal's exit.
 fn admit_client_spawn(
+    args: &[String],
     params: &mut Value,
     agent_name: &mut String,
     lease: &mut SpawnLease,
@@ -1058,7 +1076,21 @@ fn admit_client_spawn(
     }
     // Trust preflight: refuse an untrusted claude workspace before the
     // gate queue, loudly, instead of a paid queue plus a silent exit 0.
-    if fno_agent::claude_workspace_trust::spawn_preflight_refuses(params, &substrate) {
+    // Skipped when a `--machine <host>` pin names another machine: `--cwd`
+    // then names a path on THAT host, so this machine's `.claude.json` has
+    // nothing to say about it. relay_client_spawn hops the spawn there
+    // next, and the far side's own client runs this same preflight against
+    // its own config, keyed to the right cwd. The raw argv is the pin's
+    // only source (pinned_host is the same read relay_client_spawn uses),
+    // so a malformed pin here changes nothing: that call still refuses it.
+    let spawn_tail = args.get(1..).unwrap_or(&[]);
+    let relays_elsewhere = fno_agent::spawn_place::pinned_host(spawn_tail)
+        .ok()
+        .flatten()
+        .is_some_and(|host| !fno_agent::spawn_place::same_host_pin(&host));
+    if !relays_elsewhere
+        && fno_agent::claude_workspace_trust::spawn_preflight_refuses(params, &substrate)
+    {
         return Err(2);
     }
     lease.promotion = fno_agent::spawn_promote::plan(params, agent_name, &substrate)?;
@@ -1152,7 +1184,9 @@ fn relay_client_spawn(
             }
         }
     };
-    let t = target?;
+    // A host that takes no worker leaves the spawn to the local gate.
+    let cwd = params.pointer("/cwd").and_then(Value::as_str);
+    let t = fno_agent::spawn_place::ready_or_here(target?, pinned.is_some(), cwd)?;
     if substrate == "bg" {
         if let Err(refusal) =
             fno_agent::spawn_portal::check_before_birth(params, agent_name, Some(&t.host))
@@ -1178,13 +1212,22 @@ fn relay_client_spawn(
         t.host,
         if was_pinned { "" } else { " (least-loaded)" }
     );
-    let code = fno_agent::spawn_remote::run(&tail);
+    let code = fno_agent::spawn_remote::run(&tail, t.login.as_deref());
     // The receipt's tail names the host, and the portal under it: a lead
     // reading the tail sees where the spawn went without scrolling.
     eprintln!(
         "{}",
         fno_agent::spawn_place::receipt_line(&t.host, how, code)
     );
+    if code == 0 {
+        // The relay returned its receipt: the worker, if any, now lives on
+        // t.host, where this machine's registry and roster can never prove
+        // its first turn. Close the watch quietly here, before `adopt`
+        // turns the pending record into a judged one that stalls at the
+        // 4-minute deadline on every healthy remote worker.
+        let caller = fno_agent::spawn_promote::caller_session_id(home);
+        fno_agent::spawn_watch::settle_relayed(home, caller.as_deref(), agent_name, &t.host);
+    }
     fno_agent::spawn_promote::settle(lease.promotion.as_ref(), code, agent_name);
     if code == 0 && substrate == "bg" {
         if let Some(line) =
@@ -1597,6 +1640,11 @@ fn client_spawn(
                 .collect()
         })
         .unwrap_or_default();
+    // Nobody is there to answer an AskUserQuestion prompt in a thread, bg or
+    // headless worker, so it is always denied, beside any tool the caller
+    // already named. Owned here (not None) so spawn_claude_flags can borrow
+    // it; a pane never reaches this function and keeps the tool.
+    let disallowed_tools = fno_agent::claude_ask::deny_ask_user_question(&harness_args);
     let route_env: Vec<(&str, &str)> = route
         .iter()
         .flat_map(|r| r.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
@@ -1643,6 +1691,7 @@ fn client_spawn(
         claude_flags: spawn_claude_flags(
             &state_dirs,
             &harness_args,
+            &disallowed_tools,
             route.as_ref(),
             sandbox_settings.as_deref(),
             params.pointer("/role").and_then(Value::as_str),
@@ -2059,14 +2108,17 @@ fn run_spawn_gate(
 }
 
 /// The claude-only bundle, resolved once for both claude lanes.
-/// The old tier-3 bundle (add-dir/agent/tools/deny-tools) no longer
-/// arrives as typed fields: --add-dir/--agent/--tools ride the fenced
-/// passthrough with every other harness flag, and --deny-tools refuses at
-/// the door. The builders keep their parameters; the call sites pass
+/// The old tier-3 bundle (add-dir/agent/tools/deny-tools) no longer arrives
+/// as typed fields: --add-dir/--agent/--tools ride the fenced passthrough
+/// with every other harness flag. `disallowed_tools` is the one typed
+/// exception: `deny_ask_user_question` always denies AskUserQuestion to a
+/// thread, bg or headless worker, merged with any --deny-tools the caller
+/// named. The builders keep their other parameters; the call sites pass
 /// neutrals.
 fn spawn_claude_flags<'a>(
     state_dirs: &'a [String],
     harness_args: &'a [String],
+    disallowed_tools: &'a str,
     route: Option<&'a fno_agent::spawn_route::Route>,
     settings: Option<&'a str>,
     role: Option<&'a str>,
@@ -2077,7 +2129,7 @@ fn spawn_claude_flags<'a>(
         state_dirs,
         agent: None,
         allowed_tools: None,
-        disallowed_tools: None,
+        disallowed_tools: Some(disallowed_tools),
         passthrough: harness_args,
         route: route.map(|r| fno_agent::claude_ask::RouteStamp {
             provider: &r.provider,
@@ -2636,6 +2688,9 @@ fn unresolvable_ask_exit(params: &Value, name: &str) -> i32 {
 /// but the arms rows print either way.
 async fn run_status(json_out: bool) -> i32 {
     let home = AgentsHome::from_env();
+    if let Some(line) = fno_agent::restart_run::unfinished_restart(&home) {
+        eprintln!("fno agent: {line}");
+    }
     let req = Request::new(1, "agent.status", Value::Object(Map::new()));
     match call_if_running(&home, &req).await {
         Ok(resp) => match resp.payload {
@@ -2760,7 +2815,7 @@ fn print_degraded_status(
     }
 }
 
-/// `fno agent reap`: manual row retirement. Runs the same
+/// `fno agent registry reap`: manual row retirement. Runs the same
 /// `gc_sweep` the daemon runs on its idle tick, operating on the registry
 /// directly under the shared flock (no daemon required), and reports what it
 /// did: every row retired with its basis, and for each row KEPT, the named
@@ -3412,7 +3467,7 @@ fn build_request(command: &str, rest: &[String]) -> Result<(String, Value), Stri
 }
 
 // Click/Typer accepts `--flag=value` for every string option; the Python
-// path forwards e.g. `fno agent ask <name> <msg> --cwd=/repo --timeout=30
+// path forwards e.g. `fno mail ask <name> <msg> --cwd=/repo --timeout=30
 // --from-name=bot --provider=codex` verbatim. Since `ask` now auto-routes to
 // this client for EVERY provider, the binary must accept the
 // equals form for ALL value-carrying flags, not just --provider/--from --
@@ -4580,7 +4635,7 @@ fn spawn_receipt_twin(name: &str, result: &Value) -> String {
     let reach = if status == "failed" {
         format!("logs: fno agent session logs {name}")
     } else {
-        format!("fno agent attach {name} to steer")
+        format!("fno agent session attach {name} to steer")
     };
     let facts: ReceiptFacts = serde_json::from_value(result.clone()).unwrap_or_default();
     let model = receipt_model_phrase(&facts);

@@ -9,7 +9,6 @@ use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::AgentStatus;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// The one occupancy join: cwd -> (best name, status); plus the ok flag. A
 /// missing registry is a legitimate empty fleet (ok); an unreadable one is
@@ -43,9 +42,8 @@ pub(crate) fn porcelain(repo: &Path) -> Option<Vec<(Option<String>, String)>> {
 /// git log -1 --format=%cr output stripped, or "unknown" when the read
 /// fails or answers nothing.
 fn last_commit_age(path: &str) -> String {
-    match Command::new("git")
+    match fno_proto::git::git_in(path)
         .args(["log", "-1", "--format=%cr"])
-        .current_dir(path)
         .output_bounded(LOCAL_SECS)
     {
         Ok(o) if o.status.success() => {
@@ -261,7 +259,7 @@ pub fn list_worktrees(repo_root: &Path) -> Vec<ListRow> {
         let under = is_under(&p, &base)
             || is_under(&p, &legacy)
             || pre_fold.as_deref().is_some_and(|b| is_under(&p, b));
-        if !under {
+        if !under || crate::paths_cli::is_job_worktree(&p) {
             continue;
         }
         let name = p

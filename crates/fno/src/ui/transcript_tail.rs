@@ -226,6 +226,16 @@ const UUID_LEN: usize = 36;
 /// three. Both covered without naming either harness.
 const TRANSCRIPT_SCAN_DEPTH: usize = 3;
 
+/// A directory named like a session id is never entered. Claude keeps one
+/// beside each `{uuid}.jsonl` for subagent and tool sidecars, and those
+/// folders outnumber the project dirs several times over, while no session
+/// transcript lives inside one (subagent paths derive from the parent's).
+/// Codex date folders and pi cwd folders never carry this shape.
+fn session_sidecar_dir(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|n| n.len() == UUID_LEN && transcript_uuid_shaped(n))
+}
+
 fn scan_transcript_dir(
     dir: &Path,
     depth: usize,
@@ -241,7 +251,9 @@ fn scan_transcript_dir(
     for e in entries.flatten() {
         match e.file_type() {
             Ok(ft) if ft.is_dir() => {
-                scan_transcript_dir(&e.path(), depth + 1, wanted, out);
+                if !session_sidecar_dir(&e.file_name()) {
+                    scan_transcript_dir(&e.path(), depth + 1, wanted, out);
+                }
             }
             Ok(_) => {
                 let name = e.file_name();
@@ -301,6 +313,7 @@ pub(crate) fn transcript_roots() -> Vec<PathBuf> {
     if omp != pi {
         roots.push(omp);
     }
+    roots.push(fno_agent::footnote_harness::transcript::sessions_root());
     roots
 }
 
@@ -345,6 +358,10 @@ pub fn newest_transcript(harness: &str) -> Option<String> {
         // `<ts>_<uuid>`: the trailing UUID_LEN chars carry the id.
         "pi" => newest_in(&[pi_sessions_dir()], pi_family_id),
         "omp" => newest_in(&[omp_sessions_dir()], pi_family_id),
+        "footnote" | "fnh" => newest_in(
+            &[fno_agent::footnote_harness::transcript::sessions_root()],
+            |stem| transcript_uuid_shaped(stem).then(|| stem.to_string()),
+        ),
         _ => None,
     }
 }
@@ -398,6 +415,9 @@ pub fn harness_of_session(id: &str) -> Option<&'static str> {
     }
     if path.starts_with(pi_sessions_dir()) {
         return Some("pi");
+    }
+    if path.starts_with(fno_agent::footnote_harness::transcript::sessions_root()) {
+        return Some("footnote");
     }
     let stem = path.file_stem()?.to_str()?;
     Some(if stem.starts_with("rollout-") {
@@ -573,16 +593,41 @@ pub fn session_tails(keys: &[(String, Option<String>)]) -> HashMap<String, Strin
 /// pays it in full). A new session's column waits at most this long.
 const TRANSCRIPT_RESCAN_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long an id walks at the full cadence before it backs off. A session
+/// that has not written its transcript yet usually does within this window.
+const TRANSCRIPT_RESCAN_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The slowest an id that stays missing is looked for again.
+const TRANSCRIPT_RESCAN_MAX: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// How long an id missing for `missing_for` waits between walks: `base`
+/// through the grace window, then half its missing age, capped. A ZERO base
+/// is the one-shot front's walk-every-call contract and never backs off.
+fn rescan_interval(
+    base: std::time::Duration,
+    missing_for: std::time::Duration,
+) -> std::time::Duration {
+    if base.is_zero() || missing_for < TRANSCRIPT_RESCAN_GRACE {
+        return base;
+    }
+    (missing_for / 2).clamp(base, TRANSCRIPT_RESCAN_MAX.max(base))
+}
+
 /// A session-tails reader that remembers where each uuid's transcript lives.
 ///
 /// The mux's 1s sideline tick calls [`TailReader::tails`] repeatedly with the
 /// same rows. Content freshness is per call (: a transcript grows
 /// independently of the registry, so cached paths are re-read every tick);
 /// only DISCOVERY is paced - the filename walk runs when a uuid has no cached
-/// path and the rescan clock is due. Entries for uuids no longer in `keys`
-/// are dropped so a churning fleet cannot grow the cache without bound.
+/// path and the rescan clock is due for it. A uuid that stays missing backs
+/// off ([`rescan_interval`]), so one dead row cannot re-walk the roots every
+/// 10s forever, while a new uuid still walks at the full cadence. Entries for
+/// uuids no longer in `keys` are dropped so a churning fleet cannot grow the
+/// cache without bound.
 pub(crate) struct TailReader {
     paths: HashMap<String, PathBuf>,
+    /// When each uuid with no known path was first seen missing.
+    missing_since: HashMap<String, std::time::Instant>,
     last_scan: Option<std::time::Instant>,
     rescan_every: std::time::Duration,
     /// Test-only: how many root walks this reader has performed.
@@ -600,6 +645,7 @@ impl TailReader {
     pub(crate) fn with_rescan_every(rescan_every: std::time::Duration) -> Self {
         Self {
             paths: HashMap::new(),
+            missing_since: HashMap::new(),
             last_scan: None,
             rescan_every,
             scans: 0,
@@ -612,12 +658,25 @@ impl TailReader {
         self.scans
     }
 
-    fn scan_due(&mut self) -> bool {
-        let due = self
-            .last_scan
-            .map_or(true, |t| t.elapsed() >= self.rescan_every);
+    fn scan_due(&mut self, missing: &[&str]) -> bool {
+        let now = std::time::Instant::now();
+        for uuid in missing {
+            self.missing_since.entry(uuid.to_string()).or_insert(now);
+        }
+        let due = self.last_scan.map_or(true, |t| {
+            let since_scan = now.saturating_duration_since(t);
+            missing.iter().any(|uuid| {
+                let missing_for = self
+                    .missing_since
+                    .get(*uuid)
+                    .map_or(std::time::Duration::ZERO, |s| {
+                        now.saturating_duration_since(*s)
+                    });
+                since_scan >= rescan_interval(self.rescan_every, missing_for)
+            })
+        });
         if due {
-            self.last_scan = Some(std::time::Instant::now());
+            self.last_scan = Some(now);
             self.scans += 1;
         }
         due
@@ -650,7 +709,7 @@ impl TailReader {
             }
             missing.push(uuid.as_str());
         }
-        if !missing.is_empty() && self.scan_due() {
+        if !missing.is_empty() && self.scan_due(&missing) {
             for (uuid, path) in find_transcripts(&missing) {
                 self.paths.insert(uuid, path);
             }
@@ -663,6 +722,9 @@ impl TailReader {
             }
         }
         self.paths.retain(|u, _| keys.iter().any(|(k, _)| k == u));
+        let paths = &self.paths;
+        self.missing_since
+            .retain(|u, _| missing.contains(&u.as_str()) && !paths.contains_key(u));
         out
     }
 
@@ -753,6 +815,35 @@ mod tests {
         reader.tails(&keys);
         reader.tails(&keys);
         assert_eq!(reader.scans(), 1, "cached paths must not re-walk the roots");
+        set_test_projects_dir(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn tail_reader_backs_off_an_id_that_stays_missing() {
+        let dir = scratch("346f5d0d-9840-473c-af21-eaf100ca9ec3", "present");
+        let ago = |secs| std::time::Instant::now() - std::time::Duration::from_secs(secs);
+        let mut reader = TailReader::with_rescan_every(TRANSCRIPT_RESCAN_EVERY);
+        let dead = "ffffffff-0000-0000-0000-00000000dead".to_string();
+        let mut keys = vec![(dead.clone(), None)];
+        reader.tails(&keys);
+        assert_eq!(reader.scans(), 1);
+        // Missing for two minutes, last walk 15s ago: its interval is now a
+        // minute, so the 10s cadence no longer walks for it.
+        reader.missing_since.insert(dead.clone(), ago(120));
+        reader.last_scan = Some(ago(15));
+        reader.tails(&keys);
+        assert_eq!(reader.scans(), 1, "a long-missing id must back off");
+        // A new id still walks at the full cadence.
+        keys.push(("ffffffff-0000-0000-0000-00000000f00d".to_string(), None));
+        reader.tails(&keys);
+        assert_eq!(reader.scans(), 2, "a new id must not wait out the backoff");
+        assert_eq!(
+            rescan_interval(
+                TRANSCRIPT_RESCAN_EVERY,
+                std::time::Duration::from_secs(3600)
+            ),
+            TRANSCRIPT_RESCAN_MAX
+        );
         set_test_projects_dir(None);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -880,8 +971,17 @@ mod tests {
             ),
         )
         .unwrap();
-        set_test_projects_dir(Some(&dir));
+        // A transcript inside a session's sidecar folder is never reached:
+        // the walk does not enter a uuid-named dir.
         let absent = "ffffffff-0000-0000-0000-000000000000";
+        let sidecar = proj.join(live);
+        std::fs::create_dir_all(&sidecar).unwrap();
+        std::fs::write(
+            sidecar.join(format!("{absent}.jsonl")),
+            format!("{}\n", turn(r#"{"type":"text","text":"hidden"}"#)),
+        )
+        .unwrap();
+        set_test_projects_dir(Some(&dir));
         let got = session_tails(&[(live.to_string(), None), (absent.to_string(), None)]);
         set_test_projects_dir(None);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1024,7 +1124,7 @@ mod tests {
                 Some(young)
             );
         }
-        assert_eq!(newest_transcript("agy"), None);
+        assert_eq!(newest_transcript("unknown-harness"), None);
         set_test_projects_dir(None);
         let _ = std::fs::remove_dir_all(&dir);
     }

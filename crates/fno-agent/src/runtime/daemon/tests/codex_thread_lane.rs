@@ -6,18 +6,29 @@
 //! dispatch family. Shared helpers (`tmp_home`, `rentry`, `test_ctx`, ...)
 //! stay in the parent tests module and resolve through the glob.
 use super::*;
-use crate::daemon::codex_thread_resume::{reattach_waiting_threads, recover_codex_threads};
+use crate::daemon::codex_thread_resume::{
+    codex_thread_recovery_candidate, reattach_waiting_threads, recover_codex_threads,
+    reopen_codex_thread,
+};
 
 // `thread_entry` stays in the parent tests module (used by the plan_reconcile
 // liveness family too, not only this one) and reaches here through the glob.
 
 #[test]
 fn reconcile_settles_an_unhosted_thread_without_a_rollout_to_exited() {
+    // Someone stopped these two. One has a rollout, and one has an open PR.
+    let stopped = |name| {
+        let mut entry = thread_entry(name, AgentStatus::Exited, None);
+        crate::state::record_stop(&mut entry, "stop-command", None);
+        entry
+    };
     let entries = vec![
         thread_entry("t-gone", AgentStatus::Live, None),
         // the same silence behind an open PR. The hold outranks the
         // no-rollout exit: a thread waiting on CI or a merge keeps its seat.
         thread_entry("t-pr-gone", AgentStatus::Live, None),
+        stopped("t-stopped"),
+        stopped("t-pr-stopped"),
     ];
     let (changes, _) = plan_reconcile(
         &entries,
@@ -25,11 +36,11 @@ fn reconcile_settles_an_unhosted_thread_without_a_rollout_to_exited() {
         || false,
         |_| true,
         |_| false,
-        |e| e.name == "t-pr-gone", // the open-PR hold, read from the graph rows
-        |_| false,                 // not hosted
-        |_| false,                 // no rollout: the thread never got far enough to persist
-        |_| RowLiveness::Unknown,  // no freshness signal: nothing to prove life
-        true,                      // roster readable: the flip needs a successful roster read
+        |e| e.name.starts_with("t-pr-"), // the open-PR hold, read from the graph rows
+        |_| false,                       // not hosted
+        |e| e.name == "t-stopped",       // no other thread got far enough to persist a rollout
+        |_| RowLiveness::Unknown,        // no freshness signal: nothing to prove life
+        true,                            // roster readable: the flip needs a successful roster read
         1_700_000_000_000,
     );
     assert_eq!(
@@ -45,6 +56,162 @@ fn reconcile_settles_an_unhosted_thread_without_a_rollout_to_exited() {
         changes[1].new_status, None,
         "the hold outranks the no-rollout exit for a PR-busy thread"
     );
+    for change in changes.iter().skip(2) {
+        assert_eq!(change.new_status, None, "{} stays stopped", change.name);
+    }
+}
+
+/// Mail opens a quiet thread again under its recorded limits and starts no
+/// turn. When the limits cannot be read or do not come back, nothing stays
+/// open. A stopped worker stays stopped for mail, and an ask opens it. The
+/// first report of the opened thread has a seq above the one in its row, so the
+/// row takes it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_quiet_thread_opens_again_only_with_its_recorded_limits() {
+    let id = "0198f313-0000-7000-8000-00000000e0e1";
+    let behavior = crate::codex_fake_daemon::Behavior::quick().with_thread_id(id);
+    let received = std::sync::Arc::clone(&behavior.received);
+    with_fake_codex_daemon(behavior, async {
+        let home = tmp_home("codex-reopen");
+        let ctx = test_ctx(home.clone(), PathBuf::from("/nonexistent"));
+        let repo = home.root().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let made = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status();
+        assert!(made.is_ok_and(|status| status.success()));
+        let bin = tempfile::tempdir().unwrap();
+        let codex = |script: &str| crate::write_exec_stub(bin.path(), "codex", script);
+        let path = crate::path_with(bin.path());
+        let _path = crate::claims::EnvVarGuard::set("PATH", path.to_str().unwrap());
+        let set = |status: AgentStatus, cwd: &std::path::Path, stopped: bool| {
+            state::update_registry(&home.registry_json(), |registry| {
+                registry.entries.clear();
+                let mut entry = thread_entry("t-quiet", status, None);
+                entry.cwd = cwd.to_string_lossy().into_owned();
+                entry.project_root = entry.cwd.clone();
+                entry.harness_session_id = Some(id.to_string());
+                entry.codex_session_id = Some(id.to_string());
+                entry.pid = None;
+                entry.created_at = "2020-01-01T00:00:00Z".into();
+                entry.turn_policy_source = Some(crate::codex_profile::IN_ROW.to_string());
+                entry.inside_leg = Some(state::InsideLegReport {
+                    state: state::InsideLegState::Done,
+                    seq: 7,
+                    reason: None,
+                    received_at: "2020-01-01T00:00:00Z".into(),
+                    ttl_ms: None,
+                    posture: None,
+                });
+                if stopped {
+                    crate::state::record_stop(&mut entry, "stop-command", None);
+                }
+                registry.entries.push(entry);
+            })
+            .unwrap();
+        };
+        let row = || {
+            let registry = state::load_registry(&home.registry_json()).unwrap();
+            registry.find("t-quiet").cloned().unwrap()
+        };
+        let frames = |method: &str| {
+            let frames = received.lock().unwrap_or_else(|e| e.into_inner());
+            frames.iter().filter(|f| f["method"] == method).count()
+        };
+        let reopen = || async {
+            let req = Request::new(1, "agent.reopen_thread", json!({"session_id": id}));
+            let answer = handle_reopen_thread(&ctx, &req).await;
+            let refused = answer.error().map(|error| error.message.clone());
+            let open = ctx.codex_threads.lock().await.contains_key("t-quiet");
+            (refused, open)
+        };
+
+        // The folder is gone, or codex does not say what the sandbox allows.
+        crate::codex_profile::IN_FORCE.set(true);
+        codex("#!/bin/sh\nexit 0\n");
+        for (cwd, want) in [
+            (repo.join("gone"), "no longer exists"),
+            (repo.clone(), "codex did not say"),
+        ] {
+            set(AgentStatus::Orphaned, &cwd, false);
+            let (refused, open) = reopen().await;
+            let refused = refused.expect("no limits, no reopen");
+            assert!(refused.contains(want) && !open, "{refused}");
+            assert_eq!(row().status, AgentStatus::Orphaned);
+        }
+        assert_eq!(
+            frames("thread/resume"),
+            0,
+            "nothing was opened without them"
+        );
+
+        // The server opens the thread, but not under the profile.
+        crate::codex_profile::IN_FORCE.set(false);
+        let (refused, open) = reopen().await;
+        let refused = refused.expect("another setting is refused");
+        let token = crate::codex_inject::NO_PROFILE;
+        assert!(refused.contains(token) && !open, "{refused}");
+        assert_eq!(row().status, AgentStatus::Orphaned);
+
+        crate::codex_profile::IN_FORCE.set(true);
+        codex("#!/bin/sh\necho open slash_tmp; echo open tmpdir; echo asked\n");
+        let before = frames("thread/resume");
+        let (refused, open) = reopen().await;
+        assert!(refused.is_none() && open, "{refused:?}");
+        assert_eq!(frames("thread/resume"), before + 1);
+        assert_eq!(row().status, AgentStatus::Live);
+        assert_eq!(frames("turn/start"), 0, "a reopen starts no turn");
+        ctx.codex_threads.lock().await.remove("t-quiet");
+
+        set(AgentStatus::Exited, &repo, true);
+        let (refused, open) = reopen().await;
+        let refused = refused.expect("a stopped worker stays stopped");
+        assert!(refused.contains("was stopped") && !open, "{refused}");
+        assert!(row().is_stopped_on_purpose());
+
+        // The stop came while the server was opening the thread.
+        set(AgentStatus::Orphaned, &repo, false);
+        let before_the_stop = row();
+        set(AgentStatus::Exited, &repo, true);
+        let late = reopen_codex_thread(&ctx, &before_the_stop, false).await;
+        let refused = late.err().expect("the stop wins");
+        assert!(refused.contains("was stopped"), "{refused}");
+        assert!(!ctx.codex_threads.lock().await.contains_key("t-quiet"));
+        assert!(row().is_stopped_on_purpose());
+
+        // An older fno left the record of a stop on a worker that an ask had
+        // opened. It does not come back when the worker is quiet.
+        set(AgentStatus::Live, &repo, true);
+        recover_codex_threads(&ctx).await;
+        assert_eq!(row().status, AgentStatus::Orphaned);
+        assert!(!row().is_stopped_on_purpose());
+
+        // An older sweep wrote orphaned over the stop. A daemon start then
+        // leaves the worker alone too, and an ask opens it.
+        set(AgentStatus::Orphaned, &repo, true);
+        let mut fresh = row();
+        fresh.last_message_at = Some(now_rfc3339_like());
+        let now = crate::claude_ask::now_epoch_secs();
+        assert!(!codex_thread_recovery_candidate(&fresh, now));
+        fresh.stop = None;
+        assert!(codex_thread_recovery_candidate(&fresh, now));
+        let params = json!({"name": "t-quiet", "message": "hi"});
+        let answer = handle_ask(&ctx, &Request::new(2, "agent.ask", params)).await;
+        let result = answer.result().expect("the ask runs");
+        assert_eq!(result["reply"], "REPLY-1", "{result:?}");
+        let row = row();
+        assert_eq!((row.status, row.stop), (AgentStatus::Live, None));
+        poll_thread_row_named(&home.registry_json(), "t-quiet", |report| {
+            report.state == state::InsideLegState::Done && report.seq > 7
+        })
+        .await;
+
+        crate::codex_profile::IN_FORCE.set(false);
+        ctx.codex_threads.lock().await.remove("t-quiet");
+        std::fs::remove_dir_all(home.root()).ok();
+    })
+    .await;
 }
 
 /// AC16: a codex PANE row (mux ref set) must refuse from the ask lane
@@ -423,73 +590,6 @@ async fn codex_thread_stop_refuses_over_a_turn_the_interrupt_never_settled() {
         std::fs::remove_dir_all(home.root()).ok();
     })
     .await;
-}
-
-/// The resume half (x-fd66): the actor's report seq starts ABOVE the row's
-/// current seq, so the resumed thread's first report clears the gate instead
-/// of dying under the previous incarnation's seq. The row is seeded with a
-/// done report at seq 7, as a prior life of this thread would have left it.
-#[tokio::test(flavor = "current_thread")]
-async fn codex_thread_resume_writes_above_the_row_seq() {
-    // CODEX_HOME is process-global: hold the same guard every other fake
-    // user holds, or a parallel test's driver reads THIS test's fake.
-    let _guard = crate::path_test_guard();
-    let _daemon = crate::codex_fake_daemon::FakeDaemon::start(
-        crate::codex_fake_daemon::Behavior::quick().with_thread_id("thread-seq"),
-    );
-    let home = tmp_home("codex-inside-leg-resume-seq");
-    state::update_registry(&home.registry_json(), |registry| {
-        let mut entry = thread_entry("t-seq", AgentStatus::Live, None);
-        let cwd = home.root().join("worktree");
-        std::fs::create_dir_all(&cwd).unwrap();
-        entry.cwd = cwd.to_string_lossy().into_owned();
-        entry.project_root = entry.cwd.clone();
-        entry.harness_session_id = Some("thread-seq".into());
-        entry.codex_session_id = Some("thread-seq".into());
-        entry.inside_leg = Some(state::InsideLegReport {
-            state: state::InsideLegState::Done,
-            seq: 7,
-            reason: None,
-            received_at: "2020-01-01T00:00:00Z".into(),
-            ttl_ms: None,
-            posture: None,
-        });
-        registry.entries.push(entry);
-    })
-    .unwrap();
-    let ctx = test_ctx(home.clone(), PathBuf::from("/nonexistent"));
-    let entry = state::load_registry(&home.registry_json())
-        .unwrap()
-        .find("t-seq")
-        .cloned()
-        .unwrap();
-    ensure_codex_thread_handle(&ctx, &entry)
-        .await
-        .expect("the fake daemon answers thread/resume");
-
-    // One completed turn: the seeded counter (8) is what the row accepts.
-    let ask = handle_ask(
-        &ctx,
-        &Request::new(2, "agent.ask", json!({"name": "t-seq", "message": "hi"})),
-    )
-    .await;
-    let res = ask.result().expect("ask errored");
-    assert_eq!(
-        res["reply"], "REPLY-1",
-        "the resumed thread answers: {res:?}"
-    );
-    let done = poll_thread_row_named(&home.registry_json(), "t-seq", |report| {
-        report.state == state::InsideLegState::Done
-    })
-    .await;
-    assert!(
-        done.seq >= 8,
-        "the resumed thread's write must clear a row at seq 7, got seq {}",
-        done.seq
-    );
-
-    ctx.codex_threads.lock().await.remove("t-seq");
-    std::fs::remove_dir_all(home.root()).ok();
 }
 
 /// The episode gate (x-fd66 + x-dd84): notify intent fires on the EDGE into
@@ -948,7 +1048,7 @@ async fn codex_thread_lane_refuses_a_live_holder_before_the_driver_starts() {
                 error.message
             );
             assert!(
-                error.message.contains("fno agent rm t"),
+                error.message.contains("fno agent session rm t"),
                 "{}",
                 error.message
             );

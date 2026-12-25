@@ -485,7 +485,7 @@ fn scoped_delta_refusal(a: &Args) -> Option<i32> {
 /// `## Unknowns` heading, up to the next `#` or `##` heading. A `###`
 /// subheading stays inside the section. A plan with no such section has none,
 /// so plans written before the section existed pass.
-fn open_unknowns(plan: &str) -> Vec<String> {
+pub(crate) fn open_unknowns(plan: &str) -> Vec<String> {
     let mut inside = false;
     let mut open = Vec::new();
     for line in plan.lines() {
@@ -1085,6 +1085,36 @@ fn contained_notices(
     out
 }
 
+/// The lines for a branch whose review record was refused and not lifted.
+fn refused_record_lines(cwd: &Path, branch: &str) -> Vec<String> {
+    let Some(repo) = crate::finalize::repo_identity_from_git_remote(cwd) else {
+        return Vec::new();
+    };
+    let journal = crate::loopcheck::default_global_events_path();
+    match crate::review_refusal::standing(&journal, cwd, &repo, branch, None) {
+        Ok(refusals) => refusals.iter().map(|r| r.pr_line(&repo, branch)).collect(),
+        Err(why) => {
+            eprintln!("pr-create: warning: refused review records are unknown: {why}");
+            Vec::new()
+        }
+    }
+}
+
+fn add_body_line(body_file: &str, line: &str) {
+    let text = std::fs::read_to_string(body_file).unwrap_or_default();
+    if text.contains(line) {
+        return;
+    }
+    let sep = if text.ends_with('\n') { "" } else { "\n" };
+    let added = std::fs::OpenOptions::new()
+        .append(true)
+        .open(body_file)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{sep}\n{line}\n").as_bytes()));
+    if let Err(e) = added {
+        eprintln!("pr-create: warning: could not add `{line}` to the body file: {e}");
+    }
+}
+
 /// One `pr_opened` row in the space journal: the number from the URL gh
 /// printed and the node the branch names. No URL, no row.
 fn emit_pr_opened(cwd: &Path, printed: &str, branch: &str) {
@@ -1100,6 +1130,43 @@ fn emit_pr_opened(cwd: &Path, printed: &str, branch: &str) {
     let emitter = crate::events::EventEmitter::new(crate::paths::events_path(cwd), "target");
     if let Err(e) = emitter.emit("pr_opened", &data) {
         eprintln!("pr-create: the pr_opened row did not land: {e}");
+    }
+}
+
+/// Bind the just-opened PR to its node through the one binder every other
+/// create path already shares (`pr_closure_produce::leg_bind`). A raw
+/// bypass `gh pr create` earns this bind from the PostToolUse hook, and
+/// the reconcile sweep's open-binding heal earns it later, best-effort;
+/// this native door opened its own PR through neither, so it ran one and
+/// wrote no `pr_number` until a human bound it by hand. Best-effort: a
+/// refusal (the branch names no node, or two) prints a notice and never
+/// fails the create that already landed on GitHub.
+fn bind_opened_pr(cwd: &Path, printed: &str) {
+    let Some(url) = printed
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| crate::backlog::pr_link::pr_number_from_url(Some(l)).is_some())
+    else {
+        return;
+    };
+    let payload = serde_json::json!({
+        "url": url,
+        "repo": cwd.to_string_lossy(),
+        "node": Value::Null,
+        "brokered": false,
+    });
+    let (rc, out, err) = crate::org_board::pr_closure_produce::leg_bind(&payload);
+    if rc != 0 {
+        let reason = out.trim();
+        eprintln!(
+            "pr-create: notice: the PR was not bound to a node ({})",
+            if reason.is_empty() {
+                err.trim()
+            } else {
+                reason
+            }
+        );
     }
 }
 
@@ -1320,17 +1387,10 @@ fn run(a: &Args, gh: Gh) -> i32 {
             if a.check_only {
                 return 0;
             }
-            if let Some(line) = crate::epic_issue::body_ref_line(&a.cwd, &body) {
-                let sep = if body.ends_with('\n') { "" } else { "\n" };
-                let added = std::fs::OpenOptions::new()
-                    .append(true)
-                    .open(&a.body_file)
-                    .and_then(|mut f| {
-                        std::io::Write::write_all(&mut f, format!("{sep}\n{line}\n").as_bytes())
-                    });
-                if let Err(e) = added {
-                    eprintln!("pr-create: warning: could not add `{line}` to the body file: {e}");
-                }
+            let epic = crate::epic_issue::body_ref_line(&a.cwd, &body);
+            let refused = refused_record_lines(&a.cwd, &branch);
+            for line in epic.into_iter().chain(refused) {
+                add_body_line(&a.body_file, &line);
             }
             let mut cmd: Vec<String> = vec![
                 "gh".to_string(),
@@ -1351,6 +1411,7 @@ fn run(a: &Args, gh: Gh) -> i32 {
                     let printed = String::from_utf8_lossy(&out);
                     print!("{printed}");
                     emit_pr_opened(&a.cwd, &printed, &branch);
+                    bind_opened_pr(&a.cwd, &printed);
                     record_docs_pr(&a.cwd, &a.body_file);
                     // The sha origin holds is the PR head; local HEAD can
                     // carry commits that were never pushed.

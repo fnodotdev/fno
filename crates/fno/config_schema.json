@@ -1058,6 +1058,11 @@
       },
       "title": "Artifacts",
       "type": "object"
+     },
+     "repeat_rules": {
+      "default": false,
+      "title": "Repeat Rules",
+      "type": "boolean"
      }
     },
     "title": "ContextBlock",
@@ -1623,7 +1628,7 @@
     "type": "object"
    },
    "LeadBlock": {
-    "description": "The lead loop (config.lead). Field detail is in registry.py's Meta\ntext, surfaced by `fno config schema`.\n\nThe wake arm runs inside the fno-agent daemon, so a machine without the\ndaemon has no waker; ``wake_enabled`` does not change that.",
+    "description": "The lead loop (config.lead). Field detail is in registry.py's Meta\ntext, surfaced by `fno doctor schema`.\n\nThe wake arm runs inside the fno-agent daemon, so a machine without the\ndaemon has no waker; ``wake_enabled`` does not change that.",
     "properties": {
      "enabled": {
       "default": false,
@@ -4837,6 +4842,18 @@
       "default": true,
       "title": "File Nodes",
       "type": "boolean"
+     },
+     "parent": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Parent"
      }
     },
     "title": "FrictionRefusalFoldBlock",
@@ -5628,7 +5645,7 @@
    "wizard": "never",
    "question": "Which of the shipped skills are your favorites?",
    "default_source": "",
-   "doc": "The do-wizard interview records the person's favorite skills here. Record-only today: no runtime reader consumes the list yet.",
+   "doc": "The person's favorite skills. Nothing reads this list yet, and setup does not ask for it.",
    "edit": "editor"
   },
   {
@@ -6055,7 +6072,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "",
-   "doc": "Canonical-sync incantation run via `bash -lc` after a merge (e.g. `git fetch origin main && git merge --ff-only origin/main && fno doctor update && fno agent session restart`). Unset = off.",
+   "doc": "Canonical-sync incantation run via `bash -lc` after a merge (e.g. `git fetch origin main && git merge --ff-only origin/main && fno update && fno restart`). Unset = off.",
    "edit": "editor"
   },
   {
@@ -6675,6 +6692,17 @@
    "edit": "editor"
   },
   {
+   "path": "context.repeat_rules",
+   "label": "Repeat rules on every prompt",
+   "type": "bool",
+   "default": false,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Print an inform rule on every prompt and skill call. Off: a rule prints once per session, and again after a compaction, a project switch or a change to its text. Warnings, blocks and unread notices always print.",
+   "edit": "toggle"
+  },
+  {
    "path": "done_probes",
    "label": "Ship-gate checks",
    "type": "list[str]",
@@ -6814,7 +6842,7 @@
    "wizard": "never",
    "question": "Which skills should the target loop reach for by name?",
    "default_source": "",
-   "doc": "The do-wizard interview records the skills the person expects the target loop to reach for. Record-only today: no runtime reader consumes the list yet.",
+   "doc": "The skills the person expects the target loop to use. Nothing reads this list yet, and setup does not ask for it.",
    "edit": "editor"
   },
   {
@@ -7755,7 +7783,7 @@
    "wizard": "never",
    "question": "",
    "default_source": "",
-   "doc": "The routing inventory: {name, harness, model, route, account, band, effort, cost_per_mtok_in, context, context_measured_at, context_source} rows. A row OVERRIDES the built-in of the same name per field; a new name EXTENDS the set. A row's context counts as a measured window only beside a context_measured_at date; an unmeasured model falls back to the id-based default. Declare none and the grid records no-inventory-declared; the fallback only keeps tier requests answerable. The labelled sample ships inside the binary (`fno config route init` appends it).",
+   "doc": "The routing inventory: {name, harness, model, route, account, band, effort, cost_per_mtok_in, context, context_measured_at, context_source} rows. A row OVERRIDES the built-in of the same name per field; a new name EXTENDS the set. A row's context counts as a measured window only beside a context_measured_at date; an unmeasured model falls back to the id-based default. Declare none and the grid records no-inventory-declared; the fallback only keeps tier requests answerable. The labelled sample ships inside the binary (`fno config accounts route init` appends it).",
    "edit": "editor"
   },
   {
@@ -8472,7 +8500,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "",
-   "doc": "How far an enabled watchdog lane goes: report (default; publish the unfinished-work report: in_progress nodes with free claims, done branches ahead of origin/main, dirty ownerless worktrees, and ownerless open PRs (a PR whose owner reads unknown waits 24h), each finding naming its clearing command) | wake (report, plus resume positively stalled sessions) | handoff (also permit a proved cross-provider outage transaction). Reroute never fires from a tick; it needs a manual `fno agent fleet watchdog --apply-all`.",
+   "doc": "How far an enabled watchdog lane goes: report (default; publish the unfinished-work report: in_progress nodes with free claims, done branches ahead of origin/main, dirty ownerless worktrees, and ownerless open PRs (a PR whose owner reads unknown waits 24h), each finding naming its clearing command) | wake (report, plus restart a session that is stuck on a 429 or signed out) | handoff (also permit a proved cross-provider outage transaction). A quiet session is woken only by hand, with `fno agent fleet watchdog --apply --session-id`.",
    "edit": "page",
    "choices": [
     {
@@ -8481,7 +8509,7 @@
     },
     {
      "value": "wake",
-     "doc": "report, plus resume positively stalled sessions"
+     "doc": "report, plus restart a session that is stuck on a 429 or signed out"
     },
     {
      "value": "handoff",
@@ -9084,7 +9112,7 @@
    "wizard": "never",
    "question": "",
    "default_source": "",
-   "doc": "Per-role target map (role -> 'provider/model', e.g. tidy: 'zai/glm-4.7'; legacy 'provider,model' comma form also accepted); manage via `fno config route set/unset`. The opt-in 'build' lane routes delivery spawns (/target bg).",
+   "doc": "Per-role target map (role -> 'provider/model', e.g. tidy: 'zai/glm-4.7'; legacy 'provider,model' comma form also accepted); manage via `fno config accounts route set/unset`. The opt-in 'build' lane routes delivery spawns (/target bg).",
    "edit": "editor"
   },
   {
@@ -10366,6 +10394,17 @@
    "default_source": "",
    "doc": "While true, the refusal fold files a backlog node for each recurring refusal. Set false to fold without filing.",
    "edit": "toggle"
+  },
+  {
+   "path": "friction.refusal_fold.parent",
+   "label": "Refusal fold parent epic",
+   "type": "str (optional)",
+   "default": null,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "The epic id a filed node is parented under. Unset: a filed node carries no parent.",
+   "edit": "editor"
   },
   {
    "path": "mail.hold.answer_minutes",

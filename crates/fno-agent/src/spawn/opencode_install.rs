@@ -176,7 +176,7 @@ fn fetch_source() -> std::io::Result<PathBuf> {
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut cmd = Command::new("git");
+        let mut cmd = fno_proto::git::git_in(".");
         cmd.args(["clone", "--depth", "1", "--quiet"]);
         if let Some(b) = branch {
             cmd.args(["--branch", b]);

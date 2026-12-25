@@ -264,9 +264,11 @@ fn starvation_receipts(
             Some("container".to_string())
         } else if claimed.contains(nid) {
             Some("claimed".to_string())
-        } else if matches!(status, "design" | "idea") {
+        } else if matches!(status, "design" | "idea")
+            && crate::graph_store::live_status(e) != Some("ready")
+        {
             Some(status.to_string())
-        } else if status == "ready" && (has_unmerged_open_pr(e) || truthy(e.get("batch"))) {
+        } else if has_unmerged_open_pr(e) || truthy(e.get("batch")) {
             continue;
         } else {
             match hold_guard.as_deref() {

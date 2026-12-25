@@ -197,6 +197,14 @@ fi
 # Measure every strict condition in both modes. --force may override positive
 # dirty, unpushed, and live-session evidence, but it never overrides an
 # unreadable probe: an unknown state is not a safe state to discard.
+_OWN_GIT_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" 2>/dev/null && pwd)/own-git.sh"
+if [[ -f "$_OWN_GIT_LIB" ]]; then
+  # shellcheck source=/dev/null
+  source "$_OWN_GIT_LIB"
+else
+  # Plain git's status reports a nested repository by itself.
+  fno_nested_repos() { :; }
+fi
 _CHECK_REAPABLE_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" 2>/dev/null && pwd)/worktree-reapable.sh"
 if [[ -f "$_CHECK_REAPABLE_LIB" ]]; then
   # shellcheck source=/dev/null
@@ -256,8 +264,14 @@ fi
 measure_strict_state() {
   FORCE_DIRTY_STATUS=""
   FORCE_DIRTY_STATUS_RC=0
-  if FORCE_DIRTY_STATUS="$(git -C "$TARGET" status --short 2>/dev/null)"; then
-    :
+  local nested
+  if FORCE_DIRTY_STATUS="$(git -C "$TARGET" status --short 2>/dev/null)" \
+    && nested="$(fno_nested_repos "$TARGET" 2>/dev/null)"; then
+    while IFS= read -r nested; do
+      if [[ -n "$nested" ]]; then
+        FORCE_DIRTY_STATUS+="${FORCE_DIRTY_STATUS:+$'\n'}   $nested (nested repository, not looked into)"
+      fi
+    done <<< "$nested"
   else
     FORCE_DIRTY_STATUS_RC=$?
   fi
@@ -374,12 +388,15 @@ measure_strict_state() {
   FORCE_LIVE_EVIDENCE=""
   FORCE_LIVE_CLAIM_UNVERIFIABLE=0
   FORCE_TARGET_STATE="$TARGET/.fno/target-state.md"
+  FORCE_GUARD_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/lib/target-guard.sh"
+  if [[ -f "$FORCE_GUARD_LIB" ]] && source "$FORCE_GUARD_LIB" 2>/dev/null; then
+    FORCE_TARGET_STATE="$(target_state_path "$TARGET")"
+  fi
   if [[ -f "$FORCE_TARGET_STATE" ]]; then
     if grep -qE '^status:[[:space:]]*IN_PROGRESS' "$FORCE_TARGET_STATE"; then
       FORCE_LIVE_EVIDENCE="status: IN_PROGRESS at $FORCE_TARGET_STATE"
     else
-      FORCE_GUARD_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/lib/target-guard.sh"
-      if [[ -f "$FORCE_GUARD_LIB" ]] && source "$FORCE_GUARD_LIB" 2>/dev/null; then
+      if declare -F target_claim_probe >/dev/null 2>&1; then
         if target_claim_probe "$FORCE_TARGET_STATE"; then
           FORCE_LIVE_EVIDENCE="live node claim at $FORCE_TARGET_STATE"
         elif [[ "$?" -eq 2 ]]; then
@@ -464,6 +481,12 @@ if [[ "$FORCE" -eq 0 ]]; then
     # caller bug, and the tree stays.
     if [[ "$DONE_NODE" -eq 1 && "$WT_REAPABLE_LINE" != *reason=done-node* ]]; then
       echo "archive-worktree: --done-node needs a done-node receipt, got: $WT_REAPABLE_LINE" >&2
+      exit 2
+    fi
+    # The reverse: a node that closed since the sweep judged its tree. This run
+    # saves nothing first, so the next pass takes the tree.
+    if [[ "$DONE_NODE" -eq 0 && "$WT_REAPABLE_LINE" == *reason=done-node* ]]; then
+      echo "archive-worktree: the node of $TARGET closed after the sweep judged it; keeping it for the next pass" >&2
       exit 2
     fi
     # Cleared, but git will still object. It objects to TWO classes we cleared
@@ -712,7 +735,7 @@ fi
 # absent. Every caller (this script, the merged sweep, the ritual prune,
 # manual use) inherits the guard.
 _salvage_node() {
-  local st="$TARGET/.fno/target-state.md" n=""
+  local st="${FORCE_TARGET_STATE:-$TARGET/.fno/target-state.md}" n=""
   if [[ -f "$st" ]]; then
     n="$(sed -nE '/^graph_node_id:[[:space:]]*/{s/^graph_node_id:[[:space:]]*//;p;q;}' "$st" 2>/dev/null | tr -d '"'"'"' ' || true)"
   fi
@@ -798,22 +821,36 @@ salvage_untracked() {
 # touching the working tree, HEAD, or the shared stash stack; the ref points
 # at it and survives the removal. An existing ref at a DIFFERENT sha gets the
 # short sha appended instead of being clobbered. Empty output = a clean tree,
-# nothing to salvage. A failure keeps the worktree (exit 5).
+# nothing to salvage. The ref is then read back and compared with the files and
+# the index. A failure or a difference keeps the worktree (exit 5). An unmerged
+# entry is such a failure: `git stash create` refuses it.
+_salvage_ref_matches() {
+  git -C "$TARGET" diff --quiet --no-ext-diff --no-textconv "$1" -- 2>/dev/null \
+    && git -C "$TARGET" diff --cached --quiet --no-ext-diff --no-textconv "$1^2" -- 2>/dev/null
+}
 salvage_tracked_ref() {
   local node ref sha
   node="$(_salvage_node)"
   ref="refs/fno/salvage/$node"
-  sha="$(git -C "$TARGET" stash create 2>/dev/null)" || return 5
-  [[ -z "$sha" ]] && return 0
-  if git -C "$TARGET" show-ref --verify --quiet "$ref"; then
-    if [[ "$(git -C "$TARGET" rev-parse --verify "$ref")" == "$sha" ]]; then
-      DONE_NODE_SALVAGE_REF="$ref"
-      return 0
-    fi
+  if ! sha="$(git -C "$TARGET" stash create 2>/dev/null)"; then
+    echo "archive-worktree: salvage failed: git cannot save the tracked diff: ${sha%%$'\n'*}" >&2
+    return 5
+  fi
+  if [[ -z "$sha" ]]; then
+    git -C "$TARGET" diff --quiet --no-ext-diff --no-textconv HEAD -- 2>/dev/null && return 0
+    echo "archive-worktree: salvage failed: git saved nothing, and $TARGET differs from HEAD" >&2
+    return 5
+  fi
+  if git -C "$TARGET" show-ref --verify --quiet "$ref" \
+    && [[ "$(git -C "$TARGET" rev-parse --verify "$ref")" != "$sha" ]]; then
     ref="$ref-$(git -C "$TARGET" rev-parse --short "$sha")"
   fi
   if ! git -C "$TARGET" update-ref "$ref" "$sha"; then
     echo "archive-worktree: salvage failed: tracked diff -> $ref" >&2
+    return 5
+  fi
+  if ! _salvage_ref_matches "$ref"; then
+    echo "archive-worktree: salvage failed: $ref does not match the files in $TARGET" >&2
     return 5
   fi
   DONE_NODE_SALVAGE_REF="$ref"

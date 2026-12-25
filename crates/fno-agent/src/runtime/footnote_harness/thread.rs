@@ -14,7 +14,7 @@
 //! - `{"op":"answer","option":"allow_once"|"reject_once"}` answers the
 //!   pending `session/request_permission`.
 //!
-//! SIGINT (what `fno agent stop` sends the row's pid group) rejects a
+//! SIGINT (what `fno agent session stop` sends the row's pid group) rejects a
 //! pending ask, sends `session/cancel`, and closes the connection: on serve
 //! that detaches and the daemon lives on; a private child sees its stdin
 //! close and ends the session. The socket
@@ -582,7 +582,8 @@ pub fn dispatch_thread(
     }
     match load_registry(&home.registry_json()) {
         Ok(reg) if reg.find(name).is_some() => {
-            let msg = format!("agent {name} already exists; use 'fno agent rm {name}' first\n");
+            let msg =
+                format!("agent {name} already exists; use 'fno agent session rm {name}' first\n");
             return outcome(2, String::new(), msg);
         }
         Err(e) => return outcome(12, String::new(), format!("registry read failed: {e}\n")),
@@ -834,7 +835,7 @@ struct AskOk {
     ok: bool,
 }
 
-/// `fno agent ask <name> [<message>] [--answer allow_once|deny]` on a live
+/// `fno mail ask <name> [<message>] [--answer allow_once|deny]` on a live
 /// footnote thread row: the message queues as a prompt, the answer resolves
 /// the pending permission ask, and a person answers it. None when the row
 /// has no reachable host, so the caller falls back to a headless resume.

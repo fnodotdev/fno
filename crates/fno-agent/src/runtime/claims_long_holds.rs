@@ -1,4 +1,4 @@
-//! Long single-flight holds (change 4): the rows `fno agent top`
+//! Long single-flight holds (change 4): the rows `fno agent fleet top`
 //! shows for `flight:` holds older than the measured reconcile budget. One
 //! implementation serves the Python `top` render through the `claim
 //! long-holds` op, so the per-row pid probe and sidecar count live beside
@@ -83,7 +83,7 @@ fn record_dir<'a>(dirs: &'a [PathBuf], rec: &ClaimRecord) -> Option<&'a Path> {
         .map(PathBuf::as_path)
 }
 
-/// Compact floored age: 45s / 12m / 3h. `fno agent top` renders ages with it.
+/// Compact floored age: 45s / 12m / 3h. `fno agent fleet top` renders ages with it.
 pub fn fmt_age_s(seconds: i64) -> String {
     if seconds < 60 {
         format!("{seconds}s")

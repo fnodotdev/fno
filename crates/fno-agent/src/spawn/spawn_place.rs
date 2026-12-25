@@ -46,6 +46,8 @@ pub const PANE_STRIP: &[&str] = &["--mux-session"];
 #[derive(Debug, Clone, PartialEq)]
 pub struct HostPick {
     pub host: String,
+    /// The account ssh connects as, when the map holds one.
+    pub login: Option<String>,
     pub free: i64,
     pub cpu: Option<f64>,
 }
@@ -55,14 +57,21 @@ pub struct HostPick {
 /// account store, and one that does not register the id refuses the spawn
 /// there (mac2 refused zai on 2026-11-07). The fleet map carries no
 /// account inventory, so an account-bearing spawn stays local, like a
-/// node-bound one.
+/// node-bound one. An eval worker stays local too: its own env carries
+/// `crate::evals::runner::EVAL_WORKER_MARKER`, set by the eval runner that
+/// spawned this `fno` process. The readiness probe (`ready_or_here`) would
+/// still catch a missing remote cwd, but every eval attempt paying an ssh
+/// round trip for a question whose answer is always "no" is pointless, and
+/// the machine an eval runs on is a deliberate choice this fleet map never
+/// held in the first place.
 pub fn stays_local(params: &Value) -> bool {
-    ["account", "dispatch_account"].iter().any(|key| {
-        params
-            .get(*key)
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
-    })
+    std::env::var_os(crate::evals::runner::EVAL_WORKER_MARKER).is_some_and(|v| v == "1")
+        || ["account", "dispatch_account"].iter().any(|key| {
+            params
+                .get(*key)
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+        })
 }
 
 /// Whether the spawn already rode a relay leg and must not re-place: the
@@ -195,15 +204,25 @@ pub fn live_count(sessions: &[Session], machine_id: &str) -> usize {
 /// not hot or runaway, and a capacity figure it can judge.
 pub fn eligible(machine: &Machine, now: i64) -> bool {
     let fresh = now - machine.beat_at <= fleet_beacon::DEFAULT_FRESH_S;
+    // The host is a shared-store word, and ssh reads a leading dash as an
+    // option.
     fresh
+        && !machine.host.starts_with('-')
         && machine.takes_work
         && !matches!(machine.verdict.as_deref(), Some("hot") | Some("runaway"))
         && machine.cap.is_some()
 }
 
+/// The login the fleet map holds for a host the caller named. No store, an
+/// unreadable map or an unknown host answers `None`, and ssh picks the user.
+pub fn map_login(host: &str) -> Option<String> {
+    fleet_beacon::login_of(&store_remote::configured().ok()??, host)
+}
+
 /// The pin as a pick: a pinned host relays regardless of the numbers.
 pub fn pinned_pick(host: String) -> HostPick {
     HostPick {
+        login: map_login(&host),
         host,
         free: 0,
         cpu: None,
@@ -240,7 +259,8 @@ pub fn reads_local_state(args: &[String]) -> bool {
         joined.push_str(&word.to_lowercase());
         joined.push(' ');
     }
-    joined.contains("inbox operator")
+    joined.contains("inbox user")
+        || joined.contains("inbox operator")
         || joined.contains("agents claim")
         || joined.contains("agent claim")
 }
@@ -255,6 +275,25 @@ pub fn receipt_line(host: &str, how: &str, code: i32) -> String {
     } else {
         format!("spawn to {host} failed (exit {code})")
     }
+}
+
+/// The pick when its host can take the worker, else `None`: the spawn runs
+/// on this machine, and one line names the host and the reason. A pin is not
+/// asked, because the caller chose the machine and its refusal must stay loud.
+pub fn ready_or_here(pick: HostPick, pinned: bool, cwd: Option<&str>) -> Option<HostPick> {
+    if pinned {
+        return Some(pick);
+    }
+    let target = crate::spawn_remote::ssh_target(&pick.host, pick.login.as_deref());
+    let refusal = crate::spawn_remote::refusal(&target, cwd, crate::spawn_remote::READY_SECS);
+    let Some(why) = refusal else {
+        return Some(pick);
+    };
+    eprintln!(
+        "fno agent spawn: {} (least-loaded) takes no worker, so this one starts here: {why}",
+        pick.host
+    );
+    None
 }
 
 /// Rank the candidates by free slots, then by lower CPU; the caller relays
@@ -304,6 +343,7 @@ pub fn best_remote_host(home: &AgentsHome, now: i64) -> Result<Option<HostPick>,
         .filter(|m| eligible(m, now))
         .map(|m| HostPick {
             host: m.host.clone(),
+            login: m.login.clone(),
             free: m.cap.unwrap_or(0) - live_count(&fleet.sessions, &m.machine_id) as i64,
             cpu: m.cpu,
         })

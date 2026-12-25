@@ -6,7 +6,7 @@
 //! reason, last_activity_age_s, last_event_at, last_activity_basis,
 //! last_message, provider_refusal, session_id, observed_model,
 //! harness_title, suggestions`. The daemon answers truth from this module in
-//! process, from one cursor per transcript; no `fno agent truth` child ever
+//! process, from one cursor per transcript; no `fno agent fleet truth` child ever
 //! starts on that path.
 //!
 //! A cursor keeps a byte offset and a derived [`TailSummary`], never
@@ -42,6 +42,18 @@ pub(crate) fn promise_re() -> &'static regex::Regex {
 pub(crate) fn watching_re() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     RE.get_or_init(|| regex::Regex::new(r"<watching[>\s]").unwrap())
+}
+
+/// A `<watching ...>` tag whose `reason` names a person, not an async
+/// check: the target skill's own vocabulary for "a question, a lead's
+/// order, a merge freeze" - the loop waits on a human, not a watcher that
+/// re-invokes it.
+pub(crate) fn watching_reason_person_re() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    // A literal pattern: panics only on a typo here, same as every other
+    // static regex getter in this file.
+    #[allow(clippy::unwrap_used)]
+    RE.get_or_init(|| regex::Regex::new(r#"<watching\b[^>]*\breason="person""#).unwrap())
 }
 
 pub(crate) fn api_error_re() -> &'static regex::Regex {
@@ -1641,7 +1653,7 @@ fn sandbox_transcript(session: &TruthSession) -> Option<PathBuf> {
 
 /// The last `n` rendered turns of one session, oldest first, resolved the
 /// way a truth read resolves its handle. The lead check-in reads a quiet
-/// worker's last report here: a `fno agent peek` per worker cost a cold
+/// worker's last report here: a `fno agent session peek` per worker cost a cold
 /// interpreter and a full discovery sweep each.
 pub(crate) fn tail_texts(handle: &str, n: usize) -> Result<Vec<String>, String> {
     let rows = crate::state::load_registry(&crate::paths::AgentsHome::from_env().registry_json())

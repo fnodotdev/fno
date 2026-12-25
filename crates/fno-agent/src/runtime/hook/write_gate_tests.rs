@@ -228,7 +228,7 @@ fn an_env_prefix_does_not_change_what_the_regen_runs() {
     assert!(regen_needs_build(
         "HELP_ROUTING_BLESS=1 cargo test -p fno-agent help_router"
     ));
-    assert!(regen_needs_build("fno config schema --markdown --write"));
+    assert!(regen_needs_build("fno doctor schema --markdown --write"));
     assert!(regen_needs_build(
         "crates/fno-agent/target/debug/fno-agent harness-matrix --write"
     ));
@@ -325,7 +325,7 @@ fn script_regen_that_runs_fno_carries_the_build_note() {
     std::fs::create_dir_all(dir.join("scripts")).unwrap();
     std::fs::write(
         dir.join("scripts/uses-fno.sh"),
-        "#!/usr/bin/env bash\n# fno is in a comment\ncapture a 0 fno config schema\n",
+        "#!/usr/bin/env bash\n# fno is in a comment\ncapture a 0 fno doctor schema\n",
     )
     .unwrap();
     std::fs::write(
@@ -429,7 +429,7 @@ fn interpreter_write_calls_refuse_and_reads_and_regens_pass() {
                         "{cmd}: {reason}"
                     );
                     assert!(
-                        reason.contains("fno config schema --markdown --write"),
+                        reason.contains("fno doctor schema --markdown --write"),
                         "{cmd}: {reason}"
                     );
                 }
@@ -445,7 +445,7 @@ fn interpreter_write_calls_refuse_and_reads_and_regens_pass() {
             "rg generated docs/configuration-guide.md",
             "rg \"open('docs/configuration-guide.md', 'w')\" scripts/x.py",
             "bash -c \"echo open('docs/configuration-guide.md','w')\"",
-            "fno config schema --markdown --write",
+            "fno doctor schema --markdown --write",
             "cargo run --manifest-path crates/fno-agent/Cargo.toml --bin fno-agent -- loops table --markdown > docs/loops.md",
         ] {
             assert!(matches!(judge(cmd), Sec::Allow), "must allow: {cmd}");

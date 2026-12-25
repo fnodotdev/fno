@@ -15,7 +15,7 @@ use crate::harness::{AsHarness, Harness};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
-const USAGE_HELP: &str = "Usage: fno config accounts usage [--refresh] [--logins] [--json]\n\n  Show per-account rate-limit windows: used % and reset time.\n\n  A provider with no fresh snapshot shows `unknown` with the reason, and the\n  command still exits 0: probing is advisory and fail-open.\n\n  --refresh   Force a fresh probe (bypass the TTL cache).\n  --logins    Read every login on this machine, managed or not: the plain\n              claude Keychain item (System default), each claude config\n              dir, codex auth.json, and API keys in the env or ~/.fno/.env.\n              Read-only: the live token is sent as stored, never refreshed.\n  --json, -J  Emit a one-line JSON object keyed by provider id.";
+const USAGE_HELP: &str = "Usage: fno config accounts usage [--window [--warn-seconds N]] [--refresh] [--logins] [--json]\n\n  Show per-account rate-limit windows: used % and reset time.\n\n  A provider with no fresh snapshot shows `unknown` with the reason, and the\n  command still exits 0: probing is advisory and fail-open.\n\n  --refresh   Force a fresh probe (bypass the TTL cache).\n  --logins    Read every login on this machine, managed or not: the plain\n              claude Keychain item (System default), each claude config\n              dir, codex auth.json, and API keys in the env or ~/.fno/.env.\n              Read-only: the live token is sent as stored, never refreshed.\n  --json, -J  Emit a one-line JSON object keyed by provider id.";
 
 /// The world one report reads. The probe and the cache write are passed in,
 /// so a test drives the report without a network or a lock.
@@ -356,8 +356,17 @@ pub fn refreshed(cwd: &Path) -> Option<Map<String, Value>> {
     Some(to_map(&records, &rows))
 }
 
-/// `fno-agent spawn-overlay accounts usage [--refresh] [--json]`.
+/// `fno-agent spawn-overlay accounts usage [--window [--warn-seconds N]] [--refresh] [--json]`.
 pub fn run(args: &[String]) -> i32 {
+    if args.iter().any(|arg| arg == "--window") {
+        return super::window::run(
+            &args
+                .iter()
+                .filter(|arg| arg.as_str() != "--window")
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+    }
     let mut refresh = false;
     let mut as_json = false;
     let mut logins = false;

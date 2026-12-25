@@ -7,7 +7,7 @@ use serde_json::json;
 use tempfile::TempDir;
 
 const GOOD_TS: &str = "2026-11-09T12:00:00Z";
-const COMMAND: &str = "fno agent mail send";
+const COMMAND: &str = "fno mail send";
 
 fn test_now() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(1_794_232_800)
@@ -105,7 +105,7 @@ fn repeating_pair_files_once_and_the_surface_owner_is_byte_identical() {
         log.contains(&format!("--origin-evidence\n{key}\n")),
         "{log}"
     );
-    assert!(log.contains("surface: help:fno agent mail send"), "{log}");
+    assert!(log.contains("surface: help:fno mail send"), "{log}");
     assert!(log.contains("reason (latest): reason 2") && log.contains("reason (sample):"));
     assert!(log.contains("--project\nfno\n") && log.contains("--separate\n-J\n"));
     crate::graph_store::seed_rows(&graph, &[node(&key, "idea", None)]).unwrap();
@@ -183,4 +183,64 @@ fn only_new_cross_session_rows_rearm_done_nodes_and_every_other_status_holds() {
         row["data"]["session_id"] = json!("single");
     }
     assert!(group_pairs(&events(&tmp, &excluded), test_now(), None).is_empty());
+}
+
+#[test]
+fn configured_parent_rides_along_on_a_filed_node_and_absence_omits_the_flag() {
+    let lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (tmp, bin, graph) = fixture();
+    let config_dir = TempDir::new().unwrap();
+    std::fs::write(
+        config_dir.path().join("config.toml"),
+        "[friction.refusal_fold]\nparent = \"x-656a\"\n",
+    )
+    .unwrap();
+    let _config = crate::claims::EnvVarGuard::set(
+        "FNO_CONFIG",
+        config_dir.path().join("config.toml").to_str().unwrap(),
+    );
+    let rows: Vec<_> = (0..3)
+        .map(|i| row(i, COMMAND, "rule n (parent)", "style_lint"))
+        .collect();
+    let stored = events(&tmp, &rows);
+    assert_eq!(
+        file_nodes(&bin, Some(tmp.path()), &graph, &stored, test_now(), None).unwrap(),
+        1
+    );
+    let log = std::fs::read_to_string(tmp.path().join("idea.log")).unwrap();
+    assert!(log.contains("--parent\nx-656a\n"), "{log}");
+    drop(_config);
+
+    let empty_config_dir = TempDir::new().unwrap();
+    std::fs::write(empty_config_dir.path().join("config.toml"), "").unwrap();
+    let _no_parent_config = crate::claims::EnvVarGuard::set(
+        "FNO_CONFIG",
+        empty_config_dir
+            .path()
+            .join("config.toml")
+            .to_str()
+            .unwrap(),
+    );
+    let (tmp2, bin2, graph2) = fixture();
+    let rows2: Vec<_> = (0..3)
+        .map(|i| row(i, COMMAND, "rule n (no-parent)", "style_lint"))
+        .collect();
+    let events2 = events(&tmp2, &rows2);
+    assert_eq!(
+        file_nodes(
+            &bin2,
+            Some(tmp2.path()),
+            &graph2,
+            &events2,
+            test_now(),
+            None
+        )
+        .unwrap(),
+        1
+    );
+    let log2 = std::fs::read_to_string(tmp2.path().join("idea.log")).unwrap();
+    assert!(!log2.contains("--parent"), "{log2}");
+    drop(lock);
 }

@@ -15,11 +15,7 @@
 //! session, unchanged); this module only reads claims, plus the one
 //! successor re-acquire path.
 //!
-//! Known port degradations, each fail-closed (documented for the review):
-//! - `_classify_worktree_occupancy`'s transcript leg (`crate::watchdog`
-//!   tail facts) has no native twin, so a linked worktree whose dirt is
-//!   stale-but-unreapable answers `unknown` and refuses takeover instead of
-//!   reading transcript engagement.
+//! Known port degradation, fail-closed:
 //! - The codex-desktop handoff's worktree-policy read walks the same config
 //!   candidate order as `backlog::settings` (env > global > default) without
 //!   Python's `_match_project_entry` slug machinery; an unreadable or
@@ -88,10 +84,36 @@ struct Args {
     steps: bool,
 }
 
-fn append_advisory_init_flag(init_args: &mut Vec<String>, advisory: bool) {
-    if advisory {
-        init_args.push("--advisory".into());
+/// The argv both start sites hand to init. Only a typed `--size` goes through.
+/// The node's own size does not: init turns size S into `no_external`, and the
+/// stop gate then skips outside reviews.
+fn init_args(node: &str, args: &Args, plan_path: Option<&str>, model: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = vec!["--input".into(), node.to_string()];
+    let valued = [
+        ("--plan-path", plan_path.map(str::to_string)),
+        ("--size", args.size.clone()),
+        ("--model", model.map(str::to_string)),
+        ("--harness", args.harness.clone()),
+        ("--deliverables", args.deliverables.map(|n| n.to_string())),
+    ];
+    for (flag, value) in valued {
+        if let Some(value) = value {
+            out.extend([flag.to_string(), value]);
+        }
     }
+    let switches = [
+        ("--beastmode", args.beastmode),
+        ("--no-merge", args.no_merge),
+        ("--advisory", args.advisory),
+        ("--steps", args.steps),
+    ];
+    out.extend(
+        switches
+            .into_iter()
+            .filter(|(_, on)| *on)
+            .map(|(flag, _)| flag.to_string()),
+    );
+    out
 }
 
 fn parse_args(rest: &[String]) -> Result<Args, Fail> {
@@ -212,7 +234,11 @@ pub fn run(rest: &[String]) -> i32 {
     let deadline = Instant::now() + std::time::Duration::from_secs(START_DEADLINE_S);
     match run_body(&args, deadline) {
         Ok(code) => code,
-        Err(f) => finish_fail(&f),
+        Err(f) => {
+            let code = finish_fail(&f);
+            eprintln!("{}", crate::target_orient::refused_lines(&f.message));
+            code
+        }
     }
 }
 
@@ -253,11 +279,9 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
         }
         if receipt.verdict == "refused" || (receipt.verdict == "forked" && is_linked_worktree(&cwd))
         {
-            if let Some(next) = &receipt.next {
-                eprintln!("next: {next}");
-            }
+            let next = receipt.next.as_ref().map(|next| format!("next: {next}"));
             return Err(Fail {
-                message: String::new(),
+                message: next.unwrap_or_default(),
                 code: receipt.exit_code(),
             });
         }
@@ -359,7 +383,11 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
             .find(|e| e.get("id").and_then(Value::as_str) == Some(node.as_str()))
             .cloned()
     });
-    note_merge_hold(start_node.as_ref(), entries.as_deref());
+    note_merge_hold(
+        "fno do target start",
+        start_node.as_ref(),
+        entries.as_deref(),
+    );
     // Redirect a contained node BEFORE `worktree ensure`: by init's gate the
     // worktree and branch would already exist beside the refusal.
     redirect_if_contained(start_node.as_ref(), entries.as_deref())?;
@@ -407,7 +435,7 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
     let ambient_harness = crate::claims::resolve_identity().1;
     let mut ensure_cmd = Command::new("fno");
     ensure_cmd
-        .args(["agents", "workspace", "worktree", "ensure", "--repo"])
+        .args(["agent", "workspace", "worktree", "ensure", "--repo"])
         .arg(&repo_root)
         .args(["--name", &name]);
     if let Some(harness) = ambient_harness.filter(|h| !h.is_empty()) {
@@ -594,9 +622,7 @@ fn stage_timeout_exit(step: &str, extra: &str) -> ! {
 
 /// `git -C <cwd> <args>` stdout, trimmed, or None (the `_git_out` twin).
 fn git_out(cwd: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
+    let out = fno_proto::git::git_at(cwd)
         .args(args)
         .output_bounded(LOCAL_SECS)
         .ok()?;
@@ -745,8 +771,8 @@ fn refresh_remote(cwd: &Path, remote: &str) -> (bool, String) {
             return (false, TIMED_OUT.to_string());
         }
     }
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(cwd).args(["fetch", "--quiet", remote]);
+    let mut cmd = fno_proto::git::git_at(cwd);
+    cmd.args(["fetch", "--quiet", remote]);
     let out = crate::bounded_cmd::output_with_timeout_result(cmd, REMOTE_FETCH_BUDGET_S);
     match out {
         Err(e) => (false, e.to_string()),
@@ -1339,6 +1365,153 @@ fn rebind_manifest_for_child(manifest: &Path, child: &str, holder: &str) {
     }
 }
 
+fn rebind_manifest_content_for_successor(
+    content: &str,
+    predecessor: &str,
+    successor: &str,
+    legacy: &str,
+    pid: Option<u32>,
+    started: &str,
+) -> Option<String> {
+    if crate::hook::stop::first_raw_field(content, &["harness_session_id"]).as_deref()
+        != Some(predecessor)
+    {
+        return None;
+    }
+    let (harness, other) = if legacy == "codex_thread_id" {
+        ("codex", "claude_session_id")
+    } else {
+        ("claude", "codex_thread_id")
+    };
+    let mut fields = vec![
+        ("harness", harness.to_string()),
+        (other, "null".to_string()),
+        ("harness_session_id", successor.to_string()),
+        (legacy, successor.to_string()),
+        (
+            "owner_pid",
+            pid.map_or_else(|| "null".to_string(), |pid| pid.to_string()),
+        ),
+        ("owner_started_at", started.to_string()),
+        (
+            "target_claim_holder",
+            format!("\"target-session:{successor}\""),
+        ),
+    ];
+    let mut out = String::with_capacity(content.len() + 128);
+    for line in content.split_inclusive('\n') {
+        let key = line.split_once(':').map(|(key, _)| key.trim());
+        if let Some(index) = fields.iter().position(|(field, _)| Some(*field) == key) {
+            let (key, value) = fields.remove(index);
+            out.push_str(&format!("{key}: {value}"));
+            if line.ends_with('\n') {
+                out.push('\n');
+            }
+        } else {
+            out.push_str(line);
+        }
+    }
+    if !fields.is_empty() {
+        let missing = fields
+            .into_iter()
+            .map(|(key, value)| format!("{key}: {value}\n"))
+            .collect::<String>();
+        let insert = if out.starts_with("---\n") { 4 } else { 0 };
+        out.insert_str(insert, &missing);
+    }
+    Some(out)
+}
+
+/// Take this worker's own launch-window claim under its session holder, so
+/// the claim and the rebound manifest name one owner. True when the claim
+/// moved. A refused swap leaves both as they were, and says why.
+fn adopt_launch_claim(node: &str, record: Option<&crate::claims::ClaimRecord>) -> bool {
+    let Some(launch) = record
+        .map(|r| r.holder.as_str())
+        .filter(|holder| holder.starts_with(crate::claim_commands::HANDOVER_HOLDER_PREFIX))
+    else {
+        return false;
+    };
+    let holder = session_holder();
+    let Some(session) = holder
+        .as_deref()
+        .and_then(|holder| holder.strip_prefix("target-session:"))
+    else {
+        eprintln!("target start: claim {launch} kept: this session's identity is not proven");
+        return false;
+    };
+    let (pid, _) = crate::spawn_context::session_identity_ambient(std::process::id());
+    let key = format!("node:{node}");
+    match crate::claim_cli::acquire::adopt_handover(&key, launch, session, pid, claim_ttl_ms()) {
+        Ok(()) => true,
+        Err(reason) => {
+            eprintln!("target start: claim {launch} kept: {reason}");
+            false
+        }
+    }
+}
+
+/// Point the manifest at this session. `owner_pid` is `null` for a session
+/// with no durable pid: a dead predecessor's number can be reused, and a
+/// reader takes any live number as proof of life.
+fn rebind_manifest_for_successor(manifest: &Path, node: &str) {
+    let Some(holder) = session_holder() else {
+        return;
+    };
+    let Some(successor) = holder.strip_prefix("target-session:") else {
+        return;
+    };
+    let Ok(before) = std::fs::read_to_string(manifest) else {
+        return;
+    };
+    let Some(predecessor) = crate::hook::stop::first_raw_field(&before, &["harness_session_id"])
+    else {
+        return;
+    };
+    if predecessor == successor {
+        return;
+    }
+    let Some(_lock) = crate::claim_cli::manifest_refresh::lock_manifest(manifest) else {
+        eprintln!("target start: successor rebind skipped: manifest stayed locked");
+        return;
+    };
+    // Re-read the claim under the manifest lock: identity changes are legal
+    // only while this session still owns the requested node.
+    let (verdict, _, record) = classify_node_claim(node);
+    if verdict != "ours" || record.as_ref().map(|r| r.holder.as_str()) != Some(holder.as_str()) {
+        eprintln!("target start: successor rebind skipped: node claim changed");
+        return;
+    }
+    let (pid, harness) = crate::spawn_context::session_identity_ambient(std::process::id());
+    let legacy = match harness {
+        Some("codex") => "codex_thread_id",
+        Some("claude") => "claude_session_id",
+        _ => {
+            eprintln!("target start: successor rebind skipped: unsupported harness identity");
+            return;
+        }
+    };
+    let result = std::fs::read_to_string(manifest).and_then(|content| {
+        let Some(out) = rebind_manifest_content_for_successor(
+            &content,
+            &predecessor,
+            successor,
+            legacy,
+            pid,
+            &crate::daemon::now_rfc3339_like(),
+        ) else {
+            eprintln!("target start: successor rebind skipped: predecessor changed");
+            return Ok(());
+        };
+        crate::claim_cli::manifest_refresh::atomic_write(manifest, &out)?;
+        println!("successor rebind: manifest re-pointed from {predecessor}");
+        Ok(())
+    });
+    if let Err(error) = result {
+        eprintln!("target start: successor rebind failed: {error}");
+    }
+}
+
 /// `(verdict, state word, record)` for `node:<id>` from THIS session's view:
 /// verdict in {ours, foreign_live, dead_predecessor, free}. Liveness is
 /// pid-based, so a busy owner whose TTL lapsed still reads live. Read-only;
@@ -1474,11 +1647,22 @@ fn bind_worktree(
         }
     }
     if verdict == "ours" {
+        let (state_word, claim_info) = if adopt_launch_claim(node, claim_info.as_ref()) {
+            let (_, state_word, claim_info) = classify_node_claim(node);
+            (state_word, claim_info)
+        } else {
+            (state_word, claim_info)
+        };
+        rebind_manifest_for_successor(&manifest, node);
         let holder = claim_info
             .as_ref()
             .map(|r| r.holder.clone())
             .filter(|h| !h.is_empty())
             .unwrap_or_else(|| "?".to_string());
+        println!(
+            "{}",
+            crate::target_orient::report(wt_path, crate::target_orient::Entry::Own)
+        );
         println!(
             "worktree={}  base={}  node=already-claimed holder={holder} state={state_word}  {}",
             wt_path.display(),
@@ -1494,27 +1678,17 @@ fn bind_worktree(
         return Ok(true);
     }
     if is_linked_worktree(wt_path) {
-        let (occupancy, occupancy_info) = classify_worktree_occupancy(wt_path);
-        if occupancy != "available" {
-            let remedy = if occupancy == "unknown" {
-                " No automatic path re-marks this worktree available; a human must \
-                 clear it (fno agent watchdog for the fleet sweep, fno agent \
-                 workspace worktree cleanup for merged leftovers) and retry."
-            } else {
-                ""
-            };
+        if let Some(reason) = takeover_refusal(node, wt_path, &manifest) {
             return Err(refuse(format!(
-                "fno do target start: refusing takeover of {}: {} {}{}",
-                wt_path.display(),
-                occupancy,
-                occupancy_info,
-                remedy
+                "fno do target start: refusing takeover of {}: {reason}",
+                wt_path.display()
             )));
         }
     }
     // A successor inheriting a predecessor's worktree, or a stale-free claim:
     // re-acquire under this session so the lockfile names a live holder.
     reacquire_node_claim(node, wt_path)?;
+    rebind_manifest_for_successor(&manifest, node);
     let prior = match claim_info.as_ref() {
         Some(r) => format!(
             "prior holder {} (state={state_word})",
@@ -1538,6 +1712,10 @@ fn bind_worktree(
     } else {
         format!("successor took over from {prior}")
     };
+    println!(
+        "{}",
+        crate::target_orient::report(wt_path, crate::target_orient::Entry::Takeover)
+    );
     println!(
         "worktree={}  base={}  node=reacquired ({outcome_note})",
         wt_path.display(),
@@ -1703,29 +1881,45 @@ fn placeholder_record(key: &str) -> crate::claims::ClaimRecord {
     }
 }
 
-/// Join meaningful worktree dirt with recent transcript activity. Only a
-/// clean tree or positively stale transcript makes a free/stale claim
-/// available for takeover. The transcript leg has no native twin, so a
-/// dirty-but-unreapable tree answers unknown: takeover refuses, the safe
-/// direction (a live worker's tree is never taken over on this port's say-so).
-fn classify_worktree_occupancy(wt_path: &Path) -> (String, String) {
+/// Why this session cannot take `wt_path` over, or `None` when it can. A
+/// finished tree is free. Another one is free when this session is the one the
+/// manifest names, or when nothing holds that session any more.
+fn takeover_refusal(node: &str, wt_path: &Path, manifest: &Path) -> Option<String> {
     let verdict = crate::worktree_reapable::reapable(&wt_path.to_string_lossy());
     if verdict.reapable {
-        return ("available".to_string(), String::new());
+        return None;
     }
     if verdict.reason == "probe-failed" {
-        return (
-            "unknown".to_string(),
-            format!(
-                "{{'reason': 'probe-failed', 'detail': '{}'}}",
-                verdict.detail.replace('\'', "'")
-            ),
-        );
+        return Some(format!(
+            "its state could not be read ({}). A human must clear it, then retry.",
+            verdict.detail
+        ));
     }
-    (
-        "unknown".to_string(),
-        "{'reason': 'transcript-activity-unavailable'}".to_string(),
-    )
+    let content = std::fs::read_to_string(manifest).unwrap_or_default();
+    let field = |key: &str| crate::hook::stop::first_raw_field(&content, &[key]);
+    let Some(session) = field("harness_session_id") else {
+        return Some(
+            "it has unfinished work and its manifest names no session. A human must \
+             clear it, then retry."
+                .to_string(),
+        );
+    };
+    let holder = format!("target-session:{session}");
+    if session_holder().as_deref() == Some(holder.as_str()) {
+        return None;
+    }
+    let record = crate::claims::ClaimRecord {
+        holder,
+        session_id: Some(session.clone()),
+        harness: field("harness"),
+        ..placeholder_record(&format!("node:{node}"))
+    };
+    super::predecessor::hold(&record, &session, wt_path).map(|why| {
+        format!(
+            "it holds unfinished work of session {session}, and {why}. Nothing was \
+             changed. Retry when that clears, or ask its lead."
+        )
+    })
 }
 
 /// Name a --no-merge that did not take: start's idempotent early returns
@@ -1803,8 +1997,9 @@ fn warn_if_authority_not_granted(project_root: &Path) {
 /// notice exists so the worker learns the hold here instead of at the merge.
 /// An external tracker backend carries no graph-resident hold, so the
 /// notice skips there, and a declared-but-invalid block still warns: the
-/// merge gate fails closed on it later.
-fn note_merge_hold(node: Option<&Value>, entries: Option<&[Value]>) {
+/// merge gate fails closed on it later. Init prints the same notice through
+/// this one reader, under its own `door` name.
+pub(crate) fn note_merge_hold(door: &str, node: Option<&Value>, entries: Option<&[Value]>) {
     let Some(node) = node else {
         return;
     };
@@ -1826,14 +2021,14 @@ fn note_merge_hold(node: Option<&Value>, entries: Option<&[Value]>) {
     };
     if verdict.held {
         eprintln!(
-            "fno do target start: merge hold on {} (set_by {}): {}. Release when: {}. \
+            "{door}: merge hold on {} (set_by {}): {}. Release when: {}. \
              The start proceeds; the hold binds the merge gate. Nothing was lifted.",
             verdict.owner, verdict.set_by, verdict.reason, verdict.release_when
         );
         return;
     }
     eprintln!(
-        "fno do target start: merge hold on {} is invalid ({}); the merge gate \
+        "{door}: merge hold on {} is invalid ({}); the merge gate \
          will refuse until the block is fixed or removed. The start proceeds.",
         verdict.owner, verdict.detail
     );
@@ -2342,6 +2537,12 @@ fn start_codex_native(
             }
         }
         if verdict == "ours" {
+            let info = if adopt_launch_claim(node, info.as_ref()) {
+                classify_node_claim(node).2
+            } else {
+                info
+            };
+            rebind_manifest_for_successor(&manifest, node);
             let holder = info
                 .as_ref()
                 .map(|r| r.holder.clone())
@@ -2361,6 +2562,7 @@ fn start_codex_native(
             return Ok(0);
         }
         reacquire_node_claim(node, cwd)?;
+        rebind_manifest_for_successor(&manifest, node);
         println!(
             "worktree={}  app-owned=codex  .fno=ok  base={}  node=reacquired",
             cwd.display(),
@@ -2378,32 +2580,7 @@ fn start_codex_native(
         args.harness.as_deref(),
         args.harness.is_some(),
     );
-    let mut init_args: Vec<String> = vec!["--input".into(), node.to_string()];
-    if let Some(p) = plan_path {
-        init_args.extend(["--plan-path".into(), p.to_string()]);
-    }
-    if let Some(size) = &args.size {
-        init_args.extend(["--size".into(), size.clone()]);
-    }
-    if let Some(m) = &resolved_model {
-        init_args.extend(["--model".into(), m.clone()]);
-    }
-    if let Some(h) = &args.harness {
-        init_args.extend(["--harness".into(), h.clone()]);
-    }
-    if args.beastmode {
-        init_args.push("--beastmode".into());
-    }
-    if args.no_merge {
-        init_args.push("--no-merge".into());
-    }
-    append_advisory_init_flag(&mut init_args, args.advisory);
-    if let Some(n) = args.deliverables {
-        init_args.extend(["--deliverables".into(), n.to_string()]);
-    }
-    if args.steps {
-        init_args.push("--steps".into());
-    }
+    let init_args = init_args(node, args, plan_path, resolved_model.as_deref());
     let code = run_bounded_init(&init_args, cwd, deadline, node)?;
     if code != 0 {
         return Err(fail_code(
@@ -2502,9 +2679,7 @@ fn prepare_codex_native_branch(cwd: &Path, node: &str) -> Result<String, Fail> {
              expected detached HEAD or {branch}."
         )));
     }
-    let dirty = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
+    let dirty = fno_proto::git::git_at(cwd)
         .args(["status", "--porcelain"])
         .output_bounded(LOCAL_SECS);
     match dirty {
@@ -2524,10 +2699,10 @@ fn prepare_codex_native_branch(cwd: &Path, node: &str) -> Result<String, Fail> {
              to claim an arbitrary branch."
         )));
     }
-    let switched = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
-        .args(["switch", "-c", &branch, &base])
+    let switched = fno_proto::git::git_at(cwd)
+        // --quiet: the list of local changes would read the new tree under
+        // settings that were made for the old one.
+        .args(["switch", "--quiet", "-c", &branch, &base])
         .output_bounded(LOCAL_SECS);
     match switched {
         Ok(o) if o.status.success() => {}
@@ -2748,34 +2923,7 @@ fn init_from_worktree(
         args.harness.as_deref(),
         args.harness.is_some(),
     );
-    let mut init_args: Vec<String> = vec!["--input".into(), node.to_string()];
-    if args.no_merge {
-        init_args.push("--no-merge".into());
-    }
-    append_advisory_init_flag(&mut init_args, args.advisory);
-    if let Some(p) = plan_path {
-        init_args.extend(["--plan-path".into(), p.to_string()]);
-    }
-    if let Some(size) = &args.size {
-        init_args.extend(["--size".into(), size.clone()]);
-    }
-    if let Some(m) = &model {
-        init_args.extend(["--model".into(), m.clone()]);
-    }
-    if let Some(h) = &args.harness {
-        init_args.extend(["--harness".into(), h.clone()]);
-    }
-    if args.beastmode {
-        init_args.push("--beastmode".into());
-    }
-    if let Some(n) = args.deliverables {
-        init_args.extend(["--deliverables".into(), n.to_string()]);
-    }
-    // The real --steps flag: forwarded so init stamps the stop gate's steps
-    // mode. No environment variable ahead of it.
-    if args.steps {
-        init_args.push("--steps".into());
-    }
+    let init_args = init_args(node, args, plan_path, model.as_deref());
     let code = run_bounded_init(&init_args, wt_path, deadline, node)?;
     if code != 0 {
         if created_this_run && !in_place {

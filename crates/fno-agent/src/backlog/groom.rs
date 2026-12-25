@@ -452,7 +452,7 @@ fn spawn_worker(brief: &str, cwd: &str, model: &str, day: &str) -> Result<String
             .to_string(),
         );
     cmd.args([
-        "agents",
+        "agent",
         "spawn",
         "--harness",
         "claude",
@@ -606,7 +606,7 @@ fn groom_pass(run: &GroomRun<'_>, legs: Legs<'_>, spawn: Spawn<'_>) -> Value {
             if !trouble.is_empty() {
                 receipt["degraded_legs"] = json!(trouble);
             }
-            // The worker launched but `fno agent logs` has no handle.
+            // The worker launched but `fno agent session logs` has no handle.
             if short_id == "unknown" {
                 receipt["short_id_lost"] = json!(true);
             }
@@ -758,7 +758,7 @@ fn element_after<'a>(text: &'a str, from: usize, tag: &str, until: usize) -> Opt
 /// The installed plist's hour and working directory, so a refresh does not
 /// silently reset an operator's chosen `--hour`. A hand-edited or corrupt
 /// plist falls back to the defaults.
-fn installed_agent_settings(plist_path: &Path) -> (Option<i64>, Option<String>) {
+pub(super) fn installed_agent_settings(plist_path: &Path) -> (Option<i64>, Option<String>) {
     let Ok(text) = std::fs::read_to_string(plist_path) else {
         return (None, None);
     };
@@ -783,7 +783,7 @@ fn installed_agent_settings(plist_path: &Path) -> (Option<i64>, Option<String>) 
 }
 
 /// Re-render the installed plist onto the current binary and re-bootstrap
-/// it: the tail of `fno doctor update`. A no-op when no groom agent is
+/// it: the tail of `fno update`. A no-op when no groom agent is
 /// installed. Never fails: the update chain calls it best-effort.
 fn refresh_agent(agents_dir: &Path) -> Value {
     let plist_path = agents_dir.join(crate::launchd_labels::GROOM_PLIST_FILENAME);
@@ -887,8 +887,13 @@ pub fn run_groom(tail: &[String]) -> i32 {
         return if is_due(&fresh) { 0 } else { 1 };
     }
     if args.refresh_agent {
-        // The tail of `fno doctor update`: never fails the update.
+        // The tail of `fno update`: never fails the update.
         println!("{}", py_json_pretty(&refresh_agent(&launch_agents_dir())));
+        // The update runs this one command, so the other nightly agent rides
+        // it: an update from an older build refreshes both.
+        if let Some(receipt) = super::law_upkeep::refresh_agent() {
+            println!("{}", py_json_pretty(&receipt));
+        }
         return 0;
     }
     if args.install_agent {

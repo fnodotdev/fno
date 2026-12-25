@@ -44,8 +44,8 @@ pub(crate) fn registry_repo_roots(home: &AgentsHome) -> Vec<String> {
         // project_root) used to enter the set as the raw dir and the sweep
         // read HOME for a repo that never lived there. Unresolvable means
         // skip, not sweep-as-is.
-        let Some(canonical) =
-            crate::paths::canonical_repo_root(root).map(|p| p.to_string_lossy().into_owned())
+        let Some(canonical) = crate::runtime::index_lock::canonical_root(root)
+            .map(|p| p.to_string_lossy().into_owned())
         else {
             continue;
         };

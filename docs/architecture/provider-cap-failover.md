@@ -18,7 +18,7 @@ Three separate control paths failed the same way on 2026-08-17, which is why the
 | The wake path | read and act on injected text | the same shape; owned by the external-watchdog node |
 | `fno agent session stop` | shut itself down over its own API | burned the 30s shellout timeout, raised exit 15, process still alive |
 
-A mail-based fleet warning is therefore not a cap mitigation, and that is a recorded operator decision. The warning surface is a local read (`fno config accounts window`) and a local notification, never a broadcast to workers.
+A mail-based fleet warning is therefore not a cap mitigation, and that is a recorded operator decision. The warning surface is a local read (`fno config accounts usage --window`) and a local notification, never a broadcast to workers.
 
 ## What was broken
 
@@ -42,10 +42,10 @@ A mail-based fleet warning is therefore not a cap mitigation, and that is a reco
 | Harvest the reset stamp and write it as the provider lock | a parse and a file write | `error_taxonomy._parse_reset_stamp`, `accounts::state::next_health` (Rust) |
 | Emit `worker_refused` above the staleness gate | an event write | `recovery.recovery_sweep` |
 | Run the fleet leg first and heartbeat it | a file write on a launchd tick | `crates/fno-agent/src/gate/pr_watch/tick.rs`, the native watermark door (`crates/fno-agent/src/runtime/fleet_state.rs`, `fno-agent fleet-incident fleet-state`) |
-| Project a probe-less window's close | local reads | `accounts::state::project_window`, `fno config accounts window` |
+| Project a probe-less window's close | local reads | `accounts::state::project_window`, `fno config accounts usage --window` |
 | Stop out of band | a signal | `stop_claude`'s survivor end in `crates/fno-agent/src/runtime/daemon/claude_stop.rs` |
 | Re-dispatch across the harness axis | a fresh process | `config.agents.fallback`, `recovery._default_failover` |
-| Turn silence into a finding | a read and an event write | `agents/sweep.py`, `fno agent fleet sweep` |
+| Turn silence into a finding | a read and an event write | `crates/fno-agent/src/runtime/silence_sweep.rs`, `fno agent fleet sweep` |
 | Cool the account at the refusal, before the next spawn | a file write | `recovery.recovery_sweep` via `quota_lock.record_quota_lock`, read by `spawn_gate.run_gate` |
 
 ## Who writes the quota lock

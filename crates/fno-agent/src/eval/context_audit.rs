@@ -1428,6 +1428,9 @@ pub(crate) fn build_context_report(
 }
 
 pub fn run_context_audit(args: &[String]) -> i32 {
+    if args.iter().any(|a| a == "--delivered") {
+        return super::context_delivered::run(args);
+    }
     let mut source: Option<&str> = None;
     let mut host: Option<&str> = None;
     let mut harness_filter: &str = "all";

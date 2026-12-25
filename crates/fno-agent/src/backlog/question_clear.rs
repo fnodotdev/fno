@@ -2,11 +2,13 @@
 #[path = "question_clear_tests.rs"]
 mod tests;
 use crate::backlog::api::{self, Store};
+use crate::decision_index::{from_device, UNPROVEN};
 use crate::decision_trace::{actor_kind_from_authority, Trace};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -89,7 +91,7 @@ pub struct SucceededRung {
     pub scope: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ClearRequest {
     pub ids: Vec<String>,
     #[serde(default)]
@@ -117,11 +119,86 @@ pub struct ClearRequest {
     /// process's own home.
     #[serde(skip)]
     pub home: Option<crate::paths::AgentsHome>,
+    /// The answer comes from the user in this very process. A caller that
+    /// replays a page or a `db/` row leaves it false, because a worker can
+    /// write both, and the decision then records as unproven.
+    #[serde(default)]
+    pub proven: bool,
     pub journal_path: PathBuf,
     pub index_path: PathBuf,
     pub decisions_path: PathBuf,
     pub graph: PathBuf,
     pub repo_root: PathBuf,
+}
+
+/// Why an answer does less than the user's own answer on the board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Caveat {
+    /// No lane proved that the user gave it.
+    Unproven,
+    /// The user gave it on a paired device, to a question that asks for a
+    /// merge grant or a retraction.
+    NeedsBoard,
+}
+
+impl Caveat {
+    fn of(row: &Value) -> Option<Self> {
+        if crate::decision_index::is_unproven(row) {
+            Some(Self::Unproven)
+        } else {
+            needs_board(row).then_some(Self::NeedsBoard)
+        }
+    }
+
+    /// What the asker does about it.
+    pub(crate) fn note(self) -> &'static str {
+        match self {
+            Self::Unproven => "fno cannot prove that the user gave this answer, so it opens no gate. If a gate needs this answer, ask again and have the user answer on the board.",
+            Self::NeedsBoard => "The user answered on a paired device, which cannot approve a merge or retract a ruling. Ask again and have the user answer on the board.",
+        }
+    }
+}
+
+/// The caveat on the live answer to `qid`.
+pub(crate) fn answer_caveat(graph: &Path, qid: &str) -> Option<Caveat> {
+    let connection = crate::backlog::open(graph).ok()?;
+    let (_, _, data) = crate::backlog::decisions::live_answer(&connection, qid).ok()??;
+    Caveat::of(&serde_json::from_str(&data).ok()?)
+}
+
+fn needs_board(row: &Value) -> bool {
+    row.pointer("/needs_board").and_then(Value::as_bool) == Some(true)
+}
+
+/// The request with the authority it can prove. A replayed answer keeps its
+/// words and the lane that read it, never the name or the authority of the
+/// user, and it retires no other ruling.
+fn provable(req: &ClearRequest) -> Cow<'_, ClearRequest> {
+    if req.proven {
+        return Cow::Borrowed(req);
+    }
+    let mut demoted = req.clone();
+    if !demoted.provenance.is_object() {
+        demoted.provenance = json!({});
+    }
+    if let Some(claims) = demoted.provenance.as_object_mut() {
+        claims.insert("authority_source".into(), json!(UNPROVEN));
+        claims.remove("supersedes");
+        let named = claims.entry("decided_by").or_insert(Value::Null);
+        if matches!(named.as_str(), None | Some("operator")) {
+            *named = json!(crate::law_match::UNATTRIBUTED_CALLER);
+        }
+    }
+    Cow::Owned(demoted)
+}
+
+/// Whether the request answers with an authority it could not prove.
+fn is_replay(req: &ClearRequest) -> bool {
+    req.provenance
+        .pointer("/authority_source")
+        .and_then(Value::as_str)
+        == Some(UNPROVEN)
 }
 
 /// The agent handle at the door: the provenance resolver's stamp when it
@@ -207,14 +284,28 @@ fn is_own_ask(
 /// team or beastmode authority): without this, an agent's
 /// `decide --question-id` row makes the user's board answer refuse as "a
 /// different answer". A live operator or chat_attested row keeps today's
-/// refusal, and an agent caller never overrides.
+/// refusal, and an agent caller never overrides. A proven answer replaces an
+/// unproven one even in the same words, or the proof would be lost. The board
+/// replaces a device answer the same way when the question needs the board.
 fn override_coordination(
     req: &ClearRequest,
     caller: &ClearCaller,
     row: &Value,
     text: &str,
 ) -> bool {
-    if agent_handle(req, caller).is_some() {
+    let agent = agent_handle(req, caller).is_some();
+    if needs_board(row) {
+        return operator_can_grant(req) && !agent;
+    }
+    if crate::decision_index::authority_of(row) == UNPROVEN {
+        let chat = req
+            .provenance
+            .pointer("/authority_source")
+            .and_then(Value::as_str)
+            == Some("chat_attested");
+        return chat || (operator_can_grant(req) && !agent);
+    }
+    if agent {
         return false;
     }
     if row.get("decision").and_then(Value::as_str) == Some(text) {
@@ -663,6 +754,7 @@ fn withdrawal_notice(
         asker: asker.to_string(),
         session_id: (!session.is_empty()).then(|| session.to_string()),
         decision_id: String::new(),
+        caveat: None,
         body: Some(match withdrawn.duplicate_of.as_deref() {
             Some(twin) => format!(
                 "Your question {} closed with no answer: {}. {twin} stands for both. If you \
@@ -785,6 +877,9 @@ pub struct Delivery {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub decision_id: String,
+    /// Why this answer does less than one on the board.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caveat: Option<Caveat>,
     /// The whole mail, for a close that carries no answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
@@ -828,6 +923,11 @@ pub fn run_question_clear() -> i32 {
 }
 
 pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
+    let provable = match req.answer {
+        Some(_) => provable(req),
+        None => Cow::Borrowed(req),
+    };
+    let req: &ClearRequest = &provable;
     let caller = req
         .caller
         .clone()
@@ -894,6 +994,22 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
         // The succession provenance when the closer succeeded the rung's
         // original holder; stamped on the close event in every close arm.
         let mut succession: Option<SucceededRung> = None;
+        // A board writes its answer row and then its decision under one lock.
+        // A replay that read between the two would record the user's own
+        // answer as unproven, so it waits for the lock.
+        if is_replay(req) {
+            let home = req
+                .home
+                .clone()
+                .unwrap_or_else(crate::paths::AgentsHome::from_env);
+            if let Err(error) = crate::attention_arm::lock_answers(&home) {
+                answer.exit_code = 1;
+                answer.lines.push(format!(
+                    "outstanding: nothing was written for {shown} ({error})"
+                ));
+                break;
+            }
+        }
         // The reconciliation lane: a live user-kind decision
         // answering this question turns the close into bookkeeping. An
         // agent may finish it, and a bare close records the answer, not a
@@ -909,7 +1025,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
         let user_answered = decided.clone().filter(|row| {
             matches!(
                 row.get("authority_source").and_then(Value::as_str),
-                Some("operator") | Some("chat_attested")
+                Some("operator" | "chat_attested" | UNPROVEN)
             ) && row
                 .get("decision")
                 .and_then(Value::as_str)
@@ -963,7 +1079,12 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             let barred = bar.flatten().map_or_else(String::new, |why| {
                 format!(" It is not withdrawn as moot either: {why}.")
             });
-            let user_lane = user_answered.is_some() && !lead_withdraw;
+            let user_lane = (user_answered.is_some()
+                || req
+                    .answer
+                    .as_deref()
+                    .is_some_and(|text| standing_answer(req, qid).records(text, req.cap)))
+                && !lead_withdraw;
             // The rung holder answers the row the ladder placed on it,
             // unless the class is one only the user rules. A successor of
             // the rung's original holder answers too: the current
@@ -1085,16 +1206,19 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                 });
                 continue;
             };
-            let recorded = crate::attention_arm::append_answer_row(
+            let recorded = crate::attention_arm::append_answer_row_stamped(
                 &req.home
                     .clone()
                     .unwrap_or_else(crate::paths::AgentsHome::from_env),
                 qid,
                 "terminal",
                 &crate::attention_file::FileAnswer::Words(cut(text, req.cap)),
+                None,
                 "sink",
                 "question_clear",
                 "terminal",
+                None,
+                crate::attention_arm::Lane::Proven,
             );
             match recorded {
                 Ok((_, false)) => answer.lines.push(format!(
@@ -1135,7 +1259,12 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string();
-                    if row.get("decision").and_then(Value::as_str) != Some(text.as_str()) {
+                    // A grant stores the gate's words and keeps the user's own
+                    // beside them, so either one is the same answer.
+                    let same = ["/decision", "/rationale"]
+                        .iter()
+                        .any(|at| row.pointer(at).and_then(Value::as_str) == Some(text.as_str()));
+                    if !same {
                         refused += 1;
                         answer.lines.push(format!(
                             "outstanding: {shown} already has decision {id} with a different answer; close it with no --answer, or retract {id} first"
@@ -1144,15 +1273,21 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                     }
                     (event, line, id, true)
                 }
-                None if applied_answer_text(req, qid).is_some() => {
-                    // A standing applied answer outranks the mint in this
-                    // window: a peer answer applied here mints no ruling (the
-                    // machine that answered owns it), so before the share
-                    // delivers that row this is the only user-lane record.
-                    // The first answer stands and the door writes nothing.
+                None if standing_answer(req, qid).bars(&text, req.cap) => {
+                    // The first answer stands, so another text writes
+                    // nothing. A peer's answer bars its own text too: the
+                    // machine that answered owns the ruling, and before the
+                    // share delivers it this row is the only record.
                     refused += 1;
                     answer.lines.push(format!(
                         "outstanding: refused: {shown} already has an answer on this machine, and the first answer stands. Nothing changed."
+                    ));
+                    continue;
+                }
+                None if is_replay(req) && crate::numbers::mint::answer_waits(&req.graph, qid) => {
+                    refused += 1;
+                    answer.lines.push(format!(
+                        "outstanding: refused: the answer to {shown} waits for its number. Nothing changed; the next pass closes it."
                     ));
                     continue;
                 }
@@ -1162,7 +1297,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                         .get("authority_source")
                         .and_then(Value::as_str)
                         .unwrap_or("");
-                    if authority != "operator" {
+                    if !matches!(authority, "operator" | UNPROVEN) {
                         let mut runner =
                             |cmd: &str, root: &Path| crate::evidence::shell_run(cmd, root, 20);
                         if let Err(error) = crate::evidence::check_ruling_evidence(
@@ -1178,6 +1313,16 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                             ));
                             continue;
                         }
+                    }
+                    let user = Some(authority)
+                        .filter(|a| !a.is_empty())
+                        .or(Some("operator"));
+                    if let Some(refusal) = crate::trust_store::ruling_refusal(user) {
+                        refused += 1;
+                        answer.lines.push(format!(
+                            "outstanding: refused: {refusal}. This question stays open."
+                        ));
+                        continue;
                     }
                     let event = match make_decision(req, qid, question_event, &text) {
                         Ok(event) => event,
@@ -1206,6 +1351,9 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                             error.0
                         ));
                         break;
+                    }
+                    if !id.is_empty() {
+                        crate::trust_store::record_ruling(&event);
                     }
                     let line = match serde_json::to_string(&event) {
                         Ok(line) => line,
@@ -1270,6 +1418,12 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             } else {
                 format!("outstanding: closed {shown} ({named} {label})")
             });
+            let caveat = event.pointer("/data").and_then(Caveat::of);
+            if let Some(caveat) = caveat {
+                answer
+                    .lines
+                    .push(format!("outstanding: {shown}: {}", caveat.note()));
+            }
             // The page closes in this step. The arm's later beat finds it
             // already answered; a lost beat no longer leaves it open.
             let vault = crate::paths::canonical_repo_root(&req.repo_root)
@@ -1290,8 +1444,15 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                     crate::numbers::display(qid)
                 ));
             }
+            // A replay finishes what a proven board answer started.
+            let by_user = operator_can_grant(req)
+                || event.pointer("/data").is_some_and(|row| {
+                    crate::decision_index::authority_of(row) == "operator"
+                        && crate::decision_index::proof_note(row).is_none()
+                        && !from_device(row)
+                });
             if let Some(subject) = merge_grant_subject(question_event) {
-                if !operator_can_grant(req)
+                if !by_user
                     && req
                         .provenance
                         .get("authority_source")
@@ -1299,10 +1460,10 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                         == Some("chat_attested")
                 {
                     answer.lines.push(format!(
-                        "outstanding: chat answers do not mint a merge grant; the user answers {subject} on the board or /command"
+                        "outstanding: chat answers do not mint a merge grant; the user answers {subject} on the board"
                     ));
                 }
-                if operator_can_grant(req) {
+                if by_user {
                     answer.lines.push(if queued {
                         format!(
                             "outstanding: the answer at {subject} binds nothing until the primary numbers it"
@@ -1322,7 +1483,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             let stamped = retraction_subject(question_event).is_some();
             if let Some((subject, target_id)) = retraction_subject(question_event)
                 .or_else(|| retraction_fallback(question_event))
-                .filter(|_| operator_can_grant(req))
+                .filter(|_| by_user)
             {
                 if queued {
                     answer.lines.push(format!(
@@ -1384,6 +1545,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                         .and_then(Value::as_str)
                         .map(str::to_string),
                     decision_id,
+                    caveat,
                     body: None,
                 });
             }
@@ -1499,45 +1661,66 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
     answer
 }
 
-/// The text of the unsuperseded answer row this machine already applied for
-/// `qid`, resolved the way the mint resolves it. A peer answer applied here
-/// mints no ruling (the machine that answered owns it, and the decisions
-/// share delivers that row), so this read is what stands in the window
-/// before the share lands.
-fn applied_answer_text(req: &ClearRequest, qid: &str) -> Option<String> {
-    let (asked, _) = crate::question_intake::question_rows(&req.index_path);
-    let question = asked.get(qid)?;
-    let won = crate::event_store::journal_text(&req.index_path, &["attention_answer"])
-        .lines()
-        .find_map(|line| {
-            serde_json::from_str::<Value>(line).ok().filter(|v| {
-                v.get("type").and_then(Value::as_str) == Some("attention_answer")
-                    && v.get("data")
-                        .and_then(|d| d.get("item_id"))
-                        .and_then(Value::as_str)
-                        == Some(qid)
-                    && v.get("data")
-                        .and_then(|d| d.get("superseded"))
-                        .and_then(Value::as_bool)
-                        != Some(true)
-            })
-        })?;
-    let data = won.get("data")?;
-    if let Some(n) = data.get("option").and_then(Value::as_u64) {
-        return question
-            .get("data")
-            .and_then(|d| d.get("options"))
-            .and_then(Value::as_array)
-            .and_then(|opts| opts.get(n.saturating_sub(1) as usize))
-            .and_then(|o| o.get("text"))
-            .and_then(Value::as_str)
-            .map(str::to_string);
+/// The first answer recorded for a question on this machine.
+enum Standing {
+    None,
+    /// A local lane read it; its decision may still be missing.
+    Here(String),
+    /// Another machine took it and records the decision.
+    Peer,
+}
+
+impl Standing {
+    /// The caller finishes this same answer.
+    fn records(&self, text: &str, cap: usize) -> bool {
+        matches!(self, Self::Here(stands) if cut(stands, cap) == cut(text, cap))
     }
-    let words = data
-        .get("words")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    (!words.is_empty()).then(|| words.to_string())
+
+    fn bars(&self, text: &str, cap: usize) -> bool {
+        !matches!(self, Self::None) && !self.records(text, cap)
+    }
+}
+
+fn standing_answer(req: &ClearRequest, qid: &str) -> Standing {
+    match applied_answer(req, qid) {
+        None => Standing::None,
+        Some((sink, _)) if sink.starts_with("peer:") => Standing::Peer,
+        Some((_, text)) => Standing::Here(text),
+    }
+}
+
+fn applied_answer(req: &ClearRequest, qid: &str) -> Option<(String, String)> {
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        data: Answer,
+    }
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        item_id: String,
+        #[serde(default)]
+        sink: String,
+        superseded: Option<bool>,
+        option: Option<u64>,
+        words: Option<String>,
+        done: Option<bool>,
+    }
+    let raw = crate::event_store::journal_text(&req.index_path, &["attention_answer"]);
+    let answer = raw
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Envelope>(line).ok())
+        .find(|row| row.data.item_id == qid && row.data.superseded != Some(true))?
+        .data;
+    let (asked, _) = crate::question_intake::question_rows(&req.index_path);
+    let item = asked
+        .get(qid)
+        .and_then(|row| crate::attention::question_item(row.pointer("/data")?, ""));
+    let text = crate::attention_reply::render_answer_text(
+        item.as_ref(),
+        answer.option,
+        answer.words.as_deref().unwrap_or_default(),
+        answer.done == Some(true),
+    );
+    (!text.is_empty()).then_some((answer.sink, text))
 }
 
 fn live_decision(req: &ClearRequest, qid: &str) -> Result<Option<(Value, Value, String)>, String> {
@@ -1610,8 +1793,9 @@ fn queue_answer(
 }
 
 /// Record one built decision event everywhere the door writes it: the graph
-/// store, the project journal, and the decisions index. The caller owns the
-/// error text. Returns the decision id, empty when the answer queued.
+/// store, the trust store for a proven answer, the project journal, and the
+/// decisions index. The caller owns the error text. Returns the decision id,
+/// empty when the answer queued.
 pub(crate) fn record_decision_row(req: &ClearRequest, event: Value) -> Result<String, String> {
     let line = serde_json::to_string(&event).map_err(|e| e.to_string())?;
     let id = event["data"]["decision_id"]
@@ -1624,7 +1808,8 @@ pub(crate) fn record_decision_row(req: &ClearRequest, event: Value) -> Result<St
             .map(|()| id)
             .map_err(|e| e.0);
     }
-    api::decision_record(&Store::new(&req.graph), event).map_err(|e| e.0)?;
+    api::decision_record(&Store::new(&req.graph), event.clone()).map_err(|e| e.0)?;
+    crate::trust_store::record_ruling(&event);
     append_decision_mirror(&req.journal_path, &line, &id)?;
     append_decision_mirror(&req.decisions_path, &line, &id)?;
     Ok(id)
@@ -1673,7 +1858,9 @@ impl ClearKnobs {
 
 /// An agent answer near a live ruling names it first, the way every write
 /// door does. The user's own board answer is the ruling: it never refuses,
-/// it warns and supersedes the near ruling instead. Returns the refusal.
+/// it warns and supersedes the near ruling instead. An unproven or a device
+/// answer does neither: its question must close, and it may retire no ruling.
+/// Returns the refusal.
 fn name_near_ruling(
     req: &ClearRequest,
     knobs: &ClearKnobs,
@@ -1681,6 +1868,9 @@ fn name_near_ruling(
     answer: &str,
     decision: &mut Map<String, Value>,
 ) -> Option<String> {
+    if is_replay(req) || from_device(&req.provenance) {
+        return None;
+    }
     let named = if operator_can_grant(req) {
         knobs.supersedes.clone().or_else(|| {
             let (id, warning) =
@@ -1709,6 +1899,8 @@ pub(crate) fn make_decision(
     question_event: &Value,
     answer: &str,
 ) -> Result<Value, String> {
+    let provable = provable(req);
+    let req: &ClearRequest = &provable;
     let data = question_event.get("data").unwrap_or(question_event);
     let node = data
         .get("node")
@@ -1731,10 +1923,20 @@ pub(crate) fn make_decision(
     } else {
         answer.to_string()
     };
-    let subject = match (&grant_subject, &retraction) {
+    let refusal_subject = review_refusal_subject(question_event).filter(|_| {
+        operator_can_grant(req)
+            || crate::decision_index::authority_of(&req.provenance) == "chat_attested"
+    });
+    let subject = match (
+        grant_subject.as_ref().or(refusal_subject.as_ref()),
+        &retraction,
+    ) {
         (Some(subject), _) => subject.clone(),
         (None, Some((subject, _))) => subject.clone(),
+        // The asker typed the node and a gate reads its rulings by subject,
+        // so a lane that may not grant lands only at a real node id.
         (None, None) => node
+            .filter(|node| operator_can_grant(req) || crate::backlog::node_ref::names_a_node(node))
             .map(str::to_string)
             .unwrap_or_else(|| format!("question:{qid}")),
     };
@@ -1763,7 +1965,7 @@ pub(crate) fn make_decision(
             // a session, so the trace keeps it absent for the attended
             // terminal (decision-record.md, "Which field a reader can
             // trust").
-            actor_session: if actor_kind == "user" {
+            actor_session: if matches!(actor_kind, "user" | "sweep") {
                 None
             } else {
                 req.provenance
@@ -1818,7 +2020,10 @@ pub(crate) fn make_decision(
         .get("authority_source")
         .and_then(Value::as_str)
         .unwrap_or("");
-    if !authority.is_empty() && !crate::decision_index::AUTHORITY_SOURCES.contains(&authority) {
+    if !authority.is_empty()
+        && authority != UNPROVEN
+        && !crate::decision_index::AUTHORITY_SOURCES.contains(&authority)
+    {
         return Err(format!(
             "authority {authority:?} is not one of {}",
             crate::decision_index::AUTHORITY_SOURCES.join(", ")
@@ -1850,6 +2055,14 @@ pub(crate) fn make_decision(
             // user's exact words stay on it as rationale.
             decision.insert("rationale".into(), json!(answer));
         }
+    }
+    crate::decision_index::stamp_proof(&mut decision);
+    if from_device(&req.provenance)
+        && (merge_grant_subject(question_event).is_some()
+            || retraction_subject(question_event).is_some()
+            || retraction_fallback(question_event).is_some())
+    {
+        decision.insert("needs_board".into(), json!(true));
     }
     let knobs = ClearKnobs::of(&req.provenance);
     let subject_now = decision
@@ -1902,14 +2115,16 @@ pub(crate) fn make_decision(
 /// Operator law only. States 2/3 of the provenance resolver (no harness
 /// identity: the question board, the attention arm, an operator terminal)
 /// and an explicit `--authority operator` are the two shapes allowed to mint
-/// the grant row; a resolved agent authority never is.
+/// the grant row; a resolved agent authority never is, and neither is a
+/// paired device.
 fn operator_can_grant(req: &ClearRequest) -> bool {
-    matches!(
-        req.provenance
-            .get("authority_source")
-            .and_then(Value::as_str),
-        None | Some("") | Some("operator")
-    )
+    !from_device(&req.provenance)
+        && matches!(
+            req.provenance
+                .get("authority_source")
+                .and_then(Value::as_str),
+            None | Some("") | Some("operator")
+        )
 }
 
 /// The closed set of board answers that read as the affirmative grant.
@@ -1946,6 +2161,14 @@ fn merge_grant_subject(question_event: &Value) -> Option<String> {
         .and_then(|data| data.get("subject"))
         .and_then(Value::as_str)?;
     crate::merge_grant::parse_head_grant_subject(subject).map(|_| subject.to_string())
+}
+
+/// The branch whose refused review record this question asks about. The merge
+/// door reads the user's answer there, from the board or from chat.
+fn review_refusal_subject(question_event: &Value) -> Option<String> {
+    crate::question_intake::str_field(question_event, "subject")
+        .filter(|subject| crate::review_refusal::is_subject(subject))
+        .map(str::to_string)
 }
 
 /// The subject prefix a retraction question carries:
@@ -2205,7 +2428,7 @@ fn perform_retraction(
         crate::law_match::RetractOutcome::IndexFailed(e) => {
             answer.exit_code = 1;
             answer.lines.push(format!(
-                "outstanding: {shown_target} is retracted to the project journal, but the recall index write failed ({e}); run `fno backlog decide-reindex`, do not re-answer"
+                "outstanding: {shown_target} is retracted to the machine journal, but the recall index write failed ({e}); run `fno backlog decide-reindex`, do not re-answer"
             ));
         }
         crate::law_match::RetractOutcome::GraphRefused(e) => answer.lines.push(format!(

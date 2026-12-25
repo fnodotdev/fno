@@ -11,7 +11,7 @@ trap 'rm -f "$errfile"' EXIT
 for bin in "$(command -v fno-agent 2>/dev/null)" "${FNO_AGENT_BIN:-}" \
     "$PWD"/crates/fno-agent/target/{release,debug}/fno-agent; do
     [[ -n "$bin" && -x "$bin" ]] || continue
-    out="$(printf '%s' "$stdin" | "$bin" hook stop 2>"$errfile")"
+    out="$(printf '%s' "$stdin" 2>/dev/null | "$bin" hook stop 2>"$errfile")"
     rc=$?
     [[ $rc -eq 0 || $rc -eq 2 ]] || continue
     cat "$errfile" >&2

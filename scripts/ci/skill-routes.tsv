@@ -1,0 +1,18 @@
+# The text a task route loads: the entry file plus its required references.
+# Read by scripts/ci/report-skill-routes.sh. One route per row:
+#   route<TAB>members, separated by spaces
+# A member is a repo path, or a reading of the Phase loads table in
+# skills/target/SKILL.md, so nobody copies that table here:
+#   phase:<name>  the references of one phase; phase:* takes every phase
+#   skip:<name>   leaves out one phase that phase:* would take
+#   when:<word>   a reference the table marks "on <word>"
+# References marked "on <word>" count only through when:.
+Bound plan, start	skills/target/SKILL.md phase:start
+Bound plan, all phases	skills/target/SKILL.md phase:* skip:docs
+Small node, all phases	skills/target/SKILL.md skills/target/references/small-path.md
+Stale plan, all phases	skills/target/SKILL.md phase:* skip:docs when:STALE
+New idea	skills/blueprint/SKILL.md skills/blueprint/references/blueprint-gates.md skills/blueprint/references/quick-template.md skills/blueprint/references/answerer-enumeration.md skills/blueprint/references/product-lenses.md skills/blueprint/references/discovery-gate.md
+Review	skills/review/SKILL.md skills/review/references/single-lane.md
+PR check	skills/ship/SKILL.md skills/ship/references/pr.md skills/ship/references/check.md
+One-wave lead	skills/lead/SKILL.md skills/lead/references/once.md
+Unread mail	skills/mail/SKILL.md

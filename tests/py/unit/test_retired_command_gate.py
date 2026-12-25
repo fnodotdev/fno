@@ -80,7 +80,7 @@ def test_failure_message_names_command_replacement_and_ruling(repo: Path) -> Non
     assert result.returncode == 1
     assert "crates/fno-agent/src/new.rs" in result.stderr
     assert "claude rm" in result.stderr
-    assert "fno agent rm" in result.stderr
+    assert "fno agent session rm" in result.stderr
     assert "d-1900e419" in result.stderr
     # The escape is named at the refusal, not left to a doc page: a gate whose
     # way out is undocumented teaches the reader to override it.

@@ -1508,10 +1508,10 @@ pub fn run_return_lane(
                 crate::operator_notice::notify_operator(
                     "provider cap: canary resume failed",
                     &format!(
-                        "lane {}: canary {} could not be resumed ({}). Run fno agent provider-cap status.",
+                        "lane {}: canary {} could not be resumed ({}). Run fno agent admit provider-cap status.",
                         lane.lane, canary.name, reason
                     ),
-                    Some("fno agent provider-cap status"),
+                    Some("fno agent admit provider-cap status"),
                 );
                 journal(
                     home,
@@ -1599,10 +1599,10 @@ fn return_tick_pending(
         crate::operator_notice::notify_operator(
             "provider cap: canary unreadable",
             &format!(
-                "lane {}: canary {} reads {} after the survive window. Run fno agent provider-cap status.",
+                "lane {}: canary {} reads {} after the survive window. Run fno agent admit provider-cap status.",
                 lane.lane, canary_name, reason
             ),
-            Some("fno agent provider-cap status"),
+            Some("fno agent admit provider-cap status"),
         );
         "wait: canary-unknown".into()
     }
@@ -1650,7 +1650,7 @@ fn return_tick_survived(
             .format("%H:%MZ")
             .to_string();
         let body = format!(
-            "{} is back. {} sessions resume one per tick after {}. To hold them, run: fno agent provider-cap decide {} --answer wait",
+            "{} is back. {} sessions resume one per tick after {}. To hold them, run: fno agent admit provider-cap decide {} --answer wait",
             lane.lane, n, hhmm, lane.lane
         );
         match (deps.announce)(&body) {
@@ -1736,7 +1736,7 @@ fn return_tick_survived(
                         "lane {}: {} could not be resumed ({reason}); the trickle skips it until the next reset.",
                         lane.lane, next.name
                     ),
-                    Some("fno agent provider-cap status"),
+                    Some("fno agent admit provider-cap status"),
                 );
                 journal(
                     home,
@@ -1758,7 +1758,7 @@ pub struct LeaveDeps {
     /// Spawn a successor for `member` on `flags` with `handoff_path`; returns
     /// the successor's session id.
     pub spawn: Box<dyn Fn(&CapMember, &[String], &Path) -> Result<String, String>>,
-    /// Confirm the successor is alive and moving (`fno agent truth`).
+    /// Confirm the successor is alive and moving (`fno agent fleet truth`).
     pub confirm: Box<dyn Fn(&str) -> bool>,
     /// Stop the old session and release its node claim.
     pub stop: Box<dyn Fn(&CapMember) -> Result<(), String>>,
@@ -1902,7 +1902,7 @@ pub fn run_leave_lane(
                 crate::operator_notice::notify_operator(
                     "provider cap: sessions stranded",
                     &ask_body(lane),
-                    Some("fno agent provider-cap status"),
+                    Some("fno agent admit provider-cap status"),
                 );
                 // Journalled on the state change only: an open question
                 // otherwise writes a line every 120s tick until answered.
@@ -2086,8 +2086,8 @@ fn open_question(home: &AgentsHome, lane: &CapLane, now_epoch: i64) {
 
 fn ask_body(lane: &CapLane) -> String {
     format!(
-        "lane {} capped ({} member(s)), reset {}. Decide: fno agent provider-cap decide {} \
-         --answer all|some:<id,id>|wait. Details: fno agent provider-cap status.",
+        "lane {} capped ({} member(s)), reset {}. Decide: fno agent admit provider-cap decide {} \
+         --answer all|some:<id,id>|wait. Details: fno agent admit provider-cap status.",
         lane.lane,
         lane.members.len(),
         lane.reset_epoch

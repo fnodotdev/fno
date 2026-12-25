@@ -135,6 +135,9 @@ pub struct Outstanding {
     pub escalations: Vec<String>,
     /// Asks waiting in the outbox for a number, by title. No id answers them.
     pub queued: Vec<String>,
+    /// Worker blockers that wait for a lead to be live. The user answers none
+    /// of them, so they show as one count.
+    pub blockers_with_no_lead: usize,
 }
 
 impl Outstanding {
@@ -142,6 +145,7 @@ impl Outstanding {
         self.carveout_total == 0
             && self.questions.is_empty()
             && self.queued.is_empty()
+            && self.blockers_with_no_lead == 0
             && self.captures.is_empty()
             && self.lane.is_empty()
             && self.verdicts.is_empty()
@@ -213,6 +217,15 @@ impl Outstanding {
         }
         if let Some(map) = out.as_object_mut().filter(|_| !self.queued.is_empty()) {
             map.insert("queued".into(), json!(self.queued));
+        }
+        if let Some(map) = out
+            .as_object_mut()
+            .filter(|_| self.blockers_with_no_lead > 0)
+        {
+            map.insert(
+                "blockers_with_no_lead".into(),
+                json!(self.blockers_with_no_lead),
+            );
         }
         out
     }
@@ -805,6 +818,7 @@ pub fn collect(src: &Sources, verdicts: Result<Vec<Value>, String>) -> Result<Ou
             .into_iter()
             .map(|waiting| waiting.title)
             .collect(),
+        blockers_with_no_lead: crate::question_ladder::blockers_with_no_lead(&src.questions),
         questions,
     })
 }
@@ -975,6 +989,14 @@ pub fn render(o: &Outstanding, ctx: &RenderCtx) -> String {
         for title in o.queued.iter().take(RENDER_CAP) {
             lines.push(format!("  {}", one_line(title, 100).0));
         }
+        lines.push(String::new());
+    }
+
+    if o.blockers_with_no_lead > 0 {
+        lines.push(format!(
+            "{} waiting for the next live lead. Nothing for you to answer.",
+            plural(o.blockers_with_no_lead as u64, "worker blocker")
+        ));
         lines.push(String::new());
     }
 

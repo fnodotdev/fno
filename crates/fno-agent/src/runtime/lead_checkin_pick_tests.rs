@@ -164,6 +164,15 @@ fn an_outside_offer_is_the_pick_and_an_answer_ends_after_a_day() {
         "{none:?}"
     );
 
+    let many: Vec<Value> = (0..30)
+        .map(|i| {
+            let id = format!("x-{i}");
+            json!({"node": id, "command": start(&format!("x-{i}")), "ts": 1_000})
+        })
+        .collect();
+    let many_previous = json!({"pick_answered": many});
+    assert_eq!(settled(Some(&many_previous), None, 4_600, free).len(), 30);
+
     // A day later the first is offered again, unless this beat answers it.
     let later = 1_000 + ANSWER_HOLD_S;
     assert_eq!(settled(Some(&previous), None, later, free), vec![]);
@@ -194,4 +203,39 @@ fn an_outside_offer_is_the_pick_and_an_answer_ends_after_a_day() {
         lines(&empty),
         vec!["pick: none offered (nothing startable in scope)".to_string()]
     );
+}
+
+#[test]
+fn old_unlinked_nodes_warn_before_spawn() {
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-22T00:00:00Z")
+        .unwrap()
+        .timestamp();
+    for (created, pr, expected) in [
+        ("2026-11-09T00:00:00Z", json!(null), Some(43)),
+        ("2026-11-13T00:00:00Z", json!(null), Some(39)),
+        ("2026-12-08T00:00:00Z", json!(null), None),
+        ("2026-12-07T00:00:00Z", json!(12), None),
+        ("invalid", json!(null), None),
+    ] {
+        let row = json!({"created_at": created, "pr_number": pr});
+        assert_eq!(
+            super::premise_warning(&row, now),
+            expected.map(|days| format!("filed {days}d ago; verify the premise before spawn"))
+        );
+    }
+    premise_warning_reaches_pick_and_offer_lines();
+}
+
+fn premise_warning_reaches_pick_and_offer_lines() {
+    let row = json!({"id": "old", "title": "old bug", "created_at": "2020-01-01T00:00:00Z"});
+    let data = serde_json::from_value(json!({"pick_node": "old", "pick_line": "pick: start old"}))
+        .unwrap();
+    assert!(titled_lines(&data, Ok(&[row]))
+        .first()
+        .is_some_and(|line| line.contains("verify the premise before spawn")));
+    let lines = crate::lead_checkin_blueprint::render_lines(&json!({"offers": [{
+        "id": "old", "command": "/target", "premise_warning": "filed 43d ago; verify the premise before spawn"
+    }]}));
+    assert!(lines.iter().any(|line| line.starts_with("  offer:")
+        && line.contains("filed 43d ago; verify the premise before spawn")));
 }

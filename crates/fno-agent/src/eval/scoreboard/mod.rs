@@ -476,40 +476,34 @@ fn survival(
     }
     let delivered = by_node.values().filter(|c| c["delivered"] == true).count();
     let pending = delivered - mature.len();
+    // Each origin's fixes, by created time: a scan of every node per shipped
+    // node cost 6.5 s of CPU on a 9,300-node graph.
+    let mut fixes: BTreeMap<&str, Vec<Option<i64>>> = BTreeMap::new();
+    for fix in by_id.values() {
+        if let Some(origin) = fix.get("caused_by").and_then(Value::as_str) {
+            let created = fix
+                .get("created_at")
+                .and_then(Value::as_str)
+                .and_then(iso_secs);
+            fixes.entry(origin).or_default().push(created);
+        }
+    }
     let mut survived = 0i64;
     for (nid, node, shipped_at) in &mature {
         if node.get("reverted") == Some(&Value::Bool(true)) {
             continue;
         }
-        let mut followed = false;
-        for fix in by_id.values() {
-            let Some(origin) = fix.get("caused_by").and_then(Value::as_str) else {
-                continue;
-            };
-            if origin != *nid {
-                continue;
-            }
-            match fix
-                .get("created_at")
-                .and_then(Value::as_str)
-                .and_then(iso_secs)
-            {
+        let followed = fixes.get(nid.as_str()).is_some_and(|created| {
+            created.iter().any(|fix| match fix {
                 // Unparsable fix time: stay conservative, it counts against
                 // survival.
-                None => {
-                    followed = true;
-                    break;
-                }
+                None => true,
                 // A follow-up is a fix created AFTER the ship, within the
                 // window. A fix predating the ship or post-window is not a
                 // follow-up to it.
-                Some(fx) if fx >= *shipped_at && fx - *shipped_at <= window => {
-                    followed = true;
-                    break;
-                }
-                Some(_) => {}
-            }
-        }
+                Some(fx) => fx >= shipped_at && fx - shipped_at <= window,
+            })
+        });
         if !followed {
             survived += 1;
         }

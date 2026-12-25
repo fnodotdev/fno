@@ -489,6 +489,10 @@ pub(crate) struct CorrectionTurn {
     /// `correct`, `reject` or `request`: the read the gate names.
     pub(crate) kind: &'static str,
     pub(crate) excerpt: String,
+    /// [`crate::correction_detect::about_fno`] read against the turn's full
+    /// text, never the excerpt: the gate in an untracked project blocks
+    /// only on this.
+    pub(crate) about_fno: bool,
 }
 
 /// The queued turns the classifier reads as a correction or a request: the
@@ -517,6 +521,7 @@ pub(crate) fn corrections_in(outcome: &QueueOutcome) -> Vec<CorrectionTurn> {
                 turn_id: turn.turn_id.clone(),
                 kind,
                 excerpt: turn.excerpt.clone(),
+                about_fno: crate::correction_detect::about_fno(&turn.text),
             })
         })
         .collect()
@@ -754,7 +759,7 @@ fn status_view_json(payload: &QueuePayload) -> String {
     })
 }
 
-/// `fno inbox operator status --json`, read in process. `pin` answers an
+/// `fno inbox user status --json`, read in process. `pin` answers an
 /// `FNO_OPERATOR_*` key before the environment does.
 pub(crate) fn status_json(
     pin: &impl Fn(&str) -> Option<String>,
@@ -1350,7 +1355,7 @@ pub fn ack_turn(
     if !open.iter().any(|id| id == turn_id) && !acked.contains(turn_id) {
         if open.is_empty() {
             return Err(format!(
-                "turn id {turn_id:?} is not an open turn: this session has no open turns. Run `fno inbox operator list` to scan the queue, then ack an id it lists"
+                "turn id {turn_id:?} is not an open turn: this session has no open turns. Run `fno inbox user list` to scan the queue, then ack an id it lists"
             ));
         }
         let mut ranked: Vec<(usize, &String)> = open

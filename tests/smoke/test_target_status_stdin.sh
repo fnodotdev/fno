@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
-# Smoke test: the `target-status` door's stdin routing at the command
-# boundary. A bare non-TTY call (every agent shell) inherits an empty pipe;
-# the shipped door parsed those zero bytes and refused every agent's
-# `fno do target status` with `bad payload: EOF` at exit 3, while a human
-# terminal (argv mode) worked. The empty pipe must render the argv report;
-# a payload with bytes keeps the transport contract.
+# Smoke test: `target-status` renders the report whatever stdin holds. An
+# agent's shell keeps stdin open and silent, so a door that reads it waits
+# forever; an empty pipe must not read as a bad request either.
 # Exit: 0 pass, 1 fail, 77 skip (no fno-agent binary resolvable).
 
 set -uo pipefail
@@ -26,37 +23,29 @@ BIN="$(fno_agent_bin "$REPO_ROOT")"
 WORLD=$(mktemp -d)
 trap 'rm -rf "$WORLD"' EXIT
 
-# Door probe: the door answers every shape without a manifest, so there is
-# no binary vintage to skip on - a pre-fix binary fails the first row and
-# that red is the regression test doing its job.
+mkfifo "$WORLD/open"
+exec 9<>"$WORLD/open"
 
-run_status() {
-  local payload="$1"
-  printf '%s' "$payload" | FNO_REPO_ROOT="$WORLD" HOME="$WORLD/home" \
-    "$BIN" target-status 2>"$WORLD/stderr.txt" >"$WORLD/stdout.txt"
-  echo $?
-}
+FNO_REPO_ROOT="$WORLD" HOME="$WORLD/home" "$BIN" target-status \
+  <&9 >"$WORLD/stdout.txt" 2>"$WORLD/stderr.txt" &
+PID=$!
+for _ in $(seq 1 100); do
+  kill -0 "$PID" 2>/dev/null || break
+  sleep 0.1
+done
+if kill -0 "$PID" 2>/dev/null; then
+  kill "$PID"
+  fail "an open, silent stdin held the report for 10s"
+fi
+wait "$PID" || fail "an open stdin exited $? ($(cat "$WORLD/stderr.txt"))"
+grep -q "next:" "$WORLD/stdout.txt" || fail "an open stdin rendered no report"
+pass "an open, silent stdin renders the report"
 
-CODE=$(run_status "")
-[[ "$CODE" -eq 0 ]] || fail "empty pipe exited $CODE ($(cat "$WORLD/stderr.txt"))"
-grep -q "bad payload" "$WORLD/stderr.txt" && fail "empty pipe read a parse refusal: $(cat "$WORLD/stderr.txt")"
-grep -q "node:" "$WORLD/stdout.txt" || fail "empty pipe rendered no report: $(cat "$WORLD/stdout.txt")"
-pass "empty pipe renders the argv report"
-
-CODE=$(run_status "  ")
-[[ "$CODE" -eq 0 ]] || fail "whitespace pipe exited $CODE"
-grep -q "node:" "$WORLD/stdout.txt" || fail "whitespace pipe rendered no report"
-pass "whitespace pipe renders the argv report"
-
-CODE=$(run_status '{"root": "/"}')
-[[ "$CODE" -eq 0 ]] || fail "transport payload exited $CODE"
-grep -q '"lines"' "$WORLD/stdout.txt" || fail "transport payload answered no lines JSON: $(cat "$WORLD/stdout.txt")"
-pass "transport payload answers the lines JSON"
-
-CODE=$(run_status "not json")
-[[ "$CODE" -eq 3 ]] || fail "non-JSON payload exited $CODE, want 3"
-grep -q "bad payload" "$WORLD/stderr.txt" || fail "non-JSON payload named no parse error"
-pass "non-JSON payload refuses with the parse error"
+FNO_REPO_ROOT="$WORLD" HOME="$WORLD/home" "$BIN" target-status \
+  </dev/null >"$WORLD/stdout.txt" 2>"$WORLD/stderr.txt" \
+  || fail "an empty stdin exited $? ($(cat "$WORLD/stderr.txt"))"
+grep -q "next:" "$WORLD/stdout.txt" || fail "an empty stdin rendered no report"
+pass "an empty stdin renders the report"
 
 echo "[status-stdin] all rows green"
 exit 0

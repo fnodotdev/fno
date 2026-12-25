@@ -37,6 +37,7 @@ pub struct Work {
 #[derive(Debug, Default, Deserialize)]
 struct SeatUse {
     compactions: Option<u64>,
+    tokens: Option<u64>,
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
     cache_read_tokens: Option<u64>,
@@ -71,6 +72,9 @@ pub struct Seat {
     /// (models.dev list rates). `None` when its machine publishes no usage;
     /// a published zero is a real reading.
     pub compactions: Option<u64>,
+    /// The session's token total. A machine can publish it without the
+    /// classes.
+    pub tokens: Option<u64>,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub cache_read_tokens: Option<u64>,
@@ -319,6 +323,7 @@ pub fn fold(map: &Value, backlog: &Inputs, agents: &[AgentRow], measured_at: u64
                     context_pct: s.get("context_pct").and_then(Value::as_i64),
                     rss_mb: s.get("rss_mb").and_then(Value::as_f64),
                     compactions: use_facts.compactions,
+                    tokens: use_facts.tokens,
                     input_tokens: use_facts.input_tokens,
                     output_tokens: use_facts.output_tokens,
                     cache_read_tokens: use_facts.cache_read_tokens,

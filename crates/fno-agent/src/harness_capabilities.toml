@@ -140,6 +140,15 @@ submit_keys = ["enter"]
 stop_strategy = "claude-short-id"
 remove_strategy = "claude-short-id"
 session_binding = { strategy = "preassigned-or-session-start", required = true, timeout_ms = 60000 }
+# The keys that empty residue a past delivery left in the composer, sent as
+# ONE write ahead of the typed turn. Measured 2026-12-23 on a live tmux pane,
+# Claude Code 2.1.357: Ctrl-U kills to the start of the visual row and, at
+# column 0, deletes the line break above, so N rows need at most 2N keys; 48
+# clear 24 rows. A single write of 64 or more Ctrl-U is dropped whole (read
+# as a paste), 63 apply. Surplus Ctrl-U on an empty composer is inert, and
+# mid-turn the clear leaves the turn running. Ctrl-C is out: it arms exit
+# even when it clears text. Ctrl-A Ctrl-K kills one line; Esc cancels a turn.
+composer_clear_keys = ["\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015", "\u0015"]
 
 # How each harness and substrate stands toward the fno state root. One of:
 #
@@ -979,7 +988,7 @@ status_pattern = ""
 state = "native"
 
 # MEASURED 2026-09-03, live daemon-owned session: no native verb
-# (interactive_attach reads unsupported), yet `fno agent attach` landed in
+# (interactive_attach reads unsupported), yet `fno agent session attach` landed in
 # the session's own pane through the daemon-kept lane. Reachability yes,
 # verb inventory no: the split this key exists to record.
 [harness.opencode.features.attach]
@@ -1248,7 +1257,7 @@ once_refusal = "--once is not supported on the pi thread lane (it is persistent)
 carries = ["model", "effort", "tools", "deny_tools"]
 passthrough = ["*"]
 ready_marker = "(sub)"
-resume_refusal = "is not supported on the pi thread lane yet; the keeper row resumes by name (fno agent ask/resume <name>). Refusing rather than silently spawning a fresh session."
+resume_refusal = "is not supported on the pi thread lane yet; the keeper row resumes by name (fno mail ask/resume <name>). Refusing rather than silently spawning a fresh session."
 
 # oh-my-pi (`omp`, npm @oh-my-pi/pi-coding-agent), a fork of earendil pi that
 # is now its own harness. Every value below is READ FROM SOURCE at
@@ -1844,7 +1853,7 @@ once_refusal = "--once is not supported on the grok thread lane (it is persisten
 carries = ["model", "yolo", "permission_mode", "effort"]
 passthrough = ["*"]
 ready_marker = "Shift+Tab:mode"
-resume_refusal = "is not supported on the grok thread lane yet; the keeper row resumes by name (fno agent ask/resume <name>). Refusing rather than spawning a fresh session."
+resume_refusal = "is not supported on the grok thread lane yet; the keeper row resumes by name (fno mail ask/resume <name>). Refusing rather than spawning a fresh session."
 headless_refusal = "grok's headless lane is unmeasured: a signed-in live create-and-resume journey is required before it can be enabled"
 bypass_flag = "--always-approve"
 takes_model = true
@@ -2199,7 +2208,7 @@ headless = "yolo-disable-sandbox"
 [harness.muse.features.spawn]
 state = "capable"
 
-# PANE-TO-THREAD CONVERSION (`fno agent resume <name> --substrate thread`).
+# PANE-TO-THREAD CONVERSION (`fno agent session resume <name> --substrate thread`).
 # One stanza per harness naming HOW a live pane becomes a persistent thread.
 # One stanza per harness naming HOW a live pane becomes a persistent thread.
 # Code branches on `strategy` only, never on a harness name; a harness with

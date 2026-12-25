@@ -224,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "fno-proto"
-version = "0.0.7"
+version = "0.0.11"
 dependencies = [
  "chrono",
  "jsonschema",
@@ -798,9 +798,9 @@ checksum = "ac2f4612a6d26adb275436095fc297f0a19fd3573be6dd1b0ebc999fb47b6571"
 
 [[package]]
 name = "rio-vt"
-version = "0.5.29"
+version = "0.5.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28b1c817c56394ca5777f25a66925e9700e6d395154c7f55f1100a5f8cb0ef39"
+checksum = "db9d27ae74bf4518ef2bdfca93e5c198d7b2c556b89cf19368260160e5f81c64"
 dependencies = [
  "base64 0.23.1",
  "bitflags",

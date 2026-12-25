@@ -354,11 +354,11 @@ pub fn run_resume_argv(rest: &[String]) -> i32 {
                     Err(reason) => Some(format!(
                         "{name} was launched on a codex route and it cannot be carried \
                          through this door ({reason}); resume it with \
-                         `fno agent resume {name}`, which restores the route"
+                         `fno agent session resume {name}`, which restores the route"
                     )),
                     Ok(Some((provider, _))) => Some(format!(
                         "{name} runs on codex route {provider}; resume it with \
-                         `fno agent resume {name}`, which restores the route"
+                         `fno agent session resume {name}`, which restores the route"
                     )),
                     Ok(None) => None,
                 };
