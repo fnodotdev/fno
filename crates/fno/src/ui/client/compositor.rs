@@ -326,10 +326,8 @@ mod tests {
     fn each_image_writes_once_and_goes_alone() {
         let mut comp = Compositor::new(None);
         let mut frame = holed();
-        for r in 1..3 {
-            for c in 6..8 {
-                frame.cells[r * 8 + c] = image_layer::HOLE;
-            }
+        for at in [14, 15, 22, 23] {
+            *frame.cells.get_mut(at).expect("rows 1-2, cols 6-7") = image_layer::HOLE;
         }
         let (p, two) = (placement(), other());
         let first = draw(&mut comp, &frame, vec![p.clone(), two.clone()]);
@@ -341,13 +339,13 @@ mod tests {
         );
         // Row 0 changes outside both rects: no image is re-sent.
         let mut edited = frame.clone();
-        edited.cells[0].c = 'y';
+        edited.cells.get_mut(0).expect("row 0").c = 'y';
         let second = draw(&mut comp, &edited, vec![p.clone(), two.clone()]);
         assert!(second.contains('y'));
         assert!(!second.contains("<IMG>") && !second.contains("<TWO>"));
         // Text covers the second rect: it goes by its id, and the first stays.
         let mut covered = edited.clone();
-        covered.cells[8 + 6].c = 'z';
+        covered.cells.get_mut(8 + 6).expect("row 1").c = 'z';
         let third = draw(&mut comp, &covered, vec![p.clone(), two]);
         assert!(third.contains("\x1b_Ga=d,d=I,i=7,q=2"), "{third:?}");
         assert!(third.contains('z'));

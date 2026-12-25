@@ -195,52 +195,18 @@ pub(super) fn paint(
             .get(pid)
             .map(|(_, _, s)| s.clone())
             .unwrap_or_default();
-        let term = |r: Rect| Rect {
-            row: (top + usize::from(r.row)) as u16,
-            col: (left + usize::from(r.col)) as u16,
-            ..r
+        let pane = PaneAt {
+            pane: *pid,
+            top,
+            left,
+            dims,
         };
-        for (spot, how) in frame.images.iter().zip(shown) {
-            let at = (spot.row, spot.col);
-            let thumb = matches!(how, Shown::Thumb(_));
-            match how {
-                Shown::Thumb(r) => {
-                    st.draw(spot, term(r), cells, cols, now);
-                    st.hits.push(Hit {
-                        pane: *pid,
-                        rect: r,
-                        at,
-                    });
-                }
-                Shown::Chip(r, text) => {
-                    write_chip(&text, term(r), cells, cols);
-                    st.hits.push(Hit {
-                        pane: *pid,
-                        rect: r,
-                        at,
-                    });
-                }
-                Shown::Bare => underline(spot, dims, |r, c| {
-                    if let Some(cell) = cells.get_mut((top + r) * cols + left + c) {
-                        cell.flags |= cell_flags::UNDERLINE;
-                    }
-                }),
-            }
-            // A reference with no thumbnail previews over the text while the
-            // pointer rests on it.
-            let hovered = hover.is_some_and(|(p, span)| p == pid && span.contains(&at));
-            if hovered && !thumb && !chips_only {
-                if let Some(r) = preview_rect(spot, dims, font) {
-                    st.draw(spot, term(r), cells, cols, now);
-                    let hit = Hit {
-                        pane: *pid,
-                        rect: r,
-                        at,
-                    };
-                    st.hits.push(hit);
-                }
-            }
-        }
+        // A reference with no thumbnail previews while the pointer rests on it.
+        let span = hover
+            .filter(|(p, _)| p == pid)
+            .map(|(_, span)| span.as_slice());
+        let preview = (!chips_only).then_some(font).zip(span);
+        st.paint_spots(&pane, frame, shown, preview, (&mut *cells, cols), now);
     }
     st.settle.retain(|pane, _| live.contains(pane));
     st.shown.retain(|pane, _| live.contains(pane));
@@ -249,7 +215,77 @@ pub(super) fn paint(
     }
 }
 
+/// Where one pane's cells sit on the terminal.
+struct PaneAt {
+    pane: u64,
+    top: usize,
+    left: usize,
+    dims: (u16, u16),
+}
+
+impl PaneAt {
+    fn term(&self, r: Rect) -> Rect {
+        Rect {
+            row: (self.top + usize::from(r.row)) as u16,
+            col: (self.left + usize::from(r.col)) as u16,
+            ..r
+        }
+    }
+}
+
 impl State {
+    /// One pane's spots: thumbnails, chips, underlines, and the preview of a
+    /// hovered reference (`preview`: the font size and the hovered span).
+    fn paint_spots(
+        &mut self,
+        at: &PaneAt,
+        frame: &Frame,
+        shown: Vec<Shown>,
+        preview: Option<((u16, u16), &[(u16, u16)])>,
+        (cells, cols): (&mut [Cell], usize),
+        now: Instant,
+    ) {
+        for (spot, how) in frame.images.iter().zip(shown) {
+            let cell = (spot.row, spot.col);
+            let thumb = matches!(how, Shown::Thumb(_));
+            match how {
+                Shown::Thumb(r) => {
+                    self.draw(spot, at.term(r), cells, cols, now);
+                    self.hits.push(Hit {
+                        pane: at.pane,
+                        rect: r,
+                        at: cell,
+                    });
+                }
+                Shown::Chip(r, text) => {
+                    write_chip(&text, at.term(r), cells, cols);
+                    self.hits.push(Hit {
+                        pane: at.pane,
+                        rect: r,
+                        at: cell,
+                    });
+                }
+                Shown::Bare => underline(spot, at.dims, |r, c| {
+                    if let Some(cell) = cells.get_mut((at.top + r) * cols + at.left + c) {
+                        cell.flags |= cell_flags::UNDERLINE;
+                    }
+                }),
+            }
+            let Some((font, span)) = preview.filter(|(_, span)| !thumb && span.contains(&cell))
+            else {
+                continue;
+            };
+            if let Some(r) = preview_rect(spot, at.dims, font) {
+                self.draw(spot, at.term(r), cells, cols, now);
+                self.hits.push(Hit {
+                    pane: at.pane,
+                    rect: r,
+                    at: cell,
+                });
+            }
+        }
+    }
+
     fn wake_at(&mut self, at: Instant) {
         self.wake = Some(self.wake.map_or(at, |w| w.min(at)));
     }
@@ -406,16 +442,11 @@ impl Room {
                 && !taken.iter().any(|t| covers(*t, r as u16, c as u16))
         };
         let mut run = vec![0u16; rows * cols];
-        for r in 0..rows {
-            for c in (0..cols).rev() {
-                if free(r, c) {
-                    let next = if c + 1 < cols {
-                        run[r * cols + c + 1]
-                    } else {
-                        0
-                    };
-                    run[r * cols + c] = next + 1;
-                }
+        for (r, row) in run.chunks_mut(cols.max(1)).enumerate() {
+            let mut next = 0;
+            for (c, cell) in row.iter_mut().enumerate().rev() {
+                next = if free(r, c) { next + 1 } else { 0 };
+                *cell = next;
             }
         }
         Room { rows, cols, run }
@@ -424,7 +455,10 @@ impl Room {
     fn fits(&self, top: usize, left: usize, w: usize, h: usize) -> bool {
         top + h <= self.rows
             && left + w <= self.cols
-            && (top..top + h).all(|r| usize::from(self.run[r * self.cols + left]) >= w)
+            && (top..top + h).all(|r| {
+                let run = self.run.get(r * self.cols + left).copied().unwrap_or(0);
+                usize::from(run) >= w
+            })
     }
 }
 
@@ -630,7 +664,7 @@ mod tests {
             ..open.clone()
         };
         let shown = show_all(&two, (12, 60), font, false);
-        let (Shown::Thumb(a), Shown::Thumb(b)) = (&shown[0], &shown[1]) else {
+        let [Shown::Thumb(a), Shown::Thumb(b)] = shown.as_slice() else {
             panic!("both fit: {shown:?}");
         };
         assert!(
@@ -644,12 +678,12 @@ mod tests {
         };
         let shown = show_all(&cramped, (2, 30), font, false);
         assert!(
-            matches!(&shown[0], Shown::Chip(r, t) if t == "[image 1280x800]" && (r.row, r.col) == (0, 13)),
+            matches!(shown.as_slice(), [Shown::Chip(r, t)] if t == "[image 1280x800]" && (r.row, r.col) == (0, 13)),
             "{shown:?}"
         );
         let shown = show_all(&cramped, (2, 30), font, true);
         assert!(
-            matches!(&shown[0], Shown::Chip(..)),
+            matches!(shown.as_slice(), [Shown::Chip(..)]),
             "NO_COLOR draws the chip"
         );
         let full = Frame {

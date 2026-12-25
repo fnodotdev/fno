@@ -255,16 +255,16 @@ fn rows_key(frame: &Frame) -> u64 {
     let rows = usize::from(frame.rows);
     let texts: Vec<String> = (0..rows).map(|row| row_text(frame, row)).collect();
     let marked: Vec<usize> = (0..rows)
-        .filter(|&row| !row_anchors(&texts[row]).is_empty())
+        .filter(|&row| texts.get(row).is_some_and(|t| !row_anchors(t).is_empty()))
         .collect();
     if marked.is_empty() {
         return 0;
     }
     let mut h = DefaultHasher::new();
     frame.cols.hash(&mut h);
-    for row in 0..rows {
+    for (row, text) in texts.iter().enumerate() {
         if marked.iter().any(|&m| m.abs_diff(row) <= NEAR) {
-            (row, &texts[row]).hash(&mut h);
+            (row, text).hash(&mut h);
         }
     }
     // 0 means "no reference", so a real hash never takes it.
@@ -315,10 +315,10 @@ mod tests {
         let key = rows_key(&shots);
         assert_ne!(key, 0);
         let mut spun = shots.clone();
-        spun.cells[7 * 40 + 8].c = '2';
+        spun.cells.get_mut(7 * 40 + 8).expect("row 7").c = '2';
         assert_eq!(rows_key(&spun), key, "a far row changing keeps the spots");
         let mut near = shots.clone();
-        near.cells[2 * 40].c = 'x';
+        near.cells.get_mut(2 * 40).expect("row 2").c = 'x';
         assert_ne!(rows_key(&near), key, "a near row can change a hard wrap");
         let scrolled = frame(&["", "see shot.PNG and", "[Image #2] pasted"]);
         assert_ne!(rows_key(&scrolled), key, "a moved reference looks up again");
