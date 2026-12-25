@@ -14,7 +14,7 @@
 # The checkouts that the person's config names, one a line: know_projects in
 # git.rs. Asked one time here, and never taken from the environment. With no
 # answer the files alone say which repository a folder is in.
-_own_git_projects="$(fno-agent canonical-check --projects 2>/dev/null </dev/null)" || _own_git_projects=""
+_own_git_projects="$(fno agent internal pr canonical-check --projects 2>/dev/null </dev/null)" || _own_git_projects=""
 
 git() {
     local dir=. sub="" i=1 n="${GIT_CONFIG_COUNT:-0}" name root settings=() inner=""
