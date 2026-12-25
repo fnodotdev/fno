@@ -309,9 +309,10 @@ pub(crate) fn default_branch_cached(cwd: &Path, slug: &str, run: RunProbe) -> Op
 
 fn lineage(cwd: &Path, facts: &PrFacts, run: RunProbe) -> (String, String) {
     let base_ref = facts.base_ref.as_str();
-    let slug = run(&["git", "remote", "get-url", "origin"], cwd)
-        .filter(|r| r.ok)
-        .and_then(|r| parse_origin_slug(r.stdout.trim()));
+    let asked = || run(&["git", "remote", "get-url", "origin"], cwd).filter(|r| r.ok);
+    let slug = crate::paths::configured_origin_url(cwd)
+        .or_else(|| asked().map(|r| r.stdout))
+        .and_then(|url| parse_origin_slug(url.trim()));
     let Some(slug) = slug else {
         return (
             "unknown".into(),
@@ -972,12 +973,11 @@ fn dispatch_hold_narrowed(
     // over the ladder's own read of an ancestor would drop the hold declared
     // there, and a node listed twice would read as two bindings.
     let mut seen: std::collections::HashSet<&str> = Default::default();
-    let entries: Vec<Value> = candidates
+    let entries: Vec<&Value> = candidates
         .iter()
         .chain(&slice)
         .chain(projection)
         .filter(|row| RowFacts::id_of(*row).is_none_or(|id| seen.insert(id)))
-        .cloned()
         .collect();
     dispatch_hold_rows_scoped(cwd, facts, &entries, disarm)
 }
@@ -1121,35 +1121,33 @@ fn binding_candidates(graph_path: &Path, facts: &PrFacts) -> Option<Vec<Value>> 
 /// ladder walk are unit-testable without a graph on disk.
 #[cfg(test)]
 pub(crate) fn dispatch_hold_rows(root: &Path, facts: &PrFacts, entries: &[Value]) -> ProbeOutcome {
-    dispatch_hold_rows_scoped(root, facts, entries, true)
+    let entries: Vec<&Value> = entries.iter().collect();
+    dispatch_hold_rows_scoped(root, facts, &entries, true)
 }
 
 fn dispatch_hold_rows_scoped(
     root: &Path,
     facts: &PrFacts,
-    entries: &[Value],
+    entries: &[&Value],
     disarm: bool,
 ) -> ProbeOutcome {
     if entries.is_empty() {
         return ProbeOutcome::Clear;
     }
-    let mut by_id: std::collections::BTreeMap<String, Value> = Default::default();
-    for e in entries {
-        if let Some(id) = RowFacts::id_of(e) {
-            by_id.insert(id.to_string(), e.clone());
-        }
-    }
+    let by_id: std::collections::BTreeMap<&str, &Value> = entries
+        .iter()
+        .filter_map(|e| RowFacts::id_of(e).map(|id| (id, *e)))
+        .collect();
     // A graph that names no project for this root scopes nothing: every row
     // stays a candidate, never an assumed clear (`row_matches_project`).
     let canonical = crate::paths::canonical_repo_root(root).unwrap_or_else(|| root.to_path_buf());
-    let entry_refs: Vec<&Value> = entries.iter().collect();
-    let project = crate::backlog_ready::detect_project(&entry_refs, &canonical.to_string_lossy());
+    let project = crate::backlog_ready::detect_project(entries, &canonical.to_string_lossy());
     let keys = crate::org_board::prs::pr_binding_keys(
         facts.number as i64,
         &facts.head_ref,
         Some(&facts.url),
         facts.body.as_deref(),
-        &entries,
+        entries,
     );
     let mut seen: Vec<String> = Vec::new();
     let mut unavailable = None;

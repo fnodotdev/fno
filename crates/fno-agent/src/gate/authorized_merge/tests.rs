@@ -2582,6 +2582,26 @@ fn a_role_chat_approval_clears_the_paint_hold_only_at_its_head() {
     assert_eq!(bound(7).as_deref(), Some("x-paint"));
     assert_eq!(bound(6).as_deref(), Some("x-paint"));
     assert_eq!(bound(8), None);
+    // A graph write is a new version, so the lookup reads again. A version
+    // that already answered is not read twice: the old answer comes back.
+    let graph = crate::org_board::scope::graph_json_path(&tmp);
+    let holds = |pr: u64| {
+        let row = json!({"id": "x-later", "status": "in_review", "pr_number": pr});
+        crate::graph_store::seed_rows(&graph, &[row]).unwrap();
+        crate::backlog::api_version(&graph).unwrap()
+    };
+    let version = holds(8);
+    assert_eq!(bound(8).as_deref(), Some("x-later"));
+    holds(9);
+    assert_eq!(bound(8), None);
+    rusqlite::Connection::open(crate::backlog::database_path(&graph))
+        .unwrap()
+        .execute(
+            "UPDATE graph_meta SET value = ?1 WHERE key = 'api_version'",
+            [version.to_string()],
+        )
+        .unwrap();
+    assert_eq!(bound(8).as_deref(), Some("x-later"));
     // PR numbers collide across repositories: a ref whose URL names another
     // repository never binds, primary or additional; a ref with no URL does.
     let rows = [
