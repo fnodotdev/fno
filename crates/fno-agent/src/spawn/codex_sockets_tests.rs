@@ -69,9 +69,17 @@ fn a_shared_temp_folder_keeps_its_live_sockets_and_a_crowded_one_closes() {
 
     let fenced = |live: &[String]| {
         let mut files = Map::from_iter([(key(&dir), json!("write"))]);
-        fence_temp(&mut files, &dir, Some(live));
+        fence_temp(&mut files, &dir, Some(live), &[&dir.join("elsewhere")]);
         files
     };
+    // `elsewhere` is live here, and it is the worker's own.
+    let live = live.map(|name| {
+        if name == "no-file" {
+            "elsewhere".into()
+        } else {
+            name
+        }
+    });
     let files = fenced(&live);
     assert!(is(&files, &dir, "write") && is(&files, &dir.join("app"), "read"));
     assert!(is(&files, &dir.join("*.sock"), "deny"));

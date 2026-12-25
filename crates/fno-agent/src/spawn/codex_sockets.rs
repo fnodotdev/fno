@@ -66,7 +66,7 @@ impl Sockets {
     pub(crate) fn fence(&self, files: &mut Map<String, Value>, own: &[&Path]) -> Value {
         for shared in [shared_temp(), Some(slash_tmp())].into_iter().flatten() {
             if is(files, &shared, "write") {
-                fence_temp(files, &shared, live_names().as_deref());
+                fence_temp(files, &shared, live_names().as_deref(), own);
             }
         }
         for dir in &self.programs {
@@ -148,13 +148,17 @@ fn programs(cwd: &Path) -> Vec<PathBuf> {
 }
 
 /// Close a shared temp folder that the worker writes: the entries that hold a
-/// live socket, and each later `*.sock` directly in it. A folder that cannot be
-/// judged is read-only as a whole.
-fn fence_temp(files: &mut Map<String, Value>, dir: &Path, live: Option<&[String]>) {
+/// live socket, and each later `*.sock` directly in it. The worker's `own`
+/// folders stay. A folder that cannot be judged is read-only as a whole.
+fn fence_temp(files: &mut Map<String, Value>, dir: &Path, live: Option<&[String]>, own: &[&Path]) {
     match entries_with_a_socket(dir, live, WALK_LIMIT) {
         Some(entries) => {
             files.insert(format!("{}/*.sock", key(dir)), json!("deny"));
-            files.extend(entries.iter().map(|entry| (key(entry), json!("read"))));
+            // A repo can be here too, with a socket of its own.
+            let others = entries
+                .iter()
+                .filter(|entry| !own.contains(&entry.as_path()));
+            files.extend(others.map(|entry| (key(entry), json!("read"))));
         }
         None => {
             files.insert(key(dir), json!("read"));
