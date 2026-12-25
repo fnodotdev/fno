@@ -1386,12 +1386,27 @@ fn warn_if_cwd_sets_ignored_leaf<T>(
     }
 }
 
+/// `auto_merge.enabled`'s raw leaf in one candidate table: `Ok(None)` when
+/// the candidate carries no opinion (keep climbing), `Err(())` when it names
+/// an `auto_merge` key that is not a table (a veto, not an absence), the
+/// ONE place both `auto_merge_configured` and its ignored-leaf warning read
+/// this key, so the two cannot read it differently.
+fn auto_merge_enabled_leaf(table: &toml::Table) -> Result<Option<&toml::Value>, ()> {
+    let Some(raw) = table.get("auto_merge") else {
+        return Ok(None);
+    };
+    let Some(block) = raw.as_table() else {
+        return Err(());
+    };
+    Ok(block.get("enabled"))
+}
+
 /// The standing `auto_merge.enabled` value; `None` when no config sets it.
 /// Main-checkout-only, like the posture floor below: a worktree's own file
 /// may never move this, stricter or not.
 fn auto_merge_configured(cwd: &Path) -> Option<bool> {
     warn_if_cwd_sets_ignored_leaf(cwd, "auto_merge.enabled", |t| {
-        t.get("auto_merge")?.as_table()?.get("enabled").cloned()
+        auto_merge_enabled_leaf(t).ok().flatten().cloned()
     });
     for path in main_checkout_veto_scope(cwd) {
         let content = match std::fs::read_to_string(&path) {
@@ -1402,16 +1417,11 @@ fn auto_merge_configured(cwd: &Path) -> Option<bool> {
         let Some(table) = parse_config(&content) else {
             return Some(false);
         };
-        let Some(auto_merge) = table.get("auto_merge") else {
-            continue;
-        };
-        let Some(auto_merge) = auto_merge.as_table() else {
-            return Some(false);
-        };
-        let Some(enabled) = auto_merge.get("enabled") else {
-            continue;
-        };
-        return Some(affirmative(enabled));
+        match auto_merge_enabled_leaf(&table) {
+            Err(()) => return Some(false),
+            Ok(None) => continue,
+            Ok(Some(enabled)) => return Some(affirmative(enabled)),
+        }
     }
     None
 }
@@ -1432,15 +1442,27 @@ pub fn auto_merge_grant_dispatches(cwd: &Path) -> bool {
     crate::autonomy_policy::merge_value(merge_disposition(cwd), auto_merge_grant_configured(cwd))
 }
 
+/// `auto_merge.grant`'s raw leaf in one candidate table, the ONE place both
+/// `auto_merge_grant_configured` and its ignored-leaf warning read this key.
+fn auto_merge_grant_leaf(table: &toml::Table) -> Option<&toml::Value> {
+    table.get("auto_merge")?.as_table()?.get("grant")
+}
+
+/// The legacy `[dispatch] auto_merge` leaf, same sharing reason as
+/// `auto_merge_grant_leaf` above.
+fn legacy_dispatch_auto_merge_leaf(table: &toml::Table) -> Option<&toml::Value> {
+    table.get("dispatch")?.as_table()?.get("auto_merge")
+}
+
 /// The standing dispatch grant; `None` when no config sets it. Main-checkout-
 /// only, same as `auto_merge_configured` above: a worktree's own file may
 /// never move this, in either its canonical or legacy spelling.
 fn auto_merge_grant_configured(cwd: &Path) -> Option<bool> {
     warn_if_cwd_sets_ignored_leaf(cwd, "auto_merge.grant", |t| {
-        t.get("auto_merge")?.as_table()?.get("grant").cloned()
+        auto_merge_grant_leaf(t).cloned()
     });
     warn_if_cwd_sets_ignored_leaf(cwd, "dispatch.auto_merge", |t| {
-        t.get("dispatch")?.as_table()?.get("auto_merge").cloned()
+        legacy_dispatch_auto_merge_leaf(t).cloned()
     });
     for path in main_checkout_veto_scope(cwd) {
         let content = match std::fs::read_to_string(&path) {
@@ -1451,18 +1473,10 @@ fn auto_merge_grant_configured(cwd: &Path) -> Option<bool> {
         let Some(table) = parse_config(&content) else {
             return Some(false);
         };
-        if let Some(grant) = table
-            .get("auto_merge")
-            .and_then(|am| am.as_table())
-            .and_then(|am| am.get("grant"))
-        {
+        if let Some(grant) = auto_merge_grant_leaf(&table) {
             return Some(grant.as_str().map(str::trim) == Some("dispatch"));
         }
-        if let Some(flag) = table
-            .get("dispatch")
-            .and_then(|d| d.as_table())
-            .and_then(|d| d.get("auto_merge"))
-        {
+        if let Some(flag) = legacy_dispatch_auto_merge_leaf(&table) {
             return Some(flag.as_bool() == Some(true));
         }
     }

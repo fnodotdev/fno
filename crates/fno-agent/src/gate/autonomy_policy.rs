@@ -96,6 +96,21 @@ fn fail_closed(source: String) -> Policy {
     }
 }
 
+/// The parsed `[autonomy]` table, when present and well-formed.
+fn autonomy_block(table: &toml::Table) -> Option<&toml::Table> {
+    table.get("autonomy")?.as_table()
+}
+
+/// One candidate's raw `mode`/`allow` leaves, the ONE place `resolve`,
+/// `resolve_for_merge`, and the ignored-leaf warning below all read them, so
+/// none of the three can read this block differently.
+fn autonomy_leaves(table: &toml::Table) -> (Option<&toml::Value>, Option<&toml::Value>) {
+    match autonomy_block(table) {
+        Some(block) => (block.get("mode"), block.get("allow")),
+        None => (None, None),
+    }
+}
+
 /// The first candidate carrying a leaf decides that leaf, the precedence
 /// `auto_merge_enabled` reads. A file that cannot be read or parsed could be
 /// the one narrowing authority, so it fails closed rather than falling through.
@@ -111,16 +126,14 @@ pub fn resolve(cwd: &Path) -> Policy {
         let Some(table) = parse_config(&content) else {
             return fail_closed(path.display().to_string());
         };
-        let Some(block) = table.get("autonomy").and_then(toml::Value::as_table) else {
-            continue;
-        };
+        let (mode_leaf, allow_leaf) = autonomy_leaves(&table);
         if mode.is_none() {
-            if let Some(leaf) = block.get("mode") {
+            if let Some(leaf) = mode_leaf {
                 mode = Some((parse_mode(leaf), path.display().to_string()));
             }
         }
         if allow.is_none() {
-            allow = block.get("allow").map(parse_allow);
+            allow = allow_leaf.map(parse_allow);
         }
     }
     let (mode, source) = mode.unwrap_or((Mode::Balanced, "default".to_string()));
@@ -143,21 +156,20 @@ pub fn resolve_for_merge(cwd: &Path) -> Policy {
     if crate::paths::resolve_loose(&scope_path) != crate::paths::resolve_loose(&cwd_local_path) {
         if let Ok(content) = std::fs::read_to_string(&cwd_local_path) {
             if let Some(table) = parse_config(&content) {
-                if let Some(block) = table.get("autonomy").and_then(toml::Value::as_table) {
-                    if block.get("mode").is_some() {
-                        crate::paths::warn_main_checkout_only_once(
-                            "autonomy.mode",
-                            &cwd_local_path,
-                            &scope_path,
-                        );
-                    }
-                    if block.get("allow").is_some() {
-                        crate::paths::warn_main_checkout_only_once(
-                            "autonomy.allow",
-                            &cwd_local_path,
-                            &scope_path,
-                        );
-                    }
+                let (mode_leaf, allow_leaf) = autonomy_leaves(&table);
+                if mode_leaf.is_some() {
+                    crate::paths::warn_main_checkout_only_once(
+                        "autonomy.mode",
+                        &cwd_local_path,
+                        &scope_path,
+                    );
+                }
+                if allow_leaf.is_some() {
+                    crate::paths::warn_main_checkout_only_once(
+                        "autonomy.allow",
+                        &cwd_local_path,
+                        &scope_path,
+                    );
                 }
             }
         }
@@ -173,16 +185,14 @@ pub fn resolve_for_merge(cwd: &Path) -> Policy {
         let Some(table) = parse_config(&content) else {
             return fail_closed(path.display().to_string());
         };
-        let Some(block) = table.get("autonomy").and_then(toml::Value::as_table) else {
-            continue;
-        };
+        let (mode_leaf, allow_leaf) = autonomy_leaves(&table);
         if mode.is_none() {
-            if let Some(leaf) = block.get("mode") {
+            if let Some(leaf) = mode_leaf {
                 mode = Some((parse_mode(leaf), path.display().to_string()));
             }
         }
         if allow.is_none() {
-            allow = block.get("allow").map(parse_allow);
+            allow = allow_leaf.map(parse_allow);
         }
     }
     let (mode, source) = mode.unwrap_or((Mode::Balanced, "default".to_string()));

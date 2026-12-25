@@ -252,6 +252,12 @@ pub(crate) fn available_provider_kinds(cwd: &Path, now: f64) -> Vec<String> {
     head
 }
 
+/// `review.cross_model.enabled`'s raw leaf in one candidate table, the ONE
+/// place `cross_model_enabled` and its ignored-leaf warning both read it.
+fn cross_model_enabled_leaf(table: &toml::Table) -> Option<&toml::Value> {
+    table.get("review")?.get("cross_model")?.get("enabled")
+}
+
 /// Warn once when `cwd`'s own file sets `review.cross_model.enabled` but a
 /// real main checkout exists and decides it instead.
 fn warn_if_cwd_cross_model_ignored(cwd: &Path) {
@@ -266,11 +272,7 @@ fn warn_if_cwd_cross_model_ignored(cwd: &Path) {
     let Ok(table) = content.parse::<toml::Table>() else {
         return;
     };
-    let leaf = table
-        .get("review")
-        .and_then(|v| v.get("cross_model"))
-        .and_then(|v| v.get("enabled"));
-    if leaf.is_some() {
+    if cross_model_enabled_leaf(&table).is_some() {
         crate::paths::warn_main_checkout_only_once(
             "review.cross_model.enabled",
             &cwd_local_path,
@@ -301,11 +303,7 @@ fn cross_model_enabled(cwd: &Path) -> bool {
         parsed.push(table);
     }
     for table in &parsed {
-        let leaf = table
-            .get("review")
-            .and_then(|v| v.get("cross_model"))
-            .and_then(|v| v.get("enabled"));
-        if let Some(leaf) = leaf {
+        if let Some(leaf) = cross_model_enabled_leaf(table) {
             return leaf.as_bool().unwrap_or(true);
         }
     }
