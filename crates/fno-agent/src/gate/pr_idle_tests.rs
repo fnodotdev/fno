@@ -629,27 +629,6 @@ fn team(scope: &str, holder_session: &str) -> crate::territory::Team {
     }
 }
 
-#[test]
-fn route_recipients_prefers_a_covering_lead_and_never_spends_the_owner_lookup() {
-    let teams = [team("fno", "lead-sid")];
-    let out = route_recipients(&teams, Some("fno"), || {
-        panic!("a covering lead never needs the PR owner")
-    });
-    assert_eq!(out, vec!["lead-sid".to_string()]);
-}
-
-#[test]
-fn route_recipients_falls_back_to_the_pr_owner_with_no_covering_lead() {
-    let out = route_recipients(&[], Some("fno"), || Some("owner-sid".to_string()));
-    assert_eq!(out, vec!["owner-sid".to_string()]);
-}
-
-#[test]
-fn route_recipients_mails_nobody_with_no_lead_and_no_owner() {
-    let out = route_recipients(&[], Some("fno"), || None);
-    assert!(out.is_empty());
-}
-
 fn worker_row(
     name: &str,
     node: Option<&str>,
@@ -665,9 +644,32 @@ fn worker_row(
     }
 }
 
+/// `route_recipients` (a covering lead, no lead with an owner, no lead
+/// with no owner) and the pure `pr_owner_from_entries` core underneath it
+/// (a live owner, no live row, an ambiguous carrier, no carrier), one test
+/// per the scope table's net-new cap on this file's area.
 #[test]
-fn pr_owner_from_entries_names_the_live_row_bound_to_the_pr_node() {
-    let node = json!({"id": "x-aaaa", "pr_number": 7, "pr_url": "https://github.com/o/r/pull/7"});
+fn route_recipients_and_the_pr_owner_lookup_cover_their_cases() {
+    let teams = [team("fno", "lead-sid")];
+    assert_eq!(
+        route_recipients(&teams, Some("fno"), || {
+            panic!("a covering lead never needs the PR owner")
+        }),
+        vec!["lead-sid".to_string()],
+        "a covering lead wins and never spends the owner lookup"
+    );
+    assert_eq!(
+        route_recipients(&[], Some("fno"), || Some("owner-sid".to_string())),
+        vec!["owner-sid".to_string()],
+        "no covering lead falls back to the PR owner"
+    );
+    assert!(
+        route_recipients(&[], Some("fno"), || None).is_empty(),
+        "no lead and no owner mails nobody"
+    );
+
+    let carrier =
+        |id: &str| json!({"id": id, "pr_number": 7, "pr_url": "https://github.com/o/r/pull/7"});
     let registry = crate::state::Registry {
         entries: vec![
             worker_row("w1", Some("x-aaaa"), "owner-sid", crate::AgentStatus::Live),
@@ -676,15 +678,12 @@ fn pr_owner_from_entries_names_the_live_row_bound_to_the_pr_node() {
         ..Default::default()
     };
     assert_eq!(
-        pr_owner_from_entries(&[node], &registry, "o/r", 7),
-        Some("owner-sid".to_string())
+        pr_owner_from_entries(&[carrier("x-aaaa")], &registry, "o/r", 7),
+        Some("owner-sid".to_string()),
+        "the live row bound to the PR's own node is the owner"
     );
-}
 
-#[test]
-fn pr_owner_from_entries_is_none_with_no_live_row_on_the_node() {
-    let node = json!({"id": "x-aaaa", "pr_number": 7, "pr_url": "https://github.com/o/r/pull/7"});
-    let registry = crate::state::Registry {
+    let exited_registry = crate::state::Registry {
         entries: vec![worker_row(
             "w1",
             Some("x-aaaa"),
@@ -693,29 +692,22 @@ fn pr_owner_from_entries_is_none_with_no_live_row_on_the_node() {
         )],
         ..Default::default()
     };
-    assert_eq!(pr_owner_from_entries(&[node], &registry, "o/r", 7), None);
-}
+    assert_eq!(
+        pr_owner_from_entries(&[carrier("x-aaaa")], &exited_registry, "o/r", 7),
+        None,
+        "no live row on the node is no owner"
+    );
 
-#[test]
-fn pr_owner_from_entries_is_none_on_an_ambiguous_carrier() {
-    let nodes = [
-        json!({"id": "x-aaaa", "pr_number": 7, "pr_url": "https://github.com/o/r/pull/7"}),
-        json!({"id": "x-bbbb", "pr_number": 7, "pr_url": "https://github.com/o/r/pull/7"}),
-    ];
-    let registry = crate::state::Registry {
-        entries: vec![worker_row(
-            "w1",
-            Some("x-aaaa"),
-            "owner-sid",
-            crate::AgentStatus::Live,
-        )],
-        ..Default::default()
-    };
-    assert_eq!(pr_owner_from_entries(&nodes, &registry, "o/r", 7), None);
-}
+    let ambiguous = [carrier("x-aaaa"), carrier("x-bbbb")];
+    assert_eq!(
+        pr_owner_from_entries(&ambiguous, &registry, "o/r", 7),
+        None,
+        "an ambiguous carrier never routes"
+    );
 
-#[test]
-fn pr_owner_from_entries_is_none_with_no_carrier() {
-    let registry = crate::state::Registry::default();
-    assert_eq!(pr_owner_from_entries(&[], &registry, "o/r", 7), None);
+    assert_eq!(
+        pr_owner_from_entries(&[], &crate::state::Registry::default(), "o/r", 7),
+        None,
+        "no carrier is no owner"
+    );
 }
