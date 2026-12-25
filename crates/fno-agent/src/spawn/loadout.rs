@@ -79,12 +79,14 @@ impl std::fmt::Display for LeftOutReason {
 }
 
 /// One skill the kit actually loads: its id and the real folder to copy.
+#[derive(Debug)]
 pub struct Loaded {
     pub id: String,
     pub dir: PathBuf,
 }
 
 /// One skill the kit asked for that did not load, and why.
+#[derive(Debug)]
 pub struct LeftOut {
     pub id: String,
     pub required: bool,
@@ -94,6 +96,7 @@ pub struct LeftOut {
 /// A kit read against this machine, read-only. Carries enough to print the
 /// status line and to [`build`] the folder; never touches disk beyond the
 /// read that produced it.
+#[derive(Debug)]
 pub struct Resolved {
     pub kit_id: String,
     pub pack_id: String,
