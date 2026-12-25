@@ -6,6 +6,8 @@
 use crate::backlog::row_facts::RowFacts;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// A pull request's live state, as one read reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -376,11 +378,45 @@ pub(crate) fn apply_stamps(entries: &mut [Value], stamps: &[PrStamp]) {
     }
 }
 
+/// How long a `(path, cwd)` answer is trusted across separate retirement
+/// sweeps before the next sweep pays for a fresh one. A PR's open/merged
+/// state does not flip faster than this, and a stale answer only ever
+/// holds a row longer (never retires on stale data), so widening the
+/// window costs nothing but launches. Chosen to span several sweep ticks
+/// at the governor's steady-state cadence: the cross-pass win depends on
+/// this exceeding the real interval between sweeps, never on undercutting
+/// it.
+const PR_STATE_CACHE_TTL: Duration = Duration::from_secs(600);
+
+fn pr_state_cache() -> &'static Mutex<HashMap<(String, String), (Instant, Option<PrState>)>> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, String), (Instant, Option<PrState>)>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// The state-shaped REST read behind the sweep's PR questions: `gh api
 /// <path>` in the given cwd. `None` unreadable - an unreadable answer never
 /// stamps and never retires. Bounded 30s; the caller caches per
-/// `(path, cwd)` for one pass, so steady state pays nothing.
+/// `(path, cwd)` for one pass, and this cache carries the answer across
+/// passes for `PR_STATE_CACHE_TTL`, so a roster of many sessions does not
+/// relaunch `gh` for every one of them on every retirement sweep.
 pub(crate) fn gh_pr_state(path: &str, cwd: &str) -> Option<PrState> {
+    let key = (path.to_string(), cwd.to_string());
+    if let Ok(cache) = pr_state_cache().lock() {
+        if let Some((seen, state)) = cache.get(&key) {
+            if seen.elapsed() < PR_STATE_CACHE_TTL {
+                return *state;
+            }
+        }
+    }
+    let state = gh_pr_state_uncached(path, cwd);
+    if let Ok(mut cache) = pr_state_cache().lock() {
+        cache.insert(key, (Instant::now(), state));
+    }
+    state
+}
+
+fn gh_pr_state_uncached(path: &str, cwd: &str) -> Option<PrState> {
     // The sweep repeats these reads, so a door-eligible GET rides the ETag
     // door; a refusal degrades to the same None an unreadable answer
     // reads as. The plain spawn is the fallback for ineligible argv.
