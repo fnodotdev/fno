@@ -6,7 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 mod inner;
@@ -32,6 +32,16 @@ const REPOSITORY: [&str; 4] = [
 /// How long the reads that prepare one command can take together. They run
 /// before the caller's own limit starts.
 const READ_LIMIT: Duration = Duration::from_secs(10);
+
+static PROJECTS: OnceLock<fn() -> Vec<PathBuf>> = OnceLock::new();
+
+/// Name the checkouts that the person's settings give as projects. In one of
+/// them and in its linked worktrees, that repository is always around a folder,
+/// also when the files there say something else. `projects` runs before each git
+/// start, so it starts no git itself. Without it the files alone answer.
+pub fn know_projects(projects: fn() -> Vec<PathBuf>) {
+    PROJECTS.set(projects).ok();
+}
 
 /// `git` with `dir` as its working directory.
 ///
@@ -126,7 +136,8 @@ fn settle(command: &mut Command, dir: &Path, env: &dyn Fn(&str) -> Option<OsStri
     let home = env("HOME").map(PathBuf::from);
     let shared = SETTINGS.map(|(key, value)| (OsString::from(key), OsString::from(value)));
     // The caller names the repository itself with GIT_DIR.
-    let inner = env("GIT_DIR").is_none() && inner::is_inner(dir, home.as_deref());
+    let projects = || PROJECTS.get().map_or_else(Vec::new, |projects| projects());
+    let inner = env("GIT_DIR").is_none() && inner::is_inner(dir, home.as_deref(), projects());
     let own = if inner {
         inner::settings(dir, env, until)
     } else {
@@ -449,6 +460,9 @@ mod tests {
         (out.status.code(), String::from_utf8(out.stdout).unwrap())
     }
 
+    /// The project that the tests' settings name.
+    static PROJECT: OnceLock<PathBuf> = OnceLock::new();
+
     /// Ordinary and bare repositories, and the worktrees of both, read as they
     /// do with plain git. So do the settings that a worker already carries.
     #[test]
@@ -477,7 +491,8 @@ mod tests {
                 git init -q outer; git init -q -b main outer/inner; cd outer/inner
                 echo 'a filter=up' > .gitattributes; echo a > a; git add .; git commit -qm a
                 echo b > a; git config remote.origin.url elsewhere
-                git config filter.up.clean 'tr a-z A-Z'
+                git config filter.up.clean 'tr a-z A-Z'; cd ../..
+                git init -q other; git -C other config core.editor vi
                 "#,
             )
             .current_dir(&scratch.0)
@@ -490,6 +505,8 @@ mod tests {
             .unwrap();
         assert!(made.success());
 
+        PROJECT.set(scratch.0.join("seed")).unwrap();
+        know_projects(|| PROJECT.get().cloned().into_iter().collect());
         let env = |name: &str| {
             let held = worker(&home).into_iter().find(|(set, _)| *set == name);
             held.map(|(_, value)| value)
@@ -542,6 +559,15 @@ mod tests {
             assert_eq!(read(set, &home).0, Some(0));
             let status = tool(OsStr::new("git"), &["status"], &dir, &env);
             assert_eq!(read(status, &home).0, Some(code), "{folder}");
+        }
+
+        // The files of a worktree name another repository now. In a worktree of
+        // the project it is the inner one of two, and else there is only one.
+        for (folder, code) in [("linked", 128), ("beside", 0)] {
+            let dir = scratch.0.join(folder);
+            std::fs::write(dir.join(".git"), "gitdir: ../other/.git\n").unwrap();
+            let read = |args: &[&str]| read(tool(OsStr::new("git"), args, &dir, &env), &home);
+            assert_eq!(read(&["status"]).0, Some(code), "{folder}");
         }
     }
 }

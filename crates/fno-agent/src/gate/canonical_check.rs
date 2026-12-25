@@ -378,9 +378,16 @@ pub(crate) fn build_answer(payload: &Value) -> Value {
 /// The command entry: one JSON payload on stdin, one JSON answer on stdout,
 /// exit 0; malformed stdin prints `canonical-check: bad payload: <e>` and
 /// exits 2 (same contract as `publish-review`).
-pub fn run_canonical_check(_args: &[String]) -> i32 {
+pub fn run_canonical_check(args: &[String]) -> i32 {
     use std::io::Read;
 
+    // For scripts/lib/own-git.sh: the checkouts that the person's config names.
+    if args == ["--projects"] {
+        for project in crate::agents_config::projects() {
+            println!("{}", project.display());
+        }
+        return 0;
+    }
     let mut payload = String::new();
     if std::io::stdin().read_to_string(&mut payload).is_err() {
         eprint!("canonical-check: cannot read payload\n");

@@ -225,13 +225,36 @@ pub(crate) fn config_lookup(cwd: &Path, keys: &[&str]) -> Option<toml::Value> {
 /// Read one key path from the global config only, when an action requires a
 /// global-scope value rather than the normal project-to-global fallback.
 pub(crate) fn config_lookup_global(keys: &[&str]) -> Option<toml::Value> {
-    let content = std::fs::read_to_string(global_config_path()?).ok()?;
-    let table = parse_config(&content)?;
+    let table = parsed_config(&global_config_path()?)?;
     let mut cur = table.get(*keys.first()?)?;
     for key in &keys[1..] {
         cur = cur.get(key)?;
     }
     Some(cur.clone())
+}
+
+/// The checkouts that `work.workspaces` in the person's own config names. fno's
+/// git starts take them as given, so nothing that a worker can write is a source
+/// for this: not a project's config, the session registry, a node or a manifest.
+pub fn projects() -> Vec<PathBuf> {
+    #[derive(serde::Deserialize)]
+    struct Workspace {
+        #[serde(default)]
+        projects: Vec<Project>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Project {
+        path: Option<PathBuf>,
+    }
+    let workspaces = config_lookup_global(&["work", "workspaces"]);
+    let workspaces = workspaces.and_then(|value| value.try_into().ok());
+    let workspaces: std::collections::BTreeMap<String, Workspace> = workspaces.unwrap_or_default();
+    let projects = workspaces.into_values().flat_map(|ws| ws.projects);
+    projects
+        .filter_map(|project| project.path)
+        .map(|path| crate::github_app::expand_tilde(&path))
+        .filter(|path| path.is_absolute())
+        .collect()
 }
 
 /// The guardrail preset for `cwd`: `FNO_GUARD_PRESET` wins over the

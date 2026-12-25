@@ -92,6 +92,29 @@ fn global_config_lookup_ignores_project_values() {
     clear_config_env();
 }
 
+/// The daemon lives for days, so a changed file is read again.
+#[test]
+fn the_projects_are_the_global_config_s_and_follow_its_changes() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_config_env();
+    let global = std::env::temp_dir().join(format!("fno-global-projects-{}", std::process::id()));
+    std::fs::create_dir_all(&global).unwrap();
+    std::env::set_var("FNO_GLOBAL_SETTINGS_PATH", global.join("settings.json"));
+    assert!(projects().is_empty());
+    let write = |text: &str| std::fs::write(global.join("config.toml"), text).unwrap();
+    write("[[work.workspaces.a.projects]]\nname = \"one\"\npath = \"/one\"\n");
+    assert_eq!(projects(), [PathBuf::from("/one")]);
+    write(
+        "[work.workspaces.a]\nprojects = [{ path = \"/one\" }, { path = \"near\" }, { name = \"x\" }]\n\
+         [[work.workspaces.b.projects]]\npath = \"/two\"\n",
+    );
+    assert_eq!(projects(), [PathBuf::from("/one"), PathBuf::from("/two")]);
+    write("not a config");
+    assert!(projects().is_empty());
+    std::fs::remove_dir_all(global).ok();
+    clear_config_env();
+}
+
 /// A sandbox pinned by `FNO_CONFIG` ALONE must not inherit the machine
 /// global's share posture: with no explicit global relocation the pinned
 /// file IS the global config, so `store.share_backlog` resolves from the

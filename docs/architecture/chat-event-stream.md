@@ -101,10 +101,6 @@ cargo run --manifest-path crates/fno/Cargo.toml --example chat_events -- opencod
 
 Each prints `chat_events=<n> unknown=<m>` and a count per kind. A nonzero `unknown` names a source kind this table must gain.
 
-## Not covered
-
-Footnote-harness sessions get an unsupported-harness error. The WebSocket route for phone and web is [The app route](#the-app-route).
-
 ## Phone reader
 
 The loopback attention door serves `/app` and the same `/v1/chat/{harness}/{session_id}` stream. The page uses relative URLs to work below a Tailscale Serve mount path. The reader and event vocabulary are shared with the mux stream.
