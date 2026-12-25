@@ -485,3 +485,29 @@ fn state_reap_has_failures_reads_the_claim_tmp_family() {
         "a claim_tmp delete failure marks the sweep failed"
     );
 }
+
+/// `gh pr list --json number,state`'s shape: open reads true, merged and
+/// closed both read false.
+#[test]
+fn parse_pr_list_states_reads_open_true_merged_and_closed_false() {
+    let stdout = br#"[
+        {"number": 12, "state": "OPEN"},
+        {"number": 13, "state": "MERGED"},
+        {"number": 14, "state": "CLOSED"}
+    ]"#;
+    let states = parse_pr_list_states(stdout).unwrap();
+    assert_eq!(states.len(), 3);
+    assert_eq!(states.get(&12), Some(&true));
+    assert_eq!(states.get(&13), Some(&false));
+    assert_eq!(states.get(&14), Some(&false));
+}
+
+/// A reply that is not `gh pr list`'s exact JSON shape - an error page, a
+/// row missing `number`, truncated output - is a clean `None`, never a
+/// panic; the caller then falls back to the per-PR read for every key in
+/// that repo, same as an unreachable one.
+#[test]
+fn parse_pr_list_states_on_unexpected_shape_is_none() {
+    assert!(parse_pr_list_states(b"not json").is_none());
+    assert!(parse_pr_list_states(br#"[{"not_a_number": true}]"#).is_none());
+}

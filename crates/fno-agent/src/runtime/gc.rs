@@ -1535,7 +1535,7 @@ pub fn maybe_retirement_sweep(
 /// never folded into `retirement_sweep`'s, and the governor's water-filling
 /// (`arm_pass::shares`) keeps its small demand at its nominal interval even
 /// while `retirement_sweep` is slowed.
-pub const ROSTER_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+pub const ROSTER_SWEEP_INTERVAL: Duration = Duration::from_secs(300);
 
 pub fn maybe_roster_sweep(
     last_sweep: &mut Instant,
@@ -2225,7 +2225,7 @@ mod tests {
             .expect("runtime");
         rt.block_on(async {
             let in_flight = Arc::new(AtomicBool::new(false));
-            let mut last = Instant::now() - Duration::from_secs(61);
+            let mut last = Instant::now() - Duration::from_secs(301);
             crate::gc::maybe_roster_sweep(
                 &mut last,
                 &in_flight,
@@ -2236,7 +2236,7 @@ mod tests {
                 noop_roster_sweep,
             );
             wait_for_line(&home.events_jsonl(), "\"arm\":\"roster\"", 5);
-            // A second call inside the 60s window is refused: no second row,
+            // A second call inside the 300s window is refused: no second row,
             // independent of whatever retirement_sweep's own window is doing.
             crate::gc::maybe_roster_sweep(
                 &mut last,
@@ -2272,7 +2272,7 @@ mod tests {
             .expect("runtime");
         rt.block_on(async {
             let in_flight = Arc::new(AtomicBool::new(false));
-            let mut last = Instant::now() - Duration::from_secs(61);
+            let mut last = Instant::now() - Duration::from_secs(301);
             crate::gc::maybe_roster_sweep(
                 &mut last,
                 &in_flight,

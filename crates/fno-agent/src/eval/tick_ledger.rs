@@ -218,7 +218,7 @@ pub const KNOWN_ARMS: &[ArmSpec] = &[
     },
     ArmSpec {
         arm: "roster",
-        default_interval_s: 60,
+        default_interval_s: 300,
         scheduler: SCHED_DAEMON,
         upstream: None,
         arm_key: None,

@@ -999,6 +999,55 @@ pub(crate) fn gh_pr_is_open(pr: u64, cwd: &str) -> Option<bool> {
 /// bounded at 30s, so a serial pass over a dozen held rows ran for minutes.
 const PR_PREFETCH_WORKERS: usize = 16;
 
+/// `gh pr list`'s first page wide enough to cover every PR a quiet row
+/// could still be driving: a number past this page is not a wrong answer,
+/// the per-PR read still asks for it, same as before this batch existed.
+const PR_LIST_PAGE_SIZE: &str = "300";
+
+#[derive(serde::Deserialize)]
+struct GhPrListRow {
+    number: u64,
+    state: String,
+}
+
+/// `gh pr list --json number,state`'s stdout, typed: open true, merged or
+/// closed false. A reply that is not this exact shape never panics; the
+/// typed parse fails whole, `None` the caller reads the same as an
+/// unreachable repo, and every PR in it falls back to the per-PR read.
+fn parse_pr_list_states(stdout: &[u8]) -> Option<HashMap<u64, bool>> {
+    let rows: Vec<GhPrListRow> = serde_json::from_slice(stdout).ok()?;
+    Some(
+        rows.into_iter()
+            .map(|r| (r.number, r.state == "OPEN"))
+            .collect(),
+    )
+}
+
+/// One `gh pr list` launch answers every PR number in one repo at once,
+/// where the per-PR path spends one `gh api` launch each. Most `(cwd, pr)`
+/// keys in a pass share one or two repos, so this is the cut: one measured
+/// pass spent 85 of 95 launches here, almost all of it the per-PR path
+/// this function now replaces for every repo with two or more keys.
+fn batch_pr_states_for_cwd(cwd: &str) -> Option<HashMap<u64, bool>> {
+    let mut cmd = std::process::Command::new("gh");
+    cmd.args([
+        "pr",
+        "list",
+        "--state",
+        "all",
+        "--json",
+        "number,state",
+        "-L",
+        PR_LIST_PAGE_SIZE,
+    ])
+    .current_dir(cwd);
+    let out = crate::bounded_cmd::output_with_timeout(cmd, 30)?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_pr_list_states(&out.stdout)
+}
+
 /// The `(cwd, pr)` pairs the open-PR keep can ask about: the PR of every
 /// unmerged node a row's session drives, minus keys the graph read staged.
 fn prefetch_keys(graph: &GraphRead, rows: &[&state::RegistryEntry]) -> Vec<(String, u64)> {
@@ -1045,24 +1094,56 @@ fn prefetch_open_pr_reads(
     if keys.len() < 2 {
         return;
     }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let answers: std::sync::Mutex<Vec<((String, u64), Option<bool>)>> =
-        std::sync::Mutex::new(Vec::with_capacity(keys.len()));
-    std::thread::scope(|scope| {
-        for _ in 0..PR_PREFETCH_WORKERS.min(keys.len()) {
-            scope.spawn(crate::runtime::arm_pass::inherit_work(|| loop {
-                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some((cwd, pr)) = keys.get(i) else { break };
-                let answer = gh_pr_is_open(*pr, cwd);
-                if let Ok(mut out) = answers.lock() {
-                    out.push(((cwd.clone(), *pr), answer));
-                }
-            }));
-        }
-    });
-    if let Ok(done) = answers.into_inner() {
-        cache.borrow_mut().extend(done);
+    // Batch first, by repo: a cwd driving two or more of this pass's keys
+    // gets one `gh pr list` launch instead of one `gh api` launch per PR.
+    // A cwd with a single key, or a repo the batch call could not read,
+    // falls through to the per-PR path below exactly as before.
+    let mut by_cwd: std::collections::BTreeMap<&str, Vec<u64>> = std::collections::BTreeMap::new();
+    for (cwd, pr) in &keys {
+        by_cwd.entry(cwd.as_str()).or_default().push(*pr);
     }
+    let mut remaining: Vec<(String, u64)> = Vec::new();
+    let mut answers_all: Vec<((String, u64), Option<bool>)> = Vec::new();
+    for (cwd, prs) in &by_cwd {
+        if prs.len() < 2 {
+            remaining.extend(prs.iter().map(|pr| ((*cwd).to_string(), *pr)));
+            continue;
+        }
+        match batch_pr_states_for_cwd(cwd) {
+            Some(states) => {
+                for pr in prs {
+                    match states.get(pr) {
+                        Some(open) => answers_all.push((((*cwd).to_string(), *pr), Some(*open))),
+                        None => remaining.push(((*cwd).to_string(), *pr)),
+                    }
+                }
+            }
+            None => remaining.extend(prs.iter().map(|pr| ((*cwd).to_string(), *pr))),
+        }
+    }
+    if !remaining.is_empty() {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let answers: std::sync::Mutex<Vec<((String, u64), Option<bool>)>> =
+            std::sync::Mutex::new(Vec::with_capacity(remaining.len()));
+        std::thread::scope(|scope| {
+            for _ in 0..PR_PREFETCH_WORKERS.min(remaining.len()) {
+                scope.spawn(crate::runtime::arm_pass::inherit_work(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((cwd, pr)) = remaining.get(i) else {
+                        break;
+                    };
+                    let answer = gh_pr_is_open(*pr, cwd);
+                    if let Ok(mut out) = answers.lock() {
+                        out.push(((cwd.clone(), *pr), answer));
+                    }
+                }));
+            }
+        });
+        if let Ok(done) = answers.into_inner() {
+            answers_all.extend(done);
+        }
+    }
+    cache.borrow_mut().extend(answers_all);
 }
 
 /// Every open do row sitting on a settled node. Every clause is a positive
