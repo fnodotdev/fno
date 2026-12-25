@@ -154,7 +154,7 @@ fn why_it_waits(reason: &str, target: &str) -> Option<String> {
         ))
     } else if has(ACCESS_UNREAD) {
         Some(
-            "codex's own file for the thread does not say which access it has, so no turn started. The mail waits for the worker's next turn"
+            "codex does not confirm the access that this worker started with, so no turn started. The mail waits for the worker's next turn. To start one, open the worker and type there"
                 .to_string(),
         )
     } else if reason.contains(NO_PROFILE) {

@@ -622,8 +622,9 @@ async fn accepted_mail_survives_host_restart_without_transcript() {
     );
 }
 
-/// A mail turn has the access of the turn before it, from codex's own file. Mail
-/// for a full-access thread waits when that file does not say it.
+/// A mail turn has the access of the turn before it, from codex's own file, and
+/// before the first turn the access that the server names. Mail for a
+/// full-access thread waits when neither says it.
 #[tokio::test]
 async fn a_mail_turn_has_the_access_that_codex_wrote_down() {
     let _env = crate::claims::test_env_lock()
@@ -647,10 +648,30 @@ async fn a_mail_turn_has_the_access_that_codex_wrote_down() {
     .unwrap();
     let _agents_home =
         crate::claims::EnvVarGuard::set("FNO_AGENT_HOME", home.path().to_str().unwrap());
+    for (started_with, cold_thread, arrives) in [
+        ("dangerFullAccess", false, true),
+        ("workspaceWrite", false, false),
+        ("dangerFullAccess", true, false),
+    ] {
+        let daemon =
+            crate::codex_fake_daemon::FakeDaemon::start(crate::codex_fake_daemon::Behavior {
+                thread_sandbox: Some(json!({"type": started_with})),
+                unsaved: Some("no-profile"),
+                cold_thread,
+                ..crate::codex_fake_daemon::Behavior::quick()
+            });
+        let sent = deliver_via_codex_daemon("thread-t", "hello").await;
+        let want = arrives
+            .then_some(())
+            .ok_or(ReviewStartError::Reason(ACCESS_UNREAD));
+        assert_eq!(sent, want, "{started_with}, cold: {cold_thread}");
+        let turn = daemon.first_params("turn/start");
+        assert_eq!(turn.is_some(), arrives);
+        assert!(turn.is_none_or(|turn| turn.get("sandboxPolicy").is_none()));
+    }
     let daemon = crate::codex_fake_daemon::FakeDaemon::start(
-        crate::codex_fake_daemon::Behavior::quick().with_thread_sandbox(json!({
-            "type": "workspaceWrite", "writableRoots": ["/tmp/fno-t13-own"]
-        })),
+        crate::codex_fake_daemon::Behavior::quick()
+            .with_thread_sandbox(json!({"type": "dangerFullAccess"})),
     );
     let sessions = codex_app_server_socket_path()
         .ancestors()
@@ -664,16 +685,18 @@ async fn a_mail_turn_has_the_access_that_codex_wrote_down() {
     };
     let types = || -> Vec<serde_json::Value> {
         let frames = daemon.received();
-        let turns = frames.iter().filter(|f| f["method"] == "turn/start");
+        let turns = frames
+            .iter()
+            .filter(|f| f.pointer("/method") == Some(&json!("turn/start")));
         turns
-            .map(|f| f["params"]["sandboxPolicy"]["type"].clone())
+            .filter_map(|f| f.pointer("/params/sandboxPolicy/type").cloned())
             .collect()
     };
 
-    for unsaid in [None, Some(context("a-later-word"))] {
-        if let Some(line) = unsaid {
-            std::fs::write(&file, format!("{line}\n")).unwrap();
-        }
+    // The server's answer is the access of the start, so it does not stand in for
+    // a turn whose access cannot be read, or for a file without its first line.
+    for unsaid in [context("a-later-word"), "{}".to_string()] {
+        std::fs::write(&file, format!("{unsaid}\n")).unwrap();
         let waits = deliver_via_codex_daemon("thread-t", "hello").await;
         let why = waits.expect_err("no access to go by").to_string();
         assert!(why.contains(ACCESS_UNREAD) && thread_waits(ACCESS_UNREAD));

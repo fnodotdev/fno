@@ -97,7 +97,7 @@ The spawn client no longer spells its posture as a `yolo` boolean on the thread 
 
 The per-turn policy never fabricates a posture. It echoes the server's RESOLVED posture with only the roots widened (`workspaceWrite`), or - when the server names no sandbox - builds from the recorded request, stamped `turn_policy_source: requested` on the row. Requested, resolved, and current-turn policy are therefore three distinguishable readings on every row. Nothing narrows a deliberately bounded run, and nothing invents a bounded posture for a full-access thread: a resolved `dangerFullAccess` posture is echoed unchanged, and an unresolved full-access request builds a `dangerFullAccess` policy rather than a `workspaceWrite` one. A resolved `readOnly` posture is echoed without any widening.
 
-A mail turn keeps the access that the thread's last turn had. fno reads it from codex's own file for the thread. If that file does not say it, mail for a full-access thread stays queued, and the receipt says `codex-file-names-no-access`.
+A mail turn keeps the access that the thread's last turn had. fno reads it from codex's own file for the thread. When no turn ran yet, fno asks the codex server, and the first mail runs with the access that the thread started with. If neither confirms the access of a full-access thread, its mail stays queued, and the receipt says `codex-file-names-no-access`.
 
 The yolo scalar caveat stands as a SERVER fact, not an fno gap: a thread started with the `danger-full-access` scalar may still run `workspaceWrite` server-side. fno names what it asked for (`sandbox_posture`), what the server resolved (`resolved_sandbox`), and what each turn carries (`granted_writable_roots` + `turn_policy_source`), so the gap is measurable instead of silent.
 
