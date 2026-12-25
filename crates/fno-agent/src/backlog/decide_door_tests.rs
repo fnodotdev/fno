@@ -515,7 +515,14 @@ fn a_lead_ruling_supersedes_the_parallel_ask_on_its_subject() {
     seed_ask(&index, "q-1a2b3c4d", "crate-home", "atticus");
     seed_ask(&index, "q-2b3c4d5e", "other-subject", "atticus");
 
-    supersede_parallel_asks("crate-home", "d-1a2b3c4d", Some("role"), None).expect("the fold runs");
+    supersede_parallel_asks(
+        "crate-home",
+        "crate home moves to apple",
+        "d-1a2b3c4d",
+        Some("role"),
+        None,
+    )
+    .expect("the fold runs");
 
     let (asked, closed) = crate::question_intake::question_rows(&index);
     assert!(closed.contains("q-1a2b3c4d"), "the parallel ask closed");
@@ -552,14 +559,48 @@ fn an_agent_authority_ruling_retires_no_parallel_ask() {
     let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
     seed_ask(&index, "q-3c4d5e6f", "crate-home", "atticus");
 
-    supersede_parallel_asks("crate-home", "d-2b3c4d5e", Some("agent"), None)
-        .expect("the fold runs");
+    supersede_parallel_asks(
+        "crate-home",
+        "crate home moves to apple",
+        "d-2b3c4d5e",
+        Some("agent"),
+        None,
+    )
+    .expect("the fold runs");
 
     let (_, closed) = crate::question_intake::question_rows(&index);
     assert!(
         !closed.contains("q-3c4d5e6f"),
         "a coordination note never retires the user's ask"
     );
+}
+
+#[test]
+fn a_park_ruling_leaves_the_parallel_ask_open() {
+    let env = DoorEnv::new();
+    crate::paths::pin_test_claims_root(env.0.path());
+    let _agents = crate::claims::EnvVarGuard::set(
+        crate::paths::HOME_ENV,
+        env.0.path().join("agents").to_str().unwrap(),
+    );
+    let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
+    seed_ask(&index, "q-4d5e6f7a", "crate-home", "atticus");
+
+    supersede_parallel_asks(
+        "crate-home",
+        "Park: waiting on the lead",
+        "d-3c4d5e6f",
+        Some("role"),
+        None,
+    )
+    .expect("the fold runs");
+
+    let (asked, closed) = crate::question_intake::question_rows(&index);
+    assert!(
+        !closed.contains("q-4d5e6f7a"),
+        "a park ruling rules nothing on the subject, so the open question stays open"
+    );
+    assert!(asked.contains_key("q-4d5e6f7a"));
 }
 
 /// A decide run carrying a full session triple pins the session

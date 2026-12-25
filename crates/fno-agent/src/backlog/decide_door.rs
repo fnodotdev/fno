@@ -1535,7 +1535,9 @@ pub(crate) fn after_decide(
     // commands, so they retire nothing. Peer-origin copies close through
     // their own machine's door. The close is bookkeeping on a durable
     // ruling; a failed write reports and never fails the record.
-    if let Err(errors) = supersede_parallel_asks(subject, decision_id, authority, question) {
+    if let Err(errors) =
+        supersede_parallel_asks(subject, decision, decision_id, authority, question)
+    {
         for error in errors {
             eprintln!("decide: {error}");
         }
@@ -1900,12 +1902,16 @@ fn pending_correction_span(
 /// subject (a different question id): two live voices on one subject can
 /// disagree, and the durable ruling is the newer voice. Rulings with
 /// operator, role, team or beastmode authority retire copies; a plain
-/// agent ruling is a coordination note and retires nothing. Peer-origin
-/// copies close through their own machine's door. Returns the per-id
-/// write errors; the close is bookkeeping on a durable ruling, so a
+/// agent ruling is a coordination note and retires nothing. A ruling whose
+/// own text is a park ("Park: ...", the `quiet.rs` coord convention) rules
+/// nothing on the subject either: it only holds the node idle, so it must
+/// not stand in as an answer to a question still open on that subject.
+/// Peer-origin copies close through their own machine's door. Returns the
+/// per-id write errors; the close is bookkeeping on a durable ruling, so a
 /// failed write never fails the record.
 pub(crate) fn supersede_parallel_asks(
     subject: &str,
+    decision: &str,
     decision_id: &str,
     authority: Option<&str>,
     skip_qid: Option<&str>,
@@ -1918,7 +1924,7 @@ pub(crate) fn supersede_parallel_asks(
     }
     let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
     let (asked, closed) = crate::question_intake::question_rows(&index);
-    let pairs: Vec<(String, String)> = asked
+    let matches: Vec<String> = asked
         .iter()
         .filter_map(|(qid, row)| {
             if closed.contains(qid) {
@@ -1931,20 +1937,32 @@ pub(crate) fn supersede_parallel_asks(
                 return None;
             }
             let row_subject = crate::question_intake::str_field(row, "subject")?.trim();
-            (row_subject == subject).then(|| {
-                (
-                    qid.clone(),
-                    format!(
-                        "superseded: decision {} rules this subject",
-                        crate::numbers::display(decision_id)
-                    ),
-                )
-            })
+            (row_subject == subject).then(|| qid.clone())
         })
         .collect();
-    if pairs.is_empty() {
+    if matches.is_empty() {
         return Ok(());
     }
+    if decision.trim().to_lowercase().starts_with("park") {
+        for qid in &matches {
+            eprintln!(
+                "decide: a park ruling does not close the open question {} on this subject; it stays open (decision {})",
+                crate::numbers::display(qid),
+                crate::numbers::display(decision_id)
+            );
+        }
+        return Ok(());
+    }
+    let pairs: Vec<(String, String)> = matches
+        .into_iter()
+        .map(|qid| {
+            let reason = format!(
+                "superseded: decision {} rules this subject",
+                crate::numbers::display(decision_id)
+            );
+            (qid, reason)
+        })
+        .collect();
     let now = crate::claims::now_ms() / 1000;
     let (superseded, errors) =
         crate::question_sweep::close_questions(&index, &pairs, now, "decide-door");
