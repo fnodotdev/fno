@@ -99,6 +99,10 @@ gate, and it is a security boundary, not an ergonomics one: untrusted retrieved
 text reaching an agent holding every installed capability is a materially larger
 blast radius than the same text reaching a bounded one.
 
+## Kits
+
+A pack may declare `kits`: a named list of skills a spawned worker loads beside the fno plugin, resolved by `fno agent spawn --kit <id>` (`crates/fno-agent/src/spawn/loadout.rs`). Like `permissions`, a kit grants nothing - it is a worker's second `--plugin-dir`, never a hook, a permission, or an MCP server; a skill that carries one of those is reported and left out at resolve time, never copied. `kits` parses like `mods` and `layouts`: it joins the pack digest only when declared, so a pack without one keeps the digest it had before kits existed. A URL install refuses a pack that declares `kits`, alongside the other agent-facing components (`roles`, `skills`, `agents`, `adapters`, `workflows`, `evaluators`): a kit names skill ids on THIS machine, which only a local-path install can mean.
+
 ## Registry and deactivation
 
 The registry persists installed packs (id, version, digest, declared effect

@@ -88,6 +88,10 @@ Everything after the prompt is harness argv, never parsed. A spawn-owned flag th
 
 The daemon fires a row with its own environment, so the calling pane is gone by then. At schedule time, a schedule flag refuses beside `--from current`, or beside a split with no `--tab`, `--from` or `--portal N`. Name the anchor with `--tab <N>` or `--from <portal N|worker name>`. A row stored with such an anchor before this refusal fires as an unshown thread, and the fire row records why. It never refuses at fire time, so one fire cannot end an `--every` series.
 
+## Kits
+
+`--kit <id>` reads `<fno plugin root>/plugins/*/plugin.yaml` for the one pack that declares a kit of that id, resolves each of its skills, and starts the worker with a second `--plugin-dir` beside fno's own: a small folder holding only those skills. A kit grants nothing - no hook, no permission, no MCP server travels with it. A skill id is either one safe path component (read from the user's own `~/.claude/skills/<id>` then `~/.agents/skills/<id>`, first with a `SKILL.md` wins) or `plugin:skill` (read only from the installed plugin record, `~/.claude/plugins/installed_plugins.json`). A skill that declares `hooks`, pre-approves tools (`allowed-tools`), carries its own hook/MCP/plugin file, holds a symlink, or reaches outside its own folder (`CLAUDE_PLUGIN_ROOT`, or `SKILL.md` naming `../`) is reported and left out, never copied; the spawn line names each one and why. A required skill that does not load stops the spawn (exit 2) before any worker starts. Claude only: a sandboxed, cloud, `--print`, or non-Claude lane refuses `--kit` outright. A spawn with no `--kit` carries today's argv, token for token. A scheduled or relayed spawn resolves the kit at fire time, on whichever machine actually launches the worker - never on the one that queued it.
+
 ## Misc
 
 Without `--name`, an adjective-noun slug is minted. The one positional is the prompt, not the name. A prompt from `--prompt-file <path>` or `--prompt-file -` is read once before admission and naming. Do not supply an inline prompt beside a prompt file.
