@@ -117,14 +117,6 @@ fn gh_api_pages_conditional(a: &Args, path: &str) -> Result<Vec<Value>, String> 
     crate::pr_push::gh_api_pages_conditional(&a.gh_bin, &a.cwd, path)
 }
 
-fn porcelain(a: &Args) -> String {
-    crate::pr_push::porcelain(&a.git_bin, &a.cwd)
-}
-
-fn dirty(a: &Args) -> bool {
-    crate::pr_push::dirty(&a.git_bin, &a.cwd)
-}
-
 /// A command a remedy runs, with the repo-relative directory it runs in.
 /// `cwd` is empty for the repo root.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,9 +147,6 @@ impl Cmd {
 /// What heal does about one failing check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Remedy {
-    /// Run `run`, then `verify`. A failed verify demotes the row to
-    /// [`Remedy::Escalate`] rather than committing a fix that did not work.
-    Auto { run: Vec<Cmd>, verify: Vec<Cmd> },
     /// Append a closure trailer per node id to the PR body. No commit, no
     /// push: the workflow's `types` includes `edited`, so the edit re-fires it.
     EditBody { nodes: Vec<String> },
@@ -195,7 +184,6 @@ impl Finding {
     /// The report's action column.
     pub(crate) fn action(&self) -> &'static str {
         match self.remedy {
-            Remedy::Auto { .. } => "auto",
             Remedy::EditBody { .. } => "edit-body",
             Remedy::Rerun { .. } | Remedy::RerunFailed { .. } => "rerun",
             Remedy::Escalate { .. } => "escalate",
@@ -206,9 +194,6 @@ impl Finding {
     /// The report's remedy column: what heal will run, or how to reproduce.
     pub(crate) fn detail(&self) -> String {
         match &self.remedy {
-            Remedy::Auto { run, .. } => {
-                run.iter().map(Cmd::render).collect::<Vec<_>>().join(" && ")
-            }
             Remedy::EditBody { nodes } => edit_body_cmd(nodes),
             Remedy::Rerun { run_id } => format!("gh run rerun {run_id}"),
             Remedy::RerunFailed { run_id } => format!("gh run rerun {run_id} --failed"),
@@ -303,20 +288,28 @@ const SIGNATURES: &[Signature] = &[
     },
     Signature {
         name: "rustfmt-drift",
-        plan: "auto: cargo +1.94.1 fmt --all in each crate rustfmt named",
+        plan: "escalate: cargo +1.94.1 fmt --all in each crate rustfmt named",
         matches: |c| c.check.contains("cargo fmt --check") || fmt_crates(c.log).is_some(),
+        // Reports the pinned command for a person to run, same as every other
+        // signature that needs a toolchain (`cargo-test`, `review-gate`,
+        // `smoke-step`, `guard-script`, `shard-rollup`): heal runs nothing
+        // here itself.
         resolve: |c| {
             let crates = fmt_crates(c.log).unwrap_or_else(default_fmt_crates);
-            Remedy::Auto {
-                run: crates
-                    .iter()
-                    .map(|dir| Cmd::new(dir, &["cargo", PINNED_FMT, "fmt", "--all"]))
-                    .collect(),
-                verify: crates
-                    .iter()
-                    .map(|dir| Cmd::new(dir, &["cargo", PINNED_FMT, "fmt", "--all", "--check"]))
-                    .collect(),
-            }
+            // Each `cd` must run in its own subshell: chained bare with `&&`,
+            // the second `cd` resolves against the first crate's directory,
+            // not the repo root.
+            let repro = crates
+                .iter()
+                .map(|dir| {
+                    format!(
+                        "({})",
+                        Cmd::new(dir, &["cargo", PINNED_FMT, "fmt", "--all"]).render()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" && ");
+            Remedy::Escalate { repro }
         },
         rerunnable: false,
     },
@@ -1041,57 +1034,6 @@ fn refuse_wrong_worktree(a: &Args, head_ref: &str) -> Option<String> {
     } else {
         Some(reasons.join("; "))
     }
-}
-
-/// Apply the auto remedies. Returns the signatures that were fixed and
-/// verified. A remedy whose verify stays red is demoted in place, so the run
-/// never commits a fix that did not work.
-fn apply_auto(a: &Args, findings: &mut [Finding]) -> Vec<String> {
-    let mut healed = Vec::new();
-    for f in findings.iter_mut() {
-        let Remedy::Auto { run: cmds, verify } = f.remedy.clone() else {
-            continue;
-        };
-        let before = porcelain(a);
-        let mut failure: Option<String> = None;
-        for cmd in cmds.iter().chain(verify.iter()) {
-            let dir = a.cwd.join(&cmd.cwd);
-            let argv: Vec<&str> = cmd.argv.iter().map(|s| s.as_str()).collect();
-            let bin = seam_bin(a, argv[0]);
-            let ok = run(&bin, &argv[1..], &dir, remedy_timeout(a))
-                .map(|(ok, _, _)| ok)
-                .unwrap_or(false);
-            if !ok {
-                failure = Some(cmd.render());
-                break;
-            }
-        }
-        match failure {
-            // A remedy whose run AND verify both exit 0 while leaving the
-            // worktree BYTE-FOR-BYTE as it found it fixed nothing: CI is red
-            // on something this checkout does not reproduce (a different
-            // toolchain, or a check that has not re-run). Counting that as
-            // healed reported exit 0 with the check still red, which is the
-            // false green heal exists to end.
-            None if porcelain(a) == before => {
-                f.remedy = Remedy::Escalate {
-                    repro: format!(
-                        "the remedy ran clean and changed nothing, so this red \
-                         does not reproduce here; compare toolchains, or re-read \
-                         after the next run: {}",
-                        cmds.first().map(Cmd::render).unwrap_or_default()
-                    ),
-                }
-            }
-            None => healed.push(f.signature.to_string()),
-            Some(cmd) => {
-                f.remedy = Remedy::Escalate {
-                    repro: format!("the automatic fix did not succeed; run it by hand: {cmd}"),
-                }
-            }
-        }
-    }
-    healed
 }
 
 /// The ids one closure line claims: the keyword and its optional colon
@@ -3125,10 +3067,7 @@ fn run_all_apply(a: &Args, dry_run: bool) -> i32 {
             unknown.push((pr.clone(), f.check.clone(), node, key));
         }
         let healable = own.iter().any(|f| match &f.remedy {
-            Remedy::Auto { .. }
-            | Remedy::EditBody { .. }
-            | Remedy::Rerun { .. }
-            | Remedy::RerunFailed { .. } => true,
+            Remedy::EditBody { .. } | Remedy::Rerun { .. } | Remedy::RerunFailed { .. } => true,
             // A rerunnable escalation (pytest, smoke, an unknown) reruns
             // before its repro is spent, when the run id is readable.
             Remedy::Escalate { .. } => rerunnable_class(f.signature) && run_id(&f.link).is_some(),
@@ -3312,7 +3251,6 @@ fn run_one(a: &Args, pr: &str) -> (i32, Vec<String>, Vec<String>) {
     }
 
     let reran_keys = apply_rerun(a, &mut findings, &head);
-    let healed = apply_auto(a, &mut findings);
     // A failed body edit must DEMOTE its rows. Logging the error and leaving
     // them as `EditBody` let `report` see zero escalations and exit 0 with the
     // trailer never appended and the check still red.
@@ -3342,90 +3280,8 @@ fn run_one(a: &Args, pr: &str) -> (i32, Vec<String>, Vec<String>) {
         }
     }
 
-    let mut committed = false;
-    if !healed.is_empty() && dirty(a) {
-        let msg = format!("style: heal {}", healed.join(", "));
-        // An unread index stages nothing, and the commit below then says so.
-        let nested = fno_proto::git::nested_repos(std::path::Path::new(&a.cwd), None);
-        if let Some(own) = nested.and_then(|nested| fno_proto::git::own_tree(&nested)) {
-            let mut add = vec!["add", "-u", "--"];
-            add.extend(own.iter().map(String::as_str));
-            run(&a.git_bin, &add, &a.cwd, READ_TIMEOUT).ok();
-        }
-        let commit = ["-c", crate::git_paths::NO_HOOKS, "commit", "-m", &msg];
-        let commit = if a.unattended {
-            &commit[..]
-        } else {
-            &commit[2..]
-        };
-        let (ok, _, err) = run(&a.git_bin, commit, &a.cwd, READ_TIMEOUT).unwrap_or((
-            false,
-            String::new(),
-            String::new(),
-        ));
-        committed = ok;
-        // A fix that could not be committed was not applied, whatever the
-        // remedy's own exit code said. A pre-commit hook, a signing failure
-        // or a full disk all land here, and reporting the row as healed
-        // exited 0 with nothing pushed and the check still red.
-        if !ok {
-            eprintln!(
-                "pr-heal: the fix is in the worktree but git commit failed: {}",
-                err.trim()
-            );
-            for f in findings.iter_mut() {
-                if matches!(f.remedy, Remedy::Auto { .. }) {
-                    f.remedy = Remedy::Escalate {
-                        repro: "the remedy ran but git commit failed; commit and push by hand"
-                            .to_string(),
-                    };
-                }
-            }
-        }
-    }
-
     let code = report(&findings, false, a.all);
-    if !committed {
-        return (code, reran_keys, bodywrite_keys);
-    }
-    // Re-read BEFORE pushing through the shared guarded push. A push over a
-    // run in flight cancels it, and that is the harm this command exists to
-    // stop repeating; an unreadable read holds the commit local.
-    let ctx = crate::pr_push::PushCtx {
-        git_bin: a.git_bin.clone(),
-        gh_bin: a.gh_bin.clone(),
-        fno_bin: String::new(),
-        cwd: a.cwd.clone(),
-        stamps_dir: crate::pr_push::default_stamps_dir(),
-        force: false,
-        // heal never rebases, so its push is always a plain fast-forward.
-        lease: None,
-        remote_branch: None,
-        source: None,
-        unattended: a.unattended,
-    };
-    match crate::pr_push::guarded_push(&ctx, &head) {
-        crate::pr_push::PushOutcome::Pushed { remote_branch, .. } => {
-            println!("pushed once");
-            crate::pr_push::stamp_guard(&ctx, &remote_branch);
-            (code, reran_keys, bodywrite_keys)
-        }
-        crate::pr_push::PushOutcome::InFlight { .. } => {
-            println!(
-                "run in flight; commit kept local, not pushing; \
-                 rerun after fno do pr wait {pr}"
-            );
-            (EXIT_IN_FLIGHT, reran_keys, bodywrite_keys)
-        }
-        crate::pr_push::PushOutcome::Unreadable(msg) => {
-            println!("could not re-read checks ({msg}); commit kept local, not pushing");
-            (EXIT_IN_FLIGHT, reran_keys, bodywrite_keys)
-        }
-        crate::pr_push::PushOutcome::PushFailed(_) => {
-            eprintln!("pr-heal: the fix is committed but the push failed");
-            (EXIT_READ_ERROR, reran_keys, bodywrite_keys)
-        }
-    }
+    (code, reran_keys, bodywrite_keys)
 }
 
 #[cfg(test)]
