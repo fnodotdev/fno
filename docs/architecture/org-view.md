@@ -14,7 +14,7 @@ The right pane follows the selection. On the fleet, a machine or a lead it shows
 - Graph: one column per lead, one box per seat with its name and model. A lead over six seats wraps into a `↳` column.
 - Health: each machine's verdict, then three signals: no status, parked over two hours, and silent over two hours.
 
-A seat shows its page instead: context, current activity, token use, the node it works, its last turn and its seat facts. The facts include its lead and project. Work lists three sections in the app's order: the open questions to the user, Planning (the plans in flight) and Next (the ready nodes). Planning and Next are the `WorkRow` lists of `serve/web_hq/work.rs`, the rows the app and the web board read, and a node shows in one section only. System lists each machine's state, beat, cap, memory and CPU.
+A seat shows its page instead: context, current activity, token use, the node it works, its last turn and its seat facts. The facts include its lead and project. Work lists three sections in the app's order: the open questions to the user, Planning (the plans in flight) and Next (the ready nodes). Planning and Next read the `WorkRow` lists of `serve/web_hq/work.rs`, as the app and the web board do. A node shows in one section only. System lists each machine's state, beat, cap, memory and CPU.
 
 Below 80 columns the explorer paints alone, and the bottom bar names `F` for full screen.
 
