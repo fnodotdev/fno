@@ -638,7 +638,7 @@ jobs:
             --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
           harness="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "hook_latency") | .executable // empty' "$RUNNER_TEMP/build.json" | tail -1)"
           cp "$harness" crates/fno-agent/target/release/hook_latency
-          tar -C crates/fno-agent/target/release -cf "$RUNNER_TEMP/bin.tar" fno-agent hook_latency
+          tar -C crates/fno-agent/target/release -cf "$RUNNER_TEMP/bin.tar" hook_latency fno-agent
       - name: Build native fno (guard rows)
         # The guards commit their guard_decision rows through the
         # native `fno doctor event emit-envelope` command. Without this binary
