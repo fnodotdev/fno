@@ -969,6 +969,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # The script clones this checkout as its GitHub stand-in. A
+          # filtered clone from a shallow one makes git call itself forever.
+          fetch-depth: 0
 
       - name: Pin proof ref
         env:
