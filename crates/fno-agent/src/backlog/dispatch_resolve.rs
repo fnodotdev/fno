@@ -210,7 +210,7 @@ struct ClaudePluginSkills {
 
 /// One installed claude plugin's newest install row: the manifest shape the
 /// app reader reads (crates/fno-app/src/skills.rs:118-148), narrowed to the
-/// field the probe needs.
+/// fields the probe and the kit resolver need.
 #[derive(serde::Deserialize, Default)]
 struct InstalledPluginsManifest {
     #[serde(default)]
@@ -218,9 +218,46 @@ struct InstalledPluginsManifest {
 }
 
 #[derive(serde::Deserialize)]
-struct PluginInstallRow {
+pub(crate) struct PluginInstallRow {
     #[serde(rename = "installPath")]
-    install_path: String,
+    pub(crate) install_path: String,
+    /// `None` on a record with no scope field at all; a kit resolver that
+    /// cares only skips an explicit `"project"`.
+    #[serde(default)]
+    pub(crate) scope: Option<String>,
+}
+
+/// `installed_plugins.json` plus the `settings.json` off-switch, read once.
+/// `manifest` is `None` for an absent or unparseable file (degrade open);
+/// `plugins` and `disabled` are then both empty.
+pub(crate) struct InstalledPlugins {
+    pub(crate) manifest: Option<std::path::PathBuf>,
+    pub(crate) plugins: BTreeMap<String, Vec<PluginInstallRow>>,
+    pub(crate) disabled: Vec<String>,
+}
+
+pub(crate) fn read_installed_plugins(home: &Path) -> InstalledPlugins {
+    let manifest = home
+        .join(".claude")
+        .join("plugins")
+        .join("installed_plugins.json");
+    let empty = || InstalledPlugins {
+        manifest: None,
+        plugins: BTreeMap::new(),
+        disabled: Vec::new(),
+    };
+    let Ok(text) = std::fs::read_to_string(&manifest) else {
+        return empty();
+    };
+    let Ok(parsed) = serde_json::from_str::<InstalledPluginsManifest>(&text) else {
+        return empty();
+    };
+    let disabled = disabled_plugins(&home.join(".claude").join("settings.json"));
+    InstalledPlugins {
+        manifest: Some(manifest),
+        plugins: parsed.plugins,
+        disabled,
+    }
 }
 
 /// The claude settings keys the probe reads: `enabledPlugins` maps
@@ -253,21 +290,14 @@ fn disabled_plugins(settings: &Path) -> Vec<String> {
 /// reader), `settings.json` may turn a plugin off, and a skill counts only
 /// with a SKILL.md on disk.
 fn claude_plugin_skills(home: &Path) -> ClaudePluginSkills {
-    let manifest = home
-        .join(".claude")
-        .join("plugins")
-        .join("installed_plugins.json");
     let mut table = ClaudePluginSkills::default();
-    let Ok(text) = std::fs::read_to_string(&manifest) else {
+    let installed = read_installed_plugins(home);
+    table.manifest = installed.manifest;
+    if table.manifest.is_none() {
         return table;
-    };
-    let Ok(parsed) = serde_json::from_str::<InstalledPluginsManifest>(&text) else {
-        return table;
-    };
-    table.manifest = Some(manifest);
-    let off = disabled_plugins(&home.join(".claude").join("settings.json"));
-    for (key, installs) in parsed.plugins {
-        if off.contains(&key) {
+    }
+    for (key, installs) in installed.plugins {
+        if installed.disabled.contains(&key) {
             continue;
         }
         let plugin = key.split('@').next().unwrap_or(&key);

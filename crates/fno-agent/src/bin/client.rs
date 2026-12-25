@@ -960,6 +960,9 @@ fn run_client_spawn(
             }
         }
     }
+    if let Err(code) = fno_agent::loadout::settle(params, agent_name) {
+        return Some(code);
+    }
     let params: &Value = params;
     // A DEFAULT never opens a view: a bare spawn is a paneless thread,
     // inside a mux or out. Only an explicit placement flag opens
@@ -1670,6 +1673,22 @@ fn client_spawn(
             }
             return Err(code);
         }
+        // A kit's second --plugin-dir names a host path; the sandboxed
+        // launch passes no host path at all (claude_ask.rs's headless arm).
+        if params
+            .pointer("/kit")
+            .and_then(Value::as_str)
+            .is_some_and(|k| !k.is_empty())
+        {
+            eprintln!(
+                "fno-agent spawn: [sandbox] refused: --kit needs a host --plugin-dir; \
+                 no worker launched, node stays dispatchable."
+            );
+            if let Some(g) = gate_guard.as_mut() {
+                g.release();
+            }
+            return Err(2);
+        }
     }
 
     let call = SpawnCall {
@@ -1692,6 +1711,10 @@ fn client_spawn(
             sandbox_settings.as_deref(),
             params.pointer("/role").and_then(Value::as_str),
             model_basis.as_deref(),
+            params
+                .pointer("/kit_dir")
+                .and_then(Value::as_str)
+                .map(std::path::Path::new),
         ),
         output_format: output_format.as_deref(),
     };
@@ -2111,6 +2134,7 @@ fn run_spawn_gate(
 /// thread, bg or headless worker, merged with any --deny-tools the caller
 /// named. The builders keep their other parameters; the call sites pass
 /// neutrals.
+#[allow(clippy::too_many_arguments)]
 fn spawn_claude_flags<'a>(
     state_dirs: &'a [String],
     harness_args: &'a [String],
@@ -2119,6 +2143,7 @@ fn spawn_claude_flags<'a>(
     settings: Option<&'a str>,
     role: Option<&'a str>,
     model_basis: Option<&'a str>,
+    kit: Option<&'a std::path::Path>,
 ) -> fno_agent::claude_ask::HarnessFlags<'a> {
     fno_agent::claude_ask::HarnessFlags {
         add_dir: None,
@@ -2135,6 +2160,7 @@ fn spawn_claude_flags<'a>(
         settings,
         role,
         model_basis,
+        kit,
     }
 }
 

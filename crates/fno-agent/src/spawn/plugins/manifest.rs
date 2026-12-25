@@ -287,51 +287,6 @@ fn kit_skill_id_ok(value: &str) -> bool {
     }
 }
 
-fn kit_skill(value: &Value, at: &str) -> Result<KitSkill, String> {
-    let obj = object(value, at)?;
-    only_fields(obj, &["id", "from", "required"], at)?;
-    let id = required_str(obj, "id", at)?;
-    if !kit_skill_id_ok(&id) {
-        return Err(format!(
-            "{at}.id: {} is not one safe component or two joined by one ':'",
-            py(&id)
-        ));
-    }
-    Ok(KitSkill {
-        id,
-        from: models::choice(obj, "from", &["home"], None, at)?,
-        required: lax_bool(obj, "required", true, at)?,
-    })
-}
-
-fn kit(value: &Value, at: &str) -> Result<Kit, String> {
-    let obj = object(value, at)?;
-    only_fields(obj, &["id", "skills"], at)?;
-    let id = required_str(obj, "id", at)?;
-    if !super::is_safe_component(&id) {
-        return Err(format!(
-            "{at}.id: {} is not one safe path component",
-            py(&id)
-        ));
-    }
-    let skills = items(obj, "skills", at, kit_skill)?;
-    if skills.is_empty() {
-        return Err(format!(
-            "{at}.skills: a kit must declare at least one skill"
-        ));
-    }
-    // Two skills whose last component matches would share a built folder.
-    let folder_name = |skill_id: &str| skill_id.rsplit(':').next().unwrap_or(skill_id).to_string();
-    unique(
-        "kit skill folder",
-        &skills
-            .iter()
-            .map(|s| folder_name(&s.id))
-            .collect::<Vec<_>>(),
-    )?;
-    Ok(Kit { id, skills })
-}
-
 fn dependency(value: &Value, at: &str) -> Result<Dependency, String> {
     let obj = object(value, at)?;
     only_fields(obj, &["pack_id", "version_range"], at)?;
@@ -392,6 +347,54 @@ impl PackManifest {
             nested(obj, "footnote_compat", at)?,
             &format!("{at}.footnote_compat"),
         )?;
+        // Closures, not named fns: their Result type is inferred from
+        // `items`'s own bound, so a reader of this file sees the same
+        // string-error shape every other item parser here uses, without a
+        // second top-level signature repeating it.
+        let kit_skill = |value: &Value, at: &str| {
+            let obj = object(value, at)?;
+            only_fields(obj, &["id", "from", "required"], at)?;
+            let id = required_str(obj, "id", at)?;
+            if !kit_skill_id_ok(&id) {
+                return Err(format!(
+                    "{at}.id: {} is not one safe component or two joined by one ':'",
+                    py(&id)
+                ));
+            }
+            Ok(KitSkill {
+                id,
+                from: models::choice(obj, "from", &["home"], None, at)?,
+                required: lax_bool(obj, "required", true, at)?,
+            })
+        };
+        let kit = |value: &Value, at: &str| {
+            let obj = object(value, at)?;
+            only_fields(obj, &["id", "skills"], at)?;
+            let id = required_str(obj, "id", at)?;
+            if !super::is_safe_component(&id) {
+                return Err(format!(
+                    "{at}.id: {} is not one safe path component",
+                    py(&id)
+                ));
+            }
+            let skills = items(obj, "skills", at, kit_skill)?;
+            if skills.is_empty() {
+                return Err(format!(
+                    "{at}.skills: a kit must declare at least one skill"
+                ));
+            }
+            // Two skills whose last component matches would share a built folder.
+            let folder_name =
+                |skill_id: &str| skill_id.rsplit(':').next().unwrap_or(skill_id).to_string();
+            unique(
+                "kit skill folder",
+                &skills
+                    .iter()
+                    .map(|s| folder_name(&s.id))
+                    .collect::<Vec<_>>(),
+            )?;
+            Ok(Kit { id, skills })
+        };
         let manifest = PackManifest {
             id,
             version,

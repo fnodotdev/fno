@@ -363,6 +363,7 @@ pub const FLAGS: &[&str] = &[
     "--prompt-file",
     "--sandbox-write-policy",
     "--mux-session",
+    "--kit",
 ];
 
 /// Whether `token` is one of [`FLAGS`], in its space or `=` form.
@@ -452,8 +453,8 @@ fn param_value<'a>(params: &'a Map<String, Value>, key: &str) -> Option<&'a Valu
 }
 
 /// Parse one of [`FLAGS`] into its spawn param: `wait`, `print`,
-/// `prompt_file`, `sandbox_write_policy`, and `session` (the key the pane
-/// spine reads for its mux session).
+/// `prompt_file`, `sandbox_write_policy`, `session` (the key the pane
+/// spine reads for its mux session), and `kit`.
 pub fn take_flag(
     token: &str,
     args: &mut impl Iterator<Item = String>,
@@ -475,6 +476,9 @@ pub fn take_flag(
         "--mux-session" => "session".to_string(),
         other => other[2..].replace('-', "_"),
     };
+    if flag == "--kit" && params.contains_key(&key) {
+        return Err("--kit is named twice; a spawn admits at most one".to_string());
+    }
     params.insert(key, Value::String(value));
     Ok(())
 }

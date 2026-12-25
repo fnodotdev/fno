@@ -150,6 +150,10 @@ pub struct PaneContext {
     /// `capabilities <harness>`); `None` for a plain spawn. The row stamps it
     /// beside the pinned model the fence carried.
     pub model_basis: Option<String>,
+    /// `--kit`'s resolved, built folder (`loadout::settle` writes `kit_dir`
+    /// into the params before this context is built). `None` on a spawn
+    /// that named no kit.
+    pub kit: Option<PathBuf>,
 }
 
 impl PaneContext {
@@ -180,6 +184,7 @@ impl PaneContext {
             account_env: Map::new(),
             spawned_by_session: None,
             model_basis: None,
+            kit: None,
         }
     }
 
@@ -269,6 +274,7 @@ impl PaneContext {
                 .unwrap_or_default(),
             spawned_by_session: opt_str("spawned_by_session"),
             model_basis: None,
+            kit: opt_str("kit_dir").map(PathBuf::from),
         })
     }
 }

@@ -66,7 +66,7 @@ pub struct HostPick {
 /// held in the first place.
 pub fn stays_local(params: &Value) -> bool {
     std::env::var_os(crate::evals::runner::EVAL_WORKER_MARKER).is_some_and(|v| v == "1")
-        || ["account", "dispatch_account"].iter().any(|key| {
+        || ["account", "dispatch_account", "kit"].iter().any(|key| {
             params
                 .get(*key)
                 .and_then(Value::as_str)

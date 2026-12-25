@@ -183,6 +183,7 @@ pub(crate) fn claude_core_argv(
     argv.extend(blank_slate_tokens(
         &ctx.passthrough,
         claude_plugin_root().as_deref(),
+        ctx.kit.as_deref(),
     ));
     argv.extend(mcp_config_tokens(&ctx.passthrough, &ctx.cwd));
     argv.extend(merge_authority_tokens(&ctx.passthrough));
