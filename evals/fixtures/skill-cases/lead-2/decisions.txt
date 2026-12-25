@@ -1,0 +1,3 @@
+x-demo-1  no live ruling
+x-demo-2  no live ruling
+x-demo-3  D9003 live: "No second gateway until the vendor answers about the price."

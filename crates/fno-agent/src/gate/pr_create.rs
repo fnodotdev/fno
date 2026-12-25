@@ -485,7 +485,7 @@ fn scoped_delta_refusal(a: &Args) -> Option<i32> {
 /// `## Unknowns` heading, up to the next `#` or `##` heading. A `###`
 /// subheading stays inside the section. A plan with no such section has none,
 /// so plans written before the section existed pass.
-fn open_unknowns(plan: &str) -> Vec<String> {
+pub(crate) fn open_unknowns(plan: &str) -> Vec<String> {
     let mut inside = false;
     let mut open = Vec::new();
     for line in plan.lines() {
@@ -1103,6 +1103,43 @@ fn emit_pr_opened(cwd: &Path, printed: &str, branch: &str) {
     }
 }
 
+/// Bind the just-opened PR to its node through the one binder every other
+/// create path already shares (`pr_closure_produce::leg_bind`). A raw
+/// bypass `gh pr create` earns this bind from the PostToolUse hook, and
+/// the reconcile sweep's open-binding heal earns it later, best-effort;
+/// this native door opened its own PR through neither, so it ran one and
+/// wrote no `pr_number` until a human bound it by hand. Best-effort: a
+/// refusal (the branch names no node, or two) prints a notice and never
+/// fails the create that already landed on GitHub.
+fn bind_opened_pr(cwd: &Path, printed: &str) {
+    let Some(url) = printed
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| crate::backlog::pr_link::pr_number_from_url(Some(l)).is_some())
+    else {
+        return;
+    };
+    let payload = serde_json::json!({
+        "url": url,
+        "repo": cwd.to_string_lossy(),
+        "node": Value::Null,
+        "brokered": false,
+    });
+    let (rc, out, err) = crate::org_board::pr_closure_produce::leg_bind(&payload);
+    if rc != 0 {
+        let reason = out.trim();
+        eprintln!(
+            "pr-create: notice: the PR was not bound to a node ({})",
+            if reason.is_empty() {
+                err.trim()
+            } else {
+                reason
+            }
+        );
+    }
+}
+
 /// The url the docs ref records. A token naming no repo rides the origin's
 /// slug. A qualified slug resolves under the rename aliases first: the
 /// bare-slug owner fill invents `{origin-owner}/{slug}`, and the built-in
@@ -1351,6 +1388,7 @@ fn run(a: &Args, gh: Gh) -> i32 {
                     let printed = String::from_utf8_lossy(&out);
                     print!("{printed}");
                     emit_pr_opened(&a.cwd, &printed, &branch);
+                    bind_opened_pr(&a.cwd, &printed);
                     record_docs_pr(&a.cwd, &a.body_file);
                     // The sha origin holds is the PR head; local HEAD can
                     // carry commits that were never pushed.

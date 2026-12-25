@@ -36,6 +36,34 @@ fn a_leg_refuses_without_becoming_false_health() {
 }
 
 #[test]
+fn ambient_session_marker_prefers_canonical_then_legacy_then_nothing() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _legacy = crate::claims::EnvVarGuard::set("CLAUDE_SESSION_ID", "legacy-sid");
+    let _canon = crate::claims::EnvVarGuard::set("CLAUDE_CODE_SESSION_ID", "canon-sid");
+    assert_eq!(
+        ambient_session_marker("claude").as_deref(),
+        Some("canon-sid"),
+        "the canonical var must win over the legacy one"
+    );
+
+    let _canon = crate::claims::EnvVarGuard::unset("CLAUDE_CODE_SESSION_ID");
+    assert_eq!(
+        ambient_session_marker("claude").as_deref(),
+        Some("legacy-sid"),
+        "the legacy var must still resolve once the canonical one is unset"
+    );
+
+    let _legacy = crate::claims::EnvVarGuard::unset("CLAUDE_SESSION_ID");
+    assert_eq!(
+        ambient_session_marker("claude"),
+        None,
+        "neither var set must resolve nothing, not a stale value"
+    );
+}
+
+#[test]
 fn codex_machine_leg_requires_the_enabled_footnote_plugin() {
     let enabled = codex_machine_leg_from_plugin_list(
         r#"{"installed":[{"pluginId":"fno@fno","installed":true,"enabled":true}]}"#,

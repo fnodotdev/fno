@@ -456,9 +456,7 @@ fn normalize_repo(value: &str) -> Option<String> {
 /// upstream loses to origin so a fork checkout names its fork.
 fn repo_from_cwd(cwd: &Path) -> Option<String> {
     use std::os::unix::process::CommandExt;
-    let mut child = Command::new("git")
-        .args(["-C"])
-        .arg(cwd)
+    let mut child = fno_proto::git::git_at(cwd)
         .args([
             "config",
             "--get-regexp",

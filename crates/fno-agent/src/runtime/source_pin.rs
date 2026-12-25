@@ -17,7 +17,7 @@ use chrono::{SecondsFormat, Utc};
 use serde::Serialize;
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -107,9 +107,8 @@ fn git(dir: &str, args: &[&str]) -> Option<GitOut> {
     if !Path::new(dir).is_dir() {
         return None;
     }
-    let mut command = Command::new("git");
+    let mut command = fno_proto::git::git_at(dir);
     command
-        .args(["-C", dir])
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

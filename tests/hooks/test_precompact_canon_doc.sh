@@ -25,6 +25,12 @@ fail() { echo "  FAIL: $*"; FAIL=$((FAIL + 1)); }
 
 TMP="$(mktemp -d -t canon-doc-XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
+
+# Every resolve writes a diagnostic line (postcompact_log_resolution); pin it
+# to a scratch file so this suite never touches the real user's
+# ~/.fno/hook-logs.
+export FNO_POSTCOMPACT_SID_LOG="$TMP/sid-resolve.jsonl"
+
 SID="c35abbca-bd2d-4407-8365-cf468baa7eea"
 DOC="$TMP/canon.md"
 

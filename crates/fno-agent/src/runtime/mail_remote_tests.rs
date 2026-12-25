@@ -534,6 +534,31 @@ fn relay_units_guard_their_contracts() {
         ReplyRoute::Forward,
         "an empty address forwards"
     );
+    // The send side of the same choice: a known host other than this one
+    // wins; no known host, or a known host that IS this one, leaves the
+    // local ladder as the only path.
+    assert_eq!(
+        crate::mail_remote::remote_host_for(Some("some-remote"), "mac2"),
+        Some("some-remote".to_string()),
+        "a known foreign host wins over the local ladder"
+    );
+    assert_eq!(
+        crate::mail_remote::remote_host_for(Some("mac2"), "mac2"),
+        None,
+        "a known host that is this machine makes no choice"
+    );
+    assert_eq!(
+        crate::mail_remote::remote_host_for(None, "mac2"),
+        None,
+        "no known host makes no choice"
+    );
+    // A zero-evidence refusal needs a confirmed-empty store, never a
+    // guess: with no shared store configured (this process's default in
+    // test), the read must stay false so the caller falls open.
+    assert!(
+        !crate::mail_remote::store_has_no_record_of("ed2495bd"),
+        "no configured store never reads as a confirmed absence"
+    );
     // The route gate: uncarryable words never short-circuit it (the
     // foreign route refuses them naming each; Python keeps its own
     // flags locally), while a duplicated body still forwards.

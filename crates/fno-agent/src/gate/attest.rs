@@ -105,10 +105,20 @@ pub(crate) fn push_line(line: &str, slug: &str, remote: &Remote) -> Result<(), S
 /// ROWS, not an outage - the SELECT answers `no such table` and the read
 /// degrades to machine-local coverage. (Creating the table on read would
 /// make every gate read a schema write on the shared store.)
-pub(crate) fn pull_lines(slug: &str, remote: &Remote) -> Result<Vec<String>, String> {
+pub(crate) fn pull_lines(
+    slug: &str,
+    remote: &Remote,
+    names: &[&str],
+) -> Result<Vec<String>, String> {
+    let mut args = vec![SqlValue::Text(slug.to_string())];
+    args.extend(names.iter().map(|name| SqlValue::Text(name.to_string())));
+    let naming = match names.len() {
+        0 => String::new(),
+        n => format!(" AND ({})", vec!["instr(envelope, ?) > 0"; n].join(" OR ")),
+    };
     let reply = match remote.execute(
-        &format!("SELECT envelope FROM {TABLE} WHERE repo = ? ORDER BY ts, rowid"),
-        &[SqlValue::Text(slug.to_string())],
+        &format!("SELECT envelope FROM {TABLE} WHERE repo = ?{naming} ORDER BY ts, rowid"),
+        &args,
     ) {
         Ok(reply) => reply,
         Err(e) if e.contains("no such table") => return Ok(Vec::new()),
@@ -254,7 +264,7 @@ pub fn run_pull(args: &[String], cwd: &Path) -> i32 {
             }
             0
         }
-        Ok(Some(remote)) => match pull_lines(&slug, &remote) {
+        Ok(Some(remote)) => match pull_lines(&slug, &remote, &[]) {
             Ok(lines) => {
                 if debug {
                     eprintln!(
@@ -440,9 +450,8 @@ fn retract_emit(
         return 1;
     }
     let (session_id, harness) = manifest_identity(cwd);
-    let branch = std::process::Command::new("git")
+    let branch = fno_proto::git::git_in(cwd)
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|o| o.status.success())

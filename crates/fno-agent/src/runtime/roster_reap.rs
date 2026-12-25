@@ -247,6 +247,16 @@ fn route_settings_anchor_dirs(home: &crate::paths::AgentsHome) -> Vec<std::path:
     dirs
 }
 
+/// Seconds since the newest of `paths` was written, `None` when none stats.
+fn newest_mtime_age(paths: Option<&[PathBuf]>, now: i64) -> Option<i64> {
+    paths?
+        .iter()
+        .filter_map(|p| std::fs::metadata(p).ok()?.modified().ok())
+        .max()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|t| now.saturating_sub(t.as_secs() as i64))
+}
+
 /// An adopted row with no role level mints no ownership: a healer or
 /// `fno agent registry adopt` wrote the row ABOUT a session, and the session's own
 /// gates judge it. One predicate for both readers, the owned-set builder
@@ -302,7 +312,7 @@ pub(crate) fn run_with_scope_workers(
     read_graph: &dyn Fn() -> Option<GraphRead>,
     transcripts: &dyn Fn(&RegistryEntry) -> Option<Vec<PathBuf>>,
     age_many: &dyn Fn(&[&RegistryEntry]) -> HashMap<String, Option<i64>>,
-    _now: i64,
+    now: i64,
     remove: &dyn Fn(&RegistryEntry) -> CascadeOutcome,
     job_settings: &dyn Fn(&ClaudeAgentRow) -> Option<String>,
 ) -> RosterReapSummary {
@@ -364,7 +374,8 @@ pub(crate) fn run_with_scope_workers(
             Some((sid.to_string(), state.to_string()))
         })
         .collect();
-    let graph = read_graph();
+    let mut graph = read_graph();
+    let mut extra_read = crate::additional_prs::gh_pr_state_reader();
     // An adopted row is a fact a healer or `fno agent registry adopt` wrote ABOUT a
     // session, not work fno itself spawned: the registry sweep keeps the row
     // while the session is listed, so here it stops shielding and this
@@ -372,20 +383,30 @@ pub(crate) fn run_with_scope_workers(
     // first tick; the registry sweep's `origin_corpse` exit retires the row
     // on the next pass. Every other entry still shields, including an
     // entry with no origin.
-    let owned: BTreeSet<String> = registry
-        .iter()
-        .filter(|e| !adopted_unpromoted(e))
+    // Ids own outright. A name or alias is a label (D1051), so it owns a
+    // listed session only when its row names no session or names this one:
+    // a name another session's row carries shields nothing here.
+    let owners = || registry.iter().filter(|e| !adopted_unpromoted(e));
+    let owned_ids: BTreeSet<String> = owners()
         .flat_map(|e| {
-            e.aliases
-                .iter()
-                .map(String::as_str)
-                .chain([e.name.as_str()])
-                .chain([e.short_id.as_str()])
-                .chain(e.harness_session_id.as_deref().into_iter())
+            [e.short_id.as_str()]
+                .into_iter()
+                .chain(e.harness_session_id.as_deref())
+                .filter(|id| !id.is_empty())
                 .map(str::to_string)
                 .collect::<Vec<String>>()
         })
         .collect();
+    let mut name_owners: HashMap<String, Vec<Option<String>>> = HashMap::new();
+    for e in owners() {
+        let sid = e.harness_session_id.clone().filter(|s| !s.is_empty());
+        for label in e.aliases.iter().chain([&e.name]) {
+            name_owners
+                .entry(label.clone())
+                .or_default()
+                .push(sid.clone());
+        }
+    }
     // Pass one: every gate up to the quiet gate, judged per row; the rows
     // that survive it become the batch's age candidates.
     struct Candidate {
@@ -398,6 +419,8 @@ pub(crate) fn run_with_scope_workers(
         class: &'static str,
         grace: i64,
         early_fire: bool,
+        hits: Option<Vec<PathBuf>>,
+        started_at_ms: Option<i64>,
     }
     let mut candidates: Vec<Candidate> = Vec::new();
     let mut lead_roles = crate::lead_state::ManifestRoleCache::new();
@@ -413,12 +436,22 @@ pub(crate) fn run_with_scope_workers(
         // sweep's own gates and the stopped-copy marks judge it below.
         // Id-owned (short id or session id) and every non-stopped row
         // keep as before.
-        let id_owned = owned.contains(&row.short_id)
+        let id_owned = owned_ids.contains(&row.short_id)
             || row
                 .session_id
                 .as_deref()
-                .is_some_and(|sid| owned.contains(sid));
-        let name_owned = row.name.as_deref().is_some_and(|n| owned.contains(n));
+                .is_some_and(|sid| owned_ids.contains(sid));
+        let name_owned = row
+            .name
+            .as_deref()
+            .and_then(|n| name_owners.get(n))
+            .is_some_and(|sids| {
+                sids.iter()
+                    .any(|owner| match (owner, row.session_id.as_deref()) {
+                        (Some(owner), Some(sid)) => owner == sid,
+                        _ => true,
+                    })
+            });
         let stopped_copy = row.state.as_deref() == Some("stopped");
         let owned_match = if stopped_copy && name_owned && !id_owned {
             false
@@ -503,6 +536,8 @@ pub(crate) fn run_with_scope_workers(
                     class: "fleet",
                     grace: grace_secs,
                     early_fire: false,
+                    hits: None,
+                    started_at_ms: row.started_at_ms,
                 });
             } else {
                 summary.kept.push(judgement_class(
@@ -518,7 +553,7 @@ pub(crate) fn run_with_scope_workers(
             }
             continue;
         }
-        let Some(graph) = &graph else {
+        let Some(graph) = graph.as_mut() else {
             summary.kept.push(judgement_class(
                 &ident,
                 None,
@@ -529,8 +564,50 @@ pub(crate) fn run_with_scope_workers(
             continue;
         };
         let hits = transcripts(&entry);
+        // A session whose own tail waits on a person keeps, as the registry
+        // sweep's WaitingOnUser keep does, up to the same cap.
+        if let Some(finding) = crate::reap_evidence::tail_finding(hits.as_deref(), "claude")
+            .filter(crate::reap_evidence::finding_waits_on_user)
+        {
+            let quiet = newest_mtime_age(hits.as_deref(), now);
+            if quiet.is_none_or(|age| age < crate::gc::WAITING_ON_USER_CAP_SECS) {
+                summary.kept.push(judgement_class(
+                    &ident,
+                    None,
+                    format!("waiting on user: transcript tail reads {}", finding.word),
+                    false,
+                    "owned",
+                ));
+                continue;
+            }
+        }
         let sid = entry.harness_session_id.as_deref().unwrap_or("").trim();
-        let verdict = provenance_verdict(&entry, sid, graph, hits.as_deref(), None);
+        let mut verdict = provenance_verdict(&entry, sid, graph, hits.as_deref(), None);
+        // An additional PR with no recorded merge holds a done node until one
+        // GitHub read per extra settles it; an apply run stamps the answer so
+        // every other reader stops holding too.
+        while let Some(crate::gc_sweep::ProvenanceHold::PrStateContradicts { node: held, .. }) =
+            verdict.hold.clone()
+        {
+            let unsettled = graph
+                .pr_state
+                .get(&held)
+                .is_some_and(|(_, _, open)| *open > 0);
+            if !unsettled
+                || !crate::additional_prs::settle_node_extras(
+                    home,
+                    &held,
+                    &mut extra_read,
+                    !dry_run,
+                )
+            {
+                break;
+            }
+            if let Some(state) = graph.pr_state.get_mut(&held) {
+                state.2 = 0;
+            }
+            verdict = provenance_verdict(&entry, sid, graph, hits.as_deref(), None);
+        }
         let node = verdict.route.node.clone();
         // A hold (conflict or PR contradiction) names itself, and stays a
         // keep at every scope: contested truth is not a scope question.
@@ -613,8 +690,12 @@ pub(crate) fn run_with_scope_workers(
         } else {
             "unmarked"
         };
+        // An open execute row on an unfinished node makes the session a
+        // worker, never a planner whose finished plan retires it.
         if let WorkState::Open { .. } = &verdict.work {
-            if strong_source {
+            if strong_source
+                && !crate::gc_sweep::executing_unfinished(graph, &sid.to_ascii_lowercase())
+            {
                 if let Some(signals) = crate::planning_lane::signals(graph, sid, &entry.name) {
                     if !signals.assignments.is_empty() {
                         if let Some((planning_node, planning_status)) =
@@ -652,6 +733,8 @@ pub(crate) fn run_with_scope_workers(
                             class: "fleet",
                             grace: crate::gc::PLANNING_IDLE_RETIRE_SECS,
                             early_fire: false,
+                            hits: hits.clone(),
+                            started_at_ms: row.started_at_ms,
                         });
                         continue;
                     }
@@ -826,6 +909,8 @@ pub(crate) fn run_with_scope_workers(
             class,
             grace: grace_secs,
             early_fire: true,
+            hits,
+            started_at_ms: row.started_at_ms,
         });
     }
 
@@ -843,13 +928,38 @@ pub(crate) fn run_with_scope_workers(
         let node = c.node.clone();
         let basis = c.basis.clone();
         let class = c.class;
-        let age = ages
+        let probed_age = ages
             .get(&crate::gc::row_handle(&c.entry))
             .copied()
             .flatten();
+        // A terminal row the probe left unanswered still has two clocks: its
+        // transcript file's mtime, else, with no transcript at all, the
+        // listing's start time once that is past the grace.
+        let fallback = || -> Option<(i64, String)> {
+            c.terminal.as_ref()?;
+            if let Some(age) = newest_mtime_age(c.hits.as_deref(), now) {
+                return Some((age, format!("transcript file written {age}s ago")));
+            }
+            if c.hits.as_ref().is_some_and(|h| !h.is_empty()) {
+                return None;
+            }
+            let age = now - c.started_at_ms? / 1000;
+            (age > c.grace).then(|| (age, format!("no transcript; listed start {age}s ago")))
+        };
+        let (age, clock) = match probed_age {
+            Some(age) => (Some(age), None),
+            None => match fallback() {
+                Some((age, clock)) => (Some(age), Some(clock)),
+                None => (None, None),
+            },
+        };
         if age.is_some() {
             summary.answered += 1;
         }
+        let basis = match clock {
+            Some(clock) => format!("{basis}; {clock}"),
+            None => basis,
+        };
         let pid_gone = c.pid.is_some_and(crate::daemon::pid_is_gone);
         let pid_dead = c.pid.is_none() || pid_gone;
         match age {

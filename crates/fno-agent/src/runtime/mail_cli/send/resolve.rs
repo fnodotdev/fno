@@ -617,10 +617,11 @@ pub(super) fn self_recipient(
     Some(crate::identity::canonical_handle(&own))
 }
 
-/// The collision-safe sender session id, or None
-/// when --from-name named a third address.
-pub(super) fn reply_session_for(from_name: Option<&str>) -> Option<String> {
-    let session = resolve_self_session()?;
+/// The pure core of [`self_match_session_for`], parameterized on the
+/// already-resolved own session so a test can inject one without ambient
+/// identity.
+fn self_match_session_for_with(own: Option<String>, from_name: Option<&str>) -> Option<String> {
+    let session = own?;
     let named = from_name.unwrap_or("").trim().to_string();
     if named.is_empty() {
         return Some(session);
@@ -642,6 +643,59 @@ pub(super) fn reply_session_for(from_name: Option<&str>) -> Option<String> {
         }
     }
     None
+}
+
+/// The collision-safe sender session id in any spelling this session
+/// already owns (full id, short-8 hex, or a hex-folded form of either).
+/// `None` proves nothing about a third address: see `reply_session_for`.
+pub(super) fn self_match_session_for(from_name: Option<&str>) -> Option<String> {
+    self_match_session_for_with(resolve_self_session(), from_name)
+}
+
+/// `name` names a row this process can find in the shared registry (by
+/// name, alias, `fno_id` or short id).
+fn has_a_registry_row(name: &str) -> bool {
+    let registry = AgentsHome::shared_registry_json();
+    crate::client_commands::load_registry_entries(&registry)
+        .ok()
+        .is_some_and(|rows| crate::client_commands::find_agent_entry(&rows, name).is_ok())
+}
+
+/// Whether `name` already has a durable address of its own, read strictly:
+/// a registry row, or an arm the daemon table actually names. Dozens of
+/// real daemon arms (`fno/quiet-recovery` among them) are never added to
+/// that table, so this strict read is only for deciding whether a FRESH
+/// `--from-name` typed by a live agent session should be trusted verbatim
+/// - a narrow, low-stakes call, since a real daemon arm never runs inside
+/// an agent session to begin with. It must never gate an EXISTING stored
+/// sender's reply floor: that floor already reports a durable-but-
+/// unconfirmed landing (`crate::mail_receipt::NOT_LANDED_EXIT`) through the
+/// existing landing check, for a registered name and an orphan alike.
+/// `pub(crate)`: `reply_session_for`'s send-side fallback reads it.
+pub(crate) fn has_a_registered_home(name: &str) -> bool {
+    crate::system_sender::is_known_system_arm(name) || has_a_registry_row(name)
+}
+
+/// The pure core of [`reply_session_for`], parameterized on the
+/// already-resolved own session.
+fn reply_session_for_with(own: Option<String>, from_name: Option<&str>) -> Option<String> {
+    if let Some(session) = self_match_session_for_with(own.clone(), from_name) {
+        return Some(session);
+    }
+    let named = from_name.unwrap_or("").trim();
+    if named.is_empty() || has_a_registered_home(named) {
+        return None;
+    }
+    own
+}
+
+/// The collision-safe sender session id, or None when `from_name` named a
+/// third address with a home of its own. A name that is neither this
+/// session's own handle, a registry row, nor a known system arm falls back
+/// to this session's own address instead of stamping an orphan: see
+/// `has_a_registered_home`.
+pub(super) fn reply_session_for(from_name: Option<&str>) -> Option<String> {
+    reply_session_for_with(resolve_self_session(), from_name)
 }
 
 /// Reachability BEFORE the envelope is addressed.
@@ -693,3 +747,7 @@ pub(super) enum TokenFailure {
 pub(super) fn is_job_token(token: &str) -> bool {
     token.starts_with("node:") || token.starts_with("pr:")
 }
+
+#[cfg(test)]
+#[path = "orphan_sender_tests.rs"]
+mod orphan_sender_tests;

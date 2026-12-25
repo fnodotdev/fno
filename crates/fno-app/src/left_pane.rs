@@ -3,6 +3,8 @@
 //! own comparator, and a click sends the command the sideline click sends.
 //! A section whose read failed shows the error and keeps its last good rows.
 
+mod remote_seats;
+
 use std::collections::HashSet;
 
 use gpui::{
@@ -11,6 +13,7 @@ use gpui::{
 };
 
 use super::app_state::GroupBy;
+use super::hq_page::{Act, Page};
 use super::link::Layout;
 use super::palette::Palette;
 use super::pr_sheet;
@@ -70,7 +73,7 @@ pub enum Row {
         rollup: Vec<(LatticeState, usize)>,
         /// The For-you header's open-question count: ◆ N in the warn color.
         warn: Option<usize>,
-        /// The Agents header alone: the circled + opens the composer.
+        /// Whether this section header carries its add button.
         plus: bool,
         /// The Workspaces header alone: the button that cycles the
         /// grouping (workspaces, state, machine).
@@ -86,6 +89,8 @@ pub enum Row {
         active: bool,
         /// The user's fold choice; absence from the set means open.
         open: bool,
+        /// Whether this window can add a worker or shell to the workspace.
+        add: bool,
         rollup: Vec<(LatticeState, usize)>,
     },
     /// A fold-able group that is not a workspace: Elsewhere now, the state
@@ -266,25 +271,17 @@ pub(super) fn workspace_detail(s: &SquadMeta) -> String {
 /// cmd-1 picks the first.
 pub(super) fn agent_actions(root: &Root) -> Vec<Action> {
     let now = fno::app_api::digest_overlay::now_secs();
-    rows(
-        &root.layout,
-        &root.board,
-        now,
-        &root.folds,
-        root.group_by,
-        None,
-        None,
-    )
-    .into_iter()
-    .filter_map(|r| match r {
-        Row::Item {
-            card: Some(_),
-            action,
-            ..
-        } => action,
-        _ => None,
-    })
-    .collect()
+    window_rows(root, now)
+        .into_iter()
+        .filter_map(|r| match r {
+            Row::Item {
+                card: Some(_),
+                action,
+                ..
+            } => action,
+            _ => None,
+        })
+        .collect()
 }
 
 /// One shell pane's sidebar row: the pane label and its cwd, `$HOME` cut to
@@ -382,6 +379,7 @@ fn last_result_note(a: &AgentRow) -> Option<Row> {
 /// row click hands both back to the user. `folds` is the persisted set of
 /// fold keys (workspace cwds, or names when the cwd is empty); absence means
 /// open, so every workspace opens by default.
+#[allow(clippy::too_many_arguments)]
 pub fn rows(
     layout: &Layout,
     board: &Board,
@@ -390,6 +388,7 @@ pub fn rows(
     group_by: GroupBy,
     streamed: Option<&str>,
     launched: Option<(&str, &str)>,
+    watched_host: Option<&str>,
 ) -> Vec<Row> {
     let mut agents = fno::app_api::client::agent_sort::sideline_order(&layout.agents, now_secs);
     // A pinned agent leads its group; the sort is stable, so the sideline
@@ -403,7 +402,7 @@ pub fn rows(
         ..
     } = &mut workspaces
     {
-        *plus = true;
+        *plus = watched_host.is_none();
         *grouping = Some(group_by);
         // The header counts every agent per state, so a blocked agent
         // shows even with every workspace folded.
@@ -421,16 +420,36 @@ pub fn rows(
         .collect();
     if group_by != GroupBy::Workspaces {
         push_grouped(
-            &mut out, layout, board, &agents, &used, group_by, folds, now_secs, streamed, launched,
+            &mut out,
+            layout,
+            board,
+            &agents,
+            &used,
+            group_by,
+            folds,
+            now_secs,
+            streamed,
+            launched,
+            watched_host,
         );
     } else {
         push_workspaces(
-            &mut out, layout, &agents, &used, folds, now_secs, streamed, launched,
+            &mut out,
+            layout,
+            &agents,
+            &used,
+            folds,
+            now_secs,
+            streamed,
+            launched,
+            watched_host,
         );
     }
 
-    push_questions(&mut out, board);
-    push_machines(&mut out, board);
+    if watched_host.is_none() {
+        push_questions(&mut out, board);
+        push_machines(&mut out, board);
+    }
     out
 }
 
@@ -446,6 +465,7 @@ fn push_workspaces(
     now_secs: u64,
     streamed: Option<&str>,
     launched: Option<(&str, &str)>,
+    watched_host: Option<&str>,
 ) {
     for s in &layout.squads {
         let squad_agents: Vec<&AgentRow> = agents
@@ -465,6 +485,7 @@ fn push_workspaces(
             name: s.name.clone(),
             active: s.id == layout.active_squad,
             open,
+            add: watched_host.is_none(),
             rollup: section_rollup(squad_agents.iter().map(|a| agent_lattice_state(a))),
         });
         if open {
@@ -504,8 +525,8 @@ fn push_workspaces(
 
 /// The one questions row and a failed read's error line under it.
 fn push_questions(out: &mut Vec<Row>, board: &Board) {
-    // One row for the open questions; the list itself lives in the HQ view
-    // the row opens. A failed read keeps its error line under the row.
+    // One row for the open questions; the list itself lives on the HQ Work
+    // page the row opens. A failed read keeps its error line under the row.
     let questions = board.questions_newest_first();
     let (qlabel, qdetail) = match (board.read_yet(), board.questions_error()) {
         (false, _) => ("Questions".to_string(), "reading…".to_string()),
@@ -523,14 +544,15 @@ fn push_questions(out: &mut Vec<Row>, board: &Board) {
         state: None,
         question: false,
         mark: Mark::None,
-        action: Some(Action::Show(MainView::Orchestration)),
+        action: Some(Action::Hq(Act::Page(Page::Work))),
     });
     if let (true, Some(e)) = (board.read_yet(), board.questions_error()) {
         out.push(Row::Error(e.to_string()));
     }
 }
 
-/// The Machines section: the fleet's hosts with their seat counts.
+/// The Machines section: the fleet's hosts with their seat counts, and the
+/// agents of each live host that is not this one.
 fn push_machines(out: &mut Vec<Row>, board: &Board) {
     // Before the first read, a section waits; after it, a failure is an error.
     let failed = |e: Option<&str>| -> Option<Row> {
@@ -576,6 +598,7 @@ fn push_machines(out: &mut Vec<Row>, board: &Board) {
             },
             action: Some(Action::FocusMachine(name)),
         });
+        out.extend(remote_seats::rows(m));
     }
 }
 
@@ -596,8 +619,11 @@ fn push_grouped(
     now_secs: u64,
     streamed: Option<&str>,
     launched: Option<(&str, &str)>,
+    watched_host: Option<&str>,
 ) {
-    let local = local_machine_name(board);
+    let local = watched_host
+        .map(str::to_owned)
+        .unwrap_or_else(|| local_machine_name(board));
     let band_of = |a: &AgentRow| -> String {
         match group_by {
             GroupBy::State => match agent_lattice_state(a) {
@@ -606,7 +632,9 @@ fn push_grouped(
                 LatticeState::Idle | LatticeState::Exited => "Done",
             }
             .to_string(),
-            GroupBy::Machine => machine_of(board, a),
+            GroupBy::Machine => watched_host
+                .map(str::to_owned)
+                .unwrap_or_else(|| machine_of(board, a)),
             GroupBy::Workspaces => String::new(),
         }
     };
@@ -620,7 +648,7 @@ fn push_grouped(
             None => bands.push((key, vec![a])),
         }
     }
-    if group_by == GroupBy::Machine {
+    if group_by == GroupBy::Machine && watched_host.is_none() {
         for name in idle_machines(board, &bands) {
             bands.push((name, Vec::new()));
         }
@@ -1081,6 +1109,7 @@ fn workspace_header(
     name: &str,
     active: bool,
     open: bool,
+    add: bool,
     rollup: &[(LatticeState, usize)],
     p: &Palette,
     cx: &mut Context<Root>,
@@ -1102,7 +1131,14 @@ fn workspace_header(
                 .child(ui::cut(name, 24)),
         )
         .when(active, |left| left.child(ui::tag("current", p.muted, p)))
-        .child(header_marks(rollup, open, Some(id), Some(id), p, cx))
+        .child(header_marks(
+            rollup,
+            open,
+            Some(id),
+            add.then_some(id),
+            p,
+            cx,
+        ))
 }
 
 /// One fold-able group that is not a workspace: the whole header toggles
@@ -1312,8 +1348,9 @@ fn row_element(i: usize, row: Row, grid: &Grid, cx: &mut Context<Root>) -> State
             name,
             active,
             open,
+            add,
             rollup,
-        } => workspace_header(i, id, &name, active, open, &rollup, &p, cx),
+        } => workspace_header(i, id, &name, active, open, add, &rollup, &p, cx),
         Row::Group {
             title,
             rollup,
@@ -1598,6 +1635,40 @@ pub(super) fn confirm_sheet(root: &Root, cx: &mut Context<Root>) -> Div {
 }
 
 /// `adv` is one SF Mono advance at the body size.
+pub(super) fn window_rows(root: &Root, now_secs: u64) -> Vec<Row> {
+    let shown = match root.main {
+        MainView::Chat => root.chat.key.as_ref().map(|k| k.session_id.as_str()),
+        _ => None,
+    };
+    let launched = root
+        .launch
+        .show
+        .as_deref()
+        .zip(root.launch.show_task.as_deref());
+    let mut rows = rows(
+        &root.layout,
+        &root.board,
+        now_secs,
+        &root.folds,
+        root.group_by,
+        shown,
+        launched,
+        root.watching_host(),
+    );
+    if root.watching_host().is_some() {
+        for row in &mut rows {
+            if let Row::Item {
+                mark: Mark::Current(label),
+                ..
+            } = row
+            {
+                *label = "watched host";
+            }
+        }
+    }
+    rows
+}
+
 pub(super) fn render(
     root: &Root,
     now_secs: u64,
@@ -1617,24 +1688,7 @@ pub(super) fn render(
         .min_h_0()
         .overflow_y_scroll()
         .pb_2();
-    let shown = match root.main {
-        MainView::Chat => root.chat.key.as_ref().map(|k| k.session_id.as_str()),
-        _ => None,
-    };
-    let launched = root
-        .launch
-        .show
-        .as_deref()
-        .zip(root.launch.show_task.as_deref());
-    let rows = rows(
-        &root.layout,
-        &root.board,
-        now_secs,
-        &root.folds,
-        root.group_by,
-        shown,
-        launched,
-    );
+    let rows = window_rows(root, now_secs);
     let max_name = rows
         .iter()
         .filter_map(|r| match r {
@@ -1716,7 +1770,7 @@ pub(super) fn render(
         .border_color(rgb(p.border))
         .font_family(ui::MONO)
         .child(pane)
-        .child(super::left_footer::render(&p))
+        .child(super::left_footer::render(&p, root.watching_host()))
 }
 
 #[cfg(test)]
@@ -1823,6 +1877,7 @@ mod tests {
             GroupBy::Workspaces,
             None,
             None,
+            None,
         );
         // The section header leads with the plus, the squadless agent lands
         // in the Elsewhere group under its open header.
@@ -1876,6 +1931,7 @@ mod tests {
             100,
             &no_folds(),
             GroupBy::Workspaces,
+            None,
             None,
             None,
         );
@@ -1953,6 +2009,7 @@ mod tests {
             GroupBy::Workspaces,
             None,
             None,
+            None,
         );
         assert!(matches!(
             out.get(2),
@@ -1979,6 +2036,7 @@ mod tests {
             GroupBy::Workspaces,
             None,
             None,
+            None,
         );
         assert!(matches!(
             open_rows.get(1),
@@ -1998,6 +2056,7 @@ mod tests {
             100,
             &folds,
             GroupBy::Workspaces,
+            None,
             None,
             None,
         );
@@ -2022,6 +2081,7 @@ mod tests {
             GroupBy::Workspaces,
             None,
             None,
+            None,
         );
         assert!(matches!(
             rows.get(2),
@@ -2030,7 +2090,7 @@ mod tests {
     }
 
     #[test]
-    fn one_questions_row_carries_the_count_and_opens_hq() {
+    fn one_questions_row_carries_the_count_and_opens_work() {
         let mut board = Board::default();
         let question = fno::needs_overlay::QuestionItem {
             id: "q-1".into(),
@@ -2052,6 +2112,7 @@ mod tests {
             GroupBy::Workspaces,
             None,
             None,
+            None,
         );
         let qrow = rows.iter().find_map(|r| match r {
             Row::Item { label, action, .. } if label.starts_with("Questions") => {
@@ -2061,7 +2122,7 @@ mod tests {
         });
         let (label, action) = qrow.expect("one questions row");
         assert_eq!(label, "Questions 1");
-        assert_eq!(action, Some(Action::Show(MainView::Orchestration)));
+        assert_eq!(action, Some(Action::Hq(Act::Page(Page::Work))));
         // No question titles in the pane.
         assert!(!rows
             .iter()
@@ -2074,6 +2135,7 @@ mod tests {
             100,
             &no_folds(),
             GroupBy::Workspaces,
+            None,
             None,
             None,
         );
@@ -2095,6 +2157,7 @@ mod tests {
             GroupBy::Workspaces,
             None,
             None,
+            None,
         );
         assert!(err_rows
             .iter()
@@ -2102,7 +2165,7 @@ mod tests {
     }
 
     #[test]
-    fn the_workspace_header_rolls_up_its_agents_and_marks_the_active_one() {
+    fn workspace_headers_roll_up_and_hide_add_controls_when_watched() {
         let agents = vec![
             agent("idle", 1, None, 7),
             agent("stuck", 2, Some(AgentBadge::Blocked), 7),
@@ -2115,7 +2178,7 @@ mod tests {
             agents,
             ..Layout::default()
         };
-        let rows = rows(
+        let local_rows = rows(
             &layout,
             &Board::default(),
             100,
@@ -2123,9 +2186,10 @@ mod tests {
             GroupBy::Workspaces,
             None,
             None,
+            None,
         );
         // The sideline's default Status sort: blocked, then working, then idle.
-        let names: Vec<&str> = rows
+        let names: Vec<&str> = local_rows
             .iter()
             .filter_map(|r| match r {
                 Row::Item {
@@ -2138,11 +2202,12 @@ mod tests {
             .collect();
         assert_eq!(names, ["stuck", "busy", "idle"]);
         assert!(matches!(
-            rows.get(1),
+            local_rows.get(1),
             Some(Row::Workspace {
                 id: 7,
                 active: true,
                 open: true,
+                add: true,
                 rollup,
                 ..
             }) if rollup == &vec![
@@ -2152,7 +2217,7 @@ mod tests {
             ]
         ));
         // One cursor: the focused agent.
-        let cursors = rows
+        let cursors = local_rows
             .iter()
             .filter(|r| {
                 matches!(
@@ -2165,6 +2230,24 @@ mod tests {
             })
             .count();
         assert_eq!(cursors, 1);
+        let watched = rows(
+            &layout,
+            &Board::default(),
+            100,
+            &no_folds(),
+            GroupBy::Workspaces,
+            None,
+            None,
+            Some("remote-test"),
+        );
+        assert!(matches!(
+            watched.first(),
+            Some(Row::Header { plus: false, .. })
+        ));
+        assert!(matches!(
+            watched.get(1),
+            Some(Row::Workspace { add: false, .. })
+        ));
     }
 
     #[test]
@@ -2194,6 +2277,7 @@ mod tests {
             GroupBy::Workspaces,
             None,
             Some(("t-land-the-fix", "land the checkout fix")),
+            None,
         );
         let mark = |name: &str, rows: &[Row]| {
             rows.iter().find_map(|r| match r {
@@ -2216,6 +2300,7 @@ mod tests {
             100,
             &no_folds(),
             GroupBy::Workspaces,
+            None,
             None,
             None,
         );
@@ -2243,6 +2328,7 @@ mod tests {
             100 + 7200,
             &no_folds(),
             GroupBy::Workspaces,
+            None,
             None,
             None,
         );
@@ -2313,6 +2399,7 @@ mod tests {
             GroupBy::State,
             None,
             None,
+            None,
         );
         let bands: Vec<&str> = rows
             .iter()
@@ -2339,6 +2426,7 @@ mod tests {
             100,
             &folds,
             GroupBy::State,
+            None,
             None,
             None,
         );
@@ -2389,6 +2477,7 @@ mod tests {
             100,
             &no_folds(),
             GroupBy::Machine,
+            None,
             None,
             None,
         );
@@ -2522,7 +2611,14 @@ mod tests {
         let fleet = serde_json::json!({
             "machines": [
                 {"host": "u", "local": true, "fresh": true, "sessions": []},
-                {"host": "laptop-b", "fresh": false, "age_s": 900},
+                {"host": "laptop-b", "fresh": false, "age_s": 900, "sessions": [
+                    {"name": "old", "harness": "claude", "status": "writing"}
+                ]},
+                {"host": "studio", "fresh": true, "sessions": [
+                    {"name": "tester1", "session_id": "s-1", "harness": "claude",
+                     "status": "writing", "node": "x-6666"},
+                    {"name": "writer", "harness": "claude", "status": "parked"}
+                ]},
             ]
         });
         let mut board = Board::default();
@@ -2534,6 +2630,7 @@ mod tests {
             100,
             &no_folds(),
             GroupBy::Machine,
+            None,
             None,
             None,
         );
@@ -2552,9 +2649,30 @@ mod tests {
             vec![
                 ("u".to_string(), "u".to_string()),
                 ("laptop-b".to_string(), "laptop-b".to_string()),
+                ("studio".to_string(), "studio".to_string()),
             ]
         );
-        // Neither machine has a session, and both bands still render:
+        // A live host names its agents, and an old one names none.
+        let seats: Vec<(&str, &str, &str)> = rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Item {
+                    label,
+                    detail,
+                    action: Some(Action::Hq(Act::OpenAgent(key))),
+                    ..
+                } => Some((label.trim(), detail.as_str(), key.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            seats,
+            [
+                ("tester1", "x-6666", "studio/s-1"),
+                ("writer", "parked", "studio/writer"),
+            ]
+        );
+        // No machine has a session of this window, and every band renders:
         // the switch never lands on a vanished host.
         let bands: Vec<&str> = rows
             .iter()
@@ -2563,6 +2681,6 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(bands, ["u", "laptop-b"]);
+        assert_eq!(bands, ["u", "laptop-b", "studio"]);
     }
 }

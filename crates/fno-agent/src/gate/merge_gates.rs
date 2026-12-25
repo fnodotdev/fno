@@ -460,12 +460,9 @@ fn pr_url_names_this_repo(url: &str, slug: &str) -> bool {
 /// unresolvable. One shell so the run-row leg and the graph leg of the
 /// merge-gate scoping cannot disagree about which remote answered.
 fn origin_slug(cwd: &Path) -> String {
-    use std::process::Command;
-
     let asked = || {
-        Command::new("git")
+        fno_proto::git::git_in(cwd)
             .args(["config", "--get", "remote.origin.url"])
-            .current_dir(cwd)
             .output_bounded(LOCAL_SECS)
             .ok()
             .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -493,18 +490,18 @@ fn run_plan_path(cwd: &Path, pr: u64) -> Option<String> {
     if cfg!(test) && !crate::paths::test_root_declared() {
         return None;
     }
-    let rows = crate::loopcheck::run_rows(&crate::paths_cli::global_events_json(cwd));
-    if rows.is_empty() {
+    let named = crate::event_store::runs::RunFilter {
+        pr_number: Some(i64::try_from(pr).ok()?),
+        ..Default::default()
+    };
+    let journal = crate::paths_cli::global_events_json(cwd);
+    let matches = crate::event_store::runs::query_runs(&journal, &named).unwrap_or_default();
+    if matches.is_empty() {
         return None;
     }
     let slug = origin_slug(cwd);
-    let matches: Vec<&Value> = rows
-        .iter()
-        .filter(|row| row.get("pr_number").and_then(Value::as_u64) == Some(pr))
-        .collect();
     let picked = matches
         .iter()
-        .copied()
         .find(|row| {
             row.get("pr_url")
                 .and_then(Value::as_str)
@@ -513,7 +510,7 @@ fn run_plan_path(cwd: &Path, pr: u64) -> Option<String> {
         .or_else(|| {
             // An unmarked row keeps the first-match fail-open shape; a row
             // that names another repo never does.
-            matches.iter().copied().find(|row| {
+            matches.iter().find(|row| {
                 row.get("pr_url")
                     .and_then(Value::as_str)
                     .is_none_or(str::is_empty)

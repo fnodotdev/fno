@@ -177,6 +177,43 @@ pub(crate) fn run_slot_path() -> std::path::PathBuf {
         .join("run.lock")
 }
 
+/// The two lines a run prints about the slot. The gate reads them back from
+/// the run's log with [`slot_wait`].
+pub(crate) const SLOT_QUEUED: &str = "machine evals slot held by pid";
+const SLOT_TAKEN: &str = "machine evals slot acquired";
+
+pub(crate) fn slot_taken_line(at: i64) -> String {
+    format!("{SLOT_TAKEN} at {at}")
+}
+
+/// How a run stands with the machine slot.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SlotWait {
+    /// The slot was free, so the run had it from its launch.
+    Never,
+    Queued,
+    /// Queued first, then had the slot from this epoch second.
+    Taken(i64),
+}
+
+/// Read a run's own log. A take line with no time is an older runner's, and
+/// then the launch stands in for the take.
+pub(crate) fn slot_wait(log: &std::path::Path) -> SlotWait {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let mut wait = SlotWait::Never;
+    for line in text.lines() {
+        if line.starts_with(SLOT_QUEUED) {
+            wait = SlotWait::Queued;
+        } else if let Some(at) = line.strip_prefix(SLOT_TAKEN) {
+            wait = at
+                .trim_start_matches(" at ")
+                .parse()
+                .map_or(SlotWait::Never, SlotWait::Taken);
+        }
+    }
+    wait
+}
+
 fn slot_holder_pid(path: &std::path::Path) -> Option<u32> {
     std::fs::read_to_string(path)
         .ok()?
@@ -247,10 +284,10 @@ impl RunSlot {
         let holder = slot_holder_pid(path)
             .map(|p| p.to_string())
             .unwrap_or_else(|| "unknown".into());
-        eprintln!("machine evals slot held by pid {holder}; queuing");
+        eprintln!("{SLOT_QUEUED} {holder}; queuing");
         loop {
             if let Some(slot) = RunSlot::try_acquire(path) {
-                eprintln!("machine evals slot acquired");
+                eprintln!("{}", slot_taken_line(chrono::Utc::now().timestamp()));
                 return slot;
             }
             // Held, or the lockfile swapped: wait on a blocking lock of the
@@ -292,9 +329,8 @@ fn same_inode(file: &std::fs::File, path: &std::path::Path) -> bool {
 /// The run's checkout ref resolved to a sha; a missing ref grades as a
 /// failure, never a crash.
 fn git_rev(repo_root: &std::path::Path, ref_name: &str) -> Option<String> {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(repo_root)
         .args(["rev-parse", ref_name])
-        .current_dir(repo_root)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if out.status.success() {
@@ -352,11 +388,10 @@ fn make_disposable_worktree(
         .unwrap_or(0);
     let name = format!("{tag}-{pid}-{millis}");
     let path = base.join(name);
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(repo_root)
         .args(["worktree", "add", "--detach"])
         .arg(&path)
         .arg(ref_name)
-        .current_dir(repo_root)
         .output_bounded(LOCAL_SECS)
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
@@ -394,12 +429,8 @@ fn git_in(dir: &std::path::Path, args: &[&str]) -> Result<String, String> {
     let _git_step = git_step_lock();
     // A run started from a git hook inherits these, and they would turn this
     // `git add` and commit on the real repo.
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_only_at(dir)
         .args(args)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .current_dir(dir)
         .output_bounded(LOCAL_SECS)
         .map_err(|e| e.to_string())?;
     if out.status.success() {
@@ -470,10 +501,9 @@ pub(super) fn extract_ref(
 ) -> Result<(), String> {
     let _git_step = git_step_lock();
     use std::process::{Command, Stdio};
-    let mut archive = Command::new("git")
+    let mut archive = fno_proto::git::git_in(repo_root)
         .args(["archive", "--format=tar", ref_name])
         .args(paths)
-        .current_dir(repo_root)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -653,6 +683,10 @@ fn fill_sealed_tree(
         ("core.excludesFile", "/dev/null"),
         ("core.attributesFile", "/dev/null"),
         ("commit.gpgsign", "false"),
+        // Git repacks a big first commit in the background and drops the loose
+        // object dirs while `clone_tree` still copies them.
+        ("gc.auto", "0"),
+        ("maintenance.auto", "false"),
     ] {
         git_in(dir, &["config", key, value])?;
     }
@@ -684,15 +718,15 @@ fn commit_all(dir: &std::path::Path, message: &str) -> Result<String, String> {
 
 fn remove_worktree(repo_root: &std::path::Path, path: &std::path::Path) {
     let _git_step = git_step_lock();
-    let _ = std::process::Command::new("git")
+    fno_proto::git::git_in(repo_root)
         .args(["worktree", "remove", "--force"])
         .arg(path)
-        .current_dir(repo_root)
-        .output_bounded(LOCAL_SECS);
-    let _ = std::process::Command::new("git")
+        .output_bounded(LOCAL_SECS)
+        .ok();
+    fno_proto::git::git_in(repo_root)
         .args(["worktree", "prune"])
-        .current_dir(repo_root)
-        .output_bounded(LOCAL_SECS);
+        .output_bounded(LOCAL_SECS)
+        .ok();
 }
 
 /// Where archived attempt transcripts live, beside the sandbox config root.
@@ -836,9 +870,8 @@ fn sweep_sealed_trees(base: &std::path::Path) -> usize {
 }
 
 fn sweep_worktrees(repo_root: &std::path::Path) -> usize {
-    let Ok(out) = std::process::Command::new("git")
+    let Ok(out) = fno_proto::git::git_in(repo_root)
         .args(["worktree", "list", "--porcelain"])
-        .current_dir(repo_root)
         .output_bounded(LOCAL_SECS)
     else {
         return 0;
@@ -915,12 +948,17 @@ fn read_fence(tree: &std::path::Path, home: &std::path::Path) -> serde_json::Val
 /// drops the spawn's state grants. Git and ripgrep would fail on the user's
 /// config files, which the fence denies, so git reads only the tree's own and
 /// ripgrep reads none.
-const SEALED_WORKER_ENV: [(&str, &str); 5] = [
+///
+/// The sealed tree is a fresh repo on its default branch, which the write hook
+/// takes for a shared checkout, and it blocks the worker's answer file. The
+/// spawn pins this policy only for some caller folders, so the run pins it.
+const SEALED_WORKER_ENV: [(&str, &str); 6] = [
     ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
     (crate::spawn_seam::EVALS_SEALED_ENV, "1"),
     ("GIT_CONFIG_GLOBAL", "/dev/null"),
     ("GIT_CONFIG_NOSYSTEM", "1"),
     ("RIPGREP_CONFIG_PATH", ""),
+    ("FNO_WORKTREE_POLICY", "never"),
 ];
 
 /// The env var that names the spaces root, pinned per worker spawn.
@@ -1050,12 +1088,12 @@ fn spawn_exit_timed_out(code: i32, message: &str) -> bool {
 fn tree_hash(workdir: &std::path::Path) -> Option<String> {
     let _git_step = git_step_lock();
     let git = |args: &[&str], index: Option<&std::path::Path>| {
-        let mut cmd = std::process::Command::new("git");
-        cmd.args(args).current_dir(workdir);
-        if let Some(i) = index {
-            cmd.env("GIT_INDEX_FILE", i);
-        }
-        cmd.output_bounded(LOCAL_SECS)
+        let mut cmd = match index {
+            Some(index) => fno_proto::git::git_on_index(workdir, index),
+            None => fno_proto::git::git_in(workdir),
+        };
+        cmd.args(args)
+            .output_bounded(LOCAL_SECS)
             .ok()
             .filter(|o| o.status.success())
     };
@@ -1064,7 +1102,11 @@ fn tree_hash(workdir: &std::path::Path) -> Option<String> {
     let scratch = tempfile::tempdir().ok()?;
     let index = scratch.path().join("index");
     std::fs::copy(real, &index).ok()?;
-    git(&["add", "-A"], Some(&index))?;
+    let nested = fno_proto::git::nested_repos(workdir, Some(&index))?;
+    let own = fno_proto::git::own_tree(&nested)?;
+    let mut add = vec!["add", "-A", "--"];
+    add.extend(own.iter().map(String::as_str));
+    git(&add, Some(&index))?;
     let tree = git(&["write-tree"], Some(&index))?;
     Some(String::from_utf8_lossy(&tree.stdout).trim().to_string())
 }
@@ -1463,29 +1505,25 @@ fn prepare_fixture_tree(
     }
     if !prepared {
         let _git_step = git_step_lock();
-        prepared = std::process::Command::new("git")
+        prepared = fno_proto::git::git_in(repo_root)
             .args(["worktree", "add", "--detach"])
             .arg(dir)
             .arg(sha)
-            .current_dir(repo_root)
             .output_bounded(LOCAL_SECS)
             .map(|o| o.status.success())
             .unwrap_or(false);
         if !prepared {
             // Stale registration or junk left at the path: prune and clear,
             // then one retry before giving up to the disposable tree.
-            let _ = std::process::Command::new("git")
+            fno_proto::git::git_in(repo_root)
                 .args(["worktree", "prune"])
-                .current_dir(repo_root)
                 .output_bounded(LOCAL_SECS)
-                .map(|o| o.status.success())
-                .unwrap_or(false);
+                .ok();
             drop(std::fs::remove_dir_all(dir));
-            prepared = std::process::Command::new("git")
+            prepared = fno_proto::git::git_in(repo_root)
                 .args(["worktree", "add", "--detach"])
                 .arg(dir)
                 .arg(sha)
-                .current_dir(repo_root)
                 .output_bounded(LOCAL_SECS)
                 .map(|o| o.status.success())
                 .unwrap_or(false);

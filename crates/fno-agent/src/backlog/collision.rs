@@ -388,7 +388,7 @@ fn build_rationale(
 /// python leg memoizes per process; the fill gate runs once per dispatch,
 /// so the probe is unconditional here.
 pub fn find_repo_root() -> PathBuf {
-    if let Ok(output) = std::process::Command::new("git")
+    if let Ok(output) = fno_proto::git::git_in(".")
         .args(["rev-parse", "--show-toplevel"])
         .stderr(std::process::Stdio::null())
         .output_bounded(LOCAL_SECS)

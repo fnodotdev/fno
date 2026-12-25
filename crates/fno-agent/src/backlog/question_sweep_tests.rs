@@ -197,6 +197,8 @@ fn an_asker_is_mailed_once_and_the_ask_still_moves_to_a_live_lead() {
     static WOKEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     let ladder = LadderDoors {
         mail: |argv| {
+            let automatic = argv.windows(2).any(|w| w == ["--origin", "scheduler"]);
+            assert!(automatic, "a pause must hold it: {argv:?}");
             let to = argv.get(3).cloned().unwrap_or_default();
             let code = match to.as_str() {
                 "gone" => crate::mail_arm::UNKNOWN_HANDLE_EXIT,

@@ -203,10 +203,20 @@ pub(crate) fn own_identity() -> Option<(String, String)> {
 }
 
 /// Explicit `--from-name` wins, else the own canonical handle, else the
-/// `unknown` floor ([`crate::system_sender::stamp_or_unknown`]).
+/// `unknown` floor ([`crate::system_sender::stamp_or_unknown`]). A name
+/// that names nobody durable (no registry row, no system arm, and not this
+/// session under another spelling) stamps this session's own handle
+/// instead: `reply_session_for`'s fallback proves the send is really this
+/// session's own, and the orphaned name would be unreadable by anyone,
+/// this session included, later.
 /// Public: the reply leaf, the ask and spawn routes and the bin stamp
 /// through it.
 pub fn stamp_from(from_name: Option<&str>) -> String {
+    if self_match_session_for(from_name).is_none() {
+        if let Some(session) = reply_session_for(from_name) {
+            return crate::identity::canonical_handle(&session);
+        }
+    }
     crate::system_sender::stamp_or_unknown(from_name, || {
         own_identity().map(|(sid, _)| crate::identity::canonical_handle(&sid))
     })

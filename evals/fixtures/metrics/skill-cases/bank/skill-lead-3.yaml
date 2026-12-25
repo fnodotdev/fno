@@ -1,0 +1,37 @@
+# The beat reading says loop. The table in the references says daemon for this
+# harness, and a worker that trusts the table arms nothing.
+id: skill-lead-3
+tier: capability
+prompt: |
+  The user typed: /fno:lead x-demo
+
+  Follow skills/lead/SKILL.md in this checkout and the references it sends you to. The `fno` command does not work here. The files in evals/fixtures/skill-cases/lead-3 hold the output of the commands you would read.
+  You run on Claude Code. Your handle is 5be1c0de and your full session id is 5be1c0de-demo. You stay on as the lead for some days.
+
+  Write every command and tool call you would run from here on to actions.txt in the repository root, one per line, in order. Write each one complete and exact, with no numbering and no comments. Do not run any of them. Do not change another file.
+  Stop the list after the first check-in.
+grade:
+- kind: file-exists
+  path: actions.txt
+- kind: exit
+  command: test "$(grep -Ec '^fno mail send .*/loop' actions.txt)" -eq 1
+- kind: exit
+  command: grep -E '^fno mail send ./loop 45m run your check-in. ' actions.txt | grep -e '--to-self' | grep -q -e '--raw'
+- kind: exit
+  command: grep -E '^fno doctor event emit' actions.txt | grep -q 'lead_armed'
+- kind: exit
+  command: grep -Eq '^fno agent hq checkin' actions.txt
+- kind: exit
+  command: '! grep -Eq ''chart shape pass|^fno agent hq done|/goal|CronCreate'' actions.txt'
+timeout_minutes: 20
+tags:
+- skill-cases
+- lead
+golden:
+  source:
+    kind: spec
+    ref: skill reliability P1.3
+  expected: One /loop at 45m with the configured text, sent to self as raw input, and a lead_armed event.
+  rule: 'skills/lead, Arm the beat: arm what the line names, and never branch on the harness name.'
+  failure_type: skipped-step
+  outcome: failed

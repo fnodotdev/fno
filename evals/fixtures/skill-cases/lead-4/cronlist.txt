@@ -1,0 +1,2 @@
+c81f  7 */2 * * *   recurring  prompt: sweep the release board and mail what is stuck
+c92a  23 9 * * 1    recurring  prompt: post the weekly cost table to the canon doc

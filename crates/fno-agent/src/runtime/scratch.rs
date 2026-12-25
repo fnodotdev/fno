@@ -412,9 +412,8 @@ pub fn walk_jobs(jobs_dir: &Path, window_days: i64, now: SystemTime) -> Vec<Cand
 /// through as authored, which misfiles at most the flat-copy slice of shape
 /// 18 and never invents a recurrence.
 pub fn repo_blob_set(repo_root: &Path) -> HashSet<String> {
-    let Ok(out) = std::process::Command::new("git")
+    let Ok(out) = fno_proto::git::git_in(repo_root)
         .args(["cat-file", "--batch-all-objects", "--batch-check"])
-        .current_dir(repo_root)
         .output_bounded(LOCAL_SECS)
     else {
         return HashSet::new();
@@ -440,9 +439,8 @@ pub fn blob_hashes(repo_root: &Path, paths: &[&Path]) -> HashMap<PathBuf, String
     if paths.is_empty() {
         return map;
     }
-    let Ok(mut child) = std::process::Command::new("git")
+    let Ok(mut child) = fno_proto::git::git_in(repo_root)
         .args(["hash-object", "--stdin-paths"])
-        .current_dir(repo_root)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()

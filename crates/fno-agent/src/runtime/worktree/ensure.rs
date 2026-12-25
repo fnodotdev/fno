@@ -501,7 +501,9 @@ fn ensure_checkout_arm(
     out: &mut String,
     err: &mut String,
 ) -> i32 {
-    let co = git_out(wt, &["checkout", branch]);
+    // Without --quiet git lists local changes after the switch, and then it reads
+    // the new tree under settings that were made for the old one.
+    let co = git_out(wt, &["checkout", "--quiet", branch]);
     let ok = co.as_ref().map(|o| o.status.success()).unwrap_or(false);
     if !ok {
         let detail = co

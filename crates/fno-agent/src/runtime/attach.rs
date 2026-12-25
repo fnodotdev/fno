@@ -799,8 +799,8 @@ fn teleport_precheck(row_cwd: &str, here: &std::path::Path) -> Result<(), (i32, 
             ),
         ));
     }
-    let clean = std::process::Command::new("git")
-        .args(["-C", &here_str, "status", "--porcelain"])
+    let clean = fno_proto::git::git_at(&here_str)
+        .args(["status", "--porcelain"])
         .output_bounded(LOCAL_SECS)
         .map(|out| out.status.success() && out.stdout.is_empty())
         .unwrap_or(false);

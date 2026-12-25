@@ -60,6 +60,11 @@ const CLAUDE_PLUGIN: &str = "fno";
 /// The pgrep pattern for the agents daemon: the nested lane the `fno`
 /// image runs since the one-binary fold.
 const DAEMON_PATTERN: &str = "(^|/)fno agent internal runtime daemon( |$)";
+/// How long `residue()` waits for a process it just signaled (or one caught
+/// mid-exit by an earlier check, such as `fno mux kill-server --all`) to
+/// actually leave the process table. Short, because every uninstall pays it.
+const RESIDUE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const RESIDUE_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 /// The public marketplace name, the local dev stage's name, then the name the
 /// public one had before the rename.
 const MARKETPLACE_NAMES: [&str; 3] = ["fno", "fno-dev", "footnote"];
@@ -1184,6 +1189,24 @@ fn execute(action: &Action) -> Result<String, String> {
     }
 }
 
+/// Poll `check` until it returns empty or `deadline` elapses since the first
+/// call, sleeping `interval` between tries. Returns the last result, so a
+/// process that never leaves within the bound is still reported.
+fn wait_for_empty<T>(
+    mut check: impl FnMut() -> Vec<T>,
+    deadline: std::time::Duration,
+    interval: std::time::Duration,
+) -> Vec<T> {
+    let start = std::time::Instant::now();
+    loop {
+        let found = check();
+        if found.is_empty() || start.elapsed() >= deadline {
+            return found;
+        }
+        std::thread::sleep(interval);
+    }
+}
+
 /// What is still named fno after the run: executables on PATH, launchd
 /// plists, running processes, and a codex hook without its marker block.
 fn residue() -> Vec<String> {
@@ -1220,10 +1243,17 @@ fn residue() -> Vec<String> {
         })
         .map(|(p, _)| p)
         .collect();
-    for (pid, name) in processes("(^|/)fno[^/ ]*( |$)") {
-        if foreign.contains(&pid) {
-            continue;
-        }
+    let still_running = wait_for_empty(
+        || {
+            processes("(^|/)fno[^/ ]*( |$)")
+                .into_iter()
+                .filter(|(pid, _)| !foreign.contains(pid))
+                .collect()
+        },
+        RESIDUE_WAIT,
+        RESIDUE_POLL,
+    );
+    for (pid, name) in still_running {
         left.push(format!("running: {name} (pid {pid})"));
     }
     let codex_config = env_dir("CODEX_HOME", ".codex").join("config.toml");
@@ -1678,6 +1708,35 @@ mod tests {
         );
         assert!(!serves_root("/Users/me/.fno-x/agents", root, None));
         assert!(serves_root("/Users/me/.fno", root, None));
+    }
+
+    #[test]
+    fn wait_for_empty_retries_until_a_closing_process_clears() {
+        let calls = std::cell::Cell::new(0);
+        let got = wait_for_empty(
+            || {
+                calls.set(calls.get() + 1);
+                if calls.get() < 3 {
+                    vec![1]
+                } else {
+                    vec![]
+                }
+            },
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_millis(5),
+        );
+        assert!(got.is_empty());
+        assert!(calls.get() >= 3);
+    }
+
+    #[test]
+    fn wait_for_empty_still_reports_a_process_that_stays() {
+        let got = wait_for_empty(
+            || vec![42],
+            std::time::Duration::from_millis(30),
+            std::time::Duration::from_millis(5),
+        );
+        assert_eq!(got, vec![42]);
     }
 
     #[test]

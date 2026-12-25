@@ -9,18 +9,67 @@ fn claude_lines(rows: &[Value]) -> String {
 }
 
 #[test]
-fn one_message_id_over_three_rows_counts_once() {
-    // AC1-HP: 3 rows share one message.id, each carrying 10 in / 5 out.
-    let msg = json!({"role": "assistant", "id": "msg_1",
-                         "usage": {"input_tokens": 10, "output_tokens": 5}});
-    let raw = claude_lines(&[
-        json!({"type": "assistant", "timestamp": "2026-09-16T12:00:00.000Z", "message": msg}),
-        json!({"type": "assistant", "timestamp": "2026-09-16T12:00:01.000Z", "message": msg}),
-        json!({"type": "assistant", "timestamp": "2026-09-16T12:00:02.000Z", "message": msg}),
-    ]);
-    let act = claude_activity(&raw);
-    assert_eq!(act.tokens.input, 10);
-    assert_eq!(act.tokens.output, 5);
+fn each_local_day_and_model_has_its_own_cell_and_a_repeated_message_counts_once() {
+    use chrono::TimeZone;
+    // Local wall-clock times, so the day is the same in every zone.
+    let at = |day: u32, hour: u32, minute: u32| {
+        let local = chrono::Local.with_ymd_and_hms(2026, 12, day, hour, minute, 0);
+        local.earliest().unwrap().to_utc().to_rfc3339()
+    };
+    let spent = |act: &Activity| {
+        act.cells
+            .iter()
+            .map(|((day, model), tokens)| {
+                let day = day.expect("every row has a stamp").to_string();
+                (day, model.clone().expect("and a model"), tokens.sum())
+            })
+            .collect::<Vec<_>>()
+    };
+    let row = |id: &str, model: &str, stamp: String, input: u64| {
+        json!({"type": "assistant", "timestamp": stamp, "message": {
+            "id": id, "role": "assistant", "model": model,
+            "usage": {"input_tokens": input, "output_tokens": 1,
+                "cache_read_input_tokens": 10}}})
+    };
+    let act = claude_activity(&claude_lines(&[
+        row("m1", "opus", at(1, 23, 58), 100),
+        row("m1", "opus", at(1, 23, 59), 100),
+        row("m2", "opus", at(2, 0, 1), 200),
+        row("m3", "haiku", at(2, 0, 2), 300),
+    ]));
+    assert_eq!((act.tokens.input, act.tokens.output), (600, 3));
+    assert_eq!(
+        spent(&act),
+        [
+            ("2026-12-01".into(), "opus".into(), 111),
+            ("2026-12-02".into(), "haiku".into(), 311),
+            ("2026-12-02".into(), "opus".into(), 211),
+        ]
+    );
+
+    let model = |name: &str| json!({"type": "turn_context", "payload": {"model": name}});
+    let total = |stamp: String, input: u64, cached: u64, output: u64| {
+        json!({"type": "event_msg", "timestamp": stamp, "payload": {"type": "token_count",
+            "info": {"total_token_usage": {"input_tokens": input,
+                "cached_input_tokens": cached, "output_tokens": output}}}})
+    };
+    let act = codex_activity(&claude_lines(&[
+        model("sol"),
+        // 90 of the 100 input tokens came from the cache.
+        total(at(1, 23, 59), 100, 90, 5),
+        total(at(2, 0, 1), 150, 130, 10),
+        model("luna"),
+        // The running total fell: this count began again.
+        total(at(2, 0, 2), 40, 0, 2),
+    ]));
+    assert_eq!(
+        spent(&act),
+        [
+            ("2026-12-01".into(), "sol".into(), 105),
+            ("2026-12-02".into(), "luna".into(), 42),
+            ("2026-12-02".into(), "sol".into(), 55),
+        ]
+    );
 }
 
 #[test]

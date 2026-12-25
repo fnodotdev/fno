@@ -1,0 +1,4 @@
+x-demo  Notices arrive on time   in progress
+  x-demo-1  Fold chat notices    idea    plan: plans/fold-chat.md    not linked    no worker
+  x-demo-2  Fold push notices    idea    plan: plans/fold-push.md    not linked    no worker
+  x-demo-3  Buy a second gateway idea    plan: plans/gateway.md      not linked    no worker

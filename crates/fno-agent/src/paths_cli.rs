@@ -11,7 +11,6 @@
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::finalize::resolve_handoffs_dir;
 use crate::identity::canonical_handle;
@@ -186,7 +185,7 @@ pub(crate) fn repo_root() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("FNO_REPO_ROOT") {
         return Some(PathBuf::from(p));
     }
-    let out = Command::new("git")
+    let out = fno_proto::git::git_in(".")
         .args(["rev-parse", "--show-toplevel"])
         .output_bounded(LOCAL_SECS)
         .ok()?;
@@ -748,6 +747,22 @@ fn explicit_worktrees_base(cwd: &Path) -> Option<PathBuf> {
 pub fn worktrees_base(cwd: &Path) -> PathBuf {
     explicit_worktrees_base(cwd)
         .unwrap_or_else(|| default_worktrees_base(&state_root_for_worktrees(cwd)))
+}
+
+/// The folder in the worktrees base for the checkouts that fno's own jobs make.
+const JOB_WORKTREES: &str = "fno-short";
+
+/// Where a job of fno makes a checkout of the repository at `cwd`. The job
+/// removes it: no worktree sweep touches one ([`is_job_worktree`]).
+pub(crate) fn job_worktrees(cwd: &Path) -> PathBuf {
+    worktrees_base(cwd).join(JOB_WORKTREES)
+}
+
+/// Whether `tree` is one of the [`job_worktrees`]. The folder's name answers,
+/// because the base of the repository that made it can have moved since.
+pub(crate) fn is_job_worktree(tree: &Path) -> bool {
+    let folder = tree.parent().and_then(Path::file_name);
+    folder.is_some_and(|folder| folder == JOB_WORKTREES)
 }
 
 /// The pre-fold base, only while no override is set: an override means the

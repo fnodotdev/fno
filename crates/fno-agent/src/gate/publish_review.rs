@@ -928,9 +928,8 @@ fn post_round(payload: &Value, cwd: &Path) -> RoundAnswer {
 }
 
 fn git_head(cwd: &Path) -> Option<String> {
-    let out = Command::new("git")
+    let out = fno_proto::git::git_in(cwd)
         .args(["rev-parse", "HEAD"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -944,9 +943,8 @@ fn git_head(cwd: &Path) -> Option<String> {
 /// The checked-out branch of `cwd`, `None` on a detached HEAD or a failed
 /// read: no branch means no branch-scoped row to fall back to.
 fn git_branch(cwd: &Path) -> Option<String> {
-    let out = Command::new("git")
+    let out = fno_proto::git::git_in(cwd)
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();

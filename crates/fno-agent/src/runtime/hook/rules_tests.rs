@@ -59,3 +59,103 @@ fn a_payload_with_nothing_to_decide_has_no_event() {
     assert_eq!(ev.skill.as_deref(), Some("fno:blueprint"));
     assert_eq!(ev.node.as_deref(), Some("x-aaaa"));
 }
+
+/// Words reach a context once: one session or subagent, one project, until a
+/// compaction or a clear. An edit, or any doubt about the reader, prints.
+#[test]
+fn an_inform_prints_once_per_context_and_again_when_its_words_change() {
+    let root = tempfile::tempdir().unwrap();
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
+    let ask = |payload: Value, project: &str, words: (&str, &str), late: bool| {
+        let when = "[rule.when]\nevents = [\"prompt\", \"pre-tool\"]";
+        let rules = crate::rules::parse_file(&format!(
+            "[[rule]]\nid = \"told\"\naction = \"inform\"\ntext = \"{}\"\ninstead = \"{}\"\n{when}\n\
+             [[rule]]\nid = \"loud\"\naction = \"warn\"\ntext = \"w\"\n{when}\n",
+            words.0, words.1
+        ))
+        .unwrap()
+        .rule;
+        let hook = Payload::parse(&payload.to_string());
+        let kind = hook.tool_name.as_ref().map_or("prompt", |_| "pre-tool");
+        let mut ev = event_of(kind, &payload, root.path()).unwrap();
+        ev.project = Some(project.into());
+        let mut ruling = crate::rules_source::Ruling {
+            decision: crate::rules::decide(&rules, &ev, today),
+            unread: vec!["unread".into()],
+        };
+        if let Some(reader) = hook.reader() {
+            drop_seen(root.path(), &mut ruling, &reader, &ev, || late);
+        }
+        let mut said: Vec<String> = ruling.decision.fires.into_iter().map(|f| f.rule).collect();
+        said.extend(ruling.unread);
+        said.join(" ")
+    };
+    const ALL: &str = "loud told unread";
+    const REPEAT: &str = "loud unread";
+    let a = ("a", "x");
+    let parent = json!({"session_id": "s1", "prompt": "go"});
+    let tool = json!({"session_id": "s1", "tool_name": "Bash"});
+    let mail = json!({"session_id": "s1", "prompt": "`@lead · fmail-1`\ngo"});
+    let child = json!({"session_id": "s1", "prompt": "go", "agent_id": "a"});
+
+    assert_eq!(ask(parent.clone(), "p", a, true), ALL);
+    assert_eq!(ask(parent.clone(), "p", a, false), ALL, "late is unmarked");
+    assert_eq!(ask(parent.clone(), "p", a, false), REPEAT);
+    assert_eq!(ask(mail, "p", a, false), REPEAT, "a mail wake");
+    assert_eq!(ask(child.clone(), "p", a, false), ALL, "a subagent");
+    assert_eq!(ask(parent.clone(), "p", ("b", "x"), false), ALL, "text");
+    assert_eq!(ask(parent.clone(), "p", ("b", "y"), false), ALL, "instead");
+    assert_eq!(ask(tool.clone(), "p", a, false), ALL, "the edit undone");
+    assert_eq!(ask(tool.clone(), "p", a, false), "loud", "unread per call");
+    assert_eq!(
+        ask(parent.clone(), "p", a, false),
+        REPEAT,
+        "tool, then prompt"
+    );
+    assert_eq!(ask(parent.clone(), "q", a, false), ALL, "a project switch");
+
+    for unsure in [
+        json!({"prompt": "go"}),
+        json!({"session_id": "s1", "prompt": "go", "transcript_path": "/c/s1/subagents/agent-1.jsonl"}),
+        json!({"session_id": "s1", "prompt": "go", "transcript_path": "/c/rollout-1-z.jsonl"}),
+    ] {
+        assert_eq!(ask(unsure.clone(), "q", a, false), ALL);
+        assert_eq!(ask(unsure.clone(), "q", a, false), ALL, "{unsure}");
+    }
+
+    for (event, source, emptied) in [
+        ("SessionStart", "resume", false),
+        ("SessionStart", "compact", true),
+        ("SessionStart", "clear", true),
+        ("PostCompact", "", true),
+    ] {
+        let start = Payload::parse(&json!({"source": source}).to_string());
+        assert_eq!(start.context_emptied(event), emptied, "{event} {source}");
+    }
+    let forget = |of: &Value| forget_seen(root.path(), &Payload::parse(&of.to_string()));
+    forget(&child);
+    assert_eq!(
+        ask(parent.clone(), "q", a, false),
+        REPEAT,
+        "the child's own"
+    );
+    forget(&parent);
+    assert_eq!(ask(parent, "q", a, false), ALL);
+    assert_eq!(
+        ask(tool, "q", a, false),
+        "loud",
+        "only the rules are cleared"
+    );
+
+    let set = |v: &str| {
+        std::fs::create_dir_all(root.path().join(".fno")).unwrap();
+        let text = format!("[context]\nrepeat_rules = {v}\n");
+        std::fs::write(root.path().join(".fno/config.toml"), text).unwrap();
+        (
+            once_only(root.path(), "prompt"),
+            once_only(root.path(), "pre-tool"),
+        )
+    };
+    assert_eq!(set("true"), (false, true));
+    assert_eq!(set("false"), (true, true));
+}

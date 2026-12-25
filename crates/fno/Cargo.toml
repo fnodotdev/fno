@@ -83,6 +83,8 @@ app = [
     "dep:jsonc-parser",
     "dep:tokio",
     "dep:tokio-tungstenite",
+    "dep:tokio-rustls",
+    "dep:socket2",
     "dep:futures-util",
 ]
 # `fno mux serve --web` and the attention API: the read-only HTTP + WebSocket bridge.
@@ -101,7 +103,7 @@ fno-mail = { path = "../fno-mail", version = "0.0.2" }
 # The wire contract plus the homes module (the one class-home resolver):
 # unconditional now, because its base (serde + serde_json) already sits in
 # the light set a contract build carries.
-fno-proto = { path = "../fno-proto", version = "0.0.10" }
+fno-proto = { path = "../fno-proto", version = "0.0.11" }
 # The agent runtime library. The daemon and worker lanes keep their library
 # entries here; the two binaries retire as their callers move onto this edge.
 # Twin pin like fno-mail: the caret range rides one exact 0.0.x release.
@@ -162,6 +164,8 @@ magic-wormhole = { version = "0.7.7", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"], optional = true }
 # The remote gateway's WebSocket frames, on the listener and on the client.
 # fno-agent already builds this version into every `app` build.
+socket2 = { version = "0.6", optional = true, features = ["all"] }
+tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["ring"] }
 tokio-tungstenite = { version = "0.29", optional = true }
 # The shared event store: the native front door routes `fno doctor event`
 # onto this library; the runtime binary links the same types.

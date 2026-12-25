@@ -1145,6 +1145,12 @@ impl RowLookup for BTreeMap<String, Value> {
     }
 }
 
+impl RowLookup for BTreeMap<&str, &Value> {
+    fn row(&self, id: &str) -> Option<&Value> {
+        self.get(id).copied()
+    }
+}
+
 impl RowLookup for crate::graph_store::RowsById {
     fn row(&self, id: &str) -> Option<&Value> {
         self.get(id)

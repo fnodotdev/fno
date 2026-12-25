@@ -1146,8 +1146,7 @@ pub(crate) fn run_captured(
     inherit_stderr: bool,
     timeout_secs: f64,
 ) -> Captured {
-    let mut command = std::process::Command::new(&argv[0]);
-    command.args(&argv[1..]);
+    let mut command = fno_proto::git::argv_in(argv, ".");
     command.stdin(Stdio::piped());
     command.stdout(Stdio::piped());
     command.stderr(if inherit_stderr {
