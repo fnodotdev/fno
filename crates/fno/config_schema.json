@@ -4842,6 +4842,18 @@
       "default": true,
       "title": "File Nodes",
       "type": "boolean"
+     },
+     "parent": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Parent"
      }
     },
     "title": "FrictionRefusalFoldBlock",
@@ -10382,6 +10394,17 @@
    "default_source": "",
    "doc": "While true, the refusal fold files a backlog node for each recurring refusal. Set false to fold without filing.",
    "edit": "toggle"
+  },
+  {
+   "path": "friction.refusal_fold.parent",
+   "label": "Refusal fold parent epic",
+   "type": "str (optional)",
+   "default": null,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "The epic id a filed node is parented under. Unset: a filed node carries no parent.",
+   "edit": "editor"
   },
   {
    "path": "mail.hold.answer_minutes",

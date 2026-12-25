@@ -184,3 +184,63 @@ fn only_new_cross_session_rows_rearm_done_nodes_and_every_other_status_holds() {
     }
     assert!(group_pairs(&events(&tmp, &excluded), test_now(), None).is_empty());
 }
+
+#[test]
+fn configured_parent_rides_along_on_a_filed_node_and_absence_omits_the_flag() {
+    let lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (tmp, bin, graph) = fixture();
+    let config_dir = TempDir::new().unwrap();
+    std::fs::write(
+        config_dir.path().join("config.toml"),
+        "[friction.refusal_fold]\nparent = \"x-656a\"\n",
+    )
+    .unwrap();
+    let _config = crate::claims::EnvVarGuard::set(
+        "FNO_CONFIG",
+        config_dir.path().join("config.toml").to_str().unwrap(),
+    );
+    let rows: Vec<_> = (0..3)
+        .map(|i| row(i, COMMAND, "rule n (parent)", "style_lint"))
+        .collect();
+    let events = events(&tmp, &rows);
+    assert_eq!(
+        file_nodes(&bin, Some(tmp.path()), &graph, &events, test_now(), None).unwrap(),
+        1
+    );
+    let log = std::fs::read_to_string(tmp.path().join("idea.log")).unwrap();
+    assert!(log.contains("--parent\nx-656a\n"), "{log}");
+    drop(_config);
+
+    let empty_config_dir = TempDir::new().unwrap();
+    std::fs::write(empty_config_dir.path().join("config.toml"), "").unwrap();
+    let _no_parent_config = crate::claims::EnvVarGuard::set(
+        "FNO_CONFIG",
+        empty_config_dir
+            .path()
+            .join("config.toml")
+            .to_str()
+            .unwrap(),
+    );
+    let (tmp2, bin2, graph2) = fixture();
+    let rows2: Vec<_> = (0..3)
+        .map(|i| row(i, COMMAND, "rule n (no-parent)", "style_lint"))
+        .collect();
+    let events2 = events(&tmp2, &rows2);
+    assert_eq!(
+        file_nodes(
+            &bin2,
+            Some(tmp2.path()),
+            &graph2,
+            &events2,
+            test_now(),
+            None
+        )
+        .unwrap(),
+        1
+    );
+    let log2 = std::fs::read_to_string(tmp2.path().join("idea.log")).unwrap();
+    assert!(!log2.contains("--parent"), "{log2}");
+    drop(lock);
+}
