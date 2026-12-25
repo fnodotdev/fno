@@ -458,20 +458,6 @@ pub(super) fn composer_card(
         root.review.store.note(&v.id, id)
     });
     let saves = note.is_some_and(|n| n.state == NoteState::Queued);
-    let (hint, add) = match (saves, c.draft.text().trim().is_empty()) {
-        (true, _) => (
-            "\u{23ce} saves, shift-\u{23ce} new line, esc closes",
-            "Save",
-        ),
-        (_, true) => (
-            "\u{23ce} adds, shift-\u{23ce} new line, esc closes",
-            "Add lines",
-        ),
-        (_, false) => (
-            "\u{23ce} adds, shift-\u{23ce} new line, esc closes",
-            "Add comment",
-        ),
-    };
     let field = Field {
         draft: c.draft.clone(),
         placeholder: "What should change here?".into(),
@@ -481,42 +467,6 @@ pub(super) fn composer_card(
         focused: root.has_focus(window) || root.shot,
         state: c.field.clone(),
     };
-    let button = |id: &'static str, label: &'static str, kind, act: DiffAct, cx: &Context<Root>| {
-        ui::button(id, label, kind, &p)
-            .debug_selector(move || id.into())
-            .on_click(cx.listener(move |root, _, _, cx| root.act(Action::Diff(act.clone()), cx)))
-    };
-    let actions = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(8.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(ui::SMALL))
-                .text_color(rgb(p.muted))
-                .when(rows::is_wide(root), |d| d.child(hint)),
-        )
-        .child(
-            button(
-                "diff-cancel",
-                "Cancel",
-                ui::Button::Quiet,
-                DiffAct::Cancel,
-                cx,
-            )
-            .bg(rgb(p.row_fill)),
-        )
-        .child(button(
-            "diff-add",
-            add,
-            ui::Button::Primary,
-            DiffAct::Add,
-            cx,
-        ));
     rows::card(&p)
         .id("diff-composer")
         .debug_selector(|| "diff-composer".into())
@@ -555,5 +505,60 @@ pub(super) fn composer_card(
                 }))
                 .child(field),
         )
-        .child(actions)
+        .child(composer_actions(root, c, saves, cx))
+}
+
+/// The field's foot: what the keys do, Cancel, and the button that keeps it.
+fn composer_actions(root: &Root, c: &Composer, saves: bool, cx: &mut Context<Root>) -> Div {
+    let p = root.palette;
+    let (hint, add) = match (saves, c.draft.text().trim().is_empty()) {
+        (true, _) => (
+            "\u{23ce} saves, shift-\u{23ce} new line, esc closes",
+            "Save",
+        ),
+        (_, true) => (
+            "\u{23ce} adds, shift-\u{23ce} new line, esc closes",
+            "Add lines",
+        ),
+        (_, false) => (
+            "\u{23ce} adds, shift-\u{23ce} new line, esc closes",
+            "Add comment",
+        ),
+    };
+    let button = |id: &'static str, label: &'static str, kind, act: DiffAct, cx: &Context<Root>| {
+        ui::button(id, label, kind, &p)
+            .debug_selector(move || id.into())
+            .on_click(cx.listener(move |root, _, _, cx| root.act(Action::Diff(act.clone()), cx)))
+    };
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(ui::SMALL))
+                .text_color(rgb(p.muted))
+                .when(rows::is_wide(root), |d| d.child(hint)),
+        )
+        .child(
+            button(
+                "diff-cancel",
+                "Cancel",
+                ui::Button::Quiet,
+                DiffAct::Cancel,
+                cx,
+            )
+            .bg(rgb(p.row_fill)),
+        )
+        .child(button(
+            "diff-add",
+            add,
+            ui::Button::Primary,
+            DiffAct::Add,
+            cx,
+        ))
 }

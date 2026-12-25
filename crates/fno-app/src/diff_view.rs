@@ -404,18 +404,7 @@ pub(super) fn land(
 
 pub(super) fn act(root: &mut Root, act: DiffAct, cx: &mut Context<Root>) {
     if let DiffAct::Open(file) = act {
-        let shown = root.diff.as_mut().filter(|_| root.main == MainView::Diff);
-        if let Some(v) = shown.filter(|v| v.files().iter().any(|f| f.path == file)) {
-            v.jump = Some(file);
-            jump(root);
-            cx.notify();
-            return;
-        }
-        match super::right_pane::diff_target(root) {
-            Some((key, cwd)) => open(root, key, cwd, Some(file), cx),
-            None => root.say("no pane hosts this session: nothing to read".into(), cx),
-        }
-        return;
+        return open_file(root, file, cx);
     }
     let Some(v) = root.diff.as_mut() else {
         return;
@@ -436,22 +425,7 @@ pub(super) fn act(root: &mut Root, act: DiffAct, cx: &mut Context<Root>) {
             drop_sent(root, &id, cx);
             read(root, cx);
         }
-        DiffAct::Fold(file) => {
-            let Some(path) = v.files().get(file).map(|f| f.path.clone()) else {
-                return;
-            };
-            // A field or a selection in a folded file would take keys unseen.
-            if v.composer.as_ref().is_some_and(|c| c.path == path) {
-                keep_draft(root, Leave::Away, cx);
-            }
-            if let Some(v) = root.diff.as_mut() {
-                v.sel = v.sel.filter(|s| s.file != file);
-                if !v.folded.remove(&path) {
-                    v.folded.insert(path);
-                }
-            }
-            sync(root);
-        }
+        DiffAct::Fold(file) => fold(root, file, cx),
         DiffAct::Hunk(file, hunk) => {
             keep_draft(root, Leave::Away, cx);
             if let Some(v) = root.diff.as_mut() {
@@ -471,18 +445,7 @@ pub(super) fn act(root: &mut Root, act: DiffAct, cx: &mut Context<Root>) {
             keep_draft(root, Leave::Away, cx);
             select::edit(root, id);
         }
-        DiffAct::Delete(id) => {
-            let id_of = v.id.clone();
-            if !root.sending(&id_of, id) {
-                let taken = root.review.store.take(&id_of, id);
-                if let Some(v) = root.diff.as_mut() {
-                    v.at_note = None;
-                    v.undo = taken;
-                }
-                root.save_notes(cx);
-                sync(root);
-            }
-        }
+        DiffAct::Delete(id) => delete(root, id, cx),
         DiffAct::Undo => {
             if let Some(n) = v.undo.take() {
                 root.review.store.put(&v.id, n);
@@ -518,6 +481,59 @@ pub(super) fn act(root: &mut Root, act: DiffAct, cx: &mut Context<Root>) {
         }
     }
     cx.notify();
+}
+
+/// Show one file of the focused session's diff.
+fn open_file(root: &mut Root, file: String, cx: &mut Context<Root>) {
+    let shown = root.diff.as_mut().filter(|_| root.main == MainView::Diff);
+    if let Some(v) = shown.filter(|v| v.files().iter().any(|f| f.path == file)) {
+        v.jump = Some(file);
+        jump(root);
+        cx.notify();
+        return;
+    }
+    match super::right_pane::diff_target(root) {
+        Some((key, cwd)) => open(root, key, cwd, Some(file), cx),
+        None => root.say("no pane hosts this session: nothing to read".into(), cx),
+    }
+}
+
+/// Fold a file, or open it again. A field or a selection in a folded file
+/// would take keys unseen, so both close first.
+fn fold(root: &mut Root, file: usize, cx: &mut Context<Root>) {
+    let Some(v) = root.diff.as_ref() else {
+        return;
+    };
+    let Some(path) = v.files().get(file).map(|f| f.path.clone()) else {
+        return;
+    };
+    if v.composer.as_ref().is_some_and(|c| c.path == path) {
+        keep_draft(root, Leave::Away, cx);
+    }
+    if let Some(v) = root.diff.as_mut() {
+        v.sel = v.sel.filter(|s| s.file != file);
+        if !v.folded.remove(&path) {
+            v.folded.insert(path);
+        }
+    }
+    sync(root);
+}
+
+/// Take a comment out, and hold it for Undo. One in a send stays.
+fn delete(root: &mut Root, note: u64, cx: &mut Context<Root>) {
+    let Some(id) = root.diff.as_ref().map(|v| v.id.clone()) else {
+        return;
+    };
+    if root.sending(&id, note) {
+        return;
+    }
+    let taken = root.review.store.take(&id, note);
+    if let Some(v) = root.diff.as_mut() {
+        v.at_note = None;
+        v.undo = taken;
+    }
+    root.save_notes(cx);
+    sync(root);
 }
 
 /// Keep what the field holds as a queued comment. Empty words are a
