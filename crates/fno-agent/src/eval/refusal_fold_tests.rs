@@ -204,9 +204,9 @@ fn configured_parent_rides_along_on_a_filed_node_and_absence_omits_the_flag() {
     let rows: Vec<_> = (0..3)
         .map(|i| row(i, COMMAND, "rule n (parent)", "style_lint"))
         .collect();
-    let events = events(&tmp, &rows);
+    let stored = events(&tmp, &rows);
     assert_eq!(
-        file_nodes(&bin, Some(tmp.path()), &graph, &events, test_now(), None).unwrap(),
+        file_nodes(&bin, Some(tmp.path()), &graph, &stored, test_now(), None).unwrap(),
         1
     );
     let log = std::fs::read_to_string(tmp.path().join("idea.log")).unwrap();

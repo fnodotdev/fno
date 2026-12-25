@@ -452,6 +452,7 @@ Keys live in a flat `config.toml` (`.fno/config.toml` project-local, `~/.fno/con
 | `burn_watch.first_edit_minutes` | int | `20` | never | Minutes a worker may run before its first edit before burn-watch flags it (0 turns the counter off). |
 | `fleet.owner` | str (optional) | _(none)_ | never | The person's display name, as a nonblank token. A display name, never proof: the law door's wide-scope gate reads the certificate. Read from the global config only. |
 | `friction.refusal_fold.file_nodes` | bool | `true` | never | While true, the refusal fold files a backlog node for each recurring refusal. Set false to fold without filing. |
+| `friction.refusal_fold.parent` | str (optional) | _(none)_ | never | The epic id a filed node is parented under. Unset: a filed node carries no parent. |
 | `mail.hold.answer_minutes` | int | `10` | never | Minutes a mail hold waits for an answer before it backstops. $FNO_AGENT_ANSWER_MINUTES wins. Clamped to the hold ceiling. |
 | `mail.hold.max_minutes` | int | `480` | never | Longest a mail hold may last, in minutes. Capped at one week. |
 | `providers.active` | str (optional) | _(none)_ | never | The provider the autonomous route falls back to when a node names none. |

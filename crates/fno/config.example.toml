@@ -1117,6 +1117,8 @@ first_edit_minutes = 20
 [friction.refusal_fold]
 # While true, the refusal fold files a backlog node for each recurring refusal. Set false to fold without filing.
 file_nodes = true
+# The epic id a filed node is parented under. Unset: a filed node carries no parent.
+# parent = <unset>   # optional; no default
 
 [mail.hold]
 # Minutes a mail hold waits for an answer before it backstops. $FNO_AGENT_ANSWER_MINUTES wins. Clamped to the hold ceiling.
