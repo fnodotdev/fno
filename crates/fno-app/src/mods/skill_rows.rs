@@ -161,9 +161,13 @@ pub(super) fn render(
     out
 }
 
+fn stacked(root: &Root) -> bool {
+    f32::from(root.width) - root.left_w < STACK_BELOW
+}
+
 fn render_row(root: &Root, cx: &mut Context<Root>, skills: &Skills, i: usize, row: &Row) -> Div {
     let p = root.palette;
-    let narrow = f32::from(root.width) - root.left_w < STACK_BELOW;
+    let narrow = stacked(root);
     let note = |text: String, color: u32| ui::text(text, Role::Meta, &p).text_color(rgb(color));
     let mut words = div()
         .min_w_0()
@@ -257,7 +261,9 @@ fn confirm_line(
                 Role::Meta,
                 &p,
             )
-            .text_color(rgb(p.warn)),
+            .text_color(rgb(p.warn))
+            // A full line of its own, or the sentence runs off a narrow page.
+            .when(stacked(root), |d| d.w_full()),
         )
         .child(button(
             root,
