@@ -309,6 +309,8 @@ impl Root {
             Event::Phase(phase) => {
                 setup.phase = Some(phase);
                 setup.back = false;
+                // A run that skipped ahead leaves no step to stand on.
+                setup.rows.retain(|r| r.mark == wizard::Mark::Done);
                 setup.turn(Page::Working(match phase {
                     Phase::GithubApp => "Opening GitHub".into(),
                     Phase::Apply { .. } => "Making the changes".into(),

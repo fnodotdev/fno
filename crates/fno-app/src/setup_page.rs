@@ -168,6 +168,7 @@ fn column(v: &View<'_>) -> Div {
 fn progress(rows: &[StepRow]) -> String {
     match rows.iter().position(|r| r.mark == Mark::Now) {
         Some(i) => format!("Step {} of {}", i + 1, rows.len()),
+        None if rows.len() == 1 => "1 step answered".to_string(),
         None => format!("{} steps answered", rows.len()),
     }
 }
