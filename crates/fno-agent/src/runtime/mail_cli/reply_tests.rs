@@ -50,7 +50,11 @@ fn reach(hit: Option<&str>, ambiguous: Vec<String>, degraded: Vec<&'static str>)
 }
 
 /// A discovery miss must not turn a known store ambiguity into durable
-/// mail: nothing is queued, and the refusal names the candidate set.
+/// mail: nothing is queued, and the refusal names the candidate set. A
+/// clean miss for a sender that holds no registry row and is not a known
+/// system arm must not read as delivered either: flooring it would print
+/// success while nobody, including the sender's own cursor file, can ever
+/// drain it back.
 #[test]
 fn ambiguous_offline_sender_handle_refuses_without_queuing() {
     let _guard = crate::claims::test_env_lock()
@@ -80,6 +84,25 @@ fn ambiguous_offline_sender_handle_refuses_without_queuing() {
     assert!(
         !dir.path().join("bus").join("messages.jsonl").exists(),
         "an ambiguous handle queues nothing"
+    );
+    let _agents = crate::claims::EnvVarGuard::set(
+        "FNO_AGENT_HOME",
+        dir.path().join("agents").to_str().unwrap(),
+    );
+    let orphan_code = route_ladder(
+        &reach(None, vec![], vec![]),
+        "fno/scarlett",
+        false,
+        None,
+        "ack",
+        None,
+        "m-1",
+        None,
+    );
+    assert_ne!(orphan_code, 0, "an orphaned sender handle refuses");
+    assert!(
+        !dir.path().join("bus").join("messages.jsonl").exists(),
+        "an orphaned sender handle queues nothing"
     );
 }
 
