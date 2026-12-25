@@ -326,7 +326,7 @@ fn plugin_skill_dir(
 
 /// The SKILL.md frontmatter fields decision 5 checks for, typed rather
 /// than read by string key off a generic map (docs/rust-style.md R1).
-#[derive(serde::Deserialize, Default)]
+#[derive(Debug, serde::Deserialize, Default)]
 struct SkillFrontmatter {
     hooks: Option<Value>,
     #[serde(rename = "allowed-tools")]
