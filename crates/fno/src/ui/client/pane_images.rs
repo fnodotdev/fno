@@ -329,7 +329,13 @@ fn cells_hash(frame: &Frame) -> u64 {
         (cell.c, cell.flags, cell.bg == Color::Default).hash(&mut h);
     }
     (frame.cursor_row, frame.cursor_col, frame.cursor_visible).hash(&mut h);
-    frame.images.len().hash(&mut h);
+    // A spot can change under unchanged text: a file written after it printed.
+    for s in &frame.images {
+        (
+            s.row, s.col, s.end_row, s.end_col, s.width, s.height, &s.key,
+        )
+            .hash(&mut h);
+    }
     h.finish()
 }
 
