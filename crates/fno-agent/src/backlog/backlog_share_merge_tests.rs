@@ -91,10 +91,11 @@ fn done_here_and_deferred_there_gives_one_of_the_two() {
 
 #[test]
 fn a_difference_only_in_worked_out_fields_is_not_sent_and_not_a_loss() {
-    let theirs = json!({"status": "in_review", "version": 7, "extras.children": ["b"]});
+    let theirs = json!({"status": "in_review", "version": 7, "extras.children": ["b"],
+                        NOTE_STAMP: "T2"});
     let (out, losses) = merge_node(
         json!({"status": "idea", "version": 5}),
-        json!({"status": "blocked", "version": 6, "extras.children": ["a"]}),
+        json!({"status": "blocked", "version": 6, "extras.children": ["a"], NOTE_STAMP: "T1"}),
         theirs.clone(),
     );
     assert_eq!(out, node_fields(&node(theirs)));
