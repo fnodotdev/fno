@@ -444,6 +444,55 @@ async fn status_client_exits_13_when_daemon_down() {
     std::fs::remove_dir_all(home.root()).ok();
 }
 
+/// Nobody reads the output of an unattended restart. A second one must leave a
+/// running one alone, and a failed one must show in `status`.
+#[test]
+fn an_unattended_restart_runs_alone_and_leaves_its_failure_in_status() {
+    let home = short_home();
+    home.ensure_root().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(CLIENT_BIN)
+            .args(args)
+            .envs(fno_agent::test_run::self_owner_env())
+            .env("FNO_AGENT_HOME", home.root())
+            .env("HOME", home.root())
+            .output()
+            .expect("client runs")
+    };
+    let hold = |path: PathBuf| {
+        let file = std::fs::File::create(path).expect("open the lock");
+        file.try_lock().expect("test takes the lock");
+        file
+    };
+    // A held daemon lock with no socket: down to every reader, and no start
+    // can succeed.
+    let _daemon = hold(home.supervisor_lock());
+
+    let running = hold(home.restart_lock());
+    let second = run(&["restart", "--if-down"]);
+    let err = String::from_utf8_lossy(&second.stderr);
+    assert_eq!(second.status.code(), Some(0), "{err}");
+    assert!(
+        !home.restart_note().exists(),
+        "it must not have begun: {err}"
+    );
+    drop(running);
+
+    let failed = run(&["restart", "--if-down"]);
+    assert_ne!(failed.status.code(), Some(0));
+    let status = run(&["status"]);
+    let err = String::from_utf8_lossy(&status.stderr);
+    assert!(err.contains("the daemon restart that began at"), "{err}");
+    assert!(err.contains("run `fno agent restart`"), "{err}");
+
+    let _running = hold(home.restart_lock());
+    let status = run(&["status"]);
+    let err = String::from_utf8_lossy(&status.stderr);
+    assert!(err.contains("the daemon restart that began at"), "{err}");
+    assert!(!err.contains("run `fno agent restart`"), "{err}");
+    std::fs::remove_dir_all(home.root()).ok();
+}
+
 /// The x-a879 repro (change 4): a real daemon restart over a real-shaped
 /// registry, never a constructed summary. The seeded home is a fresh /tmp
 /// tree; the live `~/.fno/agents` is never touched.

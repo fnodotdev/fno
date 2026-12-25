@@ -759,25 +759,67 @@ fn refuse_non_dir(path: &Path, stage: &str) -> Res<bool> {
     Ok(path.exists())
 }
 
+// 32 lowercase hex digits: the shape reclaim's codex_cache_quarantines lane
+// sweeps, so a quarantine a crash leaves behind is not kept forever.
+fn quarantine_path(home: &Path, marketplace: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let token = nanos ^ (u128::from(std::process::id()) << 96);
+    owned_dir(home).join(format!(".{marketplace}.{token:032x}"))
+}
+
 fn quarantine_cache(home: &Path, marketplace: &str) -> Res<Option<Quarantine>> {
     const STAGE: &str = "cache-quarantine";
     let cache = cache_dir(home, marketplace);
     if !refuse_non_dir(&cache, STAGE)? {
         return Ok(None);
     }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    // 32 lowercase hex digits: the shape reclaim's codex_cache_quarantines
-    // lane sweeps, so a quarantine a crash leaves behind is not kept forever.
-    let token = nanos ^ (u128::from(std::process::id()) << 96);
-    let quarantine = owned_dir(home).join(format!(".{marketplace}.{token:032x}"));
+    let quarantine = quarantine_path(home, marketplace);
     fs::rename(&cache, &quarantine).map_err(|e| ConvergeError::new(STAGE, e.to_string()))?;
     Ok(Some(Quarantine {
         original: cache,
         quarantine,
     }))
+}
+
+/// Same rollback copy as `quarantine_cache`, but the live folder stays where
+/// it is: a hook that fires mid-update still finds its file. Used only for
+/// the `fno` marketplace itself, whose own `codex plugin add` swaps the live
+/// folder in place (two renames); legacy marketplaces are being retired, so
+/// they keep the cheaper move.
+fn copy_quarantine_cache(home: &Path, marketplace: &str) -> Res<Option<Quarantine>> {
+    const STAGE: &str = "cache-quarantine-copy";
+    let cache = cache_dir(home, marketplace);
+    if !refuse_non_dir(&cache, STAGE)? {
+        return Ok(None);
+    }
+    let quarantine = quarantine_path(home, marketplace);
+    copy_dir_recursive(&cache, &quarantine)
+        .map_err(|e| ConvergeError::new(STAGE, e.to_string()))?;
+    Ok(Some(Quarantine {
+        original: cache,
+        quarantine,
+    }))
+}
+
+fn copy_dir_recursive(from: &Path, to: &Path) -> std::io::Result<()> {
+    let meta = fs::symlink_metadata(from)?;
+    if meta.file_type().is_symlink() {
+        let target = fs::read_link(from)?;
+        return std::os::unix::fs::symlink(target, to);
+    }
+    if meta.is_dir() {
+        fs::create_dir_all(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            copy_dir_recursive(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else {
+        fs::copy(from, to).map(|_| ())
+    }
 }
 
 fn restore_cache(item: &Quarantine) -> Res<()> {
@@ -1593,9 +1635,14 @@ pub fn converge(r: Runner, home: &Path, req: &Request) -> Result<Converged, Conv
             changed = true;
             restore_bytes(&receipt_path(home), None, "rollback-receipt-clear")?;
         }
-        let current = needs_install.then_some(MARKETPLACE);
-        for name in LEGACY_MARKETPLACES.into_iter().chain(current) {
+        for name in LEGACY_MARKETPLACES {
             if let Some(q) = quarantine_cache(home, name)? {
+                changed = true;
+                quarantines.push(q);
+            }
+        }
+        if needs_install {
+            if let Some(q) = copy_quarantine_cache(home, MARKETPLACE)? {
                 changed = true;
                 quarantines.push(q);
             }
@@ -1604,8 +1651,13 @@ pub fn converge(r: Runner, home: &Path, req: &Request) -> Result<Converged, Conv
         let mut removals = footnote_plugins.clone();
         removals.sort_by_key(|p| p.plugin_id == PLUGIN_ID);
         for plugin in removals {
-            let keep =
-                plugin.plugin_id == PLUGIN_ID && !(req.refresh || !selected_ok || !market_ok);
+            // When the marketplace source is already right, `codex plugin
+            // add` alone replaces an installed copy in place (two renames,
+            // measured), so skipping the remove here keeps the live folder
+            // continuously present through a refresh or a selected-plugin
+            // repair. Only a wrong marketplace source needs the plugin torn
+            // down with it.
+            let keep = plugin.plugin_id == PLUGIN_ID && market_ok;
             if keep {
                 continue;
             }

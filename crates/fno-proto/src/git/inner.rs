@@ -101,16 +101,29 @@ struct Entry {
 /// Whether the repository that `dir` is in lies in the tree of another one and
 /// is not part of it. A linked worktree can lie elsewhere, so the place of the
 /// git directory counts too, and `dir` can be a link, so its own place does. A
-/// `.git` in the home folder or above it is not a repository around them.
-pub(super) fn is_inner(dir: &Path, home: Option<&Path>) -> bool {
+/// `.git` in the home folder or above it is not a repository around them. In one
+/// of the `projects` the repository that is known there counts, beside the one
+/// that the files show.
+pub(super) fn is_inner(dir: &Path, home: Option<&Path>, projects: Vec<PathBuf>) -> bool {
     let Ok(real) = dir.canonicalize() else {
         return false;
     };
     let home = home.and_then(|home| home.canonicalize().ok());
+    // A project that is a linked worktree itself is known by its files only.
+    let projects = projects.into_iter().filter_map(|project| {
+        let git_dir = project.join(".git");
+        let is_own = git_dir.is_dir();
+        is_own.then_some((project.canonicalize().ok()?, git_dir))
+    });
+    let projects: Vec<_> = projects.collect();
     let around = |place: &Path| {
         let below = place.ancestors();
         let below = below.take_while(|folder| home.is_none() || folder.canonicalize().ok() != home);
-        below.filter_map(GitDirs::of).collect::<Vec<_>>()
+        let found = below.flat_map(|folder| {
+            let shown = GitDirs::of(folder).into_iter();
+            shown.chain(GitDirs::known(folder, &projects))
+        });
+        found.collect::<Vec<_>>()
     };
     let is_part_of_all = |own: &GitDirs, outer: &[GitDirs]| {
         let places = [&own.git_dir, &own.shared];
@@ -159,6 +172,22 @@ impl GitDirs {
             );
         }
         Self::at(git).or_else(|| Self::at(folder.to_path_buf()))
+    }
+
+    /// The project at `folder`, or the linked worktree of a project that git's
+    /// own list has there. The list has it under the folder's name. Under
+    /// another name it is not found, and the files alone answer.
+    fn known(folder: &Path, projects: &[(PathBuf, PathBuf)]) -> Option<Self> {
+        let folder = folder.canonicalize().ok()?;
+        projects.iter().find_map(|(project, git_dir)| {
+            if *project == folder {
+                return Some(Self::new(git_dir.clone(), git_dir.clone()));
+            }
+            let listed = git_dir.join("worktrees").join(folder.file_name()?);
+            let tree = listed.join(path_in(&std::fs::read(listed.join("gitdir")).ok()?));
+            let is_here = tree.parent()?.canonicalize().ok()? == folder;
+            is_here.then(|| Self::new(listed, git_dir.clone()))
+        })
     }
 
     /// The git directory `git_dir`, by what git always keeps in one. A folder
