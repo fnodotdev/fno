@@ -146,7 +146,7 @@ _own_git_dirs() {
 _own_git_known_dirs() {
     local project listed tree
     while IFS= read -r project; do
-        [[ "$project" == /* && -d "$project/.git" && ! -L "$project/.git" ]] || continue
+        [[ "$project" == /* && -d "$project/.git" ]] || continue
         if [[ "$project" -ef "$1" ]]; then
             _own_git_dirs_set "$project/.git" "$project/.git"
             return 0
