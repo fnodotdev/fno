@@ -30,7 +30,17 @@ impl Fixture {
         fixture.git(&["checkout", "-q", "main"]);
         fixture.commit("other/main.rs", "main moved\n");
         let remote = fixture.dir.path().join(format!("remotes/{REPO}.git"));
-        fixture.git(&["clone", "-q", "--bare", ".", remote.to_str().unwrap()]);
+        // GitHub sends commits alone when it is asked for them.
+        let filter = "uploadpack.allowFilter=true";
+        fixture.git(&[
+            "clone",
+            "-q",
+            "--bare",
+            "-c",
+            filter,
+            ".",
+            remote.to_str().unwrap(),
+        ]);
         fixture.git(&["checkout", "-q", "work"]);
         fixture.git(&["rebase", "-q", "main"]);
         fixture.head = fixture.git(&["rev-parse", "HEAD"]);
