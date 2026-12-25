@@ -26,6 +26,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// `fno/` prefix is what marks the row system in the read model.
 const ANNOUNCE_FROM: &str = "fno/prompt-parked";
 
+/// The withdrawal's own sender. Supersede matches on `to`+`subject` alone,
+/// never `from`, so a distinct sender draws from a separate hourly rate
+/// budget (`announce.rs`'s per-`from` limit) instead of competing with
+/// entry sends for the same one.
+const ANNOUNCE_FROM_WITHDRAW: &str = "fno/prompt-parked-clear";
+
 /// The lead's own check-in already carries the live row to the user; a
 /// worker with no part in the prompt never gets paged.
 const ANNOUNCE_SCOPE: &str = "leads";
@@ -384,7 +390,7 @@ pub(super) fn announce_transitions(data: &Map<String, Value>, previous_data: Opt
         let subject = format!("waiting on approval: {holder}");
         let body = format!("{holder} answered the prompt; the notice above is withdrawn.");
         if let Err(e) =
-            crate::announce::announce_scope(ANNOUNCE_FROM, ANNOUNCE_SCOPE, &subject, &body)
+            crate::announce::announce_scope(ANNOUNCE_FROM_WITHDRAW, ANNOUNCE_SCOPE, &subject, &body)
         {
             eprintln!("fno-agent lead-checkin: prompt-parked withdraw failed: {e}");
         }
