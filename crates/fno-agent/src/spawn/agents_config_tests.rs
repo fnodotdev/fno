@@ -677,6 +677,7 @@ fn automerge_floor_readers_are_main_checkout_only_from_a_worktree() {
     ) else {
         return;
     };
+    std::fs::create_dir_all(linked.join(".fno")).unwrap();
     std::fs::write(
         linked.join(".fno/config.toml"),
         "[review]\nposture = \"tests_pass\"\noptional_apps = [\"extra-bot\"]\n",
