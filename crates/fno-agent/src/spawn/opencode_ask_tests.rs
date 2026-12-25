@@ -76,31 +76,37 @@ fn existing_opencode_row_refuses_by_registry_lookup_alone() {
 }
 
 #[test]
-fn argv_routes_footnote_slash_command_as_plain_message() {
-    // `build_opencode_argv` itself has no `--command` flag to reach for: a
-    // raw `/fno:command args` rides as one plain positional argv element.
-    // In real dispatch, `dispatch_opencode_once` expands a `/fno:` seed into
-    // prose (`expand_command_seed`) before this builder ever sees it, so
-    // this exercises the builder's own slash-passthrough behavior directly -
-    // the same shape a non-namespaced slash command still takes in
-    // production, and the only shape the untaken `OpencodeProvider` trait
-    // path (provider.rs) ever takes.
+fn argv_routes_footnote_slash_command_via_command_flag() {
+    // A rendered `/fno:command` rides `--command` so opencode expands the plugin
+    // command instead of running it as prose (/ codex P1). A
+    // LEADING-DASH args tail rides as separate WORDS behind a `--`
+    // separator (a single "--no-merge x" element would read as an unknown
+    // flag to the CLI's argv parser, round 7); any other args keep
+    // the one-positional shape (round 11).
     assert_eq!(
         build_opencode_argv("/fno:target --no-merge x-aaaa", None, &[]),
         vec![
             "opencode",
             "run",
             "--dangerously-skip-permissions",
-            "/fno:target --no-merge x-aaaa"
+            "--command",
+            "fno:target",
+            "--",
+            "--no-merge",
+            "x-aaaa"
         ]
     );
+    // No leading dash: no separator, one positional - multiword free-text
+    // args reach the command exactly as before the separator existed.
     assert_eq!(
         build_opencode_argv("/fno:blueprint my multi word idea", None, &[]),
         vec![
             "opencode",
             "run",
             "--dangerously-skip-permissions",
-            "/fno:blueprint my multi word idea"
+            "--command",
+            "fno:blueprint",
+            "my multi word idea"
         ]
     );
 }
@@ -133,12 +139,11 @@ const OPENCODE_RUN_FLAGS: &[&str] = &[
     "--server",
 ];
 
-// A `/fno:` seed never reaches `build_opencode_argv` as literal slash text in
-// production (`expand_command_seed` turns it into prose first; see the prior
-// test's comment), but the pure function stays pinned to the real `opencode
-// run` flag set anyway: it is the shape a non-namespaced slash command still
-// takes in production, and the only shape the untaken `OpencodeProvider`
-// trait path emits.
+// Exercises the real production pipeline, `expand_command_seed` then
+// `build_opencode_argv` - a raw `/fno:` seed never reaches the argv builder
+// as literal slash text in production, `expand_command_seed` turns it into
+// prose first, so pinning the builder alone would guard a shape that can
+// never occur.
 #[test]
 fn headless_argv_only_uses_flags_opencode_run_accepts() {
     for message in [
@@ -147,7 +152,8 @@ fn headless_argv_only_uses_flags_opencode_run_accepts() {
         "/fno:blueprint my multi word idea",
         "/fno:ship",
     ] {
-        let argv = build_opencode_argv(message, Some("zai-coding-plan/glm-5.3-flash"), &[]);
+        let prompt = expand_command_seed(message);
+        let argv = build_opencode_argv(&prompt, Some("zai-coding-plan/glm-5.3-flash"), &[]);
         for token in argv.iter().skip(3) {
             if token != "--" && token.starts_with('-') {
                 assert!(

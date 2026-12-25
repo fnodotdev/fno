@@ -328,10 +328,11 @@ pub(crate) const BLANK_SLATE_ENV: [(&str, &str); 2] = [
 /// reaches this builder already expanded into prose by
 /// `dispatch_opencode_once` (opencode never expands one itself on 2.x -
 /// live-probed, neither a bare `run` positional nor the plain `/prompt`
-/// route does, and 2.x `run` dropped `--command` outright), so this stays
-/// the one argv path for every message. The trailing argv here is built by
-/// `opencode_run_tail`, which still keeps a slash-shaped message (a
-/// non-namespaced one, never expanded) on its own one-positional form.
+/// route does, and 2.x `run` dropped `--command` outright). The trailing
+/// argv here is still built by `opencode_run_tail`, unchanged: a
+/// non-namespaced slash message (opencode's own, or any other), never
+/// expanded by this fix, still rides `opencode_run_tail`'s own
+/// `--command`-flag shape, exactly as it did before this node.
 fn build_opencode_argv(prompt: &str, model: Option<&str>, harness_args: &[String]) -> Vec<String> {
     let mut argv = vec![
         "opencode".to_string(),

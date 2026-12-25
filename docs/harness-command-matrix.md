@@ -325,7 +325,7 @@ This table shows how autonomous dispatch renders a footnote `/command` for each 
 | Harness | Rendered invocation | Notes |
 |---|---|---|
 | claude, agy | `/command ...` | Native slash command (verbatim). |
-| opencode | `/fno:command ...` | Global command-file namespace. The install writes `fno:<command>.md` files into `~/.config/opencode/command/`. `run` has no `--command` flag on 2.x, and cannot expand one any other way. 2.x headless dispatch expands the command client-side into the installed file's own prose. It then sends that prose through `run` unchanged. |
+| opencode | `/fno:command ...` | Global command-file namespace. The install writes `fno:<command>.md` files into `~/.config/opencode/commands/`. `run` has no `--command` flag on 2.x, and cannot expand one any other way. 2.x headless dispatch expands the command client-side into the installed file's own prose. It then sends that prose through `run` unchanged. |
 | codex | `$fno:command ...` | `codex exec` expands the plugin skill. |
 | gemini | **refused** | Deprecated; the dispatch lane is a loud error naming its successor (agy). No prose build brief is generated. |
 
