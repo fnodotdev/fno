@@ -160,7 +160,7 @@ pub enum ViewKind {
     OrgOverview,
     OrgGraph,
     OrgHealth,
-    /// The org view's first seat page, its FEED page or its SYSTEM page.
+    /// The org view's first seat page, its WORK page or its SYSTEM page.
     OrgSeat,
     OrgWork,
     OrgSystem,

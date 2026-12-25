@@ -1,5 +1,6 @@
 //! The org view's pages: a seat, WORK (the questions to the user, the plans
-//! in flight and the ready nodes) and SYSTEM's machine table. A field with no reading names its basis.
+//! in flight and the ready nodes) and SYSTEM's machine table. A field with
+//! no reading names its basis.
 
 use super::org_seats::{Fleet, Lead, Machine, Seat};
 use super::org_tabs::{
