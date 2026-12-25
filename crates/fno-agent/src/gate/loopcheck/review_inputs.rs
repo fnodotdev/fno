@@ -208,6 +208,10 @@ pub(crate) fn resolve_review_inputs(
                             "review.carry_interdiff_lines",
                             local.carry_interdiff_lines.is_some(),
                         ),
+                        (
+                            "review.github_approval_satisfies",
+                            local.github_approval_satisfies.is_some(),
+                        ),
                     ];
                     for (key, set) in ignored {
                         if *set {
@@ -288,6 +292,9 @@ pub(crate) fn resolve_review_inputs(
             }
             if scope.carry_interdiff_lines.is_some() {
                 merged.carry_interdiff_lines = scope.carry_interdiff_lines;
+            }
+            if scope.github_approval_satisfies.is_some() {
+                merged.github_approval_satisfies = scope.github_approval_satisfies;
             }
         }
         merged

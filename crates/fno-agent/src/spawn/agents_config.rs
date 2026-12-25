@@ -1346,12 +1346,54 @@ pub fn auto_merge_enabled(cwd: &Path) -> bool {
 }
 
 fn merge_disposition(cwd: &Path) -> crate::autonomy_policy::Disposition {
-    crate::autonomy_policy::resolve(cwd).disposition(crate::autonomy_policy::Action::Merge)
+    crate::autonomy_policy::resolve_for_merge(cwd)
+        .disposition(crate::autonomy_policy::Action::Merge)
+}
+
+/// Main-checkout-and-global-only candidates for the merge-deciding
+/// `auto_merge`/`dispatch` readers below: this family's veto-on-unreadable
+/// semantics (a present malformed file blocks rather than falls through,
+/// unlike `resolve_main_checkout_only`'s plain extractor) keeps the original
+/// per-candidate loop, just over this narrower scope.
+fn main_checkout_veto_scope(cwd: &Path) -> Vec<PathBuf> {
+    let mut out = vec![crate::paths::main_checkout_config_path(cwd)];
+    if let Some(g) = global_config_path() {
+        out.push(g);
+    }
+    out
+}
+
+/// Warn once, on stderr, when `cwd`'s own file sets `key` but a real main
+/// checkout exists and decides it instead.
+fn warn_if_cwd_sets_ignored_leaf<T>(
+    cwd: &Path,
+    key: &str,
+    extract: impl Fn(&toml::Table) -> Option<T>,
+) {
+    let cwd_local_path = cwd.join(".fno/config.toml");
+    let scope_path = crate::paths::main_checkout_config_path(cwd);
+    if crate::paths::resolve_loose(&scope_path) == crate::paths::resolve_loose(&cwd_local_path) {
+        return;
+    }
+    let Ok(content) = std::fs::read_to_string(&cwd_local_path) else {
+        return;
+    };
+    let Some(table) = parse_config(&content) else {
+        return;
+    };
+    if extract(&table).is_some() {
+        crate::paths::warn_main_checkout_only_once(key, &cwd_local_path, &scope_path);
+    }
 }
 
 /// The standing `auto_merge.enabled` value; `None` when no config sets it.
+/// Main-checkout-only, like the posture floor below: a worktree's own file
+/// may never move this, stricter or not.
 fn auto_merge_configured(cwd: &Path) -> Option<bool> {
-    for path in config_candidates(cwd) {
+    warn_if_cwd_sets_ignored_leaf(cwd, "auto_merge.enabled", |t| {
+        t.get("auto_merge")?.as_table()?.get("enabled").cloned()
+    });
+    for path in main_checkout_veto_scope(cwd) {
         let content = match std::fs::read_to_string(&path) {
             Ok(content) => content,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -1390,9 +1432,17 @@ pub fn auto_merge_grant_dispatches(cwd: &Path) -> bool {
     crate::autonomy_policy::merge_value(merge_disposition(cwd), auto_merge_grant_configured(cwd))
 }
 
-/// The standing dispatch grant; `None` when no config sets it.
+/// The standing dispatch grant; `None` when no config sets it. Main-checkout-
+/// only, same as `auto_merge_configured` above: a worktree's own file may
+/// never move this, in either its canonical or legacy spelling.
 fn auto_merge_grant_configured(cwd: &Path) -> Option<bool> {
-    for path in config_candidates(cwd) {
+    warn_if_cwd_sets_ignored_leaf(cwd, "auto_merge.grant", |t| {
+        t.get("auto_merge")?.as_table()?.get("grant").cloned()
+    });
+    warn_if_cwd_sets_ignored_leaf(cwd, "dispatch.auto_merge", |t| {
+        t.get("dispatch")?.as_table()?.get("auto_merge").cloned()
+    });
+    for path in main_checkout_veto_scope(cwd) {
         let content = match std::fs::read_to_string(&path) {
             Ok(content) => content,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -1566,7 +1616,8 @@ const BUILTIN_DOCS_TREE_PAINT_PATHS: &[&str] = &["fno-sh-docs/**"];
 /// built-in paint list, so every machine reads the same list for footnote's
 /// own PRs and a local config cannot change what holds. Any other project
 /// reads its configured list, where an explicit empty list disarms the gate,
-/// and stays disarmed until it names its paint surface here.
+/// and stays disarmed until it names its paint surface here. The configured
+/// list is main-checkout-only: a worktree's own file may never move it.
 pub fn visual_paint_paths(cwd: &Path) -> Vec<String> {
     let root = crate::paths::canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
     if root.join(BUILTIN_VISUAL_PAINT_ANCHOR).is_dir() {
@@ -1575,7 +1626,7 @@ pub fn visual_paint_paths(cwd: &Path) -> Vec<String> {
             .map(|p| (*p).to_string())
             .collect();
     }
-    let configured = resolve(cwd, |t| {
+    let configured = resolve_main_checkout_only(cwd, "merge.visual_paint_paths", |t| {
         t.get("merge")?
             .as_table()?
             .get("visual_paint_paths")
@@ -1648,8 +1699,10 @@ pub fn auto_merge_strategy(cwd: &Path) -> String {
 /// The healer (`fno-agent pr-heal --all --apply`) is the actor that runs the
 /// stale remedy (`fno do pr push` on a conflicting PR or the merge-slot
 /// holder), so arming the check no longer holds a merge no one unblocks.
+/// Main-checkout-only: this decides whether a merge runs, so a worktree's own
+/// file may never move it.
 pub fn auto_merge_require_fresh_ci(cwd: &Path) -> bool {
-    resolve(cwd, |t| {
+    resolve_main_checkout_only(cwd, "auto_merge.require_fresh_ci", |t| {
         t.get("auto_merge")?
             .as_table()?
             .get("require_fresh_ci")?
@@ -1661,9 +1714,9 @@ pub fn auto_merge_require_fresh_ci(cwd: &Path) -> bool {
 /// Resolve `[auto_merge] require_checks_pass` (default ON). The native merge
 /// flow gates its flake-recovery probe on this switch; a malformed or absent
 /// value falls back to the safe default so a config typo cannot merge on a
-/// red run.
+/// red run. Main-checkout-only, same reason as `require_fresh_ci` above.
 pub fn auto_merge_require_checks_pass(cwd: &Path) -> bool {
-    resolve(cwd, |t| {
+    resolve_main_checkout_only(cwd, "auto_merge.require_checks_pass", |t| {
         t.get("auto_merge")?
             .as_table()?
             .get("require_checks_pass")?
@@ -1676,8 +1729,9 @@ pub fn auto_merge_require_checks_pass(cwd: &Path) -> bool {
 /// legal value is `verify_only`, which the verify command's remediation arm
 /// refuses on; anything else coerces to `attempt`, exactly the Python
 /// validator's stance - a config error never grants a merge attempt.
+/// Main-checkout-only, same reason as `require_fresh_ci` above.
 pub fn auto_merge_remediation(cwd: &Path) -> String {
-    resolve(cwd, |t| {
+    resolve_main_checkout_only(cwd, "auto_merge.remediation", |t| {
         t.get("auto_merge")?
             .as_table()?
             .get("remediation")?

@@ -475,7 +475,9 @@ pub(crate) fn rebase_equivalent_evidence(
 /// failure this policy exists to remove is a gate no one can satisfy
 /// stopping a green commit from reaching CI, so an unreadable or malformed
 /// config means not-required, never a refusal. `$FNO_CONFIG` pins an
-/// explicit file and is read directly.
+/// explicit file and is read directly. A preflight obligation decides whether
+/// a merge may proceed unasked, so beyond the pin the project-level read is
+/// main-checkout-only: a worktree's own file may never move it.
 fn preflight_required_by_config(cwd: &Path) -> bool {
     let read_required = |path: &Path| -> Option<bool> {
         let content = std::fs::read_to_string(path).ok()?;
@@ -489,9 +491,20 @@ fn preflight_required_by_config(cwd: &Path) -> bool {
             return read_required(Path::new(&pin)).unwrap_or(false);
         }
     }
+    let cwd_local_path = cwd.join(".fno/config.toml");
+    let scope_path = crate::paths::main_checkout_config_path(cwd);
+    if crate::paths::resolve_loose(&scope_path) != crate::paths::resolve_loose(&cwd_local_path)
+        && read_required(&cwd_local_path).is_some()
+    {
+        crate::paths::warn_main_checkout_only_once(
+            "preflight.required",
+            &cwd_local_path,
+            &scope_path,
+        );
+    }
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     let global = read_required(&PathBuf::from(home).join(".fno/config.toml"));
-    let local = read_required(&cwd.join(".fno/config.toml"));
+    let local = read_required(&scope_path);
     local.or(global).unwrap_or(false)
 }
 

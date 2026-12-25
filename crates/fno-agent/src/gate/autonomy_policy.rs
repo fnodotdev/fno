@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use crate::agents_config::{config_candidates, parse_config};
+use crate::agents_config::{config_candidates, global_config_path, parse_config};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -131,6 +131,68 @@ pub fn resolve(cwd: &Path) -> Policy {
     }
 }
 
+/// `resolve`, but scoped to the main checkout's file
+/// (`crate::paths::main_checkout_config_path`) then the global one, for the
+/// merge disposition only: `autonomy.mode`/`autonomy.allow` decide whether a
+/// merge may run unasked, so a worktree's own file may never move them, same
+/// as every other merge-deciding leaf. The restart and law dispositions keep
+/// reading the worktree-first `resolve` above - only the merge action moved.
+pub fn resolve_for_merge(cwd: &Path) -> Policy {
+    let cwd_local_path = cwd.join(".fno/config.toml");
+    let scope_path = crate::paths::main_checkout_config_path(cwd);
+    if crate::paths::resolve_loose(&scope_path) != crate::paths::resolve_loose(&cwd_local_path) {
+        if let Ok(content) = std::fs::read_to_string(&cwd_local_path) {
+            if let Some(table) = parse_config(&content) {
+                if let Some(block) = table.get("autonomy").and_then(toml::Value::as_table) {
+                    if block.get("mode").is_some() {
+                        crate::paths::warn_main_checkout_only_once(
+                            "autonomy.mode",
+                            &cwd_local_path,
+                            &scope_path,
+                        );
+                    }
+                    if block.get("allow").is_some() {
+                        crate::paths::warn_main_checkout_only_once(
+                            "autonomy.allow",
+                            &cwd_local_path,
+                            &scope_path,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let mut mode = None;
+    let mut allow = None;
+    for path in std::iter::once(scope_path).chain(global_config_path()) {
+        let content = match std::fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return fail_closed(path.display().to_string()),
+        };
+        let Some(table) = parse_config(&content) else {
+            return fail_closed(path.display().to_string());
+        };
+        let Some(block) = table.get("autonomy").and_then(toml::Value::as_table) else {
+            continue;
+        };
+        if mode.is_none() {
+            if let Some(leaf) = block.get("mode") {
+                mode = Some((parse_mode(leaf), path.display().to_string()));
+            }
+        }
+        if allow.is_none() {
+            allow = block.get("allow").map(parse_allow);
+        }
+    }
+    let (mode, source) = mode.unwrap_or((Mode::Balanced, "default".to_string()));
+    Policy {
+        mode,
+        allow: allow.unwrap_or_default(),
+        source,
+    }
+}
+
 fn parse_mode(leaf: &toml::Value) -> Mode {
     match leaf.as_str().map(str::trim) {
         Some("balanced") => Mode::Balanced,
@@ -183,7 +245,11 @@ pub fn status_json(cwd: &Path) -> Value {
         "allow": policy.allow.iter().map(|a| a.word()).collect::<Vec<_>>(),
         "source": policy.source,
         "restart": word(Action::Restart),
-        "merge": word(Action::Merge),
+        // Merge reads its own, main-checkout-only resolve: `auto_merge_enabled`
+        // below resolves through `resolve_for_merge`, and this field must agree
+        // with the authority it reports on, not with the worktree-first
+        // `policy` above.
+        "merge": resolve_for_merge(cwd).disposition(Action::Merge).word(),
         "law": word(Action::Law),
         "merge_enabled": crate::agents_config::auto_merge_enabled(cwd),
     })

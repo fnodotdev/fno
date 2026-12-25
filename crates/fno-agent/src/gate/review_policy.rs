@@ -252,14 +252,46 @@ pub(crate) fn available_provider_kinds(cwd: &Path, now: f64) -> Vec<String> {
     head
 }
 
+/// Warn once when `cwd`'s own file sets `review.cross_model.enabled` but a
+/// real main checkout exists and decides it instead.
+fn warn_if_cwd_cross_model_ignored(cwd: &Path) {
+    let cwd_local_path = cwd.join(".fno/config.toml");
+    let scope_path = crate::paths::main_checkout_config_path(cwd);
+    if crate::paths::resolve_loose(&scope_path) == crate::paths::resolve_loose(&cwd_local_path) {
+        return;
+    }
+    let Ok(content) = std::fs::read_to_string(&cwd_local_path) else {
+        return;
+    };
+    let Ok(table) = content.parse::<toml::Table>() else {
+        return;
+    };
+    let leaf = table
+        .get("review")
+        .and_then(|v| v.get("cross_model"))
+        .and_then(|v| v.get("enabled"));
+    if leaf.is_some() {
+        crate::paths::warn_main_checkout_only_once(
+            "review.cross_model.enabled",
+            &cwd_local_path,
+            &scope_path,
+        );
+    }
+}
+
 /// `config.review.cross_model.enabled` through a STRICT layered read: every
 /// readable layer must parse (one that fails answers `true`, exactly where
 /// Python's whole-load settings refusal fails open), then the first layer
 /// defining the leaf wins, a non-bool leaf fails open, and no definition
-/// anywhere is `false`.
+/// anywhere is `false`. Main-checkout-only: this decides whether a cross-model
+/// review may stand in for a merge's review obligation, so a worktree's own
+/// file may never move it.
 fn cross_model_enabled(cwd: &Path) -> bool {
+    warn_if_cwd_cross_model_ignored(cwd);
     let mut parsed: Vec<toml::Table> = Vec::new();
-    for path in crate::agents_config::config_candidates(cwd) {
+    let scope_path = crate::paths::main_checkout_config_path(cwd);
+    let candidates = std::iter::once(scope_path).chain(crate::agents_config::global_config_path());
+    for path in candidates {
         let Ok(content) = std::fs::read_to_string(&path) else {
             continue;
         };
@@ -579,3 +611,7 @@ fn parse_kinds_args(args: &[String]) -> Result<(), String> {
         Some(arg) => Err(format!("unexpected argument: {arg}")),
     }
 }
+
+#[cfg(test)]
+#[path = "review_policy_tests.rs"]
+mod tests;
