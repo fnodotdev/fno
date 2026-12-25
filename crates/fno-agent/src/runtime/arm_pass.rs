@@ -273,9 +273,13 @@ fn ceiling(name: &str, interval: Duration) -> Option<Duration> {
         // These carry questions and answers to and from the user.
         "attention_arm" | "question_stamp" | "question_probe" | "question_judge"
         | "question_sweep" => MINUTE,
-        // The idle alarm fires at two hours, and finished sessions hold their
-        // memory until they retire.
-        "pr_idle" | "retirement_sweep" => 120 * MINUTE,
+        // The idle alarm fires at two hours.
+        "pr_idle" => 120 * MINUTE,
+        // A finished session's row waits here. The gc stage's own launch
+        // count is cut (prefetch_open_pr_reads batches by repo identity,
+        // not by the raw cwd every worktree already differs on), so a
+        // pass every 600s fits the 0.40-core target.
+        "retirement_sweep" => 10 * MINUTE,
         // The low-disk check and the hourly build cap run in this pass.
         "worktree_sweep" => 120 * MINUTE,
         "park_sweep" => 30 * MINUTE,
@@ -614,7 +618,7 @@ mod tests {
             ("question_stamp", 1, 60),
             ("question_judge", 3_600, 3_600),
             ("pr_idle", 900, 7_200),
-            ("retirement_sweep", 300, 7_200),
+            ("retirement_sweep", 300, 600),
             ("worktree_sweep", 600, 7_200),
             ("park_sweep", 600, 1_800),
             ("machine_watch", 300, 900),

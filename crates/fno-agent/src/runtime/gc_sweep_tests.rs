@@ -485,3 +485,37 @@ fn state_reap_has_failures_reads_the_claim_tmp_family() {
         "a claim_tmp delete failure marks the sweep failed"
     );
 }
+
+/// Two linked worktrees of one repo share the same `.git` common dir, so
+/// `repo_identity` reads the same value for both - the whole point of
+/// keying the open-PR batch by this instead of by the raw cwd, which a
+/// worktree fleet almost never shares. Two unrelated repos never collide:
+/// each resolves to its own `.git`.
+#[test]
+fn repo_identity_matches_across_worktrees_and_differs_across_repos() {
+    let tmp = tempfile::tempdir().unwrap();
+    let main_git = tmp.path().join("main").join(".git");
+    std::fs::create_dir_all(&main_git).unwrap();
+
+    let wt_admin = main_git.join("worktrees").join("wt1");
+    std::fs::create_dir_all(&wt_admin).unwrap();
+    std::fs::write(wt_admin.join("commondir"), "../..\n").unwrap();
+
+    let wt_root = tmp.path().join("wt1");
+    std::fs::create_dir_all(&wt_root).unwrap();
+    std::fs::write(
+        wt_root.join(".git"),
+        format!("gitdir: {}\n", wt_admin.display()),
+    )
+    .unwrap();
+
+    let main_identity = repo_identity(tmp.path().join("main").to_str().unwrap());
+    let wt_identity = repo_identity(wt_root.to_str().unwrap());
+    assert!(main_identity.is_some());
+    assert_eq!(main_identity, wt_identity);
+
+    std::fs::create_dir_all(tmp.path().join("repo-b").join(".git")).unwrap();
+    let other_identity = repo_identity(tmp.path().join("repo-b").to_str().unwrap());
+    assert!(other_identity.is_some());
+    assert_ne!(main_identity, other_identity);
+}
