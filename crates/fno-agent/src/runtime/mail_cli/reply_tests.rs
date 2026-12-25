@@ -50,11 +50,7 @@ fn reach(hit: Option<&str>, ambiguous: Vec<String>, degraded: Vec<&'static str>)
 }
 
 /// A discovery miss must not turn a known store ambiguity into durable
-/// mail: nothing is queued, and the refusal names the candidate set. A
-/// clean miss for a sender shaped like neither a registry row nor any
-/// system arm must not read as delivered either: flooring it would print
-/// success while nobody, including the sender's own cursor file, can ever
-/// drain it back.
+/// mail: nothing is queued, and the refusal names the candidate set.
 #[test]
 fn ambiguous_offline_sender_handle_refuses_without_queuing() {
     let _guard = crate::claims::test_env_lock()
@@ -84,33 +80,6 @@ fn ambiguous_offline_sender_handle_refuses_without_queuing() {
     assert!(
         !dir.path().join("bus").join("messages.jsonl").exists(),
         "an ambiguous handle queues nothing"
-    );
-    let _agents = crate::claims::EnvVarGuard::set(
-        "FNO_AGENT_HOME",
-        dir.path().join("agents").to_str().unwrap(),
-    );
-    let orphan_code = route_ladder(
-        &reach(None, vec![], vec![]),
-        "orphan-worker",
-        false,
-        None,
-        "ack",
-        None,
-        "m-1",
-        None,
-    );
-    assert_ne!(orphan_code, 0, "an orphaned sender handle refuses");
-    assert!(
-        !dir.path().join("bus").join("messages.jsonl").exists(),
-        "an orphaned sender handle queues nothing"
-    );
-    assert!(
-        !crate::mail_cli::send::resolve::has_a_plausible_home("orphan-worker"),
-        "a name shaped like neither a row nor a system arm has no home"
-    );
-    assert!(
-        crate::mail_cli::send::resolve::has_a_plausible_home("fno/quiet-recovery"),
-        "a real daemon arm not in SYSTEM_ARMS still reads as having a home"
     );
 }
 

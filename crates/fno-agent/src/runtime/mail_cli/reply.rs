@@ -699,18 +699,6 @@ fn route_ladder(
             "Invalid value: retired sender handle '{target}' cannot be resolved uniquely"
         ));
     }
-    if !crate::mail_cli::send::resolve::has_a_plausible_home(target) {
-        // No registry row, live or stale, and nothing shaped like a daemon
-        // arm answers for this handle: flooring it would print success
-        // while nobody can ever drain it back (a name shaped like a system
-        // arm is refused outright as a `fno mail unread` cursor). Say so
-        // instead of inventing an address that reaches nobody.
-        eprintln!(
-            "error: sender handle '{target}' holds no registry row and no daemon arm \
-             answers for it; nobody received this reply."
-        );
-        return 16;
-    }
     // AC1-FR: the original sender is no longer live -> durable floor
     // addressed to their canonical handle, still drainable.
     floor_to(target, body_text, from_project, to_msg, origin)

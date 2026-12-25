@@ -664,26 +664,16 @@ fn has_a_registry_row(name: &str) -> bool {
 /// Whether `name` already has a durable address of its own, read strictly:
 /// a registry row, or an arm the daemon table actually names. Dozens of
 /// real daemon arms (`fno/quiet-recovery` among them) are never added to
-/// that table, so this strict read is for deciding whether a FRESH
+/// that table, so this strict read is only for deciding whether a FRESH
 /// `--from-name` typed by a live agent session should be trusted verbatim
 /// - a narrow, low-stakes call, since a real daemon arm never runs inside
-/// an agent session to begin with. It must never gate whether an EXISTING
-/// stored sender gets a reply floored: see `has_a_plausible_home` for
-/// that, permissive by the same `fno/` shape `is_system_sender` reads.
+/// an agent session to begin with. It must never gate an EXISTING stored
+/// sender's reply floor: that floor already reports a durable-but-
+/// unconfirmed landing (`crate::mail_receipt::NOT_LANDED_EXIT`) through the
+/// existing landing check, for a registered name and an orphan alike.
 /// `pub(crate)`: `reply_session_for`'s send-side fallback reads it.
 pub(crate) fn has_a_registered_home(name: &str) -> bool {
     crate::system_sender::is_known_system_arm(name) || has_a_registry_row(name)
-}
-
-/// Whether `name` could plausibly already have a reader: any registry row,
-/// or anything shaped like a system sender at all (the permissive `fno/`
-/// prefix `is_system_sender` reads, not the small, incomplete `SYSTEM_ARMS`
-/// table). Reading an EXISTING stored sender needs this permissive form:
-/// refusing to floor a reply to a real-but-untabled daemon arm would be a
-/// regression the strict table can't see coming. `pub(crate)`: the reply
-/// leaf's ladder reads it.
-pub(crate) fn has_a_plausible_home(name: &str) -> bool {
-    crate::system_sender::is_system_sender(name) || has_a_registry_row(name)
 }
 
 /// The pure core of [`reply_session_for`], parameterized on the
