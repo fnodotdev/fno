@@ -1182,7 +1182,7 @@ pub(crate) fn authoritative_sync_rebased(
     before: &[Value],
     after: &[Value],
     changed: &[String],
-    snapshot_rows: &std::collections::BTreeMap<String, i64>,
+    snapshot_rows: &std::collections::BTreeMap<String, nodes::RowMark>,
     snapshot_digest: &str,
     scope: Option<&write_scope::WriteScope>,
 ) -> Result<Option<String>, StoreDbError> {
@@ -1198,7 +1198,7 @@ pub(crate) fn authoritative_sync_rebased(
         Some(_) => snapshot_rows.keys().map(String::as_str).collect(),
         None => ids.clone(),
     };
-    let stored = nodes::versions(&transaction, Some(&held))?;
+    let stored = nodes::marks(&transaction, Some(&held))?;
     if held
         .iter()
         .any(|id| stored.get(*id) != snapshot_rows.get(*id))
@@ -2210,7 +2210,7 @@ pub(crate) fn read_entries_where_defaulted_no_overlay(
 /// keeps all four describing the same store state.
 pub(crate) struct SnapshotRead {
     pub(crate) version: String,
-    pub(crate) row_versions: std::collections::BTreeMap<String, i64>,
+    pub(crate) row_versions: std::collections::BTreeMap<String, nodes::RowMark>,
     pub(crate) raw: Vec<Value>,
     pub(crate) rows: Vec<Value>,
 }
@@ -2219,7 +2219,7 @@ pub(crate) fn read_snapshot_rows(graph: &Path) -> Result<SnapshotRead, StoreDbEr
     let connection = read_connection(graph)?;
     let transaction = connection.unchecked_transaction()?;
     let version = meta(&transaction, "version")?.ok_or("SQLite graph has no version")?;
-    let row_versions = nodes::versions(&transaction, None)?;
+    let row_versions = nodes::marks(&transaction, None)?;
     let query = RowQuery::default();
     let raw = query_rows(&transaction, &query, None, true)?;
     let rows = query_rows(&transaction, &query, Some(false), true)?;
@@ -2597,6 +2597,14 @@ pub fn row_versions(
 ) -> Result<std::collections::BTreeMap<String, i64>, StoreDbError> {
     let connection = read_connection(graph)?;
     nodes::versions(&connection, ids)
+}
+
+/// Each row's write count and last write time, for a writer that publishes over
+/// the rows it reads next.
+pub(crate) fn row_marks(
+    graph: &Path,
+) -> Result<std::collections::BTreeMap<String, nodes::RowMark>, StoreDbError> {
+    nodes::marks(&read_connection(graph)?, None)
 }
 
 pub fn version(graph: &Path) -> Result<String, StoreDbError> {
@@ -3144,6 +3152,41 @@ mod tests {
         );
         let row = stored_one(&graph);
         assert_eq!(row.pointer("/title"), Some(&"Renamed".into()));
+    }
+
+    /// A sync can put a peer's row in place with the write count the local row
+    /// had. The write time tells the two apart, so the writer plans again.
+    #[test]
+    fn a_peers_row_with_the_same_count_is_not_written_over() {
+        const NODES: &str = "nodes";
+        let (_dir, graph) = seeded_sqlite_fixture();
+        let mut turns = 0;
+        let mut peer_lands = |_: &[Value]| {
+            turns += 1;
+            if turns == 1 {
+                let connection = open(&graph).unwrap();
+                let sql = format!(
+                    "UPDATE {NODES} SET title = 'Peer', updated_at = '2030-01-01T00:00:00Z'
+                     WHERE id = 'ab-one'"
+                );
+                let counts = nodes::versions(&connection, None).unwrap();
+                connection.execute(&sql, []).unwrap();
+                assert_eq!(nodes::versions(&connection, None).unwrap(), counts);
+                stamp_meta(&connection, "version", "sqlite:share-test").unwrap();
+            }
+            Ok(())
+        };
+        let wait = Duration::from_secs(10);
+        let landed =
+            crate::graph_store::mutate_rows(&graph, wait, None, Some(&mut peer_lands), |rows| {
+                edit_one(rows, "priority", serde_json::json!("p1"));
+                Ok(true)
+            });
+        assert!(landed.unwrap().is_some());
+        assert_eq!(turns, 2, "the first plan was not made on the peer's row");
+        let row = stored_one(&graph);
+        assert_eq!(row.pointer("/title"), Some(&"Peer".into()));
+        assert_eq!(row.pointer("/priority"), Some(&"p1".into()));
     }
 
     /// A node row put back from an older copy no longer names the lists its

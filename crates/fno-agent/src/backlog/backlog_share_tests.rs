@@ -682,3 +682,67 @@ fn the_stale_row_guard_text_names_the_row_instead_of_the_check() {
     assert!(message.contains("pull_requests"), "{message}");
     assert!(!message.contains(CAS_GUARD), "{message}");
 }
+
+/// Another writer holds the primary's lock. The batch was not judged, so each
+/// change stays queued with its writer and lands when the lock is free.
+#[test]
+fn a_busy_primary_keeps_every_queued_change() {
+    let primary = test_primary::start();
+    let m = machine();
+    on(&primary, &m);
+    seed(&m.graph).unwrap();
+    add_node(&m, "x-1", "first");
+    flush(&m.graph).unwrap();
+    TEST_SESSION.with(|s| *s.borrow_mut() = Some("s-writer".to_string()));
+    retitle(&m, "x-1", "changed");
+    add_node(&m, "x-2", "second");
+    TEST_SESSION.with(|s| *s.borrow_mut() = None);
+    let waiting = outbox(&m);
+
+    let file = {
+        let db = primary.db.lock().unwrap();
+        db.busy_timeout(Duration::ZERO).unwrap();
+        db.path().unwrap().to_string()
+    };
+    let other = Connection::open(file).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let error = flush(&m.graph).unwrap_err();
+    assert!(error.contains("database is locked"), "{error}");
+    assert!(
+        !publish_close(&m.graph),
+        "a close that waits is not claimed"
+    );
+    publish_after_write(&m.graph).unwrap();
+    let connection = replica(&m.graph).unwrap();
+    assert_eq!(outbox(&m), waiting);
+    let sessions = queued(&connection, i64::MAX).unwrap();
+    assert!(sessions.iter().all(|q| q.writers() == ["s-writer"]));
+    assert_eq!(title(&m, "x-1").as_deref(), Some("changed"));
+
+    // The log tells it once, and only after an hour.
+    assert_eq!(busy_notice(&m.graph).unwrap(), None);
+    crate::backlog::stamp_meta(&connection, BUSY_SINCE, "0").unwrap();
+    let line = busy_notice(&m.graph).unwrap().unwrap();
+    assert!(
+        line.contains(&format!("{waiting} change(s) wait")),
+        "{line}"
+    );
+    assert_eq!(busy_notice(&m.graph).unwrap(), None);
+
+    other.execute_batch("ROLLBACK").unwrap();
+    flush(&m.graph).unwrap();
+    assert_eq!(outbox(&m), 0);
+    let landed: Vec<String> = {
+        let db = primary.db.lock().unwrap();
+        let mut statement = db.prepare("SELECT title FROM nodes ORDER BY id").unwrap();
+        let rows = statement.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    assert_eq!(landed, ["changed", "second"]);
+    assert_eq!(crate::backlog::meta(&connection, BUSY_SINCE).unwrap(), None);
+
+    // A request that is lost on the way judges no row either.
+    let lost = publish(&test_primary::dead(), "o", "b", &[]).err().unwrap();
+    assert!(keeps_outbox(&lost.message), "{}", lost.message);
+    route_to_primary(None);
+}

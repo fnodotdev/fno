@@ -380,7 +380,7 @@ fn read_scoped_rows(
         return Ok(None);
     };
     let ids: Vec<&str> = load.iter().map(String::as_str).collect();
-    let row_versions = super::nodes::versions(&transaction, Some(&ids))?;
+    let row_versions = super::nodes::marks(&transaction, Some(&ids))?;
     let raw = load_raw(&transaction, &load)?;
     if raw.len() != load.len() {
         return Ok(None);

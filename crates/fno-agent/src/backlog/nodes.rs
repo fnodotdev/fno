@@ -247,6 +247,20 @@ pub fn versions(
     connection: &Connection,
     ids: Option<&[&str]>,
 ) -> Result<BTreeMap<String, i64>, StoreDbError> {
+    let marks = marks(connection, ids)?;
+    Ok(marks.into_iter().map(|(id, mark)| (id, mark.0)).collect())
+}
+
+/// A row's write count and the time of its last write. Two machines that share
+/// a backlog can each give one row the same count, so the count alone does not
+/// say that a row stayed as it was read.
+pub(crate) type RowMark = (i64, Option<String>);
+
+/// The [`RowMark`] of each row [`versions`] counts.
+pub(crate) fn marks(
+    connection: &Connection,
+    ids: Option<&[&str]>,
+) -> Result<BTreeMap<String, RowMark>, StoreDbError> {
     const SQLITE_BIND_BATCH: usize = 900;
     let mut out = BTreeMap::new();
     for table in ["nodes", "nodes_raw"] {
@@ -264,14 +278,15 @@ pub fn versions(
                         .join(",")
                 ),
             };
-            let mut statement =
-                connection.prepare(&format!("SELECT id, version FROM {table}{filter}"))?;
+            let mut statement = connection.prepare(&format!(
+                "SELECT id, version, updated_at FROM {table}{filter}"
+            ))?;
             let rows = statement.query_map(rusqlite::params_from_iter(batch.iter()), |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                Ok((row.get::<_, String>(0)?, (row.get(1)?, row.get(2)?)))
             })?;
             for row in rows {
-                let (id, version) = row?;
-                out.insert(id, version);
+                let (id, mark) = row?;
+                out.insert(id, mark);
             }
         }
     }
