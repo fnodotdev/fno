@@ -433,7 +433,10 @@ async fn client_declines_to_spawn_while_the_singleton_lock_is_held() {
         Err(ClientError::Io(e)) => assert!(e.to_string().contains("does not answer"), "{e}"),
         other => panic!("nobody listens, got {other:?}"),
     }
-    assert!(!marker.exists(), "a closed socket is no reason to start one");
+    assert!(
+        !marker.exists(),
+        "a closed socket is no reason to start one"
+    );
     std::fs::remove_dir_all(home.root()).ok();
 }
 
