@@ -490,6 +490,10 @@ pub(crate) struct AttentionPayload {
 pub(crate) struct PromptParkedPayload {
     #[serde(default, deserialize_with = "opt_value_present")]
     pub(crate) rows: Option<Value>,
+    #[serde(default, deserialize_with = "opt_bool")]
+    pub(crate) server_reachable: Option<bool>,
+    #[serde(default, deserialize_with = "opt_vec_string")]
+    pub(crate) unread: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, Default)]

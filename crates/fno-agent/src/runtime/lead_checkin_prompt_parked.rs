@@ -355,31 +355,32 @@ fn entered_workers(current: Option<&Value>, previous: Option<&Value>) -> Vec<Str
     entered
 }
 
+/// The one typed read of a beat's `prompt_parked` value - `server_reachable`
+/// and `unread` past this point never walk the raw `Value` again
+/// (docs/rust-style.md R1).
+fn parsed(current: Option<&Value>) -> super::de::PromptParkedPayload {
+    current
+        .map(super::de::parse::<super::de::PromptParkedPayload>)
+        .unwrap_or_default()
+}
+
 /// True when this beat's reading actually looked: the mux answered, so an
 /// empty `rows` means no parked worker, not a question this beat never
 /// asked. Absent `current` (the reading itself failed, so `data` carries no
 /// `prompt_parked` key this beat) reads the same as unreachable.
 fn server_reachable(current: Option<&Value>) -> bool {
-    current
-        .and_then(|v| v.get("server_reachable"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+    parsed(current).server_reachable.unwrap_or(false)
 }
 
 /// The holders this beat's reading could not classify (manifest unusable,
 /// or the pane's own grid text unreadable). A holder named here is neither
 /// confirmed parked nor confirmed clear.
 fn unread_workers(current: Option<&Value>) -> HashSet<String> {
-    current
-        .and_then(|v| v.get("unread"))
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
+    parsed(current)
+        .unread
         .unwrap_or_default()
+        .into_iter()
+        .collect()
 }
 
 /// The workers parked in the previous beat that are NOT parked now (the
