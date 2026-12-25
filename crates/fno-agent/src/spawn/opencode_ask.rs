@@ -10,14 +10,16 @@
 //! It reuses the shared `subprocess_ask` primitives (stdin `/dev/null`,
 //! watchdog, process-group SIGINT) rather than duplicating agy's error
 //! taxonomy. `opencode run` has no way to expand a `/fno:<command>` seed on
-//! either contract (confirmed live: neither a bare positional nor the
-//! `/prompt` HTTP route expands one, and 2.x dropped `--command` outright),
-//! so `dispatch_opencode_once` expands it client-side instead: it builds the
-//! same prose `opencode_install::command_seed_prose` writes into the
-//! installed command file, substituting the real arguments for `$ARGUMENTS`,
-//! and sends that prose on the unchanged stateless `opencode run` path. A
-//! non-namespaced slash command (not `/fno:`-prefixed) is left exactly as
-//! typed, same as before this file's `/fno:` handling existed.
+//! 2.x (confirmed live: neither a bare positional nor the `/prompt` HTTP
+//! route expands one, and 2.x dropped `--command` outright - 1.x's own
+//! `--command` flag still works, per `opencode_run_tail`'s unchanged
+//! slash branch). `dispatch_opencode_once` expands a `/fno:` seed
+//! client-side instead, on every contract: it builds the same prose
+//! `opencode_install::command_seed_prose` writes into the installed command
+//! file, substituting the real arguments for `$ARGUMENTS`, and sends that
+//! prose on the unchanged stateless `opencode run` path. A non-namespaced
+//! slash command (not `/fno:`-prefixed) is left exactly as typed, same as
+//! before this file's `/fno:` handling existed.
 //!
 //! `ask` (resume-by-name) routes serve rows through the shared turn driver,
 //! and `ask --answer allow_once|deny` replies to the row's pending permission ask;

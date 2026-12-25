@@ -7,7 +7,7 @@
 //! dispatch refuses). A worker needs a third shape: a session that outlives the
 //! spawn call, runs long turns without an operator, and captures structured
 //! output. `opencode serve` is that shape - the node's reframe from PTY pane to
-//! HTTP API, verified against opencode v1.14.50 (live probes 2026-08-23).
+//! HTTP API, verified against opencode v1.14.50 (live probes 2026-08-23):
 //!
 //! - `opencode serve --port 0 --print-logs` prints `listening on
 //!   http://127.0.0.1:<port>`. fno writes no permission config into it on

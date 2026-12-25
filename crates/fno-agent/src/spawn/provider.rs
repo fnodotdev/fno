@@ -1395,28 +1395,43 @@ impl ProviderWithPty for AgyProvider {
 /// pointer to `pane`). Session ids are captured at spawn, probed against
 /// opencode's own store, and resumable — unlike agy, whose rows stay
 /// live-only.
-/// Trailing argv for an `opencode run` dispatch: pass a footnote slash command
-/// or prose prompt as the message positional.
+/// Trailing argv for an `opencode run` dispatch: route a footnote slash command
+/// through `--command`, else pass a prose prompt as the message positional.
 ///
-/// `opencode run <message>` treats a leading-slash string as PROSE on every
-/// contract - it does NOT expand the plugin command, on 1.x (verified against
-/// v1.14.50) or on 2.x (live-probed on 2.0.20 and 2.5.1). `run` has no
-/// `--command` flag on 2.x, and no other flag reaches the same effect. The
-/// real headless dispatch (`opencode_ask::dispatch_opencode_once`) expands a
-/// `/fno:` seed into prose client-side before the message ever reaches this
-/// builder (the same sentence the installed command file carries); a
-/// non-namespaced slash command (opencode's own, or any other) is never
-/// expanded and rides this function's slash branch unchanged, exactly as
-/// typed, through the real dispatch path.
-/// A non-slash prompt (plain `ask`/build prose, or an already-expanded
-/// `/fno:` seed) passes through unchanged.
+/// `opencode run <message>` treats a leading-slash string as PROSE - it does NOT
+/// expand the plugin command (verified against v1.14.50: `run "/fno:target ..."`
+/// starts a model turn on the literal text). The fno opencode plugin registers
+/// the footnote commands, so a rendered `/fno:command args` must ride `opencode run
+/// --command fno:command <args>` to actually invoke the command (/ codex P1).
+/// A non-slash prompt (a plain `ask`/build message) passes through unchanged.
 pub fn opencode_run_tail(message: &str) -> Vec<String> {
     if let Some(rest) = message.strip_prefix('/') {
-        // Keep the complete slash command as one message. The installed
-        // `opencode run` has no `--command` flag, and splitting the tail would
-        // change the command's argument boundary.
-        if !rest.trim().is_empty() {
-            return vec![message.to_string()];
+        let mut parts = rest.splitn(2, ' ');
+        // `/fno:target --no-merge x` -> --command fno:target, then the args as
+        // separate WORDS behind a `--` separator: one "--no-merge x" element
+        // after `--command <cmd>` starts with a dash, and the CLI's own argv
+        // parser reads a leading-'--' positional as an unknown flag. VERIFIED
+        // live against opencode v1.14.50 (`run --command x -- a b` parses; the
+        // help names `--command` "use message for args").
+        //
+        // The separator is scoped to a leading-dash tail (round 11): another
+        // command's multiword free-text args (`/fno:blueprint my multi word idea`)
+        // keep the one-positional shape it always had, so splitting cannot
+        // change what the command receives.
+        if let Some(cmd) = parts.next().filter(|c| !c.is_empty()) {
+            let mut argv_tail = vec!["--command".to_string(), cmd.to_string()];
+            if let Some(args) = parts.next().filter(|a| !a.is_empty()) {
+                if args.starts_with('-') {
+                    // Behind `--` (probed: yargs accepts it after --command's
+                    // value): flag-shaped command args ride as separate argv
+                    // words, not one joined string.
+                    argv_tail.push("--".to_string());
+                    argv_tail.extend(args.split_whitespace().map(str::to_string));
+                } else {
+                    argv_tail.push(args.to_string());
+                }
+            }
+            return argv_tail;
         }
     }
     // Behind `--` (verified against opencode's yargs parser 2026-08-15:
