@@ -1826,7 +1826,7 @@ dependencies = [
 
 [[package]]
 name = "fno"
-version = "0.0.22"
+version = "0.0.23"
 dependencies = [
  "blake3",
  "chrono",
@@ -2915,7 +2915,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.61.2",
+ "windows-core 0.57.0",
 ]
 
 [[package]]
