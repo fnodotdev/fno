@@ -132,12 +132,16 @@ fn read(path: &Path) -> String {
 /// chooses the root over the XDG fallback; `OPENCODE_CONFIG_DIR` outranks the
 /// binary; a binary that answers nothing still renders 2.x and names the
 /// version unknown in the receipt. Naming agreement leads: opencode_run_tail
-/// routes a seed at --command fno:think; render_command_seed keeps the /fno:
+/// keeps a `/fno:think ...` seed as one literal message (opencode run has no
+/// `--command` flag on either contract); render_command_seed keeps the /fno:
 /// spelling on the slash surface; the generator names the file fno:think.md.
 /// One string, three renderers; the surface below is named by the same rule.
 #[test]
 fn install_targets_the_binary_writes_the_full_surface_and_reinstall_is_a_noop() {
-    assert_eq!(opencode_run_tail("/fno:think extra words")[1], "fno:think");
+    assert_eq!(
+        opencode_run_tail("/fno:think extra words"),
+        vec!["/fno:think extra words".to_string()]
+    );
     assert_eq!(render_command_seed("/fno:think", "opencode"), "/fno:think");
     assert_eq!(command_file_name("think"), "fno:think.md");
     let s = installed("full-surface");

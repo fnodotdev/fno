@@ -78,14 +78,13 @@ fn existing_opencode_row_refuses_by_registry_lookup_alone() {
 #[test]
 fn argv_routes_footnote_slash_command_as_plain_message() {
     // `build_opencode_argv` itself has no `--command` flag to reach for: a
-    // rendered `/fno:command args` rides as one plain positional argv
-    // element. `dispatch_opencode_once` never calls this builder with a
-    // slash command in practice - a live probe found `run` cannot expand a
-    // command at all, by this shape or any other, so that caller routes a
-    // slash seed through the serve's `/command` HTTP route instead
-    // (`opencode_serve::dispatch_command_once`). This function's slash
-    // branch stays reachable only through the untaken `OpencodeProvider`
-    // trait path (provider.rs).
+    // raw `/fno:command args` rides as one plain positional argv element.
+    // In real dispatch, `dispatch_opencode_once` expands a `/fno:` seed into
+    // prose (`expand_command_seed`) before this builder ever sees it, so
+    // this exercises the builder's own slash-passthrough behavior directly -
+    // the same shape a non-namespaced slash command still takes in
+    // production, and the only shape the untaken `OpencodeProvider` trait
+    // path (provider.rs) ever takes.
     assert_eq!(
         build_opencode_argv("/fno:target --no-merge x-aaaa", None, &[]),
         vec![
@@ -134,10 +133,12 @@ const OPENCODE_RUN_FLAGS: &[&str] = &[
     "--server",
 ];
 
-// A slash message never reaches `build_opencode_argv` in production (see the
-// prior test's comment), but the pure function stays pinned to the real
-// `opencode run` flag set anyway: it is still what the untaken
-// `OpencodeProvider` trait path emits.
+// A `/fno:` seed never reaches `build_opencode_argv` as literal slash text in
+// production (`expand_command_seed` turns it into prose first; see the prior
+// test's comment), but the pure function stays pinned to the real `opencode
+// run` flag set anyway: it is the shape a non-namespaced slash command still
+// takes in production, and the only shape the untaken `OpencodeProvider`
+// trait path emits.
 #[test]
 fn headless_argv_only_uses_flags_opencode_run_accepts() {
     for message in [
@@ -156,6 +157,29 @@ fn headless_argv_only_uses_flags_opencode_run_accepts() {
             }
         }
     }
+}
+
+#[test]
+fn expand_command_seed_turns_a_fno_seed_into_the_installed_command_prose() {
+    let expanded = expand_command_seed("/fno:target --no-merge x-aaaa");
+    assert_eq!(
+        expanded,
+        crate::opencode_install::command_seed_prose("target", "--no-merge x-aaaa")
+    );
+    assert!(expanded.contains("Load the footnote skill \"target\""));
+    assert!(expanded.contains("--no-merge x-aaaa"));
+    assert!(
+        !expanded.starts_with('/'),
+        "no longer slash-shaped: {expanded}"
+    );
+}
+
+#[test]
+fn expand_command_seed_leaves_prose_and_non_namespaced_slash_unchanged() {
+    assert_eq!(expand_command_seed("build feature X"), "build feature X");
+    // opencode's own native command, or any other non-`/fno:` slash text,
+    // is never expanded - it rides exactly as typed.
+    assert_eq!(expand_command_seed("/undo"), "/undo");
 }
 
 #[test]

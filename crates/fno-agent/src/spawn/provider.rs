@@ -1402,12 +1402,14 @@ impl ProviderWithPty for AgyProvider {
 /// contract - it does NOT expand the plugin command, on 1.x (verified against
 /// v1.14.50) or on 2.x (live-probed on 2.0.20 and 2.5.1). `run` has no
 /// `--command` flag on 2.x, and no other flag reaches the same effect. The
-/// real headless dispatch (`opencode_ask::dispatch_opencode_once`) never
-/// hands a slash command to this builder: it routes one through the serve's
-/// HTTP `/command` route instead, the only route that expands it. This
-/// function's slash branch is reachable only through the untaken
-/// `OpencodeProvider` trait path.
-/// A non-slash prompt (a plain `ask`/build message) passes through unchanged.
+/// real headless dispatch (`opencode_ask::dispatch_opencode_once`) expands a
+/// `/fno:` seed into prose client-side before the message ever reaches this
+/// builder (the same sentence the installed command file carries); a
+/// non-namespaced slash command (opencode's own, or any other) is never
+/// expanded and rides this function's slash branch unchanged, exactly as
+/// typed, through the real dispatch path.
+/// A non-slash prompt (plain `ask`/build prose, or an already-expanded
+/// `/fno:` seed) passes through unchanged.
 pub fn opencode_run_tail(message: &str) -> Vec<String> {
     if let Some(rest) = message.strip_prefix('/') {
         // Keep the complete slash command as one message. The installed

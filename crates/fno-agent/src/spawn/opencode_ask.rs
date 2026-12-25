@@ -9,12 +9,15 @@
 //! stdout, no session id minted here, no `--continue` resume from this path.
 //! It reuses the shared `subprocess_ask` primitives (stdin `/dev/null`,
 //! watchdog, process-group SIGINT) rather than duplicating agy's error
-//! taxonomy. A footnote slash command on opencode 2.x cannot stay stateless:
-//! `run` has no way left to expand one, so `dispatch_opencode_once` routes
-//! it through `opencode_serve::dispatch_command_once` instead, which mints
-//! a session over HTTP, sends the command to the one route that expands it,
-//! and deletes the session once the reply is read. The caller still sees
-//! one request in, one reply out.
+//! taxonomy. `opencode run` has no way to expand a `/fno:<command>` seed on
+//! either contract (confirmed live: neither a bare positional nor the
+//! `/prompt` HTTP route expands one, and 2.x dropped `--command` outright),
+//! so `dispatch_opencode_once` expands it client-side instead: it builds the
+//! same prose `opencode_install::command_seed_prose` writes into the
+//! installed command file, substituting the real arguments for `$ARGUMENTS`,
+//! and sends that prose on the unchanged stateless `opencode run` path. A
+//! non-namespaced slash command (not `/fno:`-prefixed) is left exactly as
+//! typed, same as before this file's `/fno:` handling existed.
 //!
 //! `ask` (resume-by-name) routes serve rows through the shared turn driver,
 //! and `ask --answer allow_once|deny` replies to the row's pending permission ask;
@@ -272,15 +275,38 @@ pub(crate) fn apply_opencode_variant_at(
 
 /// The one opencode prompt envelope: a footnote command seed (`/fno:command
 /// ...`, either sigil) is a command dispatch, not a conversational message, so
-/// it rides WITHOUT the `[from:]` envelope (`opencode run --command`; an
-/// envelope would demote it to prose no-op). A prose message keeps the
-/// orgesy envelope.
+/// it rides WITHOUT the `[from:]` envelope - same convention every other
+/// harness's own `inject_from_name` follows (a command stays bare; only
+/// prose keeps the envelope). `dispatch_opencode_once` runs this check
+/// before it expands a `/fno:` seed into prose, so the envelope decision is
+/// always made on what the caller actually typed.
 pub fn opencode_envelope(effective_message: &str, from_name: &str) -> String {
     let first = effective_message.split_whitespace().next().unwrap_or("");
     if crate::provider::parse_command_token(first).is_some() {
         effective_message.to_string()
     } else {
         format!("[from: {from_name}]\n\n{effective_message}")
+    }
+}
+
+/// Expands a `/fno:<command> ...` seed into the same prose
+/// `opencode_install::command_seed_prose` writes into the installed command
+/// file, since `opencode run` never expands one on 2.x by any shape
+/// (live-probed: neither a bare positional nor the plain `/prompt` route
+/// does, and `run` dropped `--command` outright). Any other message - prose,
+/// or a non-namespaced slash command (opencode's own, or any other) - rides
+/// through unchanged.
+fn expand_command_seed(full_prompt: &str) -> String {
+    let first_word = full_prompt.split_whitespace().next().unwrap_or("");
+    match crate::provider::parse_command_token(first_word) {
+        Some((command_name, true)) => {
+            let tail = full_prompt
+                .strip_prefix(first_word)
+                .unwrap_or("")
+                .trim_start();
+            crate::opencode_install::command_seed_prose(command_name, tail)
+        }
+        _ => full_prompt.to_string(),
     }
 }
 
@@ -296,14 +322,14 @@ pub(crate) const BLANK_SLATE_ENV: [(&str, &str); 2] = [
 /// headless one-shot argv for a PROSE message (matches
 /// `OpencodeProvider::create_argv`). The bypass flag auto-approves
 /// permissions so an unattended worker never wedges on an approval prompt;
-/// still a hidden alias for `--auto` on 2.0.20 and 2.5.1. A footnote slash
-/// command never reaches this builder: `dispatch_opencode_once` routes it
-/// through the serve's `/command` HTTP route instead, the only one that
-/// expands it - live-probed, neither a bare `run` positional nor the plain
-/// `/prompt` route does, and 2.x `run` dropped `--command` outright. The
-/// trailing argv here is built by `opencode_run_tail`, which still keeps a
-/// slash-shaped message on its own one-positional form for the untaken
-/// `OpencodeProvider` trait path.
+/// still a hidden alias for `--auto` on 2.0.20 and 2.5.1. A `/fno:` seed
+/// reaches this builder already expanded into prose by
+/// `dispatch_opencode_once` (opencode never expands one itself on 2.x -
+/// live-probed, neither a bare `run` positional nor the plain `/prompt`
+/// route does, and 2.x `run` dropped `--command` outright), so this stays
+/// the one argv path for every message. The trailing argv here is built by
+/// `opencode_run_tail`, which still keeps a slash-shaped message (a
+/// non-namespaced one, never expanded) on its own one-positional form.
 fn build_opencode_argv(prompt: &str, model: Option<&str>, harness_args: &[String]) -> Vec<String> {
     let mut argv = vec![
         "opencode".to_string(),
@@ -475,55 +501,6 @@ pub(crate) fn run_one_shot(
     Ok(stdout_text)
 }
 
-/// Routes a footnote slash-command seed through the serve lane's HTTP
-/// `/command` route: the only route on opencode 2.x that expands one (see
-/// `dispatch_opencode_once`'s call site for why `opencode run` cannot).
-#[allow(clippy::too_many_arguments)]
-fn dispatch_command_seed_once(
-    home: &crate::paths::AgentsHome,
-    name: &str,
-    cwd: &Path,
-    model: Option<&str>,
-    effort: Option<&str>,
-    full_prompt: &str,
-    timeout: Option<Duration>,
-    events: &Path,
-) -> AskOutcome {
-    use crate::claude_ask::emit_event;
-
-    let model_value = model
-        .filter(|m| !m.is_empty())
-        .unwrap_or(OPENCODE_DEFAULT_MODEL);
-    let state_dirs = crate::claude_ask::state_dirs_from_env();
-    let eff_timeout = timeout.unwrap_or(DEFAULT_ONE_SHOT_TIMEOUT);
-    match crate::opencode_serve::dispatch_command_once(
-        home,
-        name,
-        cwd,
-        model_value,
-        effort,
-        full_prompt,
-        &state_dirs,
-        eff_timeout,
-    ) {
-        Ok(reply) => AskOutcome::ok_reply(reply),
-        Err(error) => {
-            let msg = error.to_string();
-            emit_event(
-                events,
-                "agent_ask_failed",
-                &[
-                    ("stage", "opencode-once-command".into()),
-                    ("name", name.into()),
-                    ("provider", "opencode".into()),
-                    ("error", msg.clone().into()),
-                ],
-            );
-            AskOutcome::err(msg, 2)
-        }
-    }
-}
-
 /// Authoritative registry read, fail-closed (the caller's own collision check
 /// is only advisory `unwrap_or_default`); re-checks the name collision under
 /// this read. `Some(outcome)` means the caller should return it immediately.
@@ -613,26 +590,7 @@ pub fn dispatch_opencode_once(
         if message.is_empty() { "hello" } else { message },
         "opencode",
     );
-    let full_prompt = opencode_envelope(&effective_message, from_name);
-    // A footnote slash command cannot ride `opencode run` on 2.x: neither the
-    // bare positional nor the plain `/prompt` route expands it (live-probed
-    // this session), and `run` dropped `--command`. The HTTP `/command`
-    // route is the only one left that does, so a command seed takes the
-    // serve lane's one-shot turn instead of the CLI below. Prose stays on
-    // `run`, unchanged.
-    let first_word = full_prompt.split_whitespace().next().unwrap_or("");
-    if crate::provider::parse_command_token(first_word).is_some() {
-        return dispatch_command_seed_once(
-            home,
-            name,
-            cwd,
-            model,
-            effort,
-            &full_prompt,
-            timeout,
-            &events,
-        );
-    }
+    let full_prompt = expand_command_seed(&opencode_envelope(&effective_message, from_name));
     if let Some(effort) = effort {
         let selected_model = model
             .filter(|model| !model.is_empty())
