@@ -125,7 +125,7 @@ fn no_sweep_takes_a_checkout_that_a_job_of_fno_made() {
     let stranded = sweep(&repo).unwrap();
     let stranded = stranded
         .iter()
-        .map(|row| row.facts["path"].as_str().unwrap());
+        .filter_map(|row| row.facts.get("path")?.as_str());
     assert_eq!(
         stranded.collect::<Vec<_>>(),
         [repo.to_str().unwrap(), &person]
@@ -134,8 +134,8 @@ fn no_sweep_takes_a_checkout_that_a_job_of_fno_made() {
     let by_branch = by_branch.iter().map(|(branch, _)| branch.as_str());
     assert_eq!(by_branch.collect::<Vec<_>>(), ["main", "side"]);
     let listed = crate::worktree::status::list_worktrees(&repo);
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].worktree_path, person);
+    let listed = listed.iter().map(|row| row.worktree_path.as_str());
+    assert_eq!(listed.collect::<Vec<_>>(), [person.as_str()]);
     for done_node in [false, true] {
         let verdict =
             crate::worktree_reapable::reapable_opts(ours.to_str().unwrap(), true, done_node);
