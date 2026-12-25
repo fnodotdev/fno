@@ -245,6 +245,42 @@ fn user_lift(repo: &str, branch: &str) -> String {
     )
 }
 
+/// The PR branch a review of this checkout belongs to. A reviewer worktree
+/// sits on a branch of its own at the tip of the PR branch it tracks, so it
+/// answers the upstream's name, the one GitHub reports. An author worktree
+/// has commits ahead of its upstream, and a fresh one tracks the base: both
+/// answer the local name. A detached HEAD answers none. The receipt and the
+/// emit both take the branch from here, so they cannot disagree. The base is
+/// read only for a checkout at the tip of an upstream with another name, so
+/// an author emit, pushed or not, needs no network read.
+pub fn pr_branch<E>(
+    git: impl Fn(&[&str]) -> Option<String>,
+    base_branch: impl FnOnce() -> Result<String, E>,
+) -> Result<Option<String>, E> {
+    let Some(local) = git(&["rev-parse", "--abbrev-ref", "HEAD"]).filter(|b| b != "HEAD") else {
+        return Ok(None);
+    };
+    let upstream = git(&[
+        "rev-parse",
+        "--abbrev-ref",
+        "--symbolic-full-name",
+        "@{upstream}",
+    ]);
+    let Some((_, name)) = upstream.as_deref().and_then(|u| u.split_once('/')) else {
+        return Ok(Some(local));
+    };
+    if name == local || git(&["rev-list", "--count", "@{upstream}..HEAD"]).as_deref() != Some("0") {
+        return Ok(Some(local));
+    }
+    let base = base_branch()?;
+    let base = base.strip_prefix("origin/").unwrap_or(&base);
+    Ok(Some(if name == base {
+        local
+    } else {
+        name.to_string()
+    }))
+}
+
 /// The merge door's probe. An unreadable log is unknown, never clear.
 pub(crate) fn probe(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
     let Some(repo) = crate::merge_grant::qualified_repo_from_pr_url(&facts.url) else {

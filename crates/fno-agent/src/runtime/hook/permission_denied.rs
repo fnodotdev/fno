@@ -7,7 +7,7 @@
 
 use super::bg_process_guard::{shlex_tokens, strip_heredocs};
 use super::test_run_guard::{basename, segments};
-use crate::review_refusal::{standing, PR_LINE};
+use crate::review_refusal::{pr_branch, standing, PR_LINE};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -106,10 +106,12 @@ fn output(dir: &Path, cmd: &[&str], secs: u64) -> Option<String> {
 }
 
 fn record(dir: &Path, session: &str) {
-    let fno = crate::scrape::fno_bin().to_string_lossy().into_owned();
-    // The branch the emitter would name, else the local one.
-    let branch = output(dir, &[&fno, "do", "review", "read", "--print-branch"], 15)
-        .or_else(|| output(dir, &["git", "rev-parse", "--abbrev-ref", "HEAD"], 5));
+    let git = |args: &[&str]| output(dir, &[&["git"][..], args].concat(), 5);
+    let base = || {
+        let head = git(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+        Ok::<_, std::convert::Infallible>(head.unwrap_or_else(|| "origin/main".into()))
+    };
+    let branch = pr_branch(git, base).ok().flatten();
     let repo = crate::finalize::repo_identity_from_git_remote(dir);
     let (Some(branch), Some(repo)) = (branch, repo) else {
         return;
@@ -120,7 +122,7 @@ fn record(dir: &Path, session: &str) {
     let row = serde_json::json!({
         "repo": repo, "branch": branch, "session_id": session,
         "node": node.as_deref().unwrap_or(""),
-        "head_sha": output(dir, &["git", "rev-parse", "HEAD"], 5).unwrap_or_default(),
+        "head_sha": git(&["rev-parse", "HEAD"]).unwrap_or_default(),
     });
     for path in [journal, crate::paths::events_path(dir)] {
         if let Err(e) = crate::events::EventEmitter::new(path, "hook").emit("review_refused", &row)
@@ -135,7 +137,7 @@ fn record(dir: &Path, session: &str) {
         let text = format!(
             "A permission check refused this session's review record on {branch}. No other session may record it until the user allows it."
         );
-        output(dir, &[&fno, "backlog", "note", &node, &text, "--quiet"], 15);
+        crate::backlog::note_public::run(&[node, text, "--quiet".into()]);
     }
     let Some((slug, owner)) = repo
         .split_once('/')

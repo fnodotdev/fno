@@ -110,43 +110,14 @@ pub(super) fn git_text(args: &[&str]) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// The PR branch a review of this checkout belongs to. A reviewer worktree
-/// sits on a branch of its own at the tip of the PR branch it tracks, so it
-/// answers the upstream's name, the one GitHub reports. An author worktree
-/// has commits ahead of its upstream, and a fresh one tracks the base: both
-/// answer the local name. A detached HEAD answers none. The receipt and the
-/// emit both take the branch from here, so they cannot disagree. The base is
-/// read only for a checkout at the tip of an upstream with another name, so
-/// an author emit, pushed or not, needs no network read.
+/// The PR branch a review of this checkout belongs to: the shared rule of
+/// [`fno_agent::review_refusal::pr_branch`]. A detached HEAD has none.
 fn pr_branch_with(
     git: impl Fn(&[&str]) -> Option<String>,
     base_branch: impl FnOnce() -> Result<String, ScopeError>,
 ) -> Result<String, ScopeError> {
-    let local = git(&["rev-parse", "--abbrev-ref", "HEAD"])
-        .filter(|b| b != "HEAD")
-        .ok_or(ScopeError::Git("the branch (a detached HEAD has none)"))?;
-    let upstream = git(&[
-        "rev-parse",
-        "--abbrev-ref",
-        "--symbolic-full-name",
-        "@{upstream}",
-    ]);
-    let Some((_, name)) = upstream.as_deref().and_then(|u| u.split_once('/')) else {
-        return Ok(local);
-    };
-    if name == local {
-        return Ok(local);
-    }
-    if git(&["rev-list", "--count", "@{upstream}..HEAD"]).as_deref() != Some("0") {
-        return Ok(local);
-    }
-    let base = base_branch()?;
-    let base = base.strip_prefix("origin/").unwrap_or(&base);
-    Ok(if name == base {
-        local
-    } else {
-        name.to_string()
-    })
+    fno_agent::review_refusal::pr_branch(git, base_branch)?
+        .ok_or(ScopeError::Git("the branch (a detached HEAD has none)"))
 }
 
 fn pr_branch(
