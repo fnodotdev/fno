@@ -663,6 +663,39 @@ fn floor_blocks_explicit_below_floor_posture() {
     assert!(reason.contains("self_review"), "{reason}");
 }
 
+/// Both merge-floor readers (`automerge_posture_floor_block_reason` and
+/// `review_optional_apps`) are main-checkout-only too: a linked worktree's
+/// own `.fno/config.toml` setting a looser posture or an extra optional app
+/// is ignored, the main checkout's values decide.
+#[test]
+fn automerge_floor_readers_are_main_checkout_only_from_a_worktree() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_config_env();
+    let Some(linked) = linked_worktree_with_canonical_config(
+        "automerge-scope",
+        "[review]\nposture = \"self_review\"\noptional_apps = []\n",
+    ) else {
+        return;
+    };
+    std::fs::create_dir_all(linked.join(".fno")).unwrap();
+    std::fs::write(
+        linked.join(".fno/config.toml"),
+        "[review]\nposture = \"tests_pass\"\noptional_apps = [\"extra-bot\"]\n",
+    )
+    .unwrap();
+
+    assert_eq!(
+        automerge_posture_floor_block_reason(&linked),
+        None,
+        "the main checkout's self_review posture clears the floor; the worktree's tests_pass must not apply"
+    );
+    assert_eq!(
+        review_optional_apps(&linked),
+        Vec::<String>::new(),
+        "the main checkout's declared-empty optional_apps wins over the worktree's own list"
+    );
+}
+
 // --- auto_merge.enabled live master switch ----------------------------
 
 // The old `accepts_only_real_true` case is gone, not weakened: it asserted

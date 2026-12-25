@@ -754,6 +754,47 @@ impl Drop for InflightMarker {
     }
 }
 
+/// The one file that decides a merge: every review/gate setting a worktree's
+/// own `.fno/config.toml` may not move, stricter or not. `resolve_review_inputs`
+/// and the agents_config merge-floor readers both resolve the main-checkout
+/// leaves through this path, so a worktree's file cannot supply either of
+/// them a different answer. Falls back to `cwd` itself when no main checkout
+/// can be found (an unparented folder keeps today's one-file behavior).
+pub fn main_checkout_config_path(cwd: &Path) -> PathBuf {
+    canonical_repo_root(cwd)
+        .unwrap_or_else(|| cwd.to_path_buf())
+        .join(".fno/config.toml")
+}
+
+/// Whether `key` has not been named this process yet: true the first time
+/// for a given key, false on every later call for it. The dedup contract
+/// `warn_main_checkout_only_once` prints against, split out so it is
+/// assertable without capturing stderr.
+pub fn warn_main_checkout_only_seen(key: &str) -> bool {
+    fn seen() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+        static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+            std::sync::OnceLock::new();
+        SEEN.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+    }
+    let mut seen = seen().lock().unwrap_or_else(|e| e.into_inner());
+    seen.insert(key.to_string())
+}
+
+/// Print, once per process per key, that a worktree's own `.fno/config.toml`
+/// set a main-checkout-only key and it was not used. Dedup is process-wide
+/// (not per-caller): `resolve_review_inputs` and the agents_config
+/// merge-floor readers can both notice the same ignored key in one process,
+/// and the operator needs the line once, not once per reader.
+pub fn warn_main_checkout_only_once(key: &str, ignored_file: &Path, counts_file: &Path) {
+    if warn_main_checkout_only_seen(key) {
+        eprintln!(
+            "fno: {key} set in {} is ignored; the main checkout's {} decides it",
+            ignored_file.display(),
+            counts_file.display()
+        );
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn canonical_root_cache_reset() {
     let (state, _) = canonical_root_cache();
