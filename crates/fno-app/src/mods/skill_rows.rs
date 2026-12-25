@@ -201,43 +201,7 @@ fn render_row(root: &Root, cx: &mut Context<Root>, skills: &Skills, i: usize, ro
         ));
     }
     if let Some((_, harness)) = skills.armed.as_ref().filter(|(real, _)| *real == row.real) {
-        words = words.child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .pt_1()
-                .child(note(
-                    format!(
-                        "{} has a limited setting of yours. Turning it on removes it.",
-                        harness.title()
-                    ),
-                    p.warn,
-                ))
-                .child(button(
-                    root,
-                    cx,
-                    format!("skill-on-{i}"),
-                    "Turn on",
-                    Click::Skill(row.real.clone(), *harness, true),
-                ))
-                .child(button(
-                    root,
-                    cx,
-                    format!("skill-off-{i}"),
-                    "Turn off",
-                    Click::Skill(row.real.clone(), *harness, false),
-                ))
-                .child(button(
-                    root,
-                    cx,
-                    format!("skill-cancel-{i}"),
-                    "Cancel",
-                    Click::SkillCancel,
-                )),
-        );
+        words = words.child(confirm_line(root, cx, i, &row.real, *harness));
     }
     let mut line = div()
         .w_full()
@@ -251,35 +215,98 @@ fn render_row(root: &Root, cx: &mut Context<Root>, skills: &Skills, i: usize, ro
         .border_color(rgb(p.border))
         .child(words);
     for harness in Harness::ALL {
-        let cell = div().w(px(CELL_W)).flex_none().flex().flex_row();
-        let Some(state) = row.state(harness) else {
-            line = line.child(cell);
-            continue;
-        };
-        let waiting = skills.pending.contains(&(row.real.clone(), harness));
-        let (word, click) = match state {
-            State::On => ("on", Click::Skill(row.real.clone(), harness, false)),
-            State::Off => ("off", Click::Skill(row.real.clone(), harness, true)),
-            State::Limited => ("limited", Click::SkillArm(row.real.clone(), harness)),
-        };
-        let label = if waiting {
-            "Waiting…".to_string()
-        } else {
-            format!("{} {word}", harness.title())
-        };
-        let id = format!("skill-{}-{i}", harness.title());
-        let pill = ui::button(gpui::SharedString::from(id), label, Button::Quiet, &p)
-            .on_click(super::on(Act::Claude(click), cx));
-        line = line.child(cell.child(if state == State::On {
-            pill
-        } else {
-            pill.bg(rgb(p.bg))
-                .border_1()
-                .border_color(rgb(p.border))
-                .text_color(rgb(p.muted))
-        }));
+        line = line.child(harness_cell(root, cx, skills, i, row, harness));
     }
     line
+}
+
+/// The second press a limited skill needs: turning it on drops the user's own
+/// value.
+fn confirm_line(
+    root: &Root,
+    cx: &mut Context<Root>,
+    i: usize,
+    real: &Path,
+    harness: Harness,
+) -> Div {
+    let p = root.palette;
+    div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .pt_1()
+        .child(
+            ui::text(
+                format!(
+                    "{} has a limited setting of yours. Turning it on removes it.",
+                    harness.title()
+                ),
+                Role::Meta,
+                &p,
+            )
+            .text_color(rgb(p.warn)),
+        )
+        .child(button(
+            root,
+            cx,
+            format!("skill-on-{i}"),
+            "Turn on",
+            Click::Skill(real.to_path_buf(), harness, true),
+        ))
+        .child(button(
+            root,
+            cx,
+            format!("skill-off-{i}"),
+            "Turn off",
+            Click::Skill(real.to_path_buf(), harness, false),
+        ))
+        .child(button(
+            root,
+            cx,
+            format!("skill-cancel-{i}"),
+            "Cancel",
+            Click::SkillCancel,
+        ))
+}
+
+/// One harness column: empty when that harness does not read the skill.
+fn harness_cell(
+    root: &Root,
+    cx: &mut Context<Root>,
+    skills: &Skills,
+    i: usize,
+    row: &Row,
+    harness: Harness,
+) -> Div {
+    let p = root.palette;
+    let cell = div().w(px(CELL_W)).flex_none().flex().flex_row();
+    let Some(state) = row.state(harness) else {
+        return cell;
+    };
+    let waiting = skills.pending.contains(&(row.real.clone(), harness));
+    let (word, click) = match state {
+        State::On => ("on", Click::Skill(row.real.clone(), harness, false)),
+        State::Off => ("off", Click::Skill(row.real.clone(), harness, true)),
+        State::Limited => ("limited", Click::SkillArm(row.real.clone(), harness)),
+    };
+    let label = if waiting {
+        "Waiting…".to_string()
+    } else {
+        format!("{} {word}", harness.title())
+    };
+    let id = format!("skill-{}-{i}", harness.title());
+    let pill = ui::button(gpui::SharedString::from(id), label, Button::Quiet, &p)
+        .on_click(super::on(Act::Claude(click), cx));
+    cell.child(if state == State::On {
+        pill
+    } else {
+        pill.bg(rgb(p.bg))
+            .border_1()
+            .border_color(rgb(p.border))
+            .text_color(rgb(p.muted))
+    })
 }
 
 fn demo_row(
