@@ -487,9 +487,12 @@ fn state_reap_has_failures_reads_the_claim_tmp_family() {
 }
 
 /// `gh pr list --json number,state`'s shape: open reads true, merged and
-/// closed both read false.
+/// closed both read false. A reply that is not this exact shape - an
+/// error page, a row missing `number`, truncated output - is a clean
+/// `None`, never a panic; the caller then falls back to the per-PR read
+/// for every key in that repo, same as an unreachable one.
 #[test]
-fn parse_pr_list_states_reads_open_true_merged_and_closed_false() {
+fn parse_pr_list_states_reads_open_true_and_rejects_unexpected_shapes() {
     let stdout = br#"[
         {"number": 12, "state": "OPEN"},
         {"number": 13, "state": "MERGED"},
@@ -500,14 +503,6 @@ fn parse_pr_list_states_reads_open_true_merged_and_closed_false() {
     assert_eq!(states.get(&12), Some(&true));
     assert_eq!(states.get(&13), Some(&false));
     assert_eq!(states.get(&14), Some(&false));
-}
-
-/// A reply that is not `gh pr list`'s exact JSON shape - an error page, a
-/// row missing `number`, truncated output - is a clean `None`, never a
-/// panic; the caller then falls back to the per-PR read for every key in
-/// that repo, same as an unreachable one.
-#[test]
-fn parse_pr_list_states_on_unexpected_shape_is_none() {
     assert!(parse_pr_list_states(b"not json").is_none());
     assert!(parse_pr_list_states(br#"[{"not_a_number": true}]"#).is_none());
 }
