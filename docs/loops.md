@@ -17,6 +17,7 @@ The control plane runs every scheduled loop below. One row names its scheduler, 
 | `reap` | `daemon` | 60 | always | `control_plane_tick` | `fno agent loop control table` |
 | `orphan_reap` | `daemon` | 300 | always | `control_plane_tick` | `fno agent loop control table` |
 | `retire` | `daemon` | 300 | always | `control_plane_tick` | `fno agent loop control table` |
+| `roster` | `daemon` | 300 | always | `control_plane_tick` | `fno agent loop control table` |
 | `machine_watch` | `daemon` | 300 | always | `control_plane_tick` | `fno agent loop control table` |
 | `claude_restart_watch` | `daemon` | 120 | always | `control_plane_tick` | `fno agent loop control table` |
 | `codex_restart_watch` | `daemon` | 30 | always | `control_plane_tick` | `fno agent loop control table` |
@@ -92,6 +93,10 @@ Start: daemon fires, every 60s. End: a `control_plane_tick` receipt lands in the
 Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno agent loop control table`. If the row reads red, its `cause=` suffix names the next read.
 
 ### retire
+
+Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno agent loop control table`. If the row reads red, its `cause=` suffix names the next read.
+
+### roster
 
 Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno agent loop control table`. If the row reads red, its `cause=` suffix names the next read.
 
