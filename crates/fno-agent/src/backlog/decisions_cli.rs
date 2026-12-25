@@ -818,7 +818,8 @@ pub(crate) fn list_core_over(
         // comparison below lowercases, so the key side must too.
         .to_lowercase();
 
-    let numbers = crate::numbers::labels();
+    // Read when the first row prints: most gate queries keep no row.
+    let numbers = std::cell::LazyCell::new(crate::numbers::labels);
     let mut out: Vec<Value> = Vec::new();
     let mut emitted: std::collections::HashSet<String> = std::collections::HashSet::new();
     for row in &decisions {

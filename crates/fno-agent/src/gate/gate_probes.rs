@@ -184,11 +184,47 @@ fn fetch_ref(cwd: &Path, ref_name: &str, run: RunProbe) -> bool {
     .unwrap_or(false)
 }
 
+/// The commit `origin/<branch>` names now. Read each time, so a read after a
+/// fetch sees what the fetch wrote.
 fn rev(cwd: &Path, ref_name: &str, run: RunProbe) -> String {
-    run(&["git", "rev-parse", ref_name], cwd)
-        .filter(|r| r.ok)
-        .map(|r| r.stdout.trim().to_string())
+    crate::pr_worktree::ref_from_files(cwd, &format!("refs/remotes/{ref_name}"))
+        .or_else(|| {
+            run(&["git", "rev-parse", ref_name], cwd)
+                .filter(|r| r.ok)
+                .map(|r| r.stdout.trim().to_string())
+        })
         .unwrap_or_default()
+}
+
+/// Git's exit code for "is `old` in the history of `new`". That never changes
+/// for two commits, so one process asks once for each pair. A ref name can
+/// move and an error can pass, so neither is remembered.
+fn ancestry(cwd: &Path, old: &str, new: &str, run: RunProbe) -> Option<i32> {
+    type Known = std::collections::BTreeMap<(PathBuf, String, String), i32>;
+    static KNOWN: std::sync::Mutex<Known> = std::sync::Mutex::new(Known::new());
+    const KNOWN_CAP: usize = 256;
+    let ask = || {
+        run(&["git", "merge-base", "--is-ancestor", old, new], cwd).and_then(|answer| answer.code)
+    };
+    if ![old, new].into_iter().all(crate::pr_worktree::is_full_oid) {
+        return ask();
+    }
+    let repo = crate::paths::canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    let key = (repo, old.to_string(), new.to_string());
+    let known = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = one_reader(&format!("ancestry {key:?}"));
+    if let Some(code) = known().get(&key) {
+        return Some(*code);
+    }
+    let code = ask();
+    if let Some(settled @ (0 | 1)) = code {
+        let mut known = known();
+        if known.len() >= KNOWN_CAP {
+            known.clear();
+        }
+        known.insert(key, settled);
+    }
+    code
 }
 
 /// `(pr_number, head_oid, failed)` of the newest MERGED PR whose head is the
@@ -658,17 +694,14 @@ pub(crate) fn merge_result_verdict(
             format!("could not fetch base branch '{base}'"),
         );
     }
-    let ancestor = run(
-        &[
-            "git",
-            "merge-base",
-            "--is-ancestor",
-            &format!("origin/{base}"),
-            head_oid,
-        ],
-        cwd,
-    )
-    .and_then(|r| r.code);
+    let base_rev = format!("origin/{base}");
+    let base_oid = rev(cwd, &base_rev, run);
+    let base_commit = if base_oid.is_empty() {
+        &base_rev
+    } else {
+        &base_oid
+    };
+    let ancestor = ancestry(cwd, base_commit, head_oid, run);
     if ancestor == Some(0) {
         return (
             "ok".into(),
@@ -714,14 +747,12 @@ pub(crate) fn merge_result_verdict(
             "could not resolve the canonical repo root for the merge-result script".into(),
         );
     };
-    let base_rev = format!("origin/{base}");
     if reads == RefReads::Live {
         return run_merge_script(&top, &base_rev, head_oid, cwd);
     }
     let memo = crate::agents_config::pr_status_cache_dir(cwd)
         .map(|dir| dir.join(format!("merge-result-{}.json", facts.number)));
     let script = std::fs::read(merge_script(&top)).unwrap_or_default();
-    let base_oid = rev(cwd, &base_rev, run);
     match memo {
         Some(memo) if !base_oid.is_empty() && !script.is_empty() => {
             let script = blake3::hash(&script).to_hex();

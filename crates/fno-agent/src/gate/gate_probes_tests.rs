@@ -619,7 +619,11 @@ fn a_preview_remembers_a_settled_merge_answer_for_the_same_inputs_only() {
 #[test]
 fn a_check_of_one_pr_does_not_stop_the_check_of_the_next() {
     let dir = tempfile::tempdir().unwrap();
+    let ancestry_asked = std::cell::Cell::new(0);
     let run = |args: &[&str], at: &Path| {
+        if args.get(1) == Some(&"merge-base") {
+            ancestry_asked.set(ancestry_asked.get() + 1);
+        }
         let (tool, rest) = args.split_first()?;
         let mut cmd = Command::new(tool);
         cmd.args(rest).current_dir(at);
@@ -671,6 +675,20 @@ fn a_check_of_one_pr_does_not_stop_the_check_of_the_next() {
         let (verdict, reason) = check(n, head);
         assert_eq!(verdict, "ok", "PR {n}: {reason}");
     }
+    ancestry_asked.take();
+    assert_eq!(check(1, &first).0, "ok");
+    assert_eq!(ancestry_asked.take(), 0, "the same two commits");
+    // The next check fetches this commit and must see it, not the old base.
+    git(
+        "origin",
+        &["merge", "-q", "--no-ff", "-m", "land 1", &first],
+    );
+    let (verdict, reason) = check(1, &first);
+    assert_eq!(verdict, "ok", "{reason}");
+    assert_eq!(ancestry_asked.take(), 1, "a moved base is a new question");
+    git("clone", &["pack-refs", "--all"]);
+    let main = git("origin", &["rev-parse", "main"]);
+    assert_eq!(rev(&clone, "origin/main", &|_, _| None), main);
     let (verdict, reason) = check(3, &"a".repeat(40));
     assert_eq!(verdict, "unknown");
     assert!(
