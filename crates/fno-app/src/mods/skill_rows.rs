@@ -85,17 +85,22 @@ impl Skills {
     }
 
     /// Claude and OpenCode match a folder name, so a second file with the
-    /// same one is switched with it.
-    fn name_shared(&self, row: &Row) -> bool {
-        self.read.rows.iter().any(|other| {
-            other.real != row.real
-                && [Harness::Claude, Harness::Opencode].iter().any(|h| {
-                    let theirs = other.names(*h);
-                    row.names(*h)
-                        .iter()
-                        .any(|(_, name)| theirs.iter().any(|(_, n)| n == name))
+    /// same one is switched with it. The harnesses that do, for this row.
+    fn name_shared(&self, row: &Row) -> Vec<&'static str> {
+        [Harness::Claude, Harness::Opencode]
+            .into_iter()
+            .filter(|harness| {
+                let mine = row.names(*harness);
+                self.read.rows.iter().any(|other| {
+                    other.real != row.real
+                        && other
+                            .names(*harness)
+                            .iter()
+                            .any(|(_, n)| mine.iter().any(|(_, name)| name == n))
                 })
-        })
+            })
+            .map(Harness::title)
+            .collect()
     }
 }
 
@@ -175,9 +180,14 @@ fn render_row(root: &Root, cx: &mut Context<Root>, skills: &Skills, i: usize, ro
                 ),
         )
         .child(ui::text(folders(row), Role::Meta, &p));
-    if skills.name_shared(row) {
+    let shared = skills.name_shared(row);
+    if !shared.is_empty() {
+        let verb = if shared.len() == 1 { "turns" } else { "turn" };
         words = words.child(note(
-            "Another skill has this name. Claude and OpenCode turn off both.".into(),
+            format!(
+                "Another skill has this name. {} {verb} off both.",
+                shared.join(" and ")
+            ),
             p.warn,
         ));
     }
