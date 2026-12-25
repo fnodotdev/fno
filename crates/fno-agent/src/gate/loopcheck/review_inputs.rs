@@ -122,7 +122,16 @@ pub(crate) fn resolve_review_inputs(
         let mut merged = std::fs::read_to_string(&global_path)
             .map(|sc| parse_or_emit(&sc, &global_path))
             .unwrap_or_default();
-        let local_path = cwd.join(".fno/config.toml");
+        // A linked worktree carries no `.fno/config.toml` of its own: the
+        // project's policy leaves (posture, required_bots, reviewers, ...)
+        // live at the main checkout. Climb there first so a fresh worktree
+        // reads the project's real value instead of silently falling back
+        // to the weaker global-only inference. `canonical_repo_root` is a
+        // no-op from the main checkout itself, and resolves to `cwd` when
+        // the root cannot be determined (not a git repo, detached `.git`).
+        let local_root =
+            crate::paths::canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+        let local_path = local_root.join(".fno/config.toml");
         if let Ok(sc) = std::fs::read_to_string(&local_path) {
             let local = parse_or_emit(&sc, &local_path);
             if local.attended_wall_cap_minutes.is_some() {

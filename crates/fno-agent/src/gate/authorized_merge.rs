@@ -3640,14 +3640,16 @@ fn bound_node_rows(graph_path: &Path, cwd: &Path, facts: &PrFacts) -> Option<Vec
 }
 
 /// The PR-number carrier rows [`read_pr_entries`] found that actually
-/// belong to this PR's repository. PR numbers collide across the five
-/// repos this graph spans (the specimen: fnh PR 487 read `blocked_by`
-/// because fno-web PR 487, its docs pair on a different node, carried the
-/// same number), so a plain number match is a superset, never a bind. A
+/// belong to this PR's repository. PR numbers collide across the repos
+/// this graph spans (the specimen: one repo's PR read `blocked_by` because
+/// another repo's PR, its docs pair on a different node, carried the same
+/// number), so a plain number match is a superset, never a bind. A
 /// located ref (its url names a repository) keeps only when it names this
-/// one, renames included. A bare ref (no url) keeps only inside its own
-/// project: a graph that names no project for this root scopes nothing, so
-/// every bare row stays a candidate.
+/// one, renames included, OR when this PR's own url did not resolve to a
+/// slug (an unreadable own url must not drop a real blocker). A bare ref
+/// (no url) keeps only inside its own project: a graph that names no
+/// project for this root scopes nothing, so every bare row stays a
+/// candidate.
 fn carriers_in_repo(
     carriers: Vec<Value>,
     pr_number: u64,
@@ -3661,9 +3663,16 @@ fn carriers_in_repo(
             crate::merge_gates::pr_refs_of(row).iter().any(|r| {
                 r.number == pr_number
                     && match crate::backlog::pr_link::repo_slug_from_url(r.url.as_deref()) {
-                        Some(theirs) => here.is_some_and(|here| {
-                            crate::backlog::pr_link::same_repo_slug(&theirs, here, aliases)
-                        }),
+                        // A readable carrier URL that matches `here` is kept outright.
+                        // When OUR OWN url did not resolve to a slug, we cannot rule
+                        // the carrier out either: keep the row rather than silently
+                        // drop a real blocker because our own repo is unreadable.
+                        Some(theirs) => match here {
+                            Some(here) => {
+                                crate::backlog::pr_link::same_repo_slug(&theirs, here, aliases)
+                            }
+                            None => true,
+                        },
                         None => crate::backlog_ready::row_matches_project(row, project),
                     }
             })
