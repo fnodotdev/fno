@@ -123,11 +123,13 @@ impl Core {
                 .stats
                 .frames_composited
                 .fetch_add(1, Ordering::Relaxed);
+            let mut frame = entry.vt.frame();
+            self.image_spots.attach(*pid, &mut frame, &self.self_tx);
             let sent = c
                 .reliable_tx
                 .try_send(ServerMsg::Frame {
                     pane_id: *pid,
-                    frame: entry.vt.frame(),
+                    frame,
                 })
                 .is_ok();
             // Only drop the droppable seed push_layout wrote once the

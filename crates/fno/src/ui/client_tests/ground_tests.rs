@@ -19,6 +19,7 @@ fn the_ground_fills_default_background_cells() {
         scroll_offset: 0,
         history_lines: 0,
         blocks: Vec::new(),
+        images: Vec::new(),
     };
     let mut out = Vec::new();
     compositor
@@ -46,6 +47,7 @@ fn no_ground_leaves_default_backgrounds_untouched() {
         scroll_offset: 0,
         history_lines: 0,
         blocks: Vec::new(),
+        images: Vec::new(),
     };
     let mut out = Vec::new();
     compositor

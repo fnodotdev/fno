@@ -48,6 +48,7 @@ pub(in crate::mux::server) fn empty_core() -> Core {
         wheel_lines: 1,
         wheel_passthrough_rate: 3,
         click_claims: HashMap::new(),
+        image_spots: Default::default(),
         touch_emit_failures: Arc::new(AtomicU64::new(0)),
         started_at: crate::server_stats::stamp_now(),
         client_count: watch::channel(0).0,

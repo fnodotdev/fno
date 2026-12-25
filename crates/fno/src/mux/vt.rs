@@ -555,6 +555,7 @@ impl Pane {
             scroll_offset: offset.max(0).min(u16::MAX as i32) as u16,
             history_lines,
             blocks: self.block_spans(),
+            images: Vec::new(),
         }
     }
 

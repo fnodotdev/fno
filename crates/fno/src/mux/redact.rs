@@ -81,6 +81,8 @@ pub fn redact_text(text: &str) -> String {
 /// A secret wrapped across two rows is not masked: matching runs per row, and
 /// joining wrapped rows is the upgrade.
 pub fn redact_frame(frame: &mut Frame) {
+    // Image spots name files on this machine; a redacted frame leaves it.
+    frame.images.clear();
     if !frame.geometry_ok() || frame.cols == 0 {
         return;
     }
@@ -128,6 +130,7 @@ mod tests {
             scroll_offset: 0,
             history_lines: 0,
             blocks: Vec::new(),
+            images: Vec::new(),
         }
     }
 
@@ -151,9 +154,21 @@ mod tests {
         ];
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
         let mut f = frame_of(&refs, 80);
+        f.images.push(crate::proto::PaneImage {
+            row: 2,
+            col: 3,
+            end_row: 2,
+            end_col: 19,
+            width: 8,
+            height: 8,
+            path: "/Users/alice/shot.png".to_string(),
+            key: "k".to_string(),
+            pasted: None,
+        });
         let before = f.clone();
         redact_frame(&mut f);
         assert!(f.geometry_ok());
+        assert!(f.images.is_empty(), "a spot names a local file");
         let all: String = (0..4)
             .map(|r| row_text(&f, r))
             .collect::<Vec<_>>()
