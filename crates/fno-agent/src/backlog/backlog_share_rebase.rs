@@ -298,7 +298,7 @@ pub(super) fn rebase(
             said = format!(
                 "{node} was deleted on the shared backlog. Your change to it is gone: {}. \
                  File the task again if it is still needed.",
-                named(&losses)
+                named(losses.iter())
             );
         }
         Some(Absent::Unknown) => {
@@ -306,7 +306,7 @@ pub(super) fn rebase(
             said = format!(
                 "{node} is not on the shared backlog, and nothing proves that it was deleted. \
                  This machine keeps its copy. Your change was not sent: {}.",
-                named(&losses)
+                named(losses.iter())
             );
         }
     }
@@ -342,7 +342,7 @@ pub(super) fn rebase(
         if losses.is_empty() {
             ".".to_string()
         } else {
-            format!("; both machines changed: {}.", named(&losses))
+            format!("; both machines changed: {}.", named(losses.iter()))
         }
     );
     Ok(Some(Rebased {
@@ -381,8 +381,8 @@ fn put(
     Ok(())
 }
 
-fn named(losses: &[Loss]) -> String {
-    let mut names: Vec<&str> = losses.iter().map(|l| l.field.as_str()).collect();
+fn named<'a>(losses: impl Iterator<Item = &'a Loss>) -> String {
+    let mut names: Vec<&str> = losses.map(|l| l.field.as_str()).collect();
     names.dedup();
     names.join(", ")
 }
@@ -411,6 +411,9 @@ pub(super) fn lost_text(node: &str, losses: &[Loss], holder: Option<&str>) -> St
         "description" => "details".to_string(),
         other => other.to_string(),
     };
+    // A hold comes first: the text for the later ones is cut to their names.
+    let mut losses: Vec<&Loss> = losses.iter().collect();
+    losses.sort_by_key(|lost| (lost.field != "dispatch_hold", !lost.hold));
     let mut out = format!("{node}: another machine changed the same thing first.");
     for lost in losses.iter().take(3) {
         out.push_str(&if lost.field == "dispatch_hold" {
@@ -426,7 +429,7 @@ pub(super) fn lost_text(node: &str, losses: &[Loss], holder: Option<&str>) -> St
     }
     if losses.len() > 3 {
         let rest = losses.get(3..).unwrap_or_default();
-        out.push_str(&format!(" Also: {}.", named(rest)));
+        out.push_str(&format!(" Also: {}.", named(rest.iter().copied())));
     }
     let settable = losses
         .iter()

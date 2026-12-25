@@ -157,6 +157,14 @@ fn a_hold_goes_away_only_by_a_side_that_saw_it() {
         "not kept: `A. Release when: A. ends`",
     );
     assert_eq!(kept, (b.clone(), 1));
+    // Three other losses do not cut the condition of the hold.
+    let mut four = vec![loss("title", &json!("mine"), &json!("peer")); 3];
+    four.push(Loss {
+        ours: hold_text(&broken),
+        ..loss(HOLD, &broken, &b)
+    });
+    let text = super::super::rebase::lost_text("x-1", &four, None);
+    assert!(text.contains("Release when: A. ends"), "{text}");
     // Two different holds bind together.
     let both = told(merged(&none, &b, &a), "bind together");
     let expected = json!({
@@ -207,9 +215,14 @@ fn list_rows_append_after_the_peers_and_leave_only_when_untouched() {
         ("comments", note(3, "c-9", "peer")),
     ]);
     let merged = merge(&changes, &local, &theirs).unwrap();
-    let bodies: Vec<_> = merged.rows["comments"]
+    let bodies: Vec<_> = rows_of(&merged.rows, "comments")
         .iter()
-        .map(|r| (r["seq"].integer().unwrap(), r["body"].text().unwrap()))
+        .map(|r| {
+            (
+                cell(r, "seq").unwrap().integer().unwrap(),
+                cell(r, "body").unwrap().text().unwrap(),
+            )
+        })
         .collect();
     assert_eq!(
         bodies,
@@ -233,7 +246,10 @@ fn a_finding_stays_open_unless_the_side_that_resolved_it_saw_it_as_it_is() {
         let local = holding(&[("nodes", base.clone()), ("findings", closed)]);
         let theirs = holding(&[("nodes", base.clone()), ("findings", peer)]);
         let merged = merge(&[change], &local, &theirs).unwrap();
-        let at = merged.rows["findings"].first().unwrap()["resolved_at"].clone();
+        let at = rows_of(&merged.rows, "findings")
+            .first()
+            .and_then(|row| cell(row, "resolved_at").cloned())
+            .unwrap();
         (at, merged.losses.iter().any(|l| l.hold))
     };
     let at = SqlValue::Text("T1".into());

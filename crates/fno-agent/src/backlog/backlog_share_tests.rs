@@ -1005,9 +1005,15 @@ fn a_node_the_primary_lacks_is_judged_by_proof() {
     let old = "UPDATE backlog_changes SET at = 0";
     primary.db.lock().unwrap().execute(old, []).unwrap();
     let mut young = stored(&a, "x-1").unwrap();
-    young["id"] = json!("x-3");
-    young["slug"] = json!("x-3");
-    young["created_at"] = json!(crate::graph_store::now_isoformat());
+    let now = json!(crate::graph_store::now_isoformat());
+    let fields = young.as_object_mut().unwrap();
+    for (name, value) in [
+        ("id", json!("x-3")),
+        ("slug", json!("x-3")),
+        ("created_at", now),
+    ] {
+        fields.insert(name.into(), value);
+    }
     crate::backlog::mutate_single_row(&a.graph, "node_create", |rows| {
         rows.push(young.clone());
         Ok(true)

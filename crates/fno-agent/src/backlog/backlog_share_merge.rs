@@ -306,33 +306,7 @@ fn fold(changes: &[Change], local: &NodeRows) -> Option<Ours> {
             }
         }
     }
-    // A row that went out and came back, moved or not, is no change.
-    for (table, gone) in &mut removed {
-        let Some(new) = added.get_mut(table) else {
-            continue;
-        };
-        gone.retain(|row| {
-            let same = new.iter().position(|other| {
-                is_primary(other) == is_primary(row) && content(table, other) == content(table, row)
-            });
-            same.map(|at| new.remove(at)).is_none()
-        });
-    }
-    // A relation changes its table when its far end appears or goes. That is
-    // no change of the relation.
-    for (from, to) in [
-        ("relations", "relations_unresolved"),
-        ("relations_unresolved", "relations"),
-    ] {
-        let (Some(gone), Some(new)) = (removed.get_mut(from), added.get_mut(to)) else {
-            continue;
-        };
-        gone.retain(|row| {
-            let key = identity(from, row);
-            let same = new.iter().position(|other| identity(to, other) == key);
-            same.map(|at| new.remove(at)).is_none()
-        });
-    }
+    cancel_out(&mut removed, &mut added);
     // The primary pull request belongs to the life of the node.
     let primaries = |side: &mut BTreeMap<String, Vec<Row>>| -> Vec<Row> {
         let Some(rows) = side.get_mut("pull_requests") else {
@@ -358,23 +332,7 @@ fn fold(changes: &[Change], local: &NodeRows) -> Option<Ours> {
     } else if seen.is_empty() {
         seen.push(node_fields(held));
     }
-    // A field outside the node row reads from its own table's images. Each
-    // node image gets the first one, so a group compares whole, and each later
-    // image was seen too.
-    for name in WHOLE.iter().map(|(_, name)| *name).chain([PRIMARY_PR]) {
-        let images = whole_seen.remove(name);
-        let images = images.unwrap_or_else(|| vec![field(&last, name).clone()]);
-        for (nth, image) in images.into_iter().enumerate() {
-            if nth == 0 {
-                for fields in &mut seen {
-                    fields.insert(name.to_string(), image.clone());
-                }
-            } else if let Some(mut fields) = seen.last().cloned() {
-                fields.insert(name.to_string(), image);
-                seen.push(fields);
-            }
-        }
-    }
+    spread_images(&mut seen, whole_seen, &last);
     Some(Ours {
         seen,
         last,
@@ -384,6 +342,62 @@ fn fold(changes: &[Change], local: &NodeRows) -> Option<Ours> {
         added,
         minted,
     })
+}
+
+/// Drop the pairs of list rows that together change nothing.
+fn cancel_out(removed: &mut BTreeMap<String, Vec<Row>>, added: &mut BTreeMap<String, Vec<Row>>) {
+    // A row that went out and came back, moved or not, is no change.
+    for (table, gone) in removed.iter_mut() {
+        let Some(new) = added.get_mut(table) else {
+            continue;
+        };
+        gone.retain(|row| {
+            let same = new.iter().position(|other| {
+                is_primary(other) == is_primary(row) && content(table, other) == content(table, row)
+            });
+            same.map(|at| new.remove(at)).is_none()
+        });
+    }
+    // A relation changes its table when its far end appears or goes. That is
+    // no change of the relation.
+    for (from, to) in [
+        ("relations", "relations_unresolved"),
+        ("relations_unresolved", "relations"),
+    ] {
+        let (Some(gone), Some(new)) = (removed.get_mut(from), added.get_mut(to)) else {
+            continue;
+        };
+        gone.retain(|row| {
+            let key = identity(from, row);
+            let same = new.iter().position(|other| identity(to, other) == key);
+            same.map(|at| new.remove(at)).is_none()
+        });
+    }
+}
+
+/// Put the seen images of the one-row tables beside those of the node row.
+fn spread_images(
+    seen: &mut Vec<Fields>,
+    mut whole_seen: BTreeMap<&'static str, Vec<Value>>,
+    last: &Fields,
+) {
+    // A field outside the node row reads from its own table's images. Each
+    // node image gets the first one, so a group compares whole, and each later
+    // image was seen too.
+    for name in WHOLE.iter().map(|(_, name)| *name).chain([PRIMARY_PR]) {
+        let images = whole_seen.remove(name);
+        let images = images.unwrap_or_else(|| vec![field(last, name).clone()]);
+        for (nth, image) in images.into_iter().enumerate() {
+            if nth == 0 {
+                for fields in seen.iter_mut() {
+                    fields.insert(name.to_string(), image.clone());
+                }
+            } else if let Some(mut fields) = seen.last().cloned() {
+                fields.insert(name.to_string(), image);
+                seen.push(fields);
+            }
+        }
+    }
 }
 
 /// Slot 0 is the node's own pull request; the others follow from 1.
