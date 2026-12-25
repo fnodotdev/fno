@@ -15,14 +15,9 @@ fn os(args: &[&str]) -> Vec<std::ffi::OsString> {
 }
 
 #[test]
-fn classify_claims_doctor_update_and_root_update() {
-    assert_eq!(
-        classify(&os(&["doctor", "update", "--check"])),
-        Some(os(&["--check"]))
-    );
+fn classify_claims_update_and_no_other_root() {
     assert_eq!(classify(&os(&["update", "-N"])), Some(os(&["-N"])));
     assert_eq!(classify(&os(&["update"])), Some(os(&[])));
-    // Every other `doctor` subcommand still forwards to Python.
     assert_eq!(classify(&os(&["doctor", "bundle"])), None);
     assert_eq!(classify(&os(&["doctor"])), None);
     assert_eq!(classify(&os(&["version"])), None);
