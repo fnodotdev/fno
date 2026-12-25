@@ -183,7 +183,12 @@ pub(crate) fn resolve_main_checkout_only<T>(
 ) -> Option<T> {
     let cwd_local_path = cwd.join(".fno/config.toml");
     let scope_path = crate::paths::main_checkout_config_path(cwd);
-    if scope_path != cwd_local_path {
+    // `resolve_loose`, not `!=`: on the main checkout itself,
+    // `main_checkout_config_path` returns a canonicalized root while
+    // `cwd_local_path` keeps cwd's own form, so a raw comparison can read
+    // the main checkout as "a distinct scope" on an unresolved symlink
+    // (macOS `/var` -> `/private/var`) and print a false "ignored" line.
+    if crate::paths::resolve_loose(&scope_path) != crate::paths::resolve_loose(&cwd_local_path) {
         if let Some(table) = parsed_config(&cwd_local_path) {
             if extract(&table).is_some() {
                 crate::paths::warn_main_checkout_only_once(key, &cwd_local_path, &scope_path);

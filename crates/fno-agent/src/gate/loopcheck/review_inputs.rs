@@ -177,7 +177,16 @@ pub(crate) fn resolve_review_inputs(
             // below will not use, instead of applying it silently.
             if local_path == cwd_local_path {
                 let scope_path = crate::paths::main_checkout_config_path(cwd);
-                if scope_path != cwd_local_path {
+                // `resolve_loose`, not `!=`: `canonical_repo_root` always
+                // returns a canonicalized root, while `cwd_local_path` keeps
+                // cwd's own, possibly-unresolved form (macOS `/var` ->
+                // `/private/var`). A raw comparison reads the main checkout
+                // as "a distinct scope" on exactly that symlink gap and
+                // prints a false "ignored" line for a setup this PR
+                // promises stays unchanged.
+                if crate::paths::resolve_loose(&scope_path)
+                    != crate::paths::resolve_loose(&cwd_local_path)
+                {
                     let ignored: &[(&str, bool)] = &[
                         ("review.posture", local.posture.is_some()),
                         ("review.human", local.human.is_some()),
