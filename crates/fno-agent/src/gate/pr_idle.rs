@@ -941,6 +941,53 @@ fn record_comment_hold(
     }
 }
 
+/// The comment sight, gathered only for the reads the alarm would clock:
+/// the newest order-bearing comment id through the etag door (the path
+/// must be literalized first, or the `{` in it never qualifies), and
+/// whether a hold row already stands. A read with no sight starts no new
+/// clock this pass.
+fn gather_sights(
+    slug: &str,
+    root: &Path,
+    reads: &[Read],
+    first_error: &mut Option<String>,
+) -> HashMap<u64, Sight> {
+    let mut sights: HashMap<u64, Sight> = HashMap::new();
+    for read in reads {
+        if !read.ready || !read.green || read.held {
+            continue;
+        }
+        let comments_path = crate::pr_push::literalize(
+            root,
+            &format!(
+                "repos/{{owner}}/{{repo}}/issues/{}/comments?per_page=100",
+                read.pr
+            ),
+        );
+        match crate::pr_push::gh_api_pages_conditional("gh", root, &comments_path) {
+            Ok(pages) => {
+                let order_id = newest_order_id(pages);
+                sights.insert(
+                    read.pr,
+                    Sight {
+                        order_id,
+                        row_live: if order_id.is_some() {
+                            live_hold_row(slug, read.pr)
+                        } else {
+                            false
+                        },
+                    },
+                );
+            }
+            Err(e) => {
+                first_error
+                    .get_or_insert(format!("{slug}: PR {} comments read failed: {e}", read.pr));
+            }
+        }
+    }
+    sights
+}
+
 pub(crate) fn run_pass(home: &AgentsHome, now: i64) -> Result<(), String> {
     let teams: Vec<crate::territory::Team> =
         match crate::territory::live_teams(&home.registry_json()) {
@@ -998,43 +1045,7 @@ pub(crate) fn run_pass(home: &AgentsHome, now: i64) -> Result<(), String> {
             .iter()
             .filter_map(|pr| memo_read(home, now, &slug, root, *pr, listed.get(pr)))
             .collect();
-        // The comment sight, gathered only for the reads the alarm would
-        // clock: the newest order-bearing comment id through the etag door
-        // (the path must be literalized first, or the { in it never
-        // qualifies), and whether a hold row already stands.
-        let mut sights: HashMap<u64, Sight> = HashMap::new();
-        for read in &reads {
-            if !read.ready || !read.green || read.held {
-                continue;
-            }
-            let comments_path = crate::pr_push::literalize(
-                root,
-                &format!(
-                    "repos/{{owner}}/{{repo}}/issues/{}/comments?per_page=100",
-                    read.pr
-                ),
-            );
-            match crate::pr_push::gh_api_pages_conditional("gh", root, &comments_path) {
-                Ok(pages) => {
-                    let order_id = newest_order_id(pages);
-                    sights.insert(
-                        read.pr,
-                        Sight {
-                            order_id,
-                            row_live: if order_id.is_some() {
-                                live_hold_row(&slug, read.pr)
-                            } else {
-                                false
-                            },
-                        },
-                    );
-                }
-                Err(e) => {
-                    first_error
-                        .get_or_insert(format!("{slug}: PR {} comments read failed: {e}", read.pr));
-                }
-            }
-        }
+        let sights = gather_sights(&slug, root, &reads, &mut first_error);
         let mut phone = crate::operator_notice::notify_operator_confirmed;
         let project = crate::backlog::create_cli::detect_project(root);
         let graph_path = graph_json_path(root);
