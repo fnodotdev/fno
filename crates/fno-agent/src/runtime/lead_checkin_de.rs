@@ -492,8 +492,23 @@ pub(crate) struct PromptParkedPayload {
     pub(crate) rows: Option<Value>,
     #[serde(default, deserialize_with = "opt_bool")]
     pub(crate) server_reachable: Option<bool>,
+    #[serde(default, deserialize_with = "opt_bool")]
+    pub(crate) thread_reachable: Option<bool>,
+    #[serde(default, deserialize_with = "opt_bool")]
+    pub(crate) codex_reachable: Option<bool>,
     #[serde(default, deserialize_with = "opt_vec_string")]
     pub(crate) unread: Option<Vec<String>>,
+}
+
+/// One `prompt_parked` row's holder and which read produced it - the
+/// exit-detection gate a holder must clear is the one its own source owes
+/// (pane, thread or codex), never a blanket flag.
+#[derive(Deserialize, Default)]
+pub(crate) struct ParkedRowSource {
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) holder: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) source: Option<String>,
 }
 
 #[derive(Deserialize, Default)]

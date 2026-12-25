@@ -194,4 +194,44 @@ fn entered_and_exited_workers_are_symmetric_set_differences() {
         vec!["b".to_string()],
         "a stays held open (unread), only b exits"
     );
+
+    // scarlett, x-97ab round 3: a thread wait and a codex wait each own
+    // their own reachability flag, independent of the pane mux's and of
+    // each other. Withdraw a wait only when its own source was read.
+    let mixed_previous = json!({
+        "server_reachable": true,
+        "rows": [
+            {"holder": "pane-worker", "source": "pane"},
+            {"holder": "thread-worker", "source": "thread"},
+            {"holder": "codex-worker", "source": "codex"},
+        ],
+    });
+    // The pane mux is dead this beat, but the thread and codex listings
+    // both came back known: the dead mux must not keep a thread or codex
+    // notice open, and must not clear one either - each reads its own flag.
+    let pane_dead_others_fine = json!({
+        "server_reachable": false,
+        "rows": [],
+        "thread_reachable": true,
+        "codex_reachable": true,
+    });
+    assert_eq!(
+        exited_workers(Some(&pane_dead_others_fine), Some(&mixed_previous)),
+        vec!["codex-worker".to_string(), "thread-worker".to_string()],
+        "pane-worker stays held open on a dead mux; thread and codex both read their own flag and exit"
+    );
+    // The mux answered (so a plain pane worker would exit fine), but the
+    // claude listing came back unknown and the codex directory read failed:
+    // neither the thread nor the codex wait may exit on that alone.
+    let thread_and_codex_dark = json!({
+        "server_reachable": true,
+        "rows": [],
+        "thread_reachable": false,
+        "codex_reachable": false,
+    });
+    assert_eq!(
+        exited_workers(Some(&thread_and_codex_dark), Some(&mixed_previous)),
+        vec!["pane-worker".to_string()],
+        "a dark thread or codex read must not read as answered, even while the pane mux is fine"
+    );
 }

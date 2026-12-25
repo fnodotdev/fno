@@ -156,17 +156,29 @@ pub(crate) fn reading() -> Result<Value, String> {
     let mut value = reading_with(&reg, Some(&home.manifests_dir()))?;
     let now = crate::claims::now_ms();
     let snapshot = crate::claude_roster::read_all_agents_union();
-    // A failed thread read never hides the pane rows already read.
+    // A failed thread read never hides the pane rows already read. Its own
+    // reachability is a SEPARATE flag from the pane mux's: an unknown claude
+    // listing (the roster read itself came back unknown) is as much a
+    // failed read as `observe` returning Err, so either sets it false.
+    let mut thread_reachable = snapshot.is_known();
     match crate::prompt_wait::observe(&home, now, &snapshot) {
         Ok(waiting) => add_thread_rows(&mut value, &waiting, now),
-        Err(e) => eprintln!("prompt_parked: thread prompt read failed: {e}"),
+        Err(e) => {
+            eprintln!("prompt_parked: thread prompt read failed: {e}");
+            thread_reachable = false;
+        }
     }
+    let codex_reachable = crate::codex_approval::pending_reachable(&home);
     add_codex_rows(
         &mut value,
         &reg,
         &home,
         crate::codex_approval::pending(&home),
     );
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("thread_reachable".into(), json!(thread_reachable));
+        obj.insert("codex_reachable".into(), json!(codex_reachable));
+    }
     Ok(value)
 }
 
@@ -189,9 +201,10 @@ fn add_thread_rows(value: &mut Value, waiting: &[crate::prompt_wait::Waiting], n
         let mut w = w.clone();
         w.read_dialog();
         let (holder, line) = (&w.name, w.line(now));
-        rows.push(
-            json!({"holder": holder, "harness": "claude", "short_id": w.short_id, "line": line}),
-        );
+        rows.push(json!({
+            "holder": holder, "harness": "claude", "short_id": w.short_id, "line": line,
+            "source": "thread",
+        }));
     }
 }
 
@@ -229,6 +242,7 @@ fn add_codex_rows(
                 "harness": "codex",
                 "approval": approval,
                 "line": line,
+                "source": "codex",
             }));
         }
     }
@@ -311,6 +325,7 @@ fn reading_with(
             "prompt_head": r.prompt_head,
             "answer_key": r.answer_key,
             "line": r.line(),
+            "source": "pane",
         })).collect::<Vec<_>>(),
         "unread": unread,
     }))
@@ -364,14 +379,6 @@ fn parsed(current: Option<&Value>) -> super::de::PromptParkedPayload {
         .unwrap_or_default()
 }
 
-/// True when this beat's reading actually looked: the mux answered, so an
-/// empty `rows` means no parked worker, not a question this beat never
-/// asked. Absent `current` (the reading itself failed, so `data` carries no
-/// `prompt_parked` key this beat) reads the same as unreachable.
-fn server_reachable(current: Option<&Value>) -> bool {
-    parsed(current).server_reachable.unwrap_or(false)
-}
-
 /// The holders this beat's reading could not classify (manifest unusable,
 /// or the pane's own grid text unreadable). A holder named here is neither
 /// confirmed parked nor confirmed clear.
@@ -383,25 +390,45 @@ fn unread_workers(current: Option<&Value>) -> HashSet<String> {
         .collect()
 }
 
+/// Each row's holder to the source that produced it (`pane`, `thread` or
+/// `codex`). A row from before this field existed - the one beat right
+/// after a deploy - reads as `pane`, the only source there was before.
+fn row_sources(value: Option<&Value>) -> HashMap<String, String> {
+    let rows = parsed(value).rows.unwrap_or_default();
+    super::de::parse_vec::<super::de::ParkedRowSource>(&rows)
+        .into_iter()
+        .filter_map(|r| Some((r.holder?, r.source.unwrap_or_else(|| "pane".to_string()))))
+        .collect()
+}
+
 /// The workers parked in the previous beat that are NOT parked now (the
 /// prompt was answered, or the worker left). Pure, symmetric to
 /// [`entered_workers`], so the exit-detection a withdrawal needs is testable
-/// without a bus. A failed or unreachable reading never exits anyone - its
-/// empty `rows` answers nothing, and reading it as "every parked worker
-/// answered" is exactly the false-clear this reading must never produce. Nor does
-/// a holder whose own pane went unread this beat: absence from `rows` there
-/// is a blank, not a clear.
+/// without a bus. Withdraw a wait only when ITS OWN source was read this
+/// beat: a pane holder needs `server_reachable` and not `unread`; a thread
+/// holder needs `thread_reachable` (the claude listing itself, not just
+/// `observe`, must have come back known); a codex holder needs
+/// `codex_reachable`. A failed or unreachable source's empty rows answer
+/// nothing, and reading that as "every parked worker on that source
+/// answered" is exactly the false-clear this reading must never produce -
+/// one source going dark must never clear a worker waiting on a different
+/// one.
 fn exited_workers(current: Option<&Value>, previous: Option<&Value>) -> Vec<String> {
-    if !server_reachable(current) {
-        return Vec::new();
-    }
     let now = parked_workers(current);
-    let before = parked_workers(previous);
     let unread = unread_workers(current);
-    let mut exited: Vec<String> = before
-        .difference(&now)
-        .filter(|h| !unread.contains(h.as_str()))
-        .cloned()
+    let payload = parsed(current);
+    let pane_ok = payload.server_reachable.unwrap_or(false);
+    let thread_ok = payload.thread_reachable.unwrap_or(false);
+    let codex_ok = payload.codex_reachable.unwrap_or(false);
+    let mut exited: Vec<String> = row_sources(previous)
+        .into_iter()
+        .filter(|(holder, _)| !now.contains(holder))
+        .filter(|(holder, source)| match source.as_str() {
+            "thread" => thread_ok,
+            "codex" => codex_ok,
+            _ => pane_ok && !unread.contains(holder),
+        })
+        .map(|(holder, _)| holder)
         .collect();
     exited.sort();
     exited
