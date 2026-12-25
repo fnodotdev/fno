@@ -860,13 +860,15 @@ jobs:
         working-directory: crates/fno-agent
         # Runs first, before the cargo test shards: every step from here to the
         # static guards is a text scan or this one build, so a red shows in
-        # minutes, not after the 26-minute integration shard. The package clean
-        # above still makes this binary and the tests share one fresh source
-        # build. Dependencies stay cached.
+        # minutes, not after the 26-minute integration shard. It builds the two
+        # test files of the static guards, which also writes
+        # target/debug/fno-agent. A `cargo build --bin fno-agent` compiles the
+        # crate a second time, because the dev-dependencies change the
+        # features. Dependencies stay cached.
         # The PATH copy installs the build for the freshness step below: the
         # matrix regen execs the binary this checkout just built.
         run: |
-          cargo build --bin fno-agent
+          cargo test --no-run --test hook_latency --test test_owned_keeper_reap
           # Runner-only: replayed locally this overwrites the deployed binary
           # in place and macOS SIGKILLs every launch. Pin a local build with
           # FNO_AGENT_FRONT instead.
@@ -1044,15 +1046,13 @@ jobs:
       - name: Write-gate shell test (relay + state-root policy)
         # The Rust unit tests cover refuse_for's verdicts; this runs the real
         # relay, hooks/write-gate.sh, against the built binary so the bash
-        # families and the fallback posture are exercised end to end. The dev
-        # profile is already warm from the --lib --bins run above, so the
-        # bin link here is incremental.
+        # families and the fallback posture are exercised end to end, against
+        # the binary this job built first.
         env:
           HOME: ${{ runner.temp }}/fno-test-home
           CARGO_HOME: /home/runner/.cargo
           RUSTUP_HOME: /home/runner/.rustup
         run: |
-          cargo build --manifest-path crates/fno-agent/Cargo.toml --bin fno-agent
           FNO_AGENT_BIN="$PWD/crates/fno-agent/target/debug/fno-agent" \
             bash tests/hooks/test_claude_config_write_guard.sh
 
