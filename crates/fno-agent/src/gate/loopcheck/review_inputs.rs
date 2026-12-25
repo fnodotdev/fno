@@ -134,12 +134,16 @@ pub(crate) fn resolve_review_inputs(
         // exact gap, so the two readers cannot silently disagree.
         let cwd_local_path = cwd.join(".fno/config.toml");
         let local_path = if cwd_local_path.is_file() {
-            cwd_local_path
+            cwd_local_path.clone()
         } else {
             crate::paths::canonical_repo_root(cwd)
                 .map(|root| root.join(".fno/config.toml"))
-                .unwrap_or(cwd_local_path)
+                .unwrap_or_else(|| cwd_local_path.clone())
         };
+        // Tier B: budget caps and the bot-nudge overrides stay worktree-first,
+        // unchanged - a deliberate local value here still works. Everything
+        // else a worktree file might set is a merge-deciding leaf, resolved
+        // below from the main checkout only.
         if let Ok(sc) = std::fs::read_to_string(&local_path) {
             let local = parse_or_emit(&sc, &local_path);
             if local.attended_wall_cap_minutes.is_some() {
@@ -160,67 +164,130 @@ pub(crate) fn resolve_review_inputs(
             if local.flat_budget_cap.is_some() {
                 merged.flat_budget_cap = local.flat_budget_cap;
             }
-            if local.ci_declared_none {
-                merged.ci_declared_none = true;
-            }
-            if !local.external_reviewers.is_empty() {
-                merged.external_reviewers = local.external_reviewers;
-            }
-            if local.required_bots.is_some() {
-                // Some([]) is a meaningful project-local override (declared
-                // no-review-gate), so presence - not non-emptiness - wins.
-                merged.required_bots = local.required_bots;
-            }
-            if local.github_apps.is_some() {
-                merged.github_apps = local.github_apps;
-            }
-            if local.optional_apps.is_some() {
-                merged.optional_apps = local.optional_apps;
-            }
-            if !local.reviewers.is_empty() {
-                merged.reviewers = local.reviewers;
-            }
-            if local.self_review_required.is_some() {
-                // Presence, not value: `self_review_required = false` is the
-                // documented repo opt-out, so a local Some(false) must override
-                // a global Some(true). Same overlay rule as required_bots.
-                merged.self_review_required = local.self_review_required;
-            }
-            if local.posture.is_some() {
-                // Same presence rule: the rung is a project policy
-                // leaf, so a local explicit posture must
-                // override the global file and the inference must not silently
-                // read the global-only view.
-                merged.posture = local.posture;
-            }
-            if local.human.is_some() {
-                // Same presence rule: the person gate is a project policy
-                // leaf, so a local review.human must override the global
-                // file's value.
-                merged.human = local.human;
-            }
             if !local.nudge_overrides.is_empty() {
                 // Without this line a project-local `[review.nudge]` (including
                 // `enabled = false`) is read from the GLOBAL file only and the
                 // repo's own overrides vanish - loop-check would post a nudge a
-                // repo explicitly opted out of. Same per-field-overlay trap the
-                // done_probes line below documents.
+                // repo explicitly opted out of.
                 merged.nudge_overrides = local.nudge_overrides;
             }
-            if !local.peers.is_empty() {
-                merged.peers = local.peers;
+            // `local_path == cwd_local_path` means cwd carries a REAL file of
+            // its own (the climb above only fires when it does not). Name
+            // every merge-deciding leaf it sets but the main-checkout read
+            // below will not use, instead of applying it silently.
+            if local_path == cwd_local_path {
+                let scope_path = crate::paths::main_checkout_config_path(cwd);
+                // `resolve_loose`, not `!=`: `canonical_repo_root` always
+                // returns a canonicalized root, while `cwd_local_path` keeps
+                // cwd's own, possibly-unresolved form (macOS `/var` ->
+                // `/private/var`). A raw comparison reads the main checkout
+                // as "a distinct scope" on exactly that symlink gap and
+                // prints a false "ignored" line for a setup this PR
+                // promises stays unchanged.
+                if crate::paths::resolve_loose(&scope_path)
+                    != crate::paths::resolve_loose(&cwd_local_path)
+                {
+                    let ignored: &[(&str, bool)] = &[
+                        ("review.posture", local.posture.is_some()),
+                        ("review.human", local.human.is_some()),
+                        ("review.required_bots", local.required_bots.is_some()),
+                        ("review.github_apps", local.github_apps.is_some()),
+                        ("review.optional_apps", local.optional_apps.is_some()),
+                        ("review.reviewers", !local.reviewers.is_empty()),
+                        (
+                            "review.self_review_required",
+                            local.self_review_required.is_some(),
+                        ),
+                        ("ci.declared_none", local.ci_declared_none),
+                        ("done_probes", local.done_probes.is_some()),
+                        ("review.peers", !local.peers.is_empty()),
+                        ("review.peer_identity", local.peer_identity.is_some()),
+                        ("external_reviewers", !local.external_reviewers.is_empty()),
+                        ("review.max_rounds", local.max_rounds.is_some()),
+                        (
+                            "review.carry_interdiff_lines",
+                            local.carry_interdiff_lines.is_some(),
+                        ),
+                    ];
+                    for (key, set) in ignored {
+                        if *set {
+                            crate::paths::warn_main_checkout_only_once(
+                                key,
+                                &cwd_local_path,
+                                &scope_path,
+                            );
+                        }
+                    }
+                }
             }
-            if local.peer_identity.is_some() {
-                merged.peer_identity = local.peer_identity;
+        }
+        // Tier A: the leaves that decide a merge come from the main checkout
+        // only, never a worktree's file - stricter or not. Falls back to
+        // `cwd` itself when no main checkout can be found (today's one-file
+        // behavior for a folder outside any worktree), and to GLOBAL for a
+        // leaf the main checkout does not set, same as every other leaf here.
+        let scope_path = crate::paths::main_checkout_config_path(cwd);
+        if let Ok(sc) = std::fs::read_to_string(&scope_path) {
+            let scope = parse_or_emit(&sc, &scope_path);
+            if scope.ci_declared_none {
+                merged.ci_declared_none = true;
             }
-            if local.done_probes.is_some() {
-                // Presence, not non-emptiness: a project-local `done_probes = []`
+            if !scope.external_reviewers.is_empty() {
+                merged.external_reviewers = scope.external_reviewers;
+            }
+            if scope.required_bots.is_some() {
+                // Some([]) is a meaningful project override (declared
+                // no-review-gate), so presence - not non-emptiness - wins.
+                merged.required_bots = scope.required_bots;
+            }
+            if scope.github_apps.is_some() {
+                merged.github_apps = scope.github_apps;
+            }
+            if scope.optional_apps.is_some() {
+                merged.optional_apps = scope.optional_apps;
+            }
+            if !scope.reviewers.is_empty() {
+                merged.reviewers = scope.reviewers;
+            }
+            if scope.self_review_required.is_some() {
+                // Presence, not value: `self_review_required = false` is the
+                // documented repo opt-out, so a project Some(false) must
+                // override a global Some(true). Same overlay rule as
+                // required_bots.
+                merged.self_review_required = scope.self_review_required;
+            }
+            if scope.posture.is_some() {
+                // Same presence rule: the rung is a project policy leaf, so
+                // an explicit posture must override the global file and the
+                // inference must not silently read the global-only view.
+                merged.posture = scope.posture;
+            }
+            if scope.human.is_some() {
+                // Same presence rule: the person gate is a project policy
+                // leaf, so a project review.human must override the global
+                // file's value.
+                merged.human = scope.human;
+            }
+            if !scope.peers.is_empty() {
+                merged.peers = scope.peers;
+            }
+            if scope.peer_identity.is_some() {
+                merged.peer_identity = scope.peer_identity;
+            }
+            if scope.done_probes.is_some() {
+                // Presence, not non-emptiness: a project `done_probes = []`
                 // is a deliberate "this repo declares none", same rule as
                 // required_bots. Omitting this line entirely is the silent
-                // guardrail bypass this list keeps re-inviting - the field would
-                // be read from the GLOBAL file only and the project's own gate
-                // would never run.
-                merged.done_probes = local.done_probes;
+                // guardrail bypass this list keeps re-inviting - the field
+                // would be read from the GLOBAL file only and the project's
+                // own gate would never run.
+                merged.done_probes = scope.done_probes;
+            }
+            if scope.max_rounds.is_some() {
+                merged.max_rounds = scope.max_rounds;
+            }
+            if scope.carry_interdiff_lines.is_some() {
+                merged.carry_interdiff_lines = scope.carry_interdiff_lines;
             }
         }
         merged

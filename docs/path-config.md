@@ -44,6 +44,16 @@ Pointing `state_dir` at a per-project root is how one checkout gets its own grap
 
 This matches the shell reader (`scripts/lib/config.sh`, which already does per-key local-over-global fallback) and the provider loader, so all three config surfaces agree on precedence. Note `fno config get` only resolves schema-modeled keys (`config.{state_dir, plans_dir, paths.*, obsidian, project, blueprint, post_merge, target}`); unmodeled keys such as `external_reviewers`, `auto_merge`, `gates`, and `budget_cap` are read only by the shell reader.
 
+### The review/merge-deciding leaves are main-checkout-only
+
+`fno config get` is not a window onto this: `review.*` is not schema-modeled there at all.
+
+The leaves that decide whether a PR merges follow a stricter rule than the general precedence above. They are `review.posture`, `review.human`, `review.required_bots`, `review.github_apps`, `review.optional_apps`, `review.reviewers`, `review.self_review_required`, `review.peers`, `review.peer_identity`, `review.max_rounds`, `review.carry_interdiff_lines`, `ci.declared_none`, `external_reviewers`, and the top-level `done_probes`. A worktree's own `.fno/config.toml` is never read for these, stricter or not.
+
+`crate::paths::main_checkout_config_path` names the one file that counts for them: the main checkout. When no main checkout can be found, `cwd` itself counts instead. The per-user global file still answers a leaf the main checkout does not set. Both readers of these leaves, `resolve_review_inputs` and the `agents_config` merge-floor functions, resolve through that one path function, so the two cannot disagree.
+
+The budget caps and `review.nudge` stay worktree-first, unchanged. When a worktree's own file sets one of the main-checkout-only leaves anyway, fno names it once per process on stderr. The line names the key, the ignored file, and the file that counts instead.
+
 `fno config get <key>` prints the resolved value on stdout and keeps provenance on stderr. For a leaf key, the `source:` line names the deciding file, the root used for the lookup, and the ordered candidates searched. A built-in default is reported as `source: default (no config file sets this key)` with the same searched-candidate receipt. Absence is therefore a searched result, not an unmeasured zero.
 
 ## Full schema
