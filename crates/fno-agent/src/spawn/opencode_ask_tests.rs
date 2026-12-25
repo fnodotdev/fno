@@ -77,12 +77,15 @@ fn existing_opencode_row_refuses_by_registry_lookup_alone() {
 
 #[test]
 fn argv_routes_footnote_slash_command_as_plain_message() {
-    // The installed `opencode run` (2.0.20, 2.5.1: x-4f05) has no `--command`
-    // flag: a rendered `/fno:command args` rides as the plain message
-    // positional, one argv element, exactly as opencode's own CLI received
-    // it - `run`'s non-interactive path forwards it verbatim to
-    // `session.prompt`, the same call the `/prompt` HTTP route makes for the
-    // pane/thread lane, so the server expands the slash command either way.
+    // `build_opencode_argv` itself has no `--command` flag to reach for: a
+    // rendered `/fno:command args` rides as one plain positional argv
+    // element. `dispatch_opencode_once` never calls this builder with a
+    // slash command in practice - a live probe found `run` cannot expand a
+    // command at all, by this shape or any other, so that caller routes a
+    // slash seed through the serve's `/command` HTTP route instead
+    // (`opencode_serve::dispatch_command_once`). This function's slash
+    // branch stays reachable only through the untaken `OpencodeProvider`
+    // trait path (provider.rs).
     assert_eq!(
         build_opencode_argv("/fno:target --no-merge x-aaaa", None, &[]),
         vec![
@@ -104,10 +107,9 @@ fn argv_routes_footnote_slash_command_as_plain_message() {
 }
 
 /// Every flag `opencode run` registers, verified against `packages/cli/src/
-/// commands/commands.ts` at tags v2.0.20 and v2.5.1 (x-4f05: both raw files
-/// read live this session; identical `run` flag set except v2.5.1 added
-/// `--archived`). `--command` is absent from both - the one the node's
-/// report named ("Unrecognized flag: --command in command opencode run").
+/// commands/commands.ts` at tags v2.0.20 and v2.5.1 (both raw files read
+/// live; identical `run` flag set except v2.5.1 added `--archived`).
+/// `--command` is absent from both.
 const OPENCODE_RUN_FLAGS: &[&str] = &[
     "--continue",
     "-c",
@@ -132,6 +134,10 @@ const OPENCODE_RUN_FLAGS: &[&str] = &[
     "--server",
 ];
 
+// A slash message never reaches `build_opencode_argv` in production (see the
+// prior test's comment), but the pure function stays pinned to the real
+// `opencode run` flag set anyway: it is still what the untaken
+// `OpencodeProvider` trait path emits.
 #[test]
 fn headless_argv_only_uses_flags_opencode_run_accepts() {
     for message in [

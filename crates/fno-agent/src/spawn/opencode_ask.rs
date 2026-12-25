@@ -5,10 +5,16 @@
 //! interactive PTY pane (which stays refused - no stateful client-side resume)
 //! plus a headless
 //! one-shot `opencode run --dangerously-skip-permissions "<prompt>"` (this module's `dispatch_opencode_once`,
-//! substrate `headless`). The one-shot is STATELESS like agy: plain-text stdout,
-//! no session id minted here, no `--continue` resume from this
-//! path. It reuses the shared `subprocess_ask` primitives (stdin `/dev/null`,
-//! watchdog, process-group SIGINT) rather than duplicating agy's error taxonomy.
+//! substrate `headless`). A prose message is STATELESS like agy: plain-text
+//! stdout, no session id minted here, no `--continue` resume from this path.
+//! It reuses the shared `subprocess_ask` primitives (stdin `/dev/null`,
+//! watchdog, process-group SIGINT) rather than duplicating agy's error
+//! taxonomy. A footnote slash command on opencode 2.x cannot stay stateless:
+//! `run` has no way left to expand one, so `dispatch_opencode_once` routes
+//! it through `opencode_serve::dispatch_command_once` instead, which mints
+//! a session over HTTP, sends the command to the one route that expands it,
+//! and deletes the session once the reply is read. The caller still sees
+//! one request in, one reply out.
 //!
 //! `ask` (resume-by-name) routes serve rows through the shared turn driver,
 //! and `ask --answer allow_once|deny` replies to the row's pending permission ask;
@@ -287,12 +293,17 @@ pub(crate) const BLANK_SLATE_ENV: [(&str, &str); 2] = [
 ];
 
 /// `opencode run --dangerously-skip-permissions [--model <m>] <tail>` - the
-/// headless one-shot argv (matches `OpencodeProvider::create_argv`). The bypass
-/// flag auto-approves permissions so an unattended worker never wedges on an
-/// approval prompt; still a hidden alias for `--auto` on 2.0.20 and 2.5.1
-/// (x-4f05). The trailing argv is built by `opencode_run_tail`: both a
-/// footnote slash command and a prose prompt stay the message positional -
-/// 2.x `run` dropped `--command` (x-4f05).
+/// headless one-shot argv for a PROSE message (matches
+/// `OpencodeProvider::create_argv`). The bypass flag auto-approves
+/// permissions so an unattended worker never wedges on an approval prompt;
+/// still a hidden alias for `--auto` on 2.0.20 and 2.5.1. A footnote slash
+/// command never reaches this builder: `dispatch_opencode_once` routes it
+/// through the serve's `/command` HTTP route instead, the only one that
+/// expands it - live-probed, neither a bare `run` positional nor the plain
+/// `/prompt` route does, and 2.x `run` dropped `--command` outright. The
+/// trailing argv here is built by `opencode_run_tail`, which still keeps a
+/// slash-shaped message on its own one-positional form for the untaken
+/// `OpencodeProvider` trait path.
 fn build_opencode_argv(prompt: &str, model: Option<&str>, harness_args: &[String]) -> Vec<String> {
     let mut argv = vec![
         "opencode".to_string(),
@@ -542,6 +553,46 @@ pub fn dispatch_opencode_once(
         "opencode",
     );
     let full_prompt = opencode_envelope(&effective_message, from_name);
+    // A footnote slash command cannot ride `opencode run` on 2.x: neither the
+    // bare positional nor the plain `/prompt` route expands it (live-probed
+    // this session), and `run` dropped `--command`. The HTTP `/command`
+    // route is the only one left that does, so a command seed takes the
+    // serve lane's one-shot turn instead of the CLI below. Prose stays on
+    // `run`, unchanged.
+    let first_word = full_prompt.split_whitespace().next().unwrap_or("");
+    if crate::provider::parse_command_token(first_word).is_some() {
+        let model_value = model
+            .filter(|m| !m.is_empty())
+            .unwrap_or(OPENCODE_DEFAULT_MODEL);
+        let state_dirs = crate::claude_ask::state_dirs_from_env();
+        let eff_timeout = timeout.unwrap_or(DEFAULT_ONE_SHOT_TIMEOUT);
+        return match crate::opencode_serve::dispatch_command_once(
+            home,
+            name,
+            cwd,
+            model_value,
+            effort,
+            &full_prompt,
+            &state_dirs,
+            eff_timeout,
+        ) {
+            Ok(reply) => AskOutcome::ok_reply(reply),
+            Err(error) => {
+                let msg = error.to_string();
+                emit_event(
+                    &events,
+                    "agent_ask_failed",
+                    &[
+                        ("stage", "opencode-once-command".into()),
+                        ("name", name.into()),
+                        ("provider", "opencode".into()),
+                        ("error", msg.clone().into()),
+                    ],
+                );
+                AskOutcome::err(msg, 2)
+            }
+        };
+    }
     if let Some(effort) = effort {
         let selected_model = model
             .filter(|model| !model.is_empty())

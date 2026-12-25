@@ -545,3 +545,50 @@ fn an_agent_caller_is_refused_on_allow_and_a_human_falls_through() {
     let out = answer_registered_session_with_caller(&h, "oc", "deny", None, &agent);
     assert_eq!(out.exit_code, 13, "{}", out.stderr);
 }
+
+#[test]
+fn turn_busy_v2_reads_busy_then_idle_stamps() {
+    // No busy stamp at all: read as not-busy, same as the turn driver's own
+    // `session_busy_v2` - `dispatch_command_once`'s START_GRACE is what
+    // keeps this reading from ending the wait before the busy stamp lands.
+    assert!(!turn_is_busy_v2(&serde_json::json!({"time": {}})));
+    // Busy with no idle yet: the turn is running.
+    assert!(turn_is_busy_v2(&serde_json::json!({"time": {"busy": 100}})));
+    // idle landed after busy: the turn ended.
+    assert!(!turn_is_busy_v2(
+        &serde_json::json!({"time": {"busy": 100, "idle": 200}})
+    ));
+    // A stale idle stamp from a PRIOR turn, busy stamped again for this one:
+    // still running.
+    assert!(turn_is_busy_v2(
+        &serde_json::json!({"time": {"busy": 300, "idle": 200}})
+    ));
+}
+
+#[test]
+fn assistant_reply_text_joins_complete_assistant_rows_only() {
+    let messages = vec![
+        ServeMessage {
+            id: "m1".into(),
+            role: "user".into(),
+            text: Some("/fno:ship".into()),
+            model: None,
+            complete: true,
+        },
+        ServeMessage {
+            id: "m2".into(),
+            role: "assistant".into(),
+            text: Some("still thinking".into()),
+            model: Some("zai-coding-plan/glm-5.3-flash".into()),
+            complete: false,
+        },
+        ServeMessage {
+            id: "m3".into(),
+            role: "assistant".into(),
+            text: Some("done".into()),
+            model: Some("zai-coding-plan/glm-5.3-flash".into()),
+            complete: true,
+        },
+    ];
+    assert_eq!(assistant_reply_text(&messages), "done");
+}

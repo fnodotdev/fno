@@ -7,7 +7,12 @@
 //! dispatch refuses). A worker needs a third shape: a session that outlives the
 //! spawn call, runs long turns without an operator, and captures structured
 //! output. `opencode serve` is that shape - the node's reframe from PTY pane to
-//! HTTP API, verified against opencode v1.14.50 (live probes 2026-08-23):
+//! HTTP API, verified against opencode v1.14.50 (live probes 2026-08-23).
+//! [`dispatch_command_once`] spends the same HTTP surface for a FOURTH case:
+//! a headless slash command on 2.x. Live-probed on 2.0.20 and 2.5.1: a bare
+//! `run` positional and the plain `/prompt` route both store the text
+//! verbatim, with no server-side expansion either way, so `/command` is the
+//! only route left that can run a footnote command unattended:
 //!
 //! - `opencode serve --port 0 --print-logs` prints `listening on
 //!   http://127.0.0.1:<port>`. fno writes no permission config into it on
@@ -47,7 +52,7 @@ use crate::pid::Pid;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[path = "opencode_serve_api.rs"]
 mod api;
@@ -1224,6 +1229,99 @@ fn tail_reason(body: &str, code: u16) -> String {
     } else {
         format!("HTTP {code}: {trimmed}")
     }
+}
+
+/// Poll interval for [`dispatch_command_once`]'s idle wait: a one-shot
+/// reply, not a long-lived thread, so this stays tighter than the turn
+/// driver's own 1s `POLL`.
+const COMMAND_POLL: Duration = Duration::from_millis(500);
+
+/// A GET right after `launch_over_http` returns can race the serve's own
+/// busy stamp - the POST that started the turn answered, but the session
+/// object behind a following GET has not been marked busy yet. The turn
+/// driver guards the identical race with its own `START_GRACE`; this is
+/// that same guard, so an empty reply read this early is never mistaken for
+/// a turn that finished before it started.
+const START_GRACE: Duration = Duration::from_secs(60);
+
+/// One headless slash-command turn on opencode 2.x, start to finish: mint a
+/// session, send the command through the native `/command` route (the only
+/// route that expands it - confirmed live: a bare `run` positional and the
+/// plain `/prompt` route both store the text verbatim, with no expansion),
+/// wait for the turn to go idle, read back the assistant's reply, then
+/// delete the session. `dispatch_opencode_once`'s caller still sees one
+/// stateless round trip; this is the one session mint that makes it work.
+/// 1.x is refused here: it has no equivalent of `run --command` left either
+/// way the headless CLI could carry it, and this path only speaks the 2.x
+/// `/command` shape `turn_request` builds.
+pub(crate) fn dispatch_command_once(
+    home: &AgentsHome,
+    name: &str,
+    cwd: &Path,
+    model: &str,
+    effort: Option<&str>,
+    message: &str,
+    state_dirs: &[String],
+    timeout: Duration,
+) -> Result<String, ServeError> {
+    let registry = load_registry(&home.registry_json())
+        .map_err(|error| ServeError::State(format!("registry read failed: {error}")))?;
+    let serve = ensure_serve_with_provider(home, cwd, Some(model), &registry)?;
+    if serve.contract != OpencodeContract::V2 {
+        return Err(ServeError::Transport(
+            "a headless slash command needs opencode 2.x (installed: 1.x); opencode run has \
+             no way to expand a command on either contract, and this one-shot dispatch only \
+             speaks the 2.x /command route - send prose, or use the serve/thread lane"
+                .to_string(),
+        ));
+    }
+    let session_id = launch_over_http(&serve, name, cwd, model, effort, message, state_dirs)?;
+    let started = Instant::now();
+    let deadline = started + timeout;
+    let mut seen_busy = false;
+    loop {
+        let session = fetch_session(&serve, &session_id)?;
+        let busy = turn_is_busy_v2(&session);
+        seen_busy |= busy;
+        if !busy && (seen_busy || started.elapsed() >= START_GRACE) {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = delete_session(&serve, &session_id);
+            return Err(ServeError::Transport(format!(
+                "command turn on session {session_id} did not settle within {timeout:?}"
+            )));
+        }
+        std::thread::sleep(COMMAND_POLL);
+    }
+    let messages = fetch_messages(&serve, &session_id)?;
+    let reply = assistant_reply_text(&messages);
+    let _ = delete_session(&serve, &session_id);
+    Ok(reply)
+}
+
+/// 2.x: busy once `time.busy` is stamped with no later `time.idle`. The
+/// same read `opencode_turn::session_busy_v2` makes over its own GET,
+/// here on a session this caller already fetched.
+fn turn_is_busy_v2(session: &serde_json::Value) -> bool {
+    let busy = session["time"]["busy"].as_u64();
+    let idle = session["time"]["idle"].as_u64();
+    match (busy, idle) {
+        (Some(busy), Some(idle)) => idle < busy,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
+/// Every complete assistant message's text, joined. A one-shot session runs
+/// exactly one turn, so ordering across rows is not load-bearing.
+fn assistant_reply_text(messages: &[ServeMessage]) -> String {
+    messages
+        .iter()
+        .filter(|m| m.role == "assistant" && m.complete)
+        .filter_map(|m| m.text.as_deref())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 // ===========================================================================
