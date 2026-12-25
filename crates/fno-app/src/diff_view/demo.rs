@@ -116,7 +116,7 @@ pub(crate) fn demo(root: &mut Root, shot: DiffShot, session: &str, cx: &mut Cont
     let files = match shot {
         DiffShot::Reading => return,
         DiffShot::NoChange => Vec::new(),
-        DiffShot::ManyFiles => parse_diff(&many_files()),
+        DiffShot::ManyFiles | DiffShot::Folded => parse_diff(&many_files()),
         _ => parse_diff(DIFF),
     };
     let mut ids = Vec::new();
@@ -215,6 +215,7 @@ fn seed_scroll(root: &mut Root, shot: DiffShot) {
         DiffShot::CommentOpen => *r == Row::Composer,
         DiffShot::Draft | DiffShot::Hover => *r == Row::Line((1, 0, 3)),
         DiffShot::FileGone => matches!(r, Row::Gone(_)),
+        DiffShot::Folded => matches!(r, Row::Lineless(5)),
         _ => false,
     };
     if shot == DiffShot::LongLines {

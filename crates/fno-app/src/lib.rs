@@ -174,6 +174,8 @@ pub enum DiffShot {
     Sent,
     WorkerGone,
     ManyFiles,
+    /// A large file, folded.
+    Folded,
     NoChange,
     Reading,
     LongLines,

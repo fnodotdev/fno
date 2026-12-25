@@ -522,7 +522,7 @@ pub struct AppShotArgs {
     pub mail: Option<String>,
     /// Diff view state the frame opens, with `--mode diff` (default: rest).
     /// The last six are what a refresh or a failed send leaves
-    #[arg(long, value_parser = ["rest", "hover", "range", "hunk", "comment-open", "saved", "edit", "draft", "deleted", "ready", "picker", "sent", "worker-gone", "many-files", "no-change", "reading", "long-lines", "lines-changed", "file-gone", "sending", "refused", "not-submitted", "not-confirmed"])]
+    #[arg(long, value_parser = ["rest", "hover", "range", "hunk", "comment-open", "saved", "edit", "draft", "deleted", "ready", "picker", "sent", "worker-gone", "many-files", "folded", "no-change", "reading", "long-lines", "lines-changed", "file-gone", "sending", "refused", "not-submitted", "not-confirmed"])]
     pub diff: Option<String>,
     /// fno-app binary to shoot with (default: `$FNO_APP_BIN`, then the
     /// front door's sibling, then PATH)

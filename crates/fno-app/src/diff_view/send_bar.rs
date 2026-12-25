@@ -121,8 +121,26 @@ fn line(t: impl Into<SharedString>) -> Div {
     div().min_w_0().truncate().child(t.into())
 }
 
+/// What went wrong, for the bar to say in full: the last send, or a worker
+/// with no pane. A send in flight and an Undo come first.
+fn warning(root: &Root, v: &DiffView, gone: bool) -> Option<String> {
+    let sending = root.review.send.as_ref().is_some_and(|s| s.id == v.id);
+    if sending || v.undo.is_some() {
+        return None;
+    }
+    let said = root.review.said.as_ref();
+    if let Some((_, s)) = said.filter(|(id, s)| *id == v.id && s.end != End::Sent) {
+        return Some(s.line());
+    }
+    let live = queued(root.review.store.notes(&v.id)).count();
+    (gone && live > 0).then(|| {
+        let name = name_of(root, &v.to);
+        format!("{name} has no open pane. {} kept.", plural(live, "comment"))
+    })
+}
+
 /// The bar's one status: the most urgent thing first.
-fn status(root: &Root, v: &DiffView, gone: bool, cx: &mut Context<Root>) -> Div {
+fn status(root: &Root, v: &DiffView, cx: &mut Context<Root>) -> Div {
     let p = root.palette;
     let row = div()
         .flex_1()
@@ -132,7 +150,6 @@ fn status(root: &Root, v: &DiffView, gone: bool, cx: &mut Context<Root>) -> Div 
         .items_center()
         .gap(px(12.0))
         .overflow_hidden();
-    let warn = |t: String| (mark(Mark::Warn, p.warn), line(t));
     let notes = root.review.store.notes(&v.id);
     let live = queued(notes).count();
     if let Some(s) = root.review.send.as_ref().filter(|s| s.id == v.id) {
@@ -145,17 +162,6 @@ fn status(root: &Root, v: &DiffView, gone: bool, cx: &mut Context<Root>) -> Div 
             .child(button("diff-undo", DiffAct::Undo, &p, cx).child("Undo"));
     }
     let said = root.review.said.as_ref().filter(|(id, _)| *id == v.id);
-    let said = said.map(|(_, said)| said);
-    if let Some(s) = said.filter(|s| s.end != End::Sent) {
-        let (icon, text) = warn(s.line());
-        return row.child(icon).child(text);
-    }
-    if gone && live > 0 {
-        let name = name_of(root, &v.to);
-        let kept = plural(live, "comment");
-        let (icon, text) = warn(format!("{name} has no open pane. {kept} kept."));
-        return row.child(icon).child(text);
-    }
     if let Some(s) = v.sel.filter(|_| v.composer.is_none()) {
         return row
             .child(line(format!("{} selected", plural(s.len(), "line"))))
@@ -165,7 +171,7 @@ fn status(root: &Root, v: &DiffView, gone: bool, cx: &mut Context<Root>) -> Div 
                     .child(ui::kbd("c", &p).text_color(rgb(p.muted))),
             );
     }
-    if let Some(s) = said.filter(|_| live == 0) {
+    if let Some((_, s)) = said.filter(|_| live == 0) {
         return row
             .child(mark(Mark::Tick, p.ok))
             .child(line(s.line()))
@@ -239,21 +245,42 @@ pub(super) fn render(root: &Root, v: &DiffView, cx: &mut Context<Root>) -> Div {
                 d.bg(rgb(p.row_fill)).text_color(rgb(p.muted))
             }
         });
-    div()
+    let bar = || {
+        div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(if wide { 12.0 } else { 8.0 }))
+    };
+    let to = to.child(mark(Mark::Caret, p.fg));
+    // A warning tells the user what to do next, so it wraps and is never
+    // cut. A narrow column gives it a line of its own.
+    let warned = warning(root, v, gone).map(|t| {
+        bar()
+            .child(mark(Mark::Warn, p.warn))
+            .child(div().flex_1().min_w_0().child(t))
+    });
+    let out = div()
         .w_full()
         .flex_none()
         .min_h(px(44.0))
         .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(if wide { 12.0 } else { 8.0 }))
+        .flex_col()
+        .justify_center()
+        .gap(px(8.0))
         .px(px(rows::PAD))
+        .py(px(8.0))
         .bg(rgb(p.panel))
         .border_t_1()
-        .border_color(rgb(p.border))
-        .child(status(root, v, gone, cx))
-        .child(to.child(mark(Mark::Caret, p.fg)))
-        .child(send)
+        .border_color(rgb(p.border));
+    match warned {
+        Some(w) if !wide => out
+            .child(w)
+            .child(bar().justify_end().child(to).child(send)),
+        Some(w) => out.child(bar().child(w.flex_1().min_w_0()).child(to).child(send)),
+        None => out.child(bar().child(status(root, v, cx)).child(to).child(send)),
+    }
 }
 
 /// The open picker over the bar's right end. The sheet behind it takes the
