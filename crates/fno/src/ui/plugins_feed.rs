@@ -105,41 +105,49 @@ pub fn shell_words(argv: &[String]) -> String {
 /// The one door to the plugins owner: every read and pane runs the fno front
 /// door, which hands `config plugin` to fno-agent.
 fn fno_door() -> std::path::PathBuf {
+    found_door().unwrap_or_else(|| "fno".into())
+}
+
+/// The door's `fno`: `$FNO_BIN`, else this executable, else for the desktop
+/// app the `fno` it finds.
+fn found_door() -> Option<std::path::PathBuf> {
     door_for(crate::server::fno_bin())
 }
 
 /// The `fno` this process runs for its own work: itself, or in the desktop
-/// app, which is its own executable and speaks none of these commands,
-/// `$FNO_BIN`, then the `fno` beside it, then the one on PATH. `None` when the app finds neither.
+/// app the door's `fno`. `None` when the app finds none.
 pub fn fno_path() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    door_in(exe, std::env::var_os("FNO_BIN"), std::env::var_os("PATH"))
+    if is_app(&exe) {
+        found_door()
+    } else {
+        Some(exe)
+    }
 }
 
+/// The desktop app is its own executable, which speaks none of fno's commands.
+fn is_app(exe: &std::path::Path) -> bool {
+    exe.file_stem().is_some_and(|s| s == "fno-app")
+}
+
+fn door_for(exe: std::path::PathBuf) -> Option<std::path::PathBuf> {
+    door_in(exe, || fno_proto::lane::which("fno"))
+}
+
+/// `exe` when it speaks fno's commands, else the `fno` beside it, else the
+/// one `on_path` finds.
 fn door_in(
     exe: std::path::PathBuf,
-    pin: Option<std::ffi::OsString>,
-    path: Option<std::ffi::OsString>,
+    on_path: impl FnOnce() -> Option<std::path::PathBuf>,
 ) -> Option<std::path::PathBuf> {
-    if exe.file_stem().is_none_or(|s| s != "fno-app") {
+    if !is_app(&exe) {
         return Some(exe);
-    }
-    if let Some(pin) = pin {
-        return Some(pin.into());
     }
     let beside = exe.with_file_name("fno");
     if beside.is_file() {
         return Some(beside);
     }
-    std::env::split_paths(&path?)
-        .map(|dir| dir.join("fno"))
-        .find(|p| p.is_file())
-}
-
-/// `exe` when it speaks fno's commands, else the `fno` the app runs.
-fn door_for(exe: std::path::PathBuf) -> std::path::PathBuf {
-    door_in(exe, std::env::var_os("FNO_BIN"), std::env::var_os("PATH"))
-        .unwrap_or_else(|| "fno".into())
+    on_path()
 }
 
 /// The argv of `fno config plugin <args>` through the one door, for a host
@@ -408,25 +416,18 @@ mod tests {
     #[test]
     fn the_app_runs_fno_and_never_itself() {
         let dir = tempfile::tempdir().unwrap();
-        let (apps, bins) = (dir.path().join("apps"), dir.path().join("bins"));
-        std::fs::create_dir_all(&apps).unwrap();
-        std::fs::create_dir_all(&bins).unwrap();
-        let app = apps.join("fno-app");
-        let door = |exe: &std::path::Path, pin: Option<&str>| {
-            door_in(
-                exe.into(),
-                pin.map(Into::into),
-                Some(bins.clone().into_os_string()),
-            )
+        let app = dir.path().join("fno-app");
+        let installed = std::path::PathBuf::from("/bin/fno");
+        let door = |exe: &std::path::Path, found: Option<&std::path::PathBuf>| {
+            door_in(exe.into(), || found.cloned())
         };
 
         let plain = std::path::Path::new("/opt/x/fno");
-        assert_eq!(door(plain, Some("/pin/fno")), Some(plain.into()));
+        assert_eq!(door(plain, Some(&installed)), Some(plain.into()));
         assert_eq!(door(&app, None), None, "no fno is installed");
-        std::fs::write(bins.join("fno"), "").unwrap();
-        assert_eq!(door(&app, None), Some(bins.join("fno")));
-        std::fs::write(apps.join("fno"), "").unwrap();
-        assert_eq!(door(&app, None), Some(apps.join("fno")));
-        assert_eq!(door(&app, Some("/pin/fno")), Some("/pin/fno".into()));
+        assert_eq!(door(&app, Some(&installed)), Some(installed.clone()));
+        let beside = dir.path().join("fno");
+        std::fs::write(&beside, "").unwrap();
+        assert_eq!(door(&app, Some(&installed)), Some(beside));
     }
 }
