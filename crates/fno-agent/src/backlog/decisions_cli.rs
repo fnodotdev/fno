@@ -433,19 +433,38 @@ fn expiry_lifecycle(expiry: &Value, entries: &ExpiryIndex) -> (String, Option<Va
         let Some(node) = graph_node_for_pr(&expiry, entries) else {
             return ("unscoped".to_string(), None);
         };
-        if rows_str(&node, "merge_status").to_lowercase() == "merged" {
+        let number = expiry.get("number").and_then(Value::as_i64).unwrap_or(0);
+        if merge_status_for_pr(node, number).to_lowercase() == "merged" {
             return (
                 "expired".to_string(),
                 Some(json!(format!(
                     "PR {}#{} merged",
                     rows_str(&expiry, "repository"),
-                    expiry.get("number").and_then(Value::as_i64).unwrap_or(0)
+                    number
                 ))),
             );
         }
         return ("live".to_string(), None);
     }
     ("unscoped".to_string(), None)
+}
+
+/// The `merge_status` recorded for one specific PR number on a node: the
+/// node's own field when `number` is its primary PR, else the matching
+/// `additional_prs` entry's own field. A node's top-level `merge_status`
+/// tracks only its primary PR, so a node carrying several PRs must not
+/// answer an expiry on one of them with another's state.
+fn merge_status_for_pr(node: &Value, number: i64) -> String {
+    if node.get("pr_number").and_then(Value::as_i64) == Some(number) {
+        return rows_str(node, "merge_status").to_string();
+    }
+    node.get("additional_prs")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|extra| extra.get("number").and_then(Value::as_i64) == Some(number))
+        .map(|extra| rows_str(extra, "merge_status").to_string())
+        .unwrap_or_default()
 }
 
 /// The one node whose PR refs carry this expiry's repository and number,
@@ -2678,6 +2697,63 @@ mod tests {
         // The same shape with no named audience stays unscoped.
         assert_eq!(lane_of(&out, "d-hhhh0008"), "agent");
         assert_eq!(lifecycle_of(&out, "d-hhhh0008"), "unscoped");
+    }
+
+    #[test]
+    fn a_pr_expiry_reads_its_own_pr_not_the_nodes_other_one() {
+        // x-867d: node x-5a58 carries a merged fno PR as its primary and an
+        // OPEN fno-web PR as an `additional_prs` entry. A hold with
+        // `expiry pr` on the open PR must not read the node's primary
+        // `merge_status` and call itself expired.
+        let text = [
+            envelope(
+                "d-aaaa1001",
+                "2026-12-25T00:00:00Z",
+                "pr-hold",
+                "merge-grant:footnote-sh/fno-web#500@abc",
+                ",\"expiry_ref\":{\"kind\":\"pr\",\"repository\":\"footnote-sh/fno-web\",\"number\":500}",
+            ),
+            envelope(
+                "d-aaaa1002",
+                "2026-12-25T00:00:00Z",
+                "pr-hold",
+                "merge-grant:fnodotdev/fno#1752@def",
+                ",\"expiry_ref\":{\"kind\":\"pr\",\"repository\":\"fnodotdev/fno\",\"number\":1752}",
+            ),
+        ]
+        .join("\n");
+        let (rows, damaged) = rows_from_jsonl(&text);
+        assert_eq!(damaged, 0);
+        let node = json!({
+            "id": "x-5a58",
+            "pr_number": 1752,
+            "pr_url": "https://github.com/fnodotdev/fno/pull/1752",
+            "merge_status": "merged",
+            "additional_prs": [
+                {
+                    "number": 500,
+                    "url": "https://github.com/footnote-sh/fno-web/pull/500",
+                    "merge_status": "open",
+                }
+            ],
+        });
+        let entries: Option<Vec<Value>> = Some(vec![node]);
+        let out = list_core_over(
+            &rows,
+            0,
+            GraphEntries {
+                graph: entries.as_deref(),
+                unread: None,
+            },
+            None,
+            None,
+            None,
+            true,
+        );
+        // The open fno-web PR's own hold stays live.
+        assert_eq!(lifecycle_of(&out, "d-aaaa1001"), "live");
+        // The merged fno PR's own hold still reads expired.
+        assert_eq!(lifecycle_of(&out, "d-aaaa1002"), "expired");
     }
 
     #[test]
