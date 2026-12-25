@@ -133,8 +133,12 @@ fn programs(cwd: &Path) -> Vec<PathBuf> {
     dirs.extend(codex.parent().map(Path::to_path_buf));
     let tmux = var("TMUX_TMPDIR").map_or_else(slash_tmp, PathBuf::from);
     dirs.push(tmux.join(format!("tmux-{uid}")));
-    dirs.push(slash_tmp().join(format!("cc-daemon-{uid}")));
-    dirs.push(slash_tmp().join("cc-socks"));
+    let in_tmp = [
+        format!("codex-daemon-{uid}"),
+        format!("cc-daemon-{uid}"),
+        "cc-socks".into(),
+    ];
+    dirs.extend(in_tmp.map(|name| slash_tmp().join(name)));
     if let Some(temp) = shared_temp() {
         let mut nvim = OsString::from("nvim.");
         nvim.push(var("USER").unwrap_or_default());
