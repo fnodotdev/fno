@@ -61,8 +61,9 @@ const LINE_CLEAR: f32 = 6.0;
 const ASIDE: usize = 2;
 const FULL_TURN: f32 = std::f32::consts::TAU;
 
-/// The radius of a project hub's glow in a map this wide.
-pub(crate) fn hub_glow(w: f32) -> f32 {
+/// The radius of a project hub's glow in a map this wide, where every cell
+/// has room for it.
+fn hub_glow(w: f32) -> f32 {
     if w >= WIDE {
         HUB_GLOW_R
     } else {
@@ -302,7 +303,8 @@ impl Label {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Scene {
     pub(crate) origin: Pt,
-    pub(crate) w: f32,
+    /// The radius of a project hub's glow.
+    pub(crate) glow: f32,
     pub(crate) dots: Vec<Dot>,
     pub(crate) hubs: Vec<Hub>,
     pub(crate) links: Vec<Link>,
@@ -351,10 +353,10 @@ impl Group {
     }
 
     /// The room the center takes on every side: a glow, or a machine's ring.
-    fn reach(&self, f: &Frame) -> f32 {
+    fn reach(&self, glow: f32) -> f32 {
         match self.kind {
             HubKind::Machine(_) => 44.0,
-            HubKind::Project | HubKind::Epic => hub_glow(f.w),
+            HubKind::Project | HubKind::Epic => glow,
         }
     }
 }
@@ -392,14 +394,12 @@ pub(super) fn clustered(
     f: &Frame,
     with_epics: bool,
 ) -> Scene {
-    let mut scene = Scene {
-        w: f.w,
-        ..Scene::default()
-    };
+    let mut scene = Scene::default();
     if groups.is_empty() {
         return scene;
     }
     let placed = place(agents, groups, f, with_epics);
+    scene.glow = placed.glow;
     scene.hubs = groups
         .iter()
         .zip(placed.hubs.iter().zip(&placed.cores))
@@ -534,6 +534,7 @@ fn epic_dot(hub: Pt, members: &[Seat], solid: &[(Pt, f32)]) -> Pt {
 }
 
 struct Placement {
+    glow: f32,
     hubs: Vec<Pt>,
     /// The centers' own radii.
     cores: Vec<f32>,
@@ -740,7 +741,7 @@ fn place(agents: &[MapAgent], groups: &[Group], f: &Frame, with_epics: bool) -> 
             let cluster = Cluster {
                 around: rings(&epics(agents, g, with_epics), 0.8),
                 halves: &halves,
-                reach: g.reach(f),
+                reach: g.reach(hub_glow(f.w)),
             };
             let ((left, right), (top, bottom)) = (cluster.across(1.0, true), cluster.down(1.0));
             (i, (right - left) * (bottom - top))
@@ -756,14 +757,25 @@ fn place(agents: &[MapAgent], groups: &[Group], f: &Frame, with_epics: bool) -> 
     };
     let mut areas = Vec::with_capacity(groups.len());
     cells(&order, whole, &mut areas);
+    // A short map has cells the full glow does not fit, and a cut glow shows
+    // its edge.
+    let short = areas
+        .iter()
+        .map(|(_, a)| a.w.min(a.h) - CELL_GAP)
+        .fold(f32::MAX, f32::min);
+    let glow = [hub_glow(f.w), HUB_GLOW_NARROW_R]
+        .into_iter()
+        .find(|r| 2.0 * r <= short)
+        .unwrap_or(short.max(0.0) / 2.0);
     let mut out = Placement {
+        glow,
         hubs: vec![Pt::default(); groups.len()],
         cores: vec![0.0; groups.len()],
         dots: vec![Pt::default(); agents.len()],
     };
     for (i, area) in areas {
         let Some(g) = groups.get(i) else { continue };
-        let cluster = turned(agents, g, area, f, with_epics);
+        let cluster = turned(agents, g, area, f, with_epics, glow);
         if let (Some(at), Some(core)) = (out.hubs.get_mut(i), out.cores.get_mut(i)) {
             *at = cluster.hub;
             *core = cluster.core;
@@ -788,7 +800,14 @@ struct Placed {
 
 /// The best way round for one cluster in its cell: as large as it can be,
 /// with a side for its center's name that no line of its own crosses.
-fn turned(agents: &[MapAgent], g: &Group, area: Area, f: &Frame, with_epics: bool) -> Placed {
+fn turned(
+    agents: &[MapAgent],
+    g: &Group,
+    area: Area,
+    f: &Frame,
+    with_epics: bool,
+    glow: f32,
+) -> Placed {
     const FIRST: f32 = 0.26;
     let (epics, halves) = (epics(agents, g, with_epics), halves(agents, g, f.adv));
     let members: Vec<&MapAgent> = g.members.iter().filter_map(|i| agents.get(*i)).collect();
@@ -797,7 +816,7 @@ fn turned(agents: &[MapAgent], g: &Group, area: Area, f: &Frame, with_epics: boo
         let cluster = Cluster {
             around: rings(&epics, turn),
             halves: &halves,
-            reach: g.reach(f),
+            reach: g.reach(glow),
         };
         let fit = cluster.fit(area.w - CELL_GAP, area.h - CELL_GAP);
         let (left, right) = cluster.across(fit.x, fit.names);
@@ -1305,22 +1324,24 @@ mod tests {
         ]
     }
 
-    /// Around its project's hub, an epic's agents have no other agent between
-    /// them, so the lines to them stay on one side.
-    fn epics_stay_together(agents: &[MapAgent], s: &Scene, at: &str) {
+    /// The projects where an epic's agents have another agent between them
+    /// around the hub, so the lines to them do not stay on one side.
+    fn split_epics<'a>(agents: &'a [MapAgent], s: &Scene) -> Vec<&'a str> {
         let projects: BTreeSet<&str> = agents.iter().map(|a| a.project.as_str()).collect();
-        for (project, hub) in projects.into_iter().zip(&s.hubs) {
-            let (epics, dots): (Vec<Option<&str>>, Vec<Pt>) = agents
-                .iter()
-                .zip(&s.dots)
-                .filter(|(a, _)| a.project == project)
-                .map(|(a, d)| (a.epic.as_deref(), d.at))
-                .unzip();
-            assert!(
-                together(&epics, hub.at, &dots),
-                "{at}: an epic of {project} splits"
-            );
-        }
+        projects
+            .into_iter()
+            .zip(&s.hubs)
+            .filter(|(project, hub)| {
+                let (epics, dots): (Vec<Option<&str>>, Vec<Pt>) = agents
+                    .iter()
+                    .zip(&s.dots)
+                    .filter(|(a, _)| a.project == *project)
+                    .map(|(a, d)| (a.epic.as_deref(), d.at))
+                    .unzip();
+                !together(&epics, hub.at, &dots)
+            })
+            .map(|(project, _)| project)
+            .collect()
     }
 
     /// Forty agents with short names, half of them on one project.
@@ -1352,8 +1373,91 @@ mod tests {
             .collect()
     }
 
+    /// Everything wrong with one scene, so one run names every size to fix.
+    fn misfits(view: &str, agents: &[MapAgent], s: &Scene, (w, h): (f32, f32)) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut check = |ok: bool, why: &dyn Fn() -> String| {
+            if !ok {
+                out.push(why());
+            }
+        };
+        let n = agents.len();
+        let dots = s.dots.len();
+        check(dots == n, &|| format!("{dots} dots"));
+        if n <= 10 {
+            for l in s.labels.iter().filter(|l| l.kind == LabelKind::Hub) {
+                check(!l.on_line, &|| format!("a line crosses {}", l.text));
+            }
+        }
+        let inside = |p: Pt, room: f32| {
+            let near = SIDE + room - 0.1;
+            p.x >= near && p.x <= w - near && p.y >= near && p.y <= h - near
+        };
+        if view != "subway" {
+            let epics = s.hubs.iter().filter(|h| h.kind == HubKind::Epic).count();
+            let links = s.links.len();
+            check(links == n + epics, &|| {
+                format!("{links} lines, not one whole line each")
+            });
+            for d in &s.dots {
+                check(inside(d.at, AURA), &|| {
+                    format!("the glow of {} is cut", d.key)
+                });
+            }
+        }
+        for hub in s.hubs.iter().filter(|h| h.kind == HubKind::Project) {
+            check(inside(hub.at, s.glow), &|| {
+                format!("a hub's glow of {} is cut at {:?}", s.glow, hub.at)
+            });
+        }
+        if view == "projects" {
+            check(n == 0 || s.glow >= AURA, &|| {
+                format!("a project glows {}, less than an agent", s.glow)
+            });
+            for project in split_epics(agents, s) {
+                check(false, &|| format!("an epic of {project} splits"));
+            }
+        }
+        for d in &s.dots {
+            let r = OPEN_RING;
+            check(
+                d.at.x >= r && d.at.x <= w - r && d.at.y >= r && d.at.y <= h - r,
+                &|| format!("{} is outside at {:?}", d.key, d.at),
+            );
+        }
+        for l in &s.labels {
+            check(
+                l.x >= SIDE - 0.1
+                    && l.y >= SIDE - 0.1
+                    && l.x + l.w <= w - SIDE + 0.1
+                    && l.y + l.h <= h - SIDE + 0.1,
+                &|| format!("{l:?} is outside"),
+            );
+        }
+        for (i, a) in s.dots.iter().enumerate() {
+            for b in s.dots.iter().skip(i + 1) {
+                let far = a.at.to(b.at);
+                check(far >= MIN_GAP, &|| {
+                    format!("{} meets {}, {far:.1} apart", a.key, b.key)
+                });
+            }
+        }
+        for (i, a) in s.labels.iter().enumerate() {
+            for b in s.labels.iter().skip(i + 1) {
+                check(!a.joins(b, 7.2), &|| format!("{} meets {}", a.text, b.text));
+            }
+        }
+        let agent = |l: &&Label| matches!(l.kind, LabelKind::Agent(_));
+        let named = s.labels.iter().filter(agent).count();
+        check(named + s.hidden == n, &|| {
+            format!("{named} names show and {} are counted hidden", s.hidden)
+        });
+        out
+    }
+
     #[test]
     fn every_agent_count_fits_every_width() {
+        let mut wrong = Vec::new();
         for n in [0, 2, 10, 40] {
             for (w, h) in [
                 (1040.0, 440.0),
@@ -1366,72 +1470,25 @@ mod tests {
             ] {
                 let agents = fleet(n);
                 for (view, s) in scenes(&agents, &frame(w, h)) {
-                    let at = format!("{view}, {n} agents at {w} by {h}");
-                    assert_eq!(s.dots.len(), n, "{at}");
-                    if n <= 10 {
-                        for l in s.labels.iter().filter(|l| l.kind == LabelKind::Hub) {
-                            assert!(!l.on_line, "{at}: a line crosses {}", l.text);
-                        }
-                    }
-                    if view != "subway" {
-                        let epics = s.hubs.iter().filter(|h| h.kind == HubKind::Epic).count();
-                        assert_eq!(s.links.len(), n + epics, "{at}: one whole line each");
-                    }
-                    let inside = |p: Pt, room: f32| {
-                        let near = SIDE + room - 0.1;
-                        p.x >= near && p.x <= w - near && p.y >= near && p.y <= h - near
-                    };
-                    if view != "subway" {
-                        for d in &s.dots {
-                            assert!(inside(d.at, AURA), "{at}: the glow of {} is cut", d.key);
-                        }
-                    }
-                    for hub in s.hubs.iter().filter(|h| h.kind == HubKind::Project) {
-                        assert!(inside(hub.at, hub_glow(w)), "{at}: a hub's glow is cut");
-                    }
-                    if view == "projects" {
-                        epics_stay_together(&agents, &s, &at);
-                    }
-                    for d in &s.dots {
-                        let r = OPEN_RING;
-                        assert!(
-                            d.at.x >= r && d.at.x <= w - r && d.at.y >= r && d.at.y <= h - r,
-                            "{at}: {} is outside at {:?}",
-                            d.key,
-                            d.at
-                        );
-                    }
-                    for l in &s.labels {
-                        assert!(
-                            l.x >= SIDE - 0.1
-                                && l.y >= SIDE - 0.1
-                                && l.x + l.w <= w - SIDE + 0.1
-                                && l.y + l.h <= h - SIDE + 0.1,
-                            "{at}: {l:?} is outside"
-                        );
-                    }
-                    for (i, a) in s.dots.iter().enumerate() {
-                        for b in s.dots.iter().skip(i + 1) {
-                            assert!(a.at.to(b.at) >= MIN_GAP, "{at}: {} meets {}", a.key, b.key);
-                        }
-                    }
-                    for (i, a) in s.labels.iter().enumerate() {
-                        for b in s.labels.iter().skip(i + 1) {
-                            assert!(!a.joins(b, 7.2), "{at}: {} meets {}", a.text, b.text);
-                        }
-                    }
-                    let named = s
-                        .labels
-                        .iter()
-                        .filter(|l| matches!(l.kind, LabelKind::Agent(_)))
-                        .count();
-                    assert_eq!(named + s.hidden, n, "{at}: each name shows or is counted");
+                    let why = misfits(view, &agents, &s, (w, h));
+                    wrong.extend(
+                        why.into_iter()
+                            .map(|why| format!("{view}, {n} agents at {w} by {h}: {why}")),
+                    );
                 }
             }
         }
         // A crowded cluster fills its cell, so most names show.
         let s = projects(&crowd(), &frame(437.0, 430.0));
-        assert!(s.hidden <= 8, "{} names hide", s.hidden);
+        if s.hidden > 8 {
+            wrong.push(format!("crowd: {} names hide", s.hidden));
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} misfits:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
     }
 
     #[test]

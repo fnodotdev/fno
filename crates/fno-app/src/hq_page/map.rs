@@ -351,7 +351,7 @@ impl Paint {
         window.paint_layer(|window| {
             for hub in &scene.hubs {
                 let (radius, peak) = match hub.kind {
-                    HubKind::Project => (scene::hub_glow(scene.w), HUB_GLOW),
+                    HubKind::Project => (scene.glow, HUB_GLOW),
                     HubKind::Machine(_) => (hub.r * 3.0, HUB_GLOW * 0.45),
                     HubKind::Epic => continue,
                 };
