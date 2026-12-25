@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 const ANNOUNCE_FROM: &str = "fno/prompt-parked";
 
 /// The lead's own check-in already carries the live row to the user; a
-/// worker with no part in the prompt never gets paged (x-97ab).
+/// worker with no part in the prompt never gets paged.
 const ANNOUNCE_SCOPE: &str = "leads";
 
 /// One worker parked on a prompt.
@@ -352,33 +352,32 @@ fn exited_workers(current: Option<&Value>, previous: Option<&Value>) -> Vec<Stri
 /// same-subject, same-scope send: [`crate::announce::announce_scope`]
 /// supersedes the prior standing row by subject+scope, so a session that
 /// reads at the NEXT beat after the prompt is answered never sees the stale
-/// notice, instead of relying on the notice's own expiry alone (x-97ab).
+/// notice, instead of relying on the notice's own expiry alone.
 pub(super) fn announce_transitions(data: &Map<String, Value>, previous_data: Option<&Value>) {
     let current = data.get("prompt_parked");
     let previous = previous_data.and_then(|p| p.get("prompt_parked"));
     let entered = entered_workers(current, previous);
     let exited = exited_workers(current, previous);
-    if entered.is_empty() && exited.is_empty() {
-        return;
-    }
-    let rows = data
-        .get("prompt_parked_rows")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    for row in &rows {
-        let Some(holder) = row.get("holder").and_then(Value::as_str) else {
-            continue;
-        };
-        if !entered.iter().any(|h| h == holder) {
-            continue;
-        }
-        let line = row.get("line").and_then(Value::as_str).unwrap_or(holder);
-        let subject = format!("waiting on approval: {holder}");
-        if let Err(e) =
-            crate::announce::announce_scope(ANNOUNCE_FROM, ANNOUNCE_SCOPE, &subject, line)
-        {
-            eprintln!("fno-agent lead-checkin: prompt-parked announce failed: {e}");
+    if !entered.is_empty() {
+        let rows = data
+            .get("prompt_parked_rows")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for row in &rows {
+            let Some(holder) = row.get("holder").and_then(Value::as_str) else {
+                continue;
+            };
+            if !entered.iter().any(|h| h == holder) {
+                continue;
+            }
+            let line = row.get("line").and_then(Value::as_str).unwrap_or(holder);
+            let subject = format!("waiting on approval: {holder}");
+            if let Err(e) =
+                crate::announce::announce_scope(ANNOUNCE_FROM, ANNOUNCE_SCOPE, &subject, line)
+            {
+                eprintln!("fno-agent lead-checkin: prompt-parked announce failed: {e}");
+            }
         }
     }
     for holder in &exited {

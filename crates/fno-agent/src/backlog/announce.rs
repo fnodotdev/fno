@@ -687,7 +687,7 @@ fn send_announcement_in(
 /// One urgent announcement, scoped as the caller names, from an in-crate
 /// operator door. Same line, rate limit and supersede as `announce send`: a
 /// later call with the same `scope` and `subject` supersedes the standing
-/// row, which is how a caller withdraws one (x-97ab).
+/// row, which is how a caller withdraws one.
 pub(crate) fn announce_scope(
     from: &str,
     scope: &str,
