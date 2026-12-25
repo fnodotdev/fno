@@ -1429,7 +1429,7 @@ dependencies = [
 
 [[package]]
 name = "fno"
-version = "0.0.22"
+version = "0.0.23"
 dependencies = [
  "axum",
  "base64 0.22.1",
