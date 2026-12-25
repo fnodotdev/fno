@@ -1574,7 +1574,7 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
         .unwrap_or(true);
     if still_ours {
         let _ = std::fs::remove_file(&sock_path);
-        let _ = std::fs::remove_file(ctx.home.sandboxed_sock());
+        std::fs::remove_file(ctx.home.sandboxed_sock()).ok();
     }
     crate::quiet_retire::log_exit(exit_reason);
     emit_state(&ctx.emitter, DaemonState::Exited);

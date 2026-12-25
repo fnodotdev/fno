@@ -70,13 +70,13 @@ impl Doors {
     /// without this socket when it does not open.
     pub(super) fn open(main: UnixListener, home: &AgentsHome) -> Self {
         let path = home.sandboxed_sock();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).ok();
         let bound = UnixListener::bind(&path).and_then(|listener| {
             paths::set_file_mode_0600(&path)?;
             Ok(listener)
         });
         if let Err(e) = &bound {
-            let _ = std::fs::remove_file(&path);
+            std::fs::remove_file(&path).ok();
             eprintln!("daemon: no socket for sandboxed workers: {e}");
         }
         Self {
