@@ -204,7 +204,9 @@ fn leads_scope_resolves_to_only_the_role_level_row() {
     let (code, id) = send_via(&f.paths, &send_flags("leads"), "waiting on x", &rows);
     assert_eq!(code, 0, "{id}");
     let bus = read_bus_segments(&f.paths.bus_live);
-    let audience = bus[0]
+    let audience = bus
+        .first()
+        .expect("one announce row")
         .get("meta")
         .and_then(|m| m.get("audience"))
         .and_then(Value::as_array)
@@ -263,7 +265,10 @@ fn a_same_subject_and_scope_resend_withdraws_the_standing_row() {
         1,
         "only the withdrawal stands: {standing:?}"
     );
-    assert_eq!(row_str(standing[0], "id"), Some(withdraw.id.as_str()));
+    assert_eq!(
+        row_str(*standing.first().expect("one standing row"), "id"),
+        Some(withdraw.id.as_str())
+    );
     std::fs::remove_dir_all(&f.root).ok();
 }
 
