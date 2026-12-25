@@ -329,6 +329,48 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
         .map(str::to_string)
         .unwrap_or_else(generate_msg_id);
     let sender = stamp_from(args.from_name);
+
+    // The cross-host choice `reply_route` makes for a reply, made here for
+    // a send: a session address or a plain name the shared bus last saw on
+    // another host relays there instead of a silent local durable write. A
+    // force send stays local-only: the relay carries no pane transport.
+    // `key` is the resolved identity's canonical handle (the form a session
+    // stamps when it sends with `--from-self`), or the plain name a token
+    // or a direct address names.
+    if !self_send && !args.force {
+        let key = if let Some(resolved) = &args.resolved {
+            Some(crate::identity::canonical_handle(&resolved.session_id))
+        } else if let Some(token) = args.token {
+            Some(if is_session_shaped(token) {
+                crate::identity::canonical_handle(token)
+            } else {
+                token.to_string()
+            })
+        } else if args.recipient.is_some() {
+            Some(if is_session_shaped(&recipient) {
+                crate::identity::canonical_handle(&recipient)
+            } else {
+                recipient.clone()
+            })
+        } else {
+            None
+        };
+        if let Some(key) = key {
+            if let Some(code) = crate::mail_remote::relay_send_if_known_remote(
+                &key,
+                args.message,
+                &sender,
+                args.reply_to,
+            ) {
+                return if code == 0 {
+                    Ok(NameLane::Done)
+                } else {
+                    Err(code)
+                };
+            }
+        }
+    }
+
     let reservation = reserve_send_budget(&sender, &recipient, args.message, &msg_id);
     if let Err((msg, code)) = &reservation {
         eprintln!("{msg}");
@@ -1491,6 +1533,32 @@ pub(super) fn run_dispatch_then_name_lane(
     subject: Option<&str>,
 ) -> i32 {
     let sender = stamp_from(from_name);
+
+    // The cross-host choice `reply_route` makes for a reply, made here for
+    // a send: a session address the shared bus last saw on another host
+    // relays there instead of a silent local durable write (dispatch_send's
+    // own registry read answers only this machine's rows, and a stale or
+    // handed-off row there still reads as "known"). A plain name took this
+    // choice earlier, at the front door's relay claim; only a session-
+    // shaped token still reaches this lane unrouted.
+    if is_session_shaped(token) {
+        let key = crate::identity::canonical_handle(token);
+        let is_self = own_identity()
+            .map(|(sid, _)| crate::identity::canonical_handle(&sid))
+            .as_deref()
+            == Some(key.as_str());
+        if !is_self {
+            if let Some(code) = crate::mail_remote::relay_send_if_known_remote(
+                &key,
+                body,
+                &sender,
+                args.reply_to.as_deref(),
+            ) {
+                return code;
+            }
+        }
+    }
+
     if let Some(first) =
         prior_unreached_send(token, body, &sender, args.reply_to.as_deref(), origin)
     {

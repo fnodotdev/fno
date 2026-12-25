@@ -395,6 +395,50 @@ identity; pass --from-name instead"
         .to_string()
 }
 
+/// The send side of the choice [`reply_route`] already makes for a reply:
+/// a known host other than this machine wins over the local ladder. `None`
+/// when the bus named no host, or named this one, so the caller reads it
+/// as "no choice made" and leaves the local ladder as the only path. Pure,
+/// so the choice is testable without a store.
+pub(crate) fn remote_host_for(known_host: Option<&str>, local_host: &str) -> Option<String> {
+    let host = known_host?;
+    (host != local_host).then(|| host.to_string())
+}
+
+/// The send-side host pick a session-shaped or plain-name recipient needs
+/// before the local ladder runs, generalized from [`cmd_send_bare`]'s
+/// name-to-host read: `key` is a session's canonical handle (the form
+/// [`sender_id`] stamps when that session sends over `--from-self`) or a
+/// plain name. `None` keeps the caller on the local ladder: no shared store,
+/// an unreadable one, or a host [`remote_host_for`] reads as this machine.
+/// `Some(code)` is the relay's own exit code, so a foreign host once named
+/// is answered either way and never falls through to a silent local write.
+pub(crate) fn relay_send_if_known_remote(
+    key: &str,
+    message: &str,
+    from_name: &str,
+    reply_to: Option<&str>,
+) -> Option<i32> {
+    let remote = match store_path() {
+        StorePath::Primary(remote) => remote,
+        _ => return None,
+    };
+    let known = mail_bus::latest_host_for_name(&remote, key).ok().flatten();
+    let local_host = crate::name_ledger::local_bus_host();
+    let host = remote_host_for(known.as_deref(), &local_host)?;
+    let mut words = vec![
+        format!("{key}@{host}"),
+        "--from-name".to_string(),
+        from_name.to_string(),
+    ];
+    if let Some(parent) = reply_to {
+        words.push("--reply-to".to_string());
+        words.push(parent.to_string());
+    }
+    words.push(message.to_string());
+    Some(cmd_send(&words))
+}
+
 fn cmd_send(args: &[String]) -> i32 {
     let words: Vec<String> = args.to_vec();
     let Some(target) = words.first() else {
