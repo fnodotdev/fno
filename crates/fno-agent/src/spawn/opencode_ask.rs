@@ -475,6 +475,90 @@ pub(crate) fn run_one_shot(
     Ok(stdout_text)
 }
 
+/// Routes a footnote slash-command seed through the serve lane's HTTP
+/// `/command` route: the only route on opencode 2.x that expands one (see
+/// `dispatch_opencode_once`'s call site for why `opencode run` cannot).
+#[allow(clippy::too_many_arguments)]
+fn dispatch_command_seed_once(
+    home: &crate::paths::AgentsHome,
+    name: &str,
+    cwd: &Path,
+    model: Option<&str>,
+    effort: Option<&str>,
+    full_prompt: &str,
+    timeout: Option<Duration>,
+    events: &Path,
+) -> AskOutcome {
+    use crate::claude_ask::emit_event;
+
+    let model_value = model
+        .filter(|m| !m.is_empty())
+        .unwrap_or(OPENCODE_DEFAULT_MODEL);
+    let state_dirs = crate::claude_ask::state_dirs_from_env();
+    let eff_timeout = timeout.unwrap_or(DEFAULT_ONE_SHOT_TIMEOUT);
+    match crate::opencode_serve::dispatch_command_once(
+        home,
+        name,
+        cwd,
+        model_value,
+        effort,
+        full_prompt,
+        &state_dirs,
+        eff_timeout,
+    ) {
+        Ok(reply) => AskOutcome::ok_reply(reply),
+        Err(error) => {
+            let msg = error.to_string();
+            emit_event(
+                events,
+                "agent_ask_failed",
+                &[
+                    ("stage", "opencode-once-command".into()),
+                    ("name", name.into()),
+                    ("provider", "opencode".into()),
+                    ("error", msg.clone().into()),
+                ],
+            );
+            AskOutcome::err(msg, 2)
+        }
+    }
+}
+
+/// Authoritative registry read, fail-closed (the caller's own collision check
+/// is only advisory `unwrap_or_default`); re-checks the name collision under
+/// this read. `Some(outcome)` means the caller should return it immediately.
+fn registry_collision_check(
+    home: &crate::paths::AgentsHome,
+    name: &str,
+    events: &Path,
+) -> Option<AskOutcome> {
+    use crate::claude_ask::emit_event;
+
+    use super::name_collision::{self as spawn_collision, Resolution};
+
+    let registry = match crate::state::load_registry(&home.registry_json()) {
+        Ok(r) => r,
+        Err(e) => {
+            emit_event(
+                events,
+                "agent_ask_failed",
+                &[
+                    ("stage", "registry-read".into()),
+                    ("name", name.into()),
+                    ("provider", "opencode".into()),
+                    ("error", e.to_string().into()),
+                ],
+            );
+            return Some(AskOutcome::err(format!("registry read failed: {}", e), 12));
+        }
+    };
+    match spawn_collision::resolve(home, &registry, name) {
+        Resolution::Refuse(line) => Some(AskOutcome::err(line, 2)),
+        Resolution::Registry(line) => Some(AskOutcome::err(line, 12)),
+        _ => None,
+    }
+}
+
 /// Orchestrate one opencode `spawn --substrate headless`: validate, fail-closed
 /// registry + name-collision check, then run `opencode run` and return the
 /// reply. STATELESS by design - opencode's own `--session`/`--continue` resume is
@@ -493,8 +577,6 @@ pub fn dispatch_opencode_once(
     harness_args: &[String],
 ) -> AskOutcome {
     use crate::claude_ask::{emit_event, validate_spawn_inputs};
-
-    use super::name_collision::{self as spawn_collision, Resolution};
 
     if let Err(msg) = validate_spawn_inputs(name, from_name) {
         return AskOutcome::err(msg, 2);
@@ -521,29 +603,8 @@ pub fn dispatch_opencode_once(
         Err(msg) => return AskOutcome::err(msg.to_string(), 2),
     };
     let events = home.events_jsonl();
-
-    // Authoritative registry read, fail-closed (the caller's collision check is
-    // advisory `unwrap_or_default`); re-check the name collision under this read.
-    let registry = match crate::state::load_registry(&home.registry_json()) {
-        Ok(r) => r,
-        Err(e) => {
-            emit_event(
-                &events,
-                "agent_ask_failed",
-                &[
-                    ("stage", "registry-read".into()),
-                    ("name", name.into()),
-                    ("provider", "opencode".into()),
-                    ("error", e.to_string().into()),
-                ],
-            );
-            return AskOutcome::err(format!("registry read failed: {}", e), 12);
-        }
-    };
-    match spawn_collision::resolve(home, &registry, name) {
-        Resolution::Refuse(line) => return AskOutcome::err(line, 2),
-        Resolution::Registry(line) => return AskOutcome::err(line, 12),
-        _ => {}
+    if let Some(outcome) = registry_collision_check(home, name, &events) {
+        return outcome;
     }
 
     // spawn allows an empty initial message; default to "hello" (Python parity -
@@ -561,37 +622,16 @@ pub fn dispatch_opencode_once(
     // `run`, unchanged.
     let first_word = full_prompt.split_whitespace().next().unwrap_or("");
     if crate::provider::parse_command_token(first_word).is_some() {
-        let model_value = model
-            .filter(|m| !m.is_empty())
-            .unwrap_or(OPENCODE_DEFAULT_MODEL);
-        let state_dirs = crate::claude_ask::state_dirs_from_env();
-        let eff_timeout = timeout.unwrap_or(DEFAULT_ONE_SHOT_TIMEOUT);
-        return match crate::opencode_serve::dispatch_command_once(
+        return dispatch_command_seed_once(
             home,
             name,
             cwd,
-            model_value,
+            model,
             effort,
             &full_prompt,
-            &state_dirs,
-            eff_timeout,
-        ) {
-            Ok(reply) => AskOutcome::ok_reply(reply),
-            Err(error) => {
-                let msg = error.to_string();
-                emit_event(
-                    &events,
-                    "agent_ask_failed",
-                    &[
-                        ("stage", "opencode-once-command".into()),
-                        ("name", name.into()),
-                        ("provider", "opencode".into()),
-                        ("error", msg.clone().into()),
-                    ],
-                );
-                AskOutcome::err(msg, 2)
-            }
-        };
+            timeout,
+            &events,
+        );
     }
     if let Some(effort) = effort {
         let selected_model = model

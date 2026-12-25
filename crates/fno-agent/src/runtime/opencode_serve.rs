@@ -1314,9 +1314,20 @@ fn best_effort_delete(serve: &ServeHandle, session_id: &str) {
 /// same read `opencode_turn::session_busy_v2` makes over its own GET,
 /// here on a session this caller already fetched.
 fn turn_is_busy_v2(session: &serde_json::Value) -> bool {
-    let busy = session["time"]["busy"].as_u64();
-    let idle = session["time"]["idle"].as_u64();
-    match (busy, idle) {
+    #[derive(serde::Deserialize, Default)]
+    struct Times {
+        busy: Option<u64>,
+        idle: Option<u64>,
+    }
+    #[derive(serde::Deserialize, Default)]
+    struct SessionTime {
+        #[serde(default)]
+        time: Times,
+    }
+    let time = serde_json::from_value::<SessionTime>(session.clone())
+        .unwrap_or_default()
+        .time;
+    match (time.busy, time.idle) {
         (Some(busy), Some(idle)) => idle < busy,
         (Some(_), None) => true,
         (None, _) => false,
