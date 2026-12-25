@@ -202,13 +202,13 @@ check(changed.get("steps", [{}])[0].get("with", {}).get("fetch-depth") == 0,
 # Each if also carries !cancelled(): the sizer above is PR-only, so on a push
 # it skips and GitHub's implicit success() would skip every transitive
 # dependent with it - main would run no tests.
-for name in ("tests-py", "smoke-rest"):
+for name in ("tests-py", "smoke-rest", "smoke-stress"):
     job_if = str(jobs[name].get("if", ""))
     check("needs.pr-affected.outputs.python_full" in job_if
           and "!cancelled()" in job_if,
           f"{name} follows the Python full-suite selector over the implicit success gate",
           f"{name} has if: {jobs[name].get('if')!r}")
-for name in ("hook-latency", "test-agents", "test-agents-integration", "test-mux",
+for name in ("hook-latency", "hook-latency-build", "test-agents", "test-agents-integration", "test-mux",
              "test-mux-integration"):
     job = jobs[name]
     needs = job.get("needs")
@@ -255,8 +255,23 @@ if gate_dependencies:
           "every job the gate needs exists",
           f"smoke needs {sorted(set(gate_dependencies) - set(all_gate_jobs))}, which do not exist")
     # tests-py runs pytest over tests/py directly, not the smoke registry, so
-    # the runner contract below covers the smoke shards only.
-    runner_jobs = {n: jobs[n] for n in gate_shards if n in jobs and n != "tests-py"}
+    # the runner contract below covers the smoke shards only. smoke-stress
+    # runs the one step smoke-rest skips by name; both halves are pinned here,
+    # so a step cannot leave the shards without a job that runs it.
+    runner_jobs = {n: jobs[n] for n in gate_shards
+                   if n in jobs and n not in ("tests-py", "smoke-stress")}
+    STRESS = "scripts/tests/stress-rust-e2e-concurrency.sh"
+    rest_run = "\n".join(st.get("run", "") for st in jobs["smoke-rest"].get("steps", []))
+    skips = re.findall(r"--skip '([^']*)'", rest_run)
+    check(skips == ["Pytest*," + STRESS],
+          "smoke-rest skips pytest and the stress harness, nothing else",
+          f"smoke-rest skips {skips!r}; a skipped step needs a gate job that runs it")
+    stress_run = "\n".join(st.get("run", "") for st in jobs.get("smoke-stress", {}).get("steps", []))
+    check("bash " + STRESS in stress_run
+          and "stress_summary trials=$STRESS_TRIALS failures=0" in stress_run
+          and "smoke-stress" in gate_shards,
+          "smoke-stress runs the harness, requires its summary line, and gates smoke",
+          "the stress harness left smoke-rest and no gate job runs and asserts it")
 else:
     runner_jobs = {"smoke": smoke}
 
