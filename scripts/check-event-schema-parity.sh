@@ -561,6 +561,7 @@ dual_owner_kinds = {
     # writer left and stays so stored rows parse. schema.yaml carries them
     # for the validator and `doctor event find`, the way session_registered
     # above does.
+    "backlog_refused_flush",
     "backlog_refused_trimmed",
     "page_relief_done",
     "daemon_memory_step",
