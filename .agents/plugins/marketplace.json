@@ -9,8 +9,8 @@
       "source": {
         "source": "url",
         "url": "https://github.com/fnodotdev/fno.git",
-        "ref": "v0.0.22",
-        "sha": "66888c12bec4147ee74009551125ded9f1882e4a"
+        "ref": "bench/0.0.23-ship-receipt",
+        "sha": "47efbf7839b35b513c1a1e24a0a37f4fb3ee4f82"
       },
       "policy": {
         "installation": "AVAILABLE",
