@@ -486,23 +486,43 @@ fn state_reap_has_failures_reads_the_claim_tmp_family() {
     );
 }
 
-/// `gh pr list --json number,state`'s shape: open reads true, merged and
-/// closed both read false. A reply that is not this exact shape - an
-/// error page, a row missing `number`, truncated output - is a clean
-/// `None`, never a panic; the caller then falls back to the per-PR read
-/// for every key in that repo, same as an unreachable one.
+/// Two linked worktrees of one repo share the same `.git` common dir, so
+/// `repo_identity` reads the same value for both - the whole point of
+/// keying the open-PR batch by this instead of by the raw cwd, which a
+/// worktree fleet almost never shares.
 #[test]
-fn parse_pr_list_states_reads_open_true_and_rejects_unexpected_shapes() {
-    let stdout = br#"[
-        {"number": 12, "state": "OPEN"},
-        {"number": 13, "state": "MERGED"},
-        {"number": 14, "state": "CLOSED"}
-    ]"#;
-    let states = parse_pr_list_states(stdout).unwrap();
-    assert_eq!(states.len(), 3);
-    assert_eq!(states.get(&12), Some(&true));
-    assert_eq!(states.get(&13), Some(&false));
-    assert_eq!(states.get(&14), Some(&false));
-    assert!(parse_pr_list_states(b"not json").is_none());
-    assert!(parse_pr_list_states(br#"[{"not_a_number": true}]"#).is_none());
+fn repo_identity_matches_across_two_worktrees_of_one_repo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let main_git = tmp.path().join("main").join(".git");
+    std::fs::create_dir_all(&main_git).unwrap();
+
+    let wt_admin = main_git.join("worktrees").join("wt1");
+    std::fs::create_dir_all(&wt_admin).unwrap();
+    std::fs::write(wt_admin.join("commondir"), "../..\n").unwrap();
+
+    let wt_root = tmp.path().join("wt1");
+    std::fs::create_dir_all(&wt_root).unwrap();
+    std::fs::write(
+        wt_root.join(".git"),
+        format!("gitdir: {}\n", wt_admin.display()),
+    )
+    .unwrap();
+
+    let main_identity = repo_identity(tmp.path().join("main").to_str().unwrap());
+    let wt_identity = repo_identity(wt_root.to_str().unwrap());
+    assert!(main_identity.is_some());
+    assert_eq!(main_identity, wt_identity);
+}
+
+/// Two unrelated repos never collide: each resolves to its own `.git`.
+#[test]
+fn repo_identity_differs_across_two_unrelated_repos() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("repo-a").join(".git")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("repo-b").join(".git")).unwrap();
+    let a = repo_identity(tmp.path().join("repo-a").to_str().unwrap());
+    let b = repo_identity(tmp.path().join("repo-b").to_str().unwrap());
+    assert!(a.is_some());
+    assert!(b.is_some());
+    assert_ne!(a, b);
 }

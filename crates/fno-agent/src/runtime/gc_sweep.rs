@@ -999,53 +999,66 @@ pub(crate) fn gh_pr_is_open(pr: u64, cwd: &str) -> Option<bool> {
 /// bounded at 30s, so a serial pass over a dozen held rows ran for minutes.
 const PR_PREFETCH_WORKERS: usize = 16;
 
-/// `gh pr list`'s first page wide enough to cover every PR a quiet row
-/// could still be driving: a number past this page is not a wrong answer,
-/// the per-PR read still asks for it, same as before this batch existed.
-const PR_LIST_PAGE_SIZE: &str = "300";
+/// The repo identity for a cwd, with no subprocess: every worktree of one
+/// clone shares the same `.git` common dir, so grouping PR-state keys by
+/// this - not the raw cwd, which almost every worktree already differs on
+/// (measured: 158 rows, 122 distinct cwds, one node progress note) - is
+/// what lets many worktrees of one repo share one batched read. A main
+/// checkout's `.git` is a directory; a linked worktree's is a file naming
+/// its own `gitdir`, under which a `commondir` file names the shared one,
+/// relative to it.
+fn repo_identity(cwd: &str) -> Option<PathBuf> {
+    let git_path = Path::new(cwd).join(".git");
+    let meta = std::fs::symlink_metadata(&git_path).ok()?;
+    let common = if meta.is_dir() {
+        git_path
+    } else {
+        let contents = std::fs::read_to_string(&git_path).ok()?;
+        let gitdir_line = contents.lines().find_map(|l| l.strip_prefix("gitdir:"))?;
+        let gitdir = Path::new(gitdir_line.trim());
+        let gitdir = if gitdir.is_absolute() {
+            gitdir.to_path_buf()
+        } else {
+            git_path.parent()?.join(gitdir)
+        };
+        match std::fs::read_to_string(gitdir.join("commondir")) {
+            Ok(rel) => gitdir.join(rel.trim()),
+            Err(_) => gitdir,
+        }
+    };
+    std::fs::canonicalize(&common).ok()
+}
 
 #[derive(serde::Deserialize)]
-struct GhPrListRow {
+struct OpenPrRow {
     number: u64,
-    state: String,
 }
 
-/// `gh pr list --json number,state`'s stdout, typed: open true, merged or
-/// closed false. A reply that is not this exact shape never panics; the
-/// typed parse fails whole, `None` the caller reads the same as an
-/// unreachable repo, and every PR in it falls back to the per-PR read.
-fn parse_pr_list_states(stdout: &[u8]) -> Option<HashMap<u64, bool>> {
-    let rows: Vec<GhPrListRow> = serde_json::from_slice(stdout).ok()?;
-    Some(
-        rows.into_iter()
-            .map(|r| (r.number, r.state == "OPEN"))
-            .collect(),
+/// Every currently open PR number in one repo, through the ETag door
+/// `gh_etag` documents for exactly this shape (an open-pulls listing,
+/// almost always one page) - never `gh pr list`, which spends a
+/// different, pricier GraphQL quota. The door's own contract makes the
+/// answer complete whether it came from one cached page or a full
+/// paginated fetch, so a number absent from it is never ambiguous: it is
+/// not open. `None` on any read failure, so the caller falls back to the
+/// per-PR read for every key in that repo.
+fn open_pr_numbers_for_cwd(cwd: &str) -> Option<std::collections::HashSet<u64>> {
+    let pages = crate::pr_push::gh_api_pages_conditional(
+        "gh",
+        Path::new(cwd),
+        "repos/{owner}/{repo}/pulls?state=open&per_page=100",
     )
-}
-
-/// One `gh pr list` launch answers every PR number in one repo at once,
-/// where the per-PR path spends one `gh api` launch each. Most `(cwd, pr)`
-/// keys in a pass share one or two repos, so this is the cut: one measured
-/// pass spent 85 of 95 launches here, almost all of it the per-PR path
-/// this function now replaces for every repo with two or more keys.
-fn batch_pr_states_for_cwd(cwd: &str) -> Option<HashMap<u64, bool>> {
-    let mut cmd = std::process::Command::new("gh");
-    cmd.args([
-        "pr",
-        "list",
-        "--state",
-        "all",
-        "--json",
-        "number,state",
-        "-L",
-        PR_LIST_PAGE_SIZE,
-    ])
-    .current_dir(cwd);
-    let out = crate::bounded_cmd::output_with_timeout(cmd, 30)?;
-    if !out.status.success() {
-        return None;
+    .ok()?;
+    // Reuses the same page-to-rows flatten `pr-heal`'s own open-pulls read
+    // already relies on, so this never drifts from that tested shape.
+    let rows = crate::heal_sweep::pull_rows(&pages);
+    let mut numbers = std::collections::HashSet::with_capacity(rows.len());
+    for row in rows {
+        if let Ok(parsed) = serde_json::from_value::<OpenPrRow>(row) {
+            numbers.insert(parsed.number);
+        }
     }
-    parse_pr_list_states(&out.stdout)
+    Some(numbers)
 }
 
 /// The `(cwd, pr)` pairs the open-PR keep can ask about: the PR of every
@@ -1094,31 +1107,37 @@ fn prefetch_open_pr_reads(
     if keys.len() < 2 {
         return;
     }
-    // Batch first, by repo: a cwd driving two or more of this pass's keys
-    // gets one `gh pr list` launch instead of one `gh api` launch per PR.
-    // A cwd with a single key, or a repo the batch call could not read,
-    // falls through to the per-PR path below exactly as before.
-    let mut by_cwd: std::collections::BTreeMap<&str, Vec<u64>> = std::collections::BTreeMap::new();
-    for (cwd, pr) in &keys {
-        by_cwd.entry(cwd.as_str()).or_default().push(*pr);
-    }
+    // Batch first, by repo IDENTITY (the shared git common dir), not the
+    // raw cwd: almost every row in this fleet holds its own worktree, so
+    // a batch keyed by cwd groups almost nothing. A repo with two or more
+    // keys across any of its worktrees gets one open-pulls REST read
+    // instead of one `gh api` launch per PR. A repo whose identity could
+    // not be read, or whose batched read failed, falls through to the
+    // per-PR path below exactly as before.
+    let mut by_repo: std::collections::BTreeMap<PathBuf, Vec<(String, u64)>> =
+        std::collections::BTreeMap::new();
     let mut remaining: Vec<(String, u64)> = Vec::new();
+    for (cwd, pr) in keys {
+        match repo_identity(&cwd) {
+            Some(identity) => by_repo.entry(identity).or_default().push((cwd, pr)),
+            None => remaining.push((cwd, pr)),
+        }
+    }
     let mut answers_all: Vec<((String, u64), Option<bool>)> = Vec::new();
-    for (cwd, prs) in &by_cwd {
-        if prs.len() < 2 {
-            remaining.extend(prs.iter().map(|pr| ((*cwd).to_string(), *pr)));
+    for (_, group) in by_repo {
+        if group.len() < 2 {
+            remaining.extend(group);
             continue;
         }
-        match batch_pr_states_for_cwd(cwd) {
-            Some(states) => {
-                for pr in prs {
-                    match states.get(pr) {
-                        Some(open) => answers_all.push((((*cwd).to_string(), *pr), Some(*open))),
-                        None => remaining.push(((*cwd).to_string(), *pr)),
-                    }
+        let representative = group[0].0.clone();
+        match open_pr_numbers_for_cwd(&representative) {
+            Some(open) => {
+                for (cwd, pr) in group {
+                    let is_open = open.contains(&pr);
+                    answers_all.push(((cwd, pr), Some(is_open)));
                 }
             }
-            None => remaining.extend(prs.iter().map(|pr| ((*cwd).to_string(), *pr))),
+            None => remaining.extend(group),
         }
     }
     if !remaining.is_empty() {

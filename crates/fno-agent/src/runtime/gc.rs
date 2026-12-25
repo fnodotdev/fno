@@ -1524,9 +1524,10 @@ pub fn maybe_retirement_sweep(
 
 /// The roster-clear stage's own cadence: a finished session
 /// used to wait behind `retirement_sweep`'s gc-dominated self-throttle,
-/// which climbs toward a 7200s ceiling (`gc` was 85 of 95 launches and 89%
-/// of the wall time in one measured pass, `arm_pass.rs`'s per-name cost_ns
-/// throttle). `roster_reap` already defers to whatever the fno registry
+/// which climbed toward a 7200s ceiling (`gc` was 85 of 95 launches and
+/// 89% of the wall time in one measured pass, `arm_pass.rs`'s per-name
+/// cost_ns throttle; that ceiling is now 600s, with gc's own launches cut).
+/// `roster_reap` already defers to whatever the fno registry
 /// currently says - an owned row is the registry sweep's business, and it
 /// keeps that row with that reason - so it tolerates running out of step
 /// with the gc stage: a row gc has not yet retired this tick just reads
