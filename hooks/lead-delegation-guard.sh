@@ -13,7 +13,7 @@ for bin in "$(command -v fno-agent 2>/dev/null)" "${FNO_AGENT_BIN:-}" \
     # Both command spellings for one release: the installed binary and the
     # repo hook update at different times.
     for command in lead-guard; do
-        if out="$(printf '%s' "$stdin" | "$bin" "hook" "$command" 2>"$errfile")"; then
+        if out="$(printf '%s' "$stdin" 2>/dev/null | "$bin" "hook" "$command" 2>"$errfile")"; then
             cat "$errfile" >&2
             printf '%s\n' "$out"
             exit 0
