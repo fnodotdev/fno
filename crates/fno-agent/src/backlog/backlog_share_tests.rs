@@ -170,11 +170,12 @@ fn a_close_on_a_primary_that_cannot_be_reached_is_not_claimed() {
         crate::backlog::database_path(&m.graph),
     )));
     add_node(&m, "x-1", "queued");
+    let waiting = outbox(&m);
     assert!(
         !publish_close(&m.graph),
         "the claim must fail closed on a primary that cannot be reached"
     );
-    assert_eq!(outbox(&m), 1, "the queued batch survives for the daemon");
+    assert_eq!(outbox(&m), waiting, "the queue stays for the daemon");
     route_to_primary(None);
 }
 
