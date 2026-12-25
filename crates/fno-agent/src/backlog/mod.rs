@@ -3177,6 +3177,12 @@ mod tests {
                 "ab-kid",
                 serde_json::json!({"parent": "ab-epic", "status": "blocked", "blocked_by": gate}),
             ),
+            // A container whose one child is planned and waits for the gate.
+            node("ab-hold", serde_json::json!({"status": "ready"})),
+            node(
+                "ab-next",
+                serde_json::json!({"parent": "ab-hold", "status": "ready", "blocked_by": gate}),
+            ),
             // Waits for the gate, and its row says idea.
             node("ab-wait", serde_json::json!({"blocked_by": gate})),
         ];
@@ -3184,7 +3190,7 @@ mod tests {
         let stored = || {
             let rows = read_entries(&graph).unwrap();
             let counts = row_versions(&graph, None).unwrap();
-            ["ab-epic", "ab-kid", "ab-wait"].map(|id| {
+            ["ab-epic", "ab-kid", "ab-hold", "ab-next", "ab-wait"].map(|id| {
                 let row = rows.iter().find(|row| entry_id_from(row) == Some(id));
                 let status = row.and_then(|row| row.pointer("/status")).cloned();
                 (status, counts.get(id).copied())
@@ -3215,7 +3221,7 @@ mod tests {
         let settled = stored();
         assert_eq!(
             settled.clone().map(|(status, _)| status),
-            ["blocked", "blocked", "idea"].map(|word| Some(word.into()))
+            ["blocked", "blocked", "blocked", "ready", "idea"].map(|word| Some(word.into()))
         );
         let noted = mutate_single_row(&graph, "comment_create", |rows| {
             edit_one(

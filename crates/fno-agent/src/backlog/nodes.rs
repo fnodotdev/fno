@@ -1877,6 +1877,19 @@ pub fn recompute_status(connection: &Connection) -> Result<(), StoreDbError> {
             .or_default()
             .push((started_at, holder));
     }
+    // Each node with a blocker that is not done, or that no row names.
+    let mut waiting_statement = connection.prepare(
+        "SELECT r.related_node_id
+             FROM (SELECT node_id, related_node_id FROM relations WHERE type = 'blocks'
+                   UNION ALL
+                   SELECT node_id, related_node_id FROM relations_unresolved
+                   WHERE type = 'blocks') r
+             LEFT JOIN nodes b ON b.id = r.node_id
+             WHERE b.completed_at IS NULL OR b.completed_at LIKE 'deferred:%'",
+    )?;
+    let waiting = waiting_statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<std::collections::HashSet<_>, _>>()?;
     // Driver pass, same precedence as the whole-graph derivation: completed,
     // superseded, deferred, PR, held. Otherwise the stored status keeps.
     // The ownership defect clears every pass and restamps only for a live
@@ -1980,7 +1993,7 @@ pub fn recompute_status(connection: &Connection) -> Result<(), StoreDbError> {
         let child_statuses: Vec<&str> = rows
             .iter()
             .filter(|row| row.parent.as_deref() == Some(pid.as_str()))
-            .map(|row| row.status.as_str())
+            .map(|row| crate::graph_store::counted_status(&row.status, waiting.contains(&row.id)))
             .collect();
         // The same holds the whole-graph pass reads: own plan work (the
         // has_own_plan_work typed twin; any PR row is evidence, an

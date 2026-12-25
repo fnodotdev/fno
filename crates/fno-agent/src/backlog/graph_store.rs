@@ -2235,9 +2235,13 @@ pub(crate) fn recompute_statuses_within(
             .iter()
             .filter_map(|ci| entries.get(*ci))
             .map(|c| {
-                RowFacts::of(c)
-                    .and_then(|kid| kid.status().as_str())
-                    .unwrap_or_default()
+                RowFacts::of(c).map_or("", |kid| {
+                    let waits = kid
+                        .blocked_by()
+                        .str_items()
+                        .any(|blocker| !completed_ids.contains(blocker));
+                    counted_status(kid.status().as_str().unwrap_or_default(), waits)
+                })
             })
             .collect();
         // A container carrying live work of its own is NOT done just because
@@ -2270,6 +2274,17 @@ pub(crate) fn recompute_statuses_within(
                 .unwrap()
                 .insert("status".to_string(), Value::String(status.into()));
         }
+    }
+}
+
+/// The word a child counts as in its container's roll-up. A child that waits
+/// for an unfinished blocker keeps its own stored word, but nobody can start
+/// it, so it must not make its container read `ready`.
+pub(crate) fn counted_status(status: &str, waits: bool) -> &str {
+    if waits && matches!(status, "idea" | "design" | "ready") {
+        "blocked"
+    } else {
+        status
     }
 }
 
