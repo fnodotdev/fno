@@ -1,5 +1,39 @@
 use super::*;
 
+/// PR 1781's safety rule: a repo's batched open-pulls listing answers
+/// "open" only. A PR the listing does not name must still take the
+/// per-PR read (land in `remaining`), and must never be answered here as
+/// closed (`Some(false)`) merely for being absent from the list.
+#[test]
+fn partition_batch_answer_sends_an_absent_pr_to_the_per_pr_read_not_closed() {
+    let group = vec![("repo-a".to_string(), 10u64), ("repo-a".to_string(), 11u64)];
+    let open: std::collections::HashSet<u64> = [10u64].into_iter().collect();
+
+    let (answered, remaining) = partition_batch_answer(group, &open);
+
+    assert_eq!(answered, vec![(("repo-a".to_string(), 10u64), Some(true))]);
+    // PR 11 is absent from the batch's open list: it owes the per-PR
+    // read, and this function answers nothing for it - in particular,
+    // never `Some(false)`.
+    assert_eq!(remaining, vec![("repo-a".to_string(), 11u64)]);
+    assert!(!answered
+        .iter()
+        .any(|((_, pr), answer)| *pr == 11 && *answer == Some(false)));
+}
+
+/// An empty batch answer (every PR in the group missing from the listing)
+/// sends the whole group to the per-PR read; none are invented as closed.
+#[test]
+fn partition_batch_answer_with_no_matches_defers_the_whole_group() {
+    let group = vec![("repo-b".to_string(), 20u64), ("repo-b".to_string(), 21u64)];
+    let open: std::collections::HashSet<u64> = std::collections::HashSet::new();
+
+    let (answered, remaining) = partition_batch_answer(group.clone(), &open);
+
+    assert!(answered.is_empty());
+    assert_eq!(remaining, group);
+}
+
 /// Candidate selection follows the min-seq pull_requests row, which supplies
 /// the primary PR facts in the node JSON.
 #[test]

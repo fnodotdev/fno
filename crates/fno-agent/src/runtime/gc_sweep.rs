@@ -1096,6 +1096,27 @@ fn prefetch_keys(graph: &GraphRead, rows: &[&state::RegistryEntry]) -> Vec<(Stri
     keys.into_iter().collect()
 }
 
+/// One repo-identity group's batch answer, split: a PR the open-pulls
+/// listing names is open; a PR it does NOT name still owes its own
+/// per-PR read (the second element) - the batch answers "open" only, so
+/// an absence is silence, never evidence the PR is closed. Pure: no I/O,
+/// so the partition itself is unit-testable without `gh`.
+fn partition_batch_answer(
+    group: Vec<(String, u64)>,
+    open: &std::collections::HashSet<u64>,
+) -> (Vec<((String, u64), Option<bool>)>, Vec<(String, u64)>) {
+    let mut answered = Vec::new();
+    let mut remaining = Vec::new();
+    for (cwd, pr) in group {
+        if open.contains(&pr) {
+            answered.push(((cwd, pr), Some(true)));
+        } else {
+            remaining.push((cwd, pr));
+        }
+    }
+    (answered, remaining)
+}
+
 /// Read every `(cwd, pr)` the open-PR keep will ask about before pass 1, in
 /// parallel, and seed the pass cache with the answers. The keys are the PRs
 /// of unmerged nodes a staged row's session drives, so a row that never
@@ -1138,16 +1159,10 @@ fn prefetch_open_pr_reads(
         };
         let representative = representative.clone();
         match open_pr_numbers_for_cwd(&representative) {
-            // The batch answers "open" only: a PR it does not list still
-            // takes the per-PR read below, never a batched "closed".
             Some(open) => {
-                for (cwd, pr) in group {
-                    if open.contains(&pr) {
-                        answers_all.push(((cwd, pr), Some(true)));
-                    } else {
-                        remaining.push((cwd, pr));
-                    }
-                }
+                let (answered, left) = partition_batch_answer(group, &open);
+                answers_all.extend(answered);
+                remaining.extend(left);
             }
             None => remaining.extend(group),
         }
