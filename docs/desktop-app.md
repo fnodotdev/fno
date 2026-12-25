@@ -100,7 +100,7 @@ The diff view shows one session's changes since its branch's merge base, working
 
 The app marks a comment as sent only after the mux server takes both the text and Enter. If the server refuses the text or the connection drops, every comment stays and the bar says why. The app never sends again by itself. To paste in the worker's own mode, the app moves the focus to that worker's pane and then puts it back.
 
-Comments stay when you open another diff, switch to another Mac or restart the app. They live in `~/Library/Application Support/fno-app/diff-comments.json`. Text you leave in an open comment stays as a draft, and a draft never goes out with a send. After Refresh, a comment moves with its lines. If the lines changed, the comment sits under the file header and says so. You can still send it. Sent comments leave when you close or refresh the view. ⌘/ lists every key.
+Opening another diff keeps every comment. So does a switch to another Mac or a restart. They live in `~/Library/Application Support/fno-app/diff-comments.json`. Text you leave in an open comment stays as a draft, and a draft never goes out with a send. After Refresh, a comment moves with its lines. If the lines changed, the comment sits under the file header and says so. You can still send it. A close or a refresh takes the sent comments out. ⌘/ lists every key.
 
 ## Chat mode
 
