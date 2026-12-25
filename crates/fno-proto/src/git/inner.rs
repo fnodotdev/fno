@@ -5,7 +5,7 @@
 use super::{answer, as_path, git_dir_of, path_in, same_repository};
 use std::ffi::OsString;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
 /// The known settings, as section and last word. git compares both parts
@@ -123,7 +123,21 @@ pub(super) fn is_inner(dir: &Path, home: Option<&Path>) -> bool {
         let mut each = all.iter().enumerate();
         each.all(|(at, own)| is_part_of_all(own, all.get(at..).unwrap_or_default()))
     };
-    !(is_ordinary(&real) && std::path::absolute(dir).is_ok_and(|dir| is_ordinary(&dir)))
+    !(is_ordinary(&real) && as_written(dir).is_some_and(|dir| is_ordinary(&dir)))
+}
+
+/// The full path of `dir` with the links after its last `..` as they are. A
+/// folder before a `..` is not around the place that it leads to.
+fn as_written(dir: &Path) -> Option<PathBuf> {
+    let path = std::path::absolute(dir).ok()?;
+    let parts: Vec<Component<'_>> = path.components().collect();
+    let Some(last) = parts.iter().rposition(|part| *part == Component::ParentDir) else {
+        return Some(path);
+    };
+    let (before, after) = parts.split_at(last + 1);
+    let mut place = before.iter().collect::<PathBuf>().canonicalize().ok()?;
+    place.extend(after);
+    Some(place)
 }
 
 /// A git directory and the one that it shares with its worktrees.

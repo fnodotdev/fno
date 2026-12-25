@@ -189,13 +189,20 @@ _own_git_is_part() {
 # Whether the repository that $1 is in lies in the tree of another one and is
 # not part of it, as is_inner in git/inner.rs.
 _own_git_is_inner() {
-    local REPLY home="" named="$1" real
+    local REPLY home="" named="$1" real place
     if _own_git_real "${HOME:-/}"; then home="$REPLY"; fi
     _own_git_real "$1" || return 1
     real="$REPLY"
     if [[ "$named" != /* ]]; then
         _own_git_real . || return 1
         named="$REPLY/$named"
+    fi
+    # A folder before a `..` is not around the place that it leads to.
+    if [[ "$named/" == *"/../"* ]]; then
+        place="${named%/}/"
+        _own_git_real "${place%/../*}/.." || return 1
+        named="$REPLY/${place##*/../}"
+        named="${named%/}"
     fi
     if ! _own_git_is_ordinary "$real"; then return 0; fi
     [[ "$named" != "$real" ]] || return 1
