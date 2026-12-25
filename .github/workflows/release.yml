@@ -758,15 +758,25 @@ jobs:
           pr=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number' 2>/dev/null || true)
           if [ -z "$pr" ]; then
             # The repo setting "Allow GitHub Actions to create and approve
-            # pull requests" gates this call. Off, the branch is pushed and
-            # a person opens the PR; the step then fails red so a lagging pin is seen, and
-            # the tap and the version sync still run.
-            pr=$(gh pr create --head "$branch" \
+            # pull requests" gates this call. Off, the push above already
+            # landed the pin on its branch, so a refusal here is only the
+            # PR door, not the pin: warn (job summary + annotation) with the
+            # compare link for a person to open by hand, and end green. A
+            # failed push (above) or a failed publish (elsewhere in this
+            # job) still ends red.
+            compare="https://github.com/${GITHUB_REPOSITORY}/compare/${DEFAULT_BRANCH}...${branch}"
+            if ! pr=$(gh pr create --head "$branch" \
               --title "chore(release): pin the plugin catalogs to ${TAG}" \
-              --body "Moves the fno entry in both catalogs to ${TAG} (${TARGET}) and bumps the plugin manifests to ${VERSION}.") || {
-              echo "::error::pin PR not opened: gh pr create failed (most often the repo setting that lets Actions create PRs is off). Branch ${branch} is pushed; open it by hand: https://github.com/${GITHUB_REPOSITORY}/compare/${DEFAULT_BRANCH}...${branch}"
-              exit 1
-            }
+              --body "Moves the fno entry in both catalogs to ${TAG} (${TARGET}) and bumps the plugin manifests to ${VERSION}.
+
+          No backlog work item: this is release automation with no node to close. Merge through GitHub directly (this job's own \`gh pr merge --squash --auto\`, already armed above) - not through \`fno do pr merge\`, which refuses a PR that binds no node."); then
+              echo "::warning::pin PR not opened: gh pr create refused (most often the repo setting that lets Actions create PRs is off). Branch ${branch} is pushed; open it by hand: ${compare}"
+              {
+                echo "### :warning: pin PR not opened"
+                echo "Branch \`${branch}\` is pushed with the pin. GitHub Actions is not permitted to open pull requests here; open it by hand: ${compare}"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
           fi
           head=$(git rev-parse HEAD)
           git merge-base --is-ancestor "origin/${DEFAULT_BRANCH}" HEAD
@@ -817,24 +827,56 @@ jobs:
           fi
           bash scripts/release/sync-version.sh "$VERSION"
           bash scripts/release/sync-version.sh --check
+
+          # fno-agent self-versions (sync-version.sh never stamps it), but
+          # the "crates.io (stable only)" step a few steps up just published
+          # it at whatever version main named going into this release. Left
+          # alone, main keeps naming that now-published version, so the
+          # next PR that touches crates/fno-agent is refused by
+          # check-publish-freshness.sh before it can even raise the version
+          # itself. Raise it by one patch here. Read the pre-release version
+          # from origin/main, not this branch's working tree - a retried run
+          # continues an already-bumped branch, and re-reading that would
+          # double-bump - so every retry computes the same target.
+          agent_toml="crates/fno-agent/Cargo.toml"
+          agent_ver="$(git show "origin/${DEFAULT_BRANCH}:${agent_toml}" | perl -ne 'if(/^version = "(.*)"/){print $1; exit}')"
+          agent_new="$(perl -e 'my ($maj,$min,$patch)=split /\./, $ARGV[0]; print "$maj.$min.".($patch+1)' "$agent_ver")"
+          perl -i -pe "s/^version = \".*\"/version = \"${agent_new}\"/" "$agent_toml"
+          perl -i -pe "s/(fno-agent = \{ path = \"\.\.\/fno-agent\", version = \")[^\"]*(\")/\${1}${agent_new}\${2}/" crates/fno/Cargo.toml
+          for cf in crates/fno-agent/Cargo.toml crates/fno/Cargo.toml crates/fno-app/Cargo.toml; do
+            cargo update --manifest-path "$cf" --workspace -p fno-agent --precise "$agent_new"
+          done
+          echo "fno-agent raised ${agent_ver} -> ${agent_new}"
+
           if git diff --quiet; then
-            echo "main already carries ${VERSION}; nothing to sync"
+            echo "main already carries ${VERSION} and fno-agent ${agent_new}; nothing to sync"
             exit 0
           fi
-          # The branch is cut fresh here and only sync-version.sh wrote to
-          # it, so staging every tracked modification stages exactly the
-          # stamp; the surface list lives in the script alone.
+          # The branch is cut fresh here and only the two steps above wrote
+          # to it, so staging every tracked modification stages exactly
+          # those surfaces.
           git add -u
-          git commit -m "chore(release): sync main's version to ${VERSION}"
+          git commit -m "chore(release): sync main's version to ${VERSION}, raise fno-agent to ${agent_new}"
           git push origin "$branch"
           pr=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number' 2>/dev/null || true)
           if [ -z "$pr" ]; then
-            pr=$(gh pr create --head "$branch" \
+            # Same posture as the plugin-pin step above: a refusal here is
+            # only the PR door, not the sync, which is already pushed. Warn
+            # and end green; a failed push (above) or a failed publish
+            # (elsewhere in this job) still ends red.
+            compare="https://github.com/${GITHUB_REPOSITORY}/compare/${DEFAULT_BRANCH}...${branch}"
+            if ! pr=$(gh pr create --head "$branch" \
               --title "chore(release): sync main's version to ${VERSION}" \
-              --body "Stamps the crate manifests and lockfiles and the plugin manifests to ${VERSION}, the version just promoted to ${TAG}. release-version.sh skips released v<src> tags, so the nightly math moves past ${VERSION} while main carries it; the rc base passes it only when a later bump lands.") || {
-              echo "::error::version-sync PR not opened: gh pr create failed (most often the repo setting that lets Actions create PRs is off). Branch ${branch} is pushed; open it by hand: https://github.com/${GITHUB_REPOSITORY}/compare/${DEFAULT_BRANCH}...${branch}"
-              exit 1
-            }
+              --body "Stamps the crate manifests and lockfiles and the plugin manifests to ${VERSION}, the version just promoted to ${TAG}, and raises fno-agent to ${agent_new} so it no longer names the version this release just published. release-version.sh skips released v<src> tags, so the nightly math moves past ${VERSION} while main carries it; the rc base passes it only when a later bump lands.
+
+          No backlog work item: this is release automation with no node to close. Merge through GitHub directly (this job's own \`gh pr merge --squash --auto\`, already armed above) - not through \`fno do pr merge\`, which refuses a PR that binds no node."); then
+              echo "::warning::version-sync PR not opened: gh pr create refused (most often the repo setting that lets Actions create PRs is off). Branch ${branch} is pushed; open it by hand: ${compare}"
+              {
+                echo "### :warning: version-sync PR not opened"
+                echo "Branch \`${branch}\` is pushed with the sync. GitHub Actions is not permitted to open pull requests here; open it by hand: ${compare}"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
           fi
           head=$(git rev-parse HEAD)
           git merge-base --is-ancestor "origin/${DEFAULT_BRANCH}" HEAD

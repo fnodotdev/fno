@@ -844,8 +844,39 @@ fn push_branch(ctx: &PushCtx) -> Result<String, PushOutcome> {
     }
 }
 
+/// The setting that makes git look at submodules in a push, when it is on.
+/// `listed` holds the two that can, in git's order, and the last one counts.
+/// fno's git adds its own two after them.
+fn submodules_wanted(listed: &str) -> Option<String> {
+    let set: Vec<&str> = listed.split_terminator('\0').collect();
+    let last = *set.get(..set.len().saturating_sub(2))?.last()?;
+    // A name without a value is a yes.
+    let (key, value) = last.split_once('\n').unwrap_or((last, "true"));
+    let off = ["", "no", "false", "off", "0"];
+    let is_off = off.iter().any(|off| value.eq_ignore_ascii_case(off));
+    (!is_off).then(|| format!("{key}={value}"))
+}
+
+/// Say that this push leaves submodules out, for a person whose settings ask
+/// for them: the commit can name a submodule commit that nobody pushed.
+fn say_submodules_left_out(ctx: &PushCtx) {
+    let keys = r"^(push\.recursesubmodules|submodule\.recurse)$";
+    let args = ["config", "-z", "--get-regexp", keys];
+    match run_labeled("pr-push", &ctx.git_bin, &args, &ctx.cwd, READ_TIMEOUT) {
+        Ok((true, listed, _)) => {
+            if let Some(set) = submodules_wanted(&listed) {
+                eprintln!("pr-push: submodules were not checked, because fno's git does not use {set}. Push each new submodule commit on its own.");
+            }
+        }
+        _ => eprintln!(
+            "pr-push: submodules were not checked, and the settings for them did not read"
+        ),
+    }
+}
+
 /// One push of HEAD, or of the bound source, to `target`.
 fn push_once(ctx: &PushCtx, target: &str) -> Result<(), PushOutcome> {
+    say_submodules_left_out(ctx);
     // Push exactly once, to the resolved remote branch, upstream or not.
     // A bare `git push` cannot be used here: push.default=simple refuses
     // when the branch's upstream name differs from its own name (a branch
