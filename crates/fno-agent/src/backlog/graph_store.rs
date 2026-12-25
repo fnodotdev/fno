@@ -207,7 +207,7 @@ pub enum StoreError {
     MalformedRoot(String),
     #[error("lock at {0} stayed busy past the {1:?} deadline; {2}")]
     LockTimeout(String, Duration, String),
-    #[error("version conflict: the graph changed since the caller's snapshot")]
+    #[error("version conflict: another writer changed the same rows, so nothing was saved; run the command again")]
     Conflict,
     #[error("a field update carries no value: {0}")]
     EmptyFieldUpdate(String),
@@ -3331,29 +3331,33 @@ fn commit_prepared(
 
     let publish_started = Instant::now();
     let (published, publish_retries) = crate::backlog::retry_on_busy(|| {
-        if rebase {
-            crate::backlog::authoritative_sync_rebased(
-                path,
-                &prepared.baseline,
-                &prepared.entries,
-                prepared
-                    .touched_ids
-                    .as_deref()
-                    .unwrap_or(&prepared.changed_ids),
-                &prepared.row_versions,
-                &prepared.version,
-                prepared.scope.as_ref(),
-            )
-        } else {
-            crate::backlog::authoritative_sync_prepared(
+        if !rebase {
+            let landed = crate::backlog::authoritative_sync_prepared(
                 path,
                 &prepared.baseline,
                 &prepared.entries,
                 &prepared.changed_ids,
                 &prepared.version,
-            )
-            .map(Some)
+                Some(&prepared.begin_version),
+            )?;
+            // `None`: a writer that takes no graph lock committed after the
+            // re-check above, so this write meets the row check instead.
+            if landed.is_some() {
+                return Ok(landed);
+            }
         }
+        crate::backlog::authoritative_sync_rebased(
+            path,
+            &prepared.baseline,
+            &prepared.entries,
+            prepared
+                .touched_ids
+                .as_deref()
+                .unwrap_or(&prepared.changed_ids),
+            &prepared.row_versions,
+            &prepared.version,
+            prepared.scope.as_ref(),
+        )
     })
     .map_err(StoreError::Db)?;
     let Some(version) = published else {

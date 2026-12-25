@@ -6,7 +6,8 @@
 //! Child aggregates (sessions, comments, encounters, pull requests) live in
 //! their own tables, whose rows cannot distinguish an absent JSON key from an
 //! empty array, so save() records the present child lists in the extras
-//! column under "child_lists_present" and load() trusts that marker; a
+//! column under "child_lists_present". load() uses that marker to tell an
+//! empty list from an absent one. A stored row always reads, marked or not. A
 //! primary pull request is marked "primary_pr" in the same list. The
 //! supersession's unknown keys ride the extras column under
 //! "supersession_extras".
@@ -1187,6 +1188,26 @@ pub fn load(connection: &Connection, id: &str) -> Result<Option<Node>, StoreDbEr
     load_with_claim(connection, id, None, None)
 }
 
+/// A child list as the node carries it: `None` only when the marker does not
+/// name it and the table holds no row for it. A stored row always reads. A row
+/// that reads as absent is deleted by the next save of its node.
+fn listed<T>(present: bool, rows: Vec<T>) -> Option<Vec<T>> {
+    (present || !rows.is_empty()).then_some(rows)
+}
+
+/// The primary pull request and the others. The marker says if the first row is
+/// the primary. When it names neither list, the slot says it: seq 0.
+fn pull_request_slots(
+    rows: Vec<(i64, PullRequest)>,
+    present: &dyn Fn(&str) -> bool,
+) -> (Option<PullRequest>, Option<Vec<PullRequest>>) {
+    let unmarked = !present("primary_pr") && !present("additional_prs");
+    let has_primary = present("primary_pr") || (unmarked && rows.first().is_some_and(|r| r.0 == 0));
+    let mut rows = rows.into_iter().map(|(_, pr)| pr);
+    let primary = if has_primary { rows.next() } else { None };
+    (primary, listed(present("additional_prs"), rows.collect()))
+}
+
 pub(crate) fn load_with_claim(
     connection: &Connection,
     id: &str,
@@ -1267,19 +1288,19 @@ pub(crate) fn load_with_claim(
     let present = |name: &str| child_lists_present.iter().any(|listed| listed == name);
     if wants(&["sessions"]) {
         let loaded = sessions::load(connection, id)?;
-        node.sessions = present("sessions").then_some(loaded);
+        node.sessions = listed(present("sessions"), loaded);
     }
     if wants(&["comments", "progress_notes"]) {
         let loaded = comments::load(connection, id)?;
-        node.comments = present("comments").then_some(loaded);
+        node.comments = listed(present("comments"), loaded);
     }
     if wants(&["encounters"]) {
         let loaded = encounters::load(connection, id)?;
-        node.encounters = present("encounters").then_some(loaded);
+        node.encounters = listed(present("encounters"), loaded);
     }
     if wants(&["findings"]) {
         let loaded = findings::load(connection, id)?;
-        node.findings = present("findings").then_some(loaded);
+        node.findings = listed(present("findings"), loaded);
     }
     if wants(&[
         "primary_pr",
@@ -1289,22 +1310,7 @@ pub(crate) fn load_with_claim(
         "merge_status",
     ]) {
         let pr_rows = pull_requests::load(connection, id)?;
-        let primary = if present("primary_pr") {
-            pr_rows.first().cloned()
-        } else {
-            None
-        };
-        let rest: Vec<PullRequest> = if primary.is_some() {
-            pr_rows.into_iter().skip(1).collect()
-        } else {
-            pr_rows
-        };
-        node.primary_pr = primary;
-        node.additional_prs = if present("additional_prs") {
-            Some(rest)
-        } else {
-            None
-        };
+        (node.primary_pr, node.additional_prs) = pull_request_slots(pr_rows, &present);
     }
     if wants(&["blocked_by", "related", "supersedes"]) {
         node.relations = relations::load_grouped(connection, id)?;
@@ -1362,7 +1368,7 @@ pub(crate) struct NodeParts {
     comments: HashMap<String, Vec<Comment>>,
     encounters: HashMap<String, Vec<Encounter>>,
     findings: HashMap<String, Vec<Finding>>,
-    pull_requests: HashMap<String, Vec<PullRequest>>,
+    pull_requests: HashMap<String, Vec<(i64, PullRequest)>>,
     relations: HashMap<String, Relations>,
 }
 
@@ -1468,19 +1474,19 @@ pub(crate) fn load_from_parts(
     let present = |name: &str| child_lists_present.iter().any(|listed| listed == name);
     if wants(fields, &["sessions"]) {
         let loaded = parts.sessions.remove(id).unwrap_or_default();
-        node.sessions = present("sessions").then_some(loaded);
+        node.sessions = listed(present("sessions"), loaded);
     }
     if wants(fields, &["comments", "progress_notes"]) {
         let loaded = parts.comments.remove(id).unwrap_or_default();
-        node.comments = present("comments").then_some(loaded);
+        node.comments = listed(present("comments"), loaded);
     }
     if wants(fields, &["encounters"]) {
         let loaded = parts.encounters.remove(id).unwrap_or_default();
-        node.encounters = present("encounters").then_some(loaded);
+        node.encounters = listed(present("encounters"), loaded);
     }
     if wants(fields, &["findings"]) {
         let loaded = parts.findings.remove(id).unwrap_or_default();
-        node.findings = present("findings").then_some(loaded);
+        node.findings = listed(present("findings"), loaded);
     }
     if wants(
         fields,
@@ -1493,22 +1499,7 @@ pub(crate) fn load_from_parts(
         ],
     ) {
         let pr_rows = parts.pull_requests.remove(id).unwrap_or_default();
-        let primary = if present("primary_pr") {
-            pr_rows.first().cloned()
-        } else {
-            None
-        };
-        let rest: Vec<PullRequest> = if primary.is_some() {
-            pr_rows.into_iter().skip(1).collect()
-        } else {
-            pr_rows
-        };
-        node.primary_pr = primary;
-        node.additional_prs = if present("additional_prs") {
-            Some(rest)
-        } else {
-            None
-        };
+        (node.primary_pr, node.additional_prs) = pull_request_slots(pr_rows, &present);
     }
     if wants(fields, &["blocked_by", "related", "supersedes"]) {
         node.relations = parts.relations.remove(id).unwrap_or_default();

@@ -1119,23 +1119,42 @@ pub fn authoritative_sync(
 ) -> Result<String, StoreDbError> {
     // Same seam contract as authoritative_sync: the caller holds the store lock.
     let changed = diff_rows(before, after);
-    authoritative_sync_prepared(graph, before, after, &changed, &content_version(after))
+    authoritative_sync_prepared(
+        graph,
+        before,
+        after,
+        &changed,
+        &content_version(after),
+        None,
+    )?
+    .ok_or_else(|| "a publish with no version to check did not land".into())
 }
 
 /// The prepared half of the whole-graph publish: the caller computed the
 /// changed-id set and the content version OUTSIDE the store lock, so the
 /// transaction writes only the changed rows, confirms only those landed,
 /// and stamps the precomputed digest.
+///
+/// `begin` is the store version the caller read its rows at. The store lock
+/// does not stop a single-row write or a shared-backlog sync, so only a check
+/// inside the write transaction proves those rows current. `Ok(None)` means the
+/// store moved and nothing was written.
 pub(crate) fn authoritative_sync_prepared(
     graph: &Path,
     before: &[Value],
     after: &[Value],
     changed: &[String],
     version: &str,
-) -> Result<String, StoreDbError> {
+    begin: Option<&str>,
+) -> Result<Option<String>, StoreDbError> {
     let mut connection = open_holding_lock(graph)?;
     let transaction =
         connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if let Some(begin) = begin {
+        if stored_version(&transaction)? != begin {
+            return Ok(None);
+        }
+    }
     let report = write_changed_ids(&transaction, before, after, true, changed, None)?;
     stamp_version(&transaction, version)?;
     confirm_ids_landed_in(
@@ -1145,7 +1164,7 @@ pub(crate) fn authoritative_sync_prepared(
         Some(after.len()),
     )?;
     transaction.commit()?;
-    Ok(version.to_string())
+    Ok(Some(version.to_string()))
 }
 
 /// The publish for a write whose snapshot is older than the store: the
@@ -1651,6 +1670,74 @@ pub(crate) fn save_aggregate(connection: &Connection, node: &Node) -> Result<(),
     Ok(())
 }
 
+/// Put back every child row the store holds and this writer never loaded. A
+/// save replaces each child list whole, so without this a row missing from the
+/// writer's own read is deleted with no one asking for it. The rows a writer
+/// did load come first in each list, and its own new rows go last.
+fn keep_unloaded_rows(
+    connection: &Connection,
+    old: &Node,
+    node: &mut Node,
+) -> Result<(), StoreDbError> {
+    fn keep<T>(stored: Vec<T>, loaded: &Option<Vec<T>>, list: &mut Option<Vec<T>>) {
+        let loaded = loaded.as_ref().map_or(0, Vec::len);
+        if stored.len() <= loaded {
+            return;
+        }
+        let rows = list.get_or_insert_with(Vec::new);
+        let added = rows.split_off(loaded.min(rows.len()));
+        rows.extend(stored.into_iter().skip(loaded));
+        rows.extend(added);
+    }
+    let id = node.id.as_str();
+    keep(
+        sessions::load(connection, id)?,
+        &old.sessions,
+        &mut node.sessions,
+    );
+    keep(
+        comments::load(connection, id)?,
+        &old.comments,
+        &mut node.comments,
+    );
+    keep(
+        encounters::load(connection, id)?,
+        &old.encounters,
+        &mut node.encounters,
+    );
+    // Findings and pull requests carry their own identity, so it is compared
+    // instead of a position.
+    let mut unloaded = findings::load(connection, id)?;
+    unloaded.retain(|stored| {
+        ![&old.findings, &node.findings]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|finding| finding.finding_id == stored.finding_id)
+    });
+    if !unloaded.is_empty() {
+        node.findings.get_or_insert_with(Vec::new).extend(unloaded);
+    }
+    let mut links = pull_requests::load(connection, id)?;
+    links.retain(|(_, stored)| {
+        !old.primary_pr
+            .iter()
+            .chain(&node.primary_pr)
+            .chain(old.additional_prs.iter().flatten())
+            .chain(node.additional_prs.iter().flatten())
+            .any(|pr| pr.number == stored.number && pr.url == stored.url)
+            && (stored.number.is_some() || stored.url.is_some())
+    });
+    for (seq, pr) in links {
+        if seq == 0 && node.primary_pr.is_none() {
+            node.primary_pr = Some(pr);
+        } else {
+            node.additional_prs.get_or_insert_with(Vec::new).push(pr);
+        }
+    }
+    Ok(())
+}
+
 /// Delete one node's whole row set through the owning modules.
 fn delete_aggregate(connection: &Connection, id: &str) -> Result<(), StoreDbError> {
     nodes::delete(connection, id)?;
@@ -1767,6 +1854,9 @@ pub(crate) fn write_changed_ids(
                     Err(_) => continue,
                 };
                 node.ordinal = ordinals.get(id.as_str()).copied().unwrap_or(0);
+                if let Some(old) = old.and_then(|row| Node::from_json(row).ok()) {
+                    keep_unloaded_rows(connection, &old, &mut node)?;
+                }
                 save_aggregate(connection, &node)?;
                 // A row that leaves the raw carry (the model now represents
                 // it) stops riding verbatim.
@@ -2774,7 +2864,8 @@ mod tests {
 
         authoritative_sync(&graph, &before, &first).unwrap();
         let changed = vec!["ab-second".to_string()];
-        authoritative_sync_prepared(&graph, &before, &second, &changed, "sqlite:test").unwrap();
+        authoritative_sync_prepared(&graph, &before, &second, &changed, "sqlite:test", None)
+            .unwrap();
 
         let stored = read_entries(&graph).unwrap();
         for id in ["ab-first", "ab-second"] {
@@ -2972,6 +3063,143 @@ mod tests {
             "from-slow",
             "writer A's edit survives the version retry"
         );
+    }
+
+    fn edit_one(rows: &mut [Value], field: &str, value: Value) {
+        for row in rows.iter_mut() {
+            if entry_id_from(row) == Some("ab-one") {
+                row[field] = value.clone();
+            }
+        }
+    }
+
+    fn stored_one(graph: &Path) -> Value {
+        let rows = read_entries(graph).unwrap();
+        rows.into_iter()
+            .find(|row| entry_id_from(row) == Some("ab-one"))
+            .unwrap()
+    }
+
+    fn note_bodies(row: &Value) -> Vec<&str> {
+        let notes = row["progress_notes"].as_array().unwrap();
+        notes.iter().filter_map(|n| n["text"].as_str()).collect()
+    }
+
+    /// A single-row write takes no graph lock, so it can commit after a
+    /// whole-graph writer checked the version and before that writer's
+    /// transaction. The hook runs in exactly that gap.
+    #[test]
+    fn a_note_confirmed_after_the_version_check_is_not_overwritten() {
+        let _env_lock = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let spaces = tempfile::TempDir::new().unwrap();
+        declare_test_roots(spaces.path());
+        let (_dir, graph) = seeded_sqlite_fixture();
+        let note = |body: &str| {
+            let landed = mutate_single_row(&graph, "comment_create", |rows| {
+                edit_one(rows, "progress_notes", serde_json::json!([{"text": body}]));
+                Ok(true)
+            });
+            assert!(landed.unwrap());
+        };
+        fn write(
+            graph: &Path,
+            hook: &mut dyn FnMut(&[Value]) -> Result<(), crate::graph_store::StoreError>,
+            title: &str,
+        ) -> Result<bool, crate::graph_store::StoreError> {
+            let wait = Duration::from_secs(10);
+            crate::graph_store::mutate_rows(graph, wait, None, Some(hook), |rows| {
+                edit_one(rows, "title", serde_json::json!(title));
+                Ok(true)
+            })
+            .map(|outcome| outcome.is_some())
+        }
+
+        let mut raced = false;
+        let mut once = |_: &[Value]| {
+            if !std::mem::replace(&mut raced, true) {
+                note("confirmed");
+            }
+            Ok(())
+        };
+        assert!(write(&graph, &mut once, "Renamed").unwrap());
+        let row = stored_one(&graph);
+        assert_eq!(note_bodies(&row), ["confirmed"]);
+        assert_eq!(row["title"], "Renamed");
+
+        // A writer that loses every attempt says so and saves nothing.
+        let mut turn = 0;
+        let mut always = |_: &[Value]| {
+            turn += 1;
+            note(&format!("turn {turn}"));
+            Ok(())
+        };
+        let Err(refused) = write(&graph, &mut always, "Never") else {
+            panic!("a write that lost every attempt reported success");
+        };
+        assert!(
+            refused.to_string().contains("nothing was saved"),
+            "{refused}"
+        );
+        assert_eq!(stored_one(&graph)["title"], "Renamed");
+    }
+
+    /// A node row put back from an older copy no longer names the lists its
+    /// child tables hold. The rows still read, and a save keeps them.
+    #[test]
+    fn a_save_keeps_the_child_rows_its_node_row_does_not_name() {
+        const NODES: &str = "nodes";
+        let (_dir, graph) = seeded_sqlite_fixture();
+        let before = read_entries(&graph).unwrap();
+        let mut after = before.clone();
+        edit_one(
+            &mut after,
+            "progress_notes",
+            serde_json::json!([{"text": "stored"}]),
+        );
+        edit_one(&mut after, "pr_number", serde_json::json!(7));
+        authoritative_sync(&graph, &before, &after).unwrap();
+        let sql =
+            format!("UPDATE {NODES} SET extras = json_remove(extras, '$.child_lists_present')");
+        open(&graph).unwrap().execute(&sql, []).unwrap();
+
+        let before = read_entries(&graph).unwrap();
+        let mut after = before.clone();
+        edit_one(&mut after, "title", serde_json::json!("Renamed"));
+        authoritative_sync(&graph, &before, &after).unwrap();
+        let row = stored_one(&graph);
+        assert_eq!(note_bodies(&row), ["stored"]);
+        assert_eq!(row["pr_number"], 7);
+        assert_eq!(row["title"], "Renamed");
+
+        // A writer whose own read missed the rows deletes none of them.
+        let mut blind = read_entries(&graph).unwrap();
+        for row in blind.iter_mut().filter_map(Value::as_object_mut) {
+            row.remove("progress_notes");
+            row.remove("pr_number");
+        }
+        let mut after = blind.clone();
+        edit_one(
+            &mut after,
+            "progress_notes",
+            serde_json::json!([{"text": "new"}]),
+        );
+        authoritative_sync(&graph, &blind, &after).unwrap();
+        let row = stored_one(&graph);
+        assert_eq!(note_bodies(&row), ["stored", "new"]);
+        assert_eq!(row["pr_number"], 7);
+
+        // A writer that loaded a row can still remove it.
+        let before = read_entries(&graph).unwrap();
+        let mut after = before.clone();
+        edit_one(
+            &mut after,
+            "progress_notes",
+            serde_json::json!([{"text": "stored"}]),
+        );
+        authoritative_sync(&graph, &before, &after).unwrap();
+        assert_eq!(note_bodies(&stored_one(&graph)), ["stored"]);
     }
 
     fn entry_id_from(row: &Value) -> Option<&str> {
