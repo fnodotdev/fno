@@ -1085,8 +1085,6 @@ fn contained_notices(
     out
 }
 
-/// One `pr_opened` row in the space journal: the number from the URL gh
-/// printed and the node the branch names. No URL, no row.
 /// The line for a branch whose review record was refused and not lifted.
 fn refused_record_line(cwd: &Path, branch: &str) -> Option<&'static str> {
     let repo = crate::finalize::repo_identity_from_git_remote(cwd)?;
@@ -1115,6 +1113,8 @@ fn add_body_line(body_file: &str, line: &str) {
     }
 }
 
+/// One `pr_opened` row in the space journal: the number from the URL gh
+/// printed and the node the branch names. No URL, no row.
 fn emit_pr_opened(cwd: &Path, printed: &str, branch: &str) {
     let Some(pr) = printed
         .lines()

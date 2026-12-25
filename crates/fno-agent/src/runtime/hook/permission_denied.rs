@@ -115,7 +115,7 @@ fn record(dir: &Path, session: &str) {
         return;
     };
     let journal = crate::loopcheck::default_global_events_path();
-    let first = standing(&journal, dir, &repo, &branch, None).is_ok_and(|r| r.is_empty());
+    let told = standing(&journal, dir, &repo, &branch, None).is_ok_and(|r| !r.is_empty());
     let node = crate::eval::correction_fold::node_from_branch(&branch);
     let row = serde_json::json!({
         "repo": repo, "branch": branch, "session_id": session,
@@ -128,7 +128,7 @@ fn record(dir: &Path, session: &str) {
             eprintln!("permission-denied: the refusal row did not land: {e}");
         }
     }
-    if !first {
+    if told {
         return;
     }
     if let Some(node) = node {

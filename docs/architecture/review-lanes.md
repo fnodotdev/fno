@@ -543,7 +543,7 @@ The harness can refuse the call that records a review. The refused call never st
 
 While the refusal stands:
 
-- The emitter refuses a record from any other session, a fail included. A successor after a handover is another session.
+- The emitter refuses a record from any other session, a fail included. A successor after a handover is another session. A retraction of an earlier pass stays open to every session.
 - The refused session can record a fail. It can record a pass only after it ran `fno do review read` again at that head. The same call sent again is refused.
 - The merge door holds with `review_refused`. If the review rounds are used up, it still holds. A pass recorded at the head before the refusal clears it. CI keeps running.
 

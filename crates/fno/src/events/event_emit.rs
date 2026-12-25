@@ -295,15 +295,20 @@ fn missing_receipt(data: &Map<String, Value>, session: &str) -> Option<String> {
 
 /// A permission check may have refused a review record on this branch. Then
 /// only the refused session may pass, and only after it read the diff again.
+/// A retraction takes a pass away, so it stays open to every session.
 fn refused_record(data: &Map<String, Value>, session: &str) -> Option<String> {
     use fno_agent::review_refusal::{emit_refusal, standing, Emit};
     let text = |key| data.get(key).and_then(Value::as_str).unwrap_or_default();
+    let pass = text("verdict") == "pass";
+    if !pass && !text("retracts_attester").is_empty() {
+        return None;
+    }
     let (repo, branch) = (repo_identity()?, text("branch"));
     let journal = crate::config_cli::history::global_journal();
     let root = crate::config_cli::repo_root();
     let emit = Emit {
         session,
-        pass: text("verdict") == "pass",
+        pass,
         read_at_ms: crate::backlog::review_read::read_at_ms(text("head_sha"), session),
     };
     emit_refusal(

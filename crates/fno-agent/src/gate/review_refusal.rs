@@ -23,7 +23,7 @@ pub const EVENT: &str = "review_refused";
 pub enum Unread {
     #[error("the event log could not be read: {0}")]
     Log(String),
-    #[error("a {EVENT} row could not be read")]
+    #[error("a review_refused row could not be read")]
     Row,
     #[error("the user's decisions could not be read: {0}")]
     Decisions(String),
