@@ -50,7 +50,7 @@ fn sends(home: &AgentsHome, now: i64, open: &HashSet<u64>, reads: &[Read]) -> (u
         Some(open),
         reads,
         &sights,
-        &["lead-a".to_string()],
+        &|_pr| vec!["lead-a".to_string()],
         &mut deliver,
         &mut phone,
     )
@@ -91,7 +91,7 @@ fn sighted_pass(
         Some(open),
         reads,
         sights,
-        &["lead-a".to_string()],
+        &|_pr| vec!["lead-a".to_string()],
         &mut deliver,
         &mut phone,
     )
@@ -135,7 +135,7 @@ fn a_ready_pr_alarms_every_lead_and_the_phone_at_two_hours_and_again_at_six() {
             Some(&open),
             &reads,
             &sights,
-            &leads,
+            &|_pr| leads.clone(),
             &mut deliver,
             &mut phone,
         )
@@ -618,4 +618,104 @@ fn a_comment_order_holds_the_alarm_until_its_row_releases() {
         mails.borrow().len() == 1 && *phones.borrow() == 1,
         "the re-held PR adds no alarm of its own"
     );
+}
+
+fn team(scope: &str, holder_session: &str) -> crate::territory::Team {
+    crate::territory::Team {
+        scope: scope.to_string(),
+        level: 0,
+        holder: "lead".to_string(),
+        holder_session: Some(holder_session.to_string()),
+    }
+}
+
+#[test]
+fn route_recipients_prefers_a_covering_lead_and_never_spends_the_owner_lookup() {
+    let teams = [team("fno", "lead-sid")];
+    let out = route_recipients(&teams, Some("fno"), || {
+        panic!("a covering lead never needs the PR owner")
+    });
+    assert_eq!(out, vec!["lead-sid".to_string()]);
+}
+
+#[test]
+fn route_recipients_falls_back_to_the_pr_owner_with_no_covering_lead() {
+    let out = route_recipients(&[], Some("fno"), || Some("owner-sid".to_string()));
+    assert_eq!(out, vec!["owner-sid".to_string()]);
+}
+
+#[test]
+fn route_recipients_mails_nobody_with_no_lead_and_no_owner() {
+    let out = route_recipients(&[], Some("fno"), || None);
+    assert!(out.is_empty());
+}
+
+fn worker_row(
+    name: &str,
+    node: Option<&str>,
+    sid: &str,
+    status: crate::AgentStatus,
+) -> crate::state::RegistryEntry {
+    crate::state::RegistryEntry {
+        name: name.to_string(),
+        node: node.map(str::to_string),
+        harness_session_id: Some(sid.to_string()),
+        status,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn pr_owner_from_entries_names_the_live_row_bound_to_the_pr_node() {
+    let node = json!({"id": "x-aaaa", "pr_number": 7, "pr_url": "https://github.com/o/r/pull/7"});
+    let registry = crate::state::Registry {
+        entries: vec![
+            worker_row("w1", Some("x-aaaa"), "owner-sid", crate::AgentStatus::Live),
+            worker_row("w2", Some("x-bbbb"), "other-sid", crate::AgentStatus::Live),
+        ],
+        ..Default::default()
+    };
+    assert_eq!(
+        pr_owner_from_entries(&[node], &registry, "o/r", 7),
+        Some("owner-sid".to_string())
+    );
+}
+
+#[test]
+fn pr_owner_from_entries_is_none_with_no_live_row_on_the_node() {
+    let node = json!({"id": "x-aaaa", "pr_number": 7, "pr_url": "https://github.com/o/r/pull/7"});
+    let registry = crate::state::Registry {
+        entries: vec![worker_row(
+            "w1",
+            Some("x-aaaa"),
+            "owner-sid",
+            crate::AgentStatus::Exited,
+        )],
+        ..Default::default()
+    };
+    assert_eq!(pr_owner_from_entries(&[node], &registry, "o/r", 7), None);
+}
+
+#[test]
+fn pr_owner_from_entries_is_none_on_an_ambiguous_carrier() {
+    let nodes = [
+        json!({"id": "x-aaaa", "pr_number": 7, "pr_url": "https://github.com/o/r/pull/7"}),
+        json!({"id": "x-bbbb", "pr_number": 7, "pr_url": "https://github.com/o/r/pull/7"}),
+    ];
+    let registry = crate::state::Registry {
+        entries: vec![worker_row(
+            "w1",
+            Some("x-aaaa"),
+            "owner-sid",
+            crate::AgentStatus::Live,
+        )],
+        ..Default::default()
+    };
+    assert_eq!(pr_owner_from_entries(&nodes, &registry, "o/r", 7), None);
+}
+
+#[test]
+fn pr_owner_from_entries_is_none_with_no_carrier() {
+    let registry = crate::state::Registry::default();
+    assert_eq!(pr_owner_from_entries(&[], &registry, "o/r", 7), None);
 }
