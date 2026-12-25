@@ -100,13 +100,17 @@ run_hook() {
 }
 # shellcheck source=scripts/lib/store-bin.sh
 source "$REPO_ROOT/scripts/lib/store-bin.sh"
-events_has() { "$ROWS_BIN" doctor event rows --events "$SBX/.fno/events.jsonl" 2>/dev/null | jq -r '.[]' 2>/dev/null | grep -q "\"type\":\"$1\""; }
+# The sandbox's own project journal, where the nudge writer lands. The smoke
+# runner pins FNO_EVENTS_PATH to a journal outside this sandbox, and the
+# resolver honors that pin while the writer does not.
+JOURNAL=$(cd "$SBX" && env -u FNO_EVENTS_PATH "$AGENTS_BIN" state path events)
+events_has() { "$ROWS_BIN" doctor event rows --events "$JOURNAL" 2>/dev/null | jq -r '.[]' 2>/dev/null | grep -q "\"type\":\"$1\""; }
 reset_events() {
   local store root
-  store=$("$ROWS_BIN" doctor event rows --events "$SBX/.fno/events.jsonl" --store-path-only | jq -er '.store') || return 1
+  store=$("$ROWS_BIN" doctor event rows --events "$JOURNAL" --store-path-only | jq -er '.store') || return 1
   root=$(cd "$SBX" && pwd -P)
   [[ "$store" == "$root/"* ]] || { bad "event reset escaped its sandbox"; return 1; }
-  rm -f "$SBX/.fno/events.jsonl" "$store" "$store-wal" "$store-shm"
+  rm -f "$JOURNAL" "$store" "$store-wal" "$store-shm"
 }
 
 # The hook reads the manifest from the role row's cwd space: the resolver
@@ -167,7 +171,7 @@ events_has lead_orphan_block && bad "AC8: lead_orphan_block event written anyway
 assert_contains "AC8 positive control: the hook ran (context nudge fired)" "$OUT" '"decision":"block"'
 
 # === AC12: the shape read survives the budget race ===========================
-# The pre-fix resolver ran `fno agent lead manifest-path` under the hook
+# The pre-fix resolver ran `fno agent hq chart manifest-path` under the hook
 # budget; under fleet load the call lost the race twice and a
 # teamed lead whose manifest said team got the orphan block. Resolution 1 now
 # computes the manifest path from the role row in-process, so the hook makes

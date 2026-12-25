@@ -30,7 +30,7 @@ on:
 # cancels the older pending one, and a shared group displaced the middle
 # builds of a merge burst. Cancelling in flight starved the bin cache:
 # merges landed faster than a build finished, nothing published, and fno
-# doctor update stayed on an old rev for hours. Builds now overlap, so the
+# update stayed on an old rev for hours. Builds now overlap, so the
 # publish step refuses to point the latest manifest at an older rev.
 concurrency:
   group: ${{ github.workflow }}-${{ github.sha }}
@@ -93,10 +93,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download the tarballs
+      - name: Download the tarballs and their symbols
         uses: actions/download-artifact@v4
         with:
-          pattern: binary-*
+          pattern: "*"
           path: dist
           merge-multiple: true
 
@@ -116,6 +116,11 @@ jobs:
             mv "$f" "$name"
             sha256sum "$name" > "$name.sha256"
           done
+          # The symbols keep a prefix of their own: the skip check and the
+          # latest manifest read every fno-bin-<rev>-*.tar.gz as a platform.
+          for f in fno-symbols-*.tar.gz; do
+            mv "$f" "fno-sym-${REV}-${f#fno-symbols-}"
+          done
           # The pack marker records which packaging built these tarballs;
           # the skip check reads it back by name.
           printf '%s\n' "$PACK" > "fno-bin-${REV}-pack-${PACK}.txt"
@@ -126,7 +131,7 @@ jobs:
               --target "$GITHUB_SHA" --title "bin-cache" \
               --notes "Rolling cache of main-branch binaries for fno update, keyed by crates/ rev. Not a release." || true
           fi
-          gh release upload bin-cache -R "$REPO" --clobber fno-bin-*
+          gh release upload bin-cache -R "$REPO" --clobber fno-bin-* fno-sym-*
           # The latest manifest goes up after the tarballs, so a rev it names
           # is always downloadable. `fno update` reads it through the download
           # URL, which the per-IP REST limit does not meter.
@@ -146,58 +151,10 @@ jobs:
           else
             gh release upload bin-cache -R "$REPO" --clobber fno-bin-latest.txt
           fi
-          # Keep the newest 15 revs (4 tarballs, 4 digests and 1 pack marker
-          # each) plus the latest manifest.
+          # Keep the newest 15 revs (4 tarballs, 4 digests, 4 symbol files and
+          # 1 pack marker each) plus the latest manifest.
           release_id="$(gh api "repos/$REPO/releases/tags/bin-cache" --jq .id)"
           gh api --paginate "repos/$REPO/releases/$release_id/assets?per_page=100" \
-            --jq '.[] | "\(.created_at) \(.id)"' | sort -r | tail -n +137 | while read -r _ id; do
+            --jq '.[] | "\(.created_at) \(.id)"' | sort -r | tail -n +197 | while read -r _ id; do
             gh api -X DELETE "repos/$REPO/releases/assets/$id" || true
-          done
-
-  # Per-sha cache keys (set in the release-binaries cache step) give each
-  # merge its own save, but unbounded per-sha entries would churn the repo's
-  # shared 10 GB cache cap and evict the far larger cli-ci entries PR CI
-  # depends on. This job runs after build's post-job save and keeps exactly
-  # one entry per macOS leg: the newest under the prefix, whichever run saved
-  # it last, so two overlapping builds' trims cannot erase each other's kept
-  # entries. The Linux legs cache nothing, so there is nothing to trim for
-  # them. The job lives here, not in release-binaries.yml: a reusable
-  # workflow's token is capped by what its callers grant (this file pins
-  # contents: read; release.yml pins contents: write + actions: read), so an
-  # actions: write request there would fail both callers at startup. A job of
-  # the caller itself may exceed the workflow default, as publish's
-  # contents: write already does. Default needs semantics gate it: a failed
-  # or skipped build runs no trim, and the old entries survive so the next
-  # merge still restores warm.
-  trim-cache:
-    name: trim release cargo cache entries
-    needs: [resolve, build]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Delete older release cargo entries
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          for target in macos-arm64 macos-x64; do
-            export CACHE_PREFIX="release-cargo-$target-"
-            # gh's --slurp refuses to combine with --jq on the runner's gh,
-            # so the pages pipe into standalone jq instead; -r prints ids
-            # bare for the shell loop, where JSON quotes would reach the
-            # DELETE path.
-            ids="$(gh api --paginate \
-              "/repos/$REPO/actions/caches?per_page=100" \
-              | jq -rs '[.[].actions_caches[] | select(.key | startswith($ENV.CACHE_PREFIX))] | sort_by(.created_at) | reverse | .[1:] | map(.id) | join(" ")')"
-            if [ -n "$ids" ]; then
-              for id in $ids; do
-                echo "deleting cache $id"
-                gh api -X DELETE "/repos/$REPO/actions/caches/$id"
-              done
-            else
-              echo "no older entries under $CACHE_PREFIX"
-            fi
           done

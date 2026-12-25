@@ -69,7 +69,7 @@ pub(crate) const LOCAL_SECS: u64 = 30;
 /// drains to EOF without keeping, so a runaway child can never grow this
 /// process; the overflow is named on stderr once and the truncated output
 /// fails the caller's parse loudly.
-const PIPE_KEEP_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const PIPE_KEEP_BYTES: usize = 64 * 1024 * 1024;
 
 fn keep_capped<R: std::io::Read>(pipe: Option<R>, name: &str) -> Vec<u8> {
     let mut kept: Vec<u8> = Vec::new();
@@ -119,6 +119,12 @@ pub(crate) fn output_with_timeout_result(
 /// else changes.
 pub(crate) trait OutputBounded {
     fn output_bounded(&mut self, secs: u64) -> std::io::Result<std::process::Output>;
+    /// Same bound for a child that reads `input` on its stdin.
+    fn output_bounded_from(
+        &mut self,
+        input: std::fs::File,
+        secs: u64,
+    ) -> std::io::Result<std::process::Output>;
     /// Same bound with no gh-budget consult. Only the quota-lock probe needs it.
     fn output_bounded_unadmitted(&mut self, secs: u64) -> std::io::Result<std::process::Output>;
 }
@@ -128,8 +134,16 @@ impl OutputBounded for std::process::Command {
         run_bounded(self, secs)
     }
 
+    fn output_bounded_from(
+        &mut self,
+        input: std::fs::File,
+        secs: u64,
+    ) -> std::io::Result<std::process::Output> {
+        run_unadmitted(self, input.into(), secs)
+    }
+
     fn output_bounded_unadmitted(&mut self, secs: u64) -> std::io::Result<std::process::Output> {
-        run_unadmitted(self, secs)
+        run_unadmitted(self, std::process::Stdio::null(), secs)
     }
 }
 
@@ -142,7 +156,7 @@ fn run_bounded(
     if let Some(line) = crate::gh_budget::admit_command(cmd) {
         return Ok(crate::gh_budget::refused_output(line));
     }
-    run_unadmitted(cmd, secs)
+    run_unadmitted(cmd, std::process::Stdio::null(), secs)
 }
 
 /// The bounded read with no admission consult: for the one probe that runs
@@ -150,6 +164,7 @@ fn run_bounded(
 /// diagnoses a held budget.
 fn run_unadmitted(
     cmd: &mut std::process::Command,
+    stdin: std::process::Stdio,
     secs: u64,
 ) -> std::io::Result<std::process::Output> {
     use std::os::unix::process::CommandExt;
@@ -167,7 +182,7 @@ fn run_unadmitted(
     }
     let mut child = cmd
         .process_group(0)
-        .stdin(std::process::Stdio::null())
+        .stdin(stdin)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()?;

@@ -504,11 +504,9 @@ fn canonical_root(git: &str, cwd: &str, timeout: Duration) -> Option<String> {
 
 /// One `git rev-parse <args>` run, killed at `deadline`; stdout on exit 0.
 fn rev_parse_bounded(git: &str, cwd: &str, args: &[&str], deadline: Instant) -> Option<String> {
-    let mut command = crate::process_admission::std_command(git);
+    let args = [&["rev-parse"][..], args].concat();
+    let mut command = fno_proto::git::tool_in(git, &args, cwd);
     command
-        .arg("rev-parse")
-        .args(args)
-        .current_dir(cwd)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());

@@ -14,6 +14,7 @@ fn temp_cache_dir(tag: &str) -> PathBuf {
 /// guards refuse a row that predates the stamp.
 fn seed_row(dir: &Path, name: &str, head: &str) {
     let mut row = json!({
+        "checkout_repo": git_slug(dir).unwrap_or_default(),
         "ts": now_secs(),
         "exit": 0,
         "architect": {"repo":"canonical/repo", "material": crate::merge_architect::cache_material(dir, "canonical/repo", 42, head)},
@@ -26,30 +27,6 @@ fn seed_row(dir: &Path, name: &str, head: &str) {
         json!(crate::pr_status_facts::freeze_store_word()),
     );
     write_row(dir, name, &row);
-}
-
-#[test]
-fn a_row_for_head_a_never_serves_a_wait_on_head_b() {
-    let _lock = crate::claims::test_env_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let dir = temp_cache_dir("mismatch");
-    seed_row(&dir, "Owner--Repo-42-aaaaaaaa1111", "aaaaaaaa1111");
-    assert!(
-        fresh_serve(
-            &CaseProbe::zero_call("zero-network serve"),
-            &dir,
-            &dir,
-            "Owner/Repo",
-            "Owner--Repo",
-            "42",
-            now_secs(),
-            Some("bbbbbb2222"),
-        )
-        .is_none(),
-        "a row minted for head A must not answer a wait on head B"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A miss lock held elsewhere answers a wait, never a panic: with no row
@@ -76,7 +53,14 @@ fn a_held_miss_lock_answers_unsettled_instead_of_panicking() {
         "a refresh caller proceeds to its own live read without the lock"
     );
 
+    assert_eq!(busy_tries(&dir, "Owner--Repo", 42, false), None);
     seed_row(&dir, key, "aaaaaaaa1111");
+    assert_eq!(
+        busy_tries(&dir, "Owner--Repo", 42, false),
+        Some(1),
+        "a cached row answers a busy lock at once"
+    );
+    assert_eq!(busy_tries(&dir, "Owner--Repo", 42, true), None);
     let (code, stdout, stderr) = miss_lock(&dir, key, "Owner--Repo", 42, false, Some(1))
         .expect_err("a held lock answers instead of locking");
     assert_eq!(code, 3);
@@ -200,6 +184,7 @@ fn a_young_row_minted_for_the_head_serves_fresh_tick() {
     // head waited on GitHub, and the merge gate blocked on the fake
     // unknown.
     let outage_row = json!({
+        "checkout_repo": "",
         "ts": now_secs(),
         "exit": 0,
         "output": {"verdict": "green", "green": true, "settled": true},
@@ -317,7 +302,7 @@ fn settled_row_json(head: &str, fingerprint: &Value) -> Value {
             .unwrap()
             .insert("runs_fingerprint".into(), fingerprint.clone());
     }
-    let mut row = json!({"ts": now_secs(), "exit": 0, "output": output});
+    let mut row = json!({"checkout_repo": "", "ts": now_secs(), "exit": 0, "output": output});
     row.as_object_mut().unwrap().insert(
         "freeze_store".into(),
         json!(crate::pr_status_facts::freeze_store_word()),
@@ -329,6 +314,7 @@ fn settled_row_json(head: &str, fingerprint: &Value) -> Value {
 /// plateau guard never fires for this shape. Stamped like the writer mints.
 fn pending_row_json(head: &str, fingerprint: &Value) -> Value {
     let mut row = json!({
+        "checkout_repo": "",
         "ts": now_secs(),
         "exit": 3,
         "output": {
@@ -674,6 +660,7 @@ fn the_freeze_store_word_keys_and_guards_the_cache() {
     // --- serve arm: the pre-key serve guards on the row's stamp ---
     let dir = temp_cache_dir("freeze-word");
     let base_row = json!({
+        "checkout_repo": "",
         "ts": now_secs(),
         "exit": 0,
         "output": {"head": "aaaaaaaa1111", "verdict": "pending"},
@@ -766,4 +753,90 @@ fn an_aged_serve_answers_inside_its_window_and_falls_through_past_it() {
         "a pushed head misses the old row"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_row_minted_in_another_repo_never_serves_the_home_checkout() {
+    {
+        let _lock = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = temp_cache_dir("mismatch");
+        seed_row(&dir, "Owner--Repo-42-aaaaaaaa1111", "aaaaaaaa1111");
+        assert!(
+            fresh_serve(
+                &CaseProbe::zero_call("zero-network serve"),
+                &dir,
+                &dir,
+                "Owner/Repo",
+                "Owner--Repo",
+                "42",
+                now_secs(),
+                Some("bbbbbb2222"),
+            )
+            .is_none(),
+            "a row minted for head A must not answer a wait on head B"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    let dir = temp_cache_dir("repo-scope");
+    seed_row(&dir, "Docs--Repo-42-head", "head");
+    let mut row = newest_row(&dir, "Docs--Repo", "42").unwrap();
+    row.as_object_mut()
+        .unwrap()
+        .insert("checkout_repo".into(), json!("Code/Repo"));
+    write_row(&dir, "Docs--Repo-42-head", &row);
+    assert!(fresh_serve(
+        &CaseProbe::zero_call("foreign checkout"),
+        &dir,
+        &dir,
+        "Docs/Repo",
+        "Docs--Repo",
+        "42",
+        now_secs(),
+        None
+    )
+    .is_none());
+    row.as_object_mut()
+        .unwrap()
+        .insert("checkout_repo".into(), json!("Docs/Repo"));
+    write_row(&dir, "Docs--Repo-42-head", &row);
+    assert!(fresh_serve(
+        &CaseProbe::zero_call("home checkout"),
+        &dir,
+        &dir,
+        "Docs/Repo",
+        "Docs--Repo",
+        "42",
+        now_secs(),
+        None
+    )
+    .is_some());
+    row.as_object_mut().unwrap().remove("checkout_repo");
+    write_row(&dir, "Docs--Repo-42-head", &row);
+    assert!(newest_row(&dir, "Docs--Repo", "42").is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_warmer_names_the_repo_it_warms() {
+    let dir = temp_cache_dir("warmer-repo");
+    let capture = dir.join("argv");
+    let exe = crate::write_exec_stub(
+        &dir,
+        "agent",
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+            capture.display()
+        ),
+    );
+    assert!(warmer_command(exe, &dir, "Docs/Repo", 469)
+        .status()
+        .unwrap()
+        .success());
+    let args = std::fs::read_to_string(capture).unwrap();
+    assert!(args.lines().any(|arg| arg == "Docs/Repo#469"), "{args}");
+    assert!(!args.lines().any(|arg| arg == "469"));
+    std::fs::remove_dir_all(dir).unwrap();
 }

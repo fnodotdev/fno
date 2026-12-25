@@ -21,10 +21,10 @@
 //! Retirement removes the session from its harness's ACTIVE surface only
 //! (the agent list, the session index); the native history is never deleted,
 //! and neither is a branch. The node's `sessions[]` row and the transcript
-//! survive the retirement, so `fno agent resume` still opens the session
+//! survive the retirement, so `fno agent session resume` still opens the session
 //! afterwards.
 
-use crate::backlog::row_facts::RowFacts;
+use crate::backlog::row_facts::{RowFacts, SessionFacts};
 use crate::harness::Harness;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -38,7 +38,8 @@ use crate::events::EventEmitter;
 #[path = "graph_snapshot.rs"]
 pub(crate) mod graph_snapshot;
 use crate::gc::{
-    gc_decide, row_handle, row_label, tree_action, GcAction, GcRow, KeepReason, TreeAction,
+    gc_decide, retire_rule, row_handle, row_label, tree_action, GcAction, GcRow, KeepReason,
+    TreeAction,
 };
 use crate::graph_store::{self, WorkState};
 use crate::node_route;
@@ -52,7 +53,7 @@ use crate::state;
 
 pub(crate) use crate::gc_inventory::HarnessStoreIndex;
 
-/// Outcome of one retirement pass, for the `fno agent reap` report and
+/// Outcome of one retirement pass, for the `fno agent registry reap` report and
 /// tests. Every row the pass judged lands in exactly one bucket, zero
 /// counts included - a pass that names nothing is indistinguishable from a
 /// pass that never ran.
@@ -95,7 +96,7 @@ pub struct GcSummary {
     /// account for the total.
     pub kept_other: Vec<(String, String)>,
     /// `(id, detail)`: the user set a keep mark on this session (`fno
-    /// agents reap --keep`); one command lifts it.
+    /// agent registry reap --keep`); one command lifts it.
     pub kept_marked: Vec<(String, String)>,
     /// `(id, detail)`: the fresh truth probe answered nothing within its
     /// bound and the in-process quiet witness could not lift the row either.
@@ -392,6 +393,9 @@ pub struct GraphRead {
     /// its key set is the id set the name and transcript routes resolve
     /// against, so no second id read exists.
     pub statuses: HashMap<String, String>,
+    /// Node id -> `parent`. A name route that answers the parent epic of a
+    /// node the session's own rows name agrees with them.
+    pub parents: HashMap<String, String>,
     /// Node id -> `project`, for the project-pause rule in
     /// [`crate::gc::paused_reason`].
     pub projects: HashMap<String, String>,
@@ -424,6 +428,11 @@ pub struct GraphRead {
     /// [`gh_pr_is_open`]; tests stage answers here so no test touches the
     /// network.
     pub pr_reads: HashMap<(String, u64), Option<bool>>,
+    /// Staged per-pass answers for the branch read: `cwd -> Some(Some(pr))`
+    /// an open PR on the branch checked out there, `Some(None)` none open,
+    /// `None` unreadable. Production leaves it empty and resolves misses
+    /// through [`crate::gc_open_pr_guard::branch_open_pr`].
+    pub branch_prs: HashMap<String, Option<Option<u64>>>,
     /// Node id -> the node's declared `plan_path`, verbatim from the graph
     /// row. The merged-lag release reads delivery through it: the last
     /// merge is one ship, the plan's promise is the whole delivery.
@@ -580,14 +589,18 @@ fn snapshot_token(home: &AgentsHome) -> Option<graph_snapshot::SnapshotToken> {
     graph_snapshot::token(&graph, &extra).map(|token| token.with_source(rows))
 }
 
-fn read_graph_rows_uncached(home: &AgentsHome) -> Result<Vec<Value>, ()> {
+/// With no archive rows the answer is the working rows' own Arc, so the
+/// daemon holds one copy of the graph, not two.
+fn read_graph_rows_uncached(home: &AgentsHome) -> Result<std::sync::Arc<Vec<Value>>, ()> {
     let state_root = home.root().parent().unwrap_or(home.root());
-    let mut entries = graph_snapshot::working_rows(&graph_path(home))
-        .map_err(|_| ())?
-        .as_ref()
-        .clone();
-    entries.extend(crate::graph_store::archive_rows(state_root));
-    Ok(entries)
+    let working = graph_snapshot::working_rows(&graph_path(home)).map_err(|_| ())?;
+    let archive = crate::graph_store::archive_rows(state_root);
+    if archive.is_empty() {
+        return Ok(working);
+    }
+    let mut entries = working.as_ref().clone();
+    entries.extend(archive);
+    Ok(std::sync::Arc::new(entries))
 }
 
 /// Read the working graph plus the archive and build the reverse-join index
@@ -614,6 +627,7 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
     let mut plan_written: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
     let mut statuses: HashMap<String, String> = HashMap::new();
     let mut projects: HashMap<String, String> = HashMap::new();
+    let mut parents: HashMap<String, String> = HashMap::new();
     let mut plan_paths: HashMap<String, String> = HashMap::new();
     let mut merged_ref_counts: HashMap<String, usize> = HashMap::new();
     let mut do_nodes: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
@@ -637,6 +651,9 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
         }
         if let Some(project) = entry.get("project").and_then(Value::as_str) {
             projects.insert(node_id.to_string(), project.to_string());
+        }
+        if let Some(parent) = crate::backlog::row_facts::str_field(entry, "parent") {
+            parents.insert(node_id.to_string(), parent.to_string());
         }
         merged_ref_counts.insert(
             node_id.to_string(),
@@ -750,6 +767,7 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
         closed_planning,
         plan_written,
         statuses,
+        parents,
         projects,
         pr_state,
         pr_number,
@@ -757,6 +775,7 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
         delivery_merged_refs: merged_ref_counts,
         do_nodes,
         pr_reads: HashMap::new(),
+        branch_prs: HashMap::new(),
     })
 }
 
@@ -980,6 +999,71 @@ pub(crate) fn gh_pr_is_open(pr: u64, cwd: &str) -> Option<bool> {
 /// bounded at 30s, so a serial pass over a dozen held rows ran for minutes.
 const PR_PREFETCH_WORKERS: usize = 16;
 
+/// The repo identity for a cwd, with no subprocess: every worktree of one
+/// clone shares the same `.git` common dir, so grouping PR-state keys by
+/// this - not the raw cwd, which almost every worktree already differs on
+/// (measured: 158 rows, 122 distinct cwds, one node progress note) - is
+/// what lets many worktrees of one repo share one batched read. A main
+/// checkout's `.git` is a directory; a linked worktree's is a file naming
+/// its own `gitdir`, under which a `commondir` file names the shared one,
+/// relative to it.
+fn repo_identity(cwd: &str) -> Option<PathBuf> {
+    let git_path = Path::new(cwd).join(".git");
+    let meta = std::fs::symlink_metadata(&git_path).ok()?;
+    let common = if meta.is_dir() {
+        git_path
+    } else {
+        let contents = std::fs::read_to_string(&git_path).ok()?;
+        let gitdir_line = contents.lines().find_map(|l| l.strip_prefix("gitdir:"))?;
+        let gitdir = Path::new(gitdir_line.trim());
+        let gitdir = if gitdir.is_absolute() {
+            gitdir.to_path_buf()
+        } else {
+            git_path.parent()?.join(gitdir)
+        };
+        match std::fs::read_to_string(gitdir.join("commondir")) {
+            Ok(rel) => gitdir.join(rel.trim()),
+            Err(_) => gitdir,
+        }
+    };
+    std::fs::canonicalize(&common).ok()
+}
+
+#[derive(serde::Deserialize)]
+struct OpenPullNumberRow {
+    number: u64,
+}
+
+/// Every currently open PR number in one repo, through the ETag door
+/// `gh_etag` documents for exactly this shape (an open-pulls listing,
+/// almost always one page) - never `gh pr list`, which spends a
+/// different, pricier GraphQL quota. The caller only trusts a positive
+/// hit here (the PR is open). A number absent from this set is NOT
+/// evidence the PR is closed: `owner/repo` is read off the cwd's own
+/// remote, and a PR filed against a different repo (a fork, a renamed
+/// remote) never appears here even while open. Reading absence as
+/// closed would retire a row whose session is still live. `None` on any
+/// read failure, so the caller falls back to the per-PR read for every
+/// key in that repo.
+fn open_pr_numbers_for_cwd(cwd: &str) -> Option<std::collections::HashSet<u64>> {
+    let pages = crate::pr_push::gh_api_pages_conditional(
+        "gh",
+        Path::new(cwd),
+        "repos/{owner}/{repo}/pulls?state=open&per_page=100",
+    )
+    .ok()?;
+    // Reuses the same page-to-rows flatten `pr-heal`'s own open-pulls read
+    // already relies on, so this never drifts from that tested shape.
+    let rows = crate::heal_sweep::pull_rows(&pages);
+    let mut numbers = std::collections::HashSet::with_capacity(rows.len());
+    for row in rows {
+        if let Ok(parsed) = serde_json::from_value::<OpenPullNumberRow>(row) {
+            numbers.insert(parsed.number);
+        }
+    }
+    Some(numbers)
+}
+
 /// The `(cwd, pr)` pairs the open-PR keep can ask about: the PR of every
 /// unmerged node a row's session drives, minus keys the graph read staged.
 fn prefetch_keys(graph: &GraphRead, rows: &[&state::RegistryEntry]) -> Vec<(String, u64)> {
@@ -1012,6 +1096,27 @@ fn prefetch_keys(graph: &GraphRead, rows: &[&state::RegistryEntry]) -> Vec<(Stri
     keys.into_iter().collect()
 }
 
+/// One repo-identity group's batch answer, split: a PR the open-pulls
+/// listing names is open; a PR it does NOT name still owes its own
+/// per-PR read (the second element) - the batch answers "open" only, so
+/// an absence is silence, never evidence the PR is closed. Pure: no I/O,
+/// so the partition itself is unit-testable without `gh`.
+fn partition_batch_answer(
+    group: Vec<(String, u64)>,
+    open: &std::collections::HashSet<u64>,
+) -> (Vec<((String, u64), Option<bool>)>, Vec<(String, u64)>) {
+    let mut answered = Vec::new();
+    let mut remaining = Vec::new();
+    for (cwd, pr) in group {
+        if open.contains(&pr) {
+            answered.push(((cwd, pr), Some(true)));
+        } else {
+            remaining.push((cwd, pr));
+        }
+    }
+    (answered, remaining)
+}
+
 /// Read every `(cwd, pr)` the open-PR keep will ask about before pass 1, in
 /// parallel, and seed the pass cache with the answers. The keys are the PRs
 /// of unmerged nodes a staged row's session drives, so a row that never
@@ -1026,24 +1131,65 @@ fn prefetch_open_pr_reads(
     if keys.len() < 2 {
         return;
     }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let answers: std::sync::Mutex<Vec<((String, u64), Option<bool>)>> =
-        std::sync::Mutex::new(Vec::with_capacity(keys.len()));
-    std::thread::scope(|scope| {
-        for _ in 0..PR_PREFETCH_WORKERS.min(keys.len()) {
-            scope.spawn(crate::runtime::arm_pass::inherit_work(|| loop {
-                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some((cwd, pr)) = keys.get(i) else { break };
-                let answer = gh_pr_is_open(*pr, cwd);
-                if let Ok(mut out) = answers.lock() {
-                    out.push(((cwd.clone(), *pr), answer));
-                }
-            }));
+    // Batch first, by repo IDENTITY (the shared git common dir), not the
+    // raw cwd: almost every row in this fleet holds its own worktree, so
+    // a batch keyed by cwd groups almost nothing. A repo with two or more
+    // keys across any of its worktrees gets one open-pulls REST read
+    // instead of one `gh api` launch per PR. A repo whose identity could
+    // not be read, or whose batched read failed, falls through to the
+    // per-PR path below exactly as before.
+    let mut by_repo: std::collections::BTreeMap<PathBuf, Vec<(String, u64)>> =
+        std::collections::BTreeMap::new();
+    let mut remaining: Vec<(String, u64)> = Vec::new();
+    for (cwd, pr) in keys {
+        match repo_identity(&cwd) {
+            Some(identity) => by_repo.entry(identity).or_default().push((cwd, pr)),
+            None => remaining.push((cwd, pr)),
         }
-    });
-    if let Ok(done) = answers.into_inner() {
-        cache.borrow_mut().extend(done);
     }
+    let mut answers_all: Vec<((String, u64), Option<bool>)> = Vec::new();
+    for (_, group) in by_repo {
+        if group.len() < 2 {
+            remaining.extend(group);
+            continue;
+        }
+        let Some((representative, _)) = group.first() else {
+            remaining.extend(group);
+            continue;
+        };
+        let representative = representative.clone();
+        match open_pr_numbers_for_cwd(&representative) {
+            Some(open) => {
+                let (answered, left) = partition_batch_answer(group, &open);
+                answers_all.extend(answered);
+                remaining.extend(left);
+            }
+            None => remaining.extend(group),
+        }
+    }
+    if !remaining.is_empty() {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let answers: std::sync::Mutex<Vec<((String, u64), Option<bool>)>> =
+            std::sync::Mutex::new(Vec::with_capacity(remaining.len()));
+        std::thread::scope(|scope| {
+            for _ in 0..PR_PREFETCH_WORKERS.min(remaining.len()) {
+                scope.spawn(crate::runtime::arm_pass::inherit_work(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((cwd, pr)) = remaining.get(i) else {
+                        break;
+                    };
+                    let answer = gh_pr_is_open(*pr, cwd);
+                    if let Ok(mut out) = answers.lock() {
+                        out.push(((cwd.clone(), *pr), answer));
+                    }
+                }));
+            }
+        });
+        if let Ok(done) = answers.into_inner() {
+            answers_all.extend(done);
+        }
+    }
+    cache.borrow_mut().extend(answers_all);
 }
 
 /// Every open do row sitting on a settled node. Every clause is a positive
@@ -1697,6 +1843,66 @@ pub fn provenance_verdict(
     }
 }
 
+/// What [`obligation`] reads, for one session, straight from the store at
+/// this moment: `open_do` and `statuses`, every other field empty. `None`
+/// when the store cannot be read.
+fn read_session_obligations(home: &AgentsHome, sid: &str) -> Option<GraphRead> {
+    let path = graph_path(home);
+    let ids = graph_store::read_session_node_ids(&path, sid).ok()?;
+    let mut entries = if ids.is_empty() {
+        Vec::new()
+    } else {
+        let query = crate::backlog::RowQuery {
+            filter: crate::backlog::api::NodeFilter {
+                id_in: Some(ids),
+                ..Default::default()
+            },
+            with_blockers: true,
+            ..Default::default()
+        };
+        graph_store::read_rows_where(&path, &query).ok()?
+    };
+    entries.extend(graph_store::archive_rows(
+        home.root().parent().unwrap_or(home.root()),
+    ));
+    let mut graph = GraphRead::default();
+    let mut nodes = Vec::new();
+    for facts in entries.iter().filter_map(RowFacts::of) {
+        let Some(node_id) = facts.id().as_str() else {
+            continue;
+        };
+        let open = facts
+            .sessions()
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|row| {
+                graph_store::is_open_do_row(row)
+                    && SessionFacts::of(row)
+                        .and_then(|session| session.session_id.as_str())
+                        .is_some_and(|named| named.trim().eq_ignore_ascii_case(sid))
+            });
+        if open {
+            let status = facts.status().as_str().unwrap_or_default();
+            graph
+                .statuses
+                .insert(node_id.to_string(), status.to_string());
+            nodes.push(node_id.to_string());
+        }
+    }
+    graph.open_do.insert(sid.to_string(), nodes);
+    Some(graph)
+}
+
+/// Does this session hold an open execute row on a node that is not done?
+pub(crate) fn executing_unfinished(graph: &GraphRead, sid_key: &str) -> bool {
+    graph.open_do.get(sid_key).is_some_and(|nodes| {
+        nodes
+            .iter()
+            .any(|node| graph.statuses.get(node).map(String::as_str) != Some("done"))
+    })
+}
+
 /// The open do row that still obliges a session to stay. Past the idle
 /// hour a do row on a done node is the stale record of finished work; a do
 /// row on a node still open is fresh work, and it holds.
@@ -2046,6 +2252,17 @@ pub(crate) fn run_with_release(
         pr_cache.borrow_mut().insert(key, fresh);
         fresh
     };
+    let branch_cache: std::cell::RefCell<HashMap<String, Option<Option<u64>>>> =
+        std::cell::RefCell::new(HashMap::new());
+    let branch_read = |cwd: &str| -> Option<Option<u64>> {
+        if let Some(staged) = graph.as_ref().and_then(|g| g.branch_prs.get(cwd)) {
+            return *staged;
+        }
+        *branch_cache
+            .borrow_mut()
+            .entry(cwd.to_string())
+            .or_insert_with(|| crate::gc_open_pr_guard::branch_open_pr(cwd))
+    };
     let mut staged: Vec<Option<(ProvenanceVerdict, Option<i64>)>> =
         Vec::with_capacity(registry.entries.len());
     // One evals-history read per pass: the terminal set joins the roster once,
@@ -2262,6 +2479,11 @@ pub(crate) fn run_with_release(
         // merged or closed answer releases; an unread PR state keeps, because
         // the recorded PR is the positive fact. Paused work has no driver to
         // keep, so it asks nothing.
+        // A worker with an open execute row on a node that records no PR can
+        // still drive one: the PR on its branch answers, and an unread
+        // answer keeps the row.
+        let sid_key = sid.to_ascii_lowercase();
+        let mut open_pr_unread: Option<String> = None;
         let (open_pr, pr_settled) = match &verdict.work {
             _ if paused.is_some() => (None, false),
             WorkState::Open { node, .. } => {
@@ -2278,7 +2500,23 @@ pub(crate) fn run_with_release(
                         (Some((node, pr)), false)
                     }
                     OpenPrVerdict::Settled { .. } => (None, true),
-                    OpenPrVerdict::None => (None, false),
+                    OpenPrVerdict::None => {
+                        let unrecorded = graph.pr_number.get(node).copied().flatten().is_none();
+                        let executing = graph
+                            .open_do
+                            .get(&sid_key)
+                            .is_some_and(|nodes| nodes.contains(node));
+                        match (unrecorded && executing && quiet_past_grace)
+                            .then(|| branch_read(&e.cwd))
+                        {
+                            Some(Some(Some(pr))) => (Some((node.clone(), pr)), false),
+                            Some(None) => {
+                                open_pr_unread = Some(node.clone());
+                                (None, false)
+                            }
+                            _ => (None, false),
+                        }
+                    }
                 }
             }
             // A done node this session drove whose PR GitHub still reads open.
@@ -2292,6 +2530,12 @@ pub(crate) fn run_with_release(
         // ends say, so only a quiet row pays the head and tail reads.
         let quiet = !matches!(age, Some(a) if a <= grace_secs);
         let reported_done = quiet && crate::reap_evidence::reported_done(e, now.max(0) as u64);
+        // One parse of the tail serves both questions below; calling
+        // `tail_done`/`waiting_on_user` separately here would read and parse
+        // the same transcript tail twice.
+        let tail = quiet
+            .then(|| crate::reap_evidence::tail_finding(hits.as_deref(), e.harness_name()))
+            .flatten();
         let row = GcRow {
             origin: e.origin.clone(),
             teamed: false,
@@ -2301,16 +2545,25 @@ pub(crate) fn run_with_release(
             owns_worktree,
             worktree_clean: None,
             branch_merged: None,
-            planner: crate::planning_lane::signals(graph, sid, &e.name).is_some(),
+            // An open execute row on an unfinished node is a worker's, and a
+            // worker never takes the planner's window.
+            planner: crate::planning_lane::signals(graph, sid, &e.name).is_some()
+                && !executing_unfinished(graph, &sid_key),
             fno_skill: quiet
                 .then(|| crate::reap_evidence::fno_skill(hits.as_deref()))
                 .flatten(),
-            tail_done: reported_done
-                || (quiet && crate::reap_evidence::tail_done(hits.as_deref(), e.harness_name())),
+            tail_done: reported_done || tail.as_ref().is_some_and(|t| t.word == "done"),
+            // Read from the transcript only, never OR'd with `reported_done`:
+            // the whole point is to catch a self-report that disagrees with
+            // the row's own tail.
+            waiting_on_user: tail
+                .as_ref()
+                .is_some_and(crate::reap_evidence::finding_waits_on_user),
             live_claim: claims_by_session
                 .get(sid.to_ascii_lowercase().as_str())
                 .cloned(),
             open_pr,
+            open_pr_unread,
             peer_drives_pr,
             paused: paused.clone(),
             eval_finished: crate::eval_reap::is_finished_eval_row(
@@ -2719,6 +2972,7 @@ pub(crate) fn run_with_release(
             mux_member,
             &mut receipts,
             store_matches,
+            Some(retire_rule(&row, grace_secs)),
         ) {
             Ok(staged) => staged,
             Err(refusal) => {
@@ -2970,6 +3224,39 @@ pub(crate) fn run_with_release(
     summary
 }
 
+/// The obligation re-check used by [`stage_session_retirement`]: an open do
+/// row naming this session that opened since the decision means fresh work
+/// was assigned, and stopping the session would kill it while the commit
+/// gate "holds" a corpse. The re-read runs in BOTH modes - a rehearsal that
+/// skips it promises retirements the real run refuses on the very row the
+/// obligation names. An unreadable read is its own refusal, never a silent
+/// no-obligation. A session-shaped release (terminal harness state, a live
+/// newer peer, a parked node, a recorded merge) has finished its own story
+/// on this node, so it skips the re-check: holding the row here would
+/// re-hold every released row one gate later, on the very obligation the
+/// release just resolved.
+fn check_no_fresh_obligation(
+    home: &AgentsHome,
+    e: &state::RegistryEntry,
+    session_released: bool,
+    idle_hour_past: bool,
+) -> Result<(), RetireRefusal> {
+    if session_released {
+        return Ok(());
+    }
+    let sid = e
+        .harness_session_id
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let graph = read_session_obligations(home, &sid).ok_or(RetireRefusal::GraphUnreadable)?;
+    if let Some(node) = obligation(&graph, &sid, idle_hour_past) {
+        return Err(RetireRefusal::GraphObligation(node));
+    }
+    Ok(())
+}
+
 /// The SESSION half of one retirement, shared by the scheduled sweep and the
 /// merge trigger so exactly one sequence exists: build and PERSIST the
 /// resumable receipt first, then confirm the stop, then apply the native
@@ -3005,43 +3292,17 @@ pub(crate) fn stage_session_retirement(
     mux_member: &dyn Fn(&state::RegistryEntry) -> crate::daemon::CascadeOutcome,
     receipts: &mut std::collections::BTreeMap<String, ReapReceipt>,
     store_matches: &dyn Fn(&state::RegistryEntry) -> Option<Vec<std::path::PathBuf>>,
+    // Which `gc::retire_rule` named this row, when the caller already holds
+    // a `gc_decide` verdict for it (the idle sweep). `None` for a door that
+    // retires on a different basis entirely (merge-reap, a test seam).
+    retire_rule: Option<String>,
 ) -> Result<StagedRetirement, RetireRefusal> {
     let ledger = ledger_rows
         .and_then(|rows| ledger_entry_in(rows, e.harness_session_id.as_deref().unwrap_or("")));
-    // The obligation re-check runs HERE, before any effect: an open do row
-    // naming this session that opened since the decision means fresh work
-    // was assigned, and stopping the session would kill it while the commit
-    // gate "holds" a corpse. One graph read per staged row; staging only
-    // happens on rows already classified would-retire, so steady state pays
-    // nothing. The commit-level re-check remains as the second belt for the
-    // effects-to-registry-drop span, where holding is harmless.
-    // the re-check yields to a session-shaped release - a session
-    // released by terminal harness state, a live newer peer, a parked node,
-    // or a recorded merge has finished its own story on this node. Its open
-    // do row is the stale record of exactly the work that moved on (to the
-    // peer, to the merge, to the park), and the settle or reconcile owns
-    // closing it. Holding the row here would re-hold every released row one
-    // gate later, on the very obligation the release just resolved. The
-    // grace and freshness gates still protect a genuinely live session.
-    if !session_released {
-        // the re-read runs in BOTH modes - a rehearsal that skips it
-        // promises retirements the real run refuses on the very row the
-        // obligation names. An unreadable read is its own refusal, never a
-        // silent no-obligation.
-        let graph = match read_graph_entries(home) {
-            Some(graph) => graph,
-            None => return Err(RetireRefusal::GraphUnreadable),
-        };
-        let sid = e
-            .harness_session_id
-            .as_deref()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        if let Some(node) = obligation(&graph, &sid, idle_hour_past) {
-            return Err(RetireRefusal::GraphObligation(node));
-        }
-    }
+    // Each staged row reads the store for its own session only, never a
+    // snapshot. The commit-level re-check remains as the second belt for
+    // the effects-to-registry-drop span, where holding is harmless.
+    check_no_fresh_obligation(home, e, session_released, idle_hour_past)?;
     // The record precedes the effects: a receipt that cannot be built or
     // persisted refuses BEFORE the harness is touched, so no effect ever
     // fires without its recovery record already on disk (AC3-EDGE).
@@ -3050,6 +3311,7 @@ pub(crate) fn stage_session_retirement(
             Ok(receipt) => receipt,
             Err(reason) => return Err(RetireRefusal::NoReceipt(reason)),
         };
+    receipt.retire_rule = retire_rule;
     if mode == RetireMode::DryRun {
         // the rehearsal never fires an effect, and it does not
         // report a row as retiring while a mutation-only gate stands

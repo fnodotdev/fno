@@ -5,7 +5,7 @@
 
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::triage_cli::echo_json;
 
@@ -14,28 +14,15 @@ mod de;
 
 use crate::lenient_de::{parse, parse_map};
 
-/// The repo-root canonical events journal the advisory folds read
-/// (triage.py _events_path): anchored to the git toplevel so producer and
-/// consumer coincide from any subdirectory.
-fn canonical_events_path() -> Option<PathBuf> {
-    let root = super::triage::intake_repo_root()?;
-    Some(root.join(".fno").join("events.jsonl"))
-}
+/// The event types the routing and triage folds read.
+const FOLD_TYPES: &[&str] = &["executor_resolved", "triage_applied"];
 
-/// Tolerant read of the canonical `{ts,type,source,data}` events log:
-/// a malformed line is skipped, never raised - the health fold is
-/// advisory and must not break because one event row is corrupt.
-pub(crate) fn read_canonical_events() -> Vec<Value> {
-    let Some(path) = canonical_events_path() else {
-        return Vec::new();
-    };
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .collect()
+/// This repo's rows of `types`, from any subdirectory. A row that does not
+/// parse is skipped: the health fold is advisory.
+fn repo_events(types: &[&str]) -> Vec<Value> {
+    super::triage::intake_repo_root()
+        .map(|root| crate::law_match::project_events_of(&root, types))
+        .unwrap_or_default()
 }
 
 /// `(node, pr refs)` candidates for the done-not-merged invariant within
@@ -175,38 +162,23 @@ fn pr_states_by_repo(refs: &[(String, i64)]) -> (BTreeMap<(String, i64), String>
 /// project journals a foreign-scope check must read.
 fn forced_close_receipts(roots: &[PathBuf]) -> std::collections::BTreeSet<(String, Option<i64>)> {
     let mut pairs = std::collections::BTreeSet::new();
-    let mut paths: Vec<PathBuf> = Vec::new();
-    for r in roots {
-        paths.push(r.join(".fno").join("events.jsonl"));
+    let types = ["backlog_done_forced"];
+    let mut events = repo_events(&types);
+    for root in roots {
+        events.extend(crate::law_match::project_events_of(root, &types));
     }
-    if let Some(p) = canonical_events_path() {
-        paths.push(p);
-    }
-    for path in paths {
-        let Ok(text) = std::fs::read_to_string(&path) else {
+    for ev in events {
+        let evv: de::NodeTail = parse(&ev);
+        let body = evv
+            .data
+            .clone()
+            .or(evv.payload.clone())
+            .unwrap_or_else(|| ev.clone());
+        let bv: de::NodeTail = parse(&body);
+        let Some(nid) = bv.node_id.or(evv.node_id) else {
             continue;
         };
-        for line in text.lines() {
-            if !line.contains("backlog_done_forced") {
-                continue;
-            }
-            let Ok(ev) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            let evv: de::NodeTail = parse(&ev);
-            let body = evv
-                .data
-                .clone()
-                .or(evv.payload.clone())
-                .unwrap_or_else(|| ev.clone());
-            let evv: de::NodeTail = parse(&ev);
-            let bv: de::NodeTail = parse(&body);
-            let Some(nid) = bv.node_id.or(evv.node_id) else {
-                continue;
-            };
-            let pr = bv.pr_number;
-            pairs.insert((nid.to_string(), pr));
-        }
+        pairs.insert((nid.to_string(), bv.pr_number));
     }
     pairs
 }
@@ -417,16 +389,12 @@ fn e_str_map_lookup<'a>(entries: &'a [Value], id: &str) -> Option<&'a Value> {
 /// Batch-lane verdict (batch.py read_batch_events + compute_metrics):
 /// ship rows earn members-1 saved runs, abandon rows waste members; the
 /// verdict names build-wave4 or disable-batching only when it says act.
-pub(crate) fn batch_verdict(events_path: &PathBuf) -> Option<String> {
-    let text = std::fs::read_to_string(events_path).ok()?;
+fn batch_verdict(root: &Path) -> Option<String> {
     let mut shipped = 0i64;
     let mut abandoned = 0i64;
     let mut saved = 0i64;
     let mut wasted = 0i64;
-    for line in text.lines() {
-        let Ok(ev) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
+    for ev in crate::law_match::project_events_of(root, &super::batch::BATCH_EVENT_KINDS) {
         let evv: de::NodeTail = parse(&ev);
         let data = evv.data.clone().unwrap_or(Value::Null);
         match evv.type_.as_deref() {
@@ -1397,7 +1365,7 @@ pub(crate) fn health_report(
     }
     let batch = batch_verdict_for(project);
     let evals = evals_summary();
-    let events = read_canonical_events();
+    let events = repo_events(FOLD_TYPES);
     let routing_metrics = super::triage::fold_routing_health(&events);
     let triage_metrics = super::triage::fold_triage_health(&events);
     let mut roots: Vec<PathBuf> = Vec::new();
@@ -1533,7 +1501,7 @@ fn batch_verdict_for(project: Option<&str>) -> Option<String> {
                 crate::paths::canonical_repo_root(&cwd).unwrap_or(cwd)
             }
         };
-    batch_verdict(&root.join(".fno").join("events.jsonl"))
+    batch_verdict(&root)
 }
 
 // ---------------------------------------------------------------------------
@@ -1836,7 +1804,7 @@ pub fn run_health(args: &[String]) -> i32 {
             );
         }
         println!(
-            "  liveness is not decided here. For each row: the transcript mtime for the holder session under the harness projects dir, AND the registry row from `fno agent list --json`. A claim lockfile confirms a live holder; its absence confirms nothing."
+            "  liveness is not decided here. For each row: the transcript mtime for the holder session under the harness projects dir, AND the registry row from `fno agent session list --json`. A claim lockfile confirms a live holder; its absence confirms nothing."
         );
     }
     let dnm_violations = report["done_not_merged"]
@@ -1923,3 +1891,7 @@ fn value_brief(v: &Value) -> String {
         other => serde_json::to_string(other).unwrap_or_default(),
     }
 }
+
+#[cfg(test)]
+#[path = "triage_health_tests.rs"]
+mod tests;

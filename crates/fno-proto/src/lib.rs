@@ -18,6 +18,9 @@
 
 #![allow(rustdoc::broken_intra_doc_links)]
 
+#[cfg(feature = "async")]
+pub mod session_link;
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -53,6 +56,8 @@ pub mod feed;
 /// The one class-home resolver (cache/data/state precedence + platform
 /// defaults) both binaries share. std-only, so it needs no feature.
 pub mod homes;
+
+pub mod git;
 
 /// The one runtime-lane resolver (image to exec plus the nested lane argv), std-only,
 /// shared by `fno-agent` and the `fno` contract build.
@@ -479,7 +484,11 @@ fn default_true() -> bool {
 /// stays 58.
 /// v139: `Frame.blocks` ([`BlockSpan`], serde default) and `ClientMsg::BlockPick`,
 /// the desktop app's clickable command-block gutter; floor stays 58.
-pub const PROTO_VERSION: u32 = 139;
+/// v140: `ControlCommand::PaneReplace` gives the seat of one pane to another;
+/// floor stays 58.
+/// v141: `ServerMsg::WaitDone.exit_detail` ([`PaneExitDetail`], serde
+/// default), the real cause behind a `PaneExited` outcome; floor stays 58.
+pub const PROTO_VERSION: u32 = 141;
 
 /// The first server that answers a thread placement check and reads a typed
 /// launch placement.
@@ -782,6 +791,13 @@ pub enum ControlCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hand_off_to: Option<String>,
     },
+    /// (v140) End a pane and move `with`, a live pane, into its seat ->
+    /// [`ServerMsg::Ok`]. The tab, the split and the focus stay.
+    PaneReplace {
+        pane: u64,
+        expected_child_pid: u32,
+        with: u64,
+    },
     /// Acquire the writer claim on a claim-eligible pane (v5) ->
     /// [`ServerMsg::Ok`] / [`ServerMsg::Err`]. While held, human `Input` to
     /// the pane buffers and replays in order once the claim releases; the
@@ -886,7 +902,7 @@ pub enum ControlCommand {
     /// third ("your mux is not running") is the CLI's own connect failure.
     PaneFocus { pane: u64 },
     /// Reach a row through the ONE dedicated thread pane: the
-    /// outside-the-TUI door behind `fno agent attach <name>`. `name` is the
+    /// outside-the-TUI door behind `fno agent session attach <name>`. `name` is the
     /// registry name or the 8-hex attach id. The reply is the landing
     /// (`Notice` carrying where it opened/repointed/focused) or an `Err`
     /// naming the refusal. Runs the exact command path a TUI reach runs, so
@@ -2375,14 +2391,14 @@ pub enum Command {
     /// queues durable; an external row is refused - it is not in the fno
     /// registry), sanitizes `text` (strip control chars, trim, cap
     /// [`MAX_MAIL_TEXT`] - blank-after-sanitize or over-cap is refused with a
-    /// notice, never truncated), then shells `fno agent mail send <name> <text>`
+    /// notice, never truncated), then shells `fno mail send <name> <text>`
     /// OFF-loop and surfaces the CLI's one-line stdout verdict as the notice. The
     /// argv is an array (never a shell string); the client stays shell-free.
     MailAgent {
         name: String,
         text: String,
     },
-    /// (v34) Run `fno agent resume <name>` for a row selected by the mux
+    /// (v34) Run `fno agent session resume <name>` for a row selected by the mux
     /// Resume gesture. The door owns harness routing and race-time refusals;
     /// its result returns as the gesture's notice.
     RespawnAgent {
@@ -2653,7 +2669,7 @@ pub enum GraftOutcome {
     Fno,
     /// A freshly spawned shell.
     Shell,
-    /// A pane running `fno config plugins open <pack>/<mod>` (v128).
+    /// A pane running `fno config plugin open <pack>/<mod>` (v128).
     Mod,
 }
 
@@ -2716,6 +2732,21 @@ pub enum WaitOutcome {
     /// (v6) An OSC 133 `D` marker fired (the running command finished);
     /// `exit` is its reported exit code when the shell emitted one.
     CommandDone { exit: Option<i32> },
+}
+
+/// (v141) The real cause behind a [`WaitOutcome::PaneExited`], carried
+/// beside it on [`ServerMsg::WaitDone`] rather than inside the variant (an
+/// enum-shape change would break an old client reading a new server's bare
+/// `"PaneExited"`, and the reverse). `Unknown` covers a closed pane, a lost
+/// keeper, and a server that went away mid-wait - it is never reported as
+/// `Success`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum PaneExitDetail {
+    Success,
+    Failure(i32),
+    Unknown,
 }
 
 /// Which OSC 133 command block a [`ControlCommand::PaneRead`] selects (v6). Defined
@@ -3000,6 +3031,15 @@ where
     R: tokio::io::AsyncRead + Unpin,
     T: DeserializeOwned,
 {
+    decode_body(&read_frame(r).await?)
+}
+
+/// One message's JSON body, undecoded: a relay forwards it as it came.
+#[cfg(feature = "async")]
+pub async fn read_frame<R>(r: &mut R) -> Result<Vec<u8>, ProtoError>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
     let mut len_buf = [0u8; 4];
     match r.read_exact(&mut len_buf).await {
         Ok(_) => {}
@@ -3013,7 +3053,7 @@ where
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Err(ProtoError::Closed),
         Err(e) => return Err(e.into()),
     }
-    decode_body(&body)
+    Ok(body)
 }
 
 /// Sync twin of [`write_msg`] for plain `std` streams (tests, simple tools).
@@ -3683,13 +3723,40 @@ mod tests {
         // re-assert the same literal, which caught nothing a single pin does
         // not and turned every bump into a three-file edit; they now assert
         // only their own wire shapes.
-        assert_eq!(PROTO_VERSION, 139);
+        assert_eq!(PROTO_VERSION, 141);
         // v64 added `PanePlacement.portal` and `AgentRow.portal`.
         // Both are additive `#[serde(default)]` fields, so the floor does NOT
         // move with them - a v63 client still attaches. Pinned beside the
         // version because a bump that DID move the floor would refuse every
         // older client, and that must never happen by accident.
         assert_eq!(MIN_COMPAT_PROTO, 58);
+        // v141: a pre-141 server's `WaitDone` omits `exit_detail` entirely;
+        // a 141 reader must decode that as `None` (= unknown), never as a
+        // default `Success`.
+        let pre141_wait_done = r#"{"WaitDone":{"outcome":"PaneExited"}}"#;
+        let msg: ServerMsg = serde_json::from_str(pre141_wait_done).unwrap();
+        match msg {
+            ServerMsg::WaitDone {
+                outcome: WaitOutcome::PaneExited,
+                exit_detail,
+            } => assert_eq!(
+                exit_detail, None,
+                "missing exit_detail => unknown, not success"
+            ),
+            other => panic!("expected WaitDone(PaneExited), got {other:?}"),
+        }
+        // A 141 server talking to a pre-141 client omits `exit_detail` when
+        // it carries no information either (the same JSON shape), and still
+        // carries it when there is a verdict to give.
+        let with_detail = ServerMsg::WaitDone {
+            outcome: WaitOutcome::PaneExited,
+            exit_detail: Some(PaneExitDetail::Failure(17)),
+        };
+        let json = serde_json::to_string(&with_detail).unwrap();
+        assert!(
+            json.contains("exit_detail"),
+            "a real verdict must ride the wire: {json}"
+        );
         // A pre-41 row omits both team keys; a 41 reader decodes them as None.
         // It also predates `unmeasured` (v47), so that key is absent too.
         let older = r#"{"squad":null,"name":"bg","pane_id":null,

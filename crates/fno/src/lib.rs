@@ -8,6 +8,47 @@
 // away at every site.
 #![allow(clippy::doc_lazy_continuation)]
 
+/// Write `body` to `dir/name` as a 0755 executable and return the path.
+///
+/// A child /bin/sh writes the bytes, never this process. A write fd held
+/// here is copied into the child of any sibling test thread that forks in
+/// that window, and an exec of the stub then fails with ETXTBSY until that
+/// child execs. A temp name plus rename does not help: the copied fd follows
+/// the inode. The writer has exited before this returns. fno-agent keeps the
+/// same helper for its own tests; its copy is test-only, so this crate
+/// cannot reach it.
+#[cfg(all(test, unix))]
+pub(crate) fn write_exec_stub(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
+    use std::io::Write;
+    let path = dir.join(name);
+    let mut child = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"cat > "$1.tmp.$$" && chmod 755 "$1.tmp.$$" && mv -f "$1.tmp.$$" "$1""#,
+            "sh",
+        ])
+        .arg(&path)
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn /bin/sh to write an exec stub");
+    // A writer that fails early (a missing dir) closes its stdin first, so
+    // this write can see a broken pipe. The exit status below names the
+    // real failure, so the write error is not the one to report.
+    let _ = child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(body.as_bytes());
+    let status = child.wait().expect("wait for the stub writer");
+    assert!(
+        status.success(),
+        "could not write exec stub {}: {status}",
+        path.display()
+    );
+    path
+}
+
 #[cfg(feature = "app")]
 pub mod app_control;
 #[cfg(feature = "app")]
@@ -89,6 +130,8 @@ pub mod config;
 pub mod events;
 pub mod install;
 pub mod mux;
+#[cfg(feature = "app")]
+pub mod remote;
 pub mod serve;
 pub mod sessions;
 pub mod setup;
@@ -101,7 +144,8 @@ use backlog::refusal_surface_core;
 #[cfg(feature = "app")]
 pub use backlog::{
     backlog_list, backlog_model, backlog_write, blocked_rung, board_reader, inbox_user,
-    join_marker, law_cli, lawbook, pr_diff, review_prior_head, review_read, search_query,
+    join_marker, law_cli, lawbook, pr_diff, review_prior_findings, review_prior_head, review_read,
+    search_query,
 };
 pub use backlog::{node_row, store_client};
 #[cfg(feature = "app")]

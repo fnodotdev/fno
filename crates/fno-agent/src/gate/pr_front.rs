@@ -21,18 +21,19 @@ const PYTHON_MOUNTS: [&str; 1] = ["stub-manifest"];
 const HELP_ROWS: &[(&str, &str)] = &[
     ("attestation retract <args>...", "Revoke a passing review_attestation by naming the pair that passed (--reviewer, --attester, --head, --reason/-R); refused when no matching pass exists."),
     ("merge <pr_number> [flags]", "Merge a PR with the fno-canonical guards. The door first runs one architect judgment (docs/architecture/merge-architect.md), which takes minutes, so run it as a background command: a foreground call can hit the 120 second limit. Emits a JSON line {pr, outcome, reason, strategy[, cleanup]}; exit 0 merged, 1 failed, 2 skipped|held, 3 merge-landed-cleanup-failed, 127 gh-missing."),
+    ("hold-release <node> --evidence <decision-id>", "Lift a node dispatch_hold when its release condition is met, using the live ruling that proves it."),
     ("verify --kind merged|reviews --pr-number <n> --state-file <f>", "Verify an external PR gate: merged audits GitHub merge state (one bounded remediation); reviews flips the external-review gate when a reviewer has no qualifying reply. Exit 0 clean/degrade, 1 blocked/flipped, 2 substrate failure."),
     ("status <pr>|main [--refresh] [--expect-head SHA|HEAD]", "One authoritative CI verdict from statusCheckRollup; prints a JSON line {pr, verdict, settled, green, checks[, evals_gate]}. The evals gate is warning evidence, separate from CI. It does not block a merge by itself or cancel the head's runs. exit 0 green, 1 red, 2 pending, 3 unknown, 4 read failed, 6 head_mismatch, 127 gh-missing. `main` reads every workflow run at main's head sha instead: red if any one failed, pending while any one runs. --refresh bypasses the coalescing cache for one live read (manual use only). A live read past 10s answers the newest row degraded (exit 3, blocker status_slow) and a detached read fills the cache; --no-deadline waits for the live read instead. --expect-head SHA pins the read: when the PR head is not SHA the answer is settled false plus a head_mismatch blocker at exit 6; a MERGED or CLOSED PR names itself as one that will never test SHA. HEAD spells the local checkout's own sha, read free from git."),
     ("wait <pr> [--until settled|red|green|review|slot] [--timeout 15m] [--interval 60] [--expect-head SHA|HEAD]", "The sanctioned watcher through the coalescing cache; exits the status command's own code. A red a push can fix cancels the head's runs; an evals-gate red and an outside hold cancel nothing (a budget-held gate re-greens at the daily reset); a red made only of cancelled runs, left by the attempt before a rerun, or superseded by a newer run of its workflow waits for that run; CONFLICTING exits 5 with a rebase receipt. A second wait on the same PR and --until from one session exits 7 and names the first wait's pid (a different --until runs beside it). --expect-head SHA (or HEAD for the checkout's own sha) exits 6 the moment a live read shows the PR head is not it (a degraded backoff serve names no head and rides out)."),
     ("coverage-publish <pr> [--head H] [--repo R]", "Publish the review-coverage verdict for a PR head as the commit status fno/review-coverage. Never recomputes. exit 0 posted, 1 not posted."),
-    ("info [<pr>] [--repo R]", "Read PR state, URL, head SHA, refs, and mergeability; the read runs in the Rust op door. Prints JSON; exit 4 when the read cannot answer."),
+    ("info [<pr>] [--repo R] [--files]", "Read PR state, URL, head SHA, refs, and mergeability; the read runs in the Rust op door. --files adds github_files, the changed files GitHub lists. Prints JSON; exit 4 when the read cannot answer."),
     ("list [--state open] [--repo R] [--since YYYY-MM-DD]", "List PR number, state, title, head ref, URL, and created, closed and merged stamps through REST. --since keeps PRs created on or after that UTC day."),
     ("graphql-exec --purpose discretionary -- <gh argv>", "Run one gh GraphQL read under the reserve accounting. Everything after -- is gh's full argv, command words first; a flag-first argv is refused, because gh answers flags with no command word by printing its root command list."),
     ("logs [<pr>] [--job J] [--lines 40] [--full]", "Why did CI fail: spool the failing job's log to .fno/last-ci.log and print its last 40 lines. exit 0 green, 1 red, 2 pending, 3 no checks, 4 fetch error, 127 gh-missing."),
     ("heal [<pr>] [--apply] [--all] [--playbook]", "Classify a red check by signature, apply the mechanical fix, push once. exit 0 nothing red, 1 escalations remain, 2 a run in flight, 3 wrong branch or dirty tree, 4 read error, 127 binary missing."),
     ("base-check [--base origin/main]", "Refuse a PR whose branch base is > 24h of main history behind origin/main (phantom-deletion guard). exit 0 fresh|bypass|fail-open, 3 stale, 4 unrelated histories. Bypass with FNO_PR_BASE_OK=stale-acknowledged."),
     ("base-lineage-check <pr>", "Refuse a merge into a base branch that no longer leads to the default branch. exit 0 ok|bypassed, 3 stale (retarget the PR), 4 unknown. Bypass with FNO_PR_BASE_LINEAGE_OK=stale-acknowledged."),
-    ("merge-result-check <pr>", "Compile the merge result of <pr> against its base: git merge-tree plus the repo-wide ruff + mypy step. exit 0 ok, 3 red, 4 unknown."),
+    ("merge-result-check <pr>", "Compile the merge result of <pr> against its base: git merge-tree, the preamble budget and ruff over the merged Python. exit 0 ok, 3 red, 4 unknown."),
     ("coverage-check <pr> [--recompute]", "The merge guard's coverage predicate for callers that cannot import it. exit 0 covered, 3 uncovered, 4 unanswered."),
     ("coverage-waive <pr> --reason R", "Record the attended operator waiver for ONE PR head, pinned to the live 40-hex head, so a push voids it. exit 0 recorded, 2 no reason, 3 refused provenance, 4 unreadable slug/head, 1 failed write."),
     ("review-hold <args>...", "Register, clear, or read the hold that says a review of this PR's head is RUNNING (check/acquire/release/metadata/round). Answered by the claim command's review-hold sub-token; flags pass through unchanged."),
@@ -113,7 +114,10 @@ fn parse_purpose(tail: &[String]) -> Result<(String, Vec<String>), String> {
 /// "no local worktree" proceeds (the command's own checkout lists every
 /// worktree of the repo); any other resolution failure is a usage refusal
 /// (typer.BadParameter's exit 2).
-fn select_worktree(tail: &[String]) -> Result<(), i32> {
+///
+/// A status read whose cached row can still answer takes the branch from that
+/// row, so the answer costs no gh call.
+fn select_worktree(sub: &str, tail: &[String]) -> Result<(), i32> {
     let pr = tail
         .iter()
         .find(|arg| !arg.is_empty() && arg.chars().all(|c| c.is_ascii_digit()))
@@ -126,7 +130,14 @@ fn select_worktree(tail: &[String]) -> Result<(), i32> {
         return Ok(());
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    match crate::pr_worktree::resolve_pr_with(&cwd, pr, "gh") {
+    let cached = (sub == "status" && !tail.iter().any(|arg| arg == "--refresh"))
+        .then(|| crate::pr_status::cache::fresh_branch(&cwd, pr.parse().ok()?))
+        .flatten();
+    let resolved = match cached {
+        Some(branch) => crate::pr_worktree::resolve(&cwd, &branch),
+        None => crate::pr_worktree::resolve_pr_with(&cwd, pr, "gh"),
+    };
+    match resolved {
         Ok(worktree) => {
             let _ = std::env::set_current_dir(&worktree);
             Ok(())
@@ -174,7 +185,7 @@ through the fno front door"
         sub.as_str(),
         "verify" | "status" | "base-lineage-check" | "merge-result-check" | "coverage-check"
     ) {
-        if let Err(code) = select_worktree(tail) {
+        if let Err(code) = select_worktree(sub, tail) {
             return code;
         }
     }
@@ -354,6 +365,7 @@ fn bound_tail(word: &str, tail: &[String]) -> Vec<String> {
 /// Python leg forwarded to; only info and graphql-exec wire new machinery.
 fn dispatch(sub: &str, tail: &[String]) -> i32 {
     match sub {
+        "hold-release" => crate::backlog::release_hold::run(tail),
         "merge" | "hold-check" => {
             crate::authorized_merge::run_authorized_merge(&bound_tail(sub, tail))
         }
@@ -419,15 +431,25 @@ fn dispatch(sub: &str, tail: &[String]) -> i32 {
                     .1
                 }
             };
+            let repo = pr_repo(tail).or(node_repo);
             let mut ask = json!({
                 "op": "status-pr-info",
                 "cwd": cwd,
-                "repo": pr_repo(tail).or(node_repo),
+                "repo": repo,
             });
             if let Some(pr) = operand {
                 ask["pr"] = json!(pr);
             }
-            let answer = crate::pr_info::run_op(&ask);
+            let mut answer = crate::pr_info::run_op(&ask);
+            if tail.iter().any(|a| a == "--files") {
+                crate::pr_info::add_github_files(&mut answer, |pr| {
+                    crate::backlog::merge_state::read_files(
+                        pr,
+                        repo.as_deref(),
+                        std::path::Path::new(&cwd),
+                    )
+                });
+            }
             if let Ok(line) = serde_json::to_string(&answer) {
                 println!("{line}");
             }

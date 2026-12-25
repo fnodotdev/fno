@@ -210,6 +210,14 @@ fn a_sealed_tree_keeps_no_link_to_the_repo_and_no_answer_key() {
     );
     let config = std::fs::read_to_string(tree.join(".git/config")).unwrap();
     assert!(!config.contains(repo.to_str().unwrap()), "{config}");
+    assert_eq!(
+        (
+            in_tree(&["config", "--local", "gc.auto"]).as_str(),
+            in_tree(&["config", "--local", "maintenance.auto"]).as_str()
+        ),
+        ("0", "false"),
+        "git repacks nothing while a trial copies the tree"
+    );
 
     // A tree no worker touched carries to the next attempt; any change,
     // even an ignored file, forces a rebuild.

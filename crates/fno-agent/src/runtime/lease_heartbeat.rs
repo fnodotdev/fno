@@ -81,7 +81,15 @@ pub(crate) fn beat(
     }
     let alive: Vec<ClaimRecord> = crate::claim_store::leased_on(remote, &machine)?
         .into_iter()
-        .filter(claims::is_live)
+        .filter(|rec| {
+            claims::is_live(rec)
+                && !super::claim_idle::shared_host_idle(
+                    rec,
+                    rec.session_id.as_deref(),
+                    None,
+                    claims::now_ms() / 1000,
+                )
+        })
         .collect();
     let renewed = crate::claim_store::extend_leases(remote, &machine, &alive, lease_ms)?;
     let mut lost = Vec::new();

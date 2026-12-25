@@ -384,7 +384,7 @@ set +f
 # normalize loud, never reads as `other`: a family message misread as prose
 # would seed verbatim instead of dispatching, and a skipped no-merge append
 # would let a fire-and-forget worker merge (Locked Decision 6: never grant on
-# a failed read). Remedy for a stale install: `fno doctor update`.
+# a failed read). Remedy for a stale install: `fno update`.
 _normalize_is_family() {
   local _answer
   # stdin is cut (</dev/null) so a STALE deployed fno that prompts for a
@@ -398,7 +398,7 @@ _normalize_is_family() {
   case "$_answer" in
     family) return 0 ;;
     other)  return 1 ;;
-    *) emit_error "cannot classify the message against the /target-family vocabulary (the 'fno agent internal target family' ask failed; is the installed fno stale? run 'fno doctor update', or set FAMILY_RESOLVER in tests)" ;;
+    *) emit_error "cannot classify the message against the /target-family vocabulary (the 'fno agent internal target family' ask failed; is the installed fno stale? run 'fno update', or set FAMILY_RESOLVER in tests)" ;;
   esac
 }
 
@@ -726,7 +726,7 @@ fi
 
 # --yolo is the full-auto / no-gates bypass. codex/gemini have a literal --yolo
 # (codex --dangerously-bypass-approvals-and-sandbox / gemini --yolo inside `fno
-# agents spawn`), so YOLO stays 1 for them. claude has NO --yolo flag; its
+# agent spawn`), so YOLO stays 1 for them. claude has NO --yolo flag; its
 # "full auto, no gates" equivalent is --permission-mode bypassPermissions (:
 # default|acceptEdits|plan|bypassPermissions). Map it there rather than dropping
 # it, so a yolo'd claude thread worker actually runs gate-free instead of stalling on

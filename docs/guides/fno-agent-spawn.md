@@ -50,7 +50,7 @@ Routing is claude-only and reaches the `thread` and `headless` substrates only. 
 fno agent spawn --name frontend-worker --harness claude "/target --no-merge"
 ```
 
-This shells `claude --bg --name frontend-worker <message>` (the subscription lane - never `-p`/`--bare`, which would move billing to the API-credit pool and strip hooks). The peer persists; follow up later with `fno agent mail ask frontend-worker "..."`.
+This shells `claude --bg --name frontend-worker <message>` (the subscription lane - never `-p`/`--bare`, which would move billing to the API-credit pool and strip hooks). The peer persists; follow up later with `fno mail ask frontend-worker "..."`.
 
 stdout is exactly one compact JSON receipt line:
 
@@ -72,7 +72,7 @@ Plain `spawn` for codex/gemini creates a PTY-backed hosted worker under the `fno
 
 A worker in a pane can join an existing mux workspace and tile beside another pane. Name the pane shape with `--as pane`:
 
-If a pane exits before binding, spawn returns nonzero and keeps a failed row. The error includes its exit result and final screen output. Use the receipt's numeric pane id with `fno mux pane read`. Remove the row with `fno agents rm <name>`.
+If a pane exits before binding, spawn returns nonzero and keeps a failed row. The error includes its exit result and final screen output. Use the receipt's numeric pane id with `fno mux pane read`. Remove the row with `fno agent session rm <name>`.
 
 ```bash
 fno agent spawn --name helper \
@@ -148,6 +148,8 @@ fno agent spawn --machine buildbox --tab 1 --portal 2 --split down "fix the fail
 ```
 
 With `--machine`, the worker runs on that host and the portal opens in your own mux. The portal shows `name@host` through the link.
+
+A spawn with no `--machine`, node or account can go to the machine of your fleet with the most free session slots. That machine is asked first, for 8 seconds at most. The questions are: does ssh let this machine in, is `fno` there, and does the `--cwd` folder exist there? When the answer is no, one line names the machine and the reason, and the worker starts here. A machine you name with `--machine` is not asked, and a failure there ends the spawn.
 
 After the birth, a placement that fails never changes the exit code. The last stderr line then reads `launched, not shown: <reason>` and gives the command that shows the worker.
 

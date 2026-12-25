@@ -167,9 +167,8 @@ fn parse_target_state(state_path: &Path) -> Result<Map<String, Value>, String> {
 /// Run a git command under `cwd` and return stripped output; any failure
 /// reads as empty, like the Python `git_cmd`.
 fn git_cmd(cwd: &Path, args: &[&str]) -> String {
-    Command::new("git")
+    fno_proto::git::git_in(cwd)
         .args(args)
-        .current_dir(cwd)
         .stderr(std::process::Stdio::null())
         .output_bounded(LOCAL_SECS)
         .ok()
@@ -378,37 +377,16 @@ fn pr_benchmark_fields(
 
 /// loop-check fire count for one target session: each `loop_check` row is a
 /// wake that found no external progress, the stall signal the benchmark
-/// needs. Both journal locations are read (the space slice beside the
-/// manifest, the legacy checkout journal); a missing journal reads None -
-/// unmeasured, never zero.
+/// needs. The project journal holds them; one with no store, or one that
+/// cannot be read, answers None - unmeasured, never zero.
 fn count_loop_fires(root_path: &str, session_id: &str) -> Option<i64> {
-    let root = Path::new(root_path);
-    let space = crate::paths::worktree_space_dir(root).join("events.jsonl");
-    let legacy = root.join(".fno").join("events.jsonl");
-    let mut any_journal = false;
-    let mut fires = 0i64;
-    for path in [space, legacy] {
-        if !path.is_file() {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        any_journal = true;
-        for line in text.lines() {
-            let Ok(row) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            if j_str(&row, "type") != Some("loop_check") {
-                continue;
-            }
-            let sid = j_str(j_field(&row, "data"), "session_id").unwrap_or_default();
-            if !session_id.is_empty() && sid == session_id {
-                fires += 1;
-            }
-        }
+    let journal = crate::paths::project_journal(Path::new(root_path));
+    if session_id.is_empty() || !crate::event_store::store_path(&journal).is_file() {
+        return None;
     }
-    any_journal.then_some(fires)
+    crate::event_store::count_session_rows(&journal, &["loop_check"], session_id)
+        .ok()
+        .map(|fires| fires as i64)
 }
 
 /// Derive completed and skipped phases from what the run did (the ported

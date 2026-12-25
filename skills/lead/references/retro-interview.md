@@ -12,20 +12,20 @@ This is the ceremony the synthesis marked `ADD`: the retro interviews were the b
 
 ## Delivery mechanics
 
-The interview is mailed. Assemble the prompt (below) with a quoted heredoc - it contains literal double quotes (e.g. `"the tooling"`) that would otherwise terminate the shell string and split the body into multiple arguments, and `fno agent mail send` takes only one:
+The interview is mailed. Assemble the prompt (below) with a quoted heredoc - it contains literal double quotes (e.g. `"the tooling"`) that would otherwise terminate the shell string and split the body into multiple arguments, and `fno mail send` takes only one:
 
 ```bash
 read -r -d '' prompt <<'PROMPT' || true
 <the prompt block below, verbatim>
 PROMPT
-fno agent mail send <builder-handle> "$prompt" --from-self
+fno mail send <builder-handle> "$prompt" --from-self
 ```
 
-Follow the [minion delivery doctrine](minion-clause.md) in full, including its peek-before-resend guard. An `accepted-*` receipt means the builder's turn record holds the prompt. It does not prove the builder read it. Peek the builder's handle. If the interview is absent, re-send. `queued (durable)` can mean a live inject whose confirmation timed out. Blind retries can duplicate the prompt. Resolve a live `<builder-handle>` from `fno agent internal session discovered-json` or `top`. `fno agent mail send` wraps the body in `<fno_mail>`. The prompt below is body-only. Do not add a second envelope.
+Follow the [minion delivery doctrine](minion-clause.md) in full, including its peek-before-resend guard. An `accepted-*` receipt means the builder's turn record holds the prompt. It does not prove the builder read it. Peek the builder's handle. If the interview is absent, re-send. `queued (durable)` can mean a live inject whose confirmation timed out. Blind retries can duplicate the prompt. Resolve a live `<builder-handle>` from `fno agent internal session discovered-json` or `top`. `fno mail send` wraps the body in `<fno_mail>`. The prompt below is body-only. Do not add a second envelope.
 
 ## The prompt (dogfooding lens baked in)
 
-Paste this as the `fno agent mail send` body (it is body-only; `fno agent mail send` supplies the `<fno_mail>` envelope), filling the epic/node slots and the session-specific block:
+Paste this as the `fno mail send` body (it is body-only; `fno mail send` supplies the `<fno_mail>` envelope), filling the epic/node slots and the session-specific block:
 
 ```
 Post-epic retro for <epic> (your node: <node>). You are one of several builders being interviewed; your first-person account becomes a filed project artifact, so be concrete and name ids/paths/commands.

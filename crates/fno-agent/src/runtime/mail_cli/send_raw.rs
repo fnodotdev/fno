@@ -253,7 +253,7 @@ fn raw_send(
             check,
             false,
             &format!(
-                "{} resolves to a registry row with no harness_session_id, so the self-send check cannot be decided; re-register the row (`fno agent register`), or if this IS your session address it with --to-self instead of a positional id",
+                "{} resolves to a registry row with no harness_session_id, so the self-send check cannot be decided; re-register the row (`fno agent registry register`), or if this IS your session address it with --to-self instead of a positional id",
                 py_repr(name)
             ),
         );
@@ -263,7 +263,7 @@ fn raw_send(
         return refused(
             check,
             false,
-            "you addressed this session. For a plain self-note the envelope is fine:\n    fno agent mail send <own-id> \"text\"\nTo fire a command at your own prompt line (no envelope, so the slash parses):\n    fno agent mail send '<payload>' --to-self --raw",
+            "you addressed this session. For a plain self-note the envelope is fine:\n    fno mail send <own-id> \"text\"\nTo fire a command at your own prompt line (no envelope, so the slash parses):\n    fno mail send '<payload>' --to-self --raw",
         );
     }
 
@@ -532,7 +532,7 @@ fn raw_send(
         }
         if session_id.is_empty() {
             println!(
-                "not-injectable: the registry row for {} carries no harness_session_id, so the control.sock lane has no session to address; re-register it with `fno agent register`",
+                "not-injectable: the registry row for {} carries no harness_session_id, so the control.sock lane has no session to address; re-register it with `fno agent registry register`",
                 py_repr(name)
             );
             return 1;
@@ -719,7 +719,7 @@ fn raw_send_heal_action(
             (
                 "refused".to_string(),
                 format!(
-                    "{} mux pane {label} is gone and the thread is not loaded anywhere fno can reach ({shown_reason}); run fno agent resume {name}",
+                    "{} mux pane {label} is gone and the thread is not loaded anywhere fno can reach ({shown_reason}); run fno agent session resume {name}",
                     py_repr(name)
                 ),
             )
@@ -1146,8 +1146,7 @@ pub(crate) fn run_captured(
     inherit_stderr: bool,
     timeout_secs: f64,
 ) -> Captured {
-    let mut command = std::process::Command::new(&argv[0]);
-    command.args(&argv[1..]);
+    let mut command = fno_proto::git::argv_in(argv, ".");
     command.stdin(Stdio::piped());
     command.stdout(Stdio::piped());
     command.stderr(if inherit_stderr {
@@ -1519,7 +1518,7 @@ fn codex_review_subject_nonempty(cwd: &str, base_ref: &str) -> (bool, String) {
     if cwd.is_empty() {
         return (
             false,
-            "the recipient session's cwd is unknown, so the review subject cannot be measured; re-register the row (`fno agent register`) or fire from the PR worktree session".to_string(),
+            "the recipient session's cwd is unknown, so the review subject cannot be measured; re-register the row (`fno agent registry register`) or fire from the PR worktree session".to_string(),
         );
     }
     let Some(head) = git_out(cwd, &["rev-parse", "HEAD"]).filter(|head| !head.is_empty()) else {

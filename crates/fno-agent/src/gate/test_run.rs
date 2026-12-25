@@ -110,7 +110,7 @@ fn is_test_program(program: &str) -> bool {
 }
 
 /// Whether the run door refuses this program: a test harness or doctest that
-/// an agent session started. The user's cargo and `fno doctor update`'s
+/// an agent session started. The user's cargo and `fno update`'s
 /// install build run their tests, and a checkout holding a live
 /// `test:priority` grant does too. An eval grader does as well: its refusal
 /// would record a grade for a suite that never ran. A fleet test-hold
@@ -189,7 +189,7 @@ const NESTED_SCAN_INTERVAL: Duration = Duration::from_secs(5);
 /// does not.
 const BUILD_IDLE_TAKEOVER: Duration = Duration::from_secs(30);
 
-/// True when the cargo at these doors is `fno doctor update`'s install
+/// True when the cargo at these doors is `fno update`'s install
 /// build: update.py exports `FNO_INSTALL_BUILD=1` into its cargo legs and the
 /// env reaches this wrapper through cargo. Such a build is the user's fno
 /// loading (law d-829648bb): it bypasses the tests hold, the worker
@@ -263,12 +263,12 @@ fn readout_due(cargo_pid: u32, line: &str) -> Option<bool> {
 
 /// The build-freeze refusal: the config key is set, so an agent session
 /// builds nothing here; CI is the gate.
-const AGENT_FREEZE_LINE: &str = "[cargo freeze] build.agent_freeze is set: an agent session builds and tests nothing on this machine. Commit, push with `fno do pr push`, and CI builds and tests it. The user's cargo and `fno doctor update` still compile.";
+const AGENT_FREEZE_LINE: &str = "[cargo freeze] build.agent_freeze is set: an agent session builds and tests nothing on this machine. Commit, push with `fno do pr push`, and CI builds and tests it. The user's cargo and `fno update` still compile.";
 
 /// Whether the config freeze key is set for this checkout. The candidates
 /// read the worktree, then the canonical checkout, then global, so one line
 /// in `~/.fno/config.toml` freezes every worktree's agent cargo at once.
-fn agent_freeze_set(worktree: &Path) -> bool {
+pub(crate) fn agent_freeze_set(worktree: &Path) -> bool {
     crate::agents_config::config_lookup(worktree, &["build", "agent_freeze"])
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
@@ -276,7 +276,7 @@ fn agent_freeze_set(worktree: &Path) -> bool {
 
 /// Whether the freeze refuses this door call: `build.agent_freeze` is set
 /// and the cargo is an agent's. The user's cargo is never gated (law
-/// d-705a00a3), `fno doctor update`'s install build is the user's fno
+/// d-705a00a3), `fno update`'s install build is the user's fno
 /// loading (law d-829648bb), and CI reads no config from this machine. The
 /// freeze is plain config, so neither the test-hold all-clear nor a
 /// `test:priority` grant lifts it.
@@ -294,7 +294,7 @@ fn refuses_frozen_build(worktree: &Path) -> bool {
 /// check, clippy or test refuses before rustc starts. CI builds the pushed head;
 /// the fleet incidents this closes measured 67 rust processes at once across
 /// seven worktrees. A human-typed call is never refused (D1746), and `fno
-/// doctor update`'s install build is the user's fno loading (law
+/// update`'s install build is the user's fno loading (law
 /// d-829648bb). A live `test:priority` grant lifts the refusal for `cargo
 /// test` only: it grants tests, not builds. The declared why covers the shot build
 /// only: a declared check or clippy refuses like an undeclared one, and the
@@ -1786,10 +1786,10 @@ fn run_build_admit(args: &[String]) -> i32 {
     }
 }
 
-/// The env var that names a file for interrupted-admission receipts. The
-/// evals gate sets it on its build, so a build a signal stopped at a cargo
-/// door reads as an admission stop, never as a compiler failure.
-pub(crate) const ADMISSION_RECEIPT_ENV: &str = "FNO_ADMISSION_RECEIPT";
+/// The env var that names a file for interrupted-admission receipts, so a
+/// build a signal stopped at a cargo door reads as an admission stop, never as
+/// a compiler failure.
+const ADMISSION_RECEIPT_ENV: &str = "FNO_ADMISSION_RECEIPT";
 
 /// A signal ended a cargo door's wait before admission: the door says so on
 /// stderr and, when [`ADMISSION_RECEIPT_ENV`] names a file, appends one JSON
@@ -2064,7 +2064,7 @@ fn holds_run_slot(cargo_pid: u32, holder: &str, keys: &[String], root: Option<&P
 
 fn admit_run_slot(cargo_pid: u32, new_worktree: &Path, reentry: bool) -> Result<(), i32> {
     install_signal_handlers();
-    // An install build (FNO_INSTALL_BUILD=1, exported by `fno doctor update`
+    // An install build (FNO_INSTALL_BUILD=1, exported by `fno update`
     // into its cargo legs) is the user's fno loading, and law d-829648bb
     // says nothing stops fno loading for the user. Like a user-origin build
     // (law d-705a00a3), it never waits at the tests hold, never queues

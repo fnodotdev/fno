@@ -54,21 +54,58 @@ const CRON_END: &str = "# END autocorrect-managed";
 /// The plugin name agy knows: the repo plugin.json "name", the same name
 /// `scripts/install/agy-plugin.sh` installs and `agy plugin uninstall` takes.
 const AGY_PLUGIN: &str = "footnote";
+/// The plugin's name in every Claude Code marketplace that carries it. Its
+/// folder in the plugin cache has the same name.
+const CLAUDE_PLUGIN: &str = "fno";
 /// The pgrep pattern for the agents daemon: the nested lane the `fno`
 /// image runs since the one-binary fold.
 const DAEMON_PATTERN: &str = "(^|/)fno agent internal runtime daemon( |$)";
+/// How long `residue()` waits for a process it just signaled (or one caught
+/// mid-exit by an earlier check, such as `fno mux kill-server --all`) to
+/// actually leave the process table. Short, because every uninstall pays it.
+const RESIDUE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const RESIDUE_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 /// The public marketplace name, the local dev stage's name, then the name the
 /// public one had before the rename.
 const MARKETPLACE_NAMES: [&str; 3] = ["fno", "fno-dev", "footnote"];
 
+/// What fno writes into its cache folder beyond the `cache/` rows of the
+/// state layout table. Any other name there is not fno's to delete.
+const CACHE_NAMES: [&str; 9] = [
+    "cwd-snapshot.lsof",
+    "gh-facts",
+    "harness-flags",
+    "hook-budget",
+    "lead-drain.json",
+    "models-dev.json",
+    "plans-dirs-v1.txt",
+    "pr-origin",
+    "pr-status",
+];
+
 enum Action {
     Run(Vec<String>),
-    Launchd { label: String, plist: PathBuf },
+    Launchd {
+        label: String,
+        plist: PathBuf,
+    },
     StripJson(PathBuf),
     StripCodexToml(PathBuf),
     StripRc(PathBuf),
     StripCrontab,
     RemovePath(PathBuf),
+    /// `claude plugin uninstall` leaves its copy of the plugin behind. `list`
+    /// is claude's record of what is installed.
+    RemovePluginCache {
+        base: PathBuf,
+        id: String,
+        list: PathBuf,
+        dir: PathBuf,
+    },
+    RemoveCache {
+        base: PathBuf,
+        dir: PathBuf,
+    },
     StopDaemon(Vec<u32>),
     KillMux,
 }
@@ -93,6 +130,14 @@ impl Item {
             }
             Action::StripCrontab => "edit crontab (drop the managed block)".into(),
             Action::RemovePath(p) => format!("rm -r {}", p.display()),
+            Action::RemovePluginCache { dir, .. } => format!("rm -r {}", dir.display()),
+            Action::RemoveCache { dir, .. } => {
+                format!(
+                    "rm -r {}/{{{}}}",
+                    dir.display(),
+                    own_cache_names(dir).join(",")
+                )
+            }
             Action::StopDaemon(pids) => format!("SIGTERM pid {pids:?}"),
             Action::KillMux => "fno mux kill-server --all".into(),
         }
@@ -332,9 +377,11 @@ fn launch_agents() -> Vec<(String, PathBuf)> {
     if !cfg!(target_os = "macos") {
         return Vec::new();
     }
-    let dir = home().join("Library/LaunchAgents");
-    let mut found: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
-        .into_iter()
+    // Older builds wrote the law-upkeep plist under the agents home, where
+    // launchd loaded it once and no login ever reads it again.
+    let mut found: Vec<(String, PathBuf)> = [home(), state_root().join("agents")]
+        .iter()
+        .filter_map(|base| std::fs::read_dir(base.join("Library/LaunchAgents")).ok())
         .flatten()
         .flatten()
         .filter_map(|entry| {
@@ -358,6 +405,134 @@ fn plist_label(path: &Path) -> Option<String> {
     let start = rest.find("<string>")? + "<string>".len();
     let end = rest[start..].find("</string>")? + start;
     Some(rest[start..end].trim().to_string())
+}
+
+/// True when `path` is reached from `base` through no link. `base` itself may
+/// be one, as a dotfiles-managed config folder is.
+fn inside(base: &Path, path: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(base) else {
+        return false;
+    };
+    matches!(
+        (base.canonicalize(), path.canonicalize()),
+        (Ok(base), Ok(path)) if path == base.join(rel)
+    )
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The entries of the cache folder that fno wrote.
+fn own_cache_names(dir: &Path) -> Vec<String> {
+    let mut names = names_in(dir);
+    names.retain(|name| {
+        CACHE_NAMES.contains(&name.as_str())
+            || crate::state_layout::rows().iter().any(|row| {
+                row.new
+                    .strip_prefix("cache/")
+                    .and_then(|rest| rest.split('/').next())
+                    == Some(name.as_str())
+            })
+    });
+    names
+}
+
+/// fno's default cache folder, with the home it sits under. A folder the user
+/// chose through config is theirs, so it is never named here.
+fn cache_folder() -> (PathBuf, PathBuf) {
+    let dir = fno_proto::homes::default_class_home(fno_proto::homes::ClassHome::Cache);
+    let base = if dir.starts_with(home()) {
+        home()
+    } else {
+        dir.parent().map(Path::to_path_buf).unwrap_or_default()
+    };
+    (base, dir)
+}
+
+#[derive(serde::Deserialize)]
+struct PluginManifest {
+    name: String,
+}
+
+/// True when every version in a plugin cache folder is the fno plugin. A
+/// version is a folder: Finder leaves a `.DS_Store` file beside them.
+fn is_fno_plugin(dir: &Path) -> bool {
+    let mut versions = names_in(dir);
+    versions.retain(|name| dir.join(name).is_dir());
+    !versions.is_empty()
+        && versions.iter().all(|version| {
+            let manifest = dir.join(version).join(".claude-plugin/plugin.json");
+            serde_json::from_str::<PluginManifest>(&read(&manifest))
+                .is_ok_and(|m| m.name == CLAUDE_PLUGIN)
+        })
+}
+
+/// Remove a folder that holds nothing, or only Finder's own `.DS_Store`.
+/// Anything else keeps it, and the leftover list names it.
+fn remove_if_empty(dir: &Path) -> std::io::Result<()> {
+    let names = names_in(dir);
+    if names == [".DS_Store"] {
+        std::fs::remove_file(dir.join(".DS_Store"))?;
+    } else if !names.is_empty() {
+        return Ok(());
+    }
+    std::fs::remove_dir(dir)
+}
+
+fn remove_plugin_cache(base: &Path, id: &str, list: &Path, dir: &Path) -> std::io::Result<()> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    if read(list).contains(&format!("\"{id}\"")) {
+        return Err(invalid(format!("{id} is still installed; left it")));
+    }
+    if !inside(base, dir) || !is_fno_plugin(dir) {
+        return Err(invalid(format!(
+            "{} is not fno's own folder; left it",
+            dir.display()
+        )));
+    }
+    std::fs::remove_dir_all(dir)?;
+    // The marketplace's folder goes only when no other plugin is in it.
+    dir.parent().map_or(Ok(()), remove_if_empty)
+}
+
+fn remove_cache(base: &Path, dir: &Path) -> std::io::Result<()> {
+    for name in own_cache_names(dir) {
+        let path = dir.join(name);
+        if !inside(base, &path) {
+            return Err(invalid(format!("{} is a link; left it", path.display())));
+        }
+        if path.is_dir() {
+            std::fs::remove_dir_all(&path)?;
+        } else {
+            std::fs::remove_file(&path)?;
+        }
+    }
+    remove_if_empty(dir)
+}
+
+/// Unload a launchd job and wait until it is gone. A bootout can return
+/// before the job has exited, and launchd gives a job 20 seconds before it
+/// kills it. A bootout of a job that is not loaded fails, and that is fine.
+fn unload(target: &str) -> std::io::Result<()> {
+    let bootout = run(&argv(&["launchctl", "bootout", target]));
+    for _ in 0..250 {
+        if run(&argv(&["launchctl", "print", target])).is_err() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let why = bootout.err().unwrap_or_default();
+    Err(invalid(format!("{target} is still loaded {why}")))
 }
 
 fn is_footnote_hook(hook: &Value) -> bool {
@@ -639,6 +814,18 @@ fn discover() -> Vec<Item> {
                     Action::Run(argv(&["claude", "plugin", "marketplace", "remove", name])),
                 );
             }
+            let dir = claude.join("plugins/cache").join(name).join(CLAUDE_PLUGIN);
+            if inside(&claude, &dir) && is_fno_plugin(&dir) {
+                add(
+                    format!("Claude Code plugin files {id}"),
+                    Action::RemovePluginCache {
+                        base: claude.clone(),
+                        id,
+                        list: claude.join("plugins/installed_plugins.json"),
+                        dir,
+                    },
+                );
+            }
         }
     }
 
@@ -805,6 +992,11 @@ fn discover() -> Vec<Item> {
             }
         }
     }
+    // After the daemon and the mux, which write to it.
+    let (base, dir) = cache_folder();
+    if inside(&base, &dir) && !own_cache_names(&dir).is_empty() {
+        add("fno cache".into(), Action::RemoveCache { base, dir });
+    }
     for (what, path) in installed_binary_paths(&state_root(), &link_dir()) {
         add(what, Action::RemovePath(path));
     }
@@ -911,11 +1103,10 @@ fn execute(action: &Action) -> Result<String, String> {
             // removing the plist is what keeps it from loading at the next
             // login either way.
             let declared = plist_label(plist).unwrap_or_else(|| label.clone());
-            let _ = run(&argv(&[
-                "launchctl",
-                "bootout",
-                &format!("gui/{}/{}", uid(), declared),
-            ]));
+            let target = format!("gui/{}/{}", uid(), declared);
+            // The plist stays while its job is loaded, so a second run of
+            // uninstall can still find it.
+            unload(&target).map_err(|e| format!("{e}; left {}", plist.display()))?;
             if declared != *label {
                 let _ = run(&argv(&[
                     "launchctl",
@@ -977,6 +1168,17 @@ fn execute(action: &Action) -> Result<String, String> {
             gone.map(|_| "removed".into())
                 .map_err(|e| format!("{}: {e}", path.display()))
         }
+        Action::RemovePluginCache {
+            base,
+            id,
+            list,
+            dir,
+        } => remove_plugin_cache(base, id, list, dir)
+            .map(|()| "removed".into())
+            .map_err(|e| format!("{}: {e}", dir.display())),
+        Action::RemoveCache { base, dir } => remove_cache(base, dir)
+            .map(|()| "removed".into())
+            .map_err(|e| format!("{}: {e}", dir.display())),
         Action::StopDaemon(pids) => stop_daemon(pids),
         Action::KillMux => {
             match crate::mux_cli::kill_selector(crate::mux_cli::kill_policy::Selector::All, false) {
@@ -984,6 +1186,24 @@ fn execute(action: &Action) -> Result<String, String> {
                 code => Err(format!("fno mux kill-server --all exited {code}")),
             }
         }
+    }
+}
+
+/// Poll `check` until it returns empty or `deadline` elapses since the first
+/// call, sleeping `interval` between tries. Returns the last result, so a
+/// process that never leaves within the bound is still reported.
+fn wait_for_empty<T>(
+    mut check: impl FnMut() -> Vec<T>,
+    deadline: std::time::Duration,
+    interval: std::time::Duration,
+) -> Vec<T> {
+    let start = std::time::Instant::now();
+    loop {
+        let found = check();
+        if found.is_empty() || start.elapsed() >= deadline {
+            return found;
+        }
+        std::thread::sleep(interval);
     }
 }
 
@@ -1023,10 +1243,17 @@ fn residue() -> Vec<String> {
         })
         .map(|(p, _)| p)
         .collect();
-    for (pid, name) in processes("(^|/)fno[^/ ]*( |$)") {
-        if foreign.contains(&pid) {
-            continue;
-        }
+    let still_running = wait_for_empty(
+        || {
+            processes("(^|/)fno[^/ ]*( |$)")
+                .into_iter()
+                .filter(|(pid, _)| !foreign.contains(pid))
+                .collect()
+        },
+        RESIDUE_WAIT,
+        RESIDUE_POLL,
+    );
+    for (pid, name) in still_running {
         left.push(format!("running: {name} (pid {pid})"));
     }
     let codex_config = env_dir("CODEX_HOME", ".codex").join("config.toml");
@@ -1054,6 +1281,14 @@ fn residue() -> Vec<String> {
         if cache.exists() {
             left.push(format!("plugin cache remains: {}", cache.display()));
         }
+    }
+    let (_, cache) = cache_folder();
+    if cache.exists() {
+        left.push(format!(
+            "cache folder {} holds: {}",
+            cache.display(),
+            names_in(&cache).join(", ")
+        ));
     }
     if let Ok(Some(text)) = crontab_list() {
         if strip_crontab(&text).is_some() {
@@ -1135,6 +1370,10 @@ pub fn run_uninstall(opts: Opts) -> i32 {
         );
     } else if state.is_dir() {
         println!("kept: {} (pass --purge to delete it)", state.display());
+    }
+    let logs = fno_proto::homes::default_class_home(fno_proto::homes::ClassHome::State);
+    if logs.is_dir() {
+        println!("kept: {} (logs; delete it by hand)", logs.display());
     }
     if opts.dry_run {
         return 0;
@@ -1222,6 +1461,57 @@ pub fn run_uninstall(opts: Opts) -> i32 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn cache_removal_takes_only_what_fno_wrote() {
+        let home = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("keep"), "x").unwrap();
+        let dir = home.path().join(".cache/fno");
+        std::fs::create_dir_all(dir.join("context")).unwrap();
+        std::fs::write(dir.join("models-dev.json"), "{}").unwrap();
+        std::fs::write(dir.join("notes.txt"), "mine").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.join("context/link")).unwrap();
+        remove_cache(home.path(), &dir).unwrap();
+        assert_eq!(names_in(&dir), ["notes.txt"]);
+        std::fs::rename(dir.join("notes.txt"), dir.join(".DS_Store")).unwrap();
+        remove_cache(home.path(), &dir).unwrap();
+        assert!(!dir.exists());
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // A link at a name fno owns, and a link above the folder, both refuse.
+        std::os::unix::fs::symlink(outside.path(), dir.join("pages")).unwrap();
+        assert!(remove_cache(home.path(), &dir).is_err());
+        std::os::unix::fs::symlink(outside.path(), home.path().join("linked")).unwrap();
+        assert!(!inside(home.path(), &home.path().join("linked/keep")));
+        assert!(outside.path().join("keep").is_file());
+    }
+
+    #[test]
+    fn plugin_cache_goes_only_when_it_is_fnos_and_uninstalled() {
+        let claude = tempfile::tempdir().unwrap();
+        let base = claude.path();
+        let list = base.join("installed_plugins.json");
+        let market = base.join("plugins/cache/fno");
+        let version = market.join("fno/1.0.0/.claude-plugin");
+        std::fs::create_dir_all(&version).unwrap();
+        std::fs::create_dir_all(market.join("buddy")).unwrap();
+        std::fs::write(market.join("fno/.DS_Store"), "").unwrap();
+        let remove = || remove_plugin_cache(base, "fno@fno", &list, &market.join(CLAUDE_PLUGIN));
+
+        std::fs::write(version.join("plugin.json"), r#"{"name":"other"}"#).unwrap();
+        assert!(remove().is_err());
+        std::fs::write(version.join("plugin.json"), r#"{"name":"fno"}"#).unwrap();
+        std::fs::write(&list, r#"{"plugins":{"fno@fno":[]}}"#).unwrap();
+        assert!(remove().is_err());
+        std::fs::write(&list, "{}").unwrap();
+        remove().unwrap();
+        assert_eq!(names_in(&market), ["buddy"]);
+        std::fs::remove_dir(market.join("buddy")).unwrap();
+        std::fs::write(market.join(".DS_Store"), "").unwrap();
+        remove_if_empty(&market).unwrap();
+        assert!(!market.exists());
+    }
 
     #[test]
     fn toml_and_rc_strips_keep_the_first_backup() {
@@ -1418,6 +1708,35 @@ mod tests {
         );
         assert!(!serves_root("/Users/me/.fno-x/agents", root, None));
         assert!(serves_root("/Users/me/.fno", root, None));
+    }
+
+    #[test]
+    fn wait_for_empty_retries_until_a_closing_process_clears() {
+        let calls = std::cell::Cell::new(0);
+        let got = wait_for_empty(
+            || {
+                calls.set(calls.get() + 1);
+                if calls.get() < 3 {
+                    vec![1]
+                } else {
+                    vec![]
+                }
+            },
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_millis(5),
+        );
+        assert!(got.is_empty());
+        assert!(calls.get() >= 3);
+    }
+
+    #[test]
+    fn wait_for_empty_still_reports_a_process_that_stays() {
+        let got = wait_for_empty(
+            || vec![42],
+            std::time::Duration::from_millis(30),
+            std::time::Duration::from_millis(5),
+        );
+        assert_eq!(got, vec![42]);
     }
 
     #[test]

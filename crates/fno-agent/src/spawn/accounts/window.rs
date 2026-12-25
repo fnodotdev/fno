@@ -1,4 +1,4 @@
-//! `fno config accounts window [--json] [--warn-seconds N]`: where each
+//! `fno config accounts usage --window [--json] [--warn-seconds N]`: where each
 //! account's rolling usage window stands, without probing anything. Ported
 //! from the `window` command in `fno.adapters.providers.cli`; the parity
 //! cases live in `tests/accounts_window_parity.rs`.
@@ -16,7 +16,7 @@ use crate::accounts::usage::resets_in;
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
-const HELP: &str = "Usage: fno config accounts window [--json] [--warn-seconds N]
+const HELP: &str = "Usage: fno config accounts usage --window [--json] [--warn-seconds N]
 
   Where each account's rolling usage window is, without probing anything.
 

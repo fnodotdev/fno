@@ -330,6 +330,7 @@ fn a_promoted_resume_wakes_over_the_daemon_whether_loaded_or_not() {
         &loaded_ok,
         &io,
         &|| false,
+        true,
     )
     .expect("the wake route must answer");
     assert_eq!(code, 0);
@@ -393,6 +394,7 @@ fn a_promoted_resume_wakes_over_the_daemon_whether_loaded_or_not() {
         &loaded_empty,
         &io,
         &|| true,
+        true,
     )
     .expect("the ensured-daemon wake route must answer");
     match saved_home {
@@ -456,11 +458,28 @@ fn a_promoted_resume_wakes_over_the_daemon_whether_loaded_or_not() {
         &loaded_ok,
         &io,
         &|| false,
+        true,
     )
     .unwrap();
     assert_eq!(code, 0);
     let row = read_row(&home, "sess-1").unwrap();
     assert!(row.mux.is_none());
+
+    // Arm D: someone stopped the worker while the wake was on its way. An
+    // automatic wake leaves it stopped, and a person's resume opens it.
+    state::update_registry(&home.registry_json(), |r| {
+        let row = r.find_by_session_mut("codex", "sess-1").expect("the row");
+        row.status = crate::AgentStatus::Exited;
+        state::record_stop(row, "stop-command", None);
+    })
+    .unwrap();
+    for by_person in [false, true] {
+        let go = Some("go");
+        let code = run_codex_thread_delivery("w1", "sess-1", go, "/tmp/x", &home, by_person);
+        assert_eq!(code, 0);
+        let row = read_row(&home, "sess-1").unwrap();
+        assert_eq!(row.is_stopped_on_purpose(), !by_person);
+    }
     drop(daemon);
     std::fs::remove_dir_all(&home.registry_json().parent().unwrap()).ok();
 }
@@ -489,6 +508,7 @@ fn a_live_pane_a_missing_thread_and_an_unreadable_list_never_wake() {
         &loaded_ok,
         &io,
         &|| false,
+        true,
     )
     .is_none());
     assert!(codex_resume_route(
@@ -504,6 +524,7 @@ fn a_live_pane_a_missing_thread_and_an_unreadable_list_never_wake() {
         &loaded_ok,
         &io,
         &|| false,
+        true,
     )
     .is_none());
     assert!(codex_resume_route(
@@ -519,6 +540,7 @@ fn a_live_pane_a_missing_thread_and_an_unreadable_list_never_wake() {
         &loaded_err,
         &io,
         &|| false,
+        true,
     )
     .is_none());
     assert!(io.launched.lock().unwrap().is_empty());
@@ -776,7 +798,7 @@ fn exited_relaunch_refuses_the_park_ruling() {
         uuid,
         wt_str,
         None,
-        (None, None),
+        &dead_plan(),
         &entry,
         &[park],
         &claude_home,
@@ -816,7 +838,7 @@ fn exited_relaunch_refuses_the_park_ruling() {
         uuid,
         wt_str,
         None,
-        (None, None),
+        &dead_plan(),
         &entry,
         &[],
         &claude_home,
@@ -975,7 +997,6 @@ fn live_claude_working_mail_uses_receipts_and_done_refuses_messages() {
         sends.borrow().as_slice(),
         &[vec![
             "fno".to_string(),
-            "agents".to_string(),
             "mail".to_string(),
             "send".to_string(),
             "parked-w".to_string(),
@@ -1179,7 +1200,7 @@ fn an_absent_full_roster_row_relaunches_the_transcript() {
         &bin,
         "claude",
         &format!(
-            "#!/bin/sh\necho \"$(pwd) $*\" >> '{}'\n",
+            "#!/bin/sh\necho \"$(pwd) $* account=$CLAUDE_CONFIG_DIR\" >> '{}'\n",
             launch_log.display()
         ),
     );
@@ -1199,6 +1220,25 @@ fn an_absent_full_roster_row_relaunches_the_transcript() {
     };
 
     let home = AgentsHome::at(temp.path().join("agents-home"));
+    let mut plan = dead_plan();
+    plan.argv = [
+        "claude",
+        "--bg",
+        "--resume",
+        uuid,
+        "--name",
+        "w1",
+        "--settings",
+        "/r/route.json",
+        "--model",
+        "claude-opus-5",
+        "--effort",
+        "high",
+    ]
+    .map(String::from)
+    .to_vec();
+    plan.env
+        .insert("CLAUDE_CONFIG_DIR".into(), "/acct/two".into());
     let code = relaunch_exited_claude_with(
         &home,
         "w1",
@@ -1207,7 +1247,7 @@ fn an_absent_full_roster_row_relaunches_the_transcript() {
         uuid,
         wt_str,
         Some("continue the work"),
-        (Some("claude-opus-5"), Some("high")),
+        &plan,
         &entry,
         &[],
         &claude_home,
@@ -1222,6 +1262,10 @@ fn an_absent_full_roster_row_relaunches_the_transcript() {
     assert!(
         launch.contains("--model claude-opus-5") && launch.contains("--effort high"),
         "the pins ride the relaunch argv: {launch}"
+    );
+    assert!(
+        launch.contains("--settings /r/route.json") && launch.contains("account=/acct/two"),
+        "the recorded route and account ride it: {launch}"
     );
     let wt_real = std::fs::canonicalize(&wt).unwrap();
     assert!(
@@ -1255,7 +1299,7 @@ fn an_absent_full_roster_row_relaunches_the_transcript() {
         uuid,
         wt_str,
         Some("mail wake"),
-        (None, None),
+        &dead_plan(),
         &entry,
         &[],
         &claude_home,
@@ -1280,7 +1324,7 @@ fn an_absent_full_roster_row_relaunches_the_transcript() {
         uuid,
         wt_str,
         None,
-        (None, None),
+        &dead_plan(),
         &entry,
         &[],
         &claude_home,
@@ -1310,4 +1354,72 @@ fn a_forged_or_doubled_header_keeps_the_container_refusal() {
     let tagged = format!("{turn}\n<fno_mail>x</fno_mail>");
     assert!(!is_own_mail_turn(&tagged, backed));
     assert!(!is_own_mail_turn("wake up", backed));
+}
+
+#[test]
+fn no_daemon_send_reaches_a_session_without_a_sender_header() {
+    let _root = crate::paths::DeclaredRoot::declare("headed-resume");
+    let sender = Some("fno/pr-nudge");
+    let headed = |text: &str, sender| {
+        headed_message("s-1", Some(text.to_string()), false, sender)
+            .expect("the turn renders")
+            .expect("the message stays")
+    };
+    let turn = headed("body", sender);
+    assert!(
+        turn.starts_with("`@fno/pr-nudge \u{b7} fmail-") && turn.lines().nth(1) == Some("body"),
+        "{turn}"
+    );
+    assert!(is_own_mail_turn(&turn, crate::chats::message_sender));
+    assert_eq!(headed(&turn, sender), turn, "one header, never two");
+    settle_headed(0);
+    let rows = std::fs::read_to_string(crate::mail_paths::live_bus_log()).unwrap();
+    assert_eq!(rows.lines().count(), 1, "one delivery row: {rows}");
+    assert_eq!(headed("a person's own words", None), "a person's own words");
+
+    // `resume` heads a message only when the argv names its sender, so an arm
+    // that names none is the one way left to send bare text.
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let (mut dirs, mut named, mut bare) = (vec![src], 0, Vec::new());
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            // The send door resumes with a turn its envelope already headed.
+            if path.ends_with("mail_cli/send/engine.rs")
+                || path.extension().map_or(true, |ext| ext != "rs")
+                || path.to_string_lossy().ends_with("tests.rs")
+            {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let product = text
+                .split("\n#[cfg(test)]\nmod ")
+                .next()
+                .unwrap_or_default();
+            let lines: Vec<&str> = product.lines().collect();
+            for at in 0..lines.len() {
+                let near = lines.get(at.saturating_sub(8)..lines.len().min(at + 9));
+                let holds = |word: &str| near.unwrap_or_default().iter().any(|l| l.contains(word));
+                if !lines.get(at).is_some_and(|l| l.contains("\"--message\""))
+                    || !holds("\"resume\"")
+                {
+                    continue;
+                }
+                if holds("\"--from-name\"") {
+                    named += 1;
+                } else {
+                    bare.push(format!("{}:{}", path.display(), at + 1));
+                }
+            }
+        }
+    }
+    assert!(named >= 7, "the scan found only {named} resume sends");
+    assert!(
+        bare.is_empty(),
+        "resume sends that name no sender: {bare:?}"
+    );
 }

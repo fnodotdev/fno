@@ -1,5 +1,40 @@
 use super::*;
 
+#[test]
+fn a_finished_headless_judge_never_enters_quiet_recovery() {
+    let base = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(base.path().join("agents"));
+    home.ensure_root().unwrap();
+    let sid = "3e2a23bb-5e45-4a15-963c-9a69c71ccc6e";
+    let mut entry = RegistryEntry::default();
+    entry.name = "ordinary-name".into();
+    entry.harness = Some("claude".into());
+    entry.harness_session_id = Some(sid.into());
+    entry.substrate = Some("headless".into());
+    entry.status = crate::AgentStatus::Exited;
+    entry.node = Some("x-quiet-judge".into());
+    entry.node_basis = Some("first-turn".into());
+    entry.cwd = base.path().join("gone").to_string_lossy().into_owned();
+    let registry = crate::state::Registry {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    let rows = vec![json!({"id": "x-quiet-judge", "status": "in_progress"})];
+    VENDOR_LISTING.with(|slot| {
+        *slot.borrow_mut() = Some(crate::claude_roster::ClaudeAgentsSnapshot::known(vec![]))
+    });
+    let result = run(&home, &registry, &rows);
+    VENDOR_LISTING.with(|slot| *slot.borrow_mut() = None);
+    result.unwrap();
+    assert!(!home
+        .root()
+        .join("quiet-recovery")
+        .join(format!("{sid}.json"))
+        .exists());
+    let events = crate::event_store::journal_text(&home.events_jsonl(), &[]);
+    assert!(!events.contains("quiet_worker_"), "{events}");
+}
+
 /// One assistant row: real work, or a quota 429 naming its reset.
 fn quota_row(ts: i64, reset: Option<i64>) -> String {
     let stamp = reset
@@ -331,12 +366,22 @@ fn replay_a_finished_session_with_no_pid_is_recovered_once() {
 
 #[test]
 fn a_help_handoff_that_cannot_resolve_its_owner_errors_once_and_holds() {
+    dead_worker_handoff(None);
+}
+
+#[test]
+fn a_dead_headless_worker_with_an_explicit_node_still_reaches_recovery() {
+    dead_worker_handoff(Some("headless"));
+}
+
+fn dead_worker_handoff(substrate: Option<&str>) {
     let base = tempfile::tempdir().unwrap();
     let home = AgentsHome::at(base.path().join("agents"));
     home.ensure_root().unwrap();
     let sid = "9f1c2a44-7c18-4b5e-9a24-3d0e8f6b1c77";
     let mut entry = RegistryEntry::default();
     entry.name = "t-quiet-help-once".into();
+    entry.substrate = substrate.map(str::to_string);
     entry.harness = Some("claude".into());
     entry.short_id = "9f1c2a44".into();
     entry.harness_session_id = Some(sid.into());

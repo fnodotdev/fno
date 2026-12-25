@@ -23,7 +23,7 @@ fn answer(warnings: Value) -> String {
 fn sends(home: &AgentsHome, now: i64, open: &HashSet<u64>, reads: &[Read]) -> (usize, u32) {
     let mail: RefCell<Vec<(String, String)>> = Default::default();
     let mut deliver = |argv: &[String], _: &str| {
-        mail.borrow_mut().push((argv[8].clone(), argv[9].clone()));
+        mail.borrow_mut().push((argv[7].clone(), argv[8].clone()));
         (0, "accepted-new-turn".into(), String::new())
     };
     let phones: RefCell<u32> = Default::default();
@@ -50,7 +50,7 @@ fn sends(home: &AgentsHome, now: i64, open: &HashSet<u64>, reads: &[Read]) -> (u
         Some(open),
         reads,
         &sights,
-        &["lead-a".to_string()],
+        &|_pr| vec!["lead-a".to_string()],
         &mut deliver,
         &mut phone,
     )
@@ -59,7 +59,7 @@ fn sends(home: &AgentsHome, now: i64, open: &HashSet<u64>, reads: &[Read]) -> (u
 }
 
 /// One pass over these reads with a runner that records every command argv
-/// it is handed: mails, phones, and the `fno backlog decide` record calls.
+/// it is handed: mails, phones, and the `fno inbox decide` record calls.
 fn sighted_pass(
     home: &AgentsHome,
     now: i64,
@@ -71,11 +71,11 @@ fn sighted_pass(
     phones: &RefCell<u32>,
 ) {
     let mut deliver = |argv: &[String], _: &str| {
-        if argv.get(1).map(String::as_str) == Some("backlog")
+        if argv.get(1).map(String::as_str) == Some("inbox")
             && argv.get(2).map(String::as_str) == Some("decide")
         {
             decides.borrow_mut().push(argv.to_vec());
-        } else if let (Some(from), Some(to)) = (argv.get(8), argv.get(9)) {
+        } else if let (Some(from), Some(to)) = (argv.get(7), argv.get(8)) {
             mails.borrow_mut().push((from.clone(), to.clone()));
         }
         (0, "accepted-new-turn".into(), String::new())
@@ -91,7 +91,7 @@ fn sighted_pass(
         Some(open),
         reads,
         sights,
-        &["lead-a".to_string()],
+        &|_pr| vec!["lead-a".to_string()],
         &mut deliver,
         &mut phone,
     )
@@ -105,7 +105,7 @@ fn a_ready_pr_alarms_every_lead_and_the_phone_at_two_hours_and_again_at_six() {
     let leads = vec!["lead-a".to_string(), "lead-b".to_string()];
     let mail: RefCell<Vec<(String, String)>> = Default::default();
     let mut deliver = |argv: &[String], _: &str| {
-        mail.borrow_mut().push((argv[8].clone(), argv[9].clone()));
+        mail.borrow_mut().push((argv[7].clone(), argv[8].clone()));
         (0, "accepted-new-turn".into(), String::new())
     };
     let phoned: RefCell<Vec<String>> = Default::default();
@@ -135,7 +135,7 @@ fn a_ready_pr_alarms_every_lead_and_the_phone_at_two_hours_and_again_at_six() {
             Some(&open),
             &reads,
             &sights,
-            &leads,
+            &|_pr| leads.clone(),
             &mut deliver,
             &mut phone,
         )
@@ -177,15 +177,11 @@ fn a_held_or_unmeasured_read_starts_no_clock_and_never_alarms() {
         ..ready(7, "abc")
     }];
     // Ready and green, and held all the same: the merge door holds on the
-    // Docs line, or nobody reviewed the head.
-    let held: Vec<Read> = [
-        "docs_line_missing",
-        "review_coverage_uncovered",
-        "review_coverage_unknown",
-    ]
-    .iter()
-    .map(|code| read_answer(7, &answer(json!([{ "code": code }]))).unwrap())
-    .collect();
+    // Docs line, or the review record could not be read.
+    let held: Vec<Read> = ["docs_line_missing", "review_coverage_unknown"]
+        .iter()
+        .map(|code| read_answer(7, &answer(json!([{ "code": code }]))).unwrap())
+        .collect();
     // A ready answer that carries no decision is no proof of review.
     let undecided = [read_answer(
         7,
@@ -228,6 +224,90 @@ fn a_held_or_unmeasured_read_starts_no_clock_and_never_alarms() {
         file(&home, "o/r", 7).exists(),
         "a PR with no read keeps its clock"
     );
+}
+
+/// A PR that is not green skips the full read and still resets: its clock
+/// goes, its consumed order stays, and a green one takes the full answer.
+#[test]
+fn a_pr_that_is_not_green_resets_without_the_full_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(temp.path().join("agents"));
+    let open: HashSet<u64> = [7].into();
+    let ci = |verdict: &str| crate::pr_status::cache::CiRead {
+        head: "def".into(),
+        verdict: verdict.into(),
+        settled: true,
+    };
+    let clock = file(&home, "o/r", 7);
+    let cursor = order_file(&home, "o/r", 7);
+    let started = Seen {
+        head: "abc".into(),
+        ready_since_ms: 1,
+        ..Seen::default()
+    };
+    state::write_json_atomic(&clock, &started).unwrap();
+    state::write_json_atomic(&cursor, &OrderCursor { hold_comment_id: 9 }).unwrap();
+
+    let (read, settled) =
+        read_past_ci(7, ci("red"), || panic!("a red PR needs no preview")).unwrap();
+    assert_eq!((read.head.as_str(), settled), ("def", true));
+    assert_eq!(sends(&home, RAISE_AFTER_MS * 9, &open, &[read]), (0, 0));
+    assert!(!clock.exists(), "a PR that is not green starts over");
+    assert_eq!(order_cursor(&home, "o/r", 7), 9);
+
+    let full = read_past_ci(7, ci("green"), || Some((ready(7, "def"), false)));
+    assert_eq!(full, Some((ready(7, "def"), false)));
+    a_saved_read_answers_until_the_pr_or_a_hold_changes(&home);
+}
+
+/// A settled read answers from disk, so a restart costs no door read. A new
+/// head, a new `updated_at`, a changed or unread hold, an hour and a damaged
+/// file each read again. An unsettled read is never saved.
+fn a_saved_read_answers_until_the_pr_or_a_hold_changes(home: &AgentsHome) {
+    let path = memo_file(home, "o/r", 7);
+    let at = RAISE_AFTER_MS;
+    let listed = |head: &str, updated: &str| -> Listed {
+        serde_json::from_value(json!({"number": 7, "head": {"sha": head, "ref": "b"},
+            "updated_at": updated, "html_url": "u", "body": null}))
+        .unwrap()
+    };
+    let freeze = |lift: &str| Holds {
+        freeze: Some(lift.into()),
+        ..Holds::default()
+    };
+    // Whether a pass at `now` went to the door.
+    let reads = |now: i64, head: &str, updated: &str, holds: Option<Holds>, settled: bool| {
+        let mut asked = false;
+        let answer = memo_read_with(
+            &path,
+            now,
+            Some(&listed(head, updated)),
+            |_| holds.clone(),
+            || {
+                asked = true;
+                Some((ready(7, head), settled))
+            },
+        );
+        assert_eq!(answer, Some(ready(7, head)));
+        asked
+    };
+    let clear = || Some(Holds::default());
+    assert!(reads(at, "a", "t1", clear(), false));
+    assert!(reads(at, "a", "t1", clear(), true), "unsettled is not kept");
+    assert!(!reads(at + 1, "a", "t1", clear(), true), "a restart");
+    assert!(reads(at, "b", "t1", clear(), true), "a new head");
+    assert!(reads(at, "b", "t2", clear(), true), "a changed PR");
+    assert!(reads(at, "b", "t2", Some(freeze("f1")), true), "a freeze");
+    assert!(!reads(at, "b", "t2", Some(freeze("f1")), true));
+    assert!(reads(at, "b", "t2", clear(), true), "the freeze is lifted");
+    assert!(reads(at, "b", "t2", None, true), "a hold nobody could read");
+    assert!(reads(at, "b", "t2", clear(), true), "and it saved nothing");
+    assert!(reads(at + MEMO_MAX_MS, "b", "t2", clear(), true), "an hour");
+    std::fs::write(&path, "{\"head\": \"b\", \"upd").unwrap();
+    assert!(reads(at, "b", "t2", clear(), true), "a damaged file");
+    assert!(path.exists());
+    sends(home, at, &HashSet::new(), &[]);
+    assert!(!path.exists(), "a closed PR drops its saved read");
 }
 
 /// A PR whose body names a merge hold leaves the open set the way a draft
@@ -537,5 +617,97 @@ fn a_comment_order_holds_the_alarm_until_its_row_releases() {
     assert!(
         mails.borrow().len() == 1 && *phones.borrow() == 1,
         "the re-held PR adds no alarm of its own"
+    );
+}
+
+fn team(scope: &str, holder_session: &str) -> crate::territory::Team {
+    crate::territory::Team {
+        scope: scope.to_string(),
+        level: 0,
+        holder: "lead".to_string(),
+        holder_session: Some(holder_session.to_string()),
+    }
+}
+
+fn worker_row(
+    name: &str,
+    node: Option<&str>,
+    sid: &str,
+    status: crate::AgentStatus,
+) -> crate::state::RegistryEntry {
+    crate::state::RegistryEntry {
+        name: name.to_string(),
+        node: node.map(str::to_string),
+        harness_session_id: Some(sid.to_string()),
+        status,
+        ..Default::default()
+    }
+}
+
+/// `route_recipients` (a covering lead, no lead with an owner, no lead
+/// with no owner) and the pure `pr_owner_from_entries` core underneath it
+/// (a live owner, no live row, an ambiguous carrier, no carrier), one test
+/// per the scope table's net-new cap on this file's area.
+#[test]
+fn route_recipients_and_the_pr_owner_lookup_cover_their_cases() {
+    let teams = [team("fno", "lead-sid")];
+    assert_eq!(
+        route_recipients(&teams, Some("fno"), || {
+            panic!("a covering lead never needs the PR owner")
+        }),
+        vec!["lead-sid".to_string()],
+        "a covering lead wins and never spends the owner lookup"
+    );
+    assert_eq!(
+        route_recipients(&[], Some("fno"), || Some("owner-sid".to_string())),
+        vec!["owner-sid".to_string()],
+        "no covering lead falls back to the PR owner"
+    );
+    assert!(
+        route_recipients(&[], Some("fno"), || None).is_empty(),
+        "no lead and no owner mails nobody"
+    );
+
+    let carrier =
+        |id: &str| json!({"id": id, "pr_number": 7, "pr_url": "https://github.com/o/r/pull/7"});
+    let registry = crate::state::Registry {
+        entries: vec![
+            worker_row("w1", Some("x-aaaa"), "owner-sid", crate::AgentStatus::Live),
+            worker_row("w2", Some("x-bbbb"), "other-sid", crate::AgentStatus::Live),
+        ],
+        ..Default::default()
+    };
+    assert_eq!(
+        pr_owner_from_entries(&[carrier("x-aaaa")], &registry, "o/r", 7),
+        Some("owner-sid".to_string()),
+        "the live row bound to the PR's own node is the owner"
+    );
+
+    let exited_registry = crate::state::Registry {
+        entries: vec![worker_row(
+            "w1",
+            Some("x-aaaa"),
+            "owner-sid",
+            crate::AgentStatus::Exited,
+        )],
+        ..Default::default()
+    };
+    assert_eq!(
+        pr_owner_from_entries(&[carrier("x-aaaa")], &exited_registry, "o/r", 7),
+        None,
+        "no live row on the node is no owner"
+    );
+
+    let ambiguous = [carrier("x-aaaa"), carrier("x-bbbb")];
+    assert_eq!(
+        pr_owner_from_entries(&ambiguous, &registry, "o/r", 7),
+        None,
+        "an ambiguous carrier never routes"
+    );
+
+    assert_eq!(
+        pr_owner_from_entries(&[], &crate::state::Registry::default(), "o/r", 7),
+        None,
+        "no carrier is no owner"
     );
 }

@@ -170,6 +170,28 @@ pub(crate) fn resolve<T>(cwd: &Path, extract: impl Fn(&toml::Table) -> Option<T>
     None
 }
 
+/// `resolve`, but for a merge-deciding review leaf: `cwd`'s own
+/// `.fno/config.toml` is skipped, never consulted, even when it sets `key`,
+/// through [`main_checkout_candidates`] below (which also honors a pinned
+/// `$FNO_CONFIG` as the sole candidate, and prints the ignored-leaf line).
+/// Only the main checkout (`crate::paths::main_checkout_config_path`, the
+/// same path `resolve_review_inputs` reads these leaves from) and the
+/// global file count.
+pub(crate) fn resolve_main_checkout_only<T>(
+    cwd: &Path,
+    key: &str,
+    extract: impl Fn(&toml::Table) -> Option<T>,
+) -> Option<T> {
+    for path in main_checkout_candidates(cwd, key, &extract) {
+        if let Some(table) = parsed_config(&path) {
+            if let Some(v) = extract(&table) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
 static PARSED_CONFIGS: crate::stamp_cache::StampCache<Option<std::sync::Arc<toml::Table>>> =
     crate::stamp_cache::StampCache::new();
 
@@ -203,13 +225,36 @@ pub(crate) fn config_lookup(cwd: &Path, keys: &[&str]) -> Option<toml::Value> {
 /// Read one key path from the global config only, when an action requires a
 /// global-scope value rather than the normal project-to-global fallback.
 pub(crate) fn config_lookup_global(keys: &[&str]) -> Option<toml::Value> {
-    let content = std::fs::read_to_string(global_config_path()?).ok()?;
-    let table = parse_config(&content)?;
+    let table = parsed_config(&global_config_path()?)?;
     let mut cur = table.get(*keys.first()?)?;
     for key in &keys[1..] {
         cur = cur.get(key)?;
     }
     Some(cur.clone())
+}
+
+/// The checkouts that `work.workspaces` in the person's own config names. fno's
+/// git starts take them as given, so nothing that a worker can write is a source
+/// for this: not a project's config, the session registry, a node or a manifest.
+pub fn projects() -> Vec<PathBuf> {
+    #[derive(serde::Deserialize)]
+    struct Workspace {
+        #[serde(default)]
+        projects: Vec<Project>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Project {
+        path: Option<PathBuf>,
+    }
+    let workspaces = config_lookup_global(&["work", "workspaces"]);
+    let workspaces = workspaces.and_then(|value| value.try_into().ok());
+    let workspaces: std::collections::BTreeMap<String, Workspace> = workspaces.unwrap_or_default();
+    let projects = workspaces.into_values().flat_map(|ws| ws.projects);
+    projects
+        .filter_map(|project| project.path)
+        .map(|path| crate::github_app::expand_tilde(&path))
+        .filter(|path| path.is_absolute())
+        .collect()
 }
 
 /// The guardrail preset for `cwd`: `FNO_GUARD_PRESET` wins over the
@@ -1306,12 +1351,88 @@ pub fn auto_merge_enabled(cwd: &Path) -> bool {
 }
 
 fn merge_disposition(cwd: &Path) -> crate::autonomy_policy::Disposition {
-    crate::autonomy_policy::resolve(cwd).disposition(crate::autonomy_policy::Action::Merge)
+    crate::autonomy_policy::resolve_for_merge(cwd)
+        .disposition(crate::autonomy_policy::Action::Merge)
+}
+
+/// The main-checkout-only candidates for a merge-deciding leaf: the SAME
+/// list [`config_candidates`] resolves - `$FNO_CONFIG` sole when set,
+/// honoring `FNO_NO_CANONICAL_CONFIG` and the search ceiling, the same
+/// dead-worktree anchor fallback - with the worktree's own
+/// `<cwd>/.fno/config.toml` dropped, UNLESS no real main checkout resolves
+/// (no git root, or the canonical tier is suppressed): then cwd's own file
+/// IS the main checkout, the same fallback
+/// [`crate::paths::main_checkout_config_path`] documents, and it stays.
+///
+/// A pinned `$FNO_CONFIG` is never touched: `config_candidates` already
+/// makes it the sole candidate, and every caller below used to build its
+/// OWN list from `main_checkout_config_path` first, ahead of the pin - a
+/// real defect `resolve_main_checkout_only`, `resolve_for_merge`,
+/// `cross_model_enabled` and `configured_carry_interdiff` all carried,
+/// found in review of #1786. This is now the one place that comparison
+/// runs, so a second copy cannot drift from it again.
+///
+/// Prints the once-per-process ignored-key line when cwd's own file sets
+/// `key` but a real main checkout exists and decides instead.
+pub(crate) fn main_checkout_candidates<T>(
+    cwd: &Path,
+    key: &str,
+    extract: impl Fn(&toml::Table) -> Option<T>,
+) -> Vec<PathBuf> {
+    let full = config_candidates(cwd);
+    if non_empty_env("FNO_CONFIG").is_some() {
+        return full;
+    }
+    let main_checkout = crate::paths::main_checkout_config_path(cwd);
+    let cwd_local_path = cwd.join(".fno/config.toml");
+    if crate::paths::resolve_loose(&main_checkout) == crate::paths::resolve_loose(&cwd_local_path) {
+        return full;
+    }
+    let mut dropped = None;
+    let candidates: Vec<PathBuf> = full
+        .into_iter()
+        .filter(|p| {
+            let keep =
+                crate::paths::resolve_loose(p) != crate::paths::resolve_loose(&cwd_local_path);
+            if !keep {
+                dropped = Some(p.clone());
+            }
+            keep
+        })
+        .collect();
+    if let Some(removed) = dropped {
+        if let Some(table) = parsed_config(&removed) {
+            if extract(&table).is_some() {
+                crate::paths::warn_main_checkout_only_once(key, &removed, &main_checkout);
+            }
+        }
+    }
+    candidates
+}
+
+/// `auto_merge.enabled`'s raw leaf in one candidate table: `Ok(None)` when
+/// the candidate carries no opinion (keep climbing), `Err(())` when it names
+/// an `auto_merge` key that is not a table (a veto, not an absence), the
+/// ONE place both `auto_merge_configured` and its ignored-leaf warning read
+/// this key, so the two cannot read it differently.
+fn auto_merge_enabled_leaf(table: &toml::Table) -> Result<Option<&toml::Value>, ()> {
+    let Some(raw) = table.get("auto_merge") else {
+        return Ok(None);
+    };
+    let Some(block) = raw.as_table() else {
+        return Err(());
+    };
+    Ok(block.get("enabled"))
 }
 
 /// The standing `auto_merge.enabled` value; `None` when no config sets it.
+/// Main-checkout-only, like the posture floor below: a worktree's own file
+/// may never move this, stricter or not.
 fn auto_merge_configured(cwd: &Path) -> Option<bool> {
-    for path in config_candidates(cwd) {
+    let candidates = main_checkout_candidates(cwd, "auto_merge.enabled", |t| {
+        auto_merge_enabled_leaf(t).ok().flatten().cloned()
+    });
+    for path in candidates {
         let content = match std::fs::read_to_string(&path) {
             Ok(content) => content,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -1320,16 +1441,11 @@ fn auto_merge_configured(cwd: &Path) -> Option<bool> {
         let Some(table) = parse_config(&content) else {
             return Some(false);
         };
-        let Some(auto_merge) = table.get("auto_merge") else {
-            continue;
-        };
-        let Some(auto_merge) = auto_merge.as_table() else {
-            return Some(false);
-        };
-        let Some(enabled) = auto_merge.get("enabled") else {
-            continue;
-        };
-        return Some(affirmative(enabled));
+        match auto_merge_enabled_leaf(&table) {
+            Err(()) => return Some(false),
+            Ok(None) => continue,
+            Ok(Some(enabled)) => return Some(affirmative(enabled)),
+        }
     }
     None
 }
@@ -1350,9 +1466,31 @@ pub fn auto_merge_grant_dispatches(cwd: &Path) -> bool {
     crate::autonomy_policy::merge_value(merge_disposition(cwd), auto_merge_grant_configured(cwd))
 }
 
-/// The standing dispatch grant; `None` when no config sets it.
+/// `auto_merge.grant`'s raw leaf in one candidate table, the ONE place both
+/// `auto_merge_grant_configured` and its ignored-leaf warning read this key.
+fn auto_merge_grant_leaf(table: &toml::Table) -> Option<&toml::Value> {
+    table.get("auto_merge")?.as_table()?.get("grant")
+}
+
+/// The legacy `[dispatch] auto_merge` leaf, same sharing reason as
+/// `auto_merge_grant_leaf` above.
+fn legacy_dispatch_auto_merge_leaf(table: &toml::Table) -> Option<&toml::Value> {
+    table.get("dispatch")?.as_table()?.get("auto_merge")
+}
+
+/// The standing dispatch grant; `None` when no config sets it. Main-checkout-
+/// only, same as `auto_merge_configured` above: a worktree's own file may
+/// never move this, in either its canonical or legacy spelling.
 fn auto_merge_grant_configured(cwd: &Path) -> Option<bool> {
-    for path in config_candidates(cwd) {
+    let candidates = main_checkout_candidates(cwd, "auto_merge.grant", |t| {
+        auto_merge_grant_leaf(t).cloned()
+    });
+    // Same candidates either way; this second call's return is unused, kept
+    // only for its ignored-leaf warning on the legacy spelling.
+    let _ = main_checkout_candidates(cwd, "dispatch.auto_merge", |t| {
+        legacy_dispatch_auto_merge_leaf(t).cloned()
+    });
+    for path in candidates {
         let content = match std::fs::read_to_string(&path) {
             Ok(content) => content,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -1361,18 +1499,10 @@ fn auto_merge_grant_configured(cwd: &Path) -> Option<bool> {
         let Some(table) = parse_config(&content) else {
             return Some(false);
         };
-        if let Some(grant) = table
-            .get("auto_merge")
-            .and_then(|am| am.as_table())
-            .and_then(|am| am.get("grant"))
-        {
+        if let Some(grant) = auto_merge_grant_leaf(&table) {
             return Some(grant.as_str().map(str::trim) == Some("dispatch"));
         }
-        if let Some(flag) = table
-            .get("dispatch")
-            .and_then(|d| d.as_table())
-            .and_then(|d| d.get("auto_merge"))
-        {
+        if let Some(flag) = legacy_dispatch_auto_merge_leaf(&table) {
             return Some(flag.as_bool() == Some(true));
         }
     }
@@ -1426,7 +1556,8 @@ final-head code review. {FLOOR_REMEDY}"
     };
 
     // Explicit leaf wins, mirroring `resolve_review_posture`'s first arm.
-    let explicit_posture: Option<String> = resolve(cwd, |t| {
+    // Main-checkout-only: a worktree's own file may never move this floor.
+    let explicit_posture: Option<String> = resolve_main_checkout_only(cwd, "review.posture", |t| {
         t.get("review")?
             .as_table()?
             .get("posture")
@@ -1443,15 +1574,16 @@ final-head code review. {FLOOR_REMEDY}"
         return None;
     }
 
-    let self_review_required: Option<bool> = resolve(cwd, |t| {
-        t.get("review")?
-            .as_table()?
-            .get("self_review_required")
-            .and_then(|v| v.as_bool())
-    });
+    let self_review_required: Option<bool> =
+        resolve_main_checkout_only(cwd, "review.self_review_required", |t| {
+            t.get("review")?
+                .as_table()?
+                .get("self_review_required")
+                .and_then(|v| v.as_bool())
+        });
     let floor_off = self_review_required == Some(false);
 
-    let github_named: Option<bool> = resolve(cwd, |t| {
+    let github_named: Option<bool> = resolve_main_checkout_only(cwd, "review.github_apps", |t| {
         t.get("review")?
             .as_table()?
             .get("github_apps")
@@ -1461,7 +1593,7 @@ final-head code review. {FLOOR_REMEDY}"
     let github = github_named.unwrap_or(false);
     let declared_none = github_named == Some(false);
 
-    let peers: Option<bool> = resolve(cwd, |t| {
+    let peers: Option<bool> = resolve_main_checkout_only(cwd, "review.peers", |t| {
         t.get("review")?
             .as_table()?
             .get("peers")
@@ -1524,7 +1656,8 @@ const BUILTIN_DOCS_TREE_PAINT_PATHS: &[&str] = &["fno-sh-docs/**"];
 /// built-in paint list, so every machine reads the same list for footnote's
 /// own PRs and a local config cannot change what holds. Any other project
 /// reads its configured list, where an explicit empty list disarms the gate,
-/// and stays disarmed until it names its paint surface here.
+/// and stays disarmed until it names its paint surface here. The configured
+/// list is main-checkout-only: a worktree's own file may never move it.
 pub fn visual_paint_paths(cwd: &Path) -> Vec<String> {
     let root = crate::paths::canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
     if root.join(BUILTIN_VISUAL_PAINT_ANCHOR).is_dir() {
@@ -1533,7 +1666,7 @@ pub fn visual_paint_paths(cwd: &Path) -> Vec<String> {
             .map(|p| (*p).to_string())
             .collect();
     }
-    let configured = resolve(cwd, |t| {
+    let configured = resolve_main_checkout_only(cwd, "merge.visual_paint_paths", |t| {
         t.get("merge")?
             .as_table()?
             .get("visual_paint_paths")
@@ -1565,9 +1698,11 @@ pub fn visual_paint_paths(cwd: &Path) -> Vec<String> {
 /// Finalize reads this list only to decide whether it may arm GitHub's native
 /// auto-merge. Missing or malformed configuration resolves to an empty list;
 /// an explicit empty list remains a real project-level override and masks any
-/// lower-precedence global list.
+/// lower-precedence global list. Main-checkout-only, like the posture floor
+/// above: a worktree's own file may never move this.
 pub fn review_optional_apps(cwd: &Path) -> Vec<String> {
-    resolve(cwd, table_review_optional_apps).unwrap_or_default()
+    resolve_main_checkout_only(cwd, "review.optional_apps", table_review_optional_apps)
+        .unwrap_or_default()
 }
 
 /// The `config.auto_merge.*` block, the knobs that shape the `gh pr merge`
@@ -1604,8 +1739,10 @@ pub fn auto_merge_strategy(cwd: &Path) -> String {
 /// The healer (`fno-agent pr-heal --all --apply`) is the actor that runs the
 /// stale remedy (`fno do pr push` on a conflicting PR or the merge-slot
 /// holder), so arming the check no longer holds a merge no one unblocks.
+/// Main-checkout-only: this decides whether a merge runs, so a worktree's own
+/// file may never move it.
 pub fn auto_merge_require_fresh_ci(cwd: &Path) -> bool {
-    resolve(cwd, |t| {
+    resolve_main_checkout_only(cwd, "auto_merge.require_fresh_ci", |t| {
         t.get("auto_merge")?
             .as_table()?
             .get("require_fresh_ci")?
@@ -1617,9 +1754,9 @@ pub fn auto_merge_require_fresh_ci(cwd: &Path) -> bool {
 /// Resolve `[auto_merge] require_checks_pass` (default ON). The native merge
 /// flow gates its flake-recovery probe on this switch; a malformed or absent
 /// value falls back to the safe default so a config typo cannot merge on a
-/// red run.
+/// red run. Main-checkout-only, same reason as `require_fresh_ci` above.
 pub fn auto_merge_require_checks_pass(cwd: &Path) -> bool {
-    resolve(cwd, |t| {
+    resolve_main_checkout_only(cwd, "auto_merge.require_checks_pass", |t| {
         t.get("auto_merge")?
             .as_table()?
             .get("require_checks_pass")?
@@ -1632,8 +1769,9 @@ pub fn auto_merge_require_checks_pass(cwd: &Path) -> bool {
 /// legal value is `verify_only`, which the verify command's remediation arm
 /// refuses on; anything else coerces to `attempt`, exactly the Python
 /// validator's stance - a config error never grants a merge attempt.
+/// Main-checkout-only, same reason as `require_fresh_ci` above.
 pub fn auto_merge_remediation(cwd: &Path) -> String {
-    resolve(cwd, |t| {
+    resolve_main_checkout_only(cwd, "auto_merge.remediation", |t| {
         t.get("auto_merge")?
             .as_table()?
             .get("remediation")?

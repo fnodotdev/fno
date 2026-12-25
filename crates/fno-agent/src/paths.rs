@@ -427,7 +427,7 @@ impl AgentsHome {
 
     /// Directory of per-session keep marks (one JSON file per harness
     /// session id, written temp-plus-rename). The user sets and clears the
-    /// mark with `fno agent reap --keep` / `--unkeep`; every reaper reads
+    /// mark with `fno agent registry reap --keep` / `--unkeep`; every reaper reads
     /// it as a named keep reason. `keep_mark.rs` owns the format.
     pub fn keep_dir(&self) -> PathBuf {
         self.root.join("keep")
@@ -459,6 +459,16 @@ impl AgentsHome {
         self.root.join("daemon.hold")
     }
 
+    /// Held by a `restart` for as long as it runs.
+    pub fn restart_lock(&self) -> PathBuf {
+        self.root.join("restart.lock")
+    }
+
+    /// The line an unattended restart leaves until a restart succeeds.
+    pub fn restart_note(&self) -> PathBuf {
+        self.root.join("restart.note")
+    }
+
     pub fn supervisor_sock(&self) -> PathBuf {
         self.root.join("supervisor.sock")
     }
@@ -473,6 +483,16 @@ impl AgentsHome {
     /// public half.
     pub fn remote_daemon_key(&self) -> PathBuf {
         self.remote_dir().join("daemon.key")
+    }
+
+    /// The remote audit trail (0600): pairings, revokes, session opens and
+    /// refusals of the door and the gateway.
+    pub fn remote_audit_jsonl(&self) -> PathBuf {
+        self.remote_dir().join("audit.jsonl")
+    }
+
+    pub fn remote_ledger_json(&self) -> PathBuf {
+        self.remote_dir().join("acts.json")
     }
 
     /// Paired devices and open pairing offers (0600).
@@ -744,6 +764,47 @@ impl Drop for InflightMarker {
     }
 }
 
+/// The one file that decides a merge: every review/gate setting a worktree's
+/// own `.fno/config.toml` may not move, stricter or not. `resolve_review_inputs`
+/// and the agents_config merge-floor readers both resolve the main-checkout
+/// leaves through this path, so a worktree's file cannot supply either of
+/// them a different answer. Falls back to `cwd` itself when no main checkout
+/// can be found (an unparented folder keeps today's one-file behavior).
+pub fn main_checkout_config_path(cwd: &Path) -> PathBuf {
+    canonical_repo_root(cwd)
+        .unwrap_or_else(|| cwd.to_path_buf())
+        .join(".fno/config.toml")
+}
+
+/// Whether `key` has not been named this process yet: true the first time
+/// for a given key, false on every later call for it. The dedup contract
+/// `warn_main_checkout_only_once` prints against, split out so it is
+/// assertable without capturing stderr.
+pub fn warn_main_checkout_only_seen(key: &str) -> bool {
+    fn seen() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+        static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+            std::sync::OnceLock::new();
+        SEEN.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+    }
+    let mut seen = seen().lock().unwrap_or_else(|e| e.into_inner());
+    seen.insert(key.to_string())
+}
+
+/// Print, once per process per key, that a worktree's own `.fno/config.toml`
+/// set a main-checkout-only key and it was not used. Dedup is process-wide
+/// (not per-caller): `resolve_review_inputs` and the agents_config
+/// merge-floor readers can both notice the same ignored key in one process,
+/// and the operator needs the line once, not once per reader.
+pub fn warn_main_checkout_only_once(key: &str, ignored_file: &Path, counts_file: &Path) {
+    if warn_main_checkout_only_seen(key) {
+        eprintln!(
+            "fno: {key} set in {} is ignored; the main checkout's {} decides it",
+            ignored_file.display(),
+            counts_file.display()
+        );
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn canonical_root_cache_reset() {
     let (state, _) = canonical_root_cache();
@@ -761,9 +822,10 @@ static CANONICAL_ROOT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(()
 /// What the filesystem alone says about the repo around a cwd.
 enum RepoProbe {
     /// Something git may read differently (env redirect, malformed marker,
-    /// relative or missing cwd): ask git.
+    /// relative or unreadable cwd): ask git.
     Unsure,
-    /// No ancestor carries a `.git`: git would find no work tree either.
+    /// No ancestor carries a `.git`, or the cwd is gone: git would find no
+    /// work tree either.
     NoRepo,
     /// The nearest ancestor with a valid `.git`, and that marker's shape.
     Found(PathBuf, DotGit),
@@ -807,8 +869,17 @@ fn git_discovery_redirected() -> bool {
 /// saturated the per-user process table. Git stops at a filesystem boundary by
 /// default; so does this walk, handing the question back to git there.
 fn probe_repo(cwd: &Path) -> RepoProbe {
-    if !cwd.is_absolute() || !cwd.is_dir() {
+    // Git reads an empty `-C` as the current folder. A relative path needs no
+    // git: the real path below is what git would climb.
+    if cwd.as_os_str().is_empty() {
         return RepoProbe::Unsure;
+    }
+    match std::fs::metadata(cwd) {
+        Ok(meta) if meta.is_dir() => {}
+        // `git -C` fails on a folder that is gone. A claim or a cargo job can
+        // name a removed worktree for days, and each read forked git twice.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return RepoProbe::NoRepo,
+        _ => return RepoProbe::Unsure,
     }
     // Real path first: a symlinked cwd must climb its target's ancestors, not
     // the link's, or a repo above the target reads as no repo at all.
@@ -873,6 +944,75 @@ fn canonical_root_of(probe: RepoProbe) -> Option<Option<PathBuf>> {
     }
 }
 
+/// The origin url as the repo's own config file spells it, read with no git
+/// process. `None` sends the caller to its git read, and that covers every
+/// layout where git could answer differently: a moved discovery or config, an
+/// include, an `insteadOf` rewrite, worktree config, a second url, or a value
+/// that needs unquoting. A system config in an unusual place is not seen.
+pub(crate) fn configured_origin_url(cwd: &Path) -> Option<String> {
+    if std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("GIT_CONFIG")) {
+        return None;
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let xdg = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(|| home.join(".config"), PathBuf::from);
+    origin_url_from_files(
+        &canonical_root_from_markers(cwd)??,
+        &[
+            home.join(".gitconfig"),
+            xdg.join("git/config"),
+            PathBuf::from("/etc/gitconfig"),
+            PathBuf::from("/usr/local/etc/gitconfig"),
+            PathBuf::from("/opt/homebrew/etc/gitconfig"),
+        ],
+    )
+}
+
+/// `shared` are the config files every repo reads: one that rewrites urls or
+/// includes another file leaves the answer to git.
+fn origin_url_from_files(root: &Path, shared: &[PathBuf]) -> Option<String> {
+    let url = sole_origin_url(&std::fs::read_to_string(root.join(".git/config")).ok()?)?;
+    let plain = |file: &PathBuf| match std::fs::read_to_string(file) {
+        Ok(text) => {
+            let text = text.to_lowercase();
+            !text.contains("insteadof") && !text.contains("[include")
+        }
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    shared.iter().all(plain).then_some(url)
+}
+
+fn sole_origin_url(config: &str) -> Option<String> {
+    let mut in_origin = false;
+    let mut url: Option<&str> = None;
+    for line in config.lines().map(str::trim) {
+        let lower = line.to_ascii_lowercase();
+        if line.starts_with('[') {
+            in_origin = line == "[remote \"origin\"]";
+            let odd_origin = !in_origin && lower.starts_with("[remote") && lower.contains("origin");
+            if odd_origin || lower.starts_with("[include") || lower.starts_with("[url") {
+                return None;
+            }
+            continue;
+        }
+        if line.ends_with('\\') || lower.starts_with("worktreeconfig") {
+            return None;
+        }
+        let Some((key, value)) = line.split_once('=').filter(|_| in_origin) else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("url") {
+            let value = value.trim();
+            if url.is_some() || value.is_empty() || value.contains(['"', '\\', '#', ';']) {
+                return None;
+            }
+            url = Some(value);
+        }
+    }
+    url.map(str::to_string)
+}
+
 /// The work tree root containing `cwd`, `None` outside any work tree. Markers
 /// first; git only when they cannot settle it.
 pub fn worktree_toplevel(cwd: &Path) -> Option<PathBuf> {
@@ -883,9 +1023,7 @@ pub fn worktree_toplevel(cwd: &Path) -> Option<PathBuf> {
             RepoProbe::Unsure => {}
         }
     }
-    std::process::Command::new("git")
-        .arg("-C")
-        .arg(cwd)
+    fno_proto::git::git_at(cwd)
         .args(["rev-parse", "--show-toplevel"])
         .output_bounded(LOCAL_SECS)
         .ok()
@@ -901,10 +1039,8 @@ fn canonical_repo_root_uncached(cwd: &Path) -> Option<PathBuf> {
     if let Some(answer) = canonical_root_from_markers(cwd) {
         return answer;
     }
-    let mut cmd = std::process::Command::new("git");
-    cmd.arg("-C")
-        .arg(cwd)
-        .args(["worktree", "list", "--porcelain"]);
+    let mut cmd = fno_proto::git::git_at(cwd);
+    cmd.args(["worktree", "list", "--porcelain"]);
     let out = crate::bounded_cmd::output_with_timeout(cmd, 30)?;
     if !out.status.success() {
         return None;
@@ -1157,6 +1293,22 @@ fn space_dir_from_root(root: PathBuf, cwd: &Path) -> Option<PathBuf> {
     Some(root.join(space_slug(&space_root_for(cwd))))
 }
 
+/// The checkout `fno update` builds from, reused from one update to the
+/// next. The root is the updater's own chain, which reads no config.
+pub fn last_green_dir() -> PathBuf {
+    std::env::var_os("FNO_STATE_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dirs_home().join(".fno"))
+        .join("install")
+        .join("last-green")
+}
+
+/// Do two paths name one place, symlinks resolved?
+pub(crate) fn same_place(a: &Path, b: &Path) -> bool {
+    resolve_loose(a) == resolve_loose(b)
+}
+
 /// The per-worktree slice: `<space>/worktrees/<name>/` from a linked
 /// worktree, the space root itself from canonical. Session-keyed state
 /// (target-state.md, run-log.jsonl) resolves here; mirrors Python
@@ -1170,6 +1322,40 @@ pub fn worktree_space_dir(cwd: &Path) -> PathBuf {
                 .unwrap_or_default(),
         ),
         _ => space_dir(cwd),
+    }
+}
+
+/// The space folders of one repository's linked checkouts, for a caller that
+/// walks them all: the config and the repository are resolved once, not once
+/// per checkout.
+pub(crate) struct LinkedSpaces {
+    admin: PathBuf,
+    spaces: PathBuf,
+}
+
+impl LinkedSpaces {
+    /// None when git discovery is redirected or `cwd` is in no repository.
+    pub(crate) fn of(cwd: &Path) -> Option<Self> {
+        if git_discovery_redirected() {
+            return None;
+        }
+        let root = canonical_repo_root(cwd)?;
+        Some(Self {
+            admin: root.join(".git").join("worktrees"),
+            spaces: space_dir(&root).join("worktrees"),
+        })
+    }
+
+    /// The answer of [`worktree_space_dir`] for `checkout`, or None when its
+    /// `.git` file does not name this repository and that has to answer.
+    pub(crate) fn dir(&self, checkout: &Path) -> Option<PathBuf> {
+        let dot_git = std::fs::read_to_string(checkout.join(".git")).ok()?;
+        let admin = Path::new(dot_git.lines().next()?.strip_prefix("gitdir:")?.trim());
+        if admin.parent()? != self.admin || !admin.join("commondir").is_file() {
+            return None;
+        }
+        let checkout = std::fs::canonicalize(checkout).ok()?;
+        Some(self.spaces.join(checkout.file_name()?))
     }
 }
 
@@ -1218,6 +1404,28 @@ pub fn events_path(cwd: &Path) -> PathBuf {
         &path,
     );
     path
+}
+
+/// The project event journal of the repository that holds `root`: the space
+/// journal, under the state root a sandboxed worker holds. Every linked
+/// worktree of a repo answers the same file, so a row outlives its worktree.
+/// A process with no declared state root has no space and keeps
+/// [`checkout_journal`].
+pub fn project_journal(root: &Path) -> PathBuf {
+    match space_dir_opt(root) {
+        Some(space) => space.join("events.jsonl"),
+        None => checkout_journal(root),
+    }
+}
+
+/// Where project rows landed before they moved to the space: the main
+/// checkout's own `.fno`. Read for history; new rows go to
+/// [`project_journal`].
+pub fn checkout_journal(root: &Path) -> PathBuf {
+    canonical_repo_root(root)
+        .unwrap_or_else(|| root.to_path_buf())
+        .join(".fno")
+        .join("events.jsonl")
 }
 
 /// One-shot lazy migration of a legacy `<repo>/.fno/<rel>` file onto the

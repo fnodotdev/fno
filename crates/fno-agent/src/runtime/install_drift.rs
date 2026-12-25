@@ -336,8 +336,7 @@ fn source_root(cwd: &Path, cache: Option<String>) -> Option<PathBuf> {
 
 /// One bounded git probe at the checkout root.
 fn git_out(root: &Path, args: &[&str]) -> Option<std::process::Output> {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(root);
+    let mut cmd = fno_proto::git::git_at(root);
     for arg in args {
         cmd.arg(arg);
     }
@@ -421,7 +420,7 @@ pub(crate) fn beat_line(drift: &Drift) -> String {
     match drift.status.as_deref() {
         Some("fresh") => "install: fresh".to_string(),
         Some("stale") => format!(
-            "install: STALE - lacks {} merged crates/ commit(s); remedy: fno doctor update",
+            "install: STALE - lacks {} merged crates/ commit(s); remedy: fno update",
             drift
                 .behind_n
                 .map(|n| n.to_string())
@@ -454,7 +453,7 @@ pub(crate) fn attention_line(drift: &Drift) -> Option<String> {
         Some("stale") => {}
         Some("diverged") if drift.behind_n.is_some_and(|n| n > 0) => {
             return Some(format!(
-                "deployed fno-agent is diverged and lacks {} merged crates/ commit(s) (binary {} is not an ancestor of source {}); hooks and gates run pre-HEAD bytes; remedy: fno doctor update",
+                "deployed fno-agent is diverged and lacks {} merged crates/ commit(s) (binary {} is not an ancestor of source {}); hooks and gates run pre-HEAD bytes; remedy: fno update",
                 count(drift.behind_n),
                 short8(drift.binary_rev.as_deref()),
                 short8(drift.source_rev.as_deref())
@@ -463,7 +462,7 @@ pub(crate) fn attention_line(drift: &Drift) -> Option<String> {
         _ => return None,
     }
     Some(format!(
-        "deployed fno-agent lacks {} merged crates/ commit(s) (built {}..{}); hooks and gates run pre-HEAD bytes; remedy: fno doctor update",
+        "deployed fno-agent lacks {} merged crates/ commit(s) (built {}..{}); hooks and gates run pre-HEAD bytes; remedy: fno update",
         drift
             .behind_n
             .map(|n| n.to_string())

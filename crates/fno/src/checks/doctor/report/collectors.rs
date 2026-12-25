@@ -45,15 +45,7 @@ impl Report {
         let deployed_config_keys = deployed_config_keys();
         let source_config_keys = source_config_keys(src.as_deref());
         let components = component_convergence(src.as_deref(), &rust, &probes);
-        let component_statuses: Vec<(String, String)> = components
-            .iter()
-            .filter_map(|c| {
-                Some((
-                    c.get("component")?.as_str()?.to_string(),
-                    c.get("status")?.as_str()?.to_string(),
-                ))
-            })
-            .collect();
+        let component_statuses = component_statuses(&components);
 
         let mut head = verdict(
             source_resolved,
@@ -80,6 +72,12 @@ impl Report {
                 map.insert(k, v);
             }
             map.insert("daemon_drift".into(), daemon_drift_warning());
+            map.insert("index_lock".into(), index_lock_warning());
+            map.insert(
+                "unfinished_restart".into(),
+                json!(fno_agent::paths::AgentsHome::from_env_opt()
+                    .and_then(|home| fno_agent::restart_run::unfinished_restart(&home))),
+            );
             map.insert(
                 "mux_server_stale".into(),
                 Value::Array(probes.or_empty_vec("mux_server_stale")),
@@ -114,6 +112,10 @@ impl Report {
             );
             map.insert("launch_agents".into(), launch_agent_failures());
             map.insert("disk_free".into(), disk_free_report());
+            map.insert(
+                "build_cap".into(),
+                json!(fno_agent::cargo_build_owners::cap_warning()),
+            );
             map.insert("git_version".into(), git_version_report());
             let plugin_cache = plugin_cache_report(&probes);
             let armed_manifests = auto_merge_armed_manifests();
@@ -289,9 +291,7 @@ fn deployed_config_keys() -> Option<Vec<String>> {
 fn source_config_keys(source: Option<&Path>) -> Option<Vec<String>> {
     let source = source?;
     let output = bounded_output(
-        Command::new("git").args([
-            "-C",
-            &source.to_string_lossy(),
+        fno_proto::git::git_at(source).args([
             "show",
             "HEAD:./crates/fno/src/config/config_cli/model/fields.json",
         ]),
@@ -319,6 +319,25 @@ fn source_config_keys(source: Option<&Path>) -> Option<Vec<String>> {
 // ---------------------------------------------------------------------------
 // Advisory collectors
 // ---------------------------------------------------------------------------
+
+fn component_statuses(components: &[Value]) -> Vec<(String, String)> {
+    components
+        .iter()
+        .filter_map(|c| {
+            Some((
+                c.get("component")?.as_str()?.to_string(),
+                c.get("status")?.as_str()?.to_string(),
+            ))
+        })
+        .collect()
+}
+
+fn index_lock_warning() -> Value {
+    fno_agent::runtime::index_lock::lock_path(&canonical_repo_root())
+        .filter(|p| p.symlink_metadata().is_ok())
+        .map(|p| json!(p))
+        .unwrap_or(Value::Null)
+}
 
 fn daemon_drift_warning() -> Value {
     let Some(binary) = resolve_installed_binary() else {
@@ -698,6 +717,11 @@ pub(crate) fn project_events_path() -> PathBuf {
     space_dir().join("events.jsonl")
 }
 
+/// The agents home's journal: the daemon's rows and the mail receipts.
+pub(crate) fn agents_events_path() -> PathBuf {
+    crate::agents_view::runtime_home().join("events.jsonl")
+}
+
 /// `fno.paths.global_events_json()`: the retired root journal family's
 /// anchor and stray-hunt root, a read-only resident the writers abandoned
 /// for the routed store. It resolves without the root fence the same way
@@ -730,12 +754,8 @@ fn canonical_repo_root() -> PathBuf {
         return std::fs::canonicalize(&pin).unwrap_or(pin);
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if let Some(gitdir) = crate::git_paths::common_dir(&cwd) {
-        if let Some(parent) = gitdir.parent() {
-            if !parent.as_os_str().is_empty() {
-                return parent.to_path_buf();
-            }
-        }
+    if let Some(root) = fno_agent::runtime::index_lock::canonical_root(&cwd) {
+        return root;
     }
     cwd
 }
@@ -1243,12 +1263,7 @@ fn git_checkout_identity(path: &Path) -> Option<(PathBuf, PathBuf)> {
 
 fn git_common_dir(path: &Path) -> Option<String> {
     let out = bounded_output(
-        Command::new("git").args([
-            "-C",
-            &path.to_string_lossy(),
-            "rev-parse",
-            "--git-common-dir",
-        ]),
+        fno_proto::git::git_at(path).args(["rev-parse", "--git-common-dir"]),
         10,
     )
     .ok()?;

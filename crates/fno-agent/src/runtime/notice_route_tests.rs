@@ -31,7 +31,7 @@ fn two_sweeps_of_an_unchanged_set_send_once() {
     let mail_sends = std::cell::Cell::new(0usize);
     let resume_calls = std::cell::Cell::new(0usize);
     let mut runner: crate::burn_watch::Runner = &mut |argv: &[String], _cwd: &str| {
-        if argv.get(2).is_some_and(|step| step == "mail") {
+        if argv.get(1).is_some_and(|step| step == "mail") {
             mail_sends.set(mail_sends.get() + 1);
             let stdout = format!(
                 "{}\n{}",
@@ -164,6 +164,12 @@ fn ac10_to_ac17_readers_dedupe_and_fold_decisions() {
     );
     assert!(steady_noise("transition_rejected"));
     assert!(!steady_noise("advance_failed"));
+    // The filing door refuses a tag whose facet it does not know, so the
+    // fold's own tag has to pass that door's check.
+    assert_eq!(
+        crate::backlog::tags::check(&failure_tag("advance_failed:boom")),
+        Ok(())
+    );
 
     // AC13: three rows of one key in 24h and no filed node -> one
     // FileNode, and no action for the two-row key below the bar.
@@ -545,4 +551,126 @@ fn worktree_root_result_files_join_the_sweep() {
     let listed = vec![with_result.clone(), with_orphan.clone(), bare];
     let roots = with_worktrees(vec![root.clone()], |_| listed.clone());
     assert_eq!(roots, vec![root, with_result, with_orphan]);
+}
+
+/// Every space keeps its rows in `events.db` and has no `events.jsonl`. The
+/// fold reads those rows from each space, and an idle store is not opened.
+#[test]
+fn the_fold_reads_space_stores_that_have_no_raw_file() {
+    let root = crate::paths::DeclaredRoot::declare("notice_fold_store");
+    let now = now_epoch();
+    let stamp = |age: i64| {
+        chrono::DateTime::from_timestamp(now - age, 0)
+            .unwrap()
+            .to_rfc3339()
+    };
+    let commit = |space: &str, row: Value| {
+        let journal = root.path().join(space).join("events.jsonl");
+        crate::event_store::append_envelope(&journal, &row.to_string(), None).unwrap();
+        assert!(!journal.exists(), "the store is the only file");
+        crate::event_store::store_path(&journal)
+    };
+    let failed = |age: i64, error: &str| {
+        serde_json::json!({"ts": stamp(age), "type": "advance_failed", "source": "backlog",
+            "data": {"node_id": "x-1", "error": error}})
+    };
+    commit("a", failed(60, "boom 1"));
+    commit("a", failed(8 * NOTICE_OPEN_SECS, "older than the window"));
+    commit(
+        "b",
+        serde_json::json!({"ts": stamp(30), "type": "agent_send_failed", "source": "daemon",
+            "data": {"stage": "unknown-name", "name": "01a29e6c"}}),
+    );
+    let idle = commit("idle", failed(45, "never opened"));
+    let long_ago =
+        std::time::SystemTime::now() - std::time::Duration::from_secs(8 * NOTICE_OPEN_SECS as u64);
+    let mut wal = idle.as_os_str().to_owned();
+    wal.push("-wal");
+    for file in [idle, PathBuf::from(wal)] {
+        if file.exists() {
+            let handle = std::fs::File::options().write(true).open(&file).unwrap();
+            handle.set_modified(long_ago).unwrap();
+        }
+    }
+
+    let read: Vec<(String, String, Option<String>)> = scan_rows(now)
+        .into_iter()
+        .map(|row| (row.etype, row.error, row.node))
+        .collect();
+    let row = |etype: &str, error: &str, node: Option<&str>| {
+        (etype.to_string(), error.to_string(), node.map(String::from))
+    };
+    assert_eq!(
+        read,
+        [
+            row("advance_failed", "boom 1", Some("x-1")),
+            row("agent_send_failed", "unknown-name", None),
+        ]
+    );
+}
+
+/// Three sessions that saw one warning fold as a banner. Three sessions whose
+/// producer printed nothing share a hash too, and they never do.
+#[test]
+fn a_silent_producer_is_not_a_repeated_banner() {
+    let root = crate::paths::DeclaredRoot::declare("notice_banner_store");
+    let journal = root.path().join("a").join("events.jsonl");
+    for session in ["s-1", "s-2", "s-3"] {
+        let manifest =
+            [("loud", 103, "h-loud"), ("silent", 0, "h-empty")].map(|(id, bytes, hash)| {
+                serde_json::json!({"source_id": id, "status": "observed", "bytes": bytes,
+                    "content_hash": hash})
+            });
+        let snapshot =
+            crate::context_run::build_snapshot(session, "claude", "startup", &manifest, &[])
+                .unwrap();
+        crate::event_store::append_envelope(&journal, &snapshot.to_string(), None).unwrap();
+    }
+    let ids = ["loud", "silent"].map(String::from).into();
+    let banners = scan_banners(now_epoch() + 1, &ids);
+    assert_eq!(banners.len(), 3);
+    assert!(banners.iter().all(|row| row.error == "loud"));
+}
+
+/// One failure files one node. The scan an hour later sees the same rows, and
+/// the ledger read back from disk turns them into an encounter. With the
+/// ledger gone, the tag on the graph row still names the node.
+#[test]
+fn a_second_hourly_scan_files_no_duplicate() {
+    let root = crate::paths::DeclaredRoot::declare("notice_fold_twice");
+    let now = now_epoch();
+    let journal = root.path().join("a").join("events.jsonl");
+    for n in 0..3 {
+        let ts = chrono::DateTime::from_timestamp(now - 60 - n, 0).unwrap();
+        let row = serde_json::json!({"ts": ts.to_rfc3339(), "type": "agent_send_failed",
+            "source": "daemon", "data": {"stage": "unknown-name"}});
+        crate::event_store::append_envelope(&journal, &row.to_string(), None).unwrap();
+    }
+    let key = fold_key("agent_send_failed", "unknown-name");
+
+    let mut state = load_fold_state();
+    let first = fold_pass(&scan_rows(now), &mut state, now);
+    assert!(
+        matches!(first.as_slice(), [FoldAction::FileNode { key: filed, .. }] if *filed == key),
+        "{first:?}"
+    );
+    state.filed(&key, "x-1", now);
+    save_fold_state(&state);
+
+    let later = now + FOLD_INTERVAL_S as i64;
+    let second = fold_pass(&scan_rows(later), &mut load_fold_state(), later);
+    assert!(
+        matches!(second.as_slice(), [FoldAction::Encounter { node, .. }] if node == "x-1"),
+        "{second:?}"
+    );
+
+    let rows = [
+        serde_json::json!({"id": "x-0", "tags": ["audience:internal"]}),
+        serde_json::json!({"id": "x-1", "tags": [failure_tag(&key)]}),
+    ];
+    assert_eq!(
+        node_tagged(&rows, &failure_tag(&key)).as_deref(),
+        Some("x-1")
+    );
+    assert_eq!(node_tagged(&rows, &failure_tag("other:key")), None);
 }

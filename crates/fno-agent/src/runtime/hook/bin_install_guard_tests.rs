@@ -35,10 +35,7 @@ fn incident_command_denies() {
     denied("cp x ~/.cargo/bin/fno-agent*");
     let r = denied("cp x ~/.cargo/bin/fno");
     assert!(r.contains("FNO_AGENT_FRONT"), "names the pin door: {r}");
-    assert!(
-        r.contains("fno doctor update"),
-        "names the deploy door: {r}"
-    );
+    assert!(r.contains("fno update"), "names the deploy door: {r}");
 }
 
 #[test]

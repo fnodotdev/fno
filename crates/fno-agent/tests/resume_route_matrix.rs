@@ -352,7 +352,7 @@ fn nonterminal_rows_refuse_instead_of_relaunching_and_terminal_rows_exec() {
         );
         assert!(
             String::from_utf8_lossy(&output.stderr).contains(&format!(
-                "the {} resume form is a terminal program and this caller has no terminal; run fno agent resume {} from a terminal",
+                "the {} resume form is a terminal program and this caller has no terminal; run fno agent session resume {} from a terminal",
                 row.harness, row.command_id
             )),
             "{}: {}",
@@ -367,7 +367,7 @@ fn nonterminal_rows_refuse_instead_of_relaunching_and_terminal_rows_exec() {
     let refusal = String::from_utf8_lossy(&output.stderr);
     assert!(refusal.contains("still records a mux pane"), "{refusal}");
     assert!(refusal.contains(&format!(
-        "fno agent resume {} from a terminal",
+        "fno agent session resume {} from a terminal",
         pane_row.command_id
     )));
     assert!(!fixture.events().contains("agent_resumed"));
@@ -410,7 +410,7 @@ fn terminal_missing_binary_and_rowless_session_refusals_are_actionable() {
     assert_eq!(output.status.code(), Some(13));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains(&format!("fno agent adopt {session_id}")),
+        stderr.contains(&format!("fno agent registry adopt {session_id}")),
         "{stderr}"
     );
 
@@ -430,7 +430,7 @@ fn terminal_missing_binary_and_rowless_session_refusals_are_actionable() {
         stderr.contains("pass a full session id to resume an orphaned session"),
         "{stderr}"
     );
-    assert!(!stderr.contains("fno agent adopt"), "{stderr}");
+    assert!(!stderr.contains("fno agent registry adopt"), "{stderr}");
 }
 
 #[test]

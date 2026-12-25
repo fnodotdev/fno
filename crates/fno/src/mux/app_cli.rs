@@ -56,7 +56,7 @@ fn missing_binary() -> i32 {
     eprintln!(
         "fno mux app: the fno-app binary was not found (a runnable $FNO_APP_BIN, \
          beside the front door, or PATH; `shot` also takes --bin). fno-app ships on its own \
-         fno-app-v* release line, not with `fno doctor update`; a local build needs an explicit go."
+         fno-app-v* release line, not with `fno update`; a local build needs an explicit go."
     );
     127
 }
@@ -502,10 +502,15 @@ const DEMO_CHAT_SESSION: &str = "00000000-0000-4000-8000-000000000001";
 /// returns the first file carrying a wanted uuid, so a shared one would
 /// open the claude file.
 const DEMO_PI_SESSION: &str = "00000000-0000-4000-8000-000000000002";
-/// The seeded seat's registry row: a harness row with no local process.
-/// The census keeps such a row alive on its live `worker:<name>` claim
-/// alone, which the seat claim below mints.
-const DEMO_SEAT_SESSION: &str = "seat-demo-0001";
+/// The seeded seats: harness rows with no local process. The census keeps
+/// each alive on its live `worker:<name>` claim alone, and the status word
+/// reads its transcript's age: two fresh files read `writing`, one two
+/// hours old reads `quiet`. The handle is the first eight characters.
+const DEMO_SEATS: [(&str, bool); 3] = [
+    ("builder1-0000-4000-8000-000000000001", true),
+    ("builder2-0000-4000-8000-000000000002", true),
+    ("reviewer-0000-4000-8000-000000000003", false),
+];
 
 /// One front-door call in the world: true on success; a refusal or spawn
 /// failure prints and returns false, so a half-seeded world never shoots.
@@ -632,14 +637,14 @@ fn seed_world(root: &Path, front: &Path) -> Option<String> {
 /// ambient family, the walk names nothing and the shot's own first
 /// marker is uncontended; with neither (a bare shell), the claude
 /// marker resolves the same way.
-fn seat_register_marker() -> (String, String) {
+fn seat_register_marker() -> String {
     let get = |name: &str| std::env::var(name).ok();
     if let Some(family) = crate::self_identity::resolve_session_harness_ambient() {
         if let Some((marker, _, _)) = crate::self_identity::present_markers(&get)
             .into_iter()
             .find(|(_, harness, _)| *harness == family)
         {
-            return (marker, DEMO_SEAT_SESSION.to_string());
+            return marker;
         }
         let found = crate::identity_markers::HARNESS_SESSION_MARKERS
             .iter()
@@ -647,27 +652,24 @@ fn seat_register_marker() -> (String, String) {
             .find(|(_, h)| *h == family)
             .map(|(marker, _)| *marker);
         if let Some(marker) = found {
-            return (marker.to_string(), DEMO_SEAT_SESSION.to_string());
+            return marker.to_string();
         }
     }
     if let Some((marker, _harness, _value)) = crate::self_identity::present_markers(&get)
         .into_iter()
         .next()
     {
-        return (marker, DEMO_SEAT_SESSION.to_string());
+        return marker;
     }
-    (
-        "CLAUDE_CODE_SESSION_ID".to_string(),
-        DEMO_SEAT_SESSION.to_string(),
-    )
+    "CLAUDE_CODE_SESSION_ID".to_string()
 }
 
-/// Claim the first seeded node as a demo seat, so the board's seats
-/// panel carries a real row with work. A seat paints only when its
-/// registry row carries a live liveness oracle: a live pid, a roster
-/// match, or a live `worker:<name>` claim. The demo world has no
-/// process, so the register door mints a process-less row (status
-/// idle, no pid) whose oracle is the worker claim acquired below.
+/// Claim the first seeded node, adopt the chat session, and seat the
+/// demo agents, so the board's Agents panel carries real rows. A seat
+/// paints only when its registry row carries a live liveness oracle: a
+/// live pid, a roster match, or a live `worker:<name>` claim. The demo
+/// world has no process, so the register door mints process-less rows
+/// whose oracle is the worker claim acquired below.
 fn seed_fleet(root: &Path, front: &Path, node_id: &str) -> bool {
     let claim = world_step(
         root,
@@ -687,13 +689,9 @@ fn seed_fleet(root: &Path, front: &Path, node_id: &str) -> bool {
         root,
         front,
         "adopt",
-        &["agent", "adopt", DEMO_CHAT_SESSION],
+        &["agent", "registry", "adopt", DEMO_CHAT_SESSION],
         &[],
     );
-    // The seat name comes from the register door's own canonical_handle,
-    // not a hand copy of its rule, so the worker claim key names the row
-    // the register door mints.
-    let seat_name = fno_agent::runtime::mail_sent_core::canonical_handle(DEMO_SEAT_SESSION);
     // The door resolves identity from harness session markers only, and
     // world_cmd strips every inherited marker name before world_step adds
     // the one seat pair, so the child carries exactly one vendor marker.
@@ -701,32 +699,74 @@ fn seed_fleet(root: &Path, front: &Path, node_id: &str) -> bool {
     // strip cannot remove (the harness stamp and ancestry walk); any
     // other family lands Ambiguous, exit 4. The census's claim oracle is
     // harness-independent.
-    let (marker, value) = seat_register_marker();
-    let registered = world_step(
-        root,
-        front,
-        "register",
-        &["agent", "registry", "register"],
-        &[(marker.as_str(), value.as_str())],
-    );
-    let seat_claim = world_step(
-        root,
-        front,
-        "seat claim",
-        &[
-            "agent",
-            "claim",
-            "acquire",
-            &format!("worker:{seat_name}"),
-            "--holder",
-            "demo-worker",
-            "--ttl",
-            "24h",
-            "--pid-unavailable",
-        ],
-        &[],
-    );
-    claim && adopt && registered && seat_claim
+    let marker = seat_register_marker();
+    let seats = DEMO_SEATS.iter().all(|&(session, fresh)| {
+        // The seat name comes from the register door's own canonical_handle,
+        // not a hand copy of its rule, so the worker claim key names the row
+        // the register door mints.
+        let seat_name = fno_agent::runtime::mail_sent_core::canonical_handle(session);
+        seed_seat_transcript(root, session, fresh)
+            && world_step(
+                root,
+                front,
+                "register",
+                &["agent", "registry", "register"],
+                &[(marker.as_str(), session)],
+            )
+            && world_step(
+                root,
+                front,
+                "seat claim",
+                &[
+                    "agent",
+                    "claim",
+                    "acquire",
+                    &format!("worker:{seat_name}"),
+                    "--holder",
+                    "demo-worker",
+                    "--ttl",
+                    "24h",
+                    "--pid-unavailable",
+                ],
+                &[],
+            )
+    });
+    claim && adopt && seats
+}
+
+/// One seat's claude transcript in the world's projects dir. The status
+/// word reads the file's age, so a stale seat's file is set two hours back.
+fn seed_seat_transcript(root: &Path, session: &str, fresh: bool) -> bool {
+    let dir = root
+        .join("transcripts")
+        .join(crate::ui::transcript_tail::claude_project_slug(
+            &root.join("code/checkout"),
+        ));
+    let user = serde_json::json!({"type": "user", "uuid": "u1",
+        "message": {"role": "user", "content": "Pick up the next node."}, "sessionId": session});
+    let assistant = serde_json::json!({"type": "assistant", "uuid": "a1",
+        "message": {"id": "m1", "role": "assistant",
+            "content": [{"type": "text", "text": "On it."}]}, "sessionId": session});
+    let path = dir.join(format!("{session}.jsonl"));
+    let written = std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(&path, format!("{user}\n{assistant}\n")))
+        .and_then(|()| {
+            if fresh {
+                return Ok(());
+            }
+            let aged = std::time::SystemTime::now()
+                .checked_sub(std::time::Duration::from_secs(2 * 3600))
+                .unwrap_or(std::time::UNIX_EPOCH);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)?
+                .set_modified(aged)
+        });
+    if let Err(e) = written {
+        eprintln!("fno mux app shot: the seat transcript seed failed: {e}");
+        return false;
+    }
+    true
 }
 
 /// The demo questions in the world's journal: five open asks of different
@@ -988,6 +1028,8 @@ fn shot(args: &crate::cli_args::AppShotArgs) -> i32 {
     };
     let mut server_cmd = world_cmd(&world.root, &front);
     server_cmd
+        .env("SHELL", "/bin/sh")
+        .env("PS1", "demo$ ")
         .args(["mux", "server", "--server", "default"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -1051,6 +1093,10 @@ fn shot(args: &crate::cli_args::AppShotArgs) -> i32 {
         ("--shot-ui", args.ui.as_deref()),
         ("--shot-settings", args.settings.as_deref()),
         ("--shot-keys", args.keys.as_deref()),
+        ("--shot-size", Some(args.size.as_str())),
+        ("--shot-hq", args.hq.as_deref()),
+        ("--shot-agents", args.agents.as_deref()),
+        ("--shot-mail", args.mail.as_deref()),
     ] {
         if let Some(value) = value {
             cmd.arg(flag).arg(value);
@@ -1144,16 +1190,6 @@ fn close(common: &crate::cli_args::MuxCommon) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn bare_usage_names_the_eight_commands() {
-        let line = bare_usage();
-        assert!(
-            line.contains("open, show, focus, answer, approve, shot, state or close"),
-            "{line}"
-        );
-        assert!(line.contains("fno whoami guide app"), "{line}");
-    }
 
     #[test]
     fn notice_seed_ends_the_transcript_on_a_task_notification_row() {

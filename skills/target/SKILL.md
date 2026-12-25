@@ -28,13 +28,13 @@ When `$CODEX_THREAD_ID` is nonblank, before any routing or work, Print exactly o
 ## The spine (happy path - read this first)
 
 ```
-resolve node  →  fno do target start <node>   worktree off origin/main + claim + init prints the orienter
-              →  Step 0 (only if STALE)     orienter says boundary-reconcile: STALE -> read blocker diffs, append landed-facts sections
+resolve node  →  fno do target start <node>   worktree off origin/main + claim + init; its receipt ends with owed: and next:
+              →  Step 0 (only if STALE)     receipt says boundary-reconcile: STALE -> read blocker diffs, append landed-facts sections
               →  premises                   load fno:verify-footnotes; write a verdict per premise under ## Premises in the plan (pr create refuses without it)
               →  investigate                settle each open `- [ ]` unknown in the plan, append `chosen:` under ## Routes
               →  prior-work search          fno backlog find "<topic>" (the graph spans projects) + the sibling plans under the project's plans dir; prints matches; a read, never a gate
               →  implement                  edit the plan; atomic commits as you go
-              →  validate                    cargo fmt --check, bash scripts/ci/check-file-budget.sh, fno doctor lint style  (no local build or test pre-push; CI builds and tests - decision D3323)
+              →  validate                    cargo fmt --check, bash scripts/ci/check-file-budget.sh, fno doctor lint style  (the receipt's tests: line says where tests run)
               →  docs step                   fno do docs surface --diff-base origin/main; a non-empty list is a user-facing change, so run the docs step (references/docs-step.md) before review; the ship phase puts `Docs: fno-web#<n>` in the PR body
               →  review                      /fno:review <size> --comment on local HEAD, in this session (held; posts when the PR opens); a named config.review.reviewers entry replaces this step - run its invocation, then emit
               →  fix + re-review             only when the round raised findings; one clean round is enough
@@ -46,11 +46,11 @@ The fno skills ship together. At each moment in `references/toolbag.md` (a red t
 
 A person's own skill joins the loop as a registered reviewer: `references/own-skills.md`.
 
-When a backlog node or plan is already bound, that is the whole job. `fno do target start` prints an orientation report (node, worktree, tests, `done-when`). Read it and go. Each phase and branch below names its reference.
+When a backlog node or plan is already bound, that is the whole job. `fno do target start` prints a receipt on every start. `owed:` lists what is still open, and `next:` names one action. Do that action. `fno do target status` prints it again.
 
 **Which path you are on is a READ, not a guess** - dispatch off the node's real state (`fno backlog get <id>`), never self-classification:
 
-- **ready node** (a plan is bound and its frontmatter reads `status: ready`): you are on the spine above. The idea-first work (think, blueprint, discovery) is already done - do not re-open it or load its references. The **size profile** (S/M/L) still sets the post-build phases. M adds docs + external. L adds adversarial, browser, clean (`references/pipeline-and-philosophy.md`). Multi-wave plans continue in this session across wave boundaries. A flat single-file plan also skips `ph_write`.
+- **ready node** (a plan is bound and its frontmatter reads `status: ready`): you are on the spine above. The idea-first work (think, blueprint, discovery) is already done - do not re-open it or load its references. A typed **size profile** still sets the post-build phases (`references/pipeline-and-philosophy.md`). Multi-wave plans continue in this session. A flat single-file plan skips `ph_write`.
 - **design-rung node** (a plan is bound, frontmatter still `status: design`): take the `/blueprint`-first branch in init-state.md, then the spine.
 - **bare idea** (no plan): take the init-state.md branch for your model (D1065), then the spine.
 
@@ -62,15 +62,15 @@ When a backlog node or plan is already bound, that is the whole job. `fno do tar
 ---
 
 <HARD-GATE>
-NEVER edit ~/.fno/graph.json directly via Edit/Write tools or `jq -i`/`sed -i`.
-ALWAYS use `fno backlog` commands or call `locked_mutate_graph()` from Python.
+NEVER edit the backlog graph's files directly via Edit/Write tools or `sqlite3`/`jq -i`/`sed -i`.
+ALWAYS use `fno backlog` commands.
 Direct edits are blocked by `hooks/write-gate.sh`.
 </HARD-GATE>
 
 <HARD-GATE>
 NEVER hand-edit `.fno/target-state.md` after init via Edit/Write/Bash.
 
-The manifest is WRITE-ONCE for agent tools: `fno do target init` writes it at session start. Three native writes stay legal: the plan_path first-fill via `fno do state set --field plan_path`, the claim-handover refresh, and the child rebind. The child rebind fires on the fork receipt's remedy (`fno do target start <child>`). It lands the child claim in the parent's worktree and re-points the node lines at the child. When a `--handover-from` acquire lands for this node, the refresh drops the stale line and appends the real claim lines. Any other field write exits 5.
+The manifest is WRITE-ONCE for agent tools. `fno do target init` creates it. Four native writes follow: the plan_path first-fill via `fno do state set --field plan_path`, claim-handover refresh, child rebind, and successor rebind. The successor rebind in `fno do target start` requires this session’s claim and holds the manifest lock. The child rebind claims the forked child and re-points the node lines. A `--handover-from` acquire refreshes the claim lines. Any other field write exits 5.
 
 There are NO gate booleans, NO `current_phase`, NO `status` field, NO `quality_check_passed` or similar. Do not attempt to write them.
 </HARD-GATE>
@@ -83,7 +83,7 @@ Environment-specific traps that defy reasonable assumptions. Read these before y
 
 - **`fno doctor test`, not bare `pytest`.** `fno doctor test [paths...]` pins the worktree `PYTHONPATH`, bypasses the rtk tee wrapper, and returns the real exit code. Bare `pytest` in a worktree imports the wrong `fno` and can report a false green; `cmd | tail` masks the real `$?`.
 - **Read the RESOLVED `auto_merge_approved` from the manifest, never `fno config get auto_merge`.** Init folds config with this run's modifiers. `/target bg` injects `--no-merge` by default. The raw config tells you to merge against an explicit per-run prohibition.
-- **`git checkout -- <file>` destroys uncommitted work** and is NOT stash-recoverable. In a stale-base worktree, `git add -A` can revert an unmerged merge - stage named files, never `-A`.
+- **`git checkout -- <file>` destroys uncommitted work** and is NOT stash-recoverable.
 
 ## When another node costs you time
 
@@ -91,14 +91,14 @@ A target run that loses time to a node it does not own is exactly what the deman
 
 ## Completion: what you do
 
-When the PR is up and CI is green, emit `<promise>MISSION COMPLETE: ...</promise>`. **Promise early** (one exception: an approved auto-merge merges FIRST, see ship-and-promise.md). The external reads hold it. An unsatisfied read just blocks-and-retries naming what is missing. A premature promise never short-circuits the gate. **With nothing to do while an async check runs, arm ONE watcher and idle on a `<watching>` tag** (protocol: [How to end every turn](#how-to-end-every-turn)). Never re-read the poller and re-post the same status on a nudge. That is pure noise. **Read the manifest's resolved `auto_merge_approved` before you promise** - merge authority is config-driven, NOT bg-vs-attended, and nothing in the merge path checks attendance:
+When the PR is up and CI is green, emit `<promise>MISSION COMPLETE: ...</promise>`. **Promise early** (one exception: an approved auto-merge merges FIRST, see ship-and-promise.md). The external reads hold it. An unsatisfied read just blocks-and-retries naming what is missing. A premature promise never short-circuits the gate. **With nothing to do while an async check runs, arm ONE watcher and idle on a `<watching>` tag** (protocol: [How to end every turn](#how-to-end-every-turn)). Never re-read the poller and re-post the same status on a nudge. **Read the manifest's resolved `auto_merge_approved` before you promise** - merge authority is config-driven, NOT bg-vs-attended, and nothing in the merge path checks attendance:
 ### How to end every turn
 
 The stop hook reads your final message and makes ONE decision from it. There are exactly three clean ways to end a turn, and one to never use. The "Stop hook error: continue working" line you see is simply the hook **blocking** a turn that ended without one of the first three - it is not a failure, it is the block signal, and it never appears when you end cleanly.
 
 1. **Done** -> `<promise>MISSION COMPLETE: <what shipped></promise>`. Emit it as soon as the PR is up and CI is green (promise early). Once a promise is accepted the loop has terminated: do NOT reflexively re-emit it or re-post the same status on later conversational turns - answer what is asked and stop.
 2. **Waiting on an async check with nothing to do** (CI pending, or a bot review not yet posted) -> arm ONE **harness-tracked** watcher whose command carries a hard timeout, then end with the tag and NOTHING else. Both waits are ONE plain command polling REST at a 60s interval; NEVER `gh pr checks --watch` or a `gh pr view` loop - those spend the per-USER GraphQL quota every session on the machine shares, and a fleet of GraphQL watchers is what starves the merge guard. The plain-command shape is also the only one a worktree session's Bash isolation always admits: an inline `while`/`$(...)` watcher loop is refused there as too complex to verify, which wedges the very turn the watcher was meant to unblock:
-   - CI: background Bash `fno do pr wait <N> --until settled --expect-head HEAD --timeout 15m`. This is the sanctioned watcher, armed after the push. Every tick rides the coalescing cache, so N waiters on one PR cost one network read per TTL. It rides out a rate-limit backoff. It exits on the POSITIVE settled marker. `--expect-head HEAD` pins it. The watcher exits 6 rather than answering settled for a commit the PR is not testing. A merged PR's head stops moving while your branch does. A red verdict cancels the head's runs still in flight and wakes it at once. A red made only of cancelled runs, or left by the attempt before a rerun, is no verdict. So is a red that is only the pr-hold label failing the ci-required aggregate. The wait keeps polling until the hold releases and cancels nothing, so a rerun can land. `--until red` names that fail-fast wake. `--until green` waits for green: a settled ci-required aggregate anchors it over running siblings. A rate-limited read answers `settled: false`, so an unanswered API keeps the wait going. Exit code is the status command's: 0 green, 1 red, 2 unsettled at the bound. Exit 6 names a head mismatch. Never hand-roll a `while/sleep/grep` loop in its place. Each one is an uncoordinated poll against the shared quota. The daemon also reads every head `fno do pr push` lands at 1, 15, 30 and 55 minutes. A red that is not a known flake cancels the head's runs. The daemon then mails you the failing checks and the logs command, with or without a watcher.
+   - CI: background Bash `fno do pr wait <N> --until settled --expect-head HEAD --timeout 15m`. This is the sanctioned watcher, armed after the push. Every tick rides the coalescing cache, so N waiters on one PR cost one network read per TTL. It rides out a rate-limit backoff. It exits on the POSITIVE settled marker. `--expect-head HEAD` pins it. The watcher exits 6 rather than answering settled for a commit the PR is not testing. A merged PR's head stops moving while your branch does. A red verdict cancels the head's runs still in flight and wakes it at once. A red made only of cancelled runs, or left by the attempt before a rerun, is no verdict. So is a red that is only the pr-hold label failing the ci-required aggregate. So is a lone ci-required red over tier-cancelled runs, a slot pause. The wait keeps polling until the hold releases and cancels nothing, so a rerun can land. `--until red` names that fail-fast wake. `--until green` waits for green: a settled ci-required aggregate anchors it over running siblings. A rate-limited read answers `settled: false`, so an unanswered API keeps the wait going. Exit code is the status command's: 0 green, 1 red, 2 unsettled at the bound. Exit 6 names a head mismatch. Never hand-roll a `while/sleep/grep` loop in its place. Each one is an uncoordinated poll against the shared quota. The daemon also reads every head `fno do pr push` lands at 1, 15, 30 and 55 minutes. A red that is not a known flake cancels the head's runs. The daemon then mails you the failing checks and the logs command, with or without a watcher.
    - review: background Bash `fno do pr wait <N> --until review --timeout 15m`. A new review wakes it, and so does the 15m bound. The command reads the review count with per_page=100. gh api fetches ONE page, and the default 30 saturates the count. Exit 0 means a review posted. Exit 2 means the bound fired with none. Never use a checks watcher here. It exits the instant CI is green, so on a review wait it wakes at once and re-blocks.
    - then: `<watching reason="ci|review|merge_slot|outside_hold" pr="<N>" timeout="15m">`. merge_slot fits a PR that is green, shipped and fully reviewed. Its sole blocker is another PR that holds the merge slot. Its watcher is `--until slot --timeout 15m`. It reads the claims locally and spends no GitHub budget. Once the slot and the merge lock are free, it wakes. outside_hold fits a PR whose only failing check names an outside hold. An external deploy frees it, not a commit on this PR. The red keeps the promise blocked and cancels nothing. When the deploy has not landed yet, the settled watcher is the heartbeat. It is `--until settled --expect-head HEAD --timeout 15m`. It exits 0 once the deploy greens the PR. Until then the 15m bound re-arms it.
 
@@ -115,7 +115,7 @@ The stop hook reads your final message and makes ONE decision from it. There are
 
 ## Phase loads
 
-Entering a phase, Read its reference now. A rule that a hook or refusal does not enforce lives only there.
+If the receipt prints `path: small`, read `references/small-path.md` in place of this table. Otherwise, entering a phase, Read its reference now. A rule that a hook or refusal does not enforce lives only there.
 
 | Phase | Enter when | Read now |
 |---|---|---|
@@ -129,10 +129,11 @@ Entering a phase, Read its reference now. A rule that a hook or refusal does not
 
 ## Rare branches
 
-Each fires on an argument or a state, never on a normal ready-node run.
+Each fires on an argument or a state.
 
 | Branch | Trigger | Read |
 |---|---|---|
+| small node | the receipt prints `path: small` | `references/small-path.md` |
 | cancel, usage, flags, loop wrapper | `cancel`, `override`, a size word, `resume` | `references/usage-detail.md`, `references/size-profiles.md`, `references/flag-migration.md` |
 | bg, batched | argument leads with `bg` or `batched` | `references/bg-and-batched-modes.md` |
 | reconcile | `--reconcile <manifest>` | `references/reconcile-mode.md` |

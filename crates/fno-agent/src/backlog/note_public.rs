@@ -19,14 +19,14 @@ const POINTER_WORDS: usize = 20;
 const SEND_TIMEOUT_SECONDS: u64 = 30;
 const GRAPH_FIELDS: [&str; 3] = ["locked_by_harness_session", "session_id", "locked_by"];
 const QUIET_HINT: &str =
-    "Write it anyway with --quiet, or find a reader with fno agent team and mail them by name.";
+    "Write it anyway with --quiet, or find a reader with fno agent hq and mail them by name.";
 const LONG_NOTE_FACTOR: usize = 4;
 
 pub(super) const NOTE_HELP: &str = "Usage: fno backlog note <id> [TEXT] [OPTIONS]
 
 Append a note to the node's thread (one feed, oldest first). A note is a
 comment row stamped with this session's identity. It never replaces
-current_state. Read the feed: fno backlog note comment <id> --list
+current_state. Read the feed: fno backlog comment <id> --list
 
 Options:
       --body-file PATH  Read the text from a file ('-' = stdin).
@@ -602,7 +602,7 @@ pub fn run(tail: &[String]) -> i32 {
     if args.replace {
         eprintln!(
             "--replace is retired: a note appends to the thread and cannot clobber anything. \
-             Read the feed: fno backlog note comment {task_id} --list"
+             Read the feed: fno backlog comment {task_id} --list"
         );
         return 3;
     }

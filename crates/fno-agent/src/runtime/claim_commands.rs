@@ -846,7 +846,7 @@ fn memoized_session_witness(
 }
 
 /// [`default_session_witness`] with the transcript leg batched before the
-/// first record is classified. The lazy witness pays one `fno agent truth`
+/// first record is classified. The lazy witness pays one `fno agent fleet truth`
 /// interpreter per distinct session that misses the registry; the claim sweep
 /// resolved 17 sessions that way for 21.45s while the batch wire answered the
 /// same handles in one interpreter for 3.22s (measured 2026-09-12). Seeding
@@ -1129,6 +1129,15 @@ fn session_liveness_answer(
         memo.borrow_mut()
             .insert(session.clone(), crate::claims::SessionLiveness::Absent);
         return crate::claims::SessionLiveness::Absent;
+    }
+    // Idle evidence outranks a primed live answer but never ends a lease early.
+    if super::claim_idle::shared_host_idle(
+        rec,
+        Some(&session),
+        codex_root,
+        crate::claims::now_ms() / 1000,
+    ) {
+        return crate::claims::SessionLiveness::Unresolved;
     }
     if let Some(answer) = memo.borrow().get(&session) {
         return answer.clone();

@@ -269,15 +269,34 @@ pub(crate) fn silent_switch_report(plugin_cache: &Value, armed: &BTreeMap<String
                     when_raw.as_str()
                 };
                 finding["cause"] = Value::String(format!(
-                    "deployed plugin cache is stale ({sha}, {when}); likely predates the auto_merge_source writer. Fix: claude plugin update fno@fno (or fno@footnote; not fno doctor update), then restart"
+                    "deployed plugin cache is stale ({sha}, {when}); likely predates the auto_merge_source writer. Fix: claude plugin update fno@fno (or fno@footnote; not fno update), then restart"
                 ));
             }
         }
         findings.push(finding);
     }
+    findings.extend(dead_mirror_key());
     json!({
         "findings": findings,
         "posture": read_posture_stamp(),
+    })
+}
+
+/// A git key that reads as a promise about what reaches the remote, and that
+/// nothing reads any more.
+fn dead_mirror_key() -> Option<Value> {
+    let key = "fno.salvageRemoteMirror";
+    let out = fno_proto::git::git_in(cwd_repo_root())
+        .args(["config", "--get", key])
+        .output_bounded(LOCAL_SECS)
+        .ok()?;
+    out.status.success().then(|| {
+        json!({
+            "direction": "dead",
+            "switch": format!("git config {key}"),
+            "command": format!("git config --unset-all {key}"),
+            "cause": "fno pushes no unfinished branch, whatever this key says; the commits stay in local refs/fno/salvage/ refs",
+        })
     })
 }
 
@@ -306,9 +325,8 @@ pub(crate) fn standing_dispatch_grant() -> bool {
 /// (cwd -> toplevel); outside a repo this degrades to cwd (doctor.py:1660).
 fn cwd_repo_root() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    match std::process::Command::new("git")
+    match fno_proto::git::git_in(&cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(&cwd)
         .output_bounded(LOCAL_SECS)
     {
         Ok(out) if out.status.code() == Some(0) => {

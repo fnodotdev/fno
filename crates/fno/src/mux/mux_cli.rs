@@ -38,7 +38,7 @@ mod harness_command;
 mod layout_spec;
 
 pub(crate) mod selector;
-use selector::{registry_rows_or, resolve_row_or_location, resolve_row_or_print};
+use selector::{resolve_row_or_location, resolve_row_or_print};
 
 mod pane_prepare;
 mod pane_shot;
@@ -63,8 +63,9 @@ use crate::server::lifecycle_target::pane_table_host;
 use crate::pane_send_audit::{pane_send_is_control_only, PaneSendAudit};
 use crate::proto::{
     self, err_code, read_msg_sync, write_msg_sync, BlockSel, ClientMsg, ControlCommand,
-    LayoutScope, PanePlacement, PaneTarget, PlacementFallback, ServerMsg, SquadLayout,
-    TabPaneOccupant, TabSel, WaitOutcome, BUILD_VERSION, DEFAULT_SESSION, PROTO_VERSION,
+    LayoutScope, PaneExitDetail, PanePlacement, PaneTarget, PlacementFallback, ServerMsg,
+    SquadLayout, TabPaneOccupant, TabSel, WaitOutcome, BUILD_VERSION, DEFAULT_SESSION,
+    PROTO_VERSION,
 };
 use crate::review_invocation::{append_review_invocation, review_invocation_command};
 use crate::tree::Dir;
@@ -87,8 +88,8 @@ use block_args::{parse_block_annotate, parse_block_args};
 use clap::Parser as _;
 use pane_args::resolve_run_cwd;
 pub use pane_args::{
-    parse_pane_args, ParsedPane, PANE_LS_IDENTITY_HELP, PANE_REFERENCE_USAGE, PANE_RUN_WORKER_HELP,
-    PANE_SEND_RAW_HELP,
+    pane_exit_fields, parse_pane_args, ParsedPane, PANE_LS_IDENTITY_HELP, PANE_REFERENCE_USAGE,
+    PANE_RUN_WORKER_HELP, PANE_SEND_RAW_HELP, PANE_WAIT_EXIT_HELP,
 };
 pub(crate) use pane_keeper_list::pane_keeper_list;
 pub use server_axis::{
@@ -656,7 +657,7 @@ fn refusal(context: &str, reason: &str, sock: &Path) -> KillOutcome {
         path: KillPath::Unrecoverable,
         note: format!(
             "fno: {context}\nfno: {reason}\n     next: kill -9 $(lsof -t -U {}) 2>/dev/null; \
-             rm -f {rm}\n     then: fno doctor update && fno agent restart && fno",
+             rm -f {rm}\n     then: fno update && fno restart && fno",
             fno_agent::client_commands::shlex_quote(&sock.to_string_lossy()),
         ),
     }
@@ -1691,7 +1692,7 @@ pub const EXIT_NO_SERVER: i32 = 24; // thread: no live mux server to drive
 
 /// The shared exit-17 line for a paneless row: the peek route every
 /// paneless row has, plus the drive route when the row's tier is Drive (an
-/// attach id on a live row - `fno agent attach` opens the dedicated thread
+/// attach id on a live row - `fno agent session attach` opens the dedicated thread
 /// pane). One builder so `where`, `view`, and `focus` cannot drift into
 /// saying different things about the same row. The absence of a pane is not
 /// evidence of headlessness and not evidence of death; the line that reports
@@ -1712,13 +1713,13 @@ fn paneless_route_hint(command: &str, row: &crate::agents_view::RegistryAgent) -
         // its own (agents_view.rs's own doc comment on attach_id) - an
         // exited Drive-tier row falls through to the plain follow hint.
         crate::proto::Reach::Drive if !row.exited => format!(
-            "{command}: {name} hosts no live pane (fno_id_state: {state}); follow it with: fno agent session peek {name} --follow, or drive it: fno agent attach {name}"
+            "{command}: {name} hosts no live pane (fno_id_state: {state}); follow it with: fno agent session peek {name} --follow, or drive it: fno agent session attach {name}"
         ),
         // Locate never has a transcript reader (that's the whole reason it's
         // Locate, not Follow) - a peek --follow hint here is a route
         // guaranteed to fail. Point at the one route that actually works.
         crate::proto::Reach::Locate => format!(
-            "{command}: {name} hosts no live pane (fno_id_state: {state}); open it with: fno agent attach {name}"
+            "{command}: {name} hosts no live pane (fno_id_state: {state}); open it with: fno agent session attach {name}"
         ),
         _ => format!(
             "{command}: {name} hosts no live pane (fno_id_state: {state}); follow it with: fno agent session peek {name} --follow"
@@ -1806,8 +1807,10 @@ pub enum SendSource {
 pub enum FocusTarget {
     Pane(u64),
     Selector(String),
-    /// `--fzf` with no positional: open the filter list over pane-hosted rows.
-    Pick,
+    /// `--fzf [<node-token>]`: the filter list over pane-hosted rows, seeded by the node tier.
+    Pick {
+        seed: Option<String>,
+    },
 }
 
 /// A pane reference: `<pane-id>` or `<session>:<pane-id>`.
@@ -1925,6 +1928,8 @@ pub enum PaneCmd {
         hand_off_to: Option<String>,
         expected_child_pid: Option<u32>,
     },
+    /// A pane, its child's pid, and the pane that takes its seat.
+    Replace(u64, u32, u64),
     Claim {
         pane: u64,
         pid: u32,
@@ -2034,14 +2039,12 @@ pub fn pane(op: crate::cli_args::PaneOp, env_session: Option<&str>) -> i32 {
         match target {
             FocusTarget::Pane(_) => {} // the legacy integer path, below
             FocusTarget::Selector(sel) => {
-                return focus_by_selector(
-                    "fno mux pane",
-                    sel,
-                    parsed.session.as_deref(),
-                    parsed.json,
-                );
+                let session = parsed.session.as_deref();
+                return focus_by_selector("fno mux pane", sel, session, parsed.json);
             }
-            FocusTarget::Pick => return view_picker("fno mux pane", parsed.json, false),
+            FocusTarget::Pick { seed } => {
+                return view_picker("fno mux pane", seed.as_deref(), parsed.json, false)
+            }
         }
     }
     let session = resolve_session(parsed.session.as_deref(), env_session);
@@ -2858,16 +2861,16 @@ fn run_focus_picker(rows: Vec<PaneRow>) -> Option<(String, u64)> {
     result
 }
 
-/// The `--fzf` door shared by `view` and `pane focus`: refuse a
-/// non-TTY stdin (a picker on a pipe would hang), refuse an empty roster,
-/// then run the picker. Esc is a clean exit 0 that focused nothing.
-fn view_picker(command: &str, json: bool, url: bool) -> i32 {
+/// The `--fzf` door shared by `view` and `pane focus`: refuse a non-TTY
+/// stdin (a picker on a pipe would hang), refuse an empty roster (all rows, or
+/// the node-token seed), then run the picker. Esc is a clean exit 0.
+fn view_picker(command: &str, seed: Option<&str>, json: bool, url: bool) -> i32 {
     use crossterm::tty::IsTty;
     if !std::io::stdin().is_tty() {
         eprintln!("{command}: --fzf needs an interactive terminal (stdin is not a TTY)");
         return EXIT_USAGE;
     }
-    let (rows, now) = match registry_rows_or(command) {
+    let (rows, now) = match selector::picker_roster(command, seed) {
         Ok(r) => r,
         Err(code) => return code,
     };
@@ -3064,7 +3067,7 @@ pub fn view(args: &[OsString], env_session: Option<&str>) -> i32 {
             eprintln!("{command}: --fzf takes no selector");
             return EXIT_USAGE;
         }
-        return view_picker(command, json, url);
+        return view_picker(command, None, json, url);
     }
     let Some(selector) = selector else {
         eprintln!(
@@ -3279,7 +3282,7 @@ pub(crate) fn dispatch(session: &str, sock: &Path, json: bool, cmd: PaneCmd) -> 
             FocusTarget::Selector(s) => {
                 unreachable!("selector {s:?} must be resolved in pane() first")
             }
-            FocusTarget::Pick => unreachable!("--fzf must be run in pane() first"),
+            FocusTarget::Pick { .. } => unreachable!("--fzf must be run in pane() first"),
         },
         PaneCmd::Read { pane, lines, block } => (
             ControlCommand::PaneRead { pane, lines, block },
@@ -3441,14 +3444,11 @@ pub(crate) fn dispatch(session: &str, sock: &Path, json: bool, cmd: PaneCmd) -> 
             hand_off_to,
             expected_child_pid,
         } => (
-            match expected_child_pid {
-                Some(expected_child_pid) => ControlCommand::PaneKillChecked {
-                    pane,
-                    expected_child_pid,
-                    hand_off_to,
-                },
-                None => ControlCommand::PaneKill { pane, hand_off_to },
-            },
+            pane_args::kill_command(pane, hand_off_to, expected_child_pid),
+            CONTROL_TIMEOUT,
+        ),
+        PaneCmd::Replace(pane, child, with) => (
+            pane_args::replace_command(pane, child, with),
             CONTROL_TIMEOUT,
         ),
         PaneCmd::Claim { pane, pid } => (
@@ -3909,31 +3909,11 @@ fn render_reply(
             }
             EXIT_OK
         }
-        ServerMsg::WaitDone { outcome } => {
-            let word = match outcome {
-                WaitOutcome::Quiet => "quiet",
-                WaitOutcome::Matched => "matched",
-                WaitOutcome::Timeout => "timeout",
-                WaitOutcome::PaneExited => "exited",
-                WaitOutcome::CommandDone { .. } => "command-done",
-            };
-            // --command-done that settled some other way = the pane emitted no
-            // OSC 133 D (markerless); surface the degradation, never silently.
-            let degraded =
-                command_done_requested && !matches!(outcome, WaitOutcome::CommandDone { .. });
-            if json {
-                let mut obj = serde_json::json!({ "outcome": word });
-                if let WaitOutcome::CommandDone { exit } = outcome {
-                    obj["exit"] = serde_json::json!(exit);
-                }
-                if degraded {
-                    obj["degraded"] =
-                        serde_json::json!("no OSC 133 markers; settled by quiet/timeout");
-                }
-                println!("{obj}");
-            } else {
-                println!("{word}");
-            }
+        ServerMsg::WaitDone {
+            outcome,
+            exit_detail,
+        } => {
+            pane_args::render_wait_done(json, outcome, exit_detail, command_done_requested);
             wait_exit_code(outcome)
         }
         ServerMsg::TabList { tabs } => {
@@ -4674,6 +4654,11 @@ mod tests {
         assert!(group.contains("--raw"), "{group}");
         assert!(group.contains("<fno_mail>"), "{group}");
         assert!(group.contains("option prompt"), "{group}");
+        assert!(group.contains("exit_status"), "{group}");
+        assert!(
+            group.contains("thread worker"),
+            "the help names the completion surface pane wait cannot answer: {group}"
+        );
         let tail = parse_pane_args(&op_of("run"), &os(&["--help"])).unwrap_err();
         for help in [group, tail] {
             assert!(help.contains("--worker"), "{help}");
@@ -5256,18 +5241,11 @@ mod tests {
         // A fake renderer that refuses the way the style gate does: a nonzero
         // exit with a stderr line. FNO_BIN is the seam prepare_pane_bytes
         // already exposes for a test or a split install.
-        let script = std::env::temp_dir().join(format!(
-            "fno-fake-renderer-{}-{}.sh",
-            std::process::id(),
-            line!()
-        ));
-        std::fs::write(
-            &script,
+        let script = crate::write_exec_stub(
+            &std::env::temp_dir(),
+            &format!("fno-fake-renderer-{}-{}.sh", std::process::id(), line!()),
             "#!/bin/sh\necho 'pane send refused: rule 1' >&2\nexit 1\n",
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let fno_bin_guard_lock = FNO_BIN_GUARD.lock().unwrap_or_else(|p| p.into_inner());
         let payload = b"you should fix this; it breaks.".to_vec();
         let send_cmd = |raw: bool| PaneCmd::Send {
@@ -5433,7 +5411,7 @@ mod tests {
         );
         let dnd = ServerMsg::Err {
             code: err_code::TARGET_DND,
-            msg: "target is DND; use fno agent mail send to queue durable".into(),
+            msg: "target is DND; use fno mail send to queue durable".into(),
         };
         assert_eq!(render_reply(dnd, false, false, None), EXIT_TARGET_DND);
         let identity = ServerMsg::Err {

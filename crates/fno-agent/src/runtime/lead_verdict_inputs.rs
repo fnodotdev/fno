@@ -191,18 +191,8 @@ fn with_live_grants<T>(f: impl FnOnce(&Grants) -> T) -> T {
         crate::decision_index::retain_in_scope(&mut index, project.as_deref());
         Ok(index)
     };
-    let vacated_at = |session: &str| {
-        newest_vacate(
-            &crate::paths::AgentsHome::from_env().events_jsonl(),
-            session,
-        )
-    };
-    let promoted_at = |name: &str| {
-        newest_promote(
-            &crate::client_commands::trace_events_path(&crate::paths::AgentsHome::from_env()),
-            name,
-        )
-    };
+    let vacated_at = |session: &str| newest_vacate(&role_journals(), session);
+    let promoted_at = |name: &str| newest_promote(&role_journals(), name);
     f(&Grants {
         spaces_root: &crate::paths::spaces_root(),
         laws: &laws,
@@ -233,28 +223,50 @@ fn parse_ts(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
         .map(|t| t.with_timezone(&chrono::Utc))
 }
 
-/// The newest `kind` event in a journal whose `pointer` field equals `value`.
+/// Both journals a role event can land in: the agents home's own and the state
+/// root's. `hq done` writes the first, a succession at spawn the second.
+fn role_journals() -> [PathBuf; 2] {
+    let home = crate::paths::AgentsHome::from_env();
+    [
+        home.events_jsonl(),
+        crate::client_commands::trace_events_path(&home),
+    ]
+}
+
+/// The newest `kind` event in the journals whose `pointer` field equals
+/// `value`. The store also answers the aliases of a type, and an alias can
+/// mean another thing (a dead holder did not give its role up), so the exact
+/// type is checked here.
 fn newest_event(
-    events: &Path,
+    journals: &[PathBuf],
     kind: &str,
     pointer: &str,
     value: &str,
 ) -> Option<chrono::DateTime<chrono::Utc>> {
-    std::fs::read_to_string(events)
-        .ok()?
-        .lines()
-        .filter(|line| line.contains(kind))
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|e| e.get("type").and_then(Value::as_str) == Some(kind))
-        .filter(|e| e.pointer(pointer).and_then(Value::as_str) == Some(value))
-        .filter_map(|e| parse_ts(e.get("ts")?.as_str()?))
-        .max()
+    let query = crate::event_store::EventQuery {
+        types: vec![kind.to_string()],
+        ..Default::default()
+    };
+    let newest_in = |journal: &PathBuf| {
+        crate::event_store::journal_text_checked(journal, &query)
+            .unwrap_or_else(|e| {
+                eprintln!("warning: {kind} rows not read: {e}");
+                String::new()
+            })
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|e| e.get("type").and_then(Value::as_str) == Some(kind))
+            .filter(|e| e.pointer(pointer).and_then(Value::as_str) == Some(value))
+            .filter_map(|e| parse_ts(e.get("ts")?.as_str()?))
+            .max()
+    };
+    journals.iter().filter_map(newest_in).max()
 }
 
-/// The newest `agent_role_vacated` time for `session` in the agents journal.
-fn newest_vacate(events: &Path, session: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+/// The newest time `session` itself gave up a role.
+fn newest_vacate(journals: &[PathBuf], session: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     newest_event(
-        events,
+        journals,
         "agent_role_vacated",
         "/data/holder_session",
         session,
@@ -262,16 +274,16 @@ fn newest_vacate(events: &Path, session: &str) -> Option<chrono::DateTime<chrono
 }
 
 /// The newest `agent_promoted` time for the row named `name`.
-fn newest_promote(events: &Path, name: &str) -> Option<chrono::DateTime<chrono::Utc>> {
-    newest_event(events, "agent_promoted", "/data/name", name)
+fn newest_promote(journals: &[PathBuf], name: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    newest_event(journals, "agent_promoted", "/data/name", name)
 }
 
 /// The line that tells an agent how to record a grant the user says in chat.
 pub(crate) fn chat_grant_line(scope: &str, handle: &str) -> String {
     format!(
         "When the user grants it in chat, record their exact words: fno inbox decisions set \
-         'role-grant:{scope}' '{handle}' --scope internal --rationale 'user in chat: <their words>'. The \
-         next check-in stamps the role."
+         'role-grant:{scope}' '{handle}' --scope internal --quote '<their words>' --why 'the \
+         user granted this role in chat'. The next check-in stamps the role."
     )
 }
 
@@ -285,6 +297,25 @@ fn resolve_scope_in(
         let canonical = crate::territory::canonical_scope(raw.trim());
         if canonical.is_empty() {
             return Err("--scope names no team territory.".to_string());
+        }
+        let (session, harness) = crate::claims::resolve_identity();
+        if let (Some(session), Some(harness)) = (session, harness) {
+            if let Ok(registry) = crate::state::load_registry(registry_path) {
+                if let Some(row) =
+                    crate::lead_state::find_by_session(&registry.entries, &session, Some(&harness))
+                {
+                    let writing = crate::lead_state::served_live(&session, transcript_age_s);
+                    if writing
+                        || (!matches!(row.status, AgentStatus::Failed)
+                            && !matches!(
+                                crate::row_verdict::fno_verdict(row),
+                                crate::row_verdict::RowVerdict::Finished(_)
+                            ))
+                    {
+                        heal_role(registry_path, grants, &session, row, Some(&canonical));
+                    }
+                }
+            }
         }
         return Ok(canonical);
     }
@@ -329,7 +360,7 @@ fn resolve_scope_in(
         .map(str::to_string);
     let team = match stamped.filter(|_| row.role_level.is_some()) {
         Some(team) => team,
-        None => heal_role(registry_path, grants, &session, row).ok_or_else(|| {
+        None => heal_role(registry_path, grants, &session, row, None).ok_or_else(|| {
             format!(
                 "the registry row for {session} carries no complete role, and no live lead \
                  manifest or chat grant holds a grant the user made: the row is \
@@ -357,9 +388,25 @@ fn heal_role(
     grants: &Grants,
     session: &str,
     row: &crate::state::RegistryEntry,
+    requested: Option<&str>,
 ) -> Option<String> {
     let (scope, level) =
         manifest_grant(grants.spaces_root, session).or_else(|| chat_grant(grants, session, row))?;
+    if let Some(requested) = requested {
+        if crate::territory::canonical_scope(&scope) != requested {
+            let cwd = std::env::current_dir().ok()?;
+            let projects = crate::org_board::project_map(&cwd).ok()?;
+            let entries = crate::territory::graph_entries(&cwd).ok()?;
+            let entry_of = |id: &str| {
+                entries
+                    .iter()
+                    .find(|row| crate::org_board::s_str(row, "id") == Some(id))
+            };
+            if !crate::territory::scope_contains(&scope, requested, &entry_of, &projects) {
+                return None;
+            }
+        }
+    }
     stamp_role(registry_path, session, scope, level)
 }
 

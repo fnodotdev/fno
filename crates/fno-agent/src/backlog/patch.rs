@@ -12,13 +12,13 @@
 //! (: `Undeferred` printed while the node stayed superseded)
 //! unconstructible here.
 
+use super::write_scope;
 use crate::backlog::model::Priority;
 use crate::backlog::row_facts::RowFacts;
-use crate::backlog_ready;
 use crate::graph_get::{default_graph_path, field_eq};
 use crate::graph_store::{
-    self, now_isoformat, recompute_statuses_with_plan_rungs, MutateInput, StoreError,
-    DEFAULT_LOCK_TIMEOUT, TERMINAL_RUNGS,
+    self, now_isoformat, recompute_statuses_within, MutateInput, StoreError, DEFAULT_LOCK_TIMEOUT,
+    TERMINAL_RUNGS,
 };
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -267,6 +267,10 @@ const FIELD_POLICY: &[(&str, Policy)] = &[
     ),
     (
         "deferred_at",
+        Policy::Owned("--status deferred, or --leave deferred"),
+    ),
+    (
+        "deferred_by",
         Policy::Owned("--status deferred, or --leave deferred"),
     ),
     ("plan_path", Policy::Owned("plan_path=<path>")),
@@ -634,6 +638,7 @@ fn clear_park_facts(rows: &mut [Value], idx: usize, changes: &mut Vec<Change>) {
         .to_string();
     let obj = rows[idx].as_object_mut().unwrap();
     put_key(obj, changes, &id, "deferred_at", Value::Null);
+    put_key(obj, changes, &id, "deferred_by", Value::Null);
     put_key(obj, changes, &id, "deferred_reason", Value::Null);
     put_key(obj, changes, &id, "deferred_kind", Value::Null);
     // The borrow of rows[idx] ends here; the supersession clear re-enters
@@ -656,9 +661,19 @@ fn apply_sets(
         } else {
             field
         };
-        if field == "done_means" {
+        let bare_field = match field {
+            "done_means" | "audience" | "why" => Some(field),
+            "context" => Some("details"),
+            _ => None,
+        };
+        if let Some(bare_field) = bare_field {
+            let reason = if field == "audience" {
+                " 'why=<reason for the audience change>'"
+            } else {
+                ""
+            };
             return Err(PatchRefusal::refused(format!(
-                "refused: done_means uses a bare field. Omit --set and run\nfno backlog update {id} 'done_means=<text>'"
+                "refused: {field} uses a bare field. Omit --set and run\nfno backlog update {id} '{bare_field}=<text>'{reason}"
             )));
         }
         let policy = policy_for(field).ok_or_else(|| {
@@ -709,7 +724,7 @@ fn apply_sets(
 /// `deferred_at`, clear the lock and completion facts. The reason must
 /// already be present (via `--set`), and it is checked HERE so every defer
 /// leg refuses a blank reason.
-fn stamp_deferred(
+pub(crate) fn stamp_deferred(
     entry: &mut Value,
     id: &str,
     changes: &mut Vec<Change>,
@@ -719,7 +734,7 @@ fn stamp_deferred(
     // node ownerless; the refusal names the routed step instead. A
     // lead (any other session, or an unattributed ambient) defers as
     // today.
-    let (_, my_session) = crate::claims::resolve_identity();
+    let (my_session, _) = crate::claims::resolve_identity();
     let holder_ids = [
         entry
             .get("locked_by_harness_session")
@@ -754,6 +769,13 @@ fn stamp_deferred(
     // skipped clear makes deferring a done node a silent no-op.
     put_key(obj, changes, id, "completed_at", Value::Null);
     put_key(obj, changes, id, "deferred_at", json!(now_isoformat()));
+    put_key(
+        obj,
+        changes,
+        id,
+        "deferred_by",
+        json!(my_session.filter(|s| !s.trim().is_empty())),
+    );
     Ok(())
 }
 
@@ -808,7 +830,11 @@ fn is_done_door_fact(row: &Value, status: &str) -> bool {
 
 /// One planning pass over a full row set: resolve, patch a working copy,
 /// recompute from the plan-rung map, and validate. No I/O, no commit.
-fn plan(mut rows: Vec<Value>, req: &PatchRequest) -> Result<Planned, PatchRefusal> {
+fn plan(
+    mut rows: Vec<Value>,
+    within: Option<&std::collections::HashSet<String>>,
+    req: &PatchRequest,
+) -> Result<Planned, PatchRefusal> {
     if req.status.is_some() && req.leave.is_some() {
         return Err(PatchRefusal::refused(
             "refused: --status and --leave are different moves; run one per call",
@@ -826,19 +852,14 @@ fn plan(mut rows: Vec<Value>, req: &PatchRequest) -> Result<Planned, PatchRefusa
     // Normalize the pre-image: the door's old-vs-new verdicts and
     // leave no-op checks key on the DERIVED status, and a row whose stored
     // status drifted (a fixture, or a legacy writer) would else mislead.
-    let rungs: BTreeMap<String, String> = rows
-        .iter()
-        .filter_map(|e| {
-            RowFacts::id_of(e).map(|id| (id.to_string(), backlog_ready::plan_rung(e).to_string()))
-        })
-        .collect();
-    recompute_statuses_with_plan_rungs(&mut rows, Some(&rungs));
-
     let id = rows
         .get(idx)
         .and_then(RowFacts::id_of)
         .unwrap_or_default()
         .to_string();
+    let rungs = graph_store::plan_rungs(&rows, within, Some(&id));
+    recompute_statuses_within(&mut rows, Some(&rungs), within);
+
     let old_status = rows[idx]
         .get("status")
         .and_then(Value::as_str)
@@ -908,11 +929,10 @@ fn plan(mut rows: Vec<Value>, req: &PatchRequest) -> Result<Planned, PatchRefusa
         apply_sets(&mut rows[idx], &id, &req.sets, &mut changes)?;
     }
 
-    // The full rung map, the Rust twin of store.py `_plan_rung_map`: a node
-    // absent from the map reads as rung none, so every row goes in. The
-    // patch itself never touches plan_path (it is owned), so the pre-image
-    // map stays valid.
-    recompute_statuses_with_plan_rungs(&mut rows, Some(&rungs));
+    // The map holds every rung the derivation can read: a row absent from it
+    // has no plan, or a fact that outranks its plan. The patch itself never
+    // touches plan_path (it is owned), so the pre-image map stays valid.
+    recompute_statuses_within(&mut rows, Some(&rungs), within);
 
     let new_status = rows[idx]
         .get("status")
@@ -1057,12 +1077,19 @@ pub fn apply_with_timeout(
     lock_timeout: Duration,
 ) -> Result<PatchReceipt, PatchRefusal> {
     const ATTEMPTS: usize = 3;
+    let ask = write_scope::ScopeAsk {
+        node: &req.node,
+        ..Default::default()
+    };
     for attempt in 0..ATTEMPTS {
         // One read transaction returns the stamp and the rows, so the plan and
         // its pre-image come from the same instant.
-        let (version, snapshot) = graph_store::read_snapshot(graph)
-            .map_err(|e| PatchRefusal::error(format!("graph read failed: {e}")))?;
-        let planned = plan(snapshot.rows.clone(), req)?;
+        let (version, snapshot, planned) = write_scope::plan_over(
+            graph,
+            &ask,
+            |rows, within| plan(rows, within, req),
+            |e| PatchRefusal::error(format!("graph read failed: {e}")),
+        )?;
         if planned.changes.is_empty() {
             return Ok(PatchReceipt {
                 node: planned.node_id,
@@ -1075,17 +1102,17 @@ pub fn apply_with_timeout(
                 unchanged: true,
             });
         }
-        // The first attempt keeps the whole-graph version check, so an
-        // uncontended patch lands as the goldens pin it. Only a retry after a
-        // conflict publishes over its snapshot, and not a parent or type
-        // change: its cycle and epic-depth checks read rows the write does
-        // not touch.
-        let reads_other_rows = attempt == 0
-            || super::update_cli::reparents_or_retypes(
-                &snapshot.rows,
-                &planned.working,
-                &planned.node_id,
-            );
+        // A scoped plan checks every row it read at the commit. A whole-graph
+        // plan keeps the whole-graph version check on its first attempt, and
+        // on each attempt for a parent or type change: its cycle and
+        // epic-depth checks read rows the write does not touch.
+        let reads_other_rows = snapshot.scope.is_none()
+            && (attempt == 0
+                || super::update_cli::reparents_or_retypes(
+                    &snapshot.rows,
+                    &planned.working,
+                    &planned.node_id,
+                ));
         let input = MutateInput {
             entries: planned.working,
             canonical_path: None,
@@ -1223,7 +1250,7 @@ pub(crate) fn plan_status_on_rows(
         leave: None,
         sets: Vec::new(),
     };
-    plan(std::mem::take(rows), &req).map(|planned| {
+    plan(std::mem::take(rows), None, &req).map(|planned| {
         *rows = planned.working;
     })
 }

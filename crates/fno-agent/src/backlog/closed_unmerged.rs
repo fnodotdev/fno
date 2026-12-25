@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::drift_scan::MergeDriftRecord;
+use super::row_facts::RowFacts;
 use crate::claims::ClaimState;
 use crate::graph_store;
 
@@ -62,8 +63,10 @@ fn recovery_line(record: &MergeDriftRecord) -> String {
 
 /// Apply the moves in one locked mutation, then write a thread comment per
 /// node and one notice for the sweep. A dry run reads and reports only.
+/// `entries`, the rows the scan read, only decide whether to write.
 pub(crate) fn closed_unmerged_leg(
     graph_path: &Path,
+    entries: &[Value],
     records: &[MergeDriftRecord],
     dry_run: bool,
 ) -> Vec<Value> {
@@ -82,7 +85,13 @@ pub(crate) fn closed_unmerged_leg(
             })
             .collect();
     }
-    if candidates.is_empty() {
+    let moves = candidates.iter().any(|r| {
+        entries
+            .iter()
+            .find(|e| RowFacts::id_of(e) == Some(r.node_id.as_str()))
+            .is_some_and(|e| demote_closed_primary(&mut e.clone(), r.pr_number))
+    });
+    if !moves {
         return Vec::new();
     }
     let moved: std::cell::RefCell<Vec<&MergeDriftRecord>> = std::cell::RefCell::new(Vec::new());

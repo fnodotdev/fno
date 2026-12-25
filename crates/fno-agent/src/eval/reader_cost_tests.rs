@@ -22,24 +22,33 @@ fn fold_attributes_per_pid_cpu_deltas_to_classes() {
         sample(
             0,
             600.0,
-            vec![row(101, "fno agent truth", 1.0), row(202, "build", 0.0)],
+            vec![
+                row(101, "fno agent fleet truth", 1.0),
+                row(202, "build", 0.0),
+            ],
         ),
         sample(
             1000,
             690.0,
-            vec![row(101, "fno agent truth", 2.25), row(202, "build", 5.0)],
+            vec![
+                row(101, "fno agent fleet truth", 2.25),
+                row(202, "build", 5.0),
+            ],
         ),
         sample(
             2000,
             700.0,
-            vec![row(101, "fno agent truth", 3.5), row(202, "build", 10.0)],
+            vec![
+                row(101, "fno agent fleet truth", 3.5),
+                row(202, "build", 10.0),
+            ],
         ),
     ];
     let s = fold(&samples, 12.0, 2, 1000, 0.0, 0);
     let truth = s
         .classes
         .iter()
-        .find(|c| c.class == "fno agent truth")
+        .find(|c| c.class == "fno agent fleet truth")
         .unwrap();
     let build = s.classes.iter().find(|c| c.class == "build").unwrap();
     assert!((truth.cpu_s - 2.5).abs() < 1e-9, "truth {}", truth.cpu_s);
@@ -53,21 +62,21 @@ fn fold_attributes_per_pid_cpu_deltas_to_classes() {
 #[test]
 fn births_concurrency_and_life_track_the_window() {
     let samples = vec![
-        sample(0, 5.0, vec![row(1, "fno agent truth", 1.0)]),
+        sample(0, 5.0, vec![row(1, "fno agent fleet truth", 1.0)]),
         sample(
             1000,
             5.0,
             vec![
-                row(1, "fno agent truth", 2.0),
-                row(2, "fno agent truth", 4.0),
+                row(1, "fno agent fleet truth", 2.0),
+                row(2, "fno agent fleet truth", 4.0),
             ],
         ),
         sample(
             2000,
             5.0,
             vec![
-                row(1, "fno agent truth", 3.0),
-                row(2, "fno agent truth", 5.0),
+                row(1, "fno agent fleet truth", 3.0),
+                row(2, "fno agent fleet truth", 5.0),
             ],
         ),
     ];

@@ -22,6 +22,7 @@
 //! never keys on roster state, and teamed and operator-origin rows are
 //! excluded by name in the receipt.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::Harness;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -516,7 +517,7 @@ fn merge_cleanup_rows(
 }
 
 /// Stop the row's harness before the registry row drops. `Some(short)` is the
-/// confirmed stop (empty for a pane row, whose pane `fno agent rm` already
+/// confirmed stop (empty for a pane row, whose pane `fno agent session rm` already
 /// kills); `None` refuses and keeps the row for the next pass. `agents` is
 /// the pass-level snapshot: read at most once per reaper pass, on the first
 /// claude row that reaches this seam.
@@ -556,11 +557,32 @@ fn row_stop_short(entry: &state::RegistryEntry) -> Option<String> {
     roster.find(sid).map(|w| w.short_id().to_string())
 }
 
+/// Whether a second repository is checked out inside the tree. The branch that
+/// a cleanup keeps does not hold its commits. One in an ignored folder does not
+/// count: that is a build's own copy.
+fn holds_second_repo(worktree: &str) -> Result<bool, ()> {
+    let tree = std::path::Path::new(worktree);
+    if !fno_proto::git::nested_repos(tree, None)
+        .ok_or(())?
+        .is_empty()
+    {
+        return Ok(true);
+    }
+    let others = fno_proto::git::git_in(tree)
+        .args(["ls-files", "--others", "--exclude-standard", "-z"])
+        .output_bounded(LOCAL_SECS)
+        .map_err(|_| ())?;
+    if !others.status.success() {
+        return Err(());
+    }
+    // git names a repository that is not tracked yet as a folder.
+    let mut paths = others.stdout.split(|byte| *byte == 0);
+    Ok(paths.any(|path| path.ends_with(b"/")))
+}
+
 /// Forced removal from inside the leaf (git allows it), then a prune in the
 /// canonical checkout. The branch is never deleted: `git worktree remove`
 /// does not touch refs, and the branch is the recovery path.
-/// The reclaim helper ships with the PLUGIN, not the managed project: a
-/// foreign project's repo root has no scripts/lib, and the ignored failure
 fn remove_tree(worktree: &str, repo_root: &str) -> bool {
     // Reclaim the build hash dir in-process while the workspace manifest can
     // still answer: the daemon carries no cargo on its PATH, so the old bash
@@ -569,17 +591,16 @@ fn remove_tree(worktree: &str, repo_root: &str) -> bool {
     // unreadable resolution leaves behind.
     let _ = crate::cargo_build_dirs::remove_for(std::path::Path::new(worktree));
     crate::worktree::init_lock::release_stale(worktree);
-    let removed = std::process::Command::new("git")
-        .current_dir(worktree)
+    let removed = fno_proto::git::git_in(worktree)
         .args(["worktree", "remove", "--force", worktree])
         .status()
         .map(|status| status.success())
         .unwrap_or(false);
     if removed {
-        let _ = std::process::Command::new("git")
-            .current_dir(repo_root)
+        fno_proto::git::git_in(repo_root)
             .args(["worktree", "prune"])
-            .status();
+            .status()
+            .ok();
     }
     removed
 }
@@ -648,6 +669,8 @@ struct RequestSeams<'a> {
     mux_member: &'a dyn Fn(&state::RegistryEntry) -> crate::daemon::CascadeOutcome,
     /// A live process whose cwd is inside the tree, or an unreadable cwd probe.
     tree_busy: &'a dyn Fn(&str) -> Result<bool, ()>,
+    /// A second repository inside the tree, or git gave no answer.
+    second_repo: &'a dyn Fn(&str) -> Result<bool, ()>,
     /// Forced tree removal; true = gone (the caller emits and prunes).
     take_tree: &'a dyn Fn(&str, &str) -> bool,
 }
@@ -785,6 +808,9 @@ fn run_request(
             seams.mux_member,
             &mut receipts,
             seams.transcripts,
+            // Merge-reap retires on a different basis (every node done and
+            // merged), never gc_decide's idle window; no rule to name.
+            None,
         ) {
             Ok(crate::gc_sweep::StagedRetirement::Retired) => {
                 to_retire.insert(
@@ -898,27 +924,24 @@ fn run_request(
     }
     let removed_rows: Vec<String> = report.retired_names.iter().cloned().collect();
     // 6. The tree, after the rows: whatever its git status, a done and
-    // merged node's tree goes. A live process cwd is the remaining hold.
+    // merged node's tree goes. Two holds remain: a live process cwd, and a
+    // second repository inside, whose commits no kept branch holds.
     let mut reclaimed_bytes: u64 = 0;
     let mut tree_note = "no-worktree";
     if let Some(worktree) = request.worktree.as_deref() {
         if std::path::Path::new(worktree).exists() {
-            match (seams.tree_busy)(worktree) {
-                Ok(true) => {
-                    emit_hold_once_per_hour(home, emitter, request, "tree-held:process-cwd", now);
-                    return (removed_rows.len() as u64, true);
-                }
-                Err(()) => {
-                    emit_hold_once_per_hour(
-                        home,
-                        emitter,
-                        request,
-                        "tree-held:cwd-unreadable",
-                        now,
-                    );
-                    return (removed_rows.len() as u64, true);
-                }
-                Ok(false) => {}
+            let hold = match (seams.tree_busy)(worktree) {
+                Ok(true) => Some("tree-held:process-cwd"),
+                Err(()) => Some("tree-held:cwd-unreadable"),
+                Ok(false) => match (seams.second_repo)(worktree) {
+                    Ok(true) => Some("tree-held:nested-repo"),
+                    Err(()) => Some("tree-held:git-unreadable"),
+                    Ok(false) => None,
+                },
+            };
+            if let Some(reason) = hold {
+                emit_hold_once_per_hour(home, emitter, request, reason, now);
+                return (removed_rows.len() as u64, true);
             }
             reclaimed_bytes =
                 crate::daemon::directory_bytes(std::path::Path::new(worktree)).unwrap_or(0);
@@ -1026,7 +1049,7 @@ pub(crate) fn consume_merge_cleanup_requests(
             &json!({"op": "close_ship_rows", "node": node, "error": error}),
         );
     }
-    let worktrees_by_root: HashMap<String, Vec<(String, std::path::PathBuf)>> = roots
+    let worktrees_by_root: HashMap<String, Option<Vec<(String, std::path::PathBuf)>>> = roots
         .iter()
         .filter(|root| pending.iter().any(|request| request.repo == **root))
         .map(|root| {
@@ -1043,7 +1066,7 @@ pub(crate) fn consume_merge_cleanup_requests(
         let Some(branch) = request.branch.as_deref() else {
             continue;
         };
-        let Some(worktrees) = worktrees_by_root.get(&request.repo) else {
+        let Some(Some(worktrees)) = worktrees_by_root.get(&request.repo) else {
             continue;
         };
         if let Some((_, path)) = worktrees
@@ -1141,6 +1164,14 @@ pub(crate) fn consume_merge_cleanup_requests(
                 let _ = std::fs::remove_file(hold_stamp_path(home, &request.request_id));
                 continue;
             }
+            // git did not say whether the branch has a tree, so the request waits.
+            let unlisted = matches!(worktrees_by_root.get(root), Some(None))
+                && fno_proto::git::has_repository(std::path::Path::new(root));
+            if unlisted && request.worktree.is_none() && request.branch.is_some() {
+                emit_hold_once_per_hour(home, emitter, request, "tree-held:git-unreadable", now);
+                held_requests += 1;
+                continue;
+            }
             let seams = RequestSeams {
                 transcripts: &|e| index.borrow_mut().matches(e),
                 finished: &|entry| {
@@ -1172,6 +1203,7 @@ pub(crate) fn consume_merge_cleanup_requests(
                         cwd.starts_with(&target) || canonical_cwd.starts_with(&canonical_target)
                     }))
                 },
+                second_repo: &holds_second_repo,
                 take_tree: &remove_tree,
             };
             let (acted_n, held) = run_request(

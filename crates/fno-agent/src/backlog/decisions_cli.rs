@@ -1,4 +1,4 @@
-//! The decisions listing, native (`fno backlog decisions`, `fno inbox
+//! The decisions listing, native (`fno inbox decisions`, `fno inbox
 //! decisions`): one entry, two fronts. This is the port of the deleted
 //! Python command (`cli/src/fno/decide/cli.py::_list_decisions` and the
 //! `review_list` half of `fno/decide/__init__.py` that only it read); the
@@ -13,9 +13,9 @@ use std::path::{Path, PathBuf};
 
 use super::node_ref::{is_wellformed_node_id, ResolutionIndex};
 
-const LABEL: &str = "backlog decisions";
+const LABEL: &str = "inbox decisions";
 
-const USAGE: &str = "usage: fno backlog decisions [subject] [--limit N] [--lane user|agent|grant|unattributed] [--state live|retired|expired|superseded|retracted|unscoped|all] [--review-list] [--log] [--provenance] [--output PATH] [--format markdown|json] [--json|-J]";
+const USAGE: &str = "usage: fno inbox decisions [subject] [--limit N] [--lane user|agent|grant|unattributed] [--state live|retired|expired|superseded|retracted|unscoped|all] [--review-list] [--log] [--provenance] [--output PATH] [--format markdown|json] [--json|-J]";
 
 /// The state filter's closed set, the deleted Python command's own ValueError
 /// text. A bad `--state` rides the read-failure exit (1), not usage (2):
@@ -818,7 +818,8 @@ pub(crate) fn list_core_over(
         // comparison below lowercases, so the key side must too.
         .to_lowercase();
 
-    let numbers = crate::numbers::labels();
+    // Read when the first row prints: most gate queries keep no row.
+    let numbers = std::cell::LazyCell::new(crate::numbers::labels);
     let mut out: Vec<Value> = Vec::new();
     let mut emitted: std::collections::HashSet<String> = std::collections::HashSet::new();
     for row in &decisions {
@@ -848,6 +849,10 @@ pub(crate) fn list_core_over(
         };
         let lane_derived = decision_lane(&row);
         row["lane"] = json!(lane_derived);
+        let proof = crate::decision_index::proof_note(&row);
+        if let (Some(proof), Some(fields)) = (proof, row.as_object_mut()) {
+            fields.insert("proof".into(), json!(proof));
+        }
         let (retire_evidence, unproved_reason) = graduation_probe(&row);
         let lifecycle: String = if let Some((_, reason)) = latest_retractions.get(&key) {
             row["lifecycle_reason"] = json!(reason);
@@ -1008,6 +1013,7 @@ fn review_row(row: &Value) -> Value {
         "decision",
         "rationale",
         "authority_source",
+        "proof",
         "lifecycle",
     ] {
         if let Some(v) = row.get(key) {
@@ -1140,9 +1146,8 @@ pub(crate) fn near_miss_subjects(
     ranked.truncate(10);
     ranked
 }
-/// The run entry for both spellings. The label stays `backlog decisions`
-/// on every stream: the deleted Python command printed it from the inbox mount
-/// too, and scripts read the prefix.
+/// The run entry for `fno inbox decisions`, and for the old
+/// `fno backlog decisions` while it still runs.
 pub fn run(argv: &[String]) -> i32 {
     if argv.first().map(String::as_str) == Some("share") {
         return run_share(argv.get(1..).unwrap_or(&[]));
@@ -1384,7 +1389,7 @@ pub fn run(argv: &[String]) -> i32 {
     );
     0
 }
-/// `fno backlog decisions share`: the bind share over the whole store, the
+/// `fno inbox decisions share`: the bind share over the whole store, the
 /// strategy draft's "rulings that bind" input metric. The listing's own
 /// derivation, no page limit: every live law-lane row, counted by
 /// graduation kind, with the probe verdict per enforced row.
@@ -2075,7 +2080,7 @@ fn render_human(
             eprintln!(
                 "{LABEL}: nothing is indexed under the exact subject '{}'{hint}. \
                  Nearly matching subjects: {listed}. Read one with: \
-                 fno backlog decisions '{}'",
+                 fno inbox decisions '{}'",
                 payload.get("subject").and_then(Value::as_str).unwrap_or(""),
                 near[0].0,
             );
@@ -2127,7 +2132,7 @@ fn render_human(
                     "{LABEL}: '{subject_label}' is shaped like a decision id, and no \
                      decision on this machine carries it{hint}{degraded}. It is not \
                      indexed as a subject either. Browse the store with: \
-                     fno backlog decisions",
+                     fno inbox decisions",
                 );
             }
         } else {
@@ -2148,7 +2153,7 @@ fn render_human(
             eprintln!(
                 "{LABEL}: no decision is indexed under the subject '{}'{hint}.\
                  {node_surface} Rulings on other subjects are unaffected; \
-                 browse them with: fno backlog decisions",
+                 browse them with: fno inbox decisions",
                 payload.get("subject").and_then(Value::as_str).unwrap_or(""),
             );
         }
@@ -2183,16 +2188,21 @@ fn render_human(
         } else {
             rows_str(d, "lifecycle").to_uppercase()
         };
-        let attested = if crate::backlog_ready::truthy(d.get("attested_by")) {
+        let attested = if crate::backlog_ready::truthy(d.get("attested_by"))
+            && !crate::decision_index::is_unproven(d)
+        {
             "  [attested]"
         } else {
             ""
         };
         let authority_raw = rows_str(d, "authority_source");
+        let proof = rows_str(d, "proof");
         let authority = if authority_raw.is_empty() {
             String::new()
-        } else {
+        } else if proof.is_empty() || proof == authority_raw {
             format!(" ({authority_raw})")
+        } else {
+            format!(" ({authority_raw}, {proof})")
         };
         println!(
             "{}  {}  {}  {}  {}{}{}{}  {}{}",

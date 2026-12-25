@@ -823,6 +823,55 @@ fn copy_root(root: &Path, live: Option<&Path>) -> Result<(), String> {
     Ok(())
 }
 
+/// The fields of a decision row that approve a recovery.
+#[derive(serde::Deserialize)]
+struct Approval {
+    decision_id: Option<String>,
+    lifecycle: Option<String>,
+    lane: Option<String>,
+    authority_source: Option<String>,
+    attested_by: Option<String>,
+    decision: Option<String>,
+}
+
+impl Approval {
+    fn states(&self, id: &str, expected: &str) -> bool {
+        self.decision_id.as_deref() == Some(id)
+            && self.lifecycle.as_deref() == Some("live")
+            // Stored rows predate the user/agent rename; both spellings read
+            // as the same lane.
+            && matches!(self.lane.as_deref(), Some("user" | "law"))
+            && matches!(
+                self.authority_source.as_deref(),
+                Some("operator" | "chat_attested")
+            )
+            && self.decision.as_deref() == Some(expected)
+    }
+}
+
+/// Why the cited ruling does not approve this recovery, or None. A paired
+/// device may answer questions, and a recovery rewrites the event store.
+fn approval_refusal(decisions: &serde_json::Value, id: &str, expected: &str) -> Option<String> {
+    let approving = decisions
+        .pointer("/decisions")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| serde_json::from_value::<Approval>(row.clone()).ok())
+        .find(|row| row.states(id, expected));
+    let Some(row) = approving else {
+        return Some(format!("operator approval must state exactly: {expected}"));
+    };
+    row.attested_by
+        .is_some_and(|by| by.starts_with("device:"))
+        .then(|| {
+            format!(
+                "decision {id} was given on a paired device, which approves no recovery: ask \
+                 again and have the user answer on the board, then cite that ruling"
+            )
+        })
+}
+
 fn approved_sidecars(
     root: &Path,
     digest: &str,
@@ -895,22 +944,8 @@ fn approved_sidecars(
         "approve state recovery {} {digest} {packet_hash}",
         root.display()
     );
-    let authorized = decisions["decisions"].as_array().is_some_and(|rows| {
-        rows.iter().any(|row| {
-            row["decision_id"] == id
-                && row["lifecycle"] == "live"
-                // Stored rows predate the user/agent rename; both spellings
-                // read as the same lane.
-                && matches!(row["lane"].as_str(), Some("user") | Some("law"))
-                && matches!(
-                    row["authority_source"].as_str(),
-                    Some("operator" | "chat_attested")
-                )
-                && row["decision"] == expected
-        })
-    });
-    if !authorized {
-        return Err(format!("operator approval must state exactly: {expected}"));
+    if let Some(refusal) = approval_refusal(&decisions, id, &expected) {
+        return Err(refusal);
     }
     for family in FAMILIES {
         crate::live_store_fence::refuse_worktree_build_on_operator_store(
@@ -918,4 +953,25 @@ fn approved_sidecars(
         )?;
     }
     Ok(sidecars)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_paired_device_ruling_approves_no_recovery() {
+        let refusal = |by: &str, text: &str| {
+            let decisions = serde_json::json!({"decisions": [{
+                "decision_id": "d-1", "lifecycle": "live", "lane": "user",
+                "authority_source": "operator", "attested_by": by, "decision": text,
+            }]});
+            approval_refusal(&decisions, "d-1", "approve it")
+        };
+        assert_eq!(refusal("question-board", "approve it"), None);
+        let device = refusal("device:phone", "approve it").expect("refused");
+        assert!(device.contains("answer on the board"), "{device}");
+        let other = refusal("question-board", "yes").expect("refused");
+        assert!(other.contains("must state exactly"), "{other}");
+    }
 }

@@ -15,7 +15,9 @@ mod fold;
 mod isolation;
 mod sweep_lock;
 
-pub(crate) use fold::{default_read_transcript, extract_skill_runs};
+pub(crate) use fold::{
+    calls_on_line, default_read_transcript, extract_skill_runs, typed_command, InvocationKind,
+};
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};
@@ -27,6 +29,13 @@ use crate::events::EventEmitter;
 /// The op door: `fno doctor observer <sweep|judge|replay> [flags]` execs
 /// here through `fno-agent spawn-overlay observer <op> [flags]`.
 pub fn run(args: &[String]) -> i32 {
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--help" || arg == "-h")
+    {
+        println!("usage: fno doctor observer <sweep|judge|replay> [flags]");
+        return 0;
+    }
     let Some(cmd) = args.first() else {
         eprintln!("usage: fno doctor observer <sweep|judge|replay> [flags]");
         return 2;
@@ -806,7 +815,7 @@ fn load_corpus(
 fn judge_via_rust(argv: &[String]) -> Option<Value> {
     use std::os::unix::process::CommandExt;
     let Ok(exe) = std::env::current_exe() else {
-        eprintln!("judge fault: fno-agent binary not found; run `fno doctor update --rust`");
+        eprintln!("judge fault: fno-agent binary not found; run `fno update --rust`");
         return None;
     };
     let timeout: u64 = if argv.iter().any(|a| a == "--labels") {
@@ -1086,7 +1095,7 @@ fn read_scratch_cost(scratch: &Path) -> f64 {
 }
 
 /// `_write_workdir_settings` (cli.py:911): preventive isolation - redirect
-/// all mutable fno config paths into the scratch worktree's own throwaway
+/// all mutable fno config doctor --paths into the scratch worktree's own throwaway
 /// `.fno/`.
 fn write_workdir_settings(workdir: &Path) {
     let fno_dir = workdir.join(".fno");
@@ -1319,19 +1328,18 @@ fn replay_run(
     };
     let holder: &str = holder;
     let cleanup = |holder: &str| {
-        let _ = std::process::Command::new("git")
+        fno_proto::git::git_in(&repo_root)
             .args(["worktree", "remove", "--force"])
             .arg(&scratch)
-            .current_dir(&repo_root)
-            .output_bounded(LOCAL_SECS);
+            .output_bounded(LOCAL_SECS)
+            .ok();
         let _ = crate::claims::release(&claim_key, holder, None, None);
     };
 
     let ref_word = skill_ref.unwrap_or("HEAD").to_string();
     let run = |cmd: &[&str]| -> (i32, String, String) {
-        match std::process::Command::new("git")
+        match fno_proto::git::git_in(&repo_root)
             .args(cmd)
-            .current_dir(&repo_root)
             .output_bounded(LOCAL_SECS)
         {
             Ok(out) => (
@@ -1379,7 +1387,7 @@ fn replay_run(
     let scratch_str = scratch.display().to_string();
     let spawned = std::process::Command::new(crate::scrape::fno_bin())
         .args([
-            "agents",
+            "agent",
             "spawn",
             "--name",
             &spawn_name,

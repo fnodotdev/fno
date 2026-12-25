@@ -13,7 +13,14 @@ pub(super) async fn ask_codex_thread(
     if let Some(raw) = req.params.pointer("/answer").and_then(Value::as_str) {
         return answer_approval(ctx, req, entry, raw).await;
     }
-    let handle = match ensure_codex_thread_handle(ctx, entry).await {
+    // An ask is a person's own word, so it opens a stopped worker too.
+    let closed = entry.status == AgentStatus::Orphaned || entry.is_stopped_on_purpose();
+    let opened = if closed {
+        super::codex_thread_resume::reopen_codex_thread(ctx, entry, true).await
+    } else {
+        ensure_codex_thread_handle(ctx, entry).await
+    };
+    let handle = match opened {
         Ok(handle) => handle,
         Err(error) => return Response::err(req.id, ErrorCode::InvalidStatus, error),
     };

@@ -51,6 +51,12 @@ export CLASSIFY_BIN
 cat > "$BIN/fno" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FNO_TEST_LOG"
+# The emit names its branch through fno. The fixture has no upstream, so fno
+# answers the local branch.
+if [[ "$*" == "do review read --print-branch" ]]; then
+  git rev-parse --abbrev-ref HEAD
+  exit 0
+fi
 if [[ "${1:-}" == "doctor" && "${2:-}" == "event" && "${3:-}" == "emit" ]]; then
   type=""; data=""
   while [[ $# -gt 0 ]]; do

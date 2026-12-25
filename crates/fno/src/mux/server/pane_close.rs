@@ -83,7 +83,7 @@ impl Core {
     /// Emit [`pane_closed_row`] for a close that removed a real pane, with
     /// the pane's identity bound the same way `witness_row` binds typing.
     /// Best-effort: a failed append never blocks the close.
-    fn emit_pane_closed(&self, pid: u64, sid: u64, cause: &str, reason: &str) {
+    pub(super) fn emit_pane_closed(&self, pid: u64, sid: u64, cause: &str, reason: &str) {
         let bound = super::agent_rows_join::bind_agent_to_pane(
             &self.agents,
             &self.session_name,

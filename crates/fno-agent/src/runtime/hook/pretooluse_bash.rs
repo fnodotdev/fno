@@ -146,8 +146,20 @@ fn run_chain() -> i32 {
     if crate::agents_config::preset_runs(preset, "refusal-streak") {
         let streak_refusal = super::refusal_streak::judge_pre(&payload);
         super::emit_guard_decision(&cwd, "refusal-streak", "Bash", streak_refusal.is_some());
-        refusals
-            .extend(streak_refusal.map(|r| Refusal::new(super::refusal::Guard::RefusalStreak, r)));
+        // `chosen` opens SQLite on a mapped repo with no id: run it only once
+        // a refusal is actually owed, never on every ordinary Bash call.
+        refusals.extend(streak_refusal.map(|r| {
+            let refusal = Refusal::new(super::refusal::Guard::RefusalStreak, r);
+            let tracked = matches!(
+                crate::backlog::tracking::chosen(&cwd),
+                crate::backlog::tracking::Choice::On
+            );
+            if tracked {
+                refusal
+            } else {
+                refusal.with_way_out(super::refusal::REFUSAL_STREAK_WAY_OUT_UNTRACKED)
+            }
+        }));
     }
 
     let mut renamed = false;
@@ -190,7 +202,7 @@ fn name_unnamed_claude_bg(payload: &mut Value, cwd: &Path) -> Option<(String, bo
         .pointer("/tool_input/command")?
         .as_str()?
         .to_string();
-    if !crate::launch_record::may_launch(&cmd) || cmd.contains("agents spawn") {
+    if !crate::launch_record::may_launch(&cmd) || crate::launch_record::names_fno_spawn(&cmd) {
         return None;
     }
     let launches = crate::launch_record::parse_command(&cmd, &cwd.to_string_lossy());
@@ -231,7 +243,7 @@ fn gate_native_launch(payload: &Value, cwd: &Path) -> Option<String> {
     // the exception: the learned-cap floor is the user's setting, so an
     // agent tool call that carries `--floor` is refused here. A person
     // typing the same line in a shell runs no PreToolUse hook and writes.
-    if cmd.contains("agents spawn") {
+    if crate::launch_record::names_fno_spawn(cmd) {
         return refuse_floor_setter(cmd);
     }
     let launches = crate::launch_record::parse_command(cmd, &cwd.to_string_lossy());

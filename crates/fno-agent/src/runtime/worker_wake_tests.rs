@@ -2,25 +2,6 @@ use super::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-#[test]
-fn ac2_hp_resume_argv_names_fno_worker_wake() {
-    let argv = resume_argv("sid-123", "continue: node x-node");
-    assert_eq!(
-        argv,
-        vec![
-            "fno",
-            "agents",
-            "session",
-            "resume",
-            "sid-123",
-            "--message",
-            "continue: node x-node",
-            "--from-name",
-            "fno/worker-wake",
-        ]
-    );
-}
-
 struct Fixture {
     _dir: tempfile::TempDir,
     home: AgentsHome,
@@ -264,6 +245,7 @@ fn active_parked_unowned_terminal_and_unreadable_workers_stay_quiet() {
         "complete",
         "team_cost_budget",
         "unknown_liveness",
+        "stopped",
         "quota",
         "quota_code_only",
         "promise_alt",
@@ -277,6 +259,11 @@ fn active_parked_unowned_terminal_and_unreadable_workers_stay_quiet() {
                 "parked" => std::fs::write(&f.path, json!({"timestamp":"2026-10-06T10:00:00Z", "type":"response_item", "payload":{"type":"message", "role":"assistant", "phase":"final_answer", "content":[{"text":"<watching reason=\"ci\">"}]}}).to_string()).unwrap(),
                 "unowned" => f.claims.clear(),
                 "unknown_liveness" => f.life = Life::Unknown,
+                "stopped" => {
+                    f.life = Life::Dead;
+                    f.row.status = crate::AgentStatus::Exited;
+                    crate::state::record_stop(&mut f.row, "stop-command", None);
+                }
                 "quota" => f.write(&[json!({"type":"task_complete", "error":{"codex_error_info":"usage_limit_exceeded", "message":"You've hit your usage limit"}})]),
                 "quota_code_only" => f.write(&[json!({"type":"task_complete", "error":{"codex_error_info":"usage_limit_exceeded"}})]),
                 "promise_alt" => f.write(&[json!({"type":"task_complete", "last_agent_message":"<promise>COMPLETE</promise>"})]),
@@ -346,7 +333,7 @@ fn team_budget_terminal_parks_until_a_later_transcript_timestamp() {
 
 #[test]
 fn lead_notice_counts_a_queued_durable_send_as_sent() {
-    let demoted = "{\"status\":\"queued (durable)\"}\nverify later: fno agent mail sent";
+    let demoted = "{\"status\":\"queued (durable)\"}\nverify later: fno mail admin sent";
     assert!(lead_notice_sent(14, demoted));
     assert!(lead_notice_sent(14, "queued, not landed yet\nverify later"));
     assert!(!lead_notice_sent(14, "send failed: no such session"));

@@ -1,6 +1,7 @@
 // Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
 #![allow(clippy::disallowed_methods)]
 use super::*;
+use std::process::Command;
 
 /// Both mappers land on the same REST keys: the pulls body through the
 /// shared state/mergeability mappers, the gh shape with the GraphQL
@@ -79,6 +80,24 @@ fn mappers_map_both_transports_onto_the_rest_keys() {
     assert_eq!(
         mapped.get("transport").and_then(Value::as_str),
         Some("graphql")
+    );
+
+    // `--files`: a served list rides whole, a failed read names its reason.
+    let mut listed = rest.clone();
+    add_github_files(&mut listed, |pr| Ok(vec![format!("{pr}.rs")]));
+    assert_eq!(
+        listed.get("github_files"),
+        Some(&serde_json::json!(["7.rs"]))
+    );
+    let mut unread = rest;
+    let refusal = crate::backlog::merge_evidence::PrReadError::new("HTTP 502", "");
+    add_github_files(&mut unread, |_| Err(refusal));
+    assert_eq!(unread.get("github_files"), None);
+    assert_eq!(
+        unread
+            .pointer("/missing/github_files")
+            .and_then(Value::as_str),
+        Some("HTTP 502")
     );
 }
 

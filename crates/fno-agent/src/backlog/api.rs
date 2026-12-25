@@ -1397,6 +1397,7 @@ pub struct FindingReceipt {
 #[derive(Clone, Debug)]
 pub struct ResolveReceipt {
     pub finding_id: String,
+    pub node_id: String,
     pub status: String,
     pub resolved_at: String,
     pub version: i64,
@@ -1499,7 +1500,7 @@ pub fn finding_resolve(
     finding_id: &str,
     session: Option<&str>,
 ) -> Result<ResolveReceipt, ApiError> {
-    let mut seen = false;
+    let mut node_id = String::new();
     let mut prior: Option<String> = None;
     let mut stamped: Option<String> = None;
     mutate(store, "finding_resolve", |rows| {
@@ -1513,7 +1514,7 @@ pub fn finding_resolve(
             let Some(finding) = list.iter_mut().find(|f| f.finding_id == finding_id) else {
                 continue;
             };
-            seen = true;
+            node_id = parsed.id.clone();
             if let Some(when) = &finding.resolved_at {
                 prior = Some(when.clone());
                 return Ok(false);
@@ -1534,6 +1535,7 @@ pub fn finding_resolve(
     };
     Ok(ResolveReceipt {
         finding_id: finding_id.to_string(),
+        node_id,
         status: status.into(),
         resolved_at,
         version: fresh_version(store),

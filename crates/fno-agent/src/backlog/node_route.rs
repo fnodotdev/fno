@@ -120,7 +120,11 @@ fn head_lines(path: &Path, limit: u64) -> Vec<String> {
 /// file start, or once `limit` bytes have passed without an answer - the
 /// cap is the valve for a transcript that names nothing, not a window
 /// over the evidence.
-fn walk_lines_backward(path: &Path, limit: u64, mut hit: impl FnMut(&str) -> bool) -> bool {
+pub(crate) fn walk_lines_backward(
+    path: &Path,
+    limit: u64,
+    mut hit: impl FnMut(&str) -> bool,
+) -> bool {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut file) = std::fs::File::open(path) else {
         return false;
@@ -364,7 +368,13 @@ pub fn resolve(
     for (source, answer) in strong {
         if source != NodeSource::Sessions && route.node.is_some() {
             if let Some(node) = &answer {
-                if sessions_set.contains(node) {
+                // The parent epic of a node the sessions name is the same
+                // work seen one level up: a worker named after its epic.
+                if sessions_set.contains(node)
+                    || sessions_set
+                        .iter()
+                        .any(|own| graph.parents.get(own) == Some(node))
+                {
                     route.agreeing.push(source);
                     continue;
                 }

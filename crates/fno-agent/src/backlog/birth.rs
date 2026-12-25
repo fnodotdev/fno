@@ -113,9 +113,8 @@ pub(crate) fn display_name(root: &Path) -> String {
             return name;
         }
     }
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(root)
         .args(["config", "user.name"])
-        .current_dir(root)
         .output_bounded(LOCAL_SECS);
     if let Ok(out) = out {
         if out.status.success() {
@@ -358,13 +357,13 @@ fn offer_line_for(node_id: &str, resolved: bool, transcript: Option<&Path>) -> S
 }
 
 /// The journal the offer/skip events land in: FNO_EVENTS_PATH when the env
-/// pins it, else the repo root's .fno/events.jsonl.
+/// pins it, else the project journal.
 fn events_path(project_root: Option<&Path>) -> PathBuf {
     if let Some(pinned) = std::env::var_os("FNO_EVENTS_PATH").filter(|v| !v.is_empty()) {
         return PathBuf::from(pinned);
     }
     let root = project_root.unwrap_or_else(|| Path::new("."));
-    root.join(".fno").join("events.jsonl")
+    crate::paths::project_journal(root)
 }
 
 /// Best-effort event emit through the native store. Never raises.

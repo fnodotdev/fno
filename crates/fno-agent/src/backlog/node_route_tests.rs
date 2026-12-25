@@ -88,6 +88,18 @@ fn route_rows() {
     );
     assert!(route.agreeing.is_empty());
 
+    // A name that answers the parent epic of a sessions node agrees.
+    let mut g = graph(&[("x-07d6", "done"), ("x-d31f", "ready")]);
+    g.index.insert(
+        "sid-epic".to_string(),
+        vec![("x-07d6".to_string(), "done".to_string())],
+    );
+    g.parents.insert("x-07d6".to_string(), "x-d31f".to_string());
+    let route = resolve(&entry("t-epic-x-d31f", None), "sid-epic", &g, None);
+    assert_eq!(route.node.as_deref(), Some("x-07d6"));
+    assert_eq!(route.agreeing, vec![NodeSource::Name]);
+    assert_eq!(route.conflict, None);
+
     let g = graph(&[("x-ffff", "done"), ("y-ffff", "done")]);
     let e = entry("target-ffff-row", None);
     let route = resolve(&e, "sid-none", &g, None);

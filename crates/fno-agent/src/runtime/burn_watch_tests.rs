@@ -7,6 +7,7 @@ fn sample(cost: Option<f64>, head: Option<&str>, touched: Option<i64>) -> Sample
         commits: head.map(|_| 1),
         touched_at: touched,
         last_thread_at: None,
+        own_note_at: None,
         last_commit_at: touched,
     }
 }
@@ -89,7 +90,7 @@ fn an_exit14_failed_live_leg_wake_maps_to_the_durable_hold_counting_one_queue() 
     let mut calls: Vec<Vec<String>> = Vec::new();
     let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
         calls.push(argv.to_vec());
-        if argv.get(2).is_some_and(|step| step == "mail") {
+        if argv.get(1).is_some_and(|step| step == "mail") {
             (14, stdout.clone(), String::new())
         } else {
             panic!("busy durable hold must not run a resume");
@@ -108,7 +109,7 @@ fn an_exit14_failed_live_leg_wake_maps_to_the_durable_hold_counting_one_queue() 
     let mut calls: Vec<Vec<String>> = Vec::new();
     let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
         calls.push(argv.to_vec());
-        if argv.get(2).is_some_and(|step| step == "mail") {
+        if argv.get(1).is_some_and(|step| step == "mail") {
             (14, stdout.clone(), String::new())
         } else {
             (
@@ -153,7 +154,7 @@ fn a_held_send_reads_durable_and_the_queued_copy_never_requeues() {
     let mut calls: Vec<Vec<String>> = Vec::new();
     let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
         calls.push(argv.to_vec());
-        if argv.get(2).is_some_and(|step| step == "mail") {
+        if argv.get(1).is_some_and(|step| step == "mail") {
             (0, stdout.clone(), String::new())
         } else {
             (
@@ -172,7 +173,7 @@ fn a_held_send_reads_durable_and_the_queued_copy_never_requeues() {
 
     // The idle arm: the same held stdout, the resume wakes the session.
     let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
-        if argv.get(2).is_some_and(|step| step == "mail") {
+        if argv.get(1).is_some_and(|step| step == "mail") {
             (0, stdout.clone(), String::new())
         } else {
             (0, String::new(), String::new())
@@ -186,7 +187,12 @@ fn a_held_send_reads_durable_and_the_queued_copy_never_requeues() {
 fn a_refused_mail_falls_back_to_the_resume() {
     // One table over the two mail answers: a durable receipt never types
     // a resume over a busy turn; a refused send falls back to the resume.
+    // A codex turn that went out unanswered can be running, so no resume
+    // starts it again.
+    let unacked = Some("turn-start-unacked;waited-1s");
+    let unacked = crate::mail_receipt::demotion("m", unacked, 6.0, None, None, None, None, None);
     for (code, stdout, busy, expect_calls, expect_landed, expect_via) in [
+        (0, unacked.as_str(), false, 1, true, "mail"),
         (
             0,
             "queued (durable): will deliver at the next turn",
@@ -200,7 +206,7 @@ fn a_refused_mail_falls_back_to_the_resume() {
         let mut calls: Vec<Vec<String>> = Vec::new();
         let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
             calls.push(argv.to_vec());
-            if argv[2] == "mail" {
+            if argv[1] == "mail" {
                 (code, stdout.into(), String::new())
             } else {
                 (0, String::new(), String::new())
@@ -356,7 +362,21 @@ fn a_refused_mail_falls_back_to_the_resume() {
             ..Default::default()
         },
     );
-    let legacy_claims = crate::watch_expiry::current_node_claims(&home).unwrap();
+    // A lead owns several live node claims at once; its watch still reads.
+    let second = crate::claims::acquire(
+        "node:x-legacy-two",
+        "target-session:s-legacy",
+        crate::claims::AcquireOpts {
+            pid: Some(std::process::id()),
+            identity: Some(("s-legacy".into(), "claude".into())),
+            root: None,
+            events_dir: Some(temp.path().join("claim-events")),
+            ..Default::default()
+        },
+    );
+    assert!(matches!(second, crate::claims::AcquireOutcome::Acquired(_)));
+    let legacy_claims =
+        crate::watch_expiry::current_node_claims(&home, &["s-legacy"].into()).unwrap();
     let legacy_owner = legacy_claims.get("s-legacy").cloned().unwrap();
 
     let global_events = crate::daemon::global_events_path(&home);
@@ -509,7 +529,7 @@ fn a_refused_mail_falls_back_to_the_resume() {
     let mut replay_mails: Vec<Vec<String>> = Vec::new();
     let woke = {
         let replay_runner: crate::burn_watch::Runner = &mut |argv: &[String], _: &str| {
-            if argv.len() > 2 && argv[2] == "mail" {
+            if argv.len() > 2 && argv[1] == "mail" {
                 replay_mails.push(argv.to_vec());
             }
             (0, "msg-1 accepted-new-turn".to_string(), String::new())
@@ -518,7 +538,7 @@ fn a_refused_mail_falls_back_to_the_resume() {
         crate::watch_expiry::run_pass_with(&home, replay_runner).unwrap();
         replay_mails
             .iter()
-            .map(|argv| argv[8].clone())
+            .map(|argv| argv[7].clone())
             .collect::<Vec<String>>()
     };
     assert!(
@@ -582,7 +602,8 @@ fn a_refused_mail_falls_back_to_the_resume() {
         )
         .unwrap();
 
-    legacy_entry.harness_session_id = Some("s-legacy".into());
+    // The due watch's session, so the pass reaches the claims read.
+    legacy_entry.harness_session_id = Some("s-fresh".into());
     registry.entries = vec![legacy_entry];
     crate::registry_store::seed_raw(
         &home.registry_json(),
@@ -597,7 +618,17 @@ fn a_refused_mail_falls_back_to_the_resume() {
         acquired,
         crate::claims::AcquireOutcome::Acquired(_)
     ));
-    assert_eq!(legacy_owner, Ok(Some("x-legacy".into())));
+    assert_eq!(
+        legacy_owner,
+        vec!["x-legacy".to_string(), "x-legacy-two".to_string()]
+    );
+    assert_eq!(
+        crate::watch_expiry::claimed_node(&legacy_owner, ""),
+        Err(crate::watch_expiry::AmbiguousClaims(vec![
+            "x-legacy".into(),
+            "x-legacy-two".into()
+        ]))
+    );
     assert!(
         registry_error.is_err(),
         "registry read failure must surface"
@@ -1103,91 +1134,288 @@ fn the_once_note_outlives_a_scope_exit() {
     assert_eq!(load_noted(&home, "../escape"), Noted::default());
 }
 
-#[test]
-fn a_refused_send_types_the_text_then_journals_one_delivery_row() {
-    let mut rows: Vec<(String, String, String)> = Vec::new();
-    let mut calls: Vec<Vec<String>> = Vec::new();
-    let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
-        calls.push(argv.to_vec());
-        if argv.get(2).is_some_and(|step| step == "mail") {
-            (1, String::new(), "refused".into())
-        } else {
-            (0, String::new(), String::new())
-        }
-    };
-    let mut journal = |sender: &str, sid: &str, text: &str| -> Option<String> {
-        rows.push((sender.into(), sid.into(), text.into()));
-        Some("fmail-0123456789ab".to_string())
-    };
-    let (landed, via) = wake_with_text_journaling(
-        "s-1",
-        false,
-        "body",
-        "fno/notice-router",
-        &mut runner,
-        &mut journal,
-    );
-    assert_eq!((landed, via), (true, "resume"));
-    assert_eq!(
-        rows,
-        vec![("fno/notice-router".into(), "s-1".into(), "body".into())]
-    );
-    let resume = calls.last().expect("the wake resume ran");
-    assert!(!resume.iter().any(|a| a == "--message-already-queued"));
-    assert!(resume.iter().any(|a| a == "body"));
+/// The text a resume argv carries.
+fn resume_turn(argv: &[String]) -> String {
+    let at = argv.iter().position(|arg| arg == "--message");
+    at.and_then(|at| argv.get(at + 1))
+        .cloned()
+        .expect("the wake resume carries a message")
 }
 
 #[test]
-fn a_send_that_printed_an_id_never_journals_a_second_row() {
+fn a_resumed_wake_carries_one_header_the_store_backs() {
+    let _root = crate::paths::DeclaredRoot::declare("wake-header");
+    let mut turns: Vec<String> = Vec::new();
     let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
-        if argv.get(2).is_some_and(|step| step == "mail") {
-            (
+        if argv.get(1).is_some_and(|step| step == "mail") {
+            return (1, String::new(), "refused".into());
+        }
+        let turn = resume_turn(argv);
+        let id = crate::mail_header::delivered_msg_id(&turn).expect("the turn names its mail id");
+        // The claude resume refuses a header the store does not back, so the
+        // row stands before the resume runs.
+        assert_eq!(
+            crate::chats::message_sender(&id).as_deref(),
+            Some("fno/notice-router")
+        );
+        turns.push(turn);
+        // The first resume fails, and the next pass sends the same text.
+        let code = if turns.len() == 1 { 16 } else { 0 };
+        (code, String::new(), String::new())
+    };
+    let sender = "fno/notice-router";
+    assert_eq!(
+        wake_with_text("s-1", false, "body", sender, &mut runner),
+        (false, "resume")
+    );
+    assert!(
+        !crate::mail_paths::live_bus_log().exists(),
+        "a wake that missed records no delivery"
+    );
+    assert_eq!(
+        wake_with_text("s-1", false, "body", sender, &mut runner),
+        (true, "resume")
+    );
+    let headed = turns.first().cloned().unwrap_or_default();
+    let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
+        if argv.get(1).is_some_and(|step| step == "mail") {
+            return (1, String::new(), "refused".into());
+        }
+        turns.push(resume_turn(argv));
+        (0, String::new(), String::new())
+    };
+    assert_eq!(
+        wake_with_text("s-1", false, &headed, sender, &mut runner),
+        (true, "resume")
+    );
+    assert!(
+        headed.starts_with("`@fno/notice-router \u{b7} fmail-"),
+        "{headed}"
+    );
+    assert_eq!(headed.lines().nth(1), Some("body"));
+    assert_eq!(
+        turns,
+        vec![headed.clone(); 3],
+        "a repeat keeps its id, and a text with a header gets no second one"
+    );
+    let rows = std::fs::read_to_string(crate::mail_paths::live_bus_log()).unwrap();
+    assert_eq!(rows.lines().count(), 1, "one delivery row: {rows}");
+    assert!(rows.contains("hosted"), "{rows}");
+}
+
+#[test]
+fn a_resume_after_a_queued_send_carries_the_queued_id() {
+    let _root = crate::paths::DeclaredRoot::declare("wake-queued-id");
+    let mut turns: Vec<String> = Vec::new();
+    let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
+        if argv.get(1).is_some_and(|step| step == "mail") {
+            return (
                 1,
                 "{\"msg_id\":\"fmail-0123456789ab\",\"status\":\"not-confirmed\"}".into(),
                 String::new(),
-            )
-        } else {
-            (0, String::new(), String::new())
+            );
         }
+        turns.push(resume_turn(argv));
+        (0, String::new(), String::new())
     };
-    let mut journal = |_: &str, _: &str, _: &str| -> Option<String> {
-        panic!("the send already wrote the durable row")
-    };
-    let (landed, via) = wake_with_text_journaling(
-        "s-1",
-        false,
-        "body",
-        "fno/notice-router",
-        &mut runner,
-        &mut journal,
-    );
+    let (landed, via) = wake_with_text("s-1", false, "body", "fno/notice-router", &mut runner);
     assert_eq!((landed, via), (true, "resume"));
+    let turn = turns.first().cloned().unwrap_or_default();
+    assert!(
+        turn.starts_with("`@fno/notice-router \u{b7} fmail-0123456789ab`\nbody"),
+        "{turn}"
+    );
+    assert!(
+        !crate::mail_paths::live_bus_log().exists(),
+        "the send already wrote the row"
+    );
 }
 
 #[test]
-fn a_refused_journal_write_never_undoes_a_landed_wake() {
-    let mut calls: Vec<Vec<String>> = Vec::new();
-    let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
-        calls.push(argv.to_vec());
-        (
-            if argv.get(2).is_some_and(|step| step == "mail") {
-                1
-            } else {
-                0
-            },
-            String::new(),
-            String::new(),
-        )
+fn the_shared_rows_pick_the_workers_the_store_read_acts_on() {
+    use crate::gc_sweep::graph_snapshot;
+    use serde_json::json;
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let claims = dir.path().join("claims");
+    let _claims = crate::claims::EnvVarGuard::set("FNO_CLAIMS_ROOT", claims.to_str().unwrap());
+    let graph = dir.path().join("graph.db");
+    let session = |sid: &str, phase: &str, ended: Value| {
+        json!({"phase": phase, "harness": "claude", "session_id": sid,
+               "started_at": "2026-12-23T10:00:00Z", "ended_at": ended,
+               "observed_model": {"kind": "observed", "model": "m"}})
     };
-    let mut journal = |_: &str, _: &str, _: &str| -> Option<String> { None };
-    let (landed, via) = wake_with_text_journaling(
-        "s-1",
-        false,
-        "body",
-        "fno/notice-router",
-        &mut runner,
-        &mut journal,
+    let open = |sid: &str| {
+        let mut row = session(sid, "execute", Value::Null);
+        if let Some(row) = row.as_object_mut() {
+            row.remove("ended_at");
+        }
+        row
+    };
+    let epic = json!({"id": "x-e001", "type": "epic", "status": "in_progress",
+                      "project": "fno", "cwd": "/w"});
+    let worker = |status: &str| json!({"id": "x-a001", "parent": "x-e001", "status": status, "sessions": [open("s-1")]});
+    let rest = [
+        // The overlay reads this row blocked behind x-a001: still open.
+        json!({"id": "x-a002", "status": "ready", "blocked_by": ["x-a001"],
+               "sessions": [open("s-2")]}),
+        json!({"id": "x-a003", "status": "done", "sessions": [open("s-3")]}),
+        json!({"id": "x-a004", "status": "ready", "sessions": [
+            session("s-4", "execute", json!("2026-12-23T11:00:00Z")),
+            session("s-5", "execute", Value::Null),
+            open("s-6"),
+            open("s-1"),
+        ]}),
+        json!({"id": "x-a005", "status": "ready", "sessions": [
+            {"phase": "review", "harness": "codex", "session_id": "s-7",
+             "started_at": "2026-12-23T10:00:00Z"},
+        ]}),
+    ];
+    let mut seeded = vec![epic.clone(), worker("in_progress")];
+    seeded.extend(rest.iter().cloned());
+    crate::graph_store::seed_rows(&graph, &seeded).unwrap();
+
+    // Today's pass read, and the shared rows the pass now picks from.
+    let today = store_rows(&graph, None).unwrap();
+    let shared = graph_snapshot::advisory(|| graph_snapshot::working_rows(&graph)).unwrap();
+    let nodes = acting_nodes(&shared, |_| true);
+    let acted_on = scope_sessions(&store_rows(&graph, Some(nodes)).unwrap());
+    assert_eq!(acted_on, scope_sessions(&today));
+    for sid in ["s-1", "s-2", "s-6"] {
+        assert!(acted_on.contains_key(sid), "{sid} is an open worker");
+    }
+    for sid in ["s-3", "s-4", "s-7"] {
+        assert!(!acted_on.contains_key(sid), "{sid} is out of scope");
+    }
+    // Owner notes route from the shared rows: the fields territory reads.
+    let owner_fields = |rows: &[Value]| -> Vec<Vec<Option<Value>>> {
+        rows.iter()
+            .map(|row| {
+                ["id", "type", "parent", "project", "cwd"]
+                    .iter()
+                    .map(|key| row.get(*key).filter(|value| !value.is_null()).cloned())
+                    .collect()
+            })
+            .collect()
+    };
+    assert_eq!(owner_fields(shared.as_slice()), owner_fields(&today));
+
+    // The pass picks from rows up to this old, so it acts on the store read.
+    assert_eq!(
+        graph_snapshot::BACKGROUND_MAX_AGE,
+        std::time::Duration::from_secs(180)
     );
-    assert_eq!((landed, via), (true, "resume"));
-    assert_eq!(calls.len(), 2, "one send, one resume, no retry");
+    let mut closed = vec![epic, worker("done")];
+    closed.extend(rest.iter().cloned());
+    crate::graph_store::seed_rows(&graph, &closed).unwrap();
+    let held = graph_snapshot::advisory(|| graph_snapshot::working_rows(&graph)).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&held, &shared));
+    assert!(scope_sessions(&held).contains_key("s-1"));
+    let fresh = store_rows(&graph, Some(vec!["x-a001".into()])).unwrap();
+    assert!(!scope_sessions(&fresh).contains_key("s-1"));
+}
+
+#[test]
+fn a_session_is_judged_on_every_node_it_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::create_dir_all(&new).unwrap();
+    let path = |p: &std::path::Path| p.to_str().unwrap().to_string();
+    let gone = path(&dir.path().join("gone"));
+    let held = |node: &str, started: i64| ScopedSession {
+        node: node.into(),
+        observed_model: None,
+        started_at: Some(started),
+    };
+    // The parked node opened first; the session works the newer one, which
+    // shares its folder with a third; a fourth names a folder that is gone.
+    let held = vec![
+        held("x-park", 100),
+        held("x-work", 200),
+        held("x-twin", 150),
+        held("x-gone", 300),
+    ];
+    let manifest = |cwd: &std::path::Path| {
+        vec![ManifestCwd {
+            cwd: path(cwd),
+            sid: "s-1".into(),
+        }]
+    };
+    let cwds = HashMap::from([
+        ("x-park".to_string(), manifest(&old)),
+        ("x-work".to_string(), manifest(&new)),
+        ("x-twin".to_string(), manifest(&new)),
+    ]);
+    let checkouts = held_checkouts(&held, &cwds, &[], "s-1", &gone);
+    let nodes: Vec<&str> = checkouts.iter().map(|(s, _)| s.node.as_str()).collect();
+    assert_eq!(
+        nodes,
+        ["x-park", "x-work", "x-twin"],
+        "a gone folder leaves the set"
+    );
+    assert_eq!(
+        current_work(&checkouts).map(|(s, _)| s.node.as_str()),
+        Some("x-work")
+    );
+
+    let heads = std::cell::RefCell::new(HashMap::from([(path(&old), 7u64), (path(&new), 3u64)]));
+    let mut git = |argv: &[String], cwd: &str| {
+        let n = heads.borrow().get(cwd).copied().unwrap_or_default();
+        let out = if argv.get(1).map(String::as_str) == Some("log") {
+            format!("h{n} 1000")
+        } else {
+            n.to_string()
+        };
+        (0, out, String::new())
+    };
+    let note = |writer: &str, ts: i64| NodeFacts {
+        notes: vec![(writer.to_string(), ts)],
+        last_thread_at: Some(ts),
+        ..NodeFacts::default()
+    };
+    let mut facts = HashMap::from([("x-park".to_string(), note("lead", 500))]);
+    let mut pass = |cost: f64, facts: &HashMap<String, NodeFacts>, prev: Option<&BurnState>| {
+        let mut sample = sample_held("s-1", &checkouts, facts, &mut git);
+        sample.cost_usd = Some(cost);
+        decide(prev, &sample, 2000, 7200, 0.01)
+    };
+    let (d, state) = pass(1.0, &facts, None);
+    assert_eq!(d, Decision::FirstSight);
+    assert_eq!(
+        state.commits,
+        Some(10),
+        "two nodes in one folder count once"
+    );
+
+    // Spend grew and the parked node sat flat, but the worked node committed.
+    heads.borrow_mut().insert(path(&new), 4);
+    let (d, state) = pass(2.0, &facts, Some(&state));
+    assert_eq!(d, Decision::StandDown);
+    // A lead's note on the parked node does not speak for the worker's spend.
+    facts.insert("x-park".into(), note("lead", 600));
+    let (d, state) = pass(3.0, &facts, Some(&state));
+    assert!(matches!(d, Decision::Wake(_)), "{d:?}");
+    // The worker's own note quiets the spend arm for one interval only.
+    facts.insert("x-park".into(), note("s-1", 700));
+    let (d, state) = pass(4.0, &facts, Some(&state));
+    assert_eq!(d, Decision::StandDown);
+    let (d, _) = pass(5.0, &facts, Some(&state));
+    assert!(matches!(d, Decision::Wake(_)), "{d:?}");
+
+    // An empty checkout is a missing first edit, until the node has a PR.
+    let (work, cwd) = current_work(&checkouts).unwrap();
+    let mut empty = |argv: &[String], _: &str| {
+        let out = match argv.get(1).map(String::as_str) {
+            Some("rev-parse") => "origin/main",
+            Some("rev-list") => "0",
+            _ => "",
+        };
+        (0, out.to_string(), String::new())
+    };
+    let mut overdue = |pr| first_edit_overdue(work, pr, "s-1", "claude", cwd, 20, &mut empty, 2000);
+    assert!(overdue(None).is_some_and(|note| note.contains("node x-work")));
+    assert_eq!(overdue(Some(1696)), None);
 }

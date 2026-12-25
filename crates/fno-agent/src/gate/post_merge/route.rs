@@ -801,6 +801,7 @@ fn family1_state(handle: &str) -> Option<String> {
 /// into the pane lane; a transportless row rides the daemon RPC. Any miss
 /// is not-live and the caller cold-dispatches.
 fn inject_codex(session: &str, pr: i64) -> (bool, String) {
+    use crate::codex_inject::{ReviewStartError, TURN_UNACKED};
     let Some(entry) = codex_registry_entry(session) else {
         return (false, "not-live".to_string());
     };
@@ -820,8 +821,9 @@ fn inject_codex(session: &str, pr: i64) -> (bool, String) {
             Err(_) => (false, "not-live".to_string()),
         }
     } else {
-        match crate::codex_inject::deliver_via_codex_daemon_sync(session, &cmd) {
-            Ok(()) => (true, "delivered".to_string()),
+        match crate::codex_inject::deliver_via_codex_daemon_sync(session, "fno/post-merge", &cmd) {
+            // An unanswered turn is possibly running, so no second one starts.
+            Ok(()) | Err(ReviewStartError::Reason(TURN_UNACKED)) => (true, "delivered".to_string()),
             // A transportless row is a hosted thread: its delivery lane was
             // the switchboard exchange, which has no native arm yet. Name
             // the lane, not the session; the cold path still runs the command.

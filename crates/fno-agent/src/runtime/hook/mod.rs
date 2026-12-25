@@ -14,6 +14,7 @@ pub mod bg_process_guard;
 pub mod bin_install_guard;
 pub mod broad_kill_guard;
 pub mod buddy_statusline;
+pub mod correction_gate;
 pub mod diff_budget;
 pub mod edit_integrity;
 pub mod front;
@@ -312,7 +313,7 @@ pub(crate) fn emit_block(reason: &str) -> i32 {
 
 /// One control-plane arm row for this fire. The row carries the fire's
 /// session id: `emit_tick` writes one row per SPACE with no session key of
-/// its own, so a reader of `fno agent status` sees only the space's newest
+/// its own, so a reader of `fno agent session status` sees only the space's newest
 /// fire and cannot tell a lead's own row from a neighbor's - the misread
 /// that once sent a drain-reserve fix chasing a driver=target
 /// misclassification for days.

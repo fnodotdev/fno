@@ -57,6 +57,9 @@ fn plist_renders_the_nightly_apply_command() {
     assert!(rendered.contains("<string>--apply</string>"), "{rendered}");
     assert!(rendered.contains("law</string>"), "{rendered}");
     assert!(rendered.contains("/repo"), "{rendered}");
+    // launchd reads the user's own LaunchAgents folder at login, no other.
+    let user_home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    assert_eq!(launch_agents_dir(), user_home.join("Library/LaunchAgents"));
 }
 
 #[test]

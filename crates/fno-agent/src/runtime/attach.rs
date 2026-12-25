@@ -149,7 +149,7 @@ fn attach_refusal_for_state(state: &str, harness: &str, name: &str) -> (String, 
                  \"native\", and the wired arm is the daemon-kept lane (the mux thread \
                  portal), but this row declares no attachable thread of its own and no \
                  live mux server answered. Start one with 'fno mux serve' and retry; \
-                 'fno agent logs {name} --follow' shows live output meanwhile.",
+                 'fno agent session logs {name} --follow' shows live output meanwhile.",
                 py_repr_str(name)
             ),
         );
@@ -162,9 +162,9 @@ fn attach_refusal_for_state(state: &str, harness: &str, name: &str) -> (String, 
     // A row with no harness recorded has no capability row to probe: the
     // remedy is the registration, not a probe aimed at nothing.
     let remedy = if harness.is_empty() {
-        "Re-register the row with its harness ('fno agent register')".to_string()
+        "Re-register the row with its harness ('fno agent registry register')".to_string()
     } else {
-        format!("Settle the row with 'fno agent harness probe {harness}'")
+        format!("Settle the row with 'fno agent audit harness probe {harness}'")
     };
     (
         format!("features-attach-{state}"),
@@ -172,7 +172,7 @@ fn attach_refusal_for_state(state: &str, harness: &str, name: &str) -> (String, 
         format!(
             "attach to {} ({label}) is refused: its capability row records \
              features.attach = {state:?} - it {capability}. {remedy}. \
-             'fno agent logs {name} --follow' still shows live output.",
+             'fno agent session logs {name} --follow' still shows live output.",
             py_repr_str(name)
         ),
     )
@@ -236,7 +236,7 @@ fn attach_via_declared_form(
             // codex-cli 0.149.1).
             eprintln!(
                 "{harness} worker {} has no session id on file yet; nothing to attach to. \
-                 Follow it instead: fno agent peek {} --follow",
+                 Follow it instead: fno agent session peek {} --follow",
                 py_repr_str(name),
                 name
             );
@@ -263,7 +263,7 @@ fn attach_via_declared_form(
     if unsafe { libc::isatty(libc::STDIN_FILENO) } != 1 {
         eprintln!(
             "attach needs a terminal ({harness} draws its own interface, and fno never renders \
-             one). From a script, read instead: fno agent peek {name} --follow"
+             one). From a script, read instead: fno agent session peek {name} --follow"
         );
         append_agents_event(
             events_path,
@@ -300,7 +300,10 @@ fn attach_via_declared_form(
         command.current_dir(cwd);
     }
     let err = command.exec();
-    eprintln!("fno agent attach: failed to exec {}: {err}", argv[0]);
+    eprintln!(
+        "fno agent session attach: failed to exec {}: {err}",
+        argv[0]
+    );
     Some(1)
 }
 
@@ -341,7 +344,7 @@ fn attach_pi_session(entry: &Value, name: &str, events_path: &Path) -> Option<i3
         .filter(|c| !c.is_empty());
     let Some(cwd) = cwd else {
         eprintln!(
-            "fno agent attach: registry row {name:?} records no cwd, and a pi session is \
+            "fno agent session attach: registry row {name:?} records no cwd, and a pi session is \
 the pair (cwd, session id). Attaching from the wrong directory would CREATE a second session \
 under this id rather than joining the live one, so this is refused."
         );
@@ -369,7 +372,7 @@ under this id rather than joining the live one, so this is refused."
     let cwd_path = Path::new(cwd);
     if !cwd_path.is_dir() {
         eprintln!(
-            "fno agent attach: the cwd recorded for {name:?} is gone: {cwd}. A pi session is \
+            "fno agent session attach: the cwd recorded for {name:?} is gone: {cwd}. A pi session is \
 the pair (cwd, session id), so there is nothing here to attach to."
         );
         append_agents_event(
@@ -393,7 +396,7 @@ the pair (cwd, session id), so there is nothing here to attach to."
     // of nothing.
     let lookup = crate::pi::lookup_sessions(cwd_path, session_id);
     if let Some(refusal) = crate::pi::duplicate_resume_refusal(cwd_path, session_id, &lookup) {
-        eprintln!("fno agent attach: {refusal}");
+        eprintln!("fno agent session attach: {refusal}");
         append_agents_event(
             events_path,
             "agent_attach_refused",
@@ -431,7 +434,7 @@ the pair (cwd, session id), so there is nothing here to attach to."
             .map(|r| r.holder.clone())
             .unwrap_or_else(|| "an unnamed holder".to_string());
         eprintln!(
-            "fno agent attach: a pi session CREATE is in flight for {session_id:?} in {cwd}, \
+            "fno agent session attach: a pi session CREATE is in flight for {session_id:?} in {cwd}, \
 held by {holder}. pi writes its session file at the first turn ATTEMPT, so the store cannot \
 tell a session being made right now from one that is absent, and attaching into that window \
 CREATES a second session under this id rather than joining. Wait for the holder to finish, \
@@ -476,7 +479,7 @@ then attach again."
             Some(14)
         }
         Err(exc) => {
-            eprintln!("fno agent attach: pi session attach failed: {exc}");
+            eprintln!("fno agent session attach: pi session attach failed: {exc}");
             Some(1)
         }
     }
@@ -694,7 +697,7 @@ pub fn run_attach(rest: &[String], home: &AgentsHome) -> i32 {
     ) {
         Ok(p) => p,
         Err(reason) => {
-            eprintln!("fno agent attach: refused: {reason}");
+            eprintln!("fno agent session attach: refused: {reason}");
             append_agents_event(
                 &events_path,
                 "agent_attach_refused",
@@ -796,8 +799,8 @@ fn teleport_precheck(row_cwd: &str, here: &std::path::Path) -> Result<(), (i32, 
             ),
         ));
     }
-    let clean = std::process::Command::new("git")
-        .args(["-C", &here_str, "status", "--porcelain"])
+    let clean = fno_proto::git::git_at(&here_str)
+        .args(["status", "--porcelain"])
         .output_bounded(LOCAL_SECS)
         .map(|out| out.status.success() && out.stdout.is_empty())
         .unwrap_or(false);
@@ -962,8 +965,11 @@ mod tests {
                 "{msg}"
             );
             assert!(msg.contains(capability), "{msg}");
-            assert!(msg.contains("fno agent harness probe gemini"), "{msg}");
-            assert!(msg.contains("fno agent logs gm --follow"), "{msg}");
+            assert!(
+                msg.contains("fno agent audit harness probe gemini"),
+                "{msg}"
+            );
+            assert!(msg.contains("fno agent session logs gm --follow"), "{msg}");
         }
         // The packaged table: opencode measured native on the daemon-kept
         // lane; gemini declares no attach claim and reads unmeasured, as
@@ -979,7 +985,7 @@ mod tests {
         // probe aimed at no harness.
         let (_, code, msg) = attach_refusal_for_state("unmeasured", "", "x");
         assert_eq!(code, 13);
-        assert!(msg.contains("fno agent register"), "{msg}");
+        assert!(msg.contains("fno agent registry register"), "{msg}");
         assert!(!msg.contains("harness probe"), "{msg}");
     }
 }

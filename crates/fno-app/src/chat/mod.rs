@@ -22,7 +22,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
 use super::link::Layout;
 use super::window::{MainView, Root};
-use fno::chat_events::{tail_sync, ChatReadError, ChatTail};
+use fno::chat_events::{ChatReadError, ChatTail};
 use fno::proto::chat_event::{ChatEvent, SessionKey};
 use fno::proto::{AgentRow, ProtoError};
 pub use model::Conversation;
@@ -56,6 +56,8 @@ impl Drop for Stream {
 
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
+    #[error(transparent)]
+    Link(#[from] crate::link::LinkError),
     #[error("{0}")]
     Session(String),
     #[error(transparent)]
@@ -66,17 +68,18 @@ pub enum OpenError {
     TooOld(#[from] crate::link::ServerTooOld),
 }
 
-fn connect(session: &str, key: SessionKey, from_seq: u64) -> Result<ChatTail, OpenError> {
-    let socket = fno::proto::socket_path(session).map_err(OpenError::Session)?;
-    // A throwaway connect: only a live server's missing stamp reads as old.
-    if fno::proto::connect_unix_timeout(&socket, Duration::from_secs(3)).is_ok() {
-        crate::link::check_server_wire(
-            session,
-            fno::app_api::proto::server_wire(session),
-            crate::link::MIN_SERVER_PROTO,
-        )?;
-    }
-    Ok(tail_sync(&socket, key, from_seq)?)
+fn connect_target(
+    target: &crate::link::Target,
+    key: SessionKey,
+    from_seq: u64,
+) -> Result<ChatTail, OpenError> {
+    let first = fno::proto::ClientMsg::ChatTail {
+        proto: fno::proto::PROTO_VERSION,
+        build: fno::proto::BUILD_VERSION.into(),
+        session: key,
+        from_seq,
+    };
+    Ok(ChatTail::from_stream(target.open(&first)?))
 }
 
 /// Open `key`'s chat stream on the `session` server from `from_seq`.
@@ -85,7 +88,15 @@ pub fn open(
     key: SessionKey,
     from_seq: u64,
 ) -> Result<(Stream, UnboundedReceiver<Msg>), OpenError> {
-    let tail = connect(session, key, from_seq)?;
+    open_target(&crate::link::Target::local(session), key, from_seq)
+}
+
+pub fn open_target(
+    target: &crate::link::Target,
+    key: SessionKey,
+    from_seq: u64,
+) -> Result<(Stream, UnboundedReceiver<Msg>), OpenError> {
+    let tail = connect_target(target, key, from_seq)?;
     let closer = tail.closer()?;
     let (tx, rx) = unbounded_channel();
     std::thread::Builder::new()
@@ -217,7 +228,9 @@ impl Default for Chat {
 }
 
 impl Chat {
-    /// Show `key`, parking the conversation shown now.
+    /// Show `key`, parking the conversation shown now. The composer's mail
+    /// send state lives outside `Chat` entirely (`Root::chat_mail`, keyed
+    /// by session), so a park or restore never touches it.
     pub fn switch(&mut self, key: Option<SessionKey>, project: &str) {
         let conv = key
             .as_ref()
@@ -380,8 +393,12 @@ fn newest_for(harness: &str) -> Option<String> {
 /// `--probe --chat <id|newest>`: stream one claude session from the server,
 /// count its events until no batch comes for `idle`, and print the count.
 pub fn probe(session: &str, key: SessionKey, idle: Duration) -> i32 {
+    probe_target(&crate::link::Target::local(session), key, idle)
+}
+
+pub fn probe_target(target: &crate::link::Target, key: SessionKey, idle: Duration) -> i32 {
     let id = key.session_id.clone();
-    let tail = match connect(session, key, 0) {
+    let tail = match connect_target(target, key, 0) {
         Ok(tail) => tail,
         Err(e) => {
             eprintln!("fno-app: {e}");

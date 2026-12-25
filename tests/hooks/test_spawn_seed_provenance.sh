@@ -29,13 +29,13 @@ check() {
 # Render with the SOURCE build, not whatever is deployed: this test exists to
 # check the hook against the tree it ships from, and a stale installed binary
 # would make it pass or fail on the wrong code. The mail command is native, so
-# the shim drops the `agents` word the front would consume.
+# the shim maps `mail admin <command>` to the flat command, as the front does.
 AGENTS_BIN="$REPO_ROOT/crates/fno-agent/target/debug/fno-agent"
 [[ -x "$AGENTS_BIN" ]] || AGENTS_BIN="${FNO_AGENT_FRONT:-fno-agent}"
 SHIM="$(mktemp -d)/fno"
 cat >"$SHIM" <<SHIMEOF
 #!/usr/bin/env bash
-shift
+[ "\$1 \$2" = "mail admin" ] && shift 2 && set -- mail "\$@"
 exec "$AGENTS_BIN" "\$@"
 SHIMEOF
 chmod +x "$SHIM"

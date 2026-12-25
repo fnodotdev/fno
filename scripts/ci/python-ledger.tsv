@@ -189,6 +189,7 @@ tests/py/unit/test_validate_plan_decisions_acknowledged.py	keep	dev-only live-co
 tests/py/unit/test_validate_plan_project_warning.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/unit/test_validate_plan_stub_markers.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/unit/test_workflow_authority_contract.py	keep	dev-only live-contract test, run by the tests-py job
+tests/py/unit/test_worktree_cleanup_resume.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/unit/test_worktree_reap_equivalence.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/unit/test_worktree_reap_ordering.py	keep	dev-only live-contract test, run by the tests-py job
 tests/spec/test_impeccable_stages_validator.py	delete-by python-cli-retirement	pytest-only coverage of retired Python surfaces; goes with the Python test tree

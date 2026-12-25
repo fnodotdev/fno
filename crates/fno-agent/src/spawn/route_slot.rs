@@ -1602,7 +1602,7 @@ fn resolve_slot_walk(payload: &Value, judged: &mut Option<Value>) -> Value {
                     sorted_rows.join(", ")
                 };
                 chain.push(json!(format!(
-                    "slot=config {rung} names no [[routing.models]] row '{row_name}'; declared rows: {declared}; see fno config route inventory"
+                    "slot=config {rung} names no [[routing.models]] row '{row_name}'; declared rows: {declared}; see fno config accounts route inventory"
                 )));
                 return none(chain);
             }
@@ -1771,7 +1771,7 @@ fn resolve_slot_walk(payload: &Value, judged: &mut Option<Value>) -> Value {
                     // probe, and the payload carries no per-vendor age, so the
                     // suffix names the source alone.
                     chain.push(json!(format!(
-                        "slot skip {} provider {vendor} at {current} of {cap}{}; holders: fno agent provider-cap status; free one: fno agent stop <name>; queue: fno agent provider-cap decide <lane> --answer wait",
+                        "slot skip {} provider {vendor} at {current} of {cap}{}; holders: fno agent admit provider-cap status; free one: fno agent session stop <name>; queue: fno agent admit provider-cap decide <lane> --answer wait",
                         lane_label(rung, row_name),
                         evidence_suffix("gate-probe", ""),
                     )));
@@ -2564,7 +2564,7 @@ pub(crate) fn journal_routing_refusal(payload: &Value, out: &Value) {
 }
 
 /// `route-slot audit`: read-only completion evidence for the routing policy
-///. The snapshot loader is Python (`fno config route
+///. The snapshot loader is Python (`fno config accounts route
 /// audit-snapshot`), which reads config, registry, journal and decision
 /// records through their established readers; the VERDICT is made here, the
 /// same owner that qualifies every launch, and repeats read exactly.
@@ -2864,7 +2864,7 @@ fn view_evidence(session: &Value, sid: &str, fingerprint: &str) -> Result<(), Va
 /// the AUDITED project, not from whatever checkout invoked the audit.
 fn inventory_command(project: &str) -> std::process::Command {
     let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
-    cmd.args(["config", "route", "inventory", "--json"]);
+    cmd.args(["config", "accounts", "route", "inventory", "--json"]);
     if !project.trim().is_empty() {
         cmd.current_dir(project);
     }

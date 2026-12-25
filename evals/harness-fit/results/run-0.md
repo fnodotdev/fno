@@ -156,6 +156,128 @@ Each task keeps its own agent timeout (Amendment 1). The last column counts the 
 
 Timeouts are 15 of 89 tasks, 17%. Five of them were passed by at least one Run 0 arm. All four Run 0 arms passed rstan-to-pystan.
 
+## Footnote arm, thinking on, 2026-12-24 (fires no rule)
+
+This is Amendment 19's `footnote-think` arm: the same 89 tasks, with thinking on. It sits beside the thinking-off section and replaces nothing. The numbers come from `run/report_run0.py thinking`.
+
+- Binary: fno-sh/footnote at `0ef7ca7bbd1e097289d553538f70645c32e239da`, with PR 442.
+- Setting: `glm-5.3-flash` on the z.ai Anthropic endpoint, `thinking: adaptive`, no effort field, output cap 32,000.
+- Run: 2026-12-24, 12:13Z to 18:44Z, 6 h 31 min, 4 trials at once. No setting changed during the run.
+- Smokes before it: opencode 1.19.6 reached the endpoint and was graded. The footnote smoke showed thinking, 4 tool calls and a graded result.
+- Build: the footnote source at that sha, in an amd64 `rust:1-bookworm` container with `musl-tools`. The command was `cargo install --locked --path <source> --target x86_64-unknown-linux-musl`.
+- Workspace: the binary sits at `$WS/bin/linux-amd64-0ef7ca7/footnote`. Copy `run/footnote_agent.py` into `$WS`. `setup-imac.sh` does neither step.
+- Order: `launch.py smoke footnote-think`, then `loadguard.sh harness-fit-run0-footnote-think`, then `launch.py full footnote-think`.
+
+| Arm | Trials | Graded | Passed | Rate | 95% interval | Excluded (1302) | Median trial minutes |
+|---|---|---|---|---|---|---|---|
+| footnote (thinking on) | 89 | 89 | 44 | 49.4% | 39.3% to 59.6% | 0 | 15.5 |
+
+No agent log carries z.ai's rate-limit message, so no trial ran twice.
+
+### Timeouts apart from wrong answers
+
+A timed-out trial that the grader still passed counts as passed. An agent error is a run that stopped on its own error.
+
+| Arm | Passed | Passed after a timeout | Wrong answer | Timed out | Agent error | Excluded |
+|---|---|---|---|---|---|---|
+| footnote (thinking on) | 44 | 6 | 14 | 30 | 1 | 0 |
+| footnote (thinking off) | 47 | 0 | 27 | 15 | 0 | 0 |
+| opencode | 56 | 4 | 17 | 12 | 3 | 1 |
+| claude-code | 51 | 2 | 11 | 25 | 2 | 0 |
+| terminus-2 | 48 | 4 | 12 | 29 | 0 | 0 |
+| pi | 45 | 0 | 31 | 10 | 3 | 0 |
+
+The one agent error is `build-pov-ray`. footnote's tool-loop guard ended it after the same result three times.
+
+### Replies that hit the 32,000 cap
+
+| Arm | Capped replies | Trials with one | Trials whose log cannot say |
+|---|---|---|---|
+| footnote (thinking on) | 40 | 23 | 0 |
+| footnote (thinking off) | 2 | 2 | 0 |
+| opencode | 7 | 7 | 2 |
+| claude-code | 11 | 7 | 2 |
+
+- 17 of the 30 failed timeouts had at least one capped reply.
+- Two runs used all 3 go-on asks and ended on a cut reply: `path-tracing-reverse` and `regex-chess`. Both had made tool calls.
+- pi and terminus-2 logs carry no stop reason that this report reads.
+
+### Paired with the recorded arms
+
+Footnote with thinking on minus the other arm, in points, over the tasks both graded. Same bootstrap as [Paired by task](#paired-by-task).
+
+| Against | Tasks both graded | First only passed | Second only passed | Difference | 95% interval |
+|---|---|---|---|---|---|
+| opencode | 88 | 5 | 17 | -13.6 | -23.9 to -3.4 |
+| claude-code | 89 | 6 | 13 | -7.9 | -18.0 to +1.1 |
+| pi | 89 | 8 | 9 | -1.1 | -10.1 to +7.9 |
+| terminus-2 | 89 | 10 | 14 | -4.5 | -15.7 to +5.6 |
+| footnote (thinking off) | 89 | 9 | 12 | -3.4 | -13.5 to +6.7 |
+
+- The opencode interval does not hold zero. The other four do.
+- The thinking-on arm passed 44 and the thinking-off arm 47, inside noise. The binary and the date changed too, so thinking is not the only cause.
+- Wrong answers fell from 27 to 14, and failed timeouts rose from 15 to 30.
+
+### Tokens, dollars and time
+
+| Arm | Input | Cache read | Output | Dollars | Dollars per pass | Unmeasured trials |
+|---|---|---|---|---|---|---|
+| footnote (thinking on) | 60,906,993 | 54,019,008 | 4,353,127 | 4.83 | 0.110 | 0 |
+
+- Tokens and dollars are a floor. A reply still in flight at a timeout records no usage.
+- Recorded dollars per pass: footnote off 0.040 (a floor), pi 0.043, opencode 0.046, terminus-2 0.053, claude-code 0.074.
+- Median agent time was 15.0 minutes. Median trial minutes of the recorded arms: footnote off 4.1, pi 7.5, opencode 10.2, claude-code 13.7, terminus-2 15.5.
+- The run stayed under its 10 USD ceiling. The smokes and the effort probe added cents.
+
+### What is not equal
+
+- Date: the four recorded arms ran from 2026-10-02 to 2026-10-05. This run is 12 weeks later, and z.ai's served model can differ.
+- Load: the 5-minute load had a median of 19.1 and a peak of 49.1. It passed 16 in 244 of 389 samples. The recorded arms ran at or under 16.
+- Load guard: 7 samples passed 40, at most 5 in a row. No trial was held.
+- Client versions: footnote moved from `aba6b8c` to `0ef7ca7`. The recorded opencode was 1.18.34, and today's smoke installed 1.19.6.
+- Thinking: this arm sent no effort, as opencode did. Claude Code sent `high`. Thinking off sent none.
+
+### Every timeout, with its load
+
+| Task | Passed anyway | Highest 1-minute load |
+|---|---|---|
+| adaptive-rejection-sampler | no | 40.1 |
+| build-cython-ext | yes | 60.3 |
+| caffe-cifar-10 | no | 29.6 |
+| cancel-async-tasks | no | 19.8 |
+| circuit-fibsqrt | no | 33.8 |
+| cobol-modernization | no | 41.7 |
+| dna-assembly | no | 29.6 |
+| extract-elf | yes | 52.2 |
+| extract-moves-from-video | no | 48.7 |
+| filter-js-from-html | no | 59.5 |
+| gcode-to-text | no | 48.7 |
+| gpt2-codegolf | no | 40.1 |
+| headless-terminal | no | 52.2 |
+| large-scale-text-editing | no | 39.5 |
+| largest-eigenval | no | 37.6 |
+| llm-inference-batching-scheduler | no | 19.5 |
+| mailman | yes | 37.7 |
+| make-doom-for-mips | no | 45.5 |
+| make-mips-interpreter | no | 17.6 |
+| model-extraction-relu-logits | no | 39.9 |
+| overfull-hbox | yes | 14.1 |
+| path-tracing | no | 33.8 |
+| polyglot-rust-c | no | 19.8 |
+| protein-assembly | no | 33.8 |
+| qemu-alpine-ssh | no | 48.7 |
+| query-optimize | no | 59.5 |
+| raman-fitting | no | 42.0 |
+| regex-log | yes | 90.7 |
+| rstan-to-pystan | yes | 60.3 |
+| schemelike-metacircular-eval | no | 60.5 |
+| torch-pipeline-parallelism | no | 34.7 |
+| torch-tensor-parallelism | no | 60.5 |
+| train-fasttext | no | 60.5 |
+| tune-mjcf | no | 90.7 |
+| winning-avg-corewars | no | 60.3 |
+| write-compressor | no | 37.7 |
+
 ## Second results, after Amendment 12 (substring test)
 
 These tables were published at commit 2a139fc2b8. They read any `1302` as a rate limit. `HARNESS_FIT_LEGACY_1302=1 run/report_run0.py retried` reproduces them.

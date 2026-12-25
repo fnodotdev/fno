@@ -110,8 +110,9 @@ jobs:
             echo "no AVX2: using the baseline bun build"
           fi
 
-      - name: Cache bun 1.3.10
-        uses: actions/cache@v5
+      - name: Restore bun 1.3.10
+        id: bun-cache
+        uses: actions/cache/restore@v5
         with:
           path: ~/.bun
           key: bun-1.3.10-linux-x64-${{ env.BUN_ZIP }}
@@ -169,6 +170,13 @@ jobs:
         # contract tests run everywhere bun runs.
         run: bun test tests/js/pi/footnote.extension.test.mjs
 
+      - name: Save bun 1.3.10
+        if: github.ref == 'refs/heads/main' && steps.bun-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.bun
+          key: bun-1.3.10-linux-x64-${{ env.BUN_ZIP }}
+
   main-python-static:
     name: Python static correctness (495 sources)
     runs-on: ubuntu-24.04
@@ -185,9 +193,13 @@ jobs:
         if: ${{ !cancelled() }}
         uses: ./.github/actions/guards-setup
 
-      - name: Ruff + MyPy (repo-wide)
+      - name: Ruff (repo-wide)
         if: ${{ !cancelled() }}
         run: bash scripts/ci/check-python-static.sh
+
+      - name: Merge-result check self-test
+        if: ${{ !cancelled() }}
+        run: bash tests/ci/test_check_merge_result.sh
 
       # The command x harness doc is a projection of the capability table and
       # skills/*/SKILL.md frontmatter, and since the renderer moved into the
@@ -439,6 +451,18 @@ jobs:
         timeout-minutes: 5
         run: bash tests/ci/test_oos_tracked.sh
 
+      # A report, never a size gate: the job summary shows base and head bytes
+      # of the skill text each task route loads.
+      - name: Skill text by task route (self-test, then report)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          bash scripts/ci/report-skill-routes.sh --self-test
+          bash scripts/ci/report-skill-routes.sh --base "origin/$BASE_REF" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: PR-create out-of-scope tracking contract
         if: ${{ !cancelled() }}
         timeout-minutes: 5
@@ -495,10 +519,10 @@ jobs:
       - name: Rust toolchain (closure scanner build)
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache cargo build
-        uses: Swatinem/rust-cache@v2
+      - name: Restore compiled dependencies
+        uses: ./.github/actions/cargo-deps
         with:
-          workspaces: crates/fno-agent
+          name: debug
 
       - name: Build fno-agent (closure scanner)
         working-directory: crates/fno-agent
@@ -650,6 +674,13 @@ jobs:
         run: |
           bash scripts/ci/check-control-sock-writers.sh --self-test
           bash scripts/ci/check-control-sock-writers.sh
+
+      - name: one constructor for git
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          bash scripts/ci/check-git-constructor.sh --self-test
+          bash scripts/ci/check-git-constructor.sh
 
       - name: dispatch-observability test journals stay hermetic
         if: ${{ !cancelled() }}
@@ -873,6 +904,13 @@ jobs:
           PR_BASE_REF: ${{ github.base_ref || 'main' }}
           SKILL_EVALS_BASE_SHA: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: bash scripts/ci/check-skill-has-evals.sh
+
+      # The runner of the skill cases refuses a paid lane. The stub run proves
+      # each refusal and starts no worker.
+      - name: Skill cases run only on our own network (self-test)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash scripts/ops/run-skill-cases.sh --self-test
 
       # The growth-studio pack declares its scenarios in plugin.yaml, and pack
       # verification only checks that each command is runnable - it never

@@ -184,7 +184,7 @@ fn a_picked_branch_rides_the_ensure_argv() {
     let recorded: Vec<String> = recorded.lines().map(str::to_string).collect();
     // The Rust front owns this door: the Python CLI has no `agents` or
     // `workspace` group, so any other head exits 2 on every node seat.
-    assert_eq!(recorded[..4], ["agents", "workspace", "worktree", "ensure"]);
+    assert_eq!(recorded[..4], ["agent", "workspace", "worktree", "ensure"]);
     let branch_pos = recorded
         .iter()
         .position(|a| a == "--branch")

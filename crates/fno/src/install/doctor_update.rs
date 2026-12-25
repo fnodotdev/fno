@@ -1,4 +1,4 @@
-//! `fno doctor update` and root `fno update`, native: reinstall the fno CLI
+//! `fno update`, native: reinstall the fno CLI
 //! from its source path. Port of the deleted `cli/src/fno/update.py`.
 //!
 //! Every step is a child process whose exit code is read (the Python leg
@@ -13,7 +13,7 @@
 //! exec did. Probe-shaped calls carry the Python timeouts.
 
 use crate::pid::Pid;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -22,6 +22,9 @@ use serde_json::Value;
 
 use crate::digest_overlay::fno_agent_bin;
 use crate::model_catalog::state_dir;
+use crate::self_identity::{
+    resolve_self_identity, resolve_session_harness_ambient, OwnedDisposition,
+};
 
 /// The deployed pair: the `fno-agent` client and the `fno` image, two
 /// crates, two bins. They MUST stay a coherent same-build set in every
@@ -29,15 +32,15 @@ use crate::model_catalog::state_dir;
 /// syncs both or none per location.
 pub(crate) const PAIR_STEMS: [&str; 2] = ["fno-agent", "fno"];
 
-const GUARD_MSG: &str = "[fno doctor update] refused: target-state.md shows status: IN_PROGRESS. Updating mid-loop risks binary skew across subprocesses. Pass --force to override.";
+const GUARD_MSG: &str = "[fno update] refused: target-state.md shows status: IN_PROGRESS. Updating mid-loop risks binary skew across subprocesses. Pass --force to override.";
 
 /// Fail-closed text when the native source-pin authority cannot answer: the
 /// legacy classifier must NOT reopen the unsafe cache path.
 const SOURCE_PIN_UNAVAILABLE: &str = "the deployed fno-agent could not answer source-pin (missing, pre-source-pin, or malformed); re-run the update with an explicit --source pointing at the canonical checkout, or rebuild the rust bins from it, so a stale helper cannot reopen the unsafe cache path";
 
-const UPDATE_USAGE: &str = "Usage: fno update [--check] [--dry-run|-N] [--force|-F] [--source PATH] [--rust|--no-rust] [--published [REV]] [--adopt DIR]
+const UPDATE_USAGE: &str = "Usage: fno update [--check] [--dry-run|-N] [--force|-F] [--source PATH] [--rust|--no-rust] [--published [REV]] [--no-restart] [--adopt DIR]
 
-A release install updates from the newest GitHub release; a wheel install moves to the binary install in ~/.fno/install/bin first. A source install rebuilds the Rust binaries from the checkout. `--adopt DIR` swaps an already-downloaded unpacked release into ~/.fno/install/bin (postinstall's staging door; no uv required). One install mode per machine: an update refuses a machine whose fno binaries live under more than one install root (the census lines name each, PATH winner included), and a release never installs over a proven-newer build (the installed-rev marker orders them; --force overrides both guards). `fno doctor update` is the same command.";
+A release install updates from the newest GitHub release; a wheel install moves to the binary install in ~/.fno/install/bin first. A source install rebuilds the Rust binaries from the checkout. `--adopt DIR` swaps an already-downloaded unpacked release into ~/.fno/install/bin (postinstall's staging door; no uv required). `--no-restart` leaves the running daemon on its old build, for a caller that restarts it itself. One install mode per machine: an update refuses a machine whose fno binaries live under more than one install root (the census lines name each, PATH winner included), and a release never installs over a proven-newer build (the installed-rev marker orders them; --force overrides both guards). `fno update` is the same command.";
 
 const UPDATE_CLAIM_KEY: &str = "update:fno";
 const UPDATE_BUDGET_SECS: u64 = 60;
@@ -123,6 +126,8 @@ pub(crate) struct Flags {
     pub(crate) published: bool,
     /// `--published <rev>`: that exact published build, older included.
     pub(crate) published_rev: Option<String>,
+    /// Leave the daemon on its old build: the caller restarts it.
+    pub(crate) no_restart: bool,
     /// `--adopt <dir>`: the unpacked release dir postinstall.sh staged; the
     /// Rust side owns proof, swap, links, marker and uv retire.
     pub(crate) adopt: Option<PathBuf>,
@@ -147,6 +152,7 @@ pub(crate) fn parse_args(rest: &[std::ffi::OsString]) -> Result<Flags, String> {
             "--rust" => f.rust = true,
             "--no-rust" => f.no_rust = true,
             "--check" => f.check = true,
+            "--no-restart" => f.no_restart = true,
             "--published" => {
                 f.published = true;
                 if let Some(rev) = it
@@ -208,9 +214,8 @@ fn run_bounded(
     let keep = |p: &Path| {
         let _ = std::fs::remove_file(p);
     };
-    let mut command = crate::process_admission::std_command(bin);
+    let mut command = fno_proto::git::tool_in(bin, args, ".");
     command
-        .args(args)
         .stdout(create_exclusive(&out_path).map_err(|e| format!("{}: {e}", out_path.display()))?);
     command
         .stderr(create_exclusive(&err_path).map_err(|e| format!("{}: {e}", err_path.display()))?);
@@ -302,7 +307,7 @@ fn run_cargo_bounded(cmd: &mut Command) -> i32 {
     match run_group_bounded(cmd, CARGO_INSTALL_BOUND) {
         Ok(ended) => {
             for line in lock_holder_report(&ended) {
-                eprintln!("fno doctor update: {line}");
+                eprintln!("fno update: {line}");
             }
             // Told to stop: the update ends here, not at its next step.
             if let Ended::Interrupted(sig) = ended {
@@ -329,7 +334,7 @@ fn deploy_prebuilt(crates_rev: &str, bin_dir: &Path, dry_run: bool) -> Result<()
         println!("Would download: {url} (cargo install only when it is absent)");
         return Ok(());
     }
-    println!("fno doctor update: downloading the CI build: {url}");
+    println!("fno update: downloading the CI build: {url}");
     let unpacked = pre::fetch(crates_rev, &install_dir())?;
     let swapped = pre::swap_into(&unpacked, bin_dir);
     if let Some(staging) = unpacked.parent() {
@@ -337,7 +342,7 @@ fn deploy_prebuilt(crates_rev: &str, bin_dir: &Path, dry_run: bool) -> Result<()
     }
     swapped?;
     println!(
-        "fno doctor update: installed the CI build for crates rev {} into {}",
+        "fno update: installed the CI build for crates rev {} into {}",
         &crates_rev[..crates_rev.len().min(12)],
         bin_dir.display()
     );
@@ -400,13 +405,13 @@ fn install_newest_published_arm(
         .unwrap_or_default();
     if dry_run {
         println!(
-            "fno doctor update: would install the newest published build (the source rev {want12} has no tarball yet); never compiles"
+            "fno update: would install the newest published build (the source rev {want12} has no tarball yet); never compiles"
         );
         return "dry-run".into();
     }
     let wait = |why: String| -> String {
         eprintln!(
-            "fno doctor update: {why}; the bins stay as installed; the next update retries; NOT compiling"
+            "fno update: {why}; the bins stay as installed; the next update retries; NOT compiling"
         );
         "waiting-ci".into()
     };
@@ -430,7 +435,7 @@ fn install_newest_published_arm(
     if !installed_rev.is_empty() {
         if installed_rev == newest_rev {
             println!(
-                "fno doctor update: the newest published build ({got12}) is already installed; waiting for CI to publish {want12}{}; NOT compiling",
+                "fno update: the newest published build ({got12}) is already installed; waiting for CI to publish {want12}{}; NOT compiling",
                 eta_suffix(&eta)
             );
             return "newest-published-current".into();
@@ -456,7 +461,7 @@ fn install_newest_published_arm(
         }
     }
     println!(
-        "fno doctor update: the source rev {want12} has no published tarball yet{}; installing the newest published build {got12}; never compiles",
+        "fno update: the source rev {want12} has no published tarball yet{}; installing the newest published build {got12}; never compiles",
         eta_suffix(&eta)
     );
     let bin_dir = install_root.join("bin");
@@ -481,7 +486,7 @@ fn install_newest_published_arm(
     }
     chained_restart_if_drifted(&bin_dir.join(first_pair_name()), false);
     println!(
-        "fno doctor update: installed the newest published build (rev {got12}); the source rev {want12} is not published yet{}; the next update retries once CI publishes; NOT compiling",
+        "fno update: installed the newest published build (rev {got12}); the source rev {want12} is not published yet{}; the next update retries once CI publishes; NOT compiling",
         eta_suffix(&eta)
     );
     "installed-newest-published".into()
@@ -572,10 +577,33 @@ fn resolve_last_green(
     Ok(Some((rev, published)))
 }
 
+/// Where the plugin stage copies from. Its scripts call commands of the
+/// binary, so both carry one crates/ rev: the source when this run `proved`
+/// the binary current with it, else a checkout of the newest commit that has
+/// the crates/ rev of `binary`, the commit the installed binary reports.
+pub(crate) fn plugin_source(
+    source: &Path,
+    proved: bool,
+    binary: &str,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    if proved {
+        return Ok(source.to_path_buf());
+    }
+    let repo = git_in(source, &["rev-parse", "--show-toplevel"])
+        .map(PathBuf::from)
+        .ok_or("the source is not a git checkout")?;
+    let crates_of = |rev: &str| git_in(&repo, &["log", "-1", "--format=%H", rev, "--", "crates/"]);
+    let carried = crates_of(binary).ok_or("the source checkout does not hold that commit")?;
+    if crates_of("HEAD").as_deref() == Some(carried.as_str()) {
+        return Ok(source.to_path_buf());
+    }
+    Ok(stage_last_green(source, &last_green_rev(&repo, &carried)?)?)
+}
+
 /// Where `source` sits inside the last green checkout.
 fn last_green_source(source: &Path) -> PathBuf {
     let prefix = git_in(source, &["rev-parse", "--show-prefix"]).unwrap_or_default();
-    install_dir().join("last-green").join(prefix)
+    fno_agent::paths::last_green_dir().join(prefix)
 }
 
 /// Check `rev` out, detached, in the update's own worktree under the install
@@ -584,7 +612,7 @@ fn last_green_source(source: &Path) -> PathBuf {
 fn stage_last_green(source: &Path, rev: &str) -> Result<PathBuf, String> {
     let repo = git_in(source, &["rev-parse", "--show-toplevel"])
         .ok_or("--published needs a git source checkout")?;
-    let dir = install_dir().join("last-green");
+    let dir = fno_agent::paths::last_green_dir();
     let dir_s = dir.to_string_lossy().into_owned();
     let git = |cwd: &str, args: &[&str]| {
         let mut argv: Vec<String> = ["-C", cwd, "-c", "core.hooksPath=/dev/null"]
@@ -623,8 +651,8 @@ fn command_for(bin: &Path, args: &[String]) -> std::io::Result<Command> {
 
 /// `git <args>` in `dir`; stdout trimmed, None on any failure.
 fn git_in(dir: &Path, args: &[&str]) -> Option<String> {
-    let mut cmd = crate::process_admission::std_command("git");
-    cmd.arg("-C").arg(dir).args(args);
+    let mut cmd = fno_proto::git::git_at(dir);
+    cmd.args(args);
     let out = crate::process_admission::output_bounded(&mut cmd, GIT_LOCAL_SECS).ok()?;
     let rev = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if out.status.success() && !rev.is_empty() {
@@ -644,10 +672,8 @@ fn source_rev(source: &Path) -> Option<String> {
 /// than guess.
 pub(crate) fn rev_on_origin_main(repo: &Path, rev: &str) -> Option<bool> {
     for name in ["origin/main", "origin/HEAD"] {
-        let mut cmd = crate::process_admission::std_command("git");
-        cmd.arg("-C")
-            .arg(repo)
-            .args(["merge-base", "--is-ancestor", rev, name]);
+        let mut cmd = fno_proto::git::git_at(repo);
+        cmd.args(["merge-base", "--is-ancestor", rev, name]);
         let out = crate::process_admission::output_bounded(&mut cmd, GIT_LOCAL_SECS).ok()?;
         match out.status.code() {
             Some(0) => return Some(true),
@@ -672,10 +698,8 @@ fn rust_subtree_rev(source: &Path) -> Option<String> {
 /// (installed is the ancestor, or the two diverge). None when git cannot
 /// answer, so the caller refuses to guess.
 pub(crate) fn published_is_older(repo: &Path, newest: &str, installed: &str) -> Option<bool> {
-    let mut cmd = crate::process_admission::std_command("git");
-    cmd.arg("-C")
-        .arg(repo)
-        .args(["merge-base", "--is-ancestor", newest, installed]);
+    let mut cmd = fno_proto::git::git_at(repo);
+    cmd.args(["merge-base", "--is-ancestor", newest, installed]);
     let out = crate::process_admission::output_bounded(&mut cmd, GIT_LOCAL_SECS).ok()?;
     match out.status.code() {
         Some(0) => Some(true),
@@ -815,6 +839,70 @@ fn source_pin_call(sub: &str, extra: &[String], input: Option<&str>) -> Result<V
         Ok(data)
     } else {
         Err(format!("fno-agent source-pin {sub} reply is not an object"))
+    }
+}
+
+/// The `source-pin hold` reply.
+#[derive(serde::Deserialize)]
+pub(crate) struct HoldAnswer {
+    pub(crate) state: String,
+    #[serde(default)]
+    pub(crate) line: String,
+}
+
+/// What an install hold does to this run.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum HoldGate {
+    Run,
+    /// A person's run: print the line, then update.
+    Warn(String),
+    Refuse(String),
+}
+
+/// A person updates through a hold, or through a read that failed. Nobody else
+/// does: the daemon, an agent and a script stop at both.
+pub(crate) fn hold_gate(answer: &HoldAnswer, person: bool) -> HoldGate {
+    let line = match answer.state.as_str() {
+        "clear" => return HoldGate::Run,
+        "held" => answer.line.clone(),
+        _ => format!("the install hold could not be read: {}", answer.line),
+    };
+    if person {
+        HoldGate::Warn(line)
+    } else {
+        HoldGate::Refuse(line)
+    }
+}
+
+/// Read the install hold and print it. True when this run stops here.
+fn stopped_by_hold(dry_run: bool) -> bool {
+    let unread = |line: String| HoldAnswer {
+        state: "unreadable".to_string(),
+        line,
+    };
+    let answer = match source_pin_call("hold", &[], None) {
+        Ok(reply) => serde_json::from_value(reply).unwrap_or_else(|e| unread(e.to_string())),
+        Err(cause) => unread(cause),
+    };
+    // An agent can hold a terminal too, so any sign of a session counts first.
+    let registry = crate::ui::agents_view::registry_path();
+    let env = |name: &str| std::env::var(name).ok();
+    let caller = resolve_self_identity(&env, None, None, &registry);
+    let person = caller.disposition == OwnedDisposition::Empty
+        && resolve_session_harness_ambient().is_none()
+        && std::io::stdin().is_terminal();
+    match hold_gate(&answer, person) {
+        HoldGate::Run => false,
+        HoldGate::Warn(line) => {
+            eprintln!("fno update: {line}");
+            eprintln!("fno update: a person started this run, so it continues.");
+            false
+        }
+        HoldGate::Refuse(line) => {
+            eprintln!("fno update: refused: {line}");
+            eprintln!("fno update: nothing was installed. A person can still run `fno update` in a terminal.");
+            !dry_run
+        }
     }
 }
 
@@ -982,7 +1070,7 @@ pub(crate) fn target_in_progress() -> bool {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
         Err(e) => {
             eprintln!(
-                "fno doctor update: target-state.md at {} could not be read ({e}); assuming IN_PROGRESS for safety",
+                "fno update: target-state.md at {} could not be read ({e}); assuming IN_PROGRESS for safety",
                 state_path.display()
             );
             return true;
@@ -1473,7 +1561,7 @@ pub(crate) fn tag_commit(repo: &Path, tag: &str) -> Option<String> {
 }
 
 /// Byte comparison, the `filecmp.cmp(shallow=False)` port.
-pub(crate) fn file_eq(a: &Path, b: &Path) -> bool {
+fn file_eq(a: &Path, b: &Path) -> bool {
     match (std::fs::read(a), std::fs::read(b)) {
         (Ok(x), Ok(y)) => x == y,
         _ => false,
@@ -1529,7 +1617,7 @@ fn sync_rust_bins(cargo_bin_dir: &Path, dry_run: bool) -> Result<(), String> {
             if let Err(e) = std::fs::copy(cargo_bin_dir.join(n), &t) {
                 let _ = std::fs::remove_file(&t);
                 return Err(format!(
-                    "fno doctor update: ERROR: rust bin sync FAILED at {} ({}). Copied {} before the failure; this location may now hold a MIXED-VERSION rust bin set. Fix the location and re-run `fno doctor update` (or set FNO_AGENT_FRONT to a coherent bin dir).",
+                    "fno update: ERROR: rust bin sync FAILED at {} ({}). Copied {} before the failure; this location may now hold a MIXED-VERSION rust bin set. Fix the location and re-run `fno update` (or set FNO_AGENT_FRONT to a coherent bin dir).",
                     dest.display(),
                     e,
                     copied_label(&copied),
@@ -1540,7 +1628,7 @@ fn sync_rust_bins(cargo_bin_dir: &Path, dry_run: bool) -> Result<(), String> {
             copied.push(n.clone());
         }
         println!(
-            "fno doctor update: synced rust bins ({}) -> {}",
+            "fno update: synced rust bins ({}) -> {}",
             stale.join(", "),
             dest.display()
         );
@@ -1665,42 +1753,69 @@ fn install_crate_bins(
         eprintln!("{why}");
         return false;
     }
-    println!(
-        "fno doctor update: refreshing {what}: cargo {}",
-        args.join(" ")
-    );
+    println!("fno update: refreshing {what}: cargo {}", args.join(" "));
     let code = run_cargo_install(source, &args);
     if code != 0 {
         eprintln!(
-            "fno doctor update: WARNING: {what} install failed (exit {code}); `{bin}` may be absent/stale; continuing"
+            "fno update: WARNING: {what} install failed (exit {code}); `{bin}` may be absent/stale; continuing"
         );
         return false;
     }
-    println!("fno doctor update: {what} refreshed (crates/{crate_name} -> `{bin}`)");
+    println!("fno update: {what} refreshed (crates/{crate_name} -> `{bin}`)");
     true
 }
 
 /// Chain the crate's drift-gated daemon swap; the command is quiet on fresh or
 /// down. A failed swap keeps its last stderr line for the closing verdict.
 fn chained_restart_if_drifted(binary: &Path, dry_run: bool) {
+    if NO_RESTART.get().is_some() {
+        return;
+    }
     let args: Vec<String> = ["restart".into(), "--if-drifted".into()].to_vec();
     if dry_run {
         println!("Would run: {} {}", binary.display(), args.join(" "));
         return;
     }
-    if let Ok((code, _out, err)) = run_bounded(binary, &args, Duration::from_secs(120), None) {
-        if code != 0 {
+    if let Some(failure) = restart_failure(binary, &args, fno_agent::restart_run::RESTART_LIMIT) {
+        RESTART_FAILURE.set(failure).ok();
+    }
+}
+
+/// Why the chained restart did not succeed.
+pub(crate) struct RestartFailure {
+    line: String,
+    /// It never reported an end, so what it left behind is unknown.
+    unfinished: bool,
+}
+
+/// Set for the whole run by `--no-restart`.
+static NO_RESTART: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+static RESTART_FAILURE: std::sync::OnceLock<RestartFailure> = std::sync::OnceLock::new();
+
+pub(crate) fn restart_failure(
+    binary: &Path,
+    args: &[String],
+    limit: Duration,
+) -> Option<RestartFailure> {
+    match run_bounded(binary, args, limit, None) {
+        Ok((0, _, _)) => None,
+        Ok((code, _, err)) => {
             let cause = err
                 .lines()
                 .rev()
                 .find(|l| !l.trim().is_empty())
                 .unwrap_or("");
-            let _ = RESTART_FAILURE.set(format!("the daemon swap exited {code}: {}", cause.trim()));
+            Some(RestartFailure {
+                line: format!("the restart exited {code}: {}", cause.trim()),
+                unfinished: false,
+            })
         }
+        Err(e) => Some(RestartFailure {
+            line: format!("the restart did not finish ({e})"),
+            unfinished: true,
+        }),
     }
 }
-
-static RESTART_FAILURE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// Bring the source checkout to its upstream before anything builds: fetch,
 /// then fast-forward, or refuse naming how far behind it is. On 2026-10-07 an
@@ -1716,7 +1831,7 @@ pub(crate) fn sync_source_checkout(source: &Path, dry_run: bool) -> Result<(), S
         &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
     ) else {
         println!(
-            "fno doctor update: {} has no upstream branch; building its local HEAD as it stands",
+            "fno update: {} has no upstream branch; building its local HEAD as it stands",
             repo.display()
         );
         return Ok(());
@@ -1749,18 +1864,18 @@ pub(crate) fn sync_source_checkout(source: &Path, dry_run: bool) -> Result<(), S
     match fetched {
         Ok((0, _, _)) => {}
         Ok((code, _, err)) => eprintln!(
-            "fno doctor update: git fetch exited {code} ({}); checking against the last fetched {upstream}",
+            "fno update: git fetch exited {code} ({}); checking against the last fetched {upstream}",
             first_line(&err)
         ),
         Err(e) => eprintln!(
-            "fno doctor update: git fetch did not finish ({e}); checking against the last fetched {upstream}"
+            "fno update: git fetch did not finish ({e}); checking against the last fetched {upstream}"
         ),
     }
     let Some(behind) =
         git_in(&repo, &["rev-list", "--count", "HEAD..@{u}"]).and_then(|n| n.parse::<u64>().ok())
     else {
         return Err(format!(
-            "fno doctor update: refused: cannot count how far {} is behind {upstream}.",
+            "fno update: refused: cannot count how far {} is behind {upstream}.",
             repo.display()
         ));
     };
@@ -1770,19 +1885,19 @@ pub(crate) fn sync_source_checkout(source: &Path, dry_run: bool) -> Result<(), S
     match git(&["merge", "--ff-only", "--quiet", "@{u}"], 120) {
         Ok((0, _, _)) => {
             println!(
-                "fno doctor update: fast-forwarded {} by {behind} commit(s) to {upstream}",
+                "fno update: fast-forwarded {} by {behind} commit(s) to {upstream}",
                 repo.display()
             );
             Ok(())
         }
         Ok((_, out, err)) => Err(format!(
-            "fno doctor update: refused: {} is {behind} commit(s) behind {upstream} and cannot fast-forward ({}). Run `git -C {} pull --ff-only`, then re-run.",
+            "fno update: refused: {} is {behind} commit(s) behind {upstream} and cannot fast-forward ({}). Run `git -C {} pull --ff-only`, then re-run.",
             repo.display(),
             first_line(if err.trim().is_empty() { &out } else { &err }),
             repo.display()
         )),
         Err(e) => Err(format!(
-            "fno doctor update: refused: {} is {behind} commit(s) behind {upstream} and the fast-forward did not finish ({e}).",
+            "fno update: refused: {} is {behind} commit(s) behind {upstream} and the fast-forward did not finish ({e}).",
             repo.display()
         )),
     }
@@ -1790,10 +1905,14 @@ pub(crate) fn sync_source_checkout(source: &Path, dry_run: bool) -> Result<(), S
 
 /// The closing verdict: does the running daemon run the build on disk? Ok
 /// when it does or when none runs (the next command runs the build on disk).
-fn daemon_verdict() -> Result<String, String> {
-    let bin = fno_agent_bin();
+/// The restart swaps the daemon before its later legs, so a current daemon
+/// never proves that the restart finished.
+pub(crate) fn daemon_verdict(
+    bin: &Path,
+    failure: Option<&RestartFailure>,
+) -> Result<String, String> {
     let rev = run_bounded(
-        &bin,
+        bin,
         &["version".into(), "--json".into()],
         Duration::from_secs(30),
         None,
@@ -1806,12 +1925,13 @@ fn daemon_verdict() -> Result<String, String> {
             .map(|r| r.chars().take(12).collect::<String>())
     })
     .unwrap_or_else(|| "unknown".into());
-    let restart_failure = RESTART_FAILURE
-        .get()
-        .map(|f| format!("; {f}"))
-        .unwrap_or_default();
+    let restart_failure = failure.map(|f| format!("; {}", f.line)).unwrap_or_default();
+    let current = |line: String| match failure {
+        Some(f) if f.unfinished => Err(format!("{line}{restart_failure}; run `fno restart`")),
+        _ => Ok(format!("{line}{restart_failure}")),
+    };
     match run_bounded(
-        &bin,
+        bin,
         &["status".into(), "--json".into()],
         Duration::from_secs(30),
         None,
@@ -1823,7 +1943,9 @@ fn daemon_verdict() -> Result<String, String> {
                 .and_then(Value::as_u64)
                 .map_or("?".to_string(), |p| p.to_string());
             match status.get("drift").and_then(Value::as_str) {
-                Some("fresh") => Ok(format!("daemon pid {pid} runs the build on disk ({rev})")),
+                Some("fresh") => {
+                    current(format!("daemon pid {pid} runs the build on disk ({rev})"))
+                }
                 Some("drifted") => Err(format!(
                     "daemon pid {pid} still runs an older build, not {rev}{restart_failure}; run `fno restart`"
                 )),
@@ -1832,7 +1954,7 @@ fn daemon_verdict() -> Result<String, String> {
                 )),
             }
         }
-        Ok((13, _, _)) => Ok(format!(
+        Ok((13, _, _)) => current(format!(
             "no daemon running; the next fno-agent command runs the build on disk ({rev})"
         )),
         Ok((code, _, err)) => Err(format!(
@@ -1902,24 +2024,24 @@ fn refresh_rust_bins(
     guard_skip: bool,
 ) -> String {
     let Some(src_parent) = source.parent() else {
-        println!("fno doctor update: no crates/fno-agent directory found; skipping rust leg");
+        println!("fno update: no crates/fno-agent directory found; skipping rust leg");
         return "skipped-no-crate".into();
     };
     let crate_dir = src_parent.join("crates").join("fno-agent");
     if !crate_dir.is_dir() {
-        println!("fno doctor update: no crates/fno-agent directory found; skipping rust leg");
+        println!("fno update: no crates/fno-agent directory found; skipping rust leg");
         return "skipped-no-crate".into();
     }
     let installed_bin = cargo_installed_bin();
     if installed_bin.is_none() && !rust_flag {
         println!(
-            "fno doctor update: no cargo-installed fno-agent binary; skipping rust leg (pass --rust to install)"
+            "fno update: no cargo-installed fno-agent binary; skipping rust leg (pass --rust to install)"
         );
         return "skipped-no-binary".into();
     }
     let subtree = rust_subtree_rev(source);
     if subtree.is_none() && !rust_flag {
-        println!("fno doctor update: could not determine crates/ subtree rev; skipping rust leg");
+        println!("fno update: could not determine crates/ subtree rev; skipping rust leg");
         return "skipped-no-rev".into();
     }
     // Freshness is proven by the binaries themselves via one native probe:
@@ -1972,7 +2094,7 @@ fn refresh_rust_bins(
         });
     if pair_fresh && !inventory_missing.is_empty() {
         println!(
-            "fno doctor update: the pair is fresh, but the install lacks {} (the source crate defines them); deploying the CI build to fill the inventory",
+            "fno update: the pair is fresh, but the install lacks {} (the source crate defines them); deploying the CI build to fill the inventory",
             inventory_missing.join(", ")
         );
     }
@@ -2038,7 +2160,7 @@ fn refresh_rust_bins(
         None => Err("the crates/ rev is unknown".to_string()),
     };
     if let Err(why) = &prebuilt {
-        println!("fno doctor update: no CI build to install ({why})");
+        println!("fno update: no CI build to install ({why})");
     }
     if dry_run && prebuilt.is_ok() {
         return "dry-run".into();
@@ -2063,7 +2185,7 @@ fn refresh_rust_bins(
         }
         if on_main.is_none() {
             eprintln!(
-                "fno doctor update: cannot prove the crates rev is CI-built (origin line unreadable); NOT compiling; the bins stay as installed; force a local build by hand with `cargo install --path <src>/crates/fno-agent`"
+                "fno update: cannot prove the crates rev is CI-built (origin line unreadable); NOT compiling; the bins stay as installed; force a local build by hand with `cargo install --path <src>/crates/fno-agent`"
             );
             render_component_evidence(source, subtree.as_deref(), &install_root);
             return "skipped-no-origin".into();
@@ -2071,7 +2193,7 @@ fn refresh_rust_bins(
         // Dev rev (not merged): CI never built it, compile stays the path.
         if which_cargo().is_none() {
             eprintln!(
-                "fno doctor update: WARNING: rust bins need refresh but cargo is not on PATH; skipping"
+                "fno update: WARNING: rust bins need refresh but cargo is not on PATH; skipping"
             );
             render_component_evidence(source, subtree.as_deref(), &install_root);
             return "skipped-no-cargo".into();
@@ -2090,13 +2212,10 @@ fn refresh_rust_bins(
             install_mux_front_door(source, &install_root, true, guard_skip);
             return "dry-run".into();
         }
-        println!(
-            "fno doctor update: refreshing rust bins: cargo {}",
-            args.join(" ")
-        );
+        println!("fno update: refreshing rust bins: cargo {}", args.join(" "));
         if run_cargo_install(source, &args) != 0 {
             eprintln!(
-                "fno doctor update: WARNING: cargo install failed; rust bins NOT refreshed; continuing with the install"
+                "fno update: WARNING: cargo install failed; rust bins NOT refreshed; continuing with the install"
             );
             render_component_evidence(source, subtree.as_deref(), &install_root);
             failed.push("rust bins refresh".into());
@@ -2119,7 +2238,7 @@ fn refresh_rust_bins(
         _ => None,
     };
     if subtree.is_some() && post_report.is_none() {
-        eprintln!("{}", install_exec_dead(&verdict_bin, "fno doctor update"));
+        eprintln!("{}", install_exec_dead(&verdict_bin, "fno update"));
         failed.push("rust bins post-deploy verify".into());
         return "failed".into();
     }
@@ -2129,11 +2248,11 @@ fn refresh_rust_bins(
         .map(|s| matches!(s.as_str(), "fresh" | "updated"))
         .unwrap_or(false);
     if subtree.is_some() && !client_fresh {
-        for line in component_lines(post_report.as_ref(), "fno doctor update") {
+        for line in component_lines(post_report.as_ref(), "fno update") {
             eprintln!("{line}");
         }
         eprintln!(
-            "fno doctor update: ERROR: post-deploy verify FAILED - the deployed fno-agent did not prove current (details above). NOT continuing."
+            "fno update: ERROR: post-deploy verify FAILED - the deployed fno-agent did not prove current (details above). NOT continuing."
         );
         failed.push("rust bins post-deploy verify".into());
         return "failed".into();
@@ -2158,7 +2277,7 @@ fn refresh_rust_bins(
         _ => None,
     };
     if subtree.is_some() && final_report.is_none() {
-        eprintln!("{}", install_exec_dead(&verdict_bin, "fno doctor update"));
+        eprintln!("{}", install_exec_dead(&verdict_bin, "fno update"));
         failed.push("rust bins post-deploy verify".into());
         return "failed".into();
     }
@@ -2167,20 +2286,18 @@ fn refresh_rust_bins(
         .map(|r| r.get("converged").and_then(Value::as_bool).unwrap_or(false))
         .unwrap_or(false);
     if !post_converged {
-        for line in component_lines(final_report.as_ref(), "fno doctor update") {
+        for line in component_lines(final_report.as_ref(), "fno update") {
             eprintln!("{line}");
         }
     }
     let outcome = match &subtree {
         None => {
-            println!(
-                "fno doctor update: rust bins refreshed (marker not written: rev undeterminable)"
-            );
+            println!("fno update: rust bins refreshed (marker not written: rev undeterminable)");
             "refreshed-no-marker"
         }
         Some(st) => {
             println!(
-                "fno doctor update: rust bins refreshed (rev {})",
+                "fno update: rust bins refreshed (rev {})",
                 &st[..st.len().min(12)]
             );
             "refreshed"
@@ -2190,7 +2307,7 @@ fn refresh_rust_bins(
     // proto after this refresh.
     for sess in stale_mux_servers() {
         eprintln!(
-            "fno doctor update: note: mux server '{sess}' speaks an OLD wire version (a new client can't attach it); run 'fno agent restart' to heal pane-less servers, or use 'fno agent restart --mux' to force-kill and end live panes"
+            "fno update: note: mux server '{sess}' speaks an OLD wire version (a new client can't attach it); run 'fno restart' to heal pane-less servers, or use 'fno restart --mux' to force-kill and end live panes"
         );
     }
     if outcome == "refreshed" && !post_converged {
@@ -2212,7 +2329,7 @@ fn refresh_fresh_path(
     guard_skip: bool,
 ) -> String {
     println!(
-        "fno doctor update: rust bins fresh (rev {} from binary); skipping cargo install",
+        "fno update: rust bins fresh (rev {} from binary); skipping cargo install",
         &installed_rev[..installed_rev.len().min(12)]
     );
     if !mux_fresh {
@@ -2228,7 +2345,7 @@ fn refresh_fresh_path(
             None => Err("the crates/ rev is unknown".to_string()),
         };
         if let Err(why) = prebuilt {
-            println!("fno doctor update: no CI build to install ({why}); compiling the front door");
+            println!("fno update: no CI build to install ({why}); compiling the front door");
             install_mux_front_door(source, &root, dry_run, guard_skip);
         }
     }
@@ -2241,7 +2358,7 @@ fn refresh_fresh_path(
         None,
     );
     if report.is_none() {
-        eprintln!("{}", install_exec_dead(installed_bin, "fno doctor update"));
+        eprintln!("{}", install_exec_dead(installed_bin, "fno update"));
         failed.push("rust bins verdict".into());
         return "failed".into();
     }
@@ -2250,7 +2367,7 @@ fn refresh_fresh_path(
         .map(|r| r.get("converged").and_then(Value::as_bool).unwrap_or(false))
         .unwrap_or(false);
     if !converged {
-        for line in component_lines(report.as_ref(), "fno doctor update") {
+        for line in component_lines(report.as_ref(), "fno update") {
             println!("{line}");
         }
     }
@@ -2342,12 +2459,12 @@ pub(crate) fn claim_refusals_with(
         let carried = probe(probe_path);
         if carried == "unknown" {
             refusals.push(format!(
-                "fno doctor update: the machine-visible fno-agent at {} did not answer a rev probe; refusing to claim the install{env_note}",
+                "fno update: the machine-visible fno-agent at {} did not answer a rev probe; refusing to claim the install{env_note}",
                 probe_path.display()
             ));
         } else if carried != expected {
             refusals.push(format!(
-                "fno doctor update: the machine-visible fno-agent at {} carries {}, the source builds {}; the install did not reach the machine's bin set{env_note}",
+                "fno update: the machine-visible fno-agent at {} carries {}, the source builds {}; the install did not reach the machine's bin set{env_note}",
                 probe_path.display(),
                 short_rev(&carried),
                 short_rev(expected)
@@ -2385,7 +2502,7 @@ pub(crate) fn unreached_path_winner(
         return None;
     }
     Some(format!(
-        "fno doctor update: the machine's PATH fno-agent is {}, but this run would deploy to {}, which does not reach {}; refusing before deploying (CARGO_HOME {:?}, HOME {:?}). Re-run with CARGO_HOME and HOME unscoped, or from the shell whose PATH you use",
+        "fno update: the machine's PATH fno-agent is {}, but this run would deploy to {}, which does not reach {}; refusing before deploying (CARGO_HOME {:?}, HOME {:?}). Re-run with CARGO_HOME and HOME unscoped, or from the shell whose PATH you use",
         winner.display(),
         install_bin.display(),
         dir.display(),
@@ -2413,10 +2530,10 @@ fn render_component_evidence(source: &Path, subtree: Option<&str>, install_root:
     let verdict_bin = cargo_installed_bin().unwrap_or_else(|| bin_dir.join(first_pair_name()));
     let report = component_verdict(source, subtree, &bin_dir, &verdict_bin, false, None);
     if report.is_none() {
-        eprintln!("{}", install_exec_dead(&verdict_bin, "fno doctor update"));
+        eprintln!("{}", install_exec_dead(&verdict_bin, "fno update"));
         return;
     }
-    for line in component_lines(report.as_ref(), "fno doctor update") {
+    for line in component_lines(report.as_ref(), "fno update") {
         eprintln!("{line}");
     }
 }
@@ -2455,6 +2572,7 @@ pub(crate) fn phase_breakdown(phases: &[PhaseTime], total: Duration) -> String {
 
 fn post_install_steps(
     resolved: &Path,
+    proved: bool,
     failed: &mut Vec<String>,
     phases: &mut Vec<PhaseTime>,
 ) -> bool {
@@ -2466,9 +2584,7 @@ fn post_install_steps(
         took: started.elapsed(),
     });
     if code != 0 {
-        eprintln!(
-            "fno doctor update: WARNING: post-install `pr watch refresh` exited {code}; continuing"
-        );
+        eprintln!("fno update: WARNING: post-install `pr watch refresh` exited {code}; continuing");
         failed.push("post-install pr watch refresh".into());
     }
     // groom lives in fno-agent only, and a wheel or Homebrew install puts
@@ -2482,15 +2598,30 @@ fn post_install_steps(
     });
     if code != 0 {
         eprintln!(
-            "fno doctor update: WARNING: post-install `groom agent refresh` exited {code}; continuing"
+            "fno update: WARNING: post-install `groom agent refresh` exited {code}; continuing"
         );
         failed.push("post-install groom agent refresh".into());
     }
     // fno never replaces gh: a shim an older install left on PATH goes.
     for line in crate::gh_proxy::remove_shims() {
-        println!("fno doctor update: {line}");
+        println!("fno update: {line}");
     }
-    restage_plugin(resolved, failed, phases)
+    let binary = crate::install::downgrade_guard::probe_rev(&fno_agent_bin());
+    let plugin = plugin_source(resolved, proved, &binary);
+    match &plugin {
+        Ok(from) if from != resolved => println!(
+            "fno update: the binary ({}) trails the source; staging the plugin from its own build at {}",
+            short_rev(&binary),
+            from.display()
+        ),
+        Ok(_) => {}
+        Err(why) => eprintln!(
+            "fno update: WARNING: kept the plugin at {}: the binary is at {}, and no plugin source matches it ({why})",
+            short_rev(fno_agent::plugin_install::staged_rev().as_deref().unwrap_or("unknown")),
+            short_rev(&binary)
+        ),
+    }
+    restage_plugin(plugin.ok().as_deref(), failed, phases)
 }
 
 /// The plugin-stage restage, plus the codex refresh when its channel marker
@@ -2498,16 +2629,20 @@ fn post_install_steps(
 /// compiled. Returns whether the codex refresh ran; that refresh used to
 /// chain the reclaim inline (plugin-install chains it after every full
 /// install), and the update passes --no-reclaim and runs the janitor after
-/// its budget fold instead.
-fn restage_plugin(resolved: &Path, failed: &mut Vec<String>, phases: &mut Vec<PhaseTime>) -> bool {
-    let mut codex_refresh_ran = false;
-    if let Some(agents_bin) = cargo_installed_bin() {
+/// its budget fold instead. No `source` keeps every staged copy as it is.
+fn restage_plugin(
+    source: Option<&Path>,
+    failed: &mut Vec<String>,
+    phases: &mut Vec<PhaseTime>,
+) -> bool {
+    let agents_bin = fno_agent_bin();
+    if let Some(source) = source {
         let started = Instant::now();
         let args: Vec<String> = [
             "plugin-install".into(),
             "--restage".into(),
             "--source".into(),
-            resolved.to_string_lossy().into_owned(),
+            source.to_string_lossy().into_owned(),
         ]
         .to_vec();
         let code = run_inherit(&agents_bin, &args);
@@ -2516,39 +2651,41 @@ fn restage_plugin(resolved: &Path, failed: &mut Vec<String>, phases: &mut Vec<Ph
             took: started.elapsed(),
         });
         if code != 0 {
-            eprintln!(
-                "fno doctor update: WARNING: post-install plugin restage exited {code}; continuing"
-            );
+            eprintln!("fno update: WARNING: post-install plugin restage exited {code}; continuing");
             failed.push("post-install plugin restage".into());
         }
-        // A restage keeps the version; codex re-copies its plugin cache only on a
-        // forced converge, so the dev-channel marker gates the refresh.
-        if codex_channel_is_dev() {
-            codex_refresh_ran = true;
-            let started = Instant::now();
-            let args: Vec<String> = [
-                "plugin-install".into(),
-                "codex".into(),
-                "--force".into(),
-                "--no-reclaim".into(),
-                "--source".into(),
-                resolved.to_string_lossy().into_owned(),
-            ]
-            .to_vec();
-            let code = run_inherit(&agents_bin, &args);
-            phases.push(PhaseTime {
-                name: "codex refresh",
-                took: started.elapsed(),
-            });
-            if code != 0 {
-                eprintln!(
-                    "fno doctor update: WARNING: post-install codex refresh exited {code}; continuing"
-                );
-                failed.push("post-install codex refresh".into());
-            }
+    }
+    // It copies once and answers "already ran" after that.
+    let code = run_inherit(&agents_bin, &["state".into(), "trust-copy".into()]);
+    if code != 0 {
+        eprintln!("fno update: WARNING: the trust store copy exited {code}; continuing");
+        failed.push("trust store copy".into());
+    }
+    // A restage keeps the version; codex re-copies its plugin cache only on a
+    // forced converge, so the dev-channel marker gates the refresh.
+    let codex_source = source.filter(|_| codex_channel_is_dev());
+    if let Some(source) = codex_source {
+        let started = Instant::now();
+        let args: Vec<String> = [
+            "plugin-install".into(),
+            "codex".into(),
+            "--force".into(),
+            "--no-reclaim".into(),
+            "--source".into(),
+            source.to_string_lossy().into_owned(),
+        ]
+        .to_vec();
+        let code = run_inherit(&agents_bin, &args);
+        phases.push(PhaseTime {
+            name: "codex refresh",
+            took: started.elapsed(),
+        });
+        if code != 0 {
+            eprintln!("fno update: WARNING: post-install codex refresh exited {code}; continuing");
+            failed.push("post-install codex refresh".into());
         }
     }
-    codex_refresh_ran
+    codex_source.is_some()
 }
 
 /// The codex dev-channel marker: `$CODEX_HOME/footnote/plugin-channel.json`
@@ -2599,14 +2736,14 @@ fn acquire_update_claim(rev: Option<&str>) -> Result<(), i32> {
             if let Some(rev) = rev {
                 if marker.as_deref() == Some(rev) {
                     println!(
-                        "fno doctor update: revision {rev} already landed by another session; nothing to do."
+                        "fno update: revision {rev} already landed by another session; nothing to do."
                     );
                     return Err(0);
                 }
             }
             let Some(pid) = update_holder_pid(peer) else {
                 println!(
-                    "fno doctor update: another session is updating fno right now (claim held by {peer}); skipping. Re-run once it finishes."
+                    "fno update: another session is updating fno right now (claim held by {peer}); skipping. Re-run once it finishes."
                 );
                 return Err(0);
             };
@@ -2617,7 +2754,7 @@ fn acquire_update_claim(rev: Option<&str>) -> Result<(), i32> {
             Err(1)
         }
         Err(e) => {
-            eprintln!("fno doctor update: the update:fno claim helper did not complete: {e}");
+            eprintln!("fno update: the update:fno claim helper did not complete: {e}");
             Err(1)
         }
     }
@@ -2632,10 +2769,10 @@ fn claim_helper_exit_message(code: i32, stderr: &str) -> String {
     let head: String = stderr.trim().chars().take(200).collect();
     if head.is_empty() {
         // retired-ok: a failure message naming the helper that failed, not a runnable command
-        return format!("fno doctor update: the update:fno claim helper exited {code}");
+        return format!("fno update: the update:fno claim helper exited {code}");
     }
     // retired-ok: same failure message, carrying the helper's own stderr
-    format!("fno doctor update: the update:fno claim helper exited {code}\ncause: {head}")
+    format!("fno update: the update:fno claim helper exited {code}\ncause: {head}")
 }
 
 /// The acquire argv for the update claim held by process `pid`. The claim's
@@ -2679,15 +2816,15 @@ fn join_running_update(pid: u32) -> i32 {
     // row belongs to some earlier update, so it proves nothing about now.
     if !alive() {
         eprintln!(
-            "fno doctor update: the update claim names pid {pid}, which is gone; the stale claim frees on its TTL. Re-run then."
+            "fno update: the update claim names pid {pid}, which is gone; the stale claim frees on its TTL. Re-run then."
         );
         return 1;
     }
-    println!("fno doctor update: joining the running update (pid {pid}); waiting for it to finish");
+    println!("fno update: joining the running update (pid {pid}); waiting for it to finish");
     while alive() {
         if Instant::now() >= deadline {
             eprintln!(
-                "fno doctor update: the update (pid {pid}) is still running after 30 minutes; stopped waiting"
+                "fno update: the update (pid {pid}) is still running after 30 minutes; stopped waiting"
             );
             return 1;
         }
@@ -2697,12 +2834,16 @@ fn join_running_update(pid: u32) -> i32 {
         .and_then(|e| e.get("type").and_then(Value::as_str).map(str::to_string))
         .unwrap_or_default();
     if outcome == "fno_update_installed" {
-        println!("fno doctor update: the update (pid {pid}) installed; nothing left to do.");
+        println!("fno update: the update (pid {pid}) installed; nothing left to do.");
         0
     } else {
         eprintln!(
-            "fno doctor update: the update (pid {pid}) ended without an install ({}); re-run to retry.",
-            if outcome.is_empty() { "no journal row" } else { outcome.as_str() }
+            "fno update: the update (pid {pid}) ended without an install ({}); re-run to retry.",
+            if outcome.is_empty() {
+                "no journal row"
+            } else {
+                outcome.as_str()
+            }
         );
         1
     }
@@ -2724,10 +2865,7 @@ fn release_update_claim() {
         run_bounded(&fno_agent_bin(), &args, Duration::from_secs(60), None)
     {
         if code != 0 {
-            eprintln!(
-                "fno doctor update: claim release exited {code}: {}",
-                err.trim()
-            );
+            eprintln!("fno update: claim release exited {code}: {}", err.trim());
         }
     }
 }
@@ -2820,10 +2958,13 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
     let flags = match parse_args(rest) {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("fno doctor update: {e}");
+            eprintln!("fno update: {e}");
             return 2;
         }
     };
+    if flags.no_restart {
+        NO_RESTART.set(()).ok();
+    }
     if let Some(dir) = flags.adopt.as_ref() {
         if flags.check
             || flags.source.is_some()
@@ -2832,8 +2973,9 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
             || flags.no_rust
             || flags.force
             || flags.dry_run
+            || flags.no_restart
         {
-            eprintln!("fno doctor update: --adopt takes no other flag");
+            eprintln!("fno update: --adopt takes no other flag");
             return 2;
         }
         return crate::release_install::adopt_release(dir);
@@ -2846,11 +2988,11 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
         return run_check(flags.source.as_deref());
     }
     if flags.rust && flags.no_rust {
-        eprintln!("fno doctor update: --rust and --no-rust are mutually exclusive");
+        eprintln!("fno update: --rust and --no-rust are mutually exclusive");
         return 2;
     }
     if flags.published && (flags.no_rust || flags.check) {
-        eprintln!("fno doctor update: --published moves both halves to one rev; it cannot combine with --no-rust or --check");
+        eprintln!("fno update: --published moves both halves to one rev; it cannot combine with --no-rust or --check");
         return 2;
     }
     // One install mode per machine: the census refuses a machine whose fno
@@ -2875,6 +3017,9 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
     }
     if target_in_progress() && !flags.force {
         eprintln!("{GUARD_MSG}");
+        return 1;
+    }
+    if stopped_by_hold(flags.dry_run) {
         return 1;
     }
     let pin = match resolve_source_pin(flags.source.as_deref()) {
@@ -2941,7 +3086,7 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
                     println!("--published: the source rev is published; a plain update installs it")
                 }
                 Err(why) => {
-                    eprintln!("fno doctor update: --published refused: {why}");
+                    eprintln!("fno update: --published refused: {why}");
                     return 1;
                 }
             }
@@ -2956,7 +3101,7 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
             refresh_rust_bins(&resolved, flags.rust, true, &mut failed, true);
         }
         println!(
-            "Would run: fno-agent pr-watch refresh, then restage the plugin from {}",
+            "Would run: fno-agent pr-watch refresh, then restage the plugin from {}, or from the binary's own build when the binary trails it",
             resolved.display()
         );
         return 0;
@@ -2988,7 +3133,7 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
         });
         match staged {
             Ok(None) => println!(
-                "fno doctor update: --published: the source already sits on a published rev; installing it as usual"
+                "fno update: --published: the source already sits on a published rev; installing it as usual"
             ),
             Ok(Some((r, crates, dir))) => {
                 let why = if pin.is_some() {
@@ -2997,7 +3142,7 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
                     "the source tip has no published build yet"
                 };
                 println!(
-                    "fno doctor update: --published: installing rev {} (crates {}) from {}; {why}",
+                    "fno update: --published: installing rev {} (crates {}) from {}; {why}",
                     &r[..r.len().min(12)],
                     &crates[..crates.len().min(12)],
                     dir.display()
@@ -3005,7 +3150,7 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
                 if let Some(installed) = read_marker(&installed_rev_file()) {
                     if installed != r && published_is_older(&dir, &r, &installed) == Some(true) {
                         println!(
-                            "fno doctor update: --published: moved back from the installed rev {}",
+                            "fno update: --published: moved back from the installed rev {}",
                             &installed[..installed.len().min(12)]
                         );
                     }
@@ -3016,7 +3161,7 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
             }
             Err(why) => {
                 release_update_claim();
-                eprintln!("fno doctor update: --published refused: {why}");
+                eprintln!("fno update: --published refused: {why}");
                 return 1;
             }
         }
@@ -3140,18 +3285,16 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
         // The claim probe named its refusal through `failed` above; the
         // marker stays at the old rev so the skew stays visible and the
         // next update retries.
-        eprintln!(
-            "fno doctor update: marker not written: the machine-visible install claim was refused"
-        );
+        eprintln!("fno update: marker not written: the machine-visible install claim was refused");
     } else if rust_bins_proved {
         if let Some(rev) = &rev {
             if let Err(e) = write_marker(&installed_rev_file(), rev) {
-                eprintln!("fno doctor update: WARNING: marker write failed: {e}");
+                eprintln!("fno update: WARNING: marker write failed: {e}");
             }
         }
     } else {
         eprintln!(
-            "fno doctor update: marker not written: rust bins did not prove current ({})",
+            "fno update: marker not written: rust bins did not prove current ({})",
             rust_outcome.as_deref().unwrap_or_default()
         );
     }
@@ -3162,16 +3305,25 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
     let _ = std::fs::remove_file(retired_rust_marker_file());
     // A failed pin record is a failed step, never a warning.
     if let Err(e) = record_source_pin(&pin) {
-        eprintln!("fno doctor update: ERROR: {e}");
+        eprintln!("fno update: ERROR: {e}");
         failed.push("source-pin record".into());
     }
     // The codex dev refresh passes --no-reclaim; the janitor runs after the
     // budget fold below, so a big reclaim never counts against the update.
-    let codex_refresh_ran = post_install_steps(&resolved, &mut failed, &mut phases);
+    let proved = matches!(
+        rust_outcome.as_deref(),
+        Some("refreshed" | "fresh" | "refreshed-no-marker")
+    );
+    let codex_refresh_ran = post_install_steps(&resolved, proved, &mut failed, &mut phases);
 
     release_update_claim();
 
-    let verdict = daemon_verdict();
+    // A daemon still on its old build is what `--no-restart` asked for.
+    let verdict = if flags.no_restart {
+        Ok("the daemon restart is left to the caller".to_string())
+    } else {
+        daemon_verdict(&fno_agent_bin(), RESTART_FAILURE.get())
+    };
 
     // The journal records the install; the daemon verdict only sets the exit.
     let code = if failed.is_empty() {
@@ -3222,7 +3374,7 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
     let took = started.elapsed();
     if took.as_secs() > UPDATE_BUDGET_SECS {
         eprintln!(
-            "fno doctor update: WARNING: took {}s against the {}s budget: {}",
+            "fno update: WARNING: took {}s against the {}s budget: {}",
             took.as_secs(),
             UPDATE_BUDGET_SECS,
             phase_breakdown(&phases, took)
@@ -3233,8 +3385,9 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
     // failure never fails the update (the inline chain ignored it too), and
     // the receipt lives in <state>/state/reclaim/last-run.json.
     if codex_refresh_ran {
-        let args: Vec<String> = vec!["reclaim".into(), "--apply".into(), "--no-uv-prune".into()];
-        let _ = run_bounded(&fno_agent_bin(), &args, Duration::from_secs(600), None);
+        for line in run_janitor() {
+            println!("{line}");
+        }
     }
     // One summary line, always last: the daemon verdict, then any failed step.
     // A skipped rust leg installed nothing, so the line says so.
@@ -3262,7 +3415,22 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
     }
 }
 
-/// `fno doctor update --check`: readiness as JSON on stdout, exit 0. The
+/// The cleanup at the end of an update. Its output stays out of the update's,
+/// except the lines about work it left for a person.
+pub(crate) fn run_janitor() -> Vec<String> {
+    let args: Vec<String> = std::iter::once("reclaim")
+        .chain(fno_agent::reclaim::AFTER_INSTALL)
+        .map(String::from)
+        .collect();
+    let ran = run_bounded(&fno_agent_bin(), &args, Duration::from_secs(600), None);
+    let out = ran.map(|(_, out, _)| out).unwrap_or_default();
+    out.lines()
+        .filter(|line| line.starts_with(fno_agent::reclaim::WAITS))
+        .map(str::to_string)
+        .collect()
+}
+
+/// `fno update --check`: readiness as JSON on stdout, exit 0. The
 /// single resolver: the TUI (client/update_menu.rs) renders this payload and
 /// computes nothing itself. Every input degrades independently, so a broken
 /// environment still gets an honest guidance line.
@@ -3484,12 +3652,12 @@ fn build_guidance(
     }
     if wire_bump {
         return format!(
-            "update ready {rev_label} - WIRE BUMP {} -> {source_label} - `fno doctor update && fno agent restart --mux` ends {shells_ended} shell(s)",
+            "update ready {rev_label} - WIRE BUMP {} -> {source_label} - `fno update && fno restart --mux` ends {shells_ended} shell(s)",
             wire_label(running_wires)
         );
     }
     format!(
-        "update ready {rev_label} - wire unchanged ({source_label}) - detach, `fno doctor update`, reattach; {shells} shell(s) survive"
+        "update ready {rev_label} - wire unchanged ({source_label}) - detach, `fno update`, reattach; {shells} shell(s) survive"
     )
 }
 
@@ -3865,18 +4033,11 @@ mod component_refresh_contracts {
     /// anything.
     fn stub_front_door(bin_dir: &Path, rev: &str) {
         std::fs::create_dir_all(bin_dir).expect("bin dir");
-        let stub = bin_dir.join("fno");
-        std::fs::write(
-            &stub,
-            format!("#!/bin/sh\necho '{{\"git_rev\":\"{rev}\"}}'\n"),
-        )
-        .expect("stub write");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755))
-                .expect("stub chmod");
-        }
+        crate::write_exec_stub(
+            bin_dir,
+            "fno",
+            &format!("#!/bin/sh\necho '{{\"git_rev\":\"{rev}\"}}'\n"),
+        );
     }
 
     /// One repo at a detached checkout of its OLDER commit: HEAD (the

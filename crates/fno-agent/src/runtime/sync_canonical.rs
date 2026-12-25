@@ -43,7 +43,7 @@ const CATCHUP_GH_LIMIT: usize = 50;
 // Cap captured output echoed in a failure receipt: a pull/update/build can
 // spew megabytes, and the receipt is a diagnostic line, not a log sink.
 const CAPTURE_TAIL_CHARS: usize = 2000;
-// Canonical-wide, NOT per-SHA: the claim's job is that two `fno agent
+// Canonical-wide, NOT per-SHA: the claim's job is that two `fno
 // restart`s never overlap in one checkout. Exactly-once-per-SHA is the
 // marker's job.
 const FLIGHT_KEY: &str = "post-merge-sync";
@@ -166,10 +166,12 @@ fn read_config(cwd: &Path) -> PostMergeCfg {
 // ---------------------------------------------------------------------------
 
 fn is_update_leg(t: &str) -> bool {
-    t == "fno update"
-        || t.starts_with("fno update ")
-        || t == "fno doctor update"
-        || t.starts_with("fno doctor update ")
+    // retired-ok: a project config can still hold the old spelling.
+    let old = "fno doctor update";
+    ["fno update", old].iter().any(|leg| {
+        t.strip_prefix(leg)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    })
 }
 
 /// A sync_command leg that compiles, or an update leg while CI has not
@@ -428,10 +430,8 @@ fn real_gh(args: &[String], cwd: &Path) -> Result<String, GhErr> {
 }
 
 fn real_git_origin(canonical: &Path) -> Option<String> {
-    let mut cmd = std::process::Command::new("git");
-    cmd.arg("-C")
-        .arg(canonical)
-        .args(["remote", "get-url", "origin"]);
+    let mut cmd = fno_proto::git::git_at(canonical);
+    cmd.args(["remote", "get-url", "origin"]);
     let out = crate::bounded_cmd::output_with_timeout(cmd, PROBE_TIMEOUT_SECS)?;
     if !out.status.success() {
         return None;
@@ -444,8 +444,8 @@ fn real_git_origin(canonical: &Path) -> Option<String> {
 /// receipt; an unreadable head keeps the receipt pull-counted but headless
 /// (the pull itself landed - that is the part the marker chain cares about).
 fn real_git_pull(canonical: &Path) -> Result<String, String> {
-    let mut pull = std::process::Command::new("git");
-    pull.arg("-C").arg(canonical).args(["pull", "--ff-only"]);
+    let mut pull = fno_proto::git::git_at(canonical);
+    pull.args(["pull", "--ff-only"]);
     let out = match crate::bounded_cmd::output_with_timeout(pull, RE_PULL_TIMEOUT_SECS) {
         Some(out) => out,
         None => return Err("git not found or unreadable".to_string()),
@@ -457,8 +457,8 @@ fn real_git_pull(canonical: &Path) -> Result<String, String> {
             tail(String::from_utf8_lossy(&out.stderr).trim())
         ));
     }
-    let mut rev = std::process::Command::new("git");
-    rev.arg("-C").arg(canonical).args(["rev-parse", "HEAD"]);
+    let mut rev = fno_proto::git::git_at(canonical);
+    rev.args(["rev-parse", "HEAD"]);
     match crate::bounded_cmd::output_with_timeout(rev, PROBE_TIMEOUT_SECS) {
         Some(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).trim().to_string()),
         _ => Ok(String::new()),
@@ -528,7 +528,7 @@ fn chain_alive(canonical: &Path) -> Option<u32> {
 
 fn real_shell(command: &str, cwd: &Path) -> ShellOutcome {
     // Output goes to temp FILES, never pipes: a sync_command ending in
-    // `fno agent restart` detaches a daemon that inherits the child's
+    // `fno restart` detaches a daemon that inherits the child's
     // stdout/stderr and never closes them, and with pipes the parent blocks
     // on the EOF that live daemon never sends. A plain file has no
     // EOF-reader, so wait() returns as soon as the shell child exits; a
@@ -657,10 +657,8 @@ fn bin_platform() -> Option<&'static str> {
 /// runs, so the merge's own rev may never publish while a later one does.
 fn pull_crates_rev(canonical: &Path, sha: &str) -> Option<String> {
     ["@{upstream}", sha].into_iter().find_map(|at| {
-        let mut log = std::process::Command::new("git");
-        log.arg("-C")
-            .arg(canonical)
-            .args(["log", "-1", "--format=%H", at, "--", "crates/"]);
+        let mut log = fno_proto::git::git_at(canonical);
+        log.args(["log", "-1", "--format=%H", at, "--", "crates/"]);
         let out = crate::bounded_cmd::output_with_timeout(log, PROBE_TIMEOUT_SECS)?;
         let rev = String::from_utf8_lossy(&out.stdout).trim().to_string();
         (out.status.success() && !rev.is_empty()).then_some(rev)
@@ -675,11 +673,8 @@ fn real_build(canonical: &Path, sha: &str) -> Build {
     let Some(platform) = bin_platform() else {
         return Build::Unknown("CI builds no binary for this platform".to_string());
     };
-    let mut fetch = std::process::Command::new("git");
-    fetch
-        .arg("-C")
-        .arg(canonical)
-        .args(["fetch", "--quiet", "origin"]);
+    let mut fetch = fno_proto::git::git_at(canonical);
+    fetch.args(["fetch", "--quiet", "origin"]);
     match crate::bounded_cmd::output_with_timeout(fetch, RE_PULL_TIMEOUT_SECS) {
         Some(out) if out.status.success() => {}
         _ => return Build::Unknown("git fetch origin failed".to_string()),
@@ -1279,7 +1274,7 @@ fn compute_staleness(deps: &Deps, cwd: &Path, fetch: bool) -> Staleness {
             detail.push_str("; ");
         }
         detail.push_str(&format!(
-            "{}; installed bins may predate it, run `fno doctor update`",
+            "{}; installed bins may predate it, run `fno update`",
             lag.trim()
         ));
     }

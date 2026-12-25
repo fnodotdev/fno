@@ -292,6 +292,36 @@ fn composer_replays_the_goldens() {
         assert_eq!((verdict.as_str(), code), expected, "failed status verdict");
     }
 
+    // A run GitHub listed before its first job: the finished rows alone read
+    // green, so the run still going holds the verdict pending.
+    {
+        let mut fake = FakeGh::from_fixture("green_settled");
+        if let Some(raw) = fake.raw.as_object_mut() {
+            raw.insert(
+                "runs_listing".into(),
+                json!({"workflow_runs": [{
+                    "id": 9001, "name": "ci-required",
+                    "path": ".github/workflows/ci-required.yml",
+                    "status": "in_progress", "conclusion": null,
+                    "created_at": "2026-12-22T14:41:25Z",
+                    "html_url": "https://github.com/Owner/Repo/actions/runs/9001",
+                }]}),
+            );
+        }
+        let pr_json = read_pr(&fake, Path::new("/tmp"), "Owner/Repo", 42, None).unwrap();
+        let rollup = pr_json
+            .pointer("/statusCheckRollup")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let (verdict, code, _counts) = verdict_for(&generic_ci_rollup(&rollup));
+        assert_eq!(
+            (verdict.as_str(), code),
+            ("pending", 2),
+            "run with no job yet"
+        );
+    }
+
     {
         for (name, expected) in [
             ("green_settled", "green"),
@@ -483,6 +513,147 @@ fn an_in_flight_rerun_reads_ready_false_even_before_the_merge_state_arrives() {
     assert_eq!(payload["ready"].as_bool(), Some(false));
     assert_eq!(payload["ready_blockers"], json!(["ci_pending"]));
     assert_eq!(payload["verdict"].as_str(), Some("pending"));
+}
+
+/// A green, settled PR composer input: the one fixture both new next_action
+/// tests share, so each only has to vary the receipt.
+fn green_pr_inputs(receipt: Value) -> crate::pr_status::compose::ComposeInputs {
+    let pr_json = json!({
+        "number": 42,
+        "state": "OPEN",
+        "headRefOid": "deadbeefcafe0123456789abcdef012345678",
+        "statusCheckRollup": [
+            {"name": "ci-required", "workflow": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"},
+        ],
+    });
+    crate::pr_status::compose::ComposeInputs {
+        pr: "42".to_string(),
+        pr_json,
+        rerun_recovery: Value::Null,
+        branch_history: Value::Null,
+        optional_reviews: json!({
+            "optional_reviews": [],
+            "optional_reviews_unresolved": 0,
+            "optional_reviews_resolved_unchanged": 0,
+        }),
+        coverage_row: Value::Null,
+        hold_reason: Value::Null,
+        review_activity: Value::Null,
+        receipt,
+        github_merge_blockers: Value::Null,
+        merge_authority: Value::Null,
+        merge_execution: Value::Null,
+        failures: Value::Null,
+        review_lane: false,
+        platform_incident: Value::Null,
+        ci_tier_keeper: Value::Null,
+        ci_unmeasured: Value::Null,
+        runs_fingerprint: Value::Null,
+    }
+}
+
+/// Every blocker code the gate can raise, paired with the class
+/// authorized_merge.rs gives it today, and the word next_action must print.
+/// The word follows who clears the code: the PR's own author (fix), or a
+/// person, a freeze, or time itself (held). A few held-class codes are
+/// author-clearable despite the class - a missing Docs line, a red merge
+/// result, every shape of red CI, and a missing or uncovered review - and
+/// this table is what proves it, one row per code, so a future code lands
+/// in the table before it ships.
+///
+/// A missing or uncovered review is the author's own work, not a wait:
+/// `review_coverage_uncovered`'s detail already names the command to run
+/// (`/fno:review --comment`, or the approve command for a person-gated
+/// read), and `review_not_posted` self-clears on the next
+/// `fno do pr publish-review` a push already triggers. `review_in_flight`
+/// stays held - the author's part is done, and only the review already
+/// running finishes it.
+const BLOCKER_WORD_TABLE: &[(&str, &str, &str)] = &[
+    // Author-clearable: the PR's own next push, edit, rebase, or command
+    // clears it.
+    ("docs_line_missing", "held", "fix"),
+    ("red_merge_result", "held", "fix"),
+    ("ci_red", "held", "fix"),
+    ("ci_red", "refused", "fix"),
+    ("ci_cancelled_retrigger", "held", "fix"),
+    ("commit_status_red", "held", "fix"),
+    ("ci_pending", "held", "held"),
+    ("stacked_base", "refused", "fix"),
+    ("auto_merge_disabled", "refused", "fix"),
+    ("per_run_no_merge", "refused", "fix"),
+    ("node_unbound", "refused", "fix"),
+    ("outside_pr", "refused", "fix"),
+    ("main_red", "refused", "fix"),
+    ("plan_fidelity_refused", "refused", "fix"),
+    ("review_coverage_uncovered", "held", "fix"),
+    ("review_not_posted", "held", "fix"),
+    // Held: only a person, a freeze, a review already running, or GitHub
+    // itself clears it.
+    ("pr_hold", "held", "held"),
+    ("blocked_by", "held", "held"),
+    ("merge_freeze", "held", "held"),
+    ("rule", "held", "held"),
+    ("dispatch_hold", "held", "held"),
+    ("review_in_flight", "held", "held"),
+    ("visual_approval", "held", "held"),
+    ("visual_look_pending", "held", "held"),
+    ("visual_declined", "held", "held"),
+    ("stub_manifest_unreconciled", "held", "held"),
+    ("base_overlap", "held", "held"),
+    ("github_blocked", "held", "held"),
+];
+
+/// One declaration, every shape next_action can take: each table row (a
+/// blocker code and class), plus the four shapes a code/class row cannot
+/// express - unknown (names the reference, never a guessed fix), ready
+/// (the merge command itself), and terminal (its own state, overriding
+/// any blocker still on the receipt).
+#[test]
+fn next_action_covers_every_shape() {
+    for (code, class, word) in BLOCKER_WORD_TABLE {
+        let inputs = green_pr_inputs(json!({
+            "outcome": "held",
+            "blockers": [{"code": code, "class": class, "detail": "detail"}],
+        }));
+        let (_, payload, _) = crate::pr_status::compose::compose_payload(&inputs);
+        let next_action = payload["next_action"].as_str().unwrap_or("");
+        let prefix = format!("{word}: ");
+        assert!(
+            next_action.starts_with(&prefix),
+            "{code} ({class}): next_action {next_action:?} does not start with {prefix:?}"
+        );
+    }
+
+    let inputs = green_pr_inputs(json!({
+        "outcome": "held",
+        "blockers": [{
+            "code": "review_coverage_unknown",
+            "class": "unknown",
+            "detail": "the coverage read panicked",
+        }],
+    }));
+    let (_, payload, _) = crate::pr_status::compose::compose_payload(&inputs);
+    assert_eq!(payload["ready"].as_bool(), Some(false));
+    assert_eq!(
+        payload["next_action"].as_str(),
+        Some("open skills/ship/references/check.md: the coverage read panicked")
+    );
+
+    let inputs = green_pr_inputs(json!({"outcome": "authorized", "blockers": []}));
+    let (_, payload, _) = crate::pr_status::compose::compose_payload(&inputs);
+    assert_eq!(payload["ready"].as_bool(), Some(true));
+    assert_eq!(payload["next_action"].as_str(), Some("fno do pr merge 42"));
+
+    let mut inputs = green_pr_inputs(json!({
+        "outcome": "held",
+        "blockers": [{"code": "pr_terminal", "class": "held", "detail": "PR 42 is already merged; nothing to merge"}],
+    }));
+    inputs.pr_json["state"] = json!("MERGED");
+    let (_, payload, _) = crate::pr_status::compose::compose_payload(&inputs);
+    assert_eq!(
+        payload["next_action"].as_str(),
+        Some("none: PR 42 is already MERGED")
+    );
 }
 
 /// The refused read composes the error payload: exit 4, the reason field,
@@ -830,4 +1001,84 @@ fn rerun_recovery_reads_each_earlier_attempt_by_number() {
             "repos/o/r/actions/runs/7/attempts/1/jobs?per_page=100"
         ]
     );
+}
+
+#[test]
+fn a_foreign_checkout_read_carries_no_local_gates() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["init"],
+        vec![
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/Code/Repo.git",
+        ],
+    ] {
+        assert!(std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success());
+    }
+    let probe = FakeGh::from_fixture("green_settled");
+    let (_, payload, _) = status_payload(&probe, dir.path(), 42, None, "Owner/Repo", None, None);
+    assert_eq!(payload.pointer("/verdict"), Some(&json!("green")));
+    assert_eq!(payload.pointer("/ready"), Some(&json!(false)));
+    assert_eq!(
+        payload.pointer("/ready_blockers"),
+        Some(&json!(["foreign_checkout"]))
+    );
+    assert!(payload
+        .pointer("/merge_authority")
+        .is_none_or(Value::is_null));
+    assert!(payload
+        .pointer("/merge_execution")
+        .is_none_or(Value::is_null));
+    assert_eq!(
+        payload.pointer("/review_coverage/coverage"),
+        Some(&json!("not_asked"))
+    );
+}
+
+/// A PR that no optional reviewer reviewed has no thread of theirs, so the
+/// GraphQL thread read never starts. One review by such a reviewer starts it.
+#[test]
+fn threads_are_read_only_when_an_optional_reviewer_reviewed() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _bin = crate::distress::fno_bin_env_test_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let threads = json!({"data": {"repository": {"pullRequest": {"reviewThreads": {
+        "pageInfo": {"hasNextPage": false, "endCursor": null},
+        "nodes": [{"isResolved": false, "isOutdated": false, "comments": {"nodes": [
+            {"author": {"login": "chatgpt-codex-connector"}}
+        ]}}],
+    }}}}});
+    let stub = crate::write_exec_stub(
+        dir.path(),
+        "fno",
+        &format!(
+            "#!/bin/sh\necho read >> {}/reads\necho '{threads}'\n",
+            dir.path().display()
+        ),
+    );
+    let _fno = crate::claims::EnvVarGuard::set("FNO_BIN", stub.to_str().unwrap());
+    let ask = |login: &str| {
+        let mut gh = FakeGh::from_fixture("green_settled");
+        gh.raw = json!({"review_pages": [[{"user": {"login": login}, "state": "COMMENTED"}]]});
+        reviews::optional_reviews(&gh, dir.path(), 9, "o/r")
+    };
+    let out = ask("a-person");
+    assert_eq!(out.pointer("/optional_reviews"), Some(&json!([])));
+    assert_eq!(out.pointer("/optional_reviews_unresolved"), Some(&json!(0)));
+    assert!(!dir.path().join("reads").exists(), "no thread to read");
+    let out = ask("chatgpt-codex-connector[bot]");
+    assert_eq!(out.pointer("/optional_reviews_unresolved"), Some(&json!(1)));
+    let reads = std::fs::read_to_string(dir.path().join("reads")).unwrap();
+    assert_eq!(reads.lines().count(), 1);
 }

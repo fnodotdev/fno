@@ -1,6 +1,5 @@
-//! The app shell's pane seams: the drag math, the clamp bounds and the
-//! seam element shared by the left pane's edge and the Orchestration
-//! board's two column seams. A grab starts a drag, a move points a width,
+//! The app shell's pane seam: the drag math, the clamp bounds and the seam
+//! element of the left pane's edge. A grab starts a drag, a move points a width,
 //! a release commits it to Root, and a double-click resets to the default.
 
 use gpui::{div, prelude::*, px, rgb, CursorStyle, Div, Stateful};
@@ -13,10 +12,6 @@ use super::palette::Palette;
 pub enum SeamKind {
     /// The left pane's right edge.
     LeftPane,
-    /// The board's Next column's left edge.
-    BoardNext,
-    /// The board's Questions column's left edge.
-    BoardFeed,
 }
 
 /// A pane's floor: narrower than this a pane stops being readable.
@@ -33,8 +28,7 @@ pub struct EdgeDrag {
 
 impl EdgeDrag {
     /// The pane width the drag points at now: the left pane follows the
-    /// cursor, and a board column widens against it (dragging its seam
-    /// left widens the column to the seam's right).
+    /// cursor.
     pub fn width_now(&self, now_x: f32, root_w: f32) -> f32 {
         pane_width_after_drag(self.kind, self.start_w, self.grab_x, now_x, root_w)
     }
@@ -52,7 +46,6 @@ pub fn pane_width_after_drag(
 ) -> f32 {
     let delta = match kind {
         SeamKind::LeftPane => now_x - grab_x,
-        SeamKind::BoardNext | SeamKind::BoardFeed => grab_x - now_x,
     };
     let min = MIN_PANE_W;
     (start_w + delta).clamp(min, (root_w * 0.5).max(min))
@@ -62,8 +55,6 @@ pub fn pane_width_after_drag(
 pub fn default_width(kind: SeamKind) -> f32 {
     match kind {
         SeamKind::LeftPane => crate::left_pane::WIDTH,
-        SeamKind::BoardNext => crate::orchestration::NEXT_W,
-        SeamKind::BoardFeed => crate::orchestration::QUESTIONS_W,
     }
 }
 
@@ -74,8 +65,6 @@ pub fn default_width(kind: SeamKind) -> f32 {
 pub fn seam(kind: SeamKind, p: &Palette) -> Stateful<Div> {
     let id = match kind {
         SeamKind::LeftPane => "left-pane-seam",
-        SeamKind::BoardNext => "board-next-seam",
-        SeamKind::BoardFeed => "board-feed-seam",
     };
     div()
         .id(id)
@@ -103,12 +92,6 @@ mod tests {
     }
 
     #[test]
-    fn a_board_seam_widens_against_the_cursor() {
-        let w = pane_width_after_drag(SeamKind::BoardNext, 300.0, 900.0, 850.0, 1440.0);
-        assert_eq!(w, 350.0);
-    }
-
-    #[test]
     fn both_bounds_clamp() {
         // Past half the window: the pane holds at 720 of 1440.
         assert_eq!(
@@ -119,11 +102,6 @@ mod tests {
         assert_eq!(
             pane_width_after_drag(SeamKind::LeftPane, 320.0, 320.0, 100.0, 1440.0),
             240.0
-        );
-        // A board column clamps at half the window too.
-        assert_eq!(
-            pane_width_after_drag(SeamKind::BoardFeed, 440.0, 900.0, 0.0, 1440.0),
-            720.0
         );
     }
 }

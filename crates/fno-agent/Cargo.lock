@@ -769,7 +769,7 @@ dependencies = [
 
 [[package]]
 name = "fno-agent"
-version = "0.0.22"
+version = "0.0.23"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -824,13 +824,14 @@ dependencies = [
 
 [[package]]
 name = "fno-proto"
-version = "0.0.7"
+version = "0.0.11"
 dependencies = [
  "chrono",
  "rio-vt",
  "serde",
  "serde_json",
  "strsim",
+ "tokio",
 ]
 
 [[package]]
