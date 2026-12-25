@@ -1087,6 +1087,34 @@ fn contained_notices(
 
 /// One `pr_opened` row in the space journal: the number from the URL gh
 /// printed and the node the branch names. No URL, no row.
+/// The line for a branch whose review record was refused and not lifted.
+fn refused_record_line(cwd: &Path, branch: &str) -> Option<&'static str> {
+    let repo = crate::finalize::repo_identity_from_git_remote(cwd)?;
+    let journal = crate::loopcheck::default_global_events_path();
+    match crate::review_refusal::standing(&journal, cwd, &repo, branch, None) {
+        Ok(refusals) => (!refusals.is_empty()).then_some(crate::review_refusal::PR_LINE),
+        Err(why) => {
+            eprintln!("pr-create: warning: refused review records are unknown: {why}");
+            None
+        }
+    }
+}
+
+fn add_body_line(body_file: &str, line: &str) {
+    let text = std::fs::read_to_string(body_file).unwrap_or_default();
+    if text.contains(line) {
+        return;
+    }
+    let sep = if text.ends_with('\n') { "" } else { "\n" };
+    let added = std::fs::OpenOptions::new()
+        .append(true)
+        .open(body_file)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{sep}\n{line}\n").as_bytes()));
+    if let Err(e) = added {
+        eprintln!("pr-create: warning: could not add `{line}` to the body file: {e}");
+    }
+}
+
 fn emit_pr_opened(cwd: &Path, printed: &str, branch: &str) {
     let Some(pr) = printed
         .lines()
@@ -1357,17 +1385,10 @@ fn run(a: &Args, gh: Gh) -> i32 {
             if a.check_only {
                 return 0;
             }
-            if let Some(line) = crate::epic_issue::body_ref_line(&a.cwd, &body) {
-                let sep = if body.ends_with('\n') { "" } else { "\n" };
-                let added = std::fs::OpenOptions::new()
-                    .append(true)
-                    .open(&a.body_file)
-                    .and_then(|mut f| {
-                        std::io::Write::write_all(&mut f, format!("{sep}\n{line}\n").as_bytes())
-                    });
-                if let Err(e) = added {
-                    eprintln!("pr-create: warning: could not add `{line}` to the body file: {e}");
-                }
+            let epic = crate::epic_issue::body_ref_line(&a.cwd, &body);
+            let refused = refused_record_line(&a.cwd, &branch).map(str::to_string);
+            for line in epic.into_iter().chain(refused) {
+                add_body_line(&a.body_file, &line);
             }
             let mut cmd: Vec<String> = vec![
                 "gh".to_string(),

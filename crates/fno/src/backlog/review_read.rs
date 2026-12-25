@@ -188,6 +188,15 @@ fn find_receipt(dir: &Path, head: &str, session: &str) -> Option<Receipt> {
     serde_json::from_str(&text).ok()
 }
 
+/// When `session` last read the review diff at `head`. Each read writes the
+/// receipt again, so the file's own time is the time of the last read.
+pub(crate) fn read_at_ms(head: &str, session: &str) -> Option<i64> {
+    let path = receipts_dir()?.join(receipt_file(head, session));
+    let at = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    let at = at.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(at.as_millis()).ok()
+}
+
 /// The receipt files that any session holds for this head.
 fn receipts_for(head: &str) -> Vec<PathBuf> {
     let prefix = format!("{head}-");

@@ -504,7 +504,11 @@ fn real_gh(args: &[&str]) -> Result<(bool, String), String> {
 /// coord rows); the subject is the identity and `held()` classifies the
 /// lifecycle per row.
 pub(crate) fn hold_read_args(slug: &str, pr: u64) -> Vec<String> {
-    ["inbox", "decisions", &hold_subject(slug, pr), "--json"]
+    decisions_args(&hold_subject(slug, pr))
+}
+
+fn decisions_args(subject: &str) -> Vec<String> {
+    ["inbox", "decisions", subject, "--json"]
         .iter()
         .map(|s| s.to_string())
         .collect()
@@ -512,7 +516,7 @@ pub(crate) fn hold_read_args(slug: &str, pr: u64) -> Vec<String> {
 
 /// The ways the hold subject's decisions read fails.
 #[derive(Debug, thiserror::Error)]
-enum HoldReadError {
+pub(crate) enum HoldReadError {
     #[error("the decisions read exited 1: {0}")]
     Unreadable(String),
     #[error("the decisions read exited {code}: {stderr}")]
@@ -521,11 +525,15 @@ enum HoldReadError {
     Spawn(String),
 }
 
-/// The decisions payload at one PR's hold subject. The cached in-process
+fn hold_read(cwd: &Path, slug: &str, pr: u64) -> Result<Vec<u8>, HoldReadError> {
+    decisions_at(cwd, &hold_subject(slug, pr))
+}
+
+/// The decisions payload at one subject. The cached in-process
 /// read answers the exact argv the CLI would take in process; the spawn
 /// stays for an argv shape the cache declines.
-fn hold_read(cwd: &Path, slug: &str, pr: u64) -> Result<Vec<u8>, HoldReadError> {
-    let args = hold_read_args(slug, pr);
+pub(crate) fn decisions_at(cwd: &Path, subject: &str) -> Result<Vec<u8>, HoldReadError> {
+    let args = decisions_args(subject);
     match crate::backlog::decisions_cache::payload(&args) {
         Some(crate::backlog::decisions_cache::Answer::Bytes(bytes)) => Ok(bytes),
         Some(crate::backlog::decisions_cache::Answer::Unreadable(reason)) => {
