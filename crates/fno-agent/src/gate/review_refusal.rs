@@ -122,8 +122,8 @@ struct Ruling {
     proven: Option<bool>,
 }
 
-/// When the user allowed the record on this subject, if that still holds. A decision of an
-/// agent or a lead is no answer here.
+/// When the user allowed the record on this subject, if that still holds. A
+/// decision of an agent or a lead is no answer here.
 fn allowed_at(cwd: &Path, subject: &str) -> Result<Option<i64>, Unread> {
     let bytes = crate::pr_admission::decisions_at(cwd, subject)
         .map_err(|e| Unread::Decisions(e.to_string()))?;

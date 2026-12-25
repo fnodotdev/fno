@@ -1924,8 +1924,8 @@ pub(crate) fn make_decision(
         answer.to_string()
     };
     let refusal_subject = review_refusal_subject(question_event).filter(|_| {
-        let authority = req.provenance.get("authority_source");
-        operator_can_grant(req) || authority.and_then(Value::as_str) == Some("chat_attested")
+        operator_can_grant(req)
+            || crate::decision_index::authority_of(&req.provenance) == "chat_attested"
     });
     let subject = match (
         grant_subject.as_ref().or(refusal_subject.as_ref()),
