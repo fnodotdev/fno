@@ -821,6 +821,18 @@ fn publish(remote: &Remote, origin: &str, batch: &str, changes: &[Change]) -> Re
         Vec::<SqlValue>::new(),
     )];
     let mut owner = vec![None];
+    // The batch id goes first. A batch whose answer was lost has moved its rows
+    // already, so its own rows would refuse it before the id could tell.
+    steps.push((
+        "INSERT INTO backlog_changes (origin, batch, at, ops) VALUES (?1, ?2, ?3, ?4)".to_string(),
+        vec![
+            SqlValue::Text(origin.to_string()),
+            SqlValue::Text(batch.to_string()),
+            SqlValue::Integer(crate::backlog::now_ms() as i64),
+            SqlValue::Text(ops_json(changes)),
+        ],
+    ));
+    owner.push(None);
     for (i, change) in changes.iter().enumerate() {
         steps.push(conditional(change));
         owner.push(Some(i));
@@ -831,16 +843,6 @@ fn publish(remote: &Remote, origin: &str, batch: &str, changes: &[Change]) -> Re
         owner.push(Some(i));
     }
     steps.push(("DELETE FROM backlog_cas".to_string(), Vec::new()));
-    owner.push(None);
-    steps.push((
-        "INSERT INTO backlog_changes (origin, batch, at, ops) VALUES (?1, ?2, ?3, ?4)".to_string(),
-        vec![
-            SqlValue::Text(origin.to_string()),
-            SqlValue::Text(batch.to_string()),
-            SqlValue::Integer(crate::backlog::now_ms() as i64),
-            SqlValue::Text(ops_json(changes)),
-        ],
-    ));
     owner.push(None);
     // The writer stamp: which process produced this batch. A side table
     // instead of new change-log columns, so a primary from before the stamp
