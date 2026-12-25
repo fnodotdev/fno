@@ -545,11 +545,11 @@ While the refusal stands:
 
 - The emitter refuses a record from any other session, a fail included. A successor after a handover is another session.
 - The refused session can record a fail. It can record a pass only after it ran `fno do review read` again at that head. The same call sent again is refused.
-- The merge door holds with `review_refused`, also when the review rounds are used up. A pass recorded at the head before the refusal clears it. CI keeps running.
+- The merge door holds with `review_refused`. If the review rounds are used up, it still holds. A pass recorded at the head before the refusal clears it. CI keeps running.
 
 Two things lift it: a later pass from the refused session, or the user's decision `allow` on the subject `review-refused:<repo>#<branch>`. A decision of an agent or a lead does not. If the log cannot be read, the emitter and the merge door both refuse.
 
-Two refusals leave no row. Claude Code sends no event when a person rejects the prompt, and other harnesses have no such event wired. An event without a verdict, because the checker was unavailable, is no refusal.
+Two refusals leave no row. If a person rejects the prompt, Claude Code sends no event. Other harnesses have no such event wired. An event without a verdict, because the checker was unavailable, is no refusal.
 
 ## The in-flight review hold
 
