@@ -722,14 +722,13 @@ pub(crate) fn read_pr<P: GhProbe>(
             cwd,
             &[
                 "api".to_string(),
-                "--jq".to_string(),
-                ".object.sha".to_string(),
                 format!("repos/{slug}/git/refs/pull/{pr}/head"),
             ],
         );
         if let Ok((true, stdout, _)) = read {
-            let ref_sha = stdout.trim().to_string();
-            if !ref_sha.is_empty() && ref_sha != sha {
+            let row: Value = serde_json::from_str(&stdout).unwrap_or(Value::Null);
+            let ref_sha = row.pointer("/object/sha").and_then(Value::as_str);
+            if let Some(ref_sha) = ref_sha.filter(|s| !s.is_empty() && *s != sha) {
                 pull_head_stale = json!({"ref_sha": ref_sha, "head_sha": sha});
             }
         }

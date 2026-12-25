@@ -701,6 +701,37 @@ pub(crate) fn merge_result_verdict(
     } else {
         &base_oid
     };
+    let top = crate::paths::canonical_repo_root(cwd).map(|p| p.to_string_lossy().into_owned());
+    let settle = || settle_merge(cwd, base, base_commit, head_oid, reads, top.as_deref(), run);
+    // The answer that decides a merge is read in full each time.
+    if reads == RefReads::Live {
+        return settle();
+    }
+    let memo = crate::agents_config::pr_status_cache_dir(cwd)
+        .map(|dir| dir.join(format!("merge-result-{}.json", facts.number)));
+    let script = top
+        .as_deref()
+        .and_then(|top| std::fs::read(merge_script(top)).ok())
+        .unwrap_or_default();
+    match memo {
+        Some(memo) if !base_oid.is_empty() && !script.is_empty() => {
+            let script = blake3::hash(&script).to_hex();
+            remembered_merge(&memo, &format!("{base_oid} {head_oid} {script}"), settle)
+        }
+        _ => settle(),
+    }
+}
+
+/// The answer for one base commit and one head, asked of git and the script.
+fn settle_merge(
+    cwd: &Path,
+    base: &str,
+    base_commit: &str,
+    head_oid: &str,
+    reads: RefReads,
+    top: Option<&str>,
+    run: RunProbe,
+) -> (String, String) {
     let ancestor = ancestry(cwd, base_commit, head_oid, run);
     if ancestor == Some(0) {
         return (
@@ -739,31 +770,19 @@ pub(crate) fn merge_result_verdict(
             );
         }
     }
-    let Some(top) =
-        crate::paths::canonical_repo_root(cwd).map(|p| p.to_string_lossy().into_owned())
-    else {
+    let Some(top) = top else {
         return (
             "unknown".into(),
             "could not resolve the canonical repo root for the merge-result script".into(),
         );
     };
-    if reads == RefReads::Live {
-        return run_merge_script(&top, &base_rev, head_oid, cwd);
-    }
-    let memo = crate::agents_config::pr_status_cache_dir(cwd)
-        .map(|dir| dir.join(format!("merge-result-{}.json", facts.number)));
-    let script = std::fs::read(merge_script(&top)).unwrap_or_default();
-    match memo {
-        Some(memo) if !base_oid.is_empty() && !script.is_empty() => {
-            let script = blake3::hash(&script).to_hex();
-            // The script gets the commit the memo names: a fetch beside it can
-            // move the ref between the two reads.
-            remembered_merge(&memo, &format!("{base_oid} {head_oid} {script}"), || {
-                run_merge_script(&top, &base_oid, head_oid, cwd)
-            })
-        }
-        _ => run_merge_script(&top, &base_rev, head_oid, cwd),
-    }
+    let steps = (reads != RefReads::Live)
+        .then(|| crate::agents_config::pr_status_cache_dir(cwd))
+        .flatten()
+        .map(|dir| dir.join(crate::pr_status::memo::MERGE_STEPS));
+    // The script gets the commit the memo names: a fetch beside it can move
+    // the ref between the two reads.
+    run_merge_script(top, base_commit, head_oid, steps.as_deref(), cwd)
 }
 
 /// One preview's merge-result answer and the inputs it holds for.
@@ -775,7 +794,9 @@ struct MergeMemo {
 }
 
 /// How long a preview reuses an answer: the lint tools can change under it.
-const MERGE_MEMO_MAX: Duration = Duration::from_secs(3_600);
+/// The script reuses the answer of one step for as long, so no lint answer is
+/// older than an hour.
+const MERGE_MEMO_MAX: Duration = Duration::from_secs(1_800);
 
 /// The answer for `inputs`, from `memo` when it holds one. The script's answer
 /// is a pure read of two commits, and a status read repeats it each minute
@@ -816,10 +837,18 @@ fn merge_script(top: &str) -> PathBuf {
 
 /// The static step: the repo's own `check-merge-result.sh` (merge-tree +
 /// ruff over the merged tree's Python), bounded at the command's 180s.
-fn run_merge_script(top: &str, base_rev: &str, head_oid: &str, cwd: &Path) -> (String, String) {
+/// `steps` is where the script remembers the answer of each step.
+fn run_merge_script(
+    top: &str,
+    base_rev: &str,
+    head_oid: &str,
+    steps: Option<&Path>,
+    cwd: &Path,
+) -> (String, String) {
     let mut cmd = Command::new("bash");
     cmd.arg(merge_script(top))
         .args([top, base_rev, head_oid])
+        .args(steps)
         .current_dir(cwd);
     match probe_run(&mut cmd, Duration::from_secs(180)) {
         None => ("unknown".into(), "merge-result probe did not run".into()),
@@ -860,7 +889,23 @@ fn run_merge_script(top: &str, base_rev: &str, head_oid: &str, cwd: &Path) -> (S
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) fn run_probe(mut cmd: Command) -> Option<Run> {
-    probe_run(&mut cmd, PROBE_TIMEOUT)
+    curl_probe(&cmd).or_else(|| probe_run(&mut cmd, PROBE_TIMEOUT))
+}
+
+/// A plain `gh api` read answered with no gh process, or None for the spawn.
+fn curl_probe(cmd: &Command) -> Option<Run> {
+    if cmd.get_program() != "gh" {
+        return None;
+    }
+    let args: Vec<&str> = cmd.get_args().map(|a| a.to_str()).collect::<Option<_>>()?;
+    let cwd = cmd.get_current_dir().unwrap_or(Path::new("."));
+    let (ok, stdout, stderr) = crate::gate::gh_curl::get(cwd, &args, PROBE_TIMEOUT)?;
+    Some(Run {
+        ok,
+        code: Some(i32::from(!ok)),
+        stdout,
+        stderr,
+    })
 }
 
 /// The gate's slot plumbing outlives the probe bound: a worktree add of this
