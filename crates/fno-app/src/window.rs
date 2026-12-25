@@ -55,6 +55,8 @@ mod reconnect_tests;
 #[cfg(test)]
 mod remote_tests;
 #[cfg(test)]
+mod shot_mail_tests;
+#[cfg(test)]
 mod watch_input_tests;
 
 mod attach;
@@ -249,6 +251,8 @@ pub enum MailState {
     Sending,
     /// The porcelain's own verdict line.
     Sent(String),
+    /// A paste fallback with no confirmed delivery: neither error nor receipt.
+    Pasted(String),
     Refused(String),
 }
 
@@ -323,6 +327,7 @@ pub struct Root {
     /// The empty-pane shot: sync_chat never hands the pane a session, so
     /// the start view holds for the frame.
     shot_empty_chat: bool,
+    pub(super) shot_mail: Option<crate::MailShot>,
     pub(super) closed: Option<String>,
     /// The no-server offer: set when the attach found no socket listening.
     pub(super) offer: Option<crate::first_run::Offer>,
@@ -645,6 +650,7 @@ impl Root {
             shot: false,
             frame_count: 0,
             shot_empty_chat: false,
+            shot_mail: None,
             closed: None,
             offer: None,
             first_run: false,
@@ -1693,6 +1699,7 @@ impl Root {
         }
         let project = self.chat_project(key.as_ref());
         self.chat.switch(key, &project);
+        self.seed_shot_mail_if_ready();
         if self.watching_host().is_some() {
             self.chat.skills.clear();
         }
@@ -4883,6 +4890,7 @@ pub(super) fn root_for_shot(
     harness: Option<String>,
     first_run: Option<crate::FirstRunShot>,
     diff: bool,
+    mail: Option<crate::MailShot>,
     window: &mut Window,
     cx: &mut App,
 ) -> gpui::Entity<Root> {
@@ -4959,6 +4967,7 @@ pub(super) fn root_for_shot(
                 root.chat.draft.replace_selection(&text);
             }
         }
+        root.shot_mail = mail;
         root.shot_holds_question_toast = !diff;
         if diff {
             crate::diff_view::demo(root, &session);

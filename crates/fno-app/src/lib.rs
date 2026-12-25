@@ -133,6 +133,19 @@ pub struct ShotOptions {
     /// Keys typed into the focused pane before the capture, a script
     /// where `\n` is Enter. Needs `own_world`.
     pub keys: Option<String>,
+    /// The chat composer's last-send state the frame seeds, keyed to the
+    /// shown chat. Shot-only.
+    pub mail: Option<MailShot>,
+}
+
+/// The --shot-mail values: the chat composer's mail-send states.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MailShot {
+    Sending,
+    Sent,
+    /// A delivered paste fallback: mail was refused, but the pane got it.
+    Pasted,
+    Refused,
 }
 
 /// The --shot-update values.
@@ -354,6 +367,7 @@ pub fn run(opts: Options) -> i32 {
             hosts: shot.hosts,
             update: shot.update,
             keys: shot.keys,
+            mail: shot.mail,
         });
     }
     run_window(opts)

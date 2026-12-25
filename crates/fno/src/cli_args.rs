@@ -503,6 +503,10 @@ pub struct AppShotArgs {
     /// filter, page, machines list, the add flow, or the refused add row
     #[arg(long, value_parser = ["panel", "filter", "page", "machines", "add", "add-refused"])]
     pub settings: Option<String>,
+    /// Seed the chat composer's last-send state: `sending`, `sent`,
+    /// `pasted` (a delivered paste fallback), or `refused`
+    #[arg(long, value_parser = ["sending", "sent", "pasted", "refused"])]
+    pub mail: Option<String>,
     /// fno-app binary to shoot with (default: `$FNO_APP_BIN`, then the
     /// front door's sibling, then PATH)
     #[arg(long, value_name = "PATH")]
