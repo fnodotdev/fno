@@ -228,7 +228,10 @@ fn agent_handle(req: &ClearRequest, caller: &ClearCaller) -> Option<String> {
 /// word why_user names) is in the asking project's questions.rules.deny,
 /// or those rules cannot be read. The rules come from the question's own
 /// cwd, never the closer's, and an unreadable config never reads as allow.
-fn denied_class(question_event: &Value) -> Option<String> {
+/// `pub(crate)`: the decide door reuses this exact read rather than a
+/// second copy, so the two closers can never disagree on what "denied"
+/// means.
+pub(crate) fn denied_class(question_event: &Value) -> Option<String> {
     let data = question_event.get("data")?;
     let cwd = data
         .get("cwd")

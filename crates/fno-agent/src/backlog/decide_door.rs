@@ -1200,6 +1200,21 @@ decision index. Run `fno backlog decide-reindex` before retrying."
         .map(str::trim)
         .filter(|q| !q.is_empty())
         .map(|q| crate::numbers::resolve_with_pull('q', q).unwrap_or_else(|| q.to_string()));
+    // --question-id closes a question nobody but the user may answer. The
+    // check reads the RESOLVED authority, the same read the waiver gate
+    // above takes, and runs before anything mints or writes.
+    if let Some(qid) = question_hash.as_deref() {
+        let q_index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
+        if let Some(class) =
+            question_class_refusal(&q_index, qid, provenance.authority_source.as_deref())
+        {
+            return decide_class_refusal(
+                qid,
+                &class,
+                provenance.authority_source.as_deref().unwrap_or("agent"),
+            );
+        }
+    }
     let minted = match &question_hash {
         Some(q) => crate::numbers::mint::answer_key(&crate::graph_get::default_graph_path(), q),
         None => crate::numbers::mint::mint_key(),
@@ -1498,34 +1513,53 @@ pub(crate) fn after_decide(
     // failed write reports and never fails the record.
     if let Some(qid) = question {
         let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
-        match crate::question_clear::close_with_recorded_answer(
-            journal,
-            &index,
-            qid,
-            decision,
-            decided_by,
-            crate::question_intake::QUESTION_CAP,
-        ) {
-            Ok(crate::question_clear::AnsweredClose::Closed) => eprintln!(
-                "decide: closed question {} (decision {})",
-                crate::numbers::display(qid),
-                crate::numbers::display(decision_id)
-            ),
-            Ok(crate::question_clear::AnsweredClose::AlreadyClosed) => {}
-            Ok(crate::question_clear::AnsweredClose::Unknown) => eprintln!(
-                "decide: question {} is not a question id this machine knows; nothing to close",
-                crate::numbers::display(qid)
-            ),
-            Ok(crate::question_clear::AnsweredClose::Peer(host)) => eprintln!(
-                "decide: question {} was asked on {host}; close it there",
-                crate::numbers::display(qid)
-            ),
-            Err(e) => eprintln!(
-                "decide: recorded {}, but the question close for --question-id {} did not land ({e}); finish it with: fno inbox outstanding clear {}",
+        // The drain (numbers_outbox's deferred write) reaches this same
+        // close through a ruling already durable by the time it runs here:
+        // a denial found now cannot un-record it, only leave the question
+        // open and say so. The synchronous door already refused before
+        // recording (decide_door_write); this is the backstop for a class
+        // that changed between submission and drain.
+        if let Some(class) = question_class_refusal(&index, qid, authority) {
+            eprintln!(
+                "decide: {} recorded, but question {} is class {class} and the asking \
+project's questions.rules.deny keeps it from {}; the ruling stands and the question \
+stays open. Close it yourself: fno inbox outstanding clear {} --answer \"<the user's \
+answer>\" --authority chat_attested --quote \"<their words>\".",
                 crate::numbers::display(decision_id),
                 crate::numbers::display(qid),
+                authority.unwrap_or("agent"),
                 crate::numbers::display(qid)
-            ),
+            );
+        } else {
+            match crate::question_clear::close_with_recorded_answer(
+                journal,
+                &index,
+                qid,
+                decision,
+                decided_by,
+                crate::question_intake::QUESTION_CAP,
+            ) {
+                Ok(crate::question_clear::AnsweredClose::Closed) => eprintln!(
+                    "decide: closed question {} (decision {})",
+                    crate::numbers::display(qid),
+                    crate::numbers::display(decision_id)
+                ),
+                Ok(crate::question_clear::AnsweredClose::AlreadyClosed) => {}
+                Ok(crate::question_clear::AnsweredClose::Unknown) => eprintln!(
+                    "decide: question {} is not a question id this machine knows; nothing to close",
+                    crate::numbers::display(qid)
+                ),
+                Ok(crate::question_clear::AnsweredClose::Peer(host)) => eprintln!(
+                    "decide: question {} was asked on {host}; close it there",
+                    crate::numbers::display(qid)
+                ),
+                Err(e) => eprintln!(
+                    "decide: recorded {}, but the question close for --question-id {} did not land ({e}); finish it with: fno inbox outstanding clear {}",
+                    crate::numbers::display(decision_id),
+                    crate::numbers::display(qid),
+                    crate::numbers::display(qid)
+                ),
+            }
         }
     }
     // A lead's ruling on a subject never closes the PARALLEL user asks on
@@ -1651,6 +1685,45 @@ one step. Append agent findings with `fno backlog note <node> <text>`."
 /// the listing module).
 fn decision_row_str<'a>(row: &'a Value, key: &str) -> &'a str {
     row.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// Whether `authority` may close `qid` through `--question-id`: `agent`,
+/// `role`, `team` and `beastmode` are never the user's own voice, so each
+/// is checked against the question's own class (`denied_class`, the same
+/// read `fno inbox outstanding clear` gates on - reused, never copied).
+/// `operator` and `chat_attested` are the user-equivalent lanes and are
+/// never checked. `None` for an allowed close, a question this door
+/// cannot read, or a class the asking project's rules do not reserve for
+/// the user.
+fn question_class_refusal(
+    index: &std::path::Path,
+    qid: &str,
+    authority: Option<&str>,
+) -> Option<String> {
+    if !matches!(
+        authority,
+        Some("agent") | Some("role") | Some("team") | Some("beastmode")
+    ) {
+        return None;
+    }
+    let (asked, _) = crate::question_intake::question_rows(index);
+    let row = asked.get(qid)?;
+    crate::question_clear::denied_class(row)
+}
+
+/// The decide door's class-denied refusal, before anything records: names
+/// the two ways that work instead - a ruling on the subject with no
+/// `--question-id`, or the user's own words through the outstanding door.
+fn decide_class_refusal(qid: &str, class: &str, authority: &str) -> i32 {
+    eprintln!(
+        "decide: refused. question {} is class {class}, and the asking project's \
+questions.rules.deny keeps it from {authority}. Nothing was recorded. Rule on the \
+subject without --question-id, or close it yourself: fno inbox outstanding clear {} \
+--answer \"<the user's answer>\" --authority chat_attested --quote \"<their words>\".",
+        crate::numbers::display(qid),
+        crate::numbers::display(qid)
+    );
+    3
 }
 
 /// The waiver-subject refusal (`WaiverAuthorityRefusedError`): the only path
