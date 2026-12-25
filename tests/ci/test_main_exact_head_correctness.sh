@@ -129,6 +129,14 @@ check(cli_push.get("branches") == ["main"] and cli_push.get("paths"),
 check(str((cli.get("concurrency") or {}).get("cancel-in-progress", "")) ==
       "${{ github.event_name == 'pull_request' }}",
       "cli-ci never cancels a running main run; release.yml reads its push runs")
+check("github.event_name == 'push' && 'push:main'" in str((cli.get("concurrency") or {}).get("group", "")),
+      "cli-ci main pushes share one group, apart from nightly and manual runs")
+codeql_cc = load(".github/workflows/codeql.yml").get("concurrency") or {}
+check(codeql_cc.get("cancel-in-progress") is False
+      and "github.event_name == 'push' && 'push:main'" in str(codeql_cc.get("group", "")),
+      "CodeQL main pushes share one group and never cancel a running analysis")
+check("github.sha" in str((rust.get("concurrency") or {}).get("group", "")),
+      "rust-ci keeps a run for every main commit; release.yml picks from those")
 check(bool(cli_events.get("schedule")),
       "cli-ci schedules a full run even when main is quiet")
 cli_jobs = cli["jobs"]
