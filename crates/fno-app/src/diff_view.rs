@@ -150,6 +150,7 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
                         ui::Button::Primary,
                         &p,
                     )
+                    .debug_selector(|| "diff-send".into())
                     .on_click(
                         cx.listener(move |root, _, _, cx| root.act(Action::SendFeedback, cx)),
                     ),
@@ -273,6 +274,7 @@ fn line_row(
     let mut row =
         div()
             .id(ElementId::Name(format!("diff-line-{n}").into()))
+            .debug_selector(move || format!("diff-line-{n}"))
             .flex()
             .flex_col()
             .w_full()
@@ -348,6 +350,7 @@ fn field_row(v: &DiffView, path: &str, no: u64, deleted: bool, p: &Palette) -> D
         .pr_2()
         .py_1()
         .gap(px(6.0))
+        .debug_selector(|| "diff-composer".into())
         .border_1()
         .border_color(rgb(p.accent))
         .child(ui::text(format!("{path}:{no}{mark}"), Role::Fact, p).flex_none())

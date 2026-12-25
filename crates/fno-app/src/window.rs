@@ -48,6 +48,8 @@ use fno::proto::chat_event::SessionKey;
 use fno::proto::{self, ClientMsg, Command, Frame, MouseEvent, MouseKind};
 use fno::tree::Rect;
 
+#[cfg(test)]
+mod diff_tests;
 mod hq_shot;
 #[cfg(test)]
 mod key_tests;
