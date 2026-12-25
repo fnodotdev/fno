@@ -105,6 +105,9 @@ pub(crate) fn list_in(harness: &str, project: &str, homes: Option<&Homes>) -> Ve
                 continue;
             }
             for entry in row.entries.iter().filter(|e| e.readers.contains(&picked)) {
+                if picked == feed::Harness::Claude && row.claude_off.contains(&entry.name) {
+                    continue;
+                }
                 // Codex lists the frontmatter name, Claude the folder name.
                 let name = match (&row.front_name, picked) {
                     (Some(front), feed::Harness::Codex) => front.clone(),

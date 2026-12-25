@@ -141,6 +141,9 @@ pub struct Row {
     pub entries: Vec<Entry>,
     /// One state per harness that reads this skill.
     pub states: Vec<(Harness, State)>,
+    /// The entry names Claude refuses, even while another name of this
+    /// file is on.
+    pub claude_off: Vec<String>,
 }
 
 impl Row {
@@ -350,6 +353,7 @@ fn scan(project: &Path, homes: &Homes, read: &mut Read) {
                 scope,
                 entries: vec![entry],
                 states: Vec::new(),
+                claude_off: Vec::new(),
             });
         }
     }
@@ -623,6 +627,12 @@ pub fn read(project: &Path, homes: &Homes) -> Read {
             .filter(|h| row.entries.iter().any(|e| e.readers.contains(h)))
             .map(|h| (h, configs.state(row, h)))
             .collect();
+        row.claude_off = row
+            .names(Harness::Claude)
+            .into_iter()
+            .filter(|(_, name)| configs.claude(name).0 == State::Off)
+            .map(|(_, name)| name.to_string())
+            .collect();
     }
     read
 }
@@ -823,9 +833,26 @@ fn switch_opencode(project: &Path, homes: &Homes, row: &Row, on: bool) -> Result
     let v2 = data.contains_key("permissions")
         || (!data.contains_key("permission") && (homes.opencode_major)().is_some_and(|m| m >= 2));
     let edit = if v2 { opencode_v2 } else { opencode_v1 };
-    let mut fresh = data;
-    edit(&mut fresh, &names, (!on).then_some("deny")).map_err(|e| config_error(&path, e))?;
-    save(fresh)?;
+    let set = |names: &[&str], effect: Option<&str>| -> Result<(), SwitchError> {
+        // A v1 map keeps a key where it was, so a rule that must be last
+        // leaves the file first.
+        if !v2 && effect.is_some() {
+            let mut bare = load_map()?;
+            if let Some(skill) = bare
+                .get_mut("permission")
+                .and_then(Value::as_object_mut)
+                .and_then(|tools| tools.get_mut("skill"))
+                .and_then(Value::as_object_mut)
+            {
+                without(skill, |key| names.contains(&key));
+                save(bare)?;
+            }
+        }
+        let mut fresh = load_map()?;
+        edit(&mut fresh, names, effect).map_err(|e| config_error(&path, e))?;
+        save(fresh)
+    };
+    set(&names, (!on).then_some("deny"))?;
     if on {
         let configs = load(project, homes, &mut Vec::new());
         let denied: Vec<&str> = names
@@ -834,9 +861,7 @@ fn switch_opencode(project: &Path, homes: &Homes, row: &Row, on: bool) -> Result
             .filter(|name| configs.opencode(name).0 == State::Off)
             .collect();
         if !denied.is_empty() {
-            let mut fresh = load_map()?;
-            edit(&mut fresh, &denied, Some("allow")).map_err(|e| config_error(&path, e))?;
-            save(fresh)?;
+            set(&denied, Some("allow"))?;
         }
     }
     Ok(())
@@ -1014,6 +1039,7 @@ mod tests {
         assert_eq!(off, Ok(State::Off));
         let text = std::fs::read_to_string(&user).unwrap();
         assert!(text.contains("\"a\"") && text.contains("\"b\""), "{text}");
+        assert_eq!(row(&project, &homes, "a").claude_off, ["a", "b"]);
         assert_eq!(state(&project, &homes, "a", Harness::Opencode), State::On);
         // Two switches at once keep both changes.
         let other = row(&project, &homes, "other");
@@ -1101,6 +1127,15 @@ mod tests {
             );
             assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
         }
+        // A v1 key that sits before a wildcard allow still turns off.
+        put(
+            &config,
+            r#"{"permission":{"skill":{"a":"allow","*":"allow"}}}"#,
+        );
+        assert_eq!(
+            switch(&project, &homes, &a, Harness::Opencode, false),
+            Ok(State::Off)
+        );
         // A wider deny gets an exact allow after it.
         put(
             &config,

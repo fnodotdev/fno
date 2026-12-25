@@ -311,6 +311,7 @@ fn demo_row(
             })
             .collect(),
         states: states.to_vec(),
+        claude_off: Vec::new(),
     }
 }
 
