@@ -1528,20 +1528,15 @@ pub(crate) fn after_decide(
             ),
         }
     }
-    // A lead's ruling on a subject retires the PARALLEL user asks on the
-    // same subject (a different question id): two live voices on one
-    // subject can disagree, and the durable ruling is the newer voice.
+    // A lead's ruling on a subject never closes the PARALLEL user asks on
+    // the same subject (a different question id) by itself: closing is
+    // only ever explicit, through --question-id (the normal answer path
+    // above). This instead names what else is still open on the ruled
+    // subject, so a second live voice on it is never silently lost.
     // Agent-authority rulings are coordination notes, not user-lane
-    // commands, so they retire nothing. Peer-origin copies close through
-    // their own machine's door. The close is bookkeeping on a durable
-    // ruling; a failed write reports and never fails the record.
-    if let Err(errors) =
-        supersede_parallel_asks(subject, decision, decision_id, authority, question)
-    {
-        for error in errors {
-            eprintln!("decide: {error}");
-        }
-    }
+    // commands, so they say nothing either. Peer-origin copies are named
+    // through their own machine's door, never here.
+    announce_parallel_asks(subject, decision_id, authority, question);
 }
 
 /// The decide door's agent-lane refusal: the exact law-door-advice paragraph
@@ -1898,29 +1893,30 @@ fn pending_correction_span(
     )
 }
 
-/// A lead's ruling on a subject retires the parallel user asks on the same
-/// subject (a different question id): two live voices on one subject can
-/// disagree, and the durable ruling is the newer voice. Rulings with
-/// operator, role, team or beastmode authority retire copies; a plain
-/// agent ruling is a coordination note and retires nothing. A ruling whose
-/// own text is a park ("Park: ...", the `quiet.rs` coord convention) rules
-/// nothing on the subject either: it only holds the node idle, so it must
-/// not stand in as an answer to a question still open on that subject.
-/// Peer-origin copies close through their own machine's door. Returns the
-/// per-id write errors; the close is bookkeeping on a durable ruling, so a
-/// failed write never fails the record.
-pub(crate) fn supersede_parallel_asks(
+/// A lead's ruling on a subject never closes the parallel user asks on the
+/// same subject (a different question id) by itself: closing a question is
+/// only ever explicit, through `--question-id` (the normal answer path,
+/// gated elsewhere in this door). A ruling closing it as a side effect of
+/// matching its subject can close a question nobody meant to answer, with
+/// no real answer recorded - the exact failure a park ruling ("Park: ...",
+/// the `quiet.rs` coord convention that only holds a node idle) exposed.
+/// Operator, role, team and beastmode rulings instead name each open,
+/// non-peer-origin question still live on the same subject, and the flag
+/// that closes it, so the asker decides whether the ruling also answers
+/// it. A plain agent ruling is a coordination note and names nothing.
+/// Peer-origin copies are named through their own machine's door, never
+/// here.
+pub(crate) fn announce_parallel_asks(
     subject: &str,
-    decision: &str,
     decision_id: &str,
     authority: Option<&str>,
     skip_qid: Option<&str>,
-) -> Result<(), Vec<String>> {
+) {
     if !matches!(
         authority,
         Some("operator") | Some("role") | Some("team") | Some("beastmode")
     ) {
-        return Ok(());
+        return;
     }
     let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
     let (asked, closed) = crate::question_intake::question_rows(&index);
@@ -1940,43 +1936,13 @@ pub(crate) fn supersede_parallel_asks(
             (row_subject == subject).then(|| qid.clone())
         })
         .collect();
-    if matches.is_empty() {
-        return Ok(());
-    }
-    if decision.trim().to_lowercase().starts_with("park") {
-        for qid in &matches {
-            eprintln!(
-                "decide: a park ruling does not close the open question {} on this subject; it stays open (decision {})",
-                crate::numbers::display(qid),
-                crate::numbers::display(decision_id)
-            );
-        }
-        return Ok(());
-    }
-    let pairs: Vec<(String, String)> = matches
-        .into_iter()
-        .map(|qid| {
-            let reason = format!(
-                "superseded: decision {} rules this subject",
-                crate::numbers::display(decision_id)
-            );
-            (qid, reason)
-        })
-        .collect();
-    let now = crate::claims::now_ms() / 1000;
-    let (superseded, errors) =
-        crate::question_sweep::close_questions(&index, &pairs, now, "decide-door");
-    for qid in &superseded {
+    for qid in &matches {
         eprintln!(
-            "decide: superseded parallel ask {} on this subject (decision {})",
+            "decide: question {} is also open on this subject; a ruling never closes it by itself - close it with --question-id {} (decision {})",
+            crate::numbers::display(qid),
             crate::numbers::display(qid),
             crate::numbers::display(decision_id)
         );
-    }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors)
     }
 }
 
