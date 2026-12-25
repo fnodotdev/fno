@@ -1807,6 +1807,78 @@ fn the_main_red_gate_refuses_red_and_exempts_only_the_declared_repair() {
     }
 }
 
+/// Two gate fixes, one table test, to stay inside the G3 test-count cap.
+///
+/// First: the live specimen. fnh PR 487 read `blocked_by` because fno-web
+/// PR 487, the docs pair of a different node, carried the same number and
+/// that node's own blocker. `bound_node_rows` used to bind by number
+/// alone; the fix scopes by repository first, and this exercises it
+/// through the real probe rather than the pure filter alone.
+///
+/// Second: a stored `review_coverage` row's `review_posture.posture`
+/// going stale against a changed `review.posture` config - raised,
+/// lowered, unchanged, and a legacy row with no posture object at all.
+#[test]
+fn a_docs_pairs_blocked_by_in_another_repo_never_holds_this_repos_same_numbered_pr() {
+    for (stored, current, expect_stale) in [
+        ("self_review", "independent_review", true),
+        ("independent_review", "self_review", true),
+        ("self_review", "self_review", false),
+    ] {
+        let row = json!({"coverage": "covered", "review_posture": {"posture": stored}});
+        assert_eq!(
+            crate::pr_status::reviews::posture_rung_changed(Some(&row), current),
+            expect_stale,
+            "stored {stored} current {current}"
+        );
+    }
+    let no_posture = json!({"coverage": "covered"});
+    assert!(!crate::pr_status::reviews::posture_rung_changed(
+        Some(&no_posture),
+        "self_review"
+    ));
+    assert!(!crate::pr_status::reviews::posture_rung_changed(
+        None,
+        "self_review"
+    ));
+
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join(".fno")).unwrap();
+    let (_env_lock, _env) = pin_graph_env(tmp.path());
+    let root = tmp.path().to_string_lossy().to_string();
+    crate::graph_store::seed_rows(
+        &crate::org_board::scope::graph_json_path(tmp.path()),
+        &[
+            json!({
+                "id": "x-9ab1",
+                "status": "in_review",
+                "project": "fnh",
+                "cwd": root,
+                "pr_number": 487,
+                "pr_url": "https://github.com/o/fnh/pull/487"
+            }),
+            json!({
+                "id": "x-234d",
+                "status": "in_review",
+                "project": "fno-web",
+                "pr_number": 487,
+                "pr_url": "https://github.com/o/fno-web/pull/487",
+                "blocked_by": ["x-fee2"]
+            }),
+            json!({"id": "x-fee2", "status": "idea"}),
+        ],
+    )
+    .unwrap();
+    let facts = PrFacts {
+        number: 487,
+        head_ref: "feature/x-9ab1".to_string(),
+        url: "https://github.com/o/fnh/pull/487".to_string(),
+        body: Some("Fixes x-9ab1\n".to_string()),
+        ..open_facts()
+    };
+    assert_eq!(blocked_by_probe(tmp.path(), &facts), ProbeOutcome::Clear);
+}
+
 /// The refused word of a decide on `fake`, for a failure message.
 fn err_words(fake: &Fake) -> String {
     match decide(fake, &request(Effect::Merge)) {

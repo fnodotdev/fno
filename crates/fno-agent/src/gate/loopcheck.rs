@@ -111,7 +111,7 @@ pub(crate) mod gh_read;
 pub(crate) mod intent;
 mod local_attestation;
 pub(crate) mod plan_fidelity;
-mod posture;
+pub(crate) mod posture;
 pub(crate) mod pr_read;
 mod review_coverage_command;
 mod review_findings;

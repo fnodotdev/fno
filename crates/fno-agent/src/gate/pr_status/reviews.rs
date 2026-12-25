@@ -626,10 +626,22 @@ fn split_pin_note(note: &str) -> (String, String) {
     (rest.join("; "), pins.join("; "))
 }
 
+/// Whether a shaped row's stored `review_posture.posture` names a rung
+/// other than the one `review.posture` currently resolves to - raised or
+/// lowered, either direction stales the row's `posture_satisfied`. A row
+/// with no `review_posture` object answers false: that gap is
+/// `recompute_postureless`'s question, not this one.
+pub(crate) fn posture_rung_changed(data: Option<&Value>, current: &str) -> bool {
+    data.and_then(|d| d.pointer("/review_posture/posture"))
+        .and_then(Value::as_str)
+        .is_some_and(|stored| stored != current)
+}
+
 /// The `review_coverage` verdict for a PR: the latest event row, shaped
 /// against the head, recomputed at most ONCE through the producer command when
-/// `recompute` is set and the row is absent, head-mismatched, unknown, or
-/// overtaken. Event-read failures degrade to the unknown sentinel.
+/// `recompute` is set and the row is absent, head-mismatched, unknown,
+/// stamped under a since-changed review.posture, or overtaken. Event-read
+/// failures degrade to the unknown sentinel.
 pub(crate) fn read_review_coverage(
     cwd: &Path,
     pr: u64,
@@ -660,11 +672,18 @@ pub(crate) fn read_review_coverage(
                         .is_some_and(|o| o.contains_key("review_posture"))
                     && recompute_postureless)
         });
+        // A row stamped under an earlier review.posture carries that rung's
+        // own `posture_satisfied`, which an operator changing the rung never
+        // retouches on its own. The live rung is cheap (no gh read), so
+        // every recompute attempt checks it.
+        let current_posture =
+            crate::loopcheck::posture::resolve_posture_config(&inputs.settings).value;
+        let posture_stale = posture_rung_changed(data.as_ref(), &current_posture);
         let overtaken = raw
             .as_ref()
             .map(|d| uncovered_row_overtaken(d, &raw_ts, &inputs, head.unwrap_or("")))
             .unwrap_or(false);
-        if raw.is_none() || mismatch || unusable || overtaken {
+        if raw.is_none() || mismatch || unusable || posture_stale || overtaken {
             let mut args = vec![
                 "--cwd".to_string(),
                 cwd.display().to_string(),

@@ -3473,7 +3473,7 @@ pub(crate) fn pr_bound_index(
 /// answers both the bound-node exemption and the lane sentence.
 fn main_repair_hold_probe(cwd: &Path, facts: &PrFacts) -> Option<String> {
     let graph_path = crate::org_board::scope::graph_json_path(cwd);
-    let Some(entries) = node_binding_entries(&graph_path, facts) else {
+    let Some(entries) = node_binding_entries(&graph_path, cwd, facts) else {
         return Some(format!(
             "the graph is unreadable; tag the repair node: \
              fno backlog update <node> tags+={MAIN_REPAIR_TAG}"
@@ -3548,7 +3548,7 @@ fn main_repair_hold_from_entries(cwd: &Path, entries: &[Value], facts: &PrFacts)
 fn node_binding_probe(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
     let root = canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
     let graph_path = crate::org_board::scope::graph_json_path(cwd);
-    match node_binding_entries(&graph_path, facts) {
+    match node_binding_entries(&graph_path, cwd, facts) {
         None => {
             ProbeOutcome::Inconclusive("graph unreadable; refusing to assume bound".to_string())
         }
@@ -3566,9 +3566,9 @@ fn node_binding_probe(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
 /// questions, or a tagged node reads as a tag-less twin of itself. The
 /// union answers every question the full read answered for this PR; the
 /// rest of the store never enters the decision.
-fn node_binding_entries(graph_path: &Path, facts: &PrFacts) -> Option<Vec<Value>> {
+fn node_binding_entries(graph_path: &Path, cwd: &Path, facts: &PrFacts) -> Option<Vec<Value>> {
     let mut entries = node_projection(graph_path).ok()?.as_ref().clone();
-    let mut carriers = bound_node_rows(graph_path, facts)?;
+    let mut carriers = bound_node_rows(graph_path, cwd, facts)?;
     entries.append(&mut carriers);
     Some(entries)
 }
@@ -3588,9 +3588,22 @@ pub(crate) fn node_projection(
 
 /// Full rows of every node the PR binds to: the nodes whose pull_requests
 /// rows name it, plus the exact ids its head ref and closure line name.
-fn bound_node_rows(graph_path: &Path, facts: &PrFacts) -> Option<Vec<Value>> {
-    let mut carriers =
-        crate::backlog::read_pr_entries(graph_path, Some(facts.number as i64)).ok()?;
+fn bound_node_rows(graph_path: &Path, cwd: &Path, facts: &PrFacts) -> Option<Vec<Value>> {
+    let carriers = crate::backlog::read_pr_entries(graph_path, Some(facts.number as i64)).ok()?;
+    let here = crate::backlog::pr_link::repo_slug_from_url(Some(&facts.url));
+    let aliases = crate::backlog::pr_link::repo_alias_map(Some(cwd));
+    let root = canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    let project = node_projection(graph_path).ok().and_then(|entries| {
+        let refs: Vec<&Value> = entries.iter().collect();
+        detect_project(&refs, &root.to_string_lossy())
+    });
+    let mut carriers = carriers_in_repo(
+        carriers,
+        facts.number,
+        here.as_deref(),
+        &aliases,
+        project.as_deref(),
+    );
     let mut named = crate::backlog::node_branch::node_ids(&facts.head_ref);
     if let Some(body) = facts.body.as_deref() {
         named.extend(crate::org_board::pr_closure::parse(body));
@@ -3626,12 +3639,44 @@ fn bound_node_rows(graph_path: &Path, facts: &PrFacts) -> Option<Vec<Value>> {
     Some(carriers)
 }
 
+/// The PR-number carrier rows [`read_pr_entries`] found that actually
+/// belong to this PR's repository. PR numbers collide across the five
+/// repos this graph spans (the specimen: fnh PR 487 read `blocked_by`
+/// because fno-web PR 487, its docs pair on a different node, carried the
+/// same number), so a plain number match is a superset, never a bind. A
+/// located ref (its url names a repository) keeps only when it names this
+/// one, renames included. A bare ref (no url) keeps only inside its own
+/// project: a graph that names no project for this root scopes nothing, so
+/// every bare row stays a candidate.
+fn carriers_in_repo(
+    carriers: Vec<Value>,
+    pr_number: u64,
+    here: Option<&str>,
+    aliases: &BTreeMap<String, String>,
+    project: Option<&str>,
+) -> Vec<Value> {
+    carriers
+        .into_iter()
+        .filter(|row| {
+            crate::merge_gates::pr_refs_of(row).iter().any(|r| {
+                r.number == pr_number
+                    && match crate::backlog::pr_link::repo_slug_from_url(r.url.as_deref()) {
+                        Some(theirs) => here.is_some_and(|here| {
+                            crate::backlog::pr_link::same_repo_slug(&theirs, here, aliases)
+                        }),
+                        None => crate::backlog_ready::row_matches_project(row, project),
+                    }
+            })
+        })
+        .collect()
+}
+
 /// A PR whose bound node waits on an open `blocked_by` node does not merge.
 /// The edge is the whole hold: no decision row, no question. It lifts when
 /// the blocker closes, so the verdict is `Held`, never `Refused`.
 fn blocked_by_probe(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
     let graph_path = crate::org_board::scope::graph_json_path(cwd);
-    let Some(bound) = bound_node_rows(&graph_path, facts) else {
+    let Some(bound) = bound_node_rows(&graph_path, cwd, facts) else {
         return ProbeOutcome::Inconclusive(
             "blocked_by: graph unreadable; refusing to assume unblocked".to_string(),
         );
