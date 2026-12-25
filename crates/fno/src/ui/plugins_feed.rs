@@ -108,18 +108,30 @@ fn fno_door() -> std::path::PathBuf {
     door_for(crate::server::fno_bin())
 }
 
-/// The desktop app is its own executable, which does not speak `config
-/// plugins`: take the `fno` beside it, else the one on PATH.
-fn door_for(exe: std::path::PathBuf) -> std::path::PathBuf {
-    if exe.file_stem().is_some_and(|s| s == "fno-app") {
-        let sibling = exe.with_file_name("fno");
-        return if sibling.exists() {
-            sibling
-        } else {
-            "fno".into()
-        };
+/// The `fno` this process runs for its own work: itself, or in the desktop
+/// app, which is its own executable and speaks none of these commands, the
+/// `fno` beside it, else the one on PATH. `None` when the app finds neither.
+pub fn fno_path() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    door_in(exe, std::env::var_os("PATH").as_deref())
+}
+
+fn door_in(exe: std::path::PathBuf, path: Option<&std::ffi::OsStr>) -> Option<std::path::PathBuf> {
+    if exe.file_stem().is_none_or(|s| s != "fno-app") {
+        return Some(exe);
     }
-    exe
+    let beside = exe.with_file_name("fno");
+    if beside.is_file() {
+        return Some(beside);
+    }
+    std::env::split_paths(path?)
+        .map(|dir| dir.join("fno"))
+        .find(|p| p.is_file())
+}
+
+/// `exe` when it speaks fno's commands, else the `fno` the app runs.
+fn door_for(exe: std::path::PathBuf) -> std::path::PathBuf {
+    door_in(exe, std::env::var_os("PATH").as_deref()).unwrap_or_else(|| "fno".into())
 }
 
 /// The argv of `fno config plugin <args>` through the one door, for a host
@@ -381,16 +393,27 @@ mod tests {
             tail,
             ["/bin/fno", "config", "plugin", "install", "https://x/y"]
         );
-        assert_eq!(
-            door_for("/opt/x/fno".into()),
-            std::path::PathBuf::from("/opt/x/fno")
-        );
-        assert_eq!(
-            door_for("/nonexistent/fno-app".into()),
-            std::path::PathBuf::from("fno"),
-            "the app's own executable is never the door"
-        );
         let none = run_in_pane(&["open", "p/m"], "p/m", 0, None).unwrap_err();
         assert_eq!(none.0, "No pane to split yet");
+    }
+
+    #[test]
+    fn the_app_runs_fno_and_never_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let (apps, bins) = (dir.path().join("apps"), dir.path().join("bins"));
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::create_dir_all(&bins).unwrap();
+        let app = apps.join("fno-app");
+        let path = Some(bins.as_os_str());
+
+        assert_eq!(
+            door_in("/opt/x/fno".into(), path),
+            Some("/opt/x/fno".into())
+        );
+        assert_eq!(door_in(app.clone(), path), None, "no fno is installed");
+        std::fs::write(bins.join("fno"), "").unwrap();
+        assert_eq!(door_in(app.clone(), path), Some(bins.join("fno")));
+        std::fs::write(apps.join("fno"), "").unwrap();
+        assert_eq!(door_in(app, path), Some(apps.join("fno")));
     }
 }
