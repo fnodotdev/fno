@@ -2097,20 +2097,33 @@ mod tests {
         assert_eq!(holds_row["data"]["scheduler"], "daemon");
         // Every stage the sweep ran names its own launches and wall time,
         // so a slow tick is diagnosed by stage instead of guessed at.
-        let cost_row = crate::events::committed_journal_text(&home.events_jsonl())
+        #[derive(serde::Deserialize, Debug)]
+        struct StageEntry {
+            stage: String,
+        }
+        #[derive(serde::Deserialize, Debug)]
+        struct StageCostData {
+            stages: Vec<StageEntry>,
+        }
+        #[derive(serde::Deserialize, Debug)]
+        struct StageCostRow {
+            data: StageCostData,
+        }
+        let cost_row: StageCostRow = crate::events::committed_journal_text(&home.events_jsonl())
             .lines()
             .find(|l| l.contains("\"type\":\"retire_stage_cost\""))
-            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .map(|l| serde_json::from_str(l).unwrap())
             .expect("one retire_stage_cost row per tick");
-        let stages = cost_row["data"]["stages"].as_array().expect("stages list");
-        let names: Vec<&str> = stages
+        let names: Vec<&str> = cost_row
+            .data
+            .stages
             .iter()
-            .map(|s| s["stage"].as_str().unwrap())
+            .map(|s| s.stage.as_str())
             .collect();
         assert_eq!(
             names,
             ["teams", "zombie", "gc", "nudge", "unowned", "roster", "builds", "mux"],
-            "{cost_row}"
+            "{cost_row:?}"
         );
         let _ = std::fs::remove_dir_all(dir.path());
     }
