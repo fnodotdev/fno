@@ -286,7 +286,7 @@ impl Probes for Fake {
     }
     fn node_binding(&self, cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
         if let Some(graph) = &self.binding_graph {
-            return match node_binding_entries(graph, facts) {
+            return match node_binding_entries(graph, cwd, facts) {
                 Some(rows) => node_binding_from_entries(cwd, &rows, facts),
                 None => ProbeOutcome::Inconclusive("graph unreadable".into()),
             };
@@ -1805,6 +1805,162 @@ fn the_main_red_gate_refuses_red_and_exempts_only_the_declared_repair() {
             main_repair_hold_from_entries(Path::new("/unknown"), &rows, &open_facts()).unwrap();
         assert!(unknown.starts_with("no node is declared"));
     }
+}
+
+/// Four gate fixes, one table test, to stay inside the G3 test-count cap.
+///
+/// First: the live specimen. One repo's PR read `blocked_by` because
+/// another repo's PR, the docs pair of a different node, carried the
+/// same number and that node's own blocker. `bound_node_rows` used to
+/// bind by number alone; the fix scopes by repository first, and this
+/// exercises it through the real probe rather than the pure filter alone.
+///
+/// Second: a stored `review_coverage` row's `review_posture.posture`
+/// going stale against a changed `review.posture` config - raised,
+/// lowered, unchanged, and a legacy row with no posture object at all.
+///
+/// Third: `carriers_in_repo` keeps a readable-url carrier row when this
+/// PR's OWN url did not resolve to a slug - an unreadable own url must
+/// never silently drop a real blocker.
+///
+/// Fourth: a linked worktree with no `.fno/config.toml` of its own reads
+/// the project's (main checkout's) `review.posture`, not the weaker
+/// global-only default - `resolve_review_inputs` climbs to the
+/// canonical repo root before looking for the project-local file.
+#[test]
+fn a_docs_pairs_blocked_by_in_another_repo_never_holds_this_repos_same_numbered_pr() {
+    for (stored, current, expect_stale) in [
+        ("self_review", "independent_review", true),
+        ("independent_review", "self_review", true),
+        ("self_review", "self_review", false),
+    ] {
+        let row = json!({"coverage": "covered", "review_posture": {"posture": stored}});
+        assert_eq!(
+            crate::pr_status::reviews::posture_rung_changed(Some(&row), current),
+            expect_stale,
+            "stored {stored} current {current}"
+        );
+    }
+    let no_posture = json!({"coverage": "covered"});
+    assert!(!crate::pr_status::reviews::posture_rung_changed(
+        Some(&no_posture),
+        "self_review"
+    ));
+    assert!(!crate::pr_status::reviews::posture_rung_changed(
+        None,
+        "self_review"
+    ));
+
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join(".fno")).unwrap();
+    let (_env_lock, _env) = pin_graph_env(tmp.path());
+    let root = tmp.path().to_string_lossy().to_string();
+    crate::graph_store::seed_rows(
+        &crate::org_board::scope::graph_json_path(tmp.path()),
+        &[
+            json!({
+                "id": "x-9ab1",
+                "status": "in_review",
+                "project": "repo-a",
+                "cwd": root,
+                "pr_number": 9001,
+                "pr_url": "https://github.com/o/repo-a/pull/9001"
+            }),
+            json!({
+                "id": "x-234d",
+                "status": "in_review",
+                "project": "repo-b",
+                "pr_number": 9001,
+                "pr_url": "https://github.com/o/repo-b/pull/9001",
+                "blocked_by": ["x-fee2"]
+            }),
+            json!({"id": "x-fee2", "status": "idea"}),
+        ],
+    )
+    .unwrap();
+    let facts = PrFacts {
+        number: 9001,
+        head_ref: "feature/x-9ab1".to_string(),
+        url: "https://github.com/o/repo-a/pull/9001".to_string(),
+        body: Some("Fixes x-9ab1\n".to_string()),
+        ..open_facts()
+    };
+    assert_eq!(blocked_by_probe(tmp.path(), &facts), ProbeOutcome::Clear);
+
+    // Third: the pure filter. An unreadable OWN url (`here: None`) must
+    // keep, not drop, every readable-url carrier that matches by number -
+    // the conservative side, since dropping one would silently clear a
+    // real blocker just because our own repo could not be determined.
+    let candidates = vec![
+        json!({"id": "x-9ab1", "pr_number": 9001, "pr_url": "https://github.com/o/repo-a/pull/9001"}),
+        json!({"id": "x-234d", "pr_number": 9001, "pr_url": "https://github.com/o/repo-b/pull/9001"}),
+    ];
+    let kept = carriers_in_repo(candidates, 9001, None, &BTreeMap::new(), None);
+    let kept_ids: Vec<&str> = kept.iter().filter_map(RowFacts::id_of).collect();
+    assert_eq!(
+        kept_ids,
+        vec!["x-9ab1", "x-234d"],
+        "an unreadable own url must keep every readable-url carrier as a candidate"
+    );
+
+    // Fourth: a linked worktree carries no `.fno/config.toml` of its own.
+    // `resolve_review_inputs` must climb to the main checkout (via
+    // `canonical_repo_root`) to read the project's configured
+    // `review.posture`, not silently fall back to the weaker default.
+    let proj = tempfile::tempdir().unwrap();
+    assert!(crate::git_test_helpers::git_init(proj.path()));
+    assert!(crate::git_test_helpers::git_run(
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init"
+        ],
+        proj.path()
+    )
+    .unwrap()
+    .status
+    .success());
+    std::fs::create_dir_all(proj.path().join(".fno")).unwrap();
+    std::fs::write(
+        proj.path().join(".fno/config.toml"),
+        "[review]\nposture = \"independent_review\"\n",
+    )
+    .unwrap();
+    let linked = proj.path().join("wt");
+    assert!(crate::git_test_helpers::git_run(
+        &[
+            "worktree",
+            "add",
+            "-q",
+            linked.to_str().unwrap(),
+            "-b",
+            "feat-worktree-posture"
+        ],
+        proj.path()
+    )
+    .unwrap()
+    .status
+    .success());
+    let no_such_global = proj.path().join("no-such-global.toml");
+    let inputs = crate::loopcheck::resolve_review_inputs(
+        &linked,
+        None,
+        None,
+        None,
+        Some(&no_such_global),
+        None,
+    );
+    assert_eq!(
+        crate::loopcheck::posture::resolve_posture_config(&inputs.settings).value,
+        "independent_review",
+        "a worktree with no .fno/config.toml of its own must still read the project's posture"
+    );
 }
 
 /// The refused word of a decide on `fake`, for a failure message.
