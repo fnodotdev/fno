@@ -35,6 +35,8 @@ pub mod feed_overlay;
 #[cfg(feature = "app")]
 pub mod fno_link;
 #[cfg(feature = "app")]
+pub(crate) mod harness_plugins;
+#[cfg(feature = "app")]
 pub mod keybindings_file;
 #[cfg(feature = "app")]
 pub mod keys;
