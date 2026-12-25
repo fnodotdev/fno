@@ -410,27 +410,15 @@ async fn client_declines_to_spawn_while_the_singleton_lock_is_held() {
         !marker.exists(),
         "a held lock must stop the client forking a competitor for it"
     );
-
     drop(lock);
-    std::fs::remove_dir_all(home.root()).ok();
-}
 
-/// A system that closes the main socket to a caller, as a sandbox does, leaves
-/// it the daemon's second socket and its short list. The caller never starts a
-/// daemon, and it is told when that socket does not answer either.
-#[tokio::test]
-async fn a_closed_main_socket_leaves_the_short_list_and_starts_no_daemon() {
-    let home = short_home();
-    home.ensure_root().unwrap();
-    let fake = fno_agent::lane::LaneLaunch::for_image(
-        fake_daemon_bin(&home),
-        fno_agent::lane::Lane::Daemon,
-    );
+    // The same when the system closes the main socket to the client, as a
+    // sandbox does. The daemon's second socket answers its short list then,
+    // and the client is told when nobody answers there either.
     let status = Request::new(1, "agent.status", json!({}));
     let daemon = start_daemon(&home);
     let closed = std::fs::Permissions::from_mode(0o000);
     std::fs::set_permissions(home.supervisor_sock(), closed).expect("close the main socket");
-
     let answer = call(&home, &fake, &status).await.expect("status answers");
     assert!(answer.result().is_some(), "{answer:?}");
     let handles = json!({"handles": []});
@@ -440,13 +428,12 @@ async fn a_closed_main_socket_leaves_the_short_list_and_starts_no_daemon() {
     let answer = call(&home, &fake, &spawn).await.expect("spawn is answered");
     let code = answer.error().map(|e| e.code);
     assert_eq!(code, Some(ErrorCode::InvalidStatus), "{answer:?}");
-
     drop(daemon);
     match call(&home, &fake, &status).await {
         Err(ClientError::Io(e)) => assert!(e.to_string().contains("does not answer"), "{e}"),
         other => panic!("nobody listens, got {other:?}"),
     }
-    assert!(!home.root().join("fake-daemon-ran").exists());
+    assert!(!marker.exists(), "a closed socket is no reason to start one");
     std::fs::remove_dir_all(home.root()).ok();
 }
 
