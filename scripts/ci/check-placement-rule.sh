@@ -237,6 +237,11 @@
 #      ~/.claude/plugins/installed_plugins.json, minus the ones
 #      ~/.claude/settings.json turns off. Read-only probes of Claude Code's
 #      own skill dirs and config; footnote stores nothing there.
+#      crates/fno/src/ui/skills_feed.rs lists the skills the harnesses read,
+#      Claude Code's skill dirs among them, and its switch writes
+#      skillOverrides into Claude Code's own settings file on a click, as
+#      cli_hooks.rs writes its hooks there. skill_rows.rs names such a file
+#      in shot sample text only. Footnote stores no state there.
 #      crates/fno/src/install/uninstall.rs reads Claude Code's plugin registry and
 #      removes the hook entry cli_hooks.rs merged into its settings.json:
 #      the reverse of that write, in Claude Code's own config. It stores
@@ -482,6 +487,8 @@ crates/fno-agent/tests/claude_ask_dispatch.rs
 crates/fno-agent/src/runtime/mail_cli/reply.rs
 crates/fno/src/ui/agents_view.rs
 crates/fno/src/ui/connections_view.rs
+crates/fno/src/ui/skills_feed.rs
+crates/fno-app/src/mods/skill_rows.rs
 crates/fno/src/ui/transcript_tail.rs
 crates/fno/src/checks/claude_fallback.rs
 hooks/attest-model.sh
