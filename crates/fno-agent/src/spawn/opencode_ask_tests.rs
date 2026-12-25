@@ -147,7 +147,7 @@ fn headless_argv_only_uses_flags_opencode_run_accepts() {
         "/fno:ship",
     ] {
         let argv = build_opencode_argv(message, Some("zai-coding-plan/glm-5.3-flash"), &[]);
-        for token in &argv[3..] {
+        for token in argv.iter().skip(3) {
             if token != "--" && token.starts_with('-') {
                 assert!(
                     OPENCODE_RUN_FLAGS.contains(&token.as_str()),

@@ -1287,7 +1287,7 @@ pub(crate) fn dispatch_command_once(
             break;
         }
         if Instant::now() >= deadline {
-            let _ = delete_session(&serve, &session_id);
+            best_effort_delete(&serve, &session_id);
             return Err(ServeError::Transport(format!(
                 "command turn on session {session_id} did not settle within {timeout:?}"
             )));
@@ -1296,8 +1296,18 @@ pub(crate) fn dispatch_command_once(
     }
     let messages = fetch_messages(&serve, &session_id)?;
     let reply = assistant_reply_text(&messages);
-    let _ = delete_session(&serve, &session_id);
+    best_effort_delete(&serve, &session_id);
     Ok(reply)
+}
+
+/// Session cleanup is best-effort: the reply is already in hand (or the
+/// caller is already erroring out), so a delete failure is logged, never
+/// propagated - a leaked one-shot session is a quota nuisance, not a
+/// correctness problem.
+fn best_effort_delete(serve: &ServeHandle, session_id: &str) {
+    if let Err(error) = delete_session(serve, session_id) {
+        eprintln!("dispatch_command_once: delete session {session_id}: {error}");
+    }
 }
 
 /// 2.x: busy once `time.busy` is stamped with no later `time.idle`. The
