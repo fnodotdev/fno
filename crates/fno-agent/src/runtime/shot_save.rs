@@ -165,13 +165,14 @@ fn vault_root(anchor: &Path, home: Option<&Path>) -> Option<PathBuf> {
 /// Where the shots go.
 #[derive(Debug, PartialEq)]
 enum MuxDir {
-    /// The node names its project: that project's vault folder, whatever the
-    /// cwd. A node's `cwd` written on another machine names no folder here.
+    /// The anchor is a harness folder and the node names its project: that
+    /// project's vault folder. A node's `cwd` written on another machine
+    /// names no folder here, so the anchor fell back to the job folder.
     Project(PathBuf),
     /// The anchor checkout names the folder.
     Anchor,
-    /// A harness folder under `$HOME/.claude` is no checkout, and it would
-    /// name the folder `.claude`.
+    /// A harness folder under `$HOME/.claude` is no checkout, it would name
+    /// the folder `.claude`, and the node names no project.
     HarnessFolder,
 }
 
@@ -181,14 +182,14 @@ fn pick_mux_dir(
     root: &Path,
     home: Option<&Path>,
 ) -> MuxDir {
+    if !home.is_some_and(|h| root.starts_with(h.join(".claude"))) {
+        return MuxDir::Anchor;
+    }
     let project = project.filter(|p| crate::finalize::valid_project_id(p));
-    if let (Some(p), Some(v)) = (project, vroot) {
-        return MuxDir::Project(v.join("internal").join(p).join("mux"));
+    match (project, vroot) {
+        (Some(p), Some(v)) => MuxDir::Project(v.join("internal").join(p).join("mux")),
+        _ => MuxDir::HarnessFolder,
     }
-    if home.is_some_and(|h| root.starts_with(h.join(".claude"))) {
-        return MuxDir::HarnessFolder;
-    }
-    MuxDir::Anchor
 }
 
 /// The node's primary PR and its head oid, read in the repo its url names.

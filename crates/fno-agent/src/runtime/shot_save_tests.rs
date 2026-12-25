@@ -156,8 +156,8 @@ fn a_job_tmp_cwd_files_shots_under_the_nodes_project_or_refuses() {
         MuxDir::HarnessFolder
     );
     assert_eq!(
-        pick_mux_dir(None, Some(vroot), Path::new("/code/fno"), Some(home)),
+        pick_mux_dir(Some("other"), Some(vroot), Path::new("/code/fno"), Some(home)),
         MuxDir::Anchor,
-        "a checkout with no project keeps naming the folder itself"
+        "a checkout keeps naming the folder itself, whatever the node's project"
     );
 }
