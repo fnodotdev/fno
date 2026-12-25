@@ -116,10 +116,10 @@ fno-agent = { path = "../fno-agent", version = "0.0.24", optional = true }
 axum = { version = "0.8", features = ["ws"], optional = true }
 # rio-vt replaces alacritty_terminal as the mux VT engine. `default-features
 # = false` drops the PTY stack (the mux owns PTYs) and every renderer and
-# windowing dep. The 0.5.29 registry tarball was verified byte-identical to
-# the audited upstream source (raphamorim/rio at 0d9ede193ace8a); the exact
+# windowing dep. The 0.5.32 registry tarball was verified byte-identical to
+# the audited upstream source (raphamorim/rio at 54f7f9257ba84af84cccfc087fe4be50da6f1ded); the exact
 # pin keeps that audit true.
-rio-vt = { version = "=0.5.29", default-features = false, optional = true }
+rio-vt = { version = "=0.5.32", default-features = false, optional = true }
 crossterm = { version = "0.29", features = ["event-stream"], optional = true }
 # The sideline's widget layer: `draw_sideline` renders a `Table` into a
 # standalone `Buffer` and `ratatui_blit` copies it into the compositor's
