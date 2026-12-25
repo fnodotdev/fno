@@ -338,13 +338,8 @@ pub(crate) fn build_wrapped(ctx: &PaneContext) -> ArmPlan {
     }
     ArmPlan {
         wrapped: argv,
-        held_seed: (!ctx.message.is_empty()).then(|| {
-            let line = crate::codex_profile::start_line();
-            line.map_or_else(
-                || ctx.message.clone(),
-                |line| format!("{}\n\n{line}", ctx.message),
-            )
-        }),
+        held_seed: (!ctx.message.is_empty())
+            .then(|| crate::codex_profile::first_message(&ctx.message)),
         delivered_seed: None,
         preassigned_id: None,
     }

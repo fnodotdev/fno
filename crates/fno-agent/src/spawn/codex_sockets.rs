@@ -187,8 +187,8 @@ fn live_names() -> Option<Vec<String>> {
 
 /// The direct entries of `dir` that are or hold a live socket. Without `live`
 /// each socket counts. A program can bind a socket as `x.123` and rename it to
-/// `x`, so the start of a name is enough. `None` when the walk took too long or
-/// found too many.
+/// `x`, so the first part of a bound name is enough. `None` when the walk took
+/// too long or found too many.
 fn entries_with_a_socket(
     dir: &Path,
     live: Option<&[String]>,
@@ -197,10 +197,11 @@ fn entries_with_a_socket(
     let end = Instant::now() + limit;
     let is_live = |path: &Path| {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        live.is_none_or(|live| {
-            live.iter()
-                .any(|bound| bound.starts_with(&*name) || name.starts_with(bound.as_str()))
-        })
+        let is_from = |bound: &String| {
+            let rest = bound.strip_prefix(&*name);
+            rest.is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+        };
+        live.is_none_or(|live| live.iter().any(is_from))
     };
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir).ok()?.flatten() {

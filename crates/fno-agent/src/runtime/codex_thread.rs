@@ -1337,6 +1337,16 @@ impl CodexThread {
         }
     }
 
+    /// The seed as the worker gets it: one under the profile is told where its
+    /// temp files go.
+    pub(crate) fn first_message(&self, seed: String) -> String {
+        if self.fenced {
+            crate::codex_profile::add_start_line(&seed)
+        } else {
+            seed
+        }
+    }
+
     /// Images the next `turn/start` attaches beside its text.
     pub fn attach_seed_images(&mut self, images: Vec<String>) {
         self.seed_images = images;

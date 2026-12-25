@@ -379,6 +379,7 @@ pub(super) async fn spawn_codex_thread_lane(
         }
     };
     driver.attach_seed_images(images);
+    let seed = driver.first_message(seed);
     let launch_ms = duration_ms(launch_started.elapsed());
     let mut entry = build_codex_thread_entry(
         name,

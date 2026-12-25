@@ -316,10 +316,25 @@ pub(crate) fn repo_notes(cwd: &Path) -> Vec<String> {
     lost.chain(crate::codex_sockets::notes(cwd)).collect()
 }
 
-/// What a codex worker reads at the end of its first message.
-pub fn start_line() -> Option<&'static str> {
-    supported()
-        .then_some("Temp files go in `$TMPDIR`. For a bounded codex worker, `/tmp` is read-only.")
+/// The first message of a headless or pane worker, with [`add_start_line`].
+pub fn first_message(message: &str) -> String {
+    if supported() {
+        add_start_line(message)
+    } else {
+        message.to_string()
+    }
+}
+
+/// `message` with what a bounded worker has to know at its end. An empty one
+/// stays empty.
+pub(crate) fn add_start_line(message: &str) -> String {
+    if message.trim().is_empty() {
+        return message.to_string();
+    }
+    format!(
+        "{message}\n\nTemp files go in `$TMPDIR`. For a bounded codex worker, `/tmp` is \
+         read-only."
+    )
 }
 
 /// The git dirs of a checkout, links followed, and where worktrees are.

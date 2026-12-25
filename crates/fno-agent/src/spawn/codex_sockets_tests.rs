@@ -46,7 +46,7 @@ fn a_shared_temp_folder_keeps_its_live_sockets_and_a_crowded_one_closes() {
     std::fs::create_dir_all(dir.join("app/a/b")).unwrap();
     std::fs::create_dir(dir.join("plain")).unwrap();
     let mut held = Vec::new();
-    for path in ["app/a/b/s", "direct.1x", "dead", "elsewhere"] {
+    for path in ["app/a/b/s", "direct.1x", "dead", "so", "some", "elsewhere"] {
         held.push(UnixListener::bind(dir.join(path)).unwrap());
     }
     // As ssh does for a shared connection.
@@ -63,7 +63,7 @@ fn a_shared_temp_folder_keeps_its_live_sockets_and_a_crowded_one_closes() {
     );
     assert_eq!(
         found(None).map(|all| all.len()),
-        Some(4),
+        Some(6),
         "no list, all count"
     );
 
@@ -89,7 +89,8 @@ fn a_shared_temp_folder_keeps_its_live_sockets_and_a_crowded_one_closes() {
     for n in 0..=MOST_ENTRIES {
         held.push(UnixListener::bind(dir.join(format!("many{n}"))).unwrap());
     }
-    let files = fenced(&["many".to_string()]);
+    let many: Vec<String> = (0..=MOST_ENTRIES).map(|n| format!("many{n}")).collect();
+    let files = fenced(&many);
     assert_eq!(files, Map::from_iter([(key(&dir), json!("read"))]));
 }
 

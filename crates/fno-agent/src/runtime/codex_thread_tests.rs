@@ -33,6 +33,9 @@ echo asked
     let mut thread = CodexThread::start(repo.path(), None, &bounded, None)
         .await
         .expect("thread starts");
+    let seed = thread.first_message("go".to_string());
+    assert!(seed.starts_with("go\n\n") && seed.contains("$TMPDIR"));
+    assert_eq!(thread.first_message(String::new()), "");
     thread.drive_turn("go").await.expect("turn");
     let refused_turn = thread.drive_turn("on").await;
     assert!(matches!(refused_turn, Err(ThreadDriverError::NoProfile)));
