@@ -99,10 +99,9 @@ struct Entry {
 }
 
 /// Whether the repository that `dir` is in lies in the tree of another one and
-/// is not part of it. A linked worktree and a submodule are part of it: their
-/// git directory lies in that of the repository around them. A linked worktree
-/// can lie elsewhere, so the place of the git directory counts too. A `.git` in
-/// the home folder or above it is not a repository around them.
+/// is not part of it. A linked worktree can lie elsewhere, so the place of the
+/// git directory counts too. A `.git` in the home folder or above it is not a
+/// repository around them.
 pub(super) fn is_inner(dir: &Path, home: Option<&Path>) -> bool {
     let Ok(dir) = dir.canonicalize() else {
         return false;
@@ -111,41 +110,69 @@ pub(super) fn is_inner(dir: &Path, home: Option<&Path>) -> bool {
     let around = |place: &Path| {
         let below = place.ancestors();
         let below = below.take_while(|folder| home.as_deref() != Some(*folder));
-        below.filter_map(git_dirs).collect::<Vec<_>>()
+        below.filter_map(GitDirs::of).collect::<Vec<_>>()
     };
     let repositories = around(&dir);
     let Some(own) = repositories.first() else {
         return false;
     };
-    let mut all = own.iter().flat_map(|place| around(place));
-    let part_of = |outer: &Vec<PathBuf>| {
-        let mut own = own.iter();
-        own.all(|dir| outer.iter().any(|outer| dir.starts_with(outer)))
-    };
+    let mut all = [&own.git_dir, &own.shared]
+        .into_iter()
+        .flat_map(|place| around(place));
+    let part_of = |outer: &GitDirs| own.is_part_of(outer);
     !(repositories.iter().all(part_of) && all.all(|outer| part_of(&outer)))
 }
 
-/// The git directory of `folder` and the one that it shares with its worktrees.
-/// `None` when `folder` is not the top of a repository and not a git directory
-/// itself. A path that does not resolve stays as written.
-fn git_dirs(folder: &Path) -> Option<Vec<PathBuf>> {
-    let named = git_dir_of(folder).and_then(dirs_from);
-    named.or_else(|| dirs_from(folder.to_path_buf()))
+/// A git directory and the one that it shares with its worktrees.
+struct GitDirs {
+    git_dir: PathBuf,
+    shared: PathBuf,
 }
 
-fn dirs_from(git_dir: PathBuf) -> Option<Vec<PathBuf>> {
-    let shared = git_dir.join("commondir");
-    let shared = if shared.is_file() {
-        git_dir.join(path_in(&std::fs::read(shared).ok()?))
-    } else {
-        git_dir.clone()
-    };
-    // Without them it is no repository. git asks for a folder `objects` too,
-    // but that one can lie in another place.
-    git_dir.join("HEAD").symlink_metadata().ok()?;
-    shared.join("refs").symlink_metadata().ok()?;
-    let dirs = [git_dir, shared].into_iter();
-    Some(dirs.map(|dir| dir.canonicalize().unwrap_or(dir)).collect())
+impl GitDirs {
+    /// `None` when `folder` is not the top of a repository and not a git
+    /// directory itself. A path that does not resolve stays as written.
+    fn of(folder: &Path) -> Option<Self> {
+        let named = git_dir_of(folder).and_then(Self::at);
+        named.or_else(|| Self::at(folder.to_path_buf()))
+    }
+
+    fn at(git_dir: PathBuf) -> Option<Self> {
+        let shared = git_dir.join("commondir");
+        let shared = if shared.is_file() {
+            git_dir.join(path_in(&std::fs::read(shared).ok()?))
+        } else {
+            git_dir.clone()
+        };
+        // Without them it is no repository. git asks for a folder `objects`
+        // too, but that one can lie in another place.
+        git_dir.join("HEAD").symlink_metadata().ok()?;
+        shared.join("refs").symlink_metadata().ok()?;
+        let real = |dir: PathBuf| dir.canonicalize().unwrap_or(dir);
+        Some(Self {
+            git_dir: real(git_dir),
+            shared: real(shared),
+        })
+    }
+
+    /// Whether this is `outer` itself, a linked worktree of it or a submodule.
+    /// git keeps the last two in fixed folders of the outer git directory, and
+    /// the submodules of a linked worktree in the folder of that worktree.
+    fn is_part_of(&self, outer: &Self) -> bool {
+        let kept = self.shared.join("worktrees");
+        let is_linked = self.git_dir.parent().is_some_and(|folder| folder == kept);
+        let Ok(below) = self.shared.strip_prefix(&outer.shared) else {
+            return false;
+        };
+        let names: Vec<_> = below.iter().take(3).collect();
+        let is_kept_there = match names.as_slice() {
+            [] => true,
+            [first, ..] if *first == "modules" => true,
+            [first, _, third] => *first == "worktrees" && *third == "modules",
+            _ => false,
+        };
+        is_kept_there && (is_linked || self.git_dir == self.shared)
+    }
 }
 
 /// What git gets in the repository at `dir` beside the shared settings.

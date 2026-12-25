@@ -147,23 +147,28 @@ _own_git_dirs_from() {
     done
 }
 
-# Whether the folder $1 lies in one of dirs.
-_own_git_in_dirs() {
-    local place="$1" dir
-    while [[ -n "$place" ]]; do
-        # A folder has more than one spelling where git ignores case.
-        for dir in "${dirs[@]}"; do
-            if [[ "$place" == "$dir" || "$place" -ef "$dir" ]]; then return 0; fi
-        done
+# Whether the repository in own is the one in dirs, a linked worktree of it or a
+# submodule, as is_part_of in git/inner.rs.
+_own_git_is_part() {
+    local place="${own[1]}" below
+    # A folder has more than one spelling where git ignores case.
+    until [[ "$place" == "${dirs[1]}" || "$place" -ef "${dirs[1]}" ]]; do
+        [[ -n "$place" ]] || return 1
         place="${place%/*}"
     done
-    return 1
+    below="${own[1]#"$place"}"
+    if [[ "$below" == /worktrees/*/* ]]; then
+        below="${below#/worktrees/}"
+        below="/${below#*/}"
+    fi
+    [[ -z "$below" || "$below" == /modules || "$below" == /modules/* ]] || return 1
+    [[ "${own[0]}" == "${own[1]}" || "${own[0]%/*}" -ef "${own[1]}/worktrees" ]]
 }
 
 # Whether the repository that $1 is in lies in the tree of another one and is
 # not part of it, as is_inner in git/inner.rs.
 _own_git_is_inner() {
-    local REPLY home="" place mine dirs=() own=() places=()
+    local REPLY home="" place dirs=() own=() places=()
     if _own_git_real "${HOME:-/}"; then home="$REPLY"; fi
     _own_git_real "$1" || return 1
     places=("$REPLY")
@@ -178,11 +183,7 @@ _own_git_is_inner() {
     ((${#own[@]})) || return 1
     for place in "${places[@]}" "${own[@]}"; do
         while [[ -n "$place" && "$place" != "$home" ]]; do
-            if _own_git_dirs "$place"; then
-                for mine in "${own[@]}"; do
-                    _own_git_in_dirs "$mine" || return 0
-                done
-            fi
+            if _own_git_dirs "$place" && ! _own_git_is_part; then return 0; fi
             place="${place%/*}"
         done
     done
