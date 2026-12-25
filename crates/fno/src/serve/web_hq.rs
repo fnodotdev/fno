@@ -2,9 +2,8 @@
 //! the last good read and refreshes it off the request path.
 
 mod figures;
-mod work;
+pub(crate) mod work;
 
-use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -270,11 +269,7 @@ impl Board {
     /// The plan rows that are not in [`Board::next`], so a node shows once.
     /// A claimed ready node is not in Next and stays here.
     pub fn planning(&self) -> Vec<&WorkRow> {
-        let next: HashSet<&str> = self.next.iter().filter_map(|r| r.id.as_deref()).collect();
-        self.plans
-            .iter()
-            .filter(|r| r.id.as_deref().is_none_or(|id| !next.contains(id)))
-            .collect()
+        work::planning(&self.plans, &self.next)
     }
 
     /// The counts of the last good backlog read.

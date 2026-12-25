@@ -1,10 +1,11 @@
-//! The org view's pages: a seat, the FEED of questions to the user, and
-//! SYSTEM's machine table. A field with no reading names its basis.
+//! The org view's pages: a seat, WORK (the questions to the user, the plans
+//! in flight and the ready nodes) and SYSTEM's machine table. A field with no reading names its basis.
 
 use super::org_seats::{Fleet, Lead, Machine, Seat};
 use super::org_tabs::{
     ago, blank, dur, epoch, fit, glyph, kv, meta, not_sampled, rule, sampled, status_role, Lb, Line,
 };
+use crate::serve::web_hq::work::{self, Lists, WorkRow};
 use crate::text_style::TextStyle;
 
 const NOT_PUBLISHED: &str = "not published";
@@ -230,15 +231,18 @@ pub(crate) fn seat(m: &Machine, p: &Lead, s: &Seat, width: usize, now: u64) -> V
     out
 }
 
-pub(crate) fn feed(fold: Option<&crate::needs_overlay::QuestionsFold>, width: usize) -> Vec<Line> {
-    let mut out = vec![
-        Lb::default().s(" fleet / the user", TextStyle::Meta).done(),
-        blank(),
-        Lb::default().s(" Human requests", TextStyle::Title).done(),
-    ];
+/// Work, in the app's order: the questions that wait on the user, the plans
+/// in flight, then the ready nodes. Planning and Next are the board's shared
+/// rows, so a node shows in one section only.
+pub(crate) fn work(
+    fold: Option<&crate::needs_overlay::QuestionsFold>,
+    lists: Option<&Lists>,
+    width: usize,
+) -> Vec<Line> {
+    let mut out = vec![section("Questions")];
     match fold {
-        None => out.push(meta("   questions not read yet")),
-        Some(f) if f.items.is_empty() => out.push(meta("   no open question")),
+        None => out.extend([meta("   questions not read yet"), blank()]),
+        Some(f) if f.items.is_empty() => out.extend([meta("   nothing waits on you"), blank()]),
         Some(f) => {
             for q in &f.items {
                 let title = if q.title.is_empty() {
@@ -275,10 +279,54 @@ pub(crate) fn feed(fold: Option<&crate::needs_overlay::QuestionsFold>, width: us
             }
         }
     }
+    let planning = lists.map(|l| work::planning(&l.plans, &l.next));
+    let next = lists.map(|l| l.next.iter().collect::<Vec<_>>());
+    for (name, rows, empty) in [
+        ("Planning", planning, "no plans in flight"),
+        ("Next", next, "nothing queued"),
+    ] {
+        out.push(section(name));
+        match rows {
+            None => out.push(meta("   backlog not read yet")),
+            Some(rows) if rows.is_empty() => out.push(meta(format!("   {empty}"))),
+            Some(rows) => out.extend(rows.into_iter().map(|r| work_row(r, width))),
+        }
+        out.push(blank());
+    }
     out.push(meta(
         " Viewing is not approval. Rule on the question board.",
     ));
     out
+}
+
+fn section(name: &str) -> Line {
+    Lb::default()
+        .s(format!(" {name}"), TextStyle::Section)
+        .done()
+}
+
+/// One node: its number, its title, then who holds it, its wave and PR, or
+/// its priority while it waits.
+fn work_row(r: &WorkRow, width: usize) -> Line {
+    let mut tail: Vec<String> = Vec::new();
+    tail.extend(r.holder.clone());
+    if let (Some(at), Some(of)) = (r.current_wave, r.waves) {
+        tail.push(format!("wave {at}/{of}"));
+    }
+    tail.extend(r.pr.map(|n| format!("PR #{n}")));
+    if tail.is_empty() {
+        tail.extend(r.priority.clone());
+    }
+    let tail = tail.join(" \u{b7} ");
+    let id = r.number.as_deref().or(r.id.as_deref()).unwrap_or("-");
+    let title = r.title.as_deref().unwrap_or("(no title)");
+    let room = width.saturating_sub(3 + 9 + tail.chars().count() + 3);
+    Lb::default()
+        .s("   ", TextStyle::Meta)
+        .s(fit(id, 9), TextStyle::Meta)
+        .s(fit(title, room), TextStyle::Item)
+        .s(format!(" {tail}"), TextStyle::Meta)
+        .done()
 }
 
 pub(crate) fn system(fleet: &Fleet, width: usize) -> Vec<Line> {
