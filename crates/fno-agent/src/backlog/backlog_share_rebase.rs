@@ -392,9 +392,15 @@ pub(super) fn adopt(
     let ruling =
         |row: &[SqlValue]| -> Option<Value> { serde_json::from_str(at(row, "data")?.text()?).ok() };
     let (ours, theirs) = (ruling(&change.new), ruling(row));
-    let ours_stands = ours != theirs
-        && user_answer(ours.as_ref(), at(&change.new, "created_at"))
-        && !user_answer(theirs.as_ref(), at(row, "created_at"));
+    let users = user_answer(ours.as_ref(), at(&change.new, "created_at"));
+    // The user's answer from a paired device is theirs too, but it replaces
+    // no ruling.
+    let device = users
+        && ours
+            .as_ref()
+            .is_some_and(crate::decision_index::from_device);
+    let ours_stands =
+        ours != theirs && users && !device && !user_answer(theirs.as_ref(), at(row, "created_at"));
     let mut kept = row.clone();
     if ours_stands {
         kept = change.new.clone();
@@ -431,10 +437,24 @@ pub(super) fn adopt(
         let id = id.as_ref().and_then(SqlValue::text).unwrap_or(table);
         let gone = if ours_stands { &theirs } else { &ours };
         let gone = gone.as_ref().and_then(|r| r.pointer("/decision")?.as_str());
-        tell_ruling(&transaction, id, ours_stands, gone, names.as_deref())?;
+        let stays = match (ours_stands, device) {
+            (true, _) => Stays::Ours,
+            (false, true) => Stays::TheirsOverDevice,
+            (false, false) => Stays::Theirs,
+        };
+        tell_ruling(&transaction, id, stays, gone, names.as_deref())?;
     }
     stamp_fresh(&transaction, "adopt")?;
     transaction.commit().map_err(StoreDbError::from)
+}
+
+/// Which of two rulings under one number stays.
+#[derive(Clone, Copy, PartialEq)]
+enum Stays {
+    Ours,
+    Theirs,
+    /// Theirs, and ours is the user's answer from a paired device.
+    TheirsOverDevice,
 }
 
 /// Whether a stored ruling is the user's own answer, as the merge gates read
@@ -452,26 +472,31 @@ fn user_answer(ruling: Option<&Value>, at: Option<SqlValue>) -> bool {
 /// Two rulings took the number `id`, and the one that reads `gone` does not
 /// stay. The writer of ours is told when ours goes. The lead of the node it
 /// rules on is told each time, because a ruling can have no known writer.
+/// Only the user can settle an answer they gave from a paired device.
 fn tell_ruling(
     connection: &Connection,
     id: &str,
-    ours_stands: bool,
+    stays: Stays,
     gone: Option<&str>,
     writers: Option<&str>,
 ) -> Result<(), StoreDbError> {
     let gone: String = gone.unwrap_or("no text").chars().take(300).collect();
-    let body = if ours_stands {
-        format!(
+    let body = match stays {
+        Stays::Ours => format!(
             "{id}: the user answered this question after another answer took the number. The \
              user's answer stands on each machine now. This one is gone: `{gone}`. Look at the \
              work that followed it."
-        )
-    } else {
-        format!(
+        ),
+        Stays::Theirs => format!(
             "{id}: another machine recorded a different ruling under this number first. That one \
              stays. This one is not kept: `{gone}`. Read both, and record it again if it still \
              applies."
-        )
+        ),
+        Stays::TheirsOverDevice => format!(
+            "{id}: another ruling took this number first, and it stays. The one that is not kept \
+             is the user's answer from a paired device: `{gone}`. A device answer replaces no \
+             ruling, so ask the user which one stands."
+        ),
     };
     eprintln!("backlog-share: {body}");
     let node: Option<(String, Option<String>)> = connection
@@ -483,7 +508,7 @@ fn tell_ruling(
         )
         .optional()?;
     let (node, parent) = node.unwrap_or_else(|| (id.to_string(), None));
-    if !ours_stands {
+    if stays != Stays::Ours {
         for writer in writers.iter().flat_map(|names| names.split(',')) {
             tell(connection, Some(writer), &node, parent.as_deref(), &body)?;
         }

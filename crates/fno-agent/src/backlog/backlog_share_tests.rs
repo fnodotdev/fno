@@ -1069,13 +1069,16 @@ fn a_node_the_primary_lacks_is_judged_by_proof() {
 #[test]
 fn a_decision_the_primary_holds_does_not_stop_the_queue() {
     let (primary, a, b) = pair();
-    // One ruling on `x-1`, with or without a known writer.
+    // One ruling on `x-1`, with or without a known writer. `device` is the
+    // user's answer from a paired one.
     let rule = |m: &Machine, id: &str, text: &str, by: &str, session: Option<&str>| {
         on(&primary, m);
         TEST_SESSION.with(|s| *s.borrow_mut() = session.map(str::to_string));
+        let device = (by == "device").then_some("device:phone");
+        let by = if device.is_some() { "operator" } else { by };
         let event = json!({"type": "operator_decision", "source": "test",
                            "data": {"decision_id": id, "decision": text, "subject": "x-1",
-                                    "authority_source": by}});
+                                    "authority_source": by, "attested_by": device}});
         let connection = crate::backlog::open(&m.graph).unwrap();
         crate::backlog::decisions::record(&connection, &event).unwrap();
         TEST_SESSION.with(|s| *s.borrow_mut() = None);
@@ -1142,6 +1145,20 @@ fn a_decision_the_primary_holds_does_not_stop_the_queue() {
     assert_eq!(told(3), [lead.clone()]);
     let (kept, lost) = (("first", user), ("lost answer", user));
     assert_eq!(clash("D5", kept, lost, Some("s-writer")), "first");
-    assert_eq!(told(4), [writer, lead]);
+    assert_eq!(told(4), [writer, lead.clone()]);
+    // From a paired device it replaces nothing, and the lead must ask the user.
+    let (kept, lost) = (("first", agent), ("lost answer", "device"));
+    assert_eq!(clash("D6", kept, lost, None), "first");
+    assert_eq!(told(6), [lead]);
+    let mail = mails(&b).pop().unwrap().1;
+    assert!(
+        mail.contains("from a paired device") && mail.contains("ask the user"),
+        "{mail}"
+    );
+    // It is the user's own answer all the same, so a later one leaves it.
+    assert_eq!(
+        clash("D7", ("first", "device"), ("lost answer", user), None),
+        "first"
+    );
     route_to_primary(None);
 }
