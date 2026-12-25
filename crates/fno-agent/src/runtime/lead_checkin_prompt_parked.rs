@@ -379,7 +379,7 @@ pub(super) fn announce_transitions(data: &Map<String, Value>, previous_data: Opt
             }
             let line = row.get("line").and_then(Value::as_str).unwrap_or(holder);
             let subject = format!("waiting on approval: {holder}");
-            if let Err(e) =
+            if let Err((_, e)) =
                 crate::announce::announce_scope(ANNOUNCE_FROM, ANNOUNCE_SCOPE, &subject, line)
             {
                 eprintln!("fno-agent lead-checkin: prompt-parked announce failed: {e}");
@@ -389,7 +389,7 @@ pub(super) fn announce_transitions(data: &Map<String, Value>, previous_data: Opt
     for holder in &exited {
         let subject = format!("waiting on approval: {holder}");
         let body = format!("{holder} answered the prompt; the notice above is withdrawn.");
-        if let Err(e) =
+        if let Err((_, e)) =
             crate::announce::announce_scope(ANNOUNCE_FROM_WITHDRAW, ANNOUNCE_SCOPE, &subject, &body)
         {
             eprintln!("fno-agent lead-checkin: prompt-parked withdraw failed: {e}");

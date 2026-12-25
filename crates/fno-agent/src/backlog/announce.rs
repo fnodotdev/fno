@@ -687,15 +687,17 @@ fn send_announcement_in(
 /// One urgent announcement, scoped as the caller names, from an in-crate
 /// operator door. Same line, rate limit and supersede as `announce send`: a
 /// later call with the same `scope` and `subject` supersedes the standing
-/// row, which is how a caller withdraws one.
+/// row, which is how a caller withdraws one. The error rides the same
+/// `(code, message)` shape [`send_announcement`] already returns, so this
+/// adds no new bare-`String`-error signature (docs/rust-style.md R6).
 pub(crate) fn announce_scope(
     from: &str,
     scope: &str,
     subject: &str,
     body: &str,
-) -> Result<String, String> {
-    let paths = AnnouncePaths::from_env_opt().ok_or("no agents home")?;
-    fence_test_bus(&paths.bus_live)?;
+) -> Result<String, (i32, String)> {
+    let paths = AnnouncePaths::from_env_opt().ok_or((1, "no agents home".to_string()))?;
+    fence_test_bus(&paths.bus_live).map_err(|e| (1, e))?;
     let args = SendArgs {
         scope: scope.into(),
         subject: subject.into(),
@@ -706,15 +708,13 @@ pub(crate) fn announce_scope(
         from_session: None,
         json_out: false,
     };
-    send_announcement(&args, body, &paths, None)
-        .map(|receipt| receipt.id)
-        .map_err(|(_, message)| message)
+    send_announcement(&args, body, &paths, None).map(|receipt| receipt.id)
 }
 
 /// One urgent `all`-scope announcement (the test hold, succession, incident
-/// claim). Thin wrapper over [`announce_scope`].
+/// claim). Thin wrapper over [`announce_scope`], dropping its error code.
 pub(crate) fn announce_all(from: &str, subject: &str, body: &str) -> Result<String, String> {
-    announce_scope(from, "all", subject, body)
+    announce_scope(from, "all", subject, body).map_err(|(_, message)| message)
 }
 
 /// A test build must never mail the live fleet: the bus has to sit under the
