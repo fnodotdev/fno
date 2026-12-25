@@ -118,16 +118,8 @@ pub fn compute_range_tiling(
     tiling.rounds_used = rounds_since_last_pass(events_text, head_branch, head_sha, None);
     tiling.rounds_exhausted = tiling.rounds_used >= max_rounds.max(1);
     tiling.rounds_max = max_rounds;
-    let question =
-        resolver.and_then(|resolver| Question::commits(cwd, &resolver.base_ref, head_sha));
-    let remembered = question.as_ref().and_then(|q| q.remembered(cwd));
-    let is_remembered = remembered.is_some();
-    let commits = match remembered {
-        Some(Known::Commits(commits)) => Some(commits),
-        _ => local_commits(git_bin, cwd, base_ref, head_sha),
-    };
     // Without them the whole question is answered fail-closed.
-    let Some(commits) = commits else {
+    let Some(commits) = local_commits(git_bin, cwd, base_ref, head_sha) else {
         return tiling;
     };
     let tiles = |commits: &Commits| {
@@ -142,19 +134,21 @@ pub fn compute_range_tiling(
         )
     };
     let tiled = tiles(&commits);
-    let Some(question) = question.filter(|_| tiled.tiled && !is_remembered) else {
+    let Some(resolver) = resolver.filter(|_| tiled.tiled) else {
+        return tiled;
+    };
+    let from = &commits.merge_base;
+    let Some(question) = Question::commits(cwd, &resolver.base_ref, from, head_sha) else {
         return tiled;
     };
     // The local yes counts only over the commits that fno's own store lists.
-    match question.ask(cwd) {
+    let known = question
+        .remembered(cwd)
+        .or_else(|| resolver.ask(&question, head_sha));
+    match known {
         Some(Known::Commits(proven)) if proven == commits => tiled,
         Some(Known::Commits(proven)) => tiles(&proven),
-        _ => {
-            if let Some(resolver) = resolver {
-                resolver.set_unmeasured(head_sha);
-            }
-            tiling
-        }
+        _ => tiling,
     }
 }
 
@@ -176,6 +170,32 @@ fn local_commits(git_bin: &str, cwd: &Path, base_ref: &str, head_sha: &str) -> O
     Some(Commits { merge_base, since })
 }
 
+/// The in-scope attestation ranges for this PR: same scoping rule the pass
+/// scan uses (branch field, with the legacy exact-head admission). Both
+/// verdicts count - a review that found bugs still READ its range, and the
+/// disposition gate (not coverage) is what its findings must satisfy.
+/// Collected through the ONE shared chain helper, not a fourth hand-copy.
+fn attested_ranges(events_text: &str, head_branch: &str, head_sha: &str) -> Vec<(String, String)> {
+    let mut ranges: Vec<(String, String)> = Vec::new();
+    for val in in_scope_chain(events_text, head_branch, head_sha) {
+        let range_base = val
+            .pointer("/data/reviewed_base_sha")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let range_head = val
+            .pointer("/data/reviewed_head_sha")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if range_base.is_empty() || range_head.is_empty() {
+            continue; // pre-range events carry no tile; they cover nothing here
+        }
+        ranges.push((range_base, range_head));
+    }
+    ranges
+}
+
 /// Lay the attested ranges over `commits`. `tiling` brings the round budget.
 fn tile(
     mut tiling: RangeTiling,
@@ -194,36 +214,13 @@ fn tile(
         position.insert(sha.as_str(), i);
     }
 
-    // The in-scope attestation ranges for this PR: same scoping rule the pass
-    // scan uses (branch field, with the legacy exact-head admission). Both
-    // verdicts count - a review that found bugs still READ its range, and the
-    // disposition gate (not coverage) is what its findings must satisfy.
-    // Collected through the ONE shared chain helper, not a fourth hand-copy.
-    let mut ranges: Vec<(String, String)> = Vec::new();
-    for val in in_scope_chain(events_text, head_branch, head_sha) {
-        let range_base = val
-            .pointer("/data/reviewed_base_sha")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let range_head = val
-            .pointer("/data/reviewed_head_sha")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        if range_base.is_empty() || range_head.is_empty() {
-            continue; // pre-range events carry no tile; they cover nothing here
-        }
-        ranges.push((range_base, range_head));
-    }
-
     // A valid range's endpoints sit on the branch walk: its head at some
     // position, and its base either the merge base itself or a walk commit.
     // Anything else is dropped BY SHA - a rebased-away base, a head that no
     // longer resolves - so the refusal names what fell out rather than
     // silently shrinking the chain.
     let mut valid: Vec<(usize, usize, String)> = Vec::new();
-    for (base, head) in ranges {
+    for (base, head) in attested_ranges(events_text, head_branch, head_sha) {
         let head_pos = position.get(head.as_str()).copied();
         let base_pos = if base == *merge_base {
             Some(usize::MAX) // sentinel: covers the walk from its first commit

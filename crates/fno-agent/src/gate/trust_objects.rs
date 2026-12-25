@@ -14,7 +14,7 @@ use std::fs::File;
 use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 const FETCH_SECS: u64 = 60;
 const READ_SECS: u64 = 30;
@@ -40,6 +40,8 @@ pub enum ObjectsError {
     Store(String),
     #[error("another process holds the review store")]
     Busy,
+    #[error("the time for this read is over")]
+    Late,
 }
 
 #[derive(Debug)]
@@ -59,6 +61,7 @@ pub(crate) enum Changes {
 pub(crate) struct ObjectStore<'a> {
     dir: PathBuf,
     remote: &'a str,
+    until: Option<Instant>,
     /// One process at a time: a store past its limits is deleted.
     _lock: File,
 }
@@ -69,15 +72,24 @@ pub(crate) fn store_dir(root: &Path) -> PathBuf {
 }
 
 impl<'a> ObjectStore<'a> {
-    /// `remote` is the URL prefix a repo name completes.
-    pub(crate) fn open(root: &Path, remote: &'a str) -> Result<Self, ObjectsError> {
+    /// `remote` is the URL prefix a repo name completes. After `until` every
+    /// read is [`ObjectsError::Late`].
+    pub(crate) fn open(
+        root: &Path,
+        remote: &'a str,
+        until: Option<Instant>,
+    ) -> Result<Self, ObjectsError> {
         let dir = store_dir(root);
         crate::live_store_fence::refuse_worktree_build_on_operator_store(&dir)
             .map_err(ObjectsError::Store)?;
-        let locked = lock(&dir, LOCK_WAIT).map_err(|e| ObjectsError::Store(e.to_string()))?;
+        let wait = until.map_or(LOCK_WAIT, |until| {
+            LOCK_WAIT.min(until.saturating_duration_since(Instant::now()))
+        });
+        let locked = lock(&dir, wait).map_err(|e| ObjectsError::Store(e.to_string()))?;
         let store = Self {
             dir,
             remote,
+            until,
             _lock: locked.ok_or(ObjectsError::Busy)?,
         };
         if store.is_spent() {
@@ -207,12 +219,13 @@ impl<'a> ObjectStore<'a> {
         }
         let list: String = ids.iter().map(|id| format!("{id}\n")).collect();
         let list = list.as_bytes();
-        let args = ["pack-objects", "--quiet", "--stdout"];
-        let pack = run_from(self.git(Some(objects)).args(args), args[0], list)?;
-        let args = ["unpack-objects", "-q"];
-        run_from(self.git(None).args(args), args[0], &pack)?;
-        let args = ["cat-file", "--batch-check"];
-        let held = text(&run_from(self.git(None).args(args), args[0], list)?);
+        let pack = self.feed(
+            Some(objects),
+            &["pack-objects", "--quiet", "--stdout"],
+            list,
+        )?;
+        self.feed(None, &["unpack-objects", "-q"], &pack)?;
+        let held = text(&self.feed(None, &["cat-file", "--batch-check"], list)?);
         match held.lines().find_map(|line| line.strip_suffix(" missing")) {
             Some(id) => Err(ObjectsError::Forged(id.to_string())),
             None => Ok(()),
@@ -251,21 +264,54 @@ impl<'a> ObjectStore<'a> {
             .arg("--filter=tree:0")
             .arg(format!("{}{repo}.git", self.remote))
             .arg(format!("+{from}:{to}"));
-        succeeded("fetch", fetch.output_bounded(FETCH_SECS))?;
+        let fetched = fetch.output_bounded(self.secs(FETCH_SECS)?);
+        // This process holds the store, so a ref lock that is left here is from
+        // a fetch that was stopped.
+        std::fs::remove_file(self.dir.join(format!("{to}.lock"))).ok();
+        succeeded("fetch", fetched)?;
         Ok(to)
     }
 
     /// The stdout of one git command on this store alone.
     pub(crate) fn read(&self, args: &[&str]) -> Result<Vec<u8>, ObjectsError> {
-        let output = self.git(None).args(args).output_bounded(READ_SECS);
+        let secs = self.secs(READ_SECS)?;
+        let output = self.git(None).args(args).output_bounded(secs);
         succeeded(args.first().copied().unwrap_or_default(), output)
     }
 
     /// [`ObjectStore::read`], where git also finds what is in `objects`. Its
     /// answer only names what to copy.
     fn list(&self, objects: &Path, args: &[&str]) -> Result<Vec<u8>, ObjectsError> {
-        let output = self.git(Some(objects)).args(args).output_bounded(READ_SECS);
+        let secs = self.secs(READ_SECS)?;
+        let output = self.git(Some(objects)).args(args).output_bounded(secs);
         succeeded(args.first().copied().unwrap_or_default(), output)
+    }
+
+    /// [`ObjectStore::read`] or [`ObjectStore::list`], for a command that reads
+    /// `input`.
+    fn feed(
+        &self,
+        objects: Option<&Path>,
+        args: &[&str],
+        input: &[u8],
+    ) -> Result<Vec<u8>, ObjectsError> {
+        let secs = self.secs(READ_SECS)?;
+        let file = tempfile::tempfile().and_then(|mut file| {
+            file.write_all(input)?;
+            file.rewind()?;
+            Ok(file)
+        });
+        let output =
+            file.and_then(|file| self.git(objects).args(args).output_bounded_from(file, secs));
+        succeeded(args.first().copied().unwrap_or_default(), output)
+    }
+
+    /// `most`, or what is left until the asker stops waiting.
+    fn secs(&self, most: u64) -> Result<u64, ObjectsError> {
+        let left = self.until.map_or(most, |until| {
+            until.saturating_duration_since(Instant::now()).as_secs()
+        });
+        (left > 0).then(|| most.min(left)).ok_or(ObjectsError::Late)
     }
 
     fn is_spent(&self) -> bool {
@@ -318,19 +364,6 @@ impl<'a> ObjectStore<'a> {
 /// Flat, so a branch that is gone does not block one under its name.
 fn branch_ref(repo: &str, branch: &str) -> String {
     format!("refs/branches/{repo}/{}", branch.replace('/', "%"))
-}
-
-/// The stdout of a command that reads `input`.
-fn run_from(command: &mut Command, step: &str, input: &[u8]) -> Result<Vec<u8>, ObjectsError> {
-    let file = tempfile::tempfile().and_then(|mut file| {
-        file.write_all(input)?;
-        file.rewind()?;
-        Ok(file)
-    });
-    succeeded(
-        step,
-        file.and_then(|file| command.output_bounded_from(file, READ_SECS)),
-    )
 }
 
 fn succeeded(step: &str, output: std::io::Result<Output>) -> Result<Vec<u8>, ObjectsError> {

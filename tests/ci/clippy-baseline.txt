@@ -4111,7 +4111,6 @@ crates/fno-agent/src/gate/loopcheck/range_tiling.rs	clippy::indexing_slicing	if 
 crates/fno-agent/src/gate/loopcheck/range_tiling.rs	clippy::indexing_slicing	tiling.gaps.push((gap_base, walk[end].clone()));
 crates/fno-agent/src/gate/loopcheck/range_tiling.rs	clippy::indexing_slicing	walk[start - 1].clone()
 crates/fno-agent/src/gate/loopcheck/range_tiling.rs	clippy::indexing_slicing	while i < covered.len() && !covered[i] {
-crates/fno-agent/src/gate/loopcheck/range_tiling.rs	clippy::too_many_lines	pub fn compute_range_tiling(
 crates/fno-agent/src/gate/loopcheck/review_count.rs	clippy::indexing_slicing	assert_eq!(data["coverage"], serde_json::json!("uncovered"));
 crates/fno-agent/src/gate/loopcheck/review_count.rs	clippy::indexing_slicing	assert_eq!(data["passed_count"], serde_json::json!(0));
 crates/fno-agent/src/gate/loopcheck/review_count.rs	clippy::indexing_slicing	assert_eq!(data["reviewed_count"], serde_json::json!(1));

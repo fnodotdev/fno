@@ -77,6 +77,7 @@ impl Fixture {
             repo: REPO.to_string(),
             base: "main".to_string(),
             base_seen: String::new(),
+            from: Vec::new(),
             head: self.head.clone(),
             about,
         }
@@ -94,27 +95,67 @@ impl Fixture {
     fn answer(&self, question: &Question) -> Result<Known, String> {
         let remote = format!("file://{}/remotes/", self.dir.path().display());
         question
-            .answer(&self.root(), &remote, &self.work().join(".git/objects"))
+            .answer(
+                &self.root(),
+                &remote,
+                &self.work().join(".git/objects"),
+                None,
+            )
             .map_err(|error| error.to_string())
     }
 }
 
+/// Main moves many times while a PR is open, and its merge base stays.
 #[test]
-fn an_answer_is_read_once_and_then_needs_no_repository() {
+fn an_answer_is_read_once_for_its_merge_bases() {
     let fixture = Fixture::new();
-    let commits = fixture.question(About::Commits);
+    let mut commits = fixture.question(About::Commits);
+    commits.from = vec![fixture.at.clone()];
     let first = fixture.answer(&commits).unwrap();
     let merge_base = fixture.git(&["rev-parse", "main"]);
     let since = fixture.git(&["rev-list", "--reverse", "main..work"]);
     let since = since.lines().map(str::to_string).collect();
-    assert_eq!(first, Known::Commits(Commits { merge_base, since }));
+    let read = Commits {
+        merge_base: merge_base.clone(),
+        since,
+    };
+    assert_eq!(first, Known::Commits(read));
+    // Saved under the merge base of the store and not under the asker's.
+    assert!(commits.remembered_in(&fixture.root()).is_none());
+    let mut review = fixture.review();
     let carried = Known::Review(Freshness::CarriedBaseSync);
-    assert_eq!(fixture.answer(&fixture.review()).unwrap(), carried);
+    assert_eq!(fixture.answer(&review).unwrap(), carried);
 
+    let old = fixture.git(&["merge-base", "main", &fixture.at]);
     std::fs::remove_dir_all(fixture.dir.path().join("remotes")).unwrap();
     std::fs::remove_dir_all(fixture.work()).unwrap();
+    commits.from = vec![merge_base.clone()];
+    review.from = vec![old, merge_base];
+    for question in [&mut commits, &mut review] {
+        question.base_seen = "a".repeat(40);
+    }
     assert_eq!(fixture.answer(&commits).unwrap(), first);
-    assert_eq!(fixture.answer(&fixture.review()).unwrap(), carried);
+    assert_eq!(fixture.answer(&review).unwrap(), carried);
+}
+
+/// A stop check gives the whole question one limit, the wait for the store
+/// included.
+#[test]
+fn an_asker_with_a_time_limit_does_not_wait_past_it() {
+    let fixture = Fixture::new();
+    let question = fixture.question(About::Commits);
+    let ask = |limit| {
+        let until = Some(Instant::now() + std::time::Duration::from_millis(limit));
+        let objects = fixture.work().join(".git/objects");
+        question
+            .answer(&fixture.root(), "file:///none/", &objects, until)
+            .unwrap_err()
+    };
+    let started = Instant::now();
+    assert!(matches!(ask(500), ObjectsError::Late));
+    let _held = ObjectStore::open(&fixture.root(), "", None).unwrap();
+    assert!(matches!(ask(500), ObjectsError::Busy));
+    assert!(started.elapsed().as_secs() < 10);
 }
 
 /// The store has seen the base that the asker has, so it does not fetch.
@@ -197,6 +238,7 @@ fn a_question_names_a_github_repo_a_branch_and_full_ids() {
     assert!(!with(&|q| q.repo = "example.com/o/r".into()));
     assert!(!with(&|q| q.head = "HEAD".into()));
     assert!(!with(&|q| q.base_seen = "main".into()));
+    assert!(!with(&|q| q.from = vec!["main".into()]));
     let at = "--all".to_string();
     assert!(!with(&|q| q.about = About::Review {
         at: at.clone(),

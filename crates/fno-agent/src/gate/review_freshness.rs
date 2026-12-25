@@ -491,6 +491,9 @@ pub struct FreshnessResolver<'a> {
     fetched: std::cell::RefCell<std::collections::HashMap<String, bool>>,
     /// Shas probed and still absent: commits this run could not measure.
     unmeasured: std::cell::RefCell<std::collections::BTreeSet<String>>,
+    /// When this caller stops waiting for fno's own store, one time for all
+    /// its questions. Set by the first one.
+    until: std::cell::OnceCell<Option<std::time::Instant>>,
 }
 
 impl<'a> FreshnessResolver<'a> {
@@ -526,6 +529,7 @@ impl<'a> FreshnessResolver<'a> {
             cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             fetched: std::cell::RefCell::new(std::collections::HashMap::new()),
             unmeasured: std::cell::RefCell::new(std::collections::BTreeSet::new()),
+            until: std::cell::OnceCell::new(),
         }
     }
 
@@ -619,8 +623,10 @@ impl<'a> FreshnessResolver<'a> {
     /// The local repository's no stands. Its yes counts only when fno's own
     /// store gives it too, where that store can be asked.
     fn resolve(&self, reviewed_sha: &str) -> Freshness {
+        let read = local(self.git_bin, self.cwd);
         let question = Question::review(
             self.cwd,
+            &read,
             &self.base_ref,
             reviewed_sha,
             &self.head_sha,
@@ -636,7 +642,7 @@ impl<'a> FreshnessResolver<'a> {
         self.ensure_local(reviewed_sha);
         self.ensure_local(&self.head_sha);
         let verdict = measure_with(
-            &local(self.git_bin, self.cwd),
+            &read,
             &self.base_ref,
             reviewed_sha,
             &self.head_sha,
@@ -646,17 +652,25 @@ impl<'a> FreshnessResolver<'a> {
         let Some(question) = question.filter(|_| verdict.counts()) else {
             return verdict;
         };
-        match question.ask(self.cwd) {
+        match self.ask(&question, reviewed_sha) {
             Some(Known::Review(verdict)) => verdict,
-            _ => {
-                self.set_unmeasured(reviewed_sha);
-                Freshness::Stale
-            }
+            _ => Freshness::Stale,
         }
     }
 
-    /// Record that no answer about `sha` came from where it has to come from.
-    pub(crate) fn set_unmeasured(&self, sha: &str) {
+    /// What fno's own store says. With no answer `sha` is unmeasured.
+    pub(crate) fn ask(&self, question: &Question, sha: &str) -> Option<Known> {
+        let until = *self
+            .until
+            .get_or_init(crate::loopcheck::stopgate_store_deadline);
+        let known = question.ask(self.cwd, until);
+        if known.is_none() {
+            self.set_unmeasured(sha);
+        }
+        known
+    }
+
+    fn set_unmeasured(&self, sha: &str) {
         self.unmeasured.borrow_mut().insert(sha.to_string());
     }
 }

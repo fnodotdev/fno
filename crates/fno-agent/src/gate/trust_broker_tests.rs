@@ -199,7 +199,7 @@ fn the_daemon_says_which_commits_a_head_adds_and_records_no_row() {
     let ask = json!({
         "ask": "covered", "objects": objects,
         "question": {
-            "repo": REPO, "base": branch, "base_seen": "", "head": fixture.head,
+            "repo": REPO, "base": branch, "base_seen": "", "from": [], "head": fixture.head,
             "about": "commits",
         },
     });
@@ -209,7 +209,7 @@ fn the_daemon_says_which_commits_a_head_adds_and_records_no_row() {
     assert_eq!(fixture.store().brokered_since("x-aaaa", "").unwrap(), 0);
 
     let mut bad = ask;
-    bad["question"]["base"] = json!("a:b");
+    *bad.pointer_mut("/question/base").unwrap() = json!("a:b");
     let refused = fixture.ask(&bad).unwrap_err();
     assert!(refused.contains("does not name a GitHub repo"), "{refused}");
 }

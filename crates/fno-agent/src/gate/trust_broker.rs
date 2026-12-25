@@ -100,22 +100,35 @@ pub enum AskError {
 impl Ask {
     /// Ask the running daemon. It is never started for this.
     fn send(&self) -> Result<Answer, AskError> {
+        self.send_until(None)
+    }
+
+    /// [`Ask::send`], for a caller that waits until `until` at most.
+    fn send_until(&self, until: Option<Instant>) -> Result<Answer, AskError> {
         let sock = crate::client::client_sock(&crate::paths::AgentsHome::from_env());
         let params = serde_json::to_value(self).map_err(|_| AskError::Unreadable)?;
         let budget = match self {
             Self::Diff { .. } | Self::Covered { .. } => DIFF_BUDGET,
             _ => ROW_BUDGET,
         };
+        const PAUSE: Duration = Duration::from_secs(3);
+        let left = || {
+            until.map_or(budget, |until| {
+                budget.min(until.saturating_duration_since(Instant::now()))
+            })
+        };
         let mut tries = 0;
         loop {
             tries += 1;
-            let answer = crate::protocol::blocking_response(&sock, METHOD, params.clone(), budget)?;
+            let answer = crate::protocol::blocking_response(&sock, METHOD, params.clone(), left())?;
             match answer.payload {
                 ResponsePayload::Ok(value) => {
                     return serde_json::from_value(value).map_err(|_| AskError::Unreadable)
                 }
-                ResponsePayload::Err(e) if e.code == ErrorCode::Busy && tries < ASK_TRIES => {
-                    std::thread::sleep(Duration::from_secs(3));
+                ResponsePayload::Err(e)
+                    if e.code == ErrorCode::Busy && tries < ASK_TRIES && left() > PAUSE =>
+                {
+                    std::thread::sleep(PAUSE);
                 }
                 ResponsePayload::Err(e) => return Err(AskError::Refused(e.message)),
             }
@@ -140,8 +153,8 @@ impl Ask {
     }
 
     /// What the daemon read in its store.
-    pub(crate) fn read_known(&self) -> Result<Known, AskError> {
-        self.send()?.known.ok_or(AskError::Unreadable)
+    pub(crate) fn read_known(&self, until: Option<Instant>) -> Result<Known, AskError> {
+        self.send_until(until)?.known.ok_or(AskError::Unreadable)
     }
 
     /// The bytes of the diff the daemon served and recorded a receipt for.
@@ -286,7 +299,7 @@ impl Broker<'_> {
                 check_object_folder(objects)?;
                 let _building = building()?;
                 Ok(Answer {
-                    known: Some(question.answer(self.root, self.remote, objects)?),
+                    known: Some(question.answer(self.root, self.remote, objects, None)?),
                     ..Default::default()
                 })
             }
@@ -660,7 +673,7 @@ fn served_diff(
         return Ok(diff);
     }
     let _building = building()?;
-    let store = ObjectStore::open(broker.root, broker.remote)?;
+    let store = ObjectStore::open(broker.root, broker.remote, None)?;
     let diff = Arc::new(store.diff(subject.repo, objects, subject.head, &key.3)?);
     let mut held = held();
     held.truncate(HELD_DIFFS - 1);
