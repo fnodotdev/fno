@@ -183,6 +183,9 @@ pub enum UpdateShot {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UiShot {
     RemoteHosts,
+    RemoteRemove,
+    RemoteRemoved,
+    RemoteRefused,
     RemoteCode,
     RemoteChat,
     RemoteTerminal,

@@ -1069,6 +1069,9 @@ impl crate::window::Root {
     ) {
         match ui {
             crate::UiShot::RemoteHosts
+            | crate::UiShot::RemoteRemove
+            | crate::UiShot::RemoteRemoved
+            | crate::UiShot::RemoteRefused
             | crate::UiShot::RemoteCode
             | crate::UiShot::RemoteChat
             | crate::UiShot::RemoteTerminal
@@ -1094,15 +1097,46 @@ impl crate::window::Root {
                     crate::MainView::Chat
                 };
                 match ui {
-                    crate::UiShot::RemoteHosts | crate::UiShot::RemoteCode => {
+                    crate::UiShot::RemoteHosts
+                    | crate::UiShot::RemoteRemove
+                    | crate::UiShot::RemoteRemoved
+                    | crate::UiShot::RemoteCode => {
                         self.open_hosts(cx);
-                        if ui == crate::UiShot::RemoteCode {
-                            if let Some(state) = self.hosts.as_mut() {
-                                state.pairing = true;
-                                state.code = Some("123456".into());
-                                state.note = None;
+                        // Sample rows: a shot never shows this Mac's saved hosts.
+                        let sample = |name: &str| fno::app_api::gateway_dial::PairedHost {
+                            name: name.into(),
+                            host: name.into(),
+                            port: 443,
+                            path: "/gateway".into(),
+                            gateway_public: [0; 32],
+                            device_private: [0; 32],
+                            session: "demo".into(),
+                            paired_at: 0,
+                        };
+                        if let Some(state) = self.hosts.as_mut() {
+                            state.saved = Ok(vec![sample("demo-host"), sample("studio-mac")]);
+                            match ui {
+                                crate::UiShot::RemoteRemove => {
+                                    state.removing = Some("studio-mac".into());
+                                }
+                                crate::UiShot::RemoteRemoved => {
+                                    state.saved = Ok(vec![sample("demo-host")]);
+                                    state.note = Some(crate::hosts::removed_note("studio-mac"));
+                                }
+                                crate::UiShot::RemoteCode => {
+                                    state.pairing = true;
+                                    state.code = Some("123456".into());
+                                }
+                                _ => {}
                             }
                         }
+                    }
+                    crate::UiShot::RemoteRefused => {
+                        // `say` is silent in a shot, so set the toast itself.
+                        self.notice = Some(crate::window::refusal(
+                            &crate::window::Action::Show(crate::MainView::Mods),
+                            "demo-host",
+                        ));
                     }
                     crate::UiShot::RemoteOldServer => {
                         self.closed = Some(

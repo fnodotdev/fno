@@ -30,6 +30,10 @@ mod tests {
         first.upsert(host("one")).unwrap();
         second.upsert(host("two")).unwrap();
         assert_eq!(first.load().unwrap().len(), 2);
+        second.upsert(host("gone")).unwrap();
+        first.remove("gone").unwrap();
+        let kept: Vec<String> = second.load().unwrap().into_iter().map(|h| h.name).collect();
+        assert_eq!(kept, ["one", "two"]);
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
@@ -78,6 +82,22 @@ impl HostStore {
     }
 
     pub fn upsert(&self, host: PairedHost) -> Result<(), PairError> {
+        self.change(|hosts| {
+            if let Some(old) = hosts.iter_mut().find(|old| old.name == host.name) {
+                *old = host;
+            } else {
+                hosts.push(host);
+            }
+        })
+    }
+
+    /// Forget one host. Its device key lives only in this record.
+    pub fn remove(&self, name: &str) -> Result<(), PairError> {
+        self.change(|hosts| hosts.retain(|host| host.name != name))
+    }
+
+    /// Read, edit and rewrite the list under the file lock.
+    fn change(&self, edit: impl FnOnce(&mut Vec<PairedHost>)) -> Result<(), PairError> {
         let dir = self.path.parent().unwrap_or(Path::new("."));
         let io_error = |source| PairError::Io {
             path: self.path.display().to_string(),
@@ -94,11 +114,7 @@ impl HostStore {
         crate::paths::set_file_mode_0600(&lock_path).map_err(io_error)?;
         lock.lock().map_err(io_error)?;
         let mut hosts = self.load()?;
-        if let Some(old) = hosts.iter_mut().find(|old| old.name == host.name) {
-            *old = host;
-        } else {
-            hosts.push(host);
-        }
+        edit(&mut hosts);
         let bytes = serde_json::to_vec(&hosts).map_err(|_| PairError::Corrupt {
             path: self.path.display().to_string(),
             detail: "cannot encode paired hosts".into(),

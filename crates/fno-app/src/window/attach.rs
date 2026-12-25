@@ -122,7 +122,7 @@ impl Root {
             && !matches!(msg, ClientMsg::Observe(_) | ClientMsg::Detach)
         {
             if !matches!(msg, ClientMsg::Resize { .. } | ClientMsg::PaneInset { .. }) {
-                self.notice = Some("This app only watches the remote host.".into());
+                self.notice = Some(WATCHING.into());
             }
             return;
         }
@@ -133,6 +133,44 @@ impl Root {
             }
         }
     }
+}
+
+/// The one sentence a remote window says when it refuses input.
+pub(super) const WATCHING: &str = "This window only watches the remote host.";
+
+/// What a refused click says: the action by name where it has one.
+pub(crate) fn refusal(action: &Action, host: &str) -> String {
+    let name = match action {
+        Action::Show(MainView::Orchestration) | Action::Hq(_) => "HQ",
+        Action::Show(MainView::Inbox) => "Inbox",
+        Action::Show(MainView::Mods) => "Mods",
+        Action::Show(MainView::Diff) | Action::OpenDiff => "The diff",
+        Action::OpenLaunch(_) | Action::NewWorker(_) | Action::SubmitLaunch => "Starting a worker",
+        Action::NewShell(_) | Action::NewTabIn(_) => "Opening a shell",
+        Action::NewWorkspace
+        | Action::OpenWorkspaceMenu(_)
+        | Action::OpenAddMenu(_)
+        | Action::RenameWorkspace(_)
+        | Action::MoveWorkspace(_, _)
+        | Action::RemoveWorkspace(_)
+        | Action::ConfirmCloseWorkspace(_)
+        | Action::KeepWorkspace => "Changing workspaces",
+        Action::OpenAnswer(_)
+        | Action::CloseAnswer
+        | Action::PickAnswer(_)
+        | Action::SubmitAnswer
+        | Action::PickChoice(_)
+        | Action::AnswerChoice => "Answering",
+        Action::SendChat => "Sending a message",
+        Action::AttachChat | Action::RemoveChatFile(_) | Action::RemoveChatImage => {
+            "Attaching files"
+        }
+        Action::Mail(_) => "Mailing a lead",
+        Action::CommentLine(_, _, _) | Action::SendFeedback => "Commenting on a diff",
+        Action::RestartForUpdate => "Restarting to update",
+        _ => return format!("This window only watches {host}."),
+    };
+    format!("{name} is not available: this window only watches {host}.")
 }
 
 pub(super) fn remote_action_allowed(action: &Action) -> bool {
@@ -188,7 +226,7 @@ pub(super) fn remote_action_allowed(action: &Action) -> bool {
 impl Root {
     pub(crate) fn refuse_remote_action(&mut self, cx: &mut Context<Self>) -> bool {
         if self.watching_host().is_some() {
-            self.say("This app only watches the remote host.".into(), cx);
+            self.say(WATCHING.into(), cx);
             true
         } else {
             false
