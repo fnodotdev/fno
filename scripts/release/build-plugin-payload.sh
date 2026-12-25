@@ -63,7 +63,8 @@ fi
 idx="$(mktemp -t fno-plugin-payload-index.XXXXXX)"
 scan_dir="$(mktemp -d -t fno-plugin-payload-scan.XXXXXX)"
 trap 'rm -rf "$idx" "$scan_dir"' EXIT
-git archive "$rev" -- hooks skills agents commands 2>/dev/null | tar -x -C "$scan_dir" 2>/dev/null || true
+# A failure here stops the build: with nothing to scan, no docs page is named.
+git archive "$rev" -- hooks skills agents commands | tar -x -C "$scan_dir"
 
 # The docs files that shipped files name, one "path<TAB>file:line" per name.
 # A path under another root, as in ${REPO_ROOT}/docs/x.md, is a file of the
