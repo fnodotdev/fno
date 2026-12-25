@@ -854,7 +854,7 @@ fn a_confirmed_note_and_field_land_on_top_of_a_peers_change() {
         assert_eq!(read("/rank"), Some(json!(1.0)));
     }
     assert_eq!(outbox(&a), 0);
-    assert_eq!(mails(&a), []);
+    assert!(mails(&a).is_empty());
     route_to_primary(None);
 }
 
@@ -1022,5 +1022,40 @@ fn a_node_the_primary_lacks_is_judged_by_proof() {
     beat(&primary, &b);
     let arrived = stored(&b, "x-3").unwrap();
     assert_eq!(arrived.pointer("/title"), Some(&json!("arrives")));
+
+    // Any number of newer rows can name a deleted node as their parent. They
+    // do not hide the delete.
+    let (primary, a, b) = pair();
+    on(&primary, &b);
+    crate::backlog::mutate_single_row(&b.graph, "node_delete", |rows| {
+        rows.retain(|row| row.pointer("/id").and_then(Value::as_str) != Some("x-1"));
+        Ok(true)
+    })
+    .unwrap();
+    beat(&primary, &b);
+    let text = |value: &str| json!({"type": "text", "value": value});
+    let child = [text("x-9"), text("x-1")];
+    let ops = json!([{"op": "u", "t": "nodes", "c": ["id", "parent_id"],
+                      "o": child.clone(), "n": child}]);
+    {
+        let db = primary.db.lock().unwrap();
+        db.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50)
+             INSERT INTO backlog_changes (origin, batch, at, ops)
+             SELECT 'o', 'child-' || i, 0, ?1 FROM n",
+            [ops.to_string()],
+        )
+        .unwrap();
+        db.execute(old, []).unwrap();
+    }
+    write(&primary, &a, "x-1", "title", json!("too late"));
+    flush(&a.graph).unwrap();
+    assert!(stored(&a, "x-1").is_none(), "the delete stands");
+    let sql = format!("SELECT COUNT(*) FROM {NODES} WHERE id = 'x-1'");
+    let back: i64 = {
+        let db = primary.db.lock().unwrap();
+        db.query_row(&sql, [], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(back, 0);
     route_to_primary(None);
 }

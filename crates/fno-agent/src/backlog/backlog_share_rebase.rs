@@ -4,10 +4,10 @@
 //! writer by mail. A node that keeps failing waits, and the rest of the queue
 //! goes on without it.
 
-use super::merge::{self, Loss, NodeRows, Row};
+use super::merge::{self, Kept, Loss, NodeRows, Row};
 use super::{
-    column_info, drop_sent, owner, parse_ops, queue, quoted, remove, replace, retain_refused,
-    shared_columns, stamp_fresh, Change, Op, Queued, SqlValue, NODE_TABLES, SENDING,
+    column_info, drop_sent, owner, queue, quoted, remove, replace, retain_refused, shared_columns,
+    stamp_fresh, Change, Op, Queued, SqlValue, NODE_TABLES, SENDING,
 };
 use crate::backlog::StoreDbError;
 use crate::store_remote::Remote;
@@ -148,6 +148,26 @@ enum Absent {
     Unknown,
 }
 
+/// The value of `column` in one side, `o` or `n`, of the change-log row `op`.
+fn logged(side: &str, column: &str) -> String {
+    format!(
+        "(SELECT json_extract(v.value, '$.value') FROM json_each(op.value, '$.c') AS c
+          JOIN json_each(op.value, '$.{side}') AS v ON v.key = c.key
+          WHERE c.value = '{column}')"
+    )
+}
+
+/// The change-log row `op` is the node row of `?1`. Other rows name a node
+/// too, as a parent or in a relation. The log can hold any number of those.
+fn of_node() -> String {
+    format!(
+        "instr(ops, ?1) > 0 AND json_extract(op.value, '$.t') = 'nodes'
+         AND ?1 IN ({}, {})",
+        logged("o", "id"),
+        logged("n", "id")
+    )
+}
+
 /// Judge an absent node by proof only. The change log names every node row it
 /// carried, so a node it names was there. A node younger than the whole log
 /// that the log does not name never arrived.
@@ -169,18 +189,14 @@ fn judge_absent(
         return Ok(Absent::Deleted);
     };
     let named = remote.execute(
-        "SELECT ops FROM backlog_changes WHERE instr(ops, ?1) > 0 ORDER BY seq DESC LIMIT 20",
+        &format!(
+            "SELECT 1 FROM backlog_changes, json_each(ops) AS op WHERE {} LIMIT 1",
+            of_node()
+        ),
         &[SqlValue::Text(node.to_string())],
     )?;
-    for reply in &named.rows {
-        let ops = reply.first().and_then(SqlValue::text).unwrap_or("[]");
-        let carried = parse_ops(ops)?;
-        if carried
-            .iter()
-            .any(|c| is_node(c) && owner(c).as_deref() == Some(node))
-        {
-            return Ok(Absent::Deleted);
-        }
+    if !named.rows.is_empty() {
+        return Ok(Absent::Deleted);
     }
     let oldest = remote.execute("SELECT at FROM backlog_changes ORDER BY seq LIMIT 1", &[])?;
     let oldest = oldest.rows.first().and_then(|r| r.first()?.integer());
@@ -194,7 +210,7 @@ fn judge_absent(
     })
 }
 
-/// The machine that last wrote the hold the primary has on `node`. A joined
+/// The machine that set the hold the primary has on `node`. A joined
 /// hold names it, because its setter has no session in the shared rows.
 fn hold_origin(
     remote: &Remote,
@@ -208,8 +224,17 @@ fn hold_origin(
         return Ok(None);
     }
     let sent = remote.execute(
-        "SELECT origin FROM backlog_changes WHERE instr(ops, ?1) > 0
-         AND instr(ops, 'dispatch_hold') > 0 ORDER BY seq DESC LIMIT 1",
+        &format!(
+            "SELECT origin FROM backlog_changes, json_each(ops) AS op
+             WHERE instr(ops, 'dispatch_hold') > 0 AND {}
+               AND json_extract({new}, '$.dispatch_hold') IS NOT NULL
+               AND json_extract({new}, '$.dispatch_hold')
+                   IS NOT json_extract({old}, '$.dispatch_hold')
+             ORDER BY seq DESC LIMIT 1",
+            of_node(),
+            new = logged("n", "extras"),
+            old = logged("o", "extras"),
+        ),
         &[SqlValue::Text(node.to_string())],
     )?;
     let origin = sent.rows.first().and_then(|row| row.first()?.text());
@@ -317,7 +342,7 @@ pub(super) fn rebase(
         if losses.is_empty() {
             ".".to_string()
         } else {
-            format!(", and the primary's value stays for: {}.", named(&losses))
+            format!("; both machines changed: {}.", named(&losses))
         }
     );
     Ok(Some(Rebased {
@@ -362,9 +387,24 @@ fn named(losses: &[Loss]) -> String {
     names.join(", ")
 }
 
+/// What became of a hold that both machines changed.
+fn hold_line(lost: &Loss, holder: &str) -> String {
+    let (ours, theirs) = (&lost.ours, &lost.theirs);
+    match lost.kept {
+        Kept::Both => format!(" Your hold and the hold of machine {holder} now bind together."),
+        Kept::Ours => " It took the old hold away. Your hold stands alone.".to_string(),
+        Kept::Theirs if ours == "nothing" => {
+            format!(" You took the old hold away. The hold of machine {holder} stays: `{theirs}`.")
+        }
+        Kept::Theirs => format!(
+            " Your hold was not kept: `{ours}`. The hold of machine {holder} stays alone: `{theirs}`."
+        ),
+    }
+}
+
 /// One mail for one refusal: each field, both values for the first few, and
 /// the command that sets it again.
-fn lost_text(node: &str, losses: &[Loss], holder: Option<&str>) -> String {
+pub(super) fn lost_text(node: &str, losses: &[Loss], holder: Option<&str>) -> String {
     let word = |field: &str| match field {
         "parent_id" => "parent".to_string(),
         "estimate" => "size".to_string(),
@@ -373,12 +413,8 @@ fn lost_text(node: &str, losses: &[Loss], holder: Option<&str>) -> String {
     };
     let mut out = format!("{node}: another machine changed the same thing first.");
     for lost in losses.iter().take(3) {
-        let joined = lost.field == "dispatch_hold" && lost.ours != "nothing";
-        out.push_str(&if joined {
-            format!(
-                " Your hold and the hold of machine {} now bind together.",
-                holder.unwrap_or("unknown")
-            )
+        out.push_str(&if lost.field == "dispatch_hold" {
+            hold_line(lost, holder.unwrap_or("unknown"))
         } else {
             format!(
                 " {}: yours `{}`, kept `{}`.",
@@ -527,7 +563,7 @@ pub(super) fn deliver_mail(graph: &Path) -> Result<(), StoreDbError> {
             None => [Some(node.as_str()), parent.as_deref()]
                 .into_iter()
                 .flatten()
-                .find_map(|id| crate::backlog::holding_stamp::scope_of_id(id, &leads))
+                .find_map(|id| crate::backlog::holding_lead::scope_of_id(id, &leads))
                 .map(|scope| vec!["--to-lead".to_string(), scope]),
         };
         let sent = to.is_some_and(|to| {

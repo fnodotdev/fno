@@ -76,12 +76,21 @@ const DERIVED: &[&str] = &[
     MARKER,
 ];
 
-/// One value of this machine that the primary did not keep.
+/// What stands after both sides moved one field.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Kept {
+    Theirs,
+    Ours,
+    Both,
+}
+
+/// One value that both sides moved. Only a hold can stay ours or join.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Loss {
     pub field: String,
     pub ours: String,
     pub theirs: String,
+    pub kept: Kept,
     /// The change set or cleared a hold or a blocking finding.
     pub hold: bool,
     /// The change was about the life of the node, so a close did not land.
@@ -496,10 +505,17 @@ fn merge_group(
         let base = first.map_or(&Value::Null, |seen| field(seen, name));
         let (mine, peer) = (field(&ours.last, name), field(primary, name));
         if *name == HOLD {
+            let mut lost = loss(name, mine, peer);
+            (lost.ours, lost.theirs) = (hold_text(mine), hold_text(peer));
             if let Some(joined) = join_holds(mine, peer) {
                 out.insert(name.to_string(), joined);
+                lost.kept = if peer.is_null() {
+                    Kept::Ours
+                } else {
+                    Kept::Both
+                };
             }
-            losses.push(loss(name, mine, peer));
+            losses.push(lost);
             return;
         }
         if *name == "cost_usd" {
@@ -545,9 +561,21 @@ fn loss(name: &str, ours: &Value, theirs: &Value) -> Loss {
         field: name.trim_start_matches("extras.").replace('@', ""),
         ours: shown(ours),
         theirs: shown(theirs),
+        kept: Kept::Theirs,
         hold: name == HOLD,
         life: LIFE.contains(&name),
     }
+}
+
+/// A hold for a mail. A hold that is not kept must still tell its condition.
+fn hold_text(hold: &Value) -> String {
+    let read = |at: &str| hold.pointer(at).and_then(Value::as_str);
+    let text = match (read("/reason"), read("/release_when")) {
+        _ if hold.is_null() => "nothing".to_string(),
+        (Some(reason), Some(release)) => format!("{reason} Release when: {release}"),
+        _ => hold.to_string(),
+    };
+    text.chars().take(300).collect()
 }
 
 /// Both sides moved the hold. A hold goes away only by a side that saw that
@@ -684,6 +712,7 @@ fn list_loss(table: &str, ours: &str, theirs: &str) -> Loss {
         field: table.to_string(),
         ours: ours.to_string(),
         theirs: theirs.to_string(),
+        kept: Kept::Theirs,
         hold: table == "findings",
         life: false,
     }
@@ -724,7 +753,7 @@ fn rewrite(table: &str, seen: &Row, now: &Row, row: &mut Row, losses: &mut Vec<L
 pub(super) fn all_lost(changes: &[Change]) -> Vec<Loss> {
     let mut out: Vec<Loss> = Vec::new();
     for change in changes {
-        let fields = |values| {
+        let fields = |values: &[SqlValue]| {
             let row: Option<Row> = image(&change.columns, values);
             row.as_ref().map(node_fields).unwrap_or_default()
         };

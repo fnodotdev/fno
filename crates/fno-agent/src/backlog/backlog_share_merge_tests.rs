@@ -130,26 +130,43 @@ fn a_hold_goes_away_only_by_a_side_that_saw_it() {
     let merged = |seen: &Value, ours: &Value, theirs: &Value| {
         let with = |h: &Value| json!({"title": "t", HOLD: h});
         let (out, losses) = merge_node(with(seen), with(ours), with(theirs));
-        (field(&out, HOLD).clone(), losses.len())
+        let text = super::super::rebase::lost_text("x-1", &losses, Some("m-2"));
+        (field(&out, HOLD).clone(), losses.len(), text)
     };
+    let told = |(hold, count, text): (Value, usize, String), words: &str| {
+        assert!(text.contains(words), "{words} is missing: {text}");
+        assert_eq!(text.contains("bind together"), words == "bind together");
+        (hold, count)
+    };
+    let quiet = |(hold, count, _): (Value, usize, String)| (hold, count);
     let none = Value::Null;
     // One side acts and the other leaves it alone.
-    assert_eq!(merged(&none, &a, &none), (a.clone(), 0));
-    assert_eq!(merged(&none, &none, &a), (a.clone(), 0));
-    assert_eq!(merged(&old, &none, &old), (none.clone(), 0));
+    assert_eq!(quiet(merged(&none, &a, &none)), (a.clone(), 0));
+    assert_eq!(quiet(merged(&none, &none, &a)), (a.clone(), 0));
+    assert_eq!(quiet(merged(&old, &none, &old)), (none.clone(), 0));
     // One side clears the old hold, the other replaces it: the new one binds.
-    assert_eq!(merged(&old, &none, &b), (b.clone(), 1));
-    assert_eq!(merged(&old, &a, &none), (a.clone(), 1));
+    let theirs = told(merged(&old, &none, &b), "The hold of machine m-2 stays");
+    assert_eq!(theirs, (b.clone(), 1));
+    let ours = told(merged(&old, &a, &none), "Your hold stands alone");
+    assert_eq!(ours, (a.clone(), 1));
+    // A hold that cannot join is not kept, and the mail repeats its condition.
+    let mut broken = a.clone();
+    broken.as_object_mut().unwrap().remove("review_on");
+    let kept = told(
+        merged(&none, &broken, &b),
+        "not kept: `A. Release when: A. ends`",
+    );
+    assert_eq!(kept, (b.clone(), 1));
     // Two different holds bind together.
-    let (both, told) = merged(&none, &b, &a);
+    let both = told(merged(&none, &b, &a), "bind together");
     let expected = json!({
         "reason": "A, and B.", "release_when": "A. ends, and B. ends",
         "review_on": "2027-01-05", "set_by": "lead a, and lead b", "exempt": ["x-3"],
     });
-    assert_eq!((both, told), (expected, 1));
+    assert_eq!(both, (expected, 1));
     // The user's hold stays the user's to lift.
     let user = hold("U.", "2027-03-01", "user", json!([]));
-    let (both, _) = merged(&none, &a, &user);
+    let (both, ..) = merged(&none, &a, &user);
     assert_eq!(both.pointer("/set_by"), Some(&json!("user")));
 }
 
