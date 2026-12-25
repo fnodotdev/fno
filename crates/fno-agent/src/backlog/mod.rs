@@ -3146,6 +3146,92 @@ mod tests {
         assert_eq!(row.pointer("/title"), Some(&"Renamed".into()));
     }
 
+    /// A stored status answers the same after every kind of write. Each move
+    /// raises the row's write count, and a shared primary refuses the next
+    /// send from a machine that has the older count.
+    #[test]
+    fn a_write_to_one_node_moves_no_other_stored_status() {
+        let _env_lock = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let spaces = tempfile::TempDir::new().unwrap();
+        declare_test_roots(spaces.path());
+        let (_dir, graph) = fixture("graph.json");
+        let node = |id: &str, more: Value| {
+            let mut row = serde_json::json!({"id": id, "slug": id, "title": id,
+                "type": "feature", "status": "idea", "priority": "p2", "domain": "code"});
+            let fields = more.as_object().cloned().unwrap_or_default();
+            row.as_object_mut().unwrap().extend(fields);
+            row
+        };
+        let gate = serde_json::json!(["ab-gate"]);
+        let seed = [
+            node("ab-one", serde_json::json!({})),
+            node("ab-gate", serde_json::json!({})),
+            // A container with a pull request of its own and one blocked child.
+            node(
+                "ab-epic",
+                serde_json::json!({"pr_number": 7, "status": "in_review"}),
+            ),
+            node(
+                "ab-kid",
+                serde_json::json!({"parent": "ab-epic", "status": "blocked", "blocked_by": gate}),
+            ),
+            // Waits for the gate, and its row says idea.
+            node("ab-wait", serde_json::json!({"blocked_by": gate})),
+        ];
+        crate::graph_store::seed_rows(&graph, &seed).unwrap();
+        let stored = || {
+            let rows = read_entries(&graph).unwrap();
+            let counts = row_versions(&graph, None).unwrap();
+            ["ab-epic", "ab-kid", "ab-wait"].map(|id| {
+                let row = rows.iter().find(|row| entry_id_from(row) == Some(id));
+                let status = row.and_then(|row| row.pointer("/status")).cloned();
+                (status, counts.get(id).copied())
+            })
+        };
+        let whole = |title: &str| {
+            let base_version = crate::graph_store::base_version(&graph).unwrap();
+            // Rows as a reader shows them: the waiting node reads blocked.
+            let mut entries = crate::graph_store::read_rows(&graph).unwrap();
+            let waits = entries
+                .iter()
+                .find(|row| entry_id_from(row) == Some("ab-wait"));
+            assert_eq!(
+                waits.and_then(|row| row.pointer("/status")),
+                Some(&"blocked".into())
+            );
+            edit_one(&mut entries, "title", serde_json::json!(title));
+            let input = crate::graph_store::MutateInput {
+                entries,
+                canonical_path: None,
+                base_version,
+                plan_rungs: None,
+            };
+            crate::graph_store::locked_mutate(&graph, input, Duration::from_secs(10)).unwrap();
+        };
+
+        whole("First");
+        let settled = stored();
+        assert_eq!(
+            settled.clone().map(|(status, _)| status),
+            ["blocked", "blocked", "idea"].map(|word| Some(word.into()))
+        );
+        let noted = mutate_single_row(&graph, "comment_create", |rows| {
+            edit_one(
+                rows,
+                "progress_notes",
+                serde_json::json!([{"text": "a note"}]),
+            );
+            Ok(true)
+        });
+        assert!(noted.unwrap());
+        assert_eq!(stored(), settled, "the single-row write moved a status");
+        whole("Second");
+        assert_eq!(stored(), settled, "the whole-graph write moved a status");
+        assert_eq!(stored_one(&graph).pointer("/title"), Some(&"Second".into()));
+    }
+
     /// A node row put back from an older copy no longer names the lists its
     /// child tables hold. The rows still read, and a save keeps them.
     #[test]

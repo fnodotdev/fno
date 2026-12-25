@@ -1977,10 +1977,10 @@ pub fn recompute_status(connection: &Connection) -> Result<(), StoreDbError> {
         if rows[pidx].completed || rows[pidx].superseded || rows[pidx].deferred {
             continue;
         }
-        let child_statuses: Vec<String> = rows
+        let child_statuses: Vec<&str> = rows
             .iter()
             .filter(|row| row.parent.as_deref() == Some(pid.as_str()))
-            .map(|row| row.status.clone())
+            .map(|row| row.status.as_str())
             .collect();
         // The same holds the whole-graph pass reads: own plan work (the
         // has_own_plan_work typed twin; any PR row is evidence, an
@@ -2003,15 +2003,8 @@ pub fn recompute_status(connection: &Connection) -> Result<(), StoreDbError> {
                     &kid_stamps,
                 )
         };
-        if !child_statuses.is_empty() && child_statuses.iter().all(|s| s == "done") {
-            if !holds {
-                rows[pidx].status = "done".into();
-            }
-        } else if child_statuses
-            .iter()
-            .any(|s| s == "in_review" || s == "in_progress")
-        {
-            rows[pidx].status = "in_progress".into();
+        if let Some(status) = crate::graph_store::rolled_up_status(&child_statuses, holds) {
+            rows[pidx].status = status.into();
         }
     }
     // Only rows whose status or defect moved are written.
