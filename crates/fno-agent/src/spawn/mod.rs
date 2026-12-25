@@ -29,6 +29,7 @@ pub mod codex_posture;
 pub mod codex_profile;
 pub mod codex_route;
 pub mod codex_skills;
+pub(crate) mod codex_sockets;
 pub mod component_update;
 pub mod config_route;
 pub mod cursor_agent;

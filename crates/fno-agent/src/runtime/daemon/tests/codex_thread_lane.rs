@@ -155,7 +155,7 @@ async fn a_quiet_thread_opens_again_only_with_its_recorded_limits() {
         assert_eq!(row().status, AgentStatus::Orphaned);
 
         crate::codex_profile::IN_FORCE.set(true);
-        codex("#!/bin/sh\necho open slash_tmp; echo open tmpdir; echo asked\n");
+        codex("#!/bin/sh\necho open tmpdir; echo asked\n");
         let before = frames("thread/resume");
         let (refused, open) = reopen().await;
         assert!(refused.is_none() && open, "{refused:?}");

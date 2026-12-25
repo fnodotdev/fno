@@ -24,6 +24,7 @@
 //! Protocol map verified against `~/code/tools/codex/codex-rs/` (app-server-protocol
 //! rpc.rs / v2/turn.rs, app-server-client remote.rs initialize handshake).
 
+use crate::codex_sockets::Kept;
 use crate::harness::Harness;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -2169,6 +2170,10 @@ const ATTACH_HOLD: std::time::Duration = std::time::Duration::from_secs(60);
 /// sandbox allows. A message for it is queued, and the next try asks again.
 const NO_SANDBOX_ANSWER: &str = "codex-gave-no-sandbox-answer";
 
+/// Why a fenced thread stays unloaded when codex would leave local sockets open
+/// to it. `fno doctor` says what to do.
+const OPEN_SOCKETS: &str = "codex-leaves-sockets-open";
+
 /// Why a fenced thread stays unloaded when its folder is gone, as after a
 /// prune: there is nothing to build its profile from.
 const NO_FOLDER: &str = "thread-folder-missing";
@@ -2194,6 +2199,7 @@ pub(crate) const NOT_REOPENED: &str = "thread-not-reopened";
 pub(crate) fn thread_waits(reason: &str) -> bool {
     let known = [
         NO_SANDBOX_ANSWER,
+        OPEN_SOCKETS,
         NO_FOLDER,
         NO_PROFILE,
         STOPPED,
@@ -2369,10 +2375,14 @@ async fn profile_config(
             return Err(NO_FOLDER);
         }
         let roots = profile_roots(record.as_ref(), &cwd);
-        crate::codex_profile::Open::saved(&cwd, had)
+        let profile = crate::codex_profile::Open::saved(&cwd, had)
             .and_then(|open| crate::codex_profile::definition(&cwd, &roots, open))
-            .map(|definition| crate::codex_profile::resume_config(&definition))
-            .ok_or(NO_SANDBOX_ANSWER)
+            .ok_or(NO_SANDBOX_ANSWER)?;
+        match profile.check(&Default::default(), &cwd) {
+            Kept::Yes => Ok(crate::codex_profile::resume_config(&profile)),
+            Kept::Unknown => Err(NO_SANDBOX_ANSWER),
+            Kept::No(_) => Err(OPEN_SOCKETS),
+        }
     })
     .await
     .unwrap_or(Err(NO_SANDBOX_ANSWER))

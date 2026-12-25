@@ -60,17 +60,12 @@ fn sandbox_argv(sandbox: &str, approval: &str, roots: Vec<String>) -> Vec<String
 pub(crate) const VERDICT_OPEN: &str = "open";
 
 fn profile_argv(profile: &crate::codex_profile::Profile) -> Vec<String> {
-    [
-        "codex",
-        "sandbox",
-        "-P",
-        &profile.name,
-        "-c",
-        &crate::codex_profile::definition_token(profile),
-        "--",
-    ]
-    .map(str::to_string)
-    .to_vec()
+    let head = ["codex", "sandbox", "-P", &profile.name].map(str::to_string);
+    let end = std::iter::once("--".to_string());
+    head.into_iter()
+        .chain(profile.settings())
+        .chain(end)
+        .collect()
 }
 
 /// Try two writes the profile refuses: opening the shared git config, with

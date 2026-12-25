@@ -195,8 +195,10 @@ pub(crate) fn reboot_backstop(home: &AgentsHome) {
     if rows.is_empty() {
         return;
     }
-    if std::os::unix::net::UnixStream::connect(home.supervisor_sock()).is_ok() {
-        return;
+    // A refusal by the system says nothing about the daemon.
+    match std::os::unix::net::UnixStream::connect(home.supervisor_sock()) {
+        Err(error) if error.kind() != std::io::ErrorKind::PermissionDenied => {}
+        _ => return,
     }
     let Ok(exe) = std::env::current_exe() else {
         return;
