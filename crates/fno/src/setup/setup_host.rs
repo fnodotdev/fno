@@ -13,7 +13,7 @@
 //! offers setup.
 
 use std::fs;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -91,7 +91,7 @@ pub trait Host: Prompter + ApplyHost {
     /// Where a check reports, from inside the walk.
     fn checks(&self) -> Box<dyn Fn(Check<'_>)>;
     fn wiring(&mut self) -> WireOut;
-    /// One line about the writes, such as where the backup is.
+    /// One line of the wiring's progress.
     fn line(&mut self, text: &str);
     /// The person cancelled by skipping the whole of setup.
     fn skip_asked(&self) -> bool;
@@ -302,22 +302,28 @@ fn left_unfinished(path: &Path) -> bool {
 
 impl LockGuard {
     fn take(path: PathBuf) -> Result<LockGuard, LockFault> {
-        if let Some(pid) = lock_holder(&path) {
-            return Err(LockFault::Busy(pid));
+        // The pid is in the file before the file has its name, and a link
+        // never replaces: of two runs that start together, one gets the lock.
+        let mine = path.with_extension(std::process::id().to_string());
+        let linked = fs::write(&mine, format!("{}\n", std::process::id())).and_then(|()| {
+            fs::hard_link(&mine, &path).or_else(|e| {
+                if e.kind() != io::ErrorKind::AlreadyExists || lock_holder(&path).is_some() {
+                    return Err(e);
+                }
+                // The run that wrote this lock is dead.
+                fs::remove_file(&path)?;
+                fs::hard_link(&mine, &path)
+            })
+        });
+        // Best-effort: a leftover names no lock.
+        fs::remove_file(&mine).ok();
+        match linked {
+            Ok(()) => Ok(LockGuard { path }),
+            Err(e) => Err(match lock_holder(&path) {
+                Some(pid) => LockFault::Busy(pid),
+                None => LockFault::Io(e),
+            }),
         }
-        if let Err(e) = fs::remove_file(&path) {
-            if e.kind() != io::ErrorKind::NotFound {
-                return Err(LockFault::Io(e));
-            }
-        }
-        // `create_new`: of two runs that start together, one gets the lock.
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .and_then(|mut file| writeln!(file, "{}", std::process::id()))
-            .map_err(LockFault::Io)?;
-        Ok(LockGuard { path })
     }
 }
 
@@ -602,8 +608,14 @@ fn wire_found<H: Host>(host: &mut H, fno: &Path) -> Vec<Landed> {
         }
         child.wait()
     });
-    if let Err(e) = ended {
-        let message = format!("Wiring did not run: {e}.");
+    // Each CLI's own failure is a line above; the command itself exits 0.
+    let fault = match ended {
+        Ok(status) if status.success() => None,
+        Ok(status) => Some(status.to_string()),
+        Err(e) => Some(e.to_string()),
+    };
+    if let Some(why) = fault {
+        let message = format!("Wiring did not finish: {why}.");
         let fix = "Run fno config setup auto-wire".to_string();
         eprintln!("{message} {fix}.");
         land(&mut *host, Landed::NeedsYou { message, fix });
@@ -619,9 +631,15 @@ fn write_rows<H: Host>(
     rows: &[setup_run::Proposal],
 ) -> Applied {
     match setup_profile::backup(&crate::config_defaults::global_config_path()) {
-        Ok(Some(path)) => host.line(&format!("Backed up your config to {}.", path.display())),
+        Ok(Some(path)) => host.note(
+            "backup",
+            &format!("Backed up your config to {}.", path.display()),
+        ),
         Ok(None) => {}
-        Err(e) => host.line(&format!("Backup failed: {e}. Setup goes on without it.")),
+        Err(e) => host.note(
+            "backup",
+            &format!("Backup failed: {e}. Setup goes on without it."),
+        ),
     }
     setup_run::apply_wizard_pending(&run.fno, run.root.as_deref(), rid, rows, host)
 }

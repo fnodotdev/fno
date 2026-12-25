@@ -2890,13 +2890,17 @@ impl Landed {
     }
 }
 
-/// What one auto-wire line reports, or `None` for a progress line.
+/// What one auto-wire line changed, or `None` for a progress line and for a
+/// CLI that was wired already.
 pub(crate) fn wire_landed(line: &str) -> Option<Landed> {
     let mut rep = Report::default();
     fold_wire_line(line, &mut rep);
     match rep.rows.first() {
         Some(row) => Some(Landed::blocked(row)),
-        None => (!rep.done.is_empty()).then(|| Landed::Done(line.trim().to_string())),
+        // `restart_needed` marks a fresh install.
+        None => rep
+            .restart_needed
+            .then(|| Landed::Done(line.trim().to_string())),
     }
 }
 
@@ -3034,7 +3038,8 @@ pub(crate) fn apply_wizard_pending(
         append_setup_event("setup_step", data);
         let blocked = rep.rows.get(rows_len..).unwrap_or_default();
         let mut ended: Vec<Landed> = blocked.iter().map(Landed::blocked).collect();
-        if ended.is_empty() {
+        // A step that only skipped changed nothing.
+        if ended.is_empty() && rep.done.len() > done_len {
             ended.push(Landed::Done(crate::wizard::row_line(p)));
         }
         ended.iter().for_each(|row| host.landed(row));

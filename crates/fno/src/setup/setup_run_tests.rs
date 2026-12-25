@@ -280,6 +280,10 @@ fn the_report_shape_and_wire_fold_hold() {
         !rep.restart_needed,
         "an already-installed line changed nothing"
     );
+    // The app lists what setup changed, so the same line is no row there.
+    assert_eq!(wire_landed("  Codex CLI: already installed"), None);
+    let fresh = Landed::Done("Claude Code: installed".into());
+    assert_eq!(wire_landed("  Claude Code: installed"), Some(fresh));
     // The dry-run envelope: seven keys, the first red row's fix as the
     // next action, the fallback when nothing blocks, and `services`
     // lifted out of detection (absent here, so null).
