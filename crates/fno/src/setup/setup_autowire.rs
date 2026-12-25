@@ -233,19 +233,49 @@ pub fn claude_wire(home: &Path, want: &str, run: Run) -> Outcome {
             };
         }
     }
-    // Preferred path: marketplace add + plugin install. An old `claude`
-    // lacks the `plugin` subcommand entirely; route to skills-dir.
-    if run(&["claude", "plugin", "--help"]).is_ok()
-        && run(&["claude", "plugin", "marketplace", "add", MARKETPLACE]).is_ok()
-        && run(&["claude", "plugin", "install", "fno@fno"]).is_ok()
-    {
-        return Outcome::Installed(String::new());
+    // Preferred path: marketplace add + plugin install, each retried once on
+    // a transient failure. An old `claude` lacks the `plugin` subcommand
+    // entirely; route straight to skills-dir, with nothing to retry or report.
+    if run(&["claude", "plugin", "--help"]).is_ok() {
+        let preferred = retry_once(
+            &["claude", "plugin", "marketplace", "add", MARKETPLACE],
+            run,
+        )
+        .and_then(|()| retry_once(&["claude", "plugin", "install", "fno@fno"], run));
+        return match preferred {
+            Ok(()) => Outcome::Installed(String::new()),
+            Err(e) => skills_dir_fallback(&dest, run, Some(e)),
+        };
     }
+    skills_dir_fallback(&dest, run, None)
+}
+
+/// Run `argv` once more after a failure. The second attempt's `Err` is what
+/// callers see: it already carries the command and its exit detail, from
+/// `run`'s own error shape.
+fn retry_once(argv: &[&str], run: Run) -> Result<(), String> {
+    if run(argv).is_ok() {
+        return Ok(());
+    }
+    run(argv).map(|_| ())
+}
+
+/// The command a person runs once their network or the marketplace is
+/// healthy again, to move off the skills-dir fallback onto the updating path.
+const CLAUDE_INSTALL_FIX: &str =
+    "claude plugin marketplace add fnodotdev/fno && claude plugin install fno@fno";
+
+/// The resilience leg: an old `claude` with no `plugin` subcommand, or a
+/// marketplace add / plugin install that still failed after its retry.
+/// `preferred_failure`, when given, names what failed, so the clone's
+/// "Installed" note stays honest about the degraded path instead of
+/// reading as a clean install.
+fn skills_dir_fallback(dest: &Path, run: Run, preferred_failure: Option<String>) -> Outcome {
     // A prior clone that failed leaves a non-empty dest without a valid
     // plugin.json; git clone refuses to write into it. Clear it so a re-run
     // recovers.
     if dest.exists() {
-        let _ = std::fs::remove_dir_all(&dest);
+        let _ = std::fs::remove_dir_all(dest);
     }
     match run(&[
         "git",
@@ -255,7 +285,12 @@ pub fn claude_wire(home: &Path, want: &str, run: Run) -> Outcome {
         REPO_URL,
         &dest.display().to_string(),
     ]) {
-        Ok(_) => Outcome::Installed("skills-dir; no `claude plugin update`".into()),
+        Ok(_) => Outcome::Installed(match preferred_failure {
+            Some(fail) => format!(
+                "skills-dir; no `claude plugin update`; {fail}; finish it yourself: `{CLAUDE_INSTALL_FIX}`"
+            ),
+            None => "skills-dir; no `claude plugin update`".into(),
+        }),
         Err(e) => Outcome::Failed(e),
     }
 }
