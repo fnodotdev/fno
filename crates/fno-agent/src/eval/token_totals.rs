@@ -386,7 +386,10 @@ mod tests {
         let roots = [projects, account];
         let found = || {
             let mut found = claude_files(&roots);
-            found.push(written(dir.path().join("codex/rollout-1.jsonl"), &codex));
+            found.push(Found {
+                harness: "codex",
+                ..written(dir.path().join("codex/rollout-1.jsonl"), &codex)
+            });
             found
         };
         let store = dir.path().join("intel/token-totals.json");
