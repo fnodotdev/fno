@@ -259,7 +259,7 @@ pub fn list_worktrees(repo_root: &Path) -> Vec<ListRow> {
         let under = is_under(&p, &base)
             || is_under(&p, &legacy)
             || pre_fold.as_deref().is_some_and(|b| is_under(&p, b));
-        if !under {
+        if !under || crate::paths_cli::is_job_worktree(&p) {
             continue;
         }
         let name = p

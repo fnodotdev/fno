@@ -224,6 +224,8 @@ fn no_place_the_resolver_knows_is_writable_but_the_workers_own_worktree() {
                         "{config}{harness:?} {other}"
                     );
                 }
+                let job = crate::paths_cli::job_worktrees(&repo).join("job/src/a.rs");
+                assert_eq!(access(&profile, job.to_str().unwrap()), "read");
                 for state in [&root.join("state"), second] {
                     for base in ["spaces/worktrees", "worktrees"] {
                         let other = state.join(base).join("b/w/.git");

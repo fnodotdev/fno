@@ -520,7 +520,7 @@ fn list_trees(root: &Path, warnings: &mut Vec<String>) -> Option<RepoTrees> {
     let main = main_worktree(&rows.first()?.1);
     let mut trees = Vec::new();
     for (branch, path) in rows {
-        if norm(&path) == main {
+        if norm(&path) == main || crate::paths_cli::is_job_worktree(Path::new(&path)) {
             continue;
         }
         if Path::new(&path).is_dir() {

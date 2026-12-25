@@ -158,7 +158,9 @@ A locked worktree refuses `git worktree remove`, even with `--force`. Git locks 
 
 A daemon cleanup pass has a time limit, and one repository can hold hundreds of worktrees. The pass judges them in name order and stops before the limit. It stores the last path it judged. The next pass starts after that path, so no tree waits forever. The backlog is read once for the whole list. That answer is only advice: the archive script asks again before it removes a tree.
 
-Close probes run in a throwaway checkout named `fno-probe-root-<pid>-<time>`. If its process dies, the checkout stays, or only a locked entry with no folder. The next close probe in that repository removes it, once the process is gone and the entry is over five minutes old. An apply pass of the worktree cleanup removes what no probe came back for. It checks the exact name, the temp folder, the dead process and an age over one hour.
+fno's own jobs make short checkouts in one folder, `<worktrees base>/fno-short`. Close probes, the PRs that the daemon opens, the eval proposals, the frame renders and the two slots of the eval gate use it. The job that makes a checkout removes it. No worktree sweep takes one, counts it as stranded work or cleans its build output.
+
+A job that dies can leave its checkout, or only a locked entry with no folder. An apply pass of the worktree cleanup removes those. A close probe names its checkout `fno-probe-root-<pid>-<time>`. The next close probe in that repository removes a leftover, once the process is gone and the entry is over five minutes old. The cleanup pass waits one hour and also looks in the temp folder, where older releases put them. The other names hold no process id, so the cleanup pass waits one day. The slots of the eval gate stay.
 
 Every removal emits one `worktree_removed` event row (path, caller, claim read, reason). The row mirrors to the machine-global journal. Before this emission landed no removal path recorded anything, so a lost tree left no attributable evidence.
 

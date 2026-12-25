@@ -1455,7 +1455,8 @@ pub(crate) use crate::org_board::prs::branch_node_ids;
 
 /// Every worktree of this checkout's repo, as (branch, path) pairs parsed
 /// from `git worktree list --porcelain`. Detached worktrees carry no `branch`
-/// line and are skipped: the drive loop keys strictly on the PR's head ref.
+/// line and are skipped: the drive loop keys strictly on the PR's head ref. So
+/// are the checkouts of fno's own jobs.
 /// `None` when git gives no answer.
 pub(crate) fn worktrees_by_branch(
     git_bin: &str,
@@ -1480,6 +1481,7 @@ pub(crate) fn worktrees_by_branch(
             }
         }
     }
+    list.retain(|(_, tree)| !crate::paths_cli::is_job_worktree(tree));
     Some(list)
 }
 

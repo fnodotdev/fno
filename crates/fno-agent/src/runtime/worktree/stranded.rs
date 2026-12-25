@@ -255,7 +255,8 @@ pub fn sweep(repo: &Path) -> Option<Vec<Row>> {
         _ if fno_proto::git::has_repository(repo) => return None,
         _ => String::new(),
     };
-    let worktrees = super::parse_porcelain_rows(&listing);
+    let mut worktrees = super::parse_porcelain_rows(&listing);
+    worktrees.retain(|(_, path)| !crate::paths_cli::is_job_worktree(Path::new(path)));
     // The layout table's anchor, not a bare <state>/graph.db: a migrated
     // install keeps the store at <state>/db/graph.db, and a strict read of
     // the legacy spelling would fail the leg on every normal installation

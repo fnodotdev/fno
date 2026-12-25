@@ -309,6 +309,7 @@ impl World {
             fno_bin: "fno",
             repo: self.dir.path(),
             state_dir: state_dir(&self.history()),
+            slots: state_dir(&self.history()),
             graph: None,
         };
         let room_v = self.room;
@@ -1049,6 +1050,7 @@ fn a_second_grader_holding_a_stale_state_never_reposts_a_settled_run() {
         fno_bin: "fno",
         repo: w.dir.path(),
         state_dir: dir_of(&w),
+        slots: dir_of(&w),
         graph: None,
     };
     let slug = "o/r";

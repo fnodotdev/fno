@@ -464,10 +464,6 @@ fn done_node_rows() {
     assert_eq!(v.reason, "unmerged");
 
     assert!(machine_checkout(&crate::paths::last_green_dir()));
-    let history = crate::evals::history_path();
-    let gate = history.parent().unwrap().join("evals-gate");
-    assert!(machine_checkout(&gate.join("ref-main")));
-    assert!(!machine_checkout(&gate.join("other")));
     assert!(!machine_checkout(&wt));
 
     use crate::agents_config::{worktree_prune_done, WorktreePruneDone};
