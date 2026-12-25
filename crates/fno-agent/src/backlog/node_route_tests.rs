@@ -298,6 +298,9 @@ fn an_assistant_only_mention_with_no_launch_node_resolves_nothing() {
 
 // AC-HP: with no launch-prompt node, a real user turn (typed text or peer
 // mail) is real information, not a stray mention - it stands in by itself.
+// Delivered mail can ride a shape TranscriptFirst's own "user"-type scan
+// never reads (here, codex's `response_item`), so the launch prompt truly
+// names nothing and only TranscriptLast answers.
 #[test]
 fn a_real_user_turn_alone_stands_in_for_no_launch_node() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -305,7 +308,7 @@ fn a_real_user_turn_alone_stands_in_for_no_launch_node() {
         dir.path(),
         &[
             r#"{"type":"user","message":{"content":"smoke test, read-only"}}"#,
-            r#"{"type":"user","message":{"content":[{"type":"text","text":"mailed over: pick up x-2d51"}]}}"#,
+            r#"{"type":"response_item","payload":{"role":"user","content":[{"text":"mailed over: pick up x-2d51"}]}}"#,
         ],
     );
     let g = graph(&[("x-2d51", "ready")]);
