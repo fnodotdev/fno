@@ -67,16 +67,34 @@ Use `ratatui-image` (11.1.0, MIT) with default features off. It encodes the kitt
 A frame cell holds one `char` (`Cell` in `crates/fno/src/mux/proto.rs`). Kitty needs a placeholder char plus combining marks in every cell. iTerm2 and sixel put kilobytes of escape bytes in one cell. None of that fits, so those three draw as a second layer. `crates/fno/src/ui/client/image_layer.rs` owns it:
 
 1. `image_layer::render` draws the `ratatui-image` widget into a scratch `Buffer` the size of the body rect. For kitty, iTerm2 and sixel it turns that buffer into terminal bytes positioned at the rect. The viewer caches the result per rect, so a frame at the same size never encodes again.
-2. The viewer fills its rect with `HOLE` cells (a Unicode noncharacter) and stages one placement for the frame.
-3. `Compositor::draw_to` (`crates/fno/src/ui/client/compositor.rs`) does its row diff. A row that crosses an intact rect jumps the cursor past it, so text never overwrites the image. A `HOLE` cell prints as a space and never reaches the terminal.
-4. After the rows, the compositor blanks the rect and writes the bytes. It writes them once, and again only after a full redraw or a new placement.
-5. When the viewer closes, or a later layer paints over any cell of the rect, the image retires. Every row it covered redraws, even rows whose cells did not change. Kitty also gets a delete (`a=d,d=A`), because the mux client places no other images.
+2. A painter (the viewer, the question page or a pane thumbnail) fills its rect with `HOLE` cells (a Unicode noncharacter) and stages a placement. Every compose clears the staged list first, so a frame carries only what it painted.
+3. `Compositor::draw_to` (`crates/fno/src/ui/client/compositor.rs`) does its row diff. A row that crosses an intact rect jumps the cursor past it, so text never overwrites an image. A `HOLE` cell prints as a space and never reaches the terminal.
+4. After the rows, the compositor blanks each new rect and writes its bytes. It writes each image once, and again only after a full redraw or when that image changes.
+5. When a painter stops staging an image, or a later layer paints over any cell of its rect, that image alone retires. Every row it covered redraws, even rows whose cells did not change. Kitty also gets a delete by the image's own id (`a=d,d=I,i=<id>`), so the other images stay and are not sent again. An id the bytes do not show falls back to deleting every image (`d=A`) and re-sending the rest.
 
 Half-blocks are plain `▀` cells with a foreground and a background color. They blit into the frame through `ratatui_blit` and need no layer, so the snapshot renderer shows them too.
 
 The client picks the protocol once, in `stdin_reader::spawn`, before the reader thread owns stdin. The crate's query reads the terminal's reply from stdin. After that point the reply goes to a pane. The query keeps the crate's 2 s bound. It ends on a status reply every terminal sends, so the bound costs nothing on a terminal that answers. On a timeout the crate's query thread stays blocked on stdin, then restores cooked mode, so a short bound is unsafe. With no reply, the crate falls back to env hints for iTerm2 and WezTerm, then half-blocks. `FNO_MUX_IMAGE_PROTOCOL` forces a protocol. With no tty, the client uses half-blocks and sends no query.
 
 The viewer reads PNG, JPEG, GIF and WebP by their first bytes, off the UI loop. It refuses a file over 32 MiB and an image over 8192 px on a side. It keeps a copy at most 2048 px on its long edge, so encode cost stays bounded. A GIF shows its first frame.
+
+### Thumbnails in panes
+
+An image a pane names shows as a thumbnail beside its reference. The server finds the references, because only it holds the pane cwd, the session and the OSC 8 target. The client places and paints them, because only it knows the terminal's protocol, cell size and what covers a cell.
+
+1. `crates/fno/src/mux/server/image_spots.rs` scans each frame for rows that hold `[Image` or an image extension. Rows with none cost no lookup. A changed set of reference rows (with the two rows either side) is looked up off the core loop through the click's own resolver, `image_refs`, one lookup per pane at a time. Each verified reference rides the frame as `Frame.images` (v143): its first and last cell, the file's pixel size, the local path and a content key from path, size and mtime. At most 8 ride one frame, and no image bytes ever do.
+2. Paths name this machine, so every reader that sends a frame elsewhere clears the field: `redact_frame` (shares), the web `forward` and the mux link reader. A remote portal's pane gets no spots, because its paths name another machine. Images stay on this machine until D3588 is answered.
+3. `crates/fno/src/ui/client/pane_images.rs` draws a pane's thumbnails once its cells hold still for 300 ms. Text, a selection or the cursor moving retires them at once. Each looks below its reference, then to its right, within 12 rows, for a rect of blank default-background cells: at most 32x10 cells, at least 12x4, keeping the image's aspect. It never covers text, the cursor, a selection or another thumbnail. Decode and encode run on two threads at most, cached by content key and rect, 64 MiB in all.
+4. With no rect free (D3586 a), a size chip such as `[image 1280x800]` or `[1280x800]` follows the reference in blank cells, else the reference is underlined alone. A hover on the reference previews the image over the text, and a click opens the viewer.
+5. A click on a thumbnail or a chip goes to the server as a click on its reference's cell, so it opens through the same checks, and the pane's app sees no press or release. A drag that starts on a thumbnail is dropped.
+
+| Client terminal | What the pane shows |
+|---|---|
+| kitty, iTerm2 or sixel | real pixels |
+| no image protocol, color | half-block cells |
+| no image protocol, `NO_COLOR` set | the size chip, never half-blocks |
+| no free rect, any terminal | the size chip or the underline, and a preview on hover |
+| web, share, ssh observer, remote portal | text only |
 
 ## 4. PDF
 
@@ -114,5 +132,6 @@ Both keys live in the config schema that `fno config set` resolves against, `cra
 4. Images through `ratatui-image`, drawn as a layer after the cell frame (section 3). Shipped.
 5. PDF pages through `hayro` and the image path (section 4). Shipped.
 6. Markdown in the viewer through `md_lines` (section 5). Shipped.
+7. Thumbnails in panes for every image reference the resolver opens (section 3, Thumbnails in panes). This PR. Program-emitted images (kitty, iTerm2 and sixel bytes a pane program writes) are the next slice and do not draw yet.
 
 Each slice is one PR. Every slice that paints puts before and after screenshots, dark and light, in the internal `fno/mux` folder and links them in the PR body.
