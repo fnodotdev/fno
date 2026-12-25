@@ -57,7 +57,7 @@ The app never reads that version to judge compatibility. It reads the wire versi
 
 Both Macs must be on the same tailnet. On the Mac that runs the mux, run `fno config remote enable`, then `fno config remote pair`. Keep that terminal open.
 
-On the second Mac, open Connect a host from the globe in the footer. Paste the pairing link and press Enter. Compare the six-digit code with the first Mac, then answer `y` there. Once you answer `y`, the app saves the host. It stays saved if the gateway then refuses the connection, and the panel says `<host> is paired.` with the reason. Escape cancels pairing. A door link without a gateway path does not work here.
+On the second Mac, open Connect a host from the globe in the footer. Paste the pairing link and press Enter. Compare the six-digit code with the first Mac, then answer `y` there. Once you answer `y`, the app saves the host. If the gateway then refuses the connection, the host stays saved. The panel says `<host> is paired.` with the reason. Escape cancels pairing. A door link without a gateway path does not work here.
 
 Connect a host lists This Mac and your paired hosts. Select a paired host to watch its default mux session. You can also run `fno-app --remote <host>` or `fno-app --remote <host> --session <name>`. A plain launch restores the saved target. An explicit `--session <name>` without `--remote` opens this Mac.
 
