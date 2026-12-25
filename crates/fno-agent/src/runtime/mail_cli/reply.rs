@@ -528,9 +528,11 @@ fn directed_lane_reply(
         } else if to_kind == "session" {
             require_resolution = true;
         }
-    } else if crate::system_sender::is_known_system_arm(&target) {
+    } else if crate::system_sender::is_system_sender(&target) {
         // A scheduler arm (`fno/quiet-recovery`) has no session behind it, so
         // discovery can only mis-match it. The durable floor keeps the reply.
+        // `is_system_sender`'s permissive `fno/` shape, not the small
+        // `SYSTEM_ARMS` table: most real arms are never added to it.
         let asker = if target == crate::help_router::SENDER {
             str_field("body").and_then(|body| help_asker(&body))
         } else {
@@ -697,12 +699,12 @@ fn route_ladder(
             "Invalid value: retired sender handle '{target}' cannot be resolved uniquely"
         ));
     }
-    if !crate::mail_cli::send::resolve::has_a_registered_home(target) {
-        // No registry row, live or stale, and no daemon arm answers for this
-        // handle: flooring it would print success while nobody can ever
-        // drain it back (a name shaped like a system arm is refused outright
-        // as a `fno mail unread` cursor). Say so instead of inventing an
-        // address that reaches nobody.
+    if !crate::mail_cli::send::resolve::has_a_plausible_home(target) {
+        // No registry row, live or stale, and nothing shaped like a daemon
+        // arm answers for this handle: flooring it would print success
+        // while nobody can ever drain it back (a name shaped like a system
+        // arm is refused outright as a `fno mail unread` cursor). Say so
+        // instead of inventing an address that reaches nobody.
         eprintln!(
             "error: sender handle '{target}' holds no registry row and no daemon arm \
              answers for it; nobody received this reply."
