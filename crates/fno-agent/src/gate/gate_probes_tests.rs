@@ -686,6 +686,37 @@ fn a_check_of_one_pr_does_not_stop_the_check_of_the_next() {
     let (verdict, reason) = check(1, &first);
     assert_eq!(verdict, "ok", "{reason}");
     assert_eq!(ancestry_asked.take(), 1, "a moved base is a new question");
+    // A preview looks in its memory before it asks git about the two commits.
+    let cache = dir.path().join("cache");
+    std::fs::create_dir(&cache).unwrap();
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _cache =
+        crate::claims::EnvVarGuard::set("FNO_PR_STATUS_CACHE_DIR", cache.to_str().unwrap());
+    let script = std::fs::read(clone.join("scripts/ci/check-merge-result.sh")).unwrap();
+    let base = git("origin", &["rev-parse", "main"]);
+    let row = MergeMemo {
+        inputs: format!("{base} {second} {}", blake3::hash(&script).to_hex()),
+        verdict: "red".into(),
+        reason: "kept".into(),
+    };
+    let memo = cache.join("merge-result-2.json");
+    std::fs::write(&memo, serde_json::to_vec(&row).unwrap()).unwrap();
+    let preview = || {
+        let mut facts = facts(2);
+        facts.head_sha = second.clone();
+        merge_result_verdict(&clone, &facts, RefReads::Held, &run)
+    };
+    assert_eq!(preview(), ("red".to_string(), "kept".to_string()));
+    assert_eq!(ancestry_asked.take(), 0, "the memory answers first");
+    // The read that decides a merge does not use it.
+    let (verdict, reason) = check(2, &second);
+    assert_eq!(verdict, "ok", "{reason}");
+    assert_eq!(ancestry_asked.take(), 1);
+    std::fs::remove_file(&memo).unwrap();
+    let (verdict, reason) = preview();
+    assert_eq!(verdict, "ok", "{reason}");
     git("clone", &["pack-refs", "--all"]);
     let main = git("origin", &["rev-parse", "main"]);
     assert_eq!(rev(&clone, "origin/main", &|_, _| None), main);

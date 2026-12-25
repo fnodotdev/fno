@@ -73,6 +73,14 @@ fn run_slug_cmd(argv: &[&str], cwd: Option<&str>) -> (i32, String) {
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
+    let bound = Duration::from_secs(30);
+    if let ["gh", args @ ..] = argv {
+        let dir = Path::new(cwd.unwrap_or("."));
+        if let Some((true, out, _)) = crate::gate::gh_curl::get(dir, args, bound) {
+            return (0, out);
+        }
+    }
+
     // The fleet budget admits before the spawn: a refused gh slug read
     // returns rc 75 with no slug, the unread shape the caller already has.
     if let Some(_line) = crate::gh_budget::admit_spawn(std::ffi::OsStr::new(argv[0]), &argv[1..]) {
@@ -85,7 +93,7 @@ fn run_slug_cmd(argv: &[&str], cwd: Option<&str>) -> (i32, String) {
         Ok(child) => child,
         Err(_) => return (127, String::new()),
     };
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + bound;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
