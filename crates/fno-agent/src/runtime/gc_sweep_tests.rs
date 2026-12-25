@@ -322,8 +322,8 @@ fn expire_stale_reaps_cursor_locks_and_eval_project_dirs_in_one_pass() {
     let (unused, used) = (temps.join("unused"), temps.join("used"));
     std::fs::create_dir_all(unused.join("deep")).unwrap();
     std::fs::create_dir_all(&used).unwrap();
-    age_dir(&unused, 4);
-    age_dir(&used, 4);
+    age_dir(&unused, 8);
+    age_dir(&used, 8);
     crate::codex_profile::renew(&used).unwrap();
     let stray = legacy.join("stray.json");
     std::fs::write(&stray, b"not a transcript dir").unwrap();

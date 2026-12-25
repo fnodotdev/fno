@@ -4039,7 +4039,8 @@ fn reap_mtime_family(
 /// a pinned claude eval worker wrote. An aged dir is a transcript of a run
 /// that ended; a bare file at the root is not a transcript dir, so the
 /// family never touches one. Same window as the locks (`locks_retain_days`).
-/// The temp folders of bounded codex workers are whole dirs too.
+/// The temp folders of bounded codex workers are whole dirs too, and each turn
+/// that fno starts renews the one of its worker.
 fn reap_dirs_family(
     shared_root: &std::path::Path,
     dir: &std::path::Path,
@@ -4109,10 +4110,6 @@ fn reap_dirs_family(
 /// from a holder killed in that gap. Deliberately not a config leaf - the
 /// margin is five orders of magnitude and a knob would need six mirrors.
 const CLAIM_TMP_RETAIN_DAYS: u64 = 1;
-
-/// Each turn renews the temp folder of its worker, so this counts from the last
-/// one. macOS removes what nobody used for three days from its own.
-const WORKER_TEMP_RETAIN_DAYS: u64 = 3;
 
 /// Both temp shapes the claim writers mint: `.claim-tmp-*` from the exclusive
 /// create (claims.rs create_via_link, io.py atomic_create_exclusive) and
@@ -4532,7 +4529,7 @@ fn reap_state_files_with_roots(
     reap_dirs_family(
         &roots.agents_root,
         &crate::codex_profile::temp_folders(&roots.agents_root),
-        WORKER_TEMP_RETAIN_DAYS,
+        config.locks_retain_days,
         apply,
         &mut summary.worker_temps,
     );
