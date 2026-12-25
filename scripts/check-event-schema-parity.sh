@@ -580,6 +580,7 @@ dual_owner_kinds = {
     "cli_command",
     "skill_invoked",
     "pr_opened",
+    "review_refused",
     "node_done",
     # provider_rate_limited: the OTel receiver's rate-limit alert row
     # (eval/otel_ingest.rs) is the one emitter; schema.yaml carried the

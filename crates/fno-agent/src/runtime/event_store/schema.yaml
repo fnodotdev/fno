@@ -506,6 +506,20 @@ event_types:
           type: string
     consumers: [scripts/ci/preflight.sh, fno do pr, fno-agent verify-evidence]
 
+  - name: review_refused
+    retention: gate
+    description: "The harness's permission check refused a call that would have recorded a review. Written by the PermissionDenied hook, because the refused call never starts. While it stands, the emitter refuses a review_attestation from any other session on the branch and the merge door holds. A later pass from the refused session, or a user decision on review-refused:<repo>#<branch>, lifts it."
+    sources: [hook]
+    data:
+      required: [repo, branch, session_id]
+      properties:
+        repo: { type: string, description: "`host/owner/repo`, lower case, from the git remote." }
+        branch: { type: string, description: "The branch the record was for, as `fno do review read --print-branch` names it." }
+        head_sha: { type: string, description: "The checkout's HEAD at the refusal. Empty when git gave no answer." }
+        session_id: { type: string, description: "The harness session whose call was refused." }
+        node: { type: string, description: "The node the branch names. Empty when it names none." }
+    consumers: [fno doctor event emit, fno do pr merge, fno do pr create]
+
   - name: review_attestation
     retention: gate
     description: "A local reviewer (code-review | peer | declare) completed a head-pinned review pass. loop-check reads this as gate evidence for a config.review.reviewers entry: the entry is satisfied when reviewer matches, verdict == pass, and `review_freshness(head_sha, current HEAD)` is not Stale (/). That last clause used to be a bare `head_sha == current HEAD`, which made addressing a review destroy the proof the review happened - a mandatory pre-merge rebase cost a full re-review even though it changed no code. Freshness is now decided from the PR's own code-diff identity, so a pass carries across a rebase or a documentation-only advance and dies on any real code change. Head-pinning is still mandatory and the fail-closed direction is unchanged: an absent head_sha, an unresolvable commit, or any git failure is Stale. An unused-import removal is a `.py` change and still costs a re-review; no classifier here parses Python. NOTE what this event does and does not prove: the review verb emits nothing itself, and this event is written by a script that records the reviewer name and verdict it was PASSED. It proves a commit was pinned, never that a review happened."

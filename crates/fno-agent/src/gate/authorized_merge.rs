@@ -640,6 +640,11 @@ pub trait Probes {
     fn pr_hold(&self, _cwd: &Path, _facts: &PrFacts) -> ProbeOutcome {
         ProbeOutcome::Clear
     }
+    /// A review record that a permission check refused, and nobody lifted.
+    /// Default `Clear` keeps an impl that does not read the log inert.
+    fn review_refused(&self, _cwd: &Path, _facts: &PrFacts) -> ProbeOutcome {
+        ProbeOutcome::Clear
+    }
     /// The merge freeze: an off-pin PR holds until the user lifts the pin.
     /// Default `Clear` keeps an impl that does not read the record inert.
     fn merge_freeze(&self, _cwd: &Path, _facts: &PrFacts) -> ProbeOutcome {
@@ -1420,6 +1425,13 @@ pub(crate) fn preview_walk_with<P: Probes>(
     if let Some(reason) = probes.pr_hold(cwd, facts).fail_closed() {
         blockers.push(Blocker::held("pr_hold", reason));
     }
+    match probes.review_refused(cwd, facts) {
+        ProbeOutcome::Refused(reason) => blockers.push(Blocker::held("review_refused", reason)),
+        ProbeOutcome::Inconclusive(reason) => {
+            blockers.push(Blocker::unknown("review_refused_unreadable", reason))
+        }
+        ProbeOutcome::Clear => {}
+    }
     if let Some(reason) = probes.blocked_by(cwd, facts).fail_closed() {
         blockers.push(Blocker::held("blocked_by", reason));
     }
@@ -1900,6 +1912,7 @@ fn authority_hold<P: Probes>(probes: &P, cwd: &Path, facts: &PrFacts) -> Option<
     };
     dispatch_hold
         .or_else(|| probes.pr_hold(cwd, facts).fail_closed())
+        .or_else(|| probes.review_refused(cwd, facts).fail_closed())
         .or_else(|| probes.blocked_by(cwd, facts).fail_closed())
         .or_else(|| probes.merge_freeze(cwd, facts).fail_closed())
         .or_else(|| probes.rules(cwd, facts).fail_closed())
@@ -2596,6 +2609,11 @@ impl Probes for RealProbes {
     fn pr_hold(&self, cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
         let _step = step_timer::step("pr_hold");
         crate::pr_admission::pr_hold(cwd, facts)
+    }
+
+    fn review_refused(&self, cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
+        let _step = step_timer::step("review_refused");
+        crate::review_refusal::probe(cwd, facts)
     }
 
     fn blocked_by(&self, cwd: &Path, facts: &PrFacts) -> ProbeOutcome {

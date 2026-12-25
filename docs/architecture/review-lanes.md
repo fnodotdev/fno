@@ -537,6 +537,22 @@ This records WHOSE process rendered a verdict; the role-routing note in
 and states the claim this makes measurable: keep the reviewer off the authoring
 worker; a role table cannot enforce it.
 
+## A refused review record
+
+The harness can refuse the call that records a review. The refused call never starts, so the emitter reports nothing. The `PermissionDenied` hook (`hooks/review-refused.sh`) writes a `review_refused` row for the repo and branch. The node gets a note and an open PR gets one comment. A PR opened later carries the same line in its body.
+
+While the refusal stands:
+
+- The emitter refuses a record from any other session, a fail included. A successor after a handover is another session. A retraction of an earlier pass stays open to every session.
+- The refused session can record a fail. It can record a pass only after it ran `fno do review read` again at that head. The same call sent again is refused.
+- The merge door holds with `review_refused`. If the review rounds are used up, it still holds. A pass recorded at the head before the refusal clears it. CI keeps running.
+
+Two things lift it: a later pass from the refused session, or the user's answer. For the answer, the lead files a question with `fno inbox outstanding ask` and the subject `review-refused:<repo>#<branch>`. The user answers it on the board, or in chat and a session closes it with `--authority chat_attested --quote`. An answer that starts with `Allow` lifts the refusal. A lead's own answer does not, and neither does one from a phone. If the log cannot be read, the emitter and the merge door both refuse.
+
+A refusal lives in the log of one machine. A merge from another machine sees only the PR comment.
+
+Two refusals leave no row. If a person rejects the prompt, Claude Code sends no event. Other harnesses have no such event wired. An event without a verdict, because the checker was unavailable, is no refusal.
+
 ## The in-flight review hold
 
 The review-hold claim records a running review. A hold that names the PR head holds the merge, and `ready` reads false. A hold on an older head, worktree edits and read failures are warning evidence. A running review does not disarm a queue that is already armed. Review coverage describes verdicts already recorded for a head.

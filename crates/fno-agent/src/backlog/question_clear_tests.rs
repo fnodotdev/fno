@@ -314,6 +314,20 @@ fn a_lane_that_may_not_grant_lands_no_answer_at_a_gate_subject() {
             assert_eq!(row.pointer("/data/subject"), Some(&json!(lands)), "{row}");
         }
     }
+    // A refused review record is the user's to allow, on the board or in chat.
+    let refused = "review-refused:github.com/o/r#b";
+    let question = ask("q-node", "Allow the record?", Some(refused), Some("x-ab12"));
+    let role = json!({"authority_source": "role"});
+    for (claims, lands) in [
+        (&board, refused),
+        (&chat, refused),
+        (&phone, "x-ab12"),
+        (&role, "x-ab12"),
+    ] {
+        req.provenance = claims.clone();
+        let row = make_decision(&req, "q-node", &question, "Allow the record").unwrap();
+        assert_eq!(row.pointer("/data/subject"), Some(&json!(lands)), "{row}");
+    }
 }
 
 /// The board records its ruling, then the daemon replays the same answer.

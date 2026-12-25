@@ -25,6 +25,7 @@ struct Fake {
     dispatch_hold: Option<ProbeOutcome>,
     outside_pr: Option<ProbeOutcome>,
     pr_hold: Option<ProbeOutcome>,
+    review_refused: Option<ProbeOutcome>,
     merge_freeze: Option<ProbeOutcome>,
     rules: Option<ProbeOutcome>,
     /// Per-PR rules answer, so a test can hold one PR and clear the next.
@@ -308,6 +309,9 @@ impl Probes for Fake {
             .filter(|_| self.architect_finished.get())
             .or_else(|| self.pr_hold.clone())
             .unwrap_or(ProbeOutcome::Clear)
+    }
+    fn review_refused(&self, _cwd: &Path, _facts: &PrFacts) -> ProbeOutcome {
+        self.review_refused.clone().unwrap_or(ProbeOutcome::Clear)
     }
     fn merge_freeze(&self, _cwd: &Path, _facts: &PrFacts) -> ProbeOutcome {
         self.merge_freeze.clone().unwrap_or(ProbeOutcome::Clear)
@@ -1514,6 +1518,15 @@ fn merge_and_preview_name_the_same_first_blocker_for_every_gate() {
             Fake {
                 pr_hold: Some(ProbeOutcome::Refused(
                     "pr_hold: the owner holds PR #7 (d-1); release it to clear".to_string(),
+                )),
+                ..base()
+            },
+        ),
+        (
+            "review_refused",
+            Fake {
+                review_refused: Some(ProbeOutcome::Refused(
+                    "review_refused: a permission check refused a review record".to_string(),
                 )),
                 ..base()
             },
