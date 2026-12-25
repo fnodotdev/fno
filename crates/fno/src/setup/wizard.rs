@@ -36,7 +36,7 @@ impl Preset {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Preset::Aggressive => "aggressive",
             Preset::Balanced => "balanced",
@@ -315,8 +315,12 @@ impl State {
         }
     }
 
+    fn answer(&self, id: &str) -> Option<&Answer> {
+        self.answers.get(id)
+    }
+
     fn service_picked(&self, id: &str) -> bool {
-        matches!(self.answers.get("services"), Some(Answer::Picked(p)) if p.iter().any(|s| s == id))
+        matches!(self.answer("services"), Some(Answer::Picked(p)) if p.iter().any(|s| s == id))
     }
 
     /// Back is live until the review screen says yes to a write.
@@ -599,7 +603,7 @@ fn step_counts(state: &State) -> (usize, usize) {
 /// Whether the GitHub App exchange can still follow the questions: the
 /// person said yes, or has not reached that question yet.
 pub fn app_exchange_open(state: &State) -> bool {
-    match state.answers.get("github-app") {
+    match state.answer("github-app") {
         Some(Answer::Yes) => true,
         Some(_) => false,
         None => step_rows(state)
@@ -628,7 +632,7 @@ fn answer_text(state: &State, id: &str) -> Option<String> {
             words.join(", ")
         }
     };
-    let picked = |key: &str| match state.answers.get(key) {
+    let picked = |key: &str| match state.answer(key) {
         Some(Answer::Picked(picked)) => Some(picked.clone()),
         _ => None,
     };
@@ -665,13 +669,13 @@ fn answer_text(state: &State, id: &str) -> Option<String> {
             ))
         }
         "review-merge" => {
-            let merge = state.answers.get("merge")? == &Answer::Yes;
+            let merge = state.answer("merge")? == &Answer::Yes;
             let own = state.answers.contains_key("review");
             Some(format!("{}, {}", yes_no(own), yes_no(merge)))
         }
         "interview" => {
             let mut words = picked("interview-review")?;
-            if let Some(Answer::Text(lane)) = state.answers.get("interview-lane") {
+            if let Some(Answer::Text(lane)) = state.answer("interview-lane") {
                 if !lane.is_empty() {
                     words.insert(0, lane.clone());
                 }
@@ -680,8 +684,8 @@ fn answer_text(state: &State, id: &str) -> Option<String> {
         }
         "review" => state.writes_started.then(|| yes_no(true)),
         // The answer is the App id once the exchange stored it.
-        "github-app" => Some(yes_no(state.answers.get(id)? != &Answer::No)),
-        _ => Some(match state.answers.get(id)? {
+        "github-app" => Some(yes_no(state.answer(id)? != &Answer::No)),
+        _ => Some(match state.answer(id)? {
             Answer::Yes => yes_no(true),
             Answer::No => yes_no(false),
             Answer::Picked(words) => list(words.clone()),
@@ -1051,7 +1055,7 @@ fn screen_harnesses(
             }
         }
         let picked = Answer::Picked(passing.iter().map(|h| h.to_string()).collect());
-        if state.answers.get("harnesses") != Some(&picked) {
+        if state.answer("harnesses") != Some(&picked) {
             // Models and keys answer for the harnesses picked before.
             state.answers.remove("models");
             state.answers.remove("keys");

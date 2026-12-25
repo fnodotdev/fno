@@ -2,27 +2,13 @@
 //!
 //! A person at a terminal answers the pure flow in [crate::wizard] through
 //! raw-mode keys when stdin is a tty, and through plain numbered lines
-//! otherwise (a pane host piping stdin, for one). The host owns the real
-//! subprocesses, the harness and model probes, and applies the committed
-//! answers through the same lanes `fno config setup run` uses, so the two
-//! surfaces can never disagree about what a setup writes.
-//!
-//! Sidecar files live beside the model catalog state, all best-effort:
-//! `wizard-report.json` carries status, screens, checks and the redacted
-//! apply JSON, `wizard-answers.toml` carries the committed answers keyed by
-//! screen id, and `wizard-lock` carries the pid of the live run. A refusal
-//! at the flag line or the lock writes nothing; a refusal at the stdin gate
-//! writes `status: refused` and nothing else. A finished or skipped run
-//! also writes `wizard-done`, the machine-level marker the bare-`fno`
-//! first-run gate reads: a fresh install (or a cancelled wizard) leaves it
-//! unset, so the person's first bare `fno` runs the wizard once before the
-//! mux picker.
+//! otherwise (a pane host piping stdin, for one). This file reads the flags,
+//! prints, and asks; [crate::setup_host] owns the run itself. A refusal at
+//! the flag line or the lock writes nothing; a refusal at the stdin gate
+//! writes `status: refused` and nothing else.
 
 use std::ffi::OsString;
-use std::fs;
 use std::io::{self, IsTerminal, Write};
-use std::path::PathBuf;
-use std::time::Duration;
 
 use crossterm::cursor::MoveUp;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -31,14 +17,12 @@ use crossterm::style::{Attribute, Print, SetAttribute};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, size, Clear, ClearType};
 use serde_json::json;
 
-use crate::model_catalog;
-use crate::setup_autowire::HARNESS_LIST;
-use crate::setup_detect;
+pub use crate::setup_host::first_run_needed;
+use crate::setup_host::{self, Cancel, Check, End, Host, Run, Summary, Way, WireOut};
+use crate::setup_messaging::{Ask, TermAsk};
 use crate::setup_profile;
-use crate::setup_run;
-use crate::wizard::{
-    self, Answer, Conf, Found, Hidden, Next, Pick, Preset, Probe, Probes, Prompter, State, Ticks,
-};
+use crate::setup_run::{self, ApplyHost};
+use crate::wizard::{Conf, Hidden, Pick, Preset, Prompter, State, Ticks};
 
 const USAGE: &str = "Usage: fno do wizard [--preset aggressive|balanced|user-reviewed] [--join <profile>] [--json]
 Interactive onboarding: asks, probes one harness until one works, then applies through the same lanes as fno config setup run. Needs a terminal on stdin; an unattended machine uses fno config setup run --dry-run --json.";
@@ -46,107 +30,6 @@ Interactive onboarding: asks, probes one harness until one works, then applies t
 /// Below this many options a filter input is noise; a list that long earns
 /// the `/`-free always-on search line.
 const SEARCH_MIN: usize = 12;
-
-fn sidecar() -> PathBuf {
-    crate::state_layout::place(&model_catalog::state_dir(), "sidecar")
-}
-
-fn report_path() -> PathBuf {
-    sidecar().join("wizard-report.json")
-}
-
-fn answers_path() -> PathBuf {
-    sidecar().join("wizard-answers.toml")
-}
-
-fn lock_path() -> PathBuf {
-    sidecar().join("wizard-lock")
-}
-
-/// The first-run marker, inside the `sidecar/` folder the state-root
-/// inventory already owns: a finished or skipped wizard writes it, so the
-/// bare-`fno` gate fires once per machine, never on every launch.
-fn done_marker_in(state_dir: &std::path::Path) -> PathBuf {
-    crate::state_layout::place(state_dir, "sidecar").join("wizard-done")
-}
-
-fn done_marker_path() -> PathBuf {
-    done_marker_in(&model_catalog::state_dir())
-}
-
-/// True while the machine's wizard has never finished and the machine has
-/// never been set up: the bare-`fno` first-run gate runs the wizard once,
-/// then opens the mux. A machine that already carries config predates the
-/// wizard marker, so the gate stamps it and stands down. `pub`, not
-/// `pub(crate)`: the front door's bin target reads it across the crate
-/// boundary.
-pub fn first_run_needed() -> bool {
-    let state_dir = model_catalog::state_dir();
-    if !first_run_needed_in(&state_dir) {
-        return false;
-    }
-    if machine_configured_in(&state_dir) {
-        write_done_marker();
-        return false;
-    }
-    true
-}
-
-fn first_run_needed_in(state_dir: &std::path::Path) -> bool {
-    !done_marker_in(state_dir).exists()
-}
-
-/// A machine counts as set up when its global config sets any key, or an
-/// older setup run left its done marker or a joined profile behind.
-fn machine_configured_in(state_dir: &std::path::Path) -> bool {
-    let sidecar = crate::state_layout::place(state_dir, "sidecar");
-    if sidecar.join("setup-done").exists() || sidecar.join("setup-profile.toml").exists() {
-        return true;
-    }
-    fs::read_to_string(state_dir.join("config.toml"))
-        .map(|text| {
-            text.lines().any(|line| {
-                let line = line.trim();
-                !line.is_empty() && !line.starts_with('#')
-            })
-        })
-        .unwrap_or(false)
-}
-
-/// The live value of a dotted key in the global config, as the text the
-/// wizard's rows carry. `None` when the file, the key, or a scalar value
-/// is missing.
-fn global_config_value(key: &str) -> Option<String> {
-    let text = fs::read_to_string(crate::config_defaults::global_config_path()).ok()?;
-    let root = text.parse::<toml::Value>().ok()?;
-    let mut cur = &root;
-    for part in key.split('.') {
-        cur = cur.get(part)?;
-    }
-    match cur {
-        toml::Value::String(s) => Some(s.clone()),
-        toml::Value::Boolean(_) | toml::Value::Integer(_) | toml::Value::Float(_) => {
-            Some(cur.to_string())
-        }
-        _ => None,
-    }
-}
-
-/// Best-effort like every sidecar write: a marker that cannot land only
-/// means the gate offers the wizard again next launch, so an error prints
-/// and the wizard's success never depends on this write.
-pub(crate) fn write_done_marker() {
-    let path = done_marker_path();
-    if let Some(dir) = path.parent() {
-        if let Err(e) = fs::create_dir_all(dir) {
-            eprintln!("fno do wizard: cannot create {}: {e}", dir.display());
-            return;
-        }
-    }
-    if let Err(e) = fs::write(&path, setup_run::marker_line()) {
-        eprintln!("fno do wizard: cannot write {}: {e}", path.display());
-    }
-}
 
 fn parse_preset(word: &str) -> Option<Preset> {
     match word {
@@ -312,6 +195,65 @@ struct TermPrompter {
     json: bool,
     /// Set when the person chose to skip the whole wizard.
     skip: bool,
+    _guard: Option<RawGuard>,
+}
+
+impl ApplyHost for TermPrompter {
+    fn ask(&mut self) -> Box<dyn Ask + '_> {
+        Box::new(TermAsk::new())
+    }
+}
+
+impl Host for TermPrompter {
+    fn opened(&mut self) {
+        self._guard = Some(RawGuard::enable_if(self.raw));
+        flush_typeahead();
+    }
+
+    fn at(&mut self, state: &State) {
+        self.back_live = state.back_allowed();
+    }
+
+    fn checks(&self) -> Box<dyn Fn(Check<'_>)> {
+        let (raw, quiet) = (self.raw, self.json);
+        Box::new(move |check| {
+            if quiet {
+                return;
+            }
+            let line = match check {
+                Check::Started { harness, model } => {
+                    let with = model.map(|m| format!(" {m}")).unwrap_or_default();
+                    format!("Testing {harness}{with} ...")
+                }
+                Check::Passed { harness, ms } => format!("{harness} passed in {ms} ms."),
+                Check::Failed { harness, why } => format!("{harness} failed: {why}"),
+            };
+            term_line(raw, &line);
+        })
+    }
+
+    /// The installers print as they go, so the terminal leaves raw mode for
+    /// good here.
+    fn wiring(&mut self) -> WireOut {
+        self.cooked();
+        if self.json {
+            WireOut::Stderr
+        } else {
+            WireOut::Stdout
+        }
+    }
+
+    fn line(&mut self, text: &str) {
+        term_line(self.raw, text);
+    }
+
+    fn skip_asked(&self) -> bool {
+        self.skip
+    }
+
+    fn unread(&self) -> Option<String> {
+        READ_ERROR.get().cloned()
+    }
 }
 
 impl Prompter for TermPrompter {
@@ -380,6 +322,11 @@ impl Prompter for TermPrompter {
 }
 
 impl TermPrompter {
+    fn cooked(&mut self) {
+        self.raw = false;
+        self._guard = None;
+    }
+
     /// Line-mode echo: stdout normally, stderr in json mode so stdout
     /// carries one JSON value per the json-output contract.
     fn say(&self, text: &str) {
@@ -833,422 +780,12 @@ impl Drop for RawGuard {
     }
 }
 
-/// One wizard at a time per user: the pid file is both the lock and the
-/// recovery hint. Removed on every exit path, panics included; only a hard
-/// kill leaks it, and then the refusal names the remove command.
-struct LockGuard {
-    path: PathBuf,
-}
-
-impl LockGuard {
-    fn take(path: PathBuf) -> Result<LockGuard, ()> {
-        if let Ok(text) = fs::read_to_string(&path) {
-            eprintln!(
-                "Another setup run may be live (process {}). Setup stops here.",
-                text.trim()
-            );
-            eprintln!(
-                "If that run is gone, delete {} and start again.",
-                path.display()
-            );
-            return Err(());
-        }
-        if let Err(e) = fs::write(&path, format!("{}\n", std::process::id())) {
-            eprintln!(
-                "fno do wizard: cannot write the lock {}: {e}",
-                path.display()
-            );
-            return Err(());
-        }
-        Ok(LockGuard { path })
-    }
-}
-
-impl Drop for LockGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
-/// The one detection pass behind the flow's first screens: markers from the
-/// sidecar, the live band clause parsed by the same parser the run step
-/// uses, harness presence from `setup_detect`, and env names plus models
-/// from the bundled catalog. Read-only; a missing catalog just means empty
-/// screens, which the flow self-skips legally.
-fn real_detect() -> wizard::Detect {
-    let mut detect = wizard::Detect::fresh();
-    detect.markers_present =
-        setup_profile::profile_path().exists() || setup_profile::in_progress_flag().exists();
-    detect.auto_merge = global_config_value("auto_merge.enabled").and_then(|v| v.parse().ok());
-    detect.band = setup_detect::budget_clause().and_then(|c| setup_detect::parse_budget_clause(&c));
-    detect.harnesses = detect_harnesses();
-    let (keys, models) = catalog_keys_and_models();
-    detect.env_keys = keys;
-    detect.models = models;
-    detect
-}
-
-fn detect_harnesses() -> Vec<Found> {
-    let doc = setup_detect::detect(&setup_run::repo_root(), None);
-    let rows = doc
-        .get("harnesses")
-        .and_then(|h| h.as_array())
-        .cloned()
-        .unwrap_or_default();
-    found_harnesses(&rows)
-}
-
-/// The wizard's harness vec models found machines (`Found`'s contract), so
-/// the look screen's count, the checklist's default ticks and the harness
-/// gate's installed grace all read it as "found". Detection looks at every
-/// known harness; a row whose binary is not on PATH is left out here.
-fn found_harnesses(rows: &[serde_json::Value]) -> Vec<Found> {
-    let mut found = Vec::new();
-    for row in rows {
-        let on_path = row
-            .get("on_path")
-            .and_then(|p| p.as_bool())
-            .unwrap_or(false);
-        if !on_path {
-            continue;
-        }
-        let name = row.get("name").and_then(|n| n.as_str()).unwrap_or("");
-        if let Some(h) = HARNESS_LIST.iter().find(|h| h.name == name) {
-            found.push(Found {
-                name: h.name,
-                by: "on PATH",
-            });
-        }
-    }
-    found
-}
-
-fn catalog_keys_and_models() -> (Vec<(&'static str, &'static str)>, Vec<String>) {
-    let mut keys = Vec::new();
-    let mut models: Vec<String> = Vec::new();
-    let dir = model_catalog::state_dir();
-    let _ = model_catalog::refresh_if_stale(&dir);
-    let Ok(catalog) = model_catalog::load(&dir) else {
-        return (keys, models);
-    };
-    for (harness, provider) in [
-        ("claude", "anthropic"),
-        ("codex", "openai"),
-        ("gemini", "google"),
-    ] {
-        let Some(p) = catalog.get(provider) else {
-            continue;
-        };
-        if let Some(env0) = p.env.first() {
-            if std::env::var_os(env0).is_some() {
-                // State owns &'static strs; the env name outlives the run,
-                // so leak the one short string rather than rework the flow.
-                let leaked: &'static str = Box::leak(env0.clone().into_boxed_str());
-                keys.push((harness, leaked));
-            }
-        }
-        let mut ids = p.model_ids();
-        ids.truncate(8);
-        models.extend(ids);
-    }
-    let mut seen = std::collections::HashSet::new();
-    models.retain(|m| seen.insert(m.clone()));
-    (keys, models)
-}
-
-/// Real subprocess probes: one tiny prompt per harness or model through the
-/// same bounded runner detection uses, so a hung CLI can never hang the
-/// wizard past the killer's timeout.
-struct RealProbes {
-    exe: PathBuf,
-    raw: bool,
-    quiet: bool,
-}
-
-impl RealProbes {
-    fn spawn_probe(&mut self, harness: &str, model: Option<&str>) -> Probe {
-        let exe = self.exe.to_string_lossy().into_owned();
-        let mut argv: Vec<&str> = vec![
-            exe.as_str(),
-            "agent",
-            "spawn",
-            "-H",
-            harness,
-            "-p",
-            "-t",
-            "60",
-        ];
-        if let Some(m) = model {
-            argv.push("-m");
-            argv.push(m);
-        }
-        argv.push("Reply with the one word ok.");
-        if !self.quiet {
-            let with = model.map(|m| format!(" {m}")).unwrap_or_default();
-            term_line(self.raw, &format!("Testing {harness}{with} ..."));
-        }
-        let started = std::time::Instant::now();
-        match setup_detect::bounded_for(&argv, Duration::from_secs(60)) {
-            Ok(_) => {
-                let ms = started.elapsed().as_millis() as u64;
-                if !self.quiet {
-                    term_line(self.raw, &format!("{harness} passed in {ms} ms."));
-                }
-                Probe::Pass { ms }
-            }
-            Err(e) => {
-                let why = probe_reason(&e);
-                if !self.quiet {
-                    term_line(self.raw, &format!("{harness} failed: {why}"));
-                }
-                Probe::Fail(why)
-            }
-        }
-    }
-}
-
-impl Probes for RealProbes {
-    fn harness_check(&mut self, harness: &str) -> Probe {
-        self.spawn_probe(harness, None)
-    }
-
-    fn model_check(&mut self, harness: &str, model: &str) -> Probe {
-        self.spawn_probe(harness, Some(model))
-    }
-}
-
-/// Sorts the bounded runner's probe error into a class word
-/// plus its own error tail. Anything the keywords miss
-/// answers "unknown: <the harness's real complaint>"
-/// instead of a bare "unknown". Box::leak
-/// keeps Probe::Fail(&'static str) unchanged; probe_tail
-/// bounds the leak.
-fn probe_reason(message: &str) -> &'static str {
-    let class = if message.contains("timed out") {
-        "timeout"
-    } else {
-        let low = message.to_lowercase();
-        const AUTH: [&str; 6] = [
-            "unauthorized",
-            "login",
-            "auth",
-            "token",
-            "api key",
-            "apikey",
-        ];
-        if AUTH.iter().any(|k| low.contains(k)) {
-            "auth"
-        } else {
-            const MISSING: [&str; 6] = [
-                "not found",
-                "no such",
-                "not on path",
-                "enoent",
-                "not installed",
-                "command not found",
-            ];
-            if MISSING.iter().any(|k| low.contains(k)) {
-                "not_installed"
-            } else {
-                "unknown"
-            }
-        }
-    };
-    let tail = probe_tail(message);
-    Box::leak(format!("{class}: {tail}").into_boxed_str())
-}
-
-/// Collapses whitespace runs and keeps the last 180 chars,
-/// char-safe. The bounded runner's message carries the
-/// harness's own stderr, which has no length bound.
-fn probe_tail(text_in: &str) -> String {
-    let collapsed = text_in.split_whitespace().collect::<Vec<_>>().join(" ");
-    let count = collapsed.chars().count();
-    if count > 180 {
-        collapsed.chars().skip(count - 180).collect()
-    } else {
-        collapsed
-    }
-}
-
-fn screens_json(state: &State) -> serde_json::Value {
-    serde_json::Value::Array(
-        state
-            .screens
-            .iter()
-            .map(|(id, mark)| json!({ "id": id, "mark": mark }))
-            .collect(),
-    )
-}
-
-fn checks_json(state: &State) -> serde_json::Value {
-    serde_json::Value::Array(
-        state
-            .checks
-            .iter()
-            .map(|(harness, result, ms)| json!({ "harness": harness, "result": result, "ms": ms }))
-            .collect(),
-    )
-}
-
-fn toml_quote(value: &str) -> String {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
-/// The committed answers, keyed by screen id (the preset is a launch flag,
-/// not an answer). A BTreeMap iterates sorted, so the file is stable across
-/// identical runs and diffable.
-fn answers_toml(state: &State) -> String {
-    let mut out = String::new();
-    for (screen, answer) in &state.answers {
-        let key = toml_quote(screen);
-        match answer {
-            Answer::Yes => out.push_str(&format!("{key} = true\n")),
-            Answer::No => out.push_str(&format!("{key} = false\n")),
-            Answer::Picked(picked) => {
-                let items: Vec<String> = picked.iter().map(|p| toml_quote(p)).collect();
-                out.push_str(&format!("{key} = [{}]\n", items.join(", ")));
-            }
-            Answer::Text(text) => out.push_str(&format!("{key} = {}\n", toml_quote(text))),
-        }
-    }
-    out
-}
-
-fn write_report(value: &serde_json::Value) {
-    let _ = fs::create_dir_all(sidecar());
-    let text = serde_json::to_string_pretty(value).unwrap_or_default();
-    if let Err(e) = fs::write(report_path(), text) {
-        eprintln!("fno do wizard: cannot write the report: {e}");
-    }
-}
-
 fn refuse_word(message: &str) -> i32 {
     eprintln!("fno do wizard: {message}");
     eprintln!(
         "usage: fno do wizard [--preset aggressive|balanced|user-reviewed] [--join <profile>] [--json]"
     );
     2
-}
-
-/// Wire the fno plugin into every agent CLI on PATH. The installer leaves
-/// wiring to the wizard for a person on a terminal, so every way the wizard
-/// finishes runs this. Cooked mode, so the per-harness lines print as they
-/// happen; under `--json` the lines ride stderr and stdout stays one report.
-/// Returns the raw flag the caller's later output must honor.
-fn wire_found(exe: &std::path::Path, raw: bool, json: bool) -> bool {
-    if raw {
-        if let Err(e) = disable_raw_mode() {
-            eprintln!("fno do wizard: cannot leave raw mode: {e}");
-        }
-    }
-    let mut cmd = std::process::Command::new(exe);
-    cmd.args(["config", "setup", "auto-wire"]);
-    if json {
-        cmd.stdout(std::process::Stdio::from(io::stderr()));
-    }
-    if let Err(e) = cmd.status() {
-        eprintln!("Wiring did not run: {e}. Run fno config setup auto-wire.");
-    }
-    false
-}
-
-/// The skip door: the person pressed the skip key on some screen, or took
-/// the first screen's recommended setup (`recommended`). Wire the found
-/// CLIs, write the safe defaults the config does not already set, stamp the
-/// done marker, and name the command that reopens the wizard. Always exit
-/// 0, so the front door goes on to the mux.
-fn skip_setup(exe: &std::path::Path, rid: &str, raw: bool, json: bool, recommended: bool) -> i32 {
-    let raw = wire_found(exe, raw, json);
-    let rows = wizard::skip_defaults(&global_config_value);
-    if !rows.is_empty() {
-        let global = crate::config_defaults::global_config_path();
-        match setup_profile::backup(&global) {
-            Ok(Some(path)) => term_line(
-                raw,
-                &format!("Backed up your config to {}.", path.display()),
-            ),
-            Ok(None) => {}
-            Err(e) => term_line(
-                raw,
-                &format!("Backup failed: {e}. Setup goes on without it."),
-            ),
-        }
-        setup_run::apply_wizard_pending(exe, &setup_run::repo_root(), rid, &rows);
-    }
-    write_done_marker();
-    write_report(&json!({
-        "status": if recommended { "recommended" } else { "skipped" },
-        "run_id": rid,
-        "host": "wizard",
-        "files_written": rows.iter().map(|r| r.key.clone()).collect::<Vec<_>>(),
-    }));
-    if !json {
-        if recommended {
-            println!(
-                "Setup done with the recommended settings. To change them, run: fno do wizard"
-            );
-        } else {
-            println!("You skipped setup. To go through it later, run: fno do wizard");
-        }
-        println!("wizard-report: {}", report_path().display());
-    }
-    0
-}
-
-/// The first screen: every agent CLI on PATH, and one keypress to wire them
-/// all with the recommended settings. `None` means nothing is on PATH, so
-/// the walkthrough starts directly.
-fn found_labels() -> Option<String> {
-    let found: Vec<&str> = HARNESS_LIST
-        .iter()
-        .filter(|h| crate::setup_autowire::on_path(h.name))
-        .map(|h| h.label)
-        .collect();
-    (!found.is_empty()).then(|| found.join(", "))
-}
-
-/// A prompt ended because the terminal read failed, not because the person
-/// left: report `status: error` with the cause and the rerun command. Setup
-/// changed nothing, as on a cancel.
-fn read_failed(
-    err: &str,
-    rid: &str,
-    preset_text: &Option<String>,
-    join: bool,
-    state: &State,
-    json: bool,
-) -> i32 {
-    let report = json!({
-        "status": "error",
-        "run_id": rid,
-        "host": "wizard",
-        "preset": preset_text,
-        "join": join,
-        "skip_all": state.skip_all,
-        "screens": screens_json(state),
-        "checks": checks_json(state),
-        "next_action": "fno do wizard",
-        "files_written": [],
-        "apply": serde_json::Value::Null,
-        "error": format!("terminal read failed: {err}"),
-    });
-    write_report(&report);
-    setup_run::append_setup_event(
-        "wizard",
-        json!({"run_id": rid, "status": "error", "error": err}),
-    );
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&report).unwrap_or_default()
-        );
-    } else {
-        println!();
-        println!("Setup stopped: it could not read a key from this terminal ({err}). Setup changed no config. Run fno do wizard to finish setup.");
-        println!("wizard-report: {}", report_path().display());
-    }
-    1
 }
 
 /// The entry point behind `fno do wizard`. Exit codes: 0 finished, 1 the
@@ -1314,7 +851,7 @@ fn run_inner(tail: &[OsString], quiet_cancel: bool) -> i32 {
     // spelled out. This one refusal writes the report; the flag and lock
     // refusals above write nothing.
     if !io::stdin().is_terminal() {
-        write_report(&json!({
+        setup_host::write_report(&json!({
             "status": "refused",
             "run_id": setup_run::run_id(),
             "host": "wizard",
@@ -1366,302 +903,95 @@ fn run_inner(tail: &[OsString], quiet_cancel: bool) -> i32 {
         }
     };
 
-    if let Err(e) = fs::create_dir_all(sidecar()) {
-        eprintln!("fno do wizard: cannot create {}: {e}", sidecar().display());
-        return 2;
-    }
-    let _lock = match LockGuard::take(lock_path()) {
-        Ok(l) => l,
-        Err(()) => return 2,
-    };
-
     let raw = io::stdout().is_terminal() && std::env::var_os("CI").is_none() && !json;
-    let _raw_guard = RawGuard::enable_if(raw);
-    let rid = setup_run::run_id();
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("fno"));
-    write_report(&json!({
-        "status": "running",
-        "run_id": rid,
-        "host": "wizard",
-        "preset": preset_text,
-        "join": join_file.is_some(),
-        "skip_all": false,
-        "screens": [],
-        "checks": [],
-        "next_action": serde_json::Value::Null,
-        "files_written": [],
-        "apply": serde_json::Value::Null,
-    }));
-
-    let mut state = State::new(preset, real_detect(), join_file.is_some());
-    let mut pr = TermPrompter {
+    let mut host = TermPrompter {
         raw,
         back_live: false,
         json,
         skip: false,
+        _guard: None,
     };
-    let mut pb = RealProbes {
-        exe: exe.clone(),
-        raw,
-        quiet: json,
-    };
-    flush_typeahead();
-    // A preset or a join profile already chose the walkthrough.
-    let first = match found_labels() {
-        Some(found) if preset_text.is_none() && join_file.is_none() && !json => Some(pr.select(
-            "recommended",
-            &format!("fno found: {found}"),
-            &[
-                "Wire them all with the recommended settings",
-                "Walk me through the setup",
-            ],
-            0,
-        )),
-        _ => None,
-    };
-    if let Some(Pick::Ok(0)) = first {
-        return skip_setup(&exe, &rid, raw, json, true);
-    }
-    let cancelled = match first {
-        Some(Pick::Cancel) => true,
-        _ => loop {
-            pr.back_live = state.back_allowed();
-            match wizard::step(&mut state, &mut pr, &mut pb) {
-                Next::Forward | Next::Back => continue,
-                Next::Cancel => break true,
-                Next::SkipToDone | Next::Done => break false,
-            }
+    let end = setup_host::run(
+        &mut host,
+        &Run {
+            fno: std::env::current_exe().unwrap_or_else(|_| "fno".into()),
+            root: Some(setup_run::repo_root()),
+            cancel: Cancel::default(),
+            preset,
+            join: profile_join
+                .as_ref()
+                .map(|(profile, rows)| (profile, rows.as_slice())),
+            // A preset or a join profile already chose the walkthrough.
+            offer: preset.is_none() && join_file.is_none() && !json,
         },
-    };
-
-    if cancelled && pr.skip {
-        return skip_setup(&exe, &rid, raw, json, false);
-    }
-
-    if cancelled {
-        if let Some(err) = READ_ERROR.get() {
-            return read_failed(err, &rid, &preset_text, join_file.is_some(), &state, json);
-        }
-        let cancelled_report = json!({
-            "status": "cancelled",
-            "run_id": rid,
-            "host": "wizard",
-            "preset": preset_text,
-            "join": join_file.is_some(),
-            "skip_all": state.skip_all,
-            "screens": screens_json(&state),
-            "checks": checks_json(&state),
-            "next_action": serde_json::Value::Null,
-            "files_written": [],
-            "apply": serde_json::Value::Null,
-        });
-        write_report(&cancelled_report);
-        setup_run::append_setup_event(
-            "wizard",
-            json!({
-                "run_id": rid,
-                "status": "cancelled",
-                "preset": preset_text,
-                "join": join_file.is_some(),
-                "skip_all": state.skip_all,
-                "screens": state.screens.len(),
-                "checks": state.checks.len(),
-            }),
-        );
-        if !json && !quiet_cancel {
-            println!();
-            println!("You cancelled setup. Setup changed no config.");
-        }
-        if !quiet_cancel {
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&cancelled_report).unwrap_or_default()
-                );
-            } else {
-                println!("wizard-report: {}", report_path().display());
-            }
-        }
-        return 130;
-    }
-
-    // Apply through the run lanes. The join lane backs up and restores
-    // inside `step_join`; on the wizard's own rows the host backs up the
-    // global config first, because the wizard is the only writer here.
-    let skip = state.skip_all;
-    // The quota offer's exchange runs here, outside the pure flow: the
-    // redirect code is a credential and the screen walk never reads a secret.
-    if let Some(wizard::Answer::Yes) = state.answers.get("github-app") {
-        match wizard::github_app_round_trip(&mut pr) {
-            wizard::RoundTrip::Created {
-                app_id,
-                installation_pin,
-            } => {
-                state
-                    .answers
-                    .insert("github-app", wizard::Answer::Text(app_id));
-                if let Some(pin) = installation_pin {
-                    state
-                        .answers
-                        .insert("github-app-pin", wizard::Answer::Text(pin));
-                }
-            }
-            _ => {
-                state.answers.insert("github-app", wizard::Answer::No);
-            }
-        }
-    }
-    let rows = wizard::pending(&state);
-    let mut apply_join = serde_json::Value::Null;
-    let mut apply_wizard = serde_json::Value::Null;
-    if !skip {
-        if let Some((profile, diff_rows)) = &profile_join {
-            apply_join = setup_run::apply_wizard_join(&exe, profile, diff_rows, &rid);
-        }
-        let rows = wizard::confirm_overwrites(&mut pr, rows, &global_config_value);
-        // A failed read at the overwrite prompt lands as a decline; report
-        // the error instead of a finished run that silently dropped rows.
-        if let Some(err) = READ_ERROR.get() {
-            return read_failed(err, &rid, &preset_text, join_file.is_some(), &state, json);
-        }
-        if !rows.is_empty() {
-            let global = crate::config_defaults::global_config_path();
-            match setup_profile::backup(&global) {
-                Ok(Some(path)) => term_line(
-                    raw,
-                    &format!("Backed up your config to {}.", path.display()),
-                ),
-                Ok(None) => {}
-                Err(e) => term_line(
-                    raw,
-                    &format!("Backup failed: {e}. Setup goes on without it."),
-                ),
-            }
-            apply_wizard =
-                setup_run::apply_wizard_pending(&exe, &setup_run::repo_root(), &rid, &rows);
-        }
-    }
-    wire_found(&exe, raw, json);
-
-    let next_action = apply_wizard
-        .get("next_action")
-        .and_then(|v| v.as_str())
-        .or_else(|| apply_join.get("next_action").and_then(|v| v.as_str()))
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            if skip {
-                "install or log in to one harness, then rerun: fno do wizard".to_string()
-            } else {
-                super::first_step::for_repo()
-            }
-        });
-
-    let answers_file = answers_path();
-    let mut files: Vec<String> = Vec::new();
-    match fs::write(&answers_file, answers_toml(&state)) {
-        Ok(()) => files.push(answers_file.display().to_string()),
-        Err(e) => eprintln!(
-            "fno do wizard: cannot write {}: {e}",
-            answers_file.display()
-        ),
-    }
-    // Finished (or skipped): the bare-`fno` gate reads this marker, so the
-    // wizard never fires twice. A cancelled or refused run never reaches
-    // this line, so the next bare `fno` offers the wizard again.
-    write_done_marker();
-    let report_file = report_path();
-    files.push(report_file.display().to_string());
-
-    let report = setup_profile::redact(&json!({
-        "status": "finished",
-        "run_id": rid,
-        "host": "wizard",
-        "preset": preset_text,
-        "join": join_file.is_some(),
-        "skip_all": skip,
-        "screens": screens_json(&state),
-        "checks": checks_json(&state),
-        "next_action": next_action.clone(),
-        "files_written": files,
-        "apply": { "join": apply_join, "wizard": apply_wizard },
-    }));
-    if let Err(e) = fs::write(
-        &report_file,
-        serde_json::to_string_pretty(&report).unwrap_or_default(),
-    ) {
-        eprintln!("fno do wizard: cannot write {}: {e}", report_file.display());
-    }
-
-    setup_run::append_setup_event(
-        "wizard",
-        json!({
-            "run_id": rid,
-            "status": "finished",
-            "preset": preset_text,
-            "join": join_file.is_some(),
-            "skip_all": skip,
-            "screens": state.screens.len(),
-            "checks": state.checks.len(),
-        }),
     );
-
-    if !json {
-        println!();
-        println!("Setup finished.");
-        println!("Next step: {next_action}");
-        println!("Report file:  {}", report_file.display());
-        println!("Answers file: {}", answers_file.display());
-    }
-    if json {
+    host.cooked();
+    let print_report = |report: &serde_json::Value| {
         println!(
             "{}",
-            serde_json::to_string_pretty(&report).unwrap_or_default()
+            serde_json::to_string_pretty(report).unwrap_or_default()
         );
-    } else {
-        println!("wizard-report: {}", report_file.display());
+    };
+    let report_file = setup_host::report_path();
+    match end {
+        End::Finished(done) => {
+            if !json {
+                print_summary(&done);
+                println!("wizard-report: {}", report_file.display());
+            } else if done.way == Way::Walked {
+                print_report(&done.report);
+            }
+            0
+        }
+        End::Cancelled(_) if quiet_cancel => 130,
+        End::Cancelled(report) => {
+            if json {
+                print_report(&report);
+            } else {
+                println!();
+                println!("You cancelled setup. Setup changed no config.");
+                println!("wizard-report: {}", report_file.display());
+            }
+            130
+        }
+        End::Unread { why, report } => {
+            if json {
+                print_report(&report);
+            } else {
+                println!();
+                println!("Setup stopped: it could not read a key from this terminal ({why}). Setup changed no config. Run fno do wizard to finish setup.");
+                println!("wizard-report: {}", report_file.display());
+            }
+            1
+        }
+        End::Busy(pid) => {
+            eprintln!("Another setup run is live (process {pid}). Setup stops here.");
+            2
+        }
+        End::NoFile { path, why } => {
+            eprintln!("fno do wizard: cannot write {}: {why}", path.display());
+            2
+        }
     }
-    0
 }
 
-#[cfg(test)]
-mod configured_machine_tests {
-    use super::*;
-
-    #[test]
-    fn a_machine_with_config_or_an_old_marker_is_never_first_run() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(!machine_configured_in(dir.path()));
-        fs::write(dir.path().join("config.toml"), "# only a comment\n\n").unwrap();
-        assert!(!machine_configured_in(dir.path()));
-        fs::write(
-            dir.path().join("config.toml"),
-            "[auto_merge]\nenabled = true\n",
-        )
-        .unwrap();
-        assert!(machine_configured_in(dir.path()));
-
-        let marker_only = tempfile::tempdir().unwrap();
-        fs::create_dir_all(marker_only.path().join("sidecar")).unwrap();
-        fs::write(marker_only.path().join("sidecar").join("setup-done"), "x").unwrap();
-        assert!(machine_configured_in(marker_only.path()));
-    }
-}
-
-#[cfg(test)]
-mod done_marker_tests {
-    use super::*;
-
-    #[test]
-    fn the_first_run_gate_reads_one_marker_path() {
-        let dir = tempfile::tempdir().unwrap();
-        let marker = done_marker_in(dir.path());
-        assert_eq!(marker, dir.path().join("db/sidecar/wizard-done"));
-        // No marker: the gate fires. After a finished wizard writes it,
-        // the gate stands down.
-        assert!(first_run_needed_in(dir.path()));
-        fs::create_dir_all(marker.parent().unwrap()).unwrap();
-        fs::write(&marker, "fno 1.2.3 stamp").unwrap();
-        assert!(!first_run_needed_in(dir.path()));
+fn print_summary(done: &Summary) {
+    match done.way {
+        Way::Recommended => {
+            println!("Setup done with the recommended settings. To change them, run: fno do wizard")
+        }
+        Way::Skipped => {
+            println!("You skipped setup. To go through it later, run: fno do wizard");
+        }
+        Way::Walked => {
+            println!();
+            println!("Setup finished.");
+            println!("Next step: {}", done.next);
+            println!("Report file:  {}", done.report_file.display());
+            if let Some(answers) = &done.answers_file {
+                println!("Answers file: {}", answers.display());
+            }
+        }
     }
 }
 
@@ -1682,27 +1012,5 @@ mod physical_rows_tests {
         assert_eq!(physical_rows(&"b".repeat(80), 80), 1);
         // Degenerate width answers 1.
         assert_eq!(physical_rows("c", 0), 1);
-    }
-}
-
-#[cfg(test)]
-mod found_harnesses_tests {
-    use super::found_harnesses;
-
-    /// The wizard's harness vec models found machines: a row whose binary
-    /// is not on PATH never enters it, and neither does an unknown name.
-    #[test]
-    fn keeps_only_rows_with_the_binary_on_path() {
-        let rows = vec![
-            serde_json::json!({"name": "claude", "on_path": true}),
-            serde_json::json!({"name": "gemini", "on_path": false}),
-            serde_json::json!({"name": "not-a-harness", "on_path": true}),
-        ];
-        let found = found_harnesses(&rows);
-        let [only] = found.as_slice() else {
-            panic!("expected one found harness, got {:?}", found);
-        };
-        assert_eq!(only.name, "claude");
-        assert_eq!(only.by, "on PATH");
     }
 }

@@ -2673,7 +2673,13 @@ pub(crate) fn list_json() -> serde_json::Value {
 
 /// The messaging step: the terminal walk when prompting, else one skip
 /// line naming the re-entry command. `picked` carries the wizard's picks.
-fn step_messaging(exe: &Path, prompting: bool, picked: Option<&[&str]>, rep: &mut Report) {
+fn step_messaging(
+    exe: &Path,
+    prompting: bool,
+    picked: Option<&[&str]>,
+    host: &mut dyn ApplyHost,
+    rep: &mut Report,
+) {
     use crate::setup_messaging as m;
     let rows = match m::sink_rows() {
         Ok(rows) => rows,
@@ -2700,14 +2706,7 @@ fn step_messaging(exe: &Path, prompting: bool, picked: Option<&[&str]>, rep: &mu
             return;
         }
     };
-    let out = m::step(
-        rows,
-        picked,
-        &mut m::TermAsk::new(),
-        &set,
-        &mut m::Curl,
-        &home,
-    );
+    let out = m::step(rows, picked, host.ask().as_mut(), &set, &mut m::Curl, &home);
     rep.done.extend(out.done);
     rep.skipped.extend(out.skipped);
     rep.paths.extend(out.paths);
@@ -2722,7 +2721,7 @@ fn step_messaging(exe: &Path, prompting: bool, picked: Option<&[&str]>, rep: &mu
 /// sinks and invites rows, walks the prompts, writes through the validated
 /// config doors, and folds into the report like every other step. Rows it
 /// cannot read stop the step, because each write replaces a whole list.
-fn step_attention_remote(exe: &Path, prompting: bool, rep: &mut Report) {
+fn step_attention_remote(exe: &Path, prompting: bool, host: &mut dyn ApplyHost, rep: &mut Report) {
     use crate::trusted_config::{TrustedFile, TrustedKey};
     if !prompting {
         // The skip line writes nothing, so rows it cannot read count as none.
@@ -2772,7 +2771,7 @@ fn step_attention_remote(exe: &Path, prompting: bool, rep: &mut Report) {
     let out = crate::setup_attention_remote::step(
         rows,
         invites,
-        &mut crate::setup_messaging::TermAsk::new(),
+        host.ask().as_mut(),
         &set_sinks,
         &set_invites,
         &mut tailnet,
@@ -2858,6 +2857,57 @@ fn ask(question: &str) -> bool {
     }
 }
 
+/// What the apply pass needs from the screen it runs behind.
+pub trait ApplyHost {
+    /// The question side of a chat step, built when one runs.
+    fn ask(&mut self) -> Box<dyn crate::setup_messaging::Ask + '_>;
+    /// One change is in, or needs the person.
+    fn landed(&mut self, _row: &Landed) {}
+}
+
+/// The terminal's side of the apply pass.
+struct Terminal;
+
+impl ApplyHost for Terminal {
+    fn ask(&mut self) -> Box<dyn crate::setup_messaging::Ask + '_> {
+        Box::new(crate::setup_messaging::TermAsk::new())
+    }
+}
+
+/// How one change of an apply pass ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Landed {
+    Done(String),
+    NeedsYou { message: String, fix: String },
+}
+
+impl Landed {
+    fn blocked(row: &Row) -> Landed {
+        Landed::NeedsYou {
+            message: row.message.clone(),
+            fix: row.fix.to_string(),
+        }
+    }
+}
+
+/// What one auto-wire line reports, or `None` for a progress line.
+pub(crate) fn wire_landed(line: &str) -> Option<Landed> {
+    let mut rep = Report::default();
+    fold_wire_line(line, &mut rep);
+    match rep.rows.first() {
+        Some(row) => Some(Landed::blocked(row)),
+        None => (!rep.done.is_empty()).then(|| Landed::Done(line.trim().to_string())),
+    }
+}
+
+/// One finished apply pass: the redacted report JSON, and the same facts
+/// typed for a host that draws them.
+pub(crate) struct Applied {
+    pub report: serde_json::Value,
+    pub next_action: String,
+    pub landed: Vec<Landed>,
+}
+
 /// The wizard's apply pass: the proposal rows the flow confirmed, applied
 /// once after the conversation ends. Keyed rows go through `config_set`
 /// with the row's committed value - the run's own band step re-detects the
@@ -2865,19 +2915,21 @@ fn ask(question: &str) -> bool {
 /// while service and project rows call the same runners `run` uses, so
 /// installs, keys and verify behave identically. The loaded set starts
 /// empty and the runners seed it, exactly as a run does. Join emits no
-/// rows here; its writes happen in the flow's join step. Returns the
-/// redacted report JSON for the wizard's own report.
+/// rows here; its writes happen in the flow's join step. With no `root`
+/// there is no project to register.
 pub(crate) fn apply_wizard_pending(
     exe: &Path,
-    root: &Path,
+    root: Option<&Path>,
     rid: &str,
     rows: &[Proposal],
-) -> serde_json::Value {
+    host: &mut dyn ApplyHost,
+) -> Applied {
     let started = std::time::Instant::now();
     let mut rep = Report::default();
     rep.run_id = rid.to_string();
     rep.host = "wizard";
     let mut loaded: Vec<String> = Vec::new();
+    let mut landed: Vec<Landed> = Vec::new();
     for p in rows {
         let step_started = std::time::Instant::now();
         let done_len = rep.done.len();
@@ -2953,9 +3005,12 @@ pub(crate) fn apply_wizard_pending(
             "groom-agent" => step_groom_agent(exe, &mut rep, &mut loaded),
             "web-bridge-agent" => step_web_bridge_agent(exe, &mut rep, &mut loaded),
             "daemon-agent" => step_daemon_agent(&mut rep, &mut loaded),
-            "projects" => step_projects(exe, root, &mut rep),
-            "messaging" => step_messaging(exe, true, Some(&[p.value.as_str()]), &mut rep),
-            "attention-remote" => step_attention_remote(exe, true, &mut rep),
+            "projects" => match root {
+                Some(root) => step_projects(exe, root, &mut rep),
+                None => rep.skipped.push("projects: no project folder".into()),
+            },
+            "messaging" => step_messaging(exe, true, Some(&[p.value.as_str()]), host, &mut rep),
+            "attention-remote" => step_attention_remote(exe, true, host, &mut rep),
             "usage-report" => step_usage_report(&mut rep),
             "claude-auto-mode" => step_claude_auto_mode(&mut rep),
             _ => rep.skipped.push(format!("{}: no runner", p.id)),
@@ -2977,8 +3032,21 @@ pub(crate) fn apply_wizard_pending(
             data["code"] = json!(codes.join(","));
         }
         append_setup_event("setup_step", data);
+        let blocked = rep.rows.get(rows_len..).unwrap_or_default();
+        let mut ended: Vec<Landed> = blocked.iter().map(Landed::blocked).collect();
+        if ended.is_empty() {
+            ended.push(Landed::Done(crate::wizard::row_line(p)));
+        }
+        ended.iter().for_each(|row| host.landed(row));
+        landed.append(&mut ended);
     }
+    let written = rep.rows.len();
     run_verify(exe, &loaded, &mut rep);
+    for row in rep.rows.get(written..).unwrap_or_default() {
+        let row = Landed::blocked(row);
+        host.landed(&row);
+        landed.push(row);
+    }
     append_setup_event(
         "setup_run",
         json!({
@@ -2992,22 +3060,25 @@ pub(crate) fn apply_wizard_pending(
             "duration_ms": started.elapsed().as_millis() as u64,
         }),
     );
-    rep.next_action = next_action(&rep.rows, &super::first_step::for_repo());
-    crate::setup_profile::redact(&rep.to_json())
+    rep.next_action = next_action(&rep.rows, &super::first_step::for_root(root));
+    Applied {
+        report: crate::setup_profile::redact(&rep.to_json()),
+        next_action: rep.next_action,
+        landed,
+    }
 }
 
 /// The wizard's join lane. `step_join` already backs up, marks the
 /// in-progress flag and restores on a refused write; the wrapper only
-/// gives the report the wizard's host and run id, journals the lane's
-/// `setup_run` event, and returns the redacted JSON for the wizard's own
-/// report. Profile rows never pass through `pending`: a joined machine's
+/// gives the report the wizard's host and run id and journals the lane's
+/// `setup_run` event. Profile rows never pass through `pending`: a joined machine's
 /// changes are the profile's, not the flow's answers.
 pub(crate) fn apply_wizard_join(
     exe: &Path,
     profile: &crate::setup_profile::Profile,
     rows: &[crate::setup_profile::DiffRow],
     rid: &str,
-) -> serde_json::Value {
+) -> Applied {
     let started = std::time::Instant::now();
     let mut rep = Report::default();
     rep.run_id = rid.to_string();
@@ -3032,7 +3103,11 @@ pub(crate) fn apply_wizard_join(
     } else {
         "fix the needs-human rows above, then rerun `fno do wizard`".to_string()
     };
-    crate::setup_profile::redact(&rep.to_json())
+    Applied {
+        report: crate::setup_profile::redact(&rep.to_json()),
+        landed: rep.rows.iter().map(Landed::blocked).collect(),
+        next_action: rep.next_action,
+    }
 }
 
 /// The command. `--list` prints the table; `--once` stops at its markers; the
@@ -3346,8 +3421,12 @@ pub fn run(tail: &[OsString]) -> i32 {
             (Layer::Global, "render-path") => step_render_path(&exe, &mut rep),
             (Layer::Global, "backlog-prefix") => step_backlog_prefix(&exe, &root, &mut rep),
             (Layer::Global, "review-merge") => step_review_merge(&mut rep),
-            (Layer::Global, "messaging") => step_messaging(&exe, prompting, None, &mut rep),
-            (Layer::Global, "attention-remote") => step_attention_remote(&exe, prompting, &mut rep),
+            (Layer::Global, "messaging") => {
+                step_messaging(&exe, prompting, None, &mut Terminal, &mut rep)
+            }
+            (Layer::Global, "attention-remote") => {
+                step_attention_remote(&exe, prompting, &mut Terminal, &mut rep)
+            }
             (Layer::Global, "machine-tools") => step_machine_tools(&mut rep),
             (Layer::Global, "permission-rules") => step_permission_rules(&mut rep),
             (Layer::Global, "claude-auto-mode") => step_claude_auto_mode(&mut rep),

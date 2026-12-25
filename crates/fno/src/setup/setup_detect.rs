@@ -29,41 +29,75 @@ pub(crate) fn bounded_output(argv: &[&str]) -> Result<String, String> {
 /// like a hung probe.
 pub(crate) fn bounded_for(argv: &[&str], cap: Duration) -> Result<String, String> {
     let mut cmd = fno_proto::git::argv_in(argv, ".");
+    bounded_child(argv, &mut cmd, cap, || false).map_err(|failed| failed.0)
+}
+
+/// Why a bounded child gave no answer, in the words a person reads.
+#[derive(Debug)]
+pub(crate) struct ProbeFailed(pub String);
+
+/// [`bounded_for`] in the child's own process group, which ends whole at the
+/// deadline or as soon as `stop` answers yes.
+pub(crate) fn bounded_until(
+    argv: &[&str],
+    cap: Duration,
+    stop: impl Fn() -> bool,
+) -> Result<String, ProbeFailed> {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = fno_proto::git::argv_in(argv, ".");
+    cmd.process_group(0);
+    bounded_child(argv, &mut cmd, cap, stop)
+}
+
+fn bounded_child(
+    argv: &[&str],
+    cmd: &mut std::process::Command,
+    cap: Duration,
+    stop: impl Fn() -> bool,
+) -> Result<String, ProbeFailed> {
+    let name = argv.first().copied().unwrap_or_default();
+    let failed = |why: String| ProbeFailed(format!("{name}: {why}"));
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut child = std_spawn(&mut cmd).map_err(|e| format!("{}: {e}", argv[0]))?;
+    let mut child = std_spawn(cmd).map_err(|e| failed(e.to_string()))?;
     let deadline = Instant::now() + cap;
     loop {
-        match child.try_wait() {
+        let why = match child.try_wait() {
             Ok(Some(_)) => break,
+            Ok(None) if stop() => "stopped".to_string(),
             Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("{}: timed out after {}s", argv[0], cap.as_secs()));
+                format!("timed out after {}s", cap.as_secs())
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => return Err(format!("{}: {e}", argv[0])),
-        }
+            Ok(None) => {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            Err(e) => return Err(failed(e.to_string())),
+        };
+        // A child outside its own group answers no such group here.
+        crate::pid::Pid::kill_child_group(&child);
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(failed(why));
     }
     let out = child
         .wait_with_output()
-        .map_err(|e| format!("{}: {e}", argv[0]))?;
+        .map_err(|e| failed(e.to_string()))?;
     if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    } else {
-        // A doctor prints its blockers on stdout and exits non-zero: an
-        // empty stderr falls back to them so the failure names its reason.
-        let mut detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        if detail.is_empty() {
-            detail = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        }
-        Err(format!(
-            "`{}` exited {}: {detail}",
-            argv.join(" "),
-            out.status.code().unwrap_or(-1)
-        ))
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
+    // A doctor prints its blockers on stdout and exits non-zero: an
+    // empty stderr falls back to them so the failure names its reason.
+    let mut detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if detail.is_empty() {
+        detail = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    }
+    Err(ProbeFailed(format!(
+        "`{}` exited {}: {detail}",
+        argv.join(" "),
+        out.status.code().unwrap_or(-1)
+    )))
 }
 
 /// The live band number from the machine sample's printed clause, the

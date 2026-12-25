@@ -181,6 +181,7 @@ fn fresh_detect() -> Detect {
         markers_present: false,
         auto_merge: None,
         band: Some(4),
+        in_repo: true,
         harnesses: vec![
             Found {
                 name: "claude",
@@ -728,5 +729,65 @@ fn harness_checklist_labels_name_found_and_absent_harnesses() {
         gemini.label.ends_with("(not found)"),
         "gemini label reads {:?}",
         gemini.label
+    );
+}
+
+/// The step list is what the app draws beside each question, and the count
+/// is what the terminal prints. Back must land on the last question asked,
+/// past the screens that only noted something.
+#[test]
+fn the_step_list_matches_the_count_and_back_lands_on_a_question() {
+    for screen in &SCREENS {
+        assert!(!screen.title.is_empty(), "{} has no title", screen.id);
+    }
+    for preset in [Preset::Aggressive, Preset::Balanced, Preset::UserReviewed] {
+        let mut state = State::new(Some(preset), fresh_detect(), false);
+        let mut pr = Script::auto();
+        let mut pb = FixedProbes {
+            que: VecDeque::new(),
+        };
+        loop {
+            let rows = step_rows(&state);
+            let now = rows.iter().find(|r| r.mark == Mark::Now).cloned();
+            let asked = pr.asks();
+            let end = step(&mut state, &mut pr, &mut pb);
+            if let (Some(offer), Some(now)) = (pr.offers.get(asked), now) {
+                assert_eq!(offer.screen, now.id, "the list marks the wrong step");
+            }
+            if end != Next::Forward {
+                break;
+            }
+        }
+        let counted = pr.notes.iter().filter(|n| n.contains(": Step ")).count();
+        let rows = step_rows(&state);
+        assert_eq!(rows.len(), counted, "{preset:?}");
+    }
+
+    let mut state = State::new(None, fresh_detect(), false);
+    let mut pr = Script::queued(vec![
+        Que::P(Pick::Ok(1)),
+        Que::T(Ticks::Back),
+        Que::P(Pick::Ok(1)),
+        Que::T(Ticks::Ok(vec![0, 2])),
+    ]);
+    let mut pb = FixedProbes {
+        que: VecDeque::new(),
+    };
+    while state.index <= SCREENS.iter().position(|s| s.id == "harnesses").unwrap() {
+        step(&mut state, &mut pr, &mut pb);
+    }
+    let asked: Vec<_> = pr.offers.iter().map(|o| o.screen).collect();
+    assert_eq!(asked, ["preset", "harnesses", "preset", "harnesses"]);
+    let answers: Vec<_> = step_rows(&state)
+        .into_iter()
+        .filter(|r| r.mark == Mark::Done)
+        .map(|r| (r.title, r.answer.unwrap()))
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            ("Merging", "No. I merge every PR myself.".to_string()),
+            ("Harnesses", "Claude Code, Codex CLI".to_string()),
+        ]
     );
 }
