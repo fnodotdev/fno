@@ -171,18 +171,23 @@ enum MuxDir {
     Project(PathBuf),
     /// The anchor checkout names the folder.
     Anchor,
-    /// A harness folder under `$HOME/.claude` is no checkout, it would name
-    /// the folder `.claude`, and the node names no project.
+    /// A harness config folder is no checkout, it would name the vault
+    /// folder after itself, and the node names no project.
     HarnessFolder,
 }
 
+/// `harness_dirs` are the harness config folders this machine knows, such as
+/// a job folder's root.
 fn pick_mux_dir(
     project: Option<&str>,
     vroot: Option<&Path>,
     root: &Path,
-    home: Option<&Path>,
+    harness_dirs: &[PathBuf],
 ) -> MuxDir {
-    if !home.is_some_and(|h| root.starts_with(h.join(".claude"))) {
+    let in_harness = harness_dirs.iter().any(|d| {
+        root.starts_with(d) || std::fs::canonicalize(d).is_ok_and(|c| root.starts_with(c))
+    });
+    if !in_harness {
         return MuxDir::Anchor;
     }
     let project = project.filter(|p| crate::finalize::valid_project_id(p));
@@ -420,7 +425,8 @@ pub(crate) fn run_shot_save(args: &[String]) -> i32 {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let project = record.as_ref().and_then(|n| n.project.as_deref());
     let vroot = vault_root(&root, home.as_deref());
-    let dir = match pick_mux_dir(project, vroot.as_deref(), &root, home.as_deref()) {
+    let harness_dirs = crate::claude_config_tmp::claude_config_dirs();
+    let dir = match pick_mux_dir(project, vroot.as_deref(), &root, &harness_dirs) {
         MuxDir::Project(dir) => dir,
         MuxDir::Anchor => crate::escalation::vault_dir_with_home(&root, home.as_deref(), "mux"),
         MuxDir::HarnessFolder => {
