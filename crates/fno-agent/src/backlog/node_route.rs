@@ -246,17 +246,68 @@ fn transcript_first(paths: Option<&[PathBuf]>, ids: &HashSet<String>) -> Option<
     None
 }
 
+/// Markers naming a turn this graph never wrote: injected framing, never a
+/// person's own words, however the turn is otherwise shaped.
+const RETASK_NOISE_MARKERS: [&str; 4] = [
+    "Base directory for this skill:",
+    "<system-reminder>",
+    "<task-notification>",
+    "<local-command-",
+];
+
+/// A `TranscriptLast`-only reading of a `user`-role turn, deliberately
+/// wider than `transcript_turns::turn_text` (left unchanged for its other
+/// callers): a retask can arrive wrapped in a `<command-args>` or
+/// `<pasted_content>` tag, or past `turn_text`'s length cut, and missing
+/// it retires a worker still mid-retask - the unsafe direction. Only
+/// genuine noise is excluded: a meta turn, a tool result, or one of
+/// [`RETASK_NOISE_MARKERS`]. Everything else counts whole, with no
+/// leading-`<` exclusion and no length cut. A content shape this cannot
+/// name still counts, rendered as its own JSON text: dropping an unknown
+/// shape risks the same wrong retirement the filter exists to prevent.
+fn transcript_last_turn_text(value: &serde_json::Value) -> Option<String> {
+    if value.get("type").and_then(serde_json::Value::as_str) != Some("user") {
+        return None;
+    }
+    if value.get("isMeta") == Some(&serde_json::Value::Bool(true)) {
+        return None;
+    }
+    let content = value.get("message").and_then(|m| m.get("content"))?;
+    let text = match content {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(items) => {
+            let has_tool_result = items
+                .iter()
+                .any(|i| i.get("type").and_then(serde_json::Value::as_str) == Some("tool_result"));
+            if has_tool_result {
+                return None;
+            }
+            let joined = items
+                .iter()
+                .filter_map(|i| i.get("text").and_then(serde_json::Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if joined.is_empty() {
+                content.to_string()
+            } else {
+                joined
+            }
+        }
+        other => other.to_string(),
+    };
+    RETASK_NOISE_MARKERS
+        .iter()
+        .all(|marker| !text.contains(marker))
+        .then_some(text)
+}
+
 /// The last node-naming REAL user turn, wherever it sits, is the second
 /// witness. A mid-transcript retask (head names a done node, a real user
 /// turn in the middle names an open one, tail goes quiet) must answer from
 /// the retask, not the head, so this walks backward from EOF and stops at
-/// the first such turn. `transcript_turns::turn_text` is the one place
-/// that already tells a real turn from a tool result, a loaded skill body
-/// (harness framing text starting with `<`), or an assistant line; this
-/// scans its returned text, not the raw JSON, so a node-id-shaped field
-/// elsewhere on the line (a session id, say) never answers in its place.
-/// The 8 MiB cap is the valve for a transcript that names nothing, not a
-/// window over the evidence.
+/// the first turn [`transcript_last_turn_text`] reads. The 8 MiB cap is
+/// the valve for a transcript that names nothing, not a window over the
+/// evidence.
 fn transcript_last(paths: Option<&[PathBuf]>, ids: &HashSet<String>) -> Option<String> {
     let path = newest(paths?)?;
     let mut answer = None;
@@ -267,7 +318,7 @@ fn transcript_last(paths: Option<&[PathBuf]>, ids: &HashSet<String>) -> Option<S
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
             return false;
         };
-        let Some(text) = crate::transcript_turns::turn_text(&value) else {
+        let Some(text) = transcript_last_turn_text(&value) else {
             return false;
         };
         match first_node_token(&text, ids) {

@@ -255,6 +255,50 @@ fn a_retask_from_a_real_user_turn_keeps_the_row() {
     );
 }
 
+// A retask typed as a slash command arrives wrapped in '<command-args>',
+// which starts with '<' - the unsafe direction must still count it whole.
+#[test]
+fn a_command_args_retask_keeps_the_row() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = transcript_file(
+        dir.path(),
+        &[
+            r#"{"type":"user","message":{"content":"work on x-42bd please"}}"#,
+            r#"{"type":"user","message":{"content":"<command-message>fno:target</command-message>\n<command-name>/fno:target</command-name>\n<command-args>\nx-cf20\n</command-args>"}}"#,
+        ],
+    );
+    let g = graph(&[("x-42bd", "done"), ("x-cf20", "ready")]);
+    let e = entry("codex-turnend-probe", None);
+    let route = resolve(&e, "sid-none", &g, Some(&paths));
+    assert_eq!(route.node.as_deref(), Some("x-42bd"));
+    assert_eq!(
+        route.conflict,
+        Some((NodeSource::TranscriptLast, "x-cf20".to_string()))
+    );
+}
+
+// A retask delivered as mail can arrive wrapped in '<pasted_content>', and
+// a long one would be cut before the node id under turn_text's own cap.
+#[test]
+fn a_pasted_content_mail_retask_keeps_the_row() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = transcript_file(
+        dir.path(),
+        &[
+            r#"{"type":"user","message":{"content":"work on x-42bd please"}}"#,
+            r#"{"type":"user","message":{"content":"<pasted_content id=\"p1\">mail from lead: switch to x-cf20 instead</pasted_content>"}}"#,
+        ],
+    );
+    let g = graph(&[("x-42bd", "done"), ("x-cf20", "ready")]);
+    let e = entry("codex-turnend-probe", None);
+    let route = resolve(&e, "sid-none", &g, Some(&paths));
+    assert_eq!(route.node.as_deref(), Some("x-42bd"));
+    assert_eq!(
+        route.conflict,
+        Some((NodeSource::TranscriptLast, "x-cf20".to_string()))
+    );
+}
+
 // A tool result rides the harness's own "user" role too, exactly like a
 // real user turn; it must not be read as a person retasking the session.
 #[test]
@@ -297,29 +341,25 @@ fn an_assistant_only_mention_with_no_launch_node_resolves_nothing() {
 }
 
 // AC-HP: with no launch-prompt node, a real user turn (typed text or peer
-// mail) is real information, not a stray mention - it stands in by itself.
-// Delivered mail can ride a shape TranscriptFirst's own "user"-type scan
-// never reads (here, codex's `response_item`), so the launch prompt truly
-// names nothing and only TranscriptLast answers.
+// mail) is real information, not a stray mention - it alone names the
+// node. Called directly: through `resolve()` a type=="user" turn visible
+// to TranscriptLast is also visible to TranscriptFirst's own forward
+// scan, so this pins the sub-contract transcript_first cannot shadow.
 #[test]
-fn a_real_user_turn_alone_stands_in_for_no_launch_node() {
+fn transcript_last_alone_names_the_newest_real_turn() {
     let dir = tempfile::tempdir().expect("tempdir");
     let paths = transcript_file(
         dir.path(),
         &[
-            r#"{"type":"user","message":{"content":"smoke test, read-only"}}"#,
-            r#"{"type":"response_item","payload":{"role":"user","content":[{"text":"mailed over: pick up x-2d51"}]}}"#,
+            r#"{"type":"assistant","message":{"content":"not a node"}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"text","text":"mailed over: pick up x-2d51"}]}}"#,
         ],
     );
-    let g = graph(&[("x-2d51", "ready")]);
-    let e = entry("codex-turnend-probe", None);
-    let route = resolve(&e, "sid-none", &g, Some(&paths));
-    assert_eq!(route.node.as_deref(), Some("x-2d51"));
-    assert_eq!(route.source, Some(NodeSource::TranscriptLast));
-    assert!(matches!(
-        route.work_state(&g.statuses),
-        WorkState::Open { .. }
-    ));
+    let ids: HashSet<String> = ["x-2d51".to_string()].into_iter().collect();
+    assert_eq!(
+        transcript_last(Some(&paths), &ids),
+        Some("x-2d51".to_string())
+    );
 }
 
 // AC-HP: a later real user turn naming the SAME node still corroborates.
