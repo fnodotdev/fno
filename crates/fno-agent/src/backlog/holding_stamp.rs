@@ -236,6 +236,11 @@ impl DeriveCtx {
     }
 }
 
+/// The scope of the live lead that owns node `id`, for a caller with an id.
+pub(crate) fn scope_of_id(id: &str, rows: &[Value]) -> Option<String> {
+    derive_ctx(rows).owners?.get(id).cloned()
+}
+
 /// Build the batch context: one owner read and one title read for the whole
 /// graph; journal scans fill per distinct scope on demand.
 pub(crate) fn derive_ctx(rows: &[Value]) -> DeriveCtx {
