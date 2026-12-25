@@ -26,10 +26,10 @@ fn gate(replaced: Value) -> GatePayload {
 }
 
 #[test]
-fn the_slot_lines_give_one_free_number_one_cap_and_every_holder() {
-    let gate = gate(json!({}));
+fn the_lines_print_what_the_gate_counted_and_unknown_when_it_did_not() {
+    let known = gate(json!({}));
     assert_eq!(
-        slot_lines(&gate),
+        slot_lines(&known),
         [
             "slots: 29 free, 3 held, cap 32 (agents.max_live); 4 lead(s) take none",
             "  held by: t-a on x-1111, t-b (no node), once-1 (reserved)",
@@ -39,15 +39,12 @@ fn the_slot_lines_give_one_free_number_one_cap_and_every_holder() {
     // An uncapped lane has the fleet's room. A full lane and a lane at its
     // quota have none.
     assert_eq!(
-        lanes_text(&gate),
+        lanes_text(&known),
         "anthropic 29 free (14 live, no lane cap) clear, \
          studio64 0 free (4 live, lane cap 4) unmeasured, \
          zai 0 free (0 live, lane cap 2) capped (resets 2026-12-26T00:00:00Z)"
     );
-}
 
-#[test]
-fn a_count_the_gate_did_not_make_reads_unknown_never_free() {
     // An unreadable registry answers zero slots and full headroom. The
     // missing tally is its one mark.
     let unread = gate(json!({"dropped": null, "slots": 0, "headroom": 32}));
@@ -65,10 +62,8 @@ fn a_count_the_gate_did_not_make_reads_unknown_never_free() {
         ["slots: unknown (the gate refused on fleet-stop before it counted)"]
     );
     assert_eq!(lanes_text(&early), "unknown (lanes unreadable)");
-}
 
-#[test]
-fn a_cap_below_max_live_and_a_cpu_hold_are_named() {
+    // A cap below max_live and a CPU hold are named.
     let held = gate(json!({
         "effective": 14, "headroom": 0, "slot_rows": [],
         "headroom_note": "cpu admission hold, headroom capped at 0"
