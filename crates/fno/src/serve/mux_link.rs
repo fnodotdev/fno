@@ -98,6 +98,7 @@ pub fn pane_argv(remote: &proto::RemoteRow) -> Result<Vec<String>, String> {
 pub fn attach_command(bin: &Path, name: &str) -> std::process::Command {
     let mut cmd = std::process::Command::new(bin);
     cmd.args(["attach", "--inline", name]);
+    cmd.env(fno_agent::old_spelling::FRONT_DOOR_ENV, "1");
     cmd.env("COLORTERM", "truecolor");
     cmd.env_remove("NO_COLOR");
     cmd
