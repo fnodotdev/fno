@@ -6,10 +6,11 @@ use super::*;
 use fno::app_api::skills_feed::{self as feed, Harness, Homes, Row, Scope, State};
 use std::path::{Path, PathBuf};
 
-const CELL_W: f32 = 108.0;
+/// Wide enough for the longest switch label, "OpenCode limited".
+const CELL_W: f32 = 144.0;
 /// A page with less room than this beside the sidebar puts the switches under
 /// the text.
-const STACK_BELOW: f32 = 700.0;
+const STACK_BELOW: f32 = 840.0;
 
 #[derive(Default)]
 pub(super) struct Skills {
