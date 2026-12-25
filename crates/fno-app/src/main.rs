@@ -124,6 +124,9 @@ struct Args {
     /// HQ state --shot opens. Shot-only.
     #[arg(long = "shot-hq", value_enum, hide = true)]
     shot_hq: Option<fno_app::HqShot>,
+    /// First-setup state --shot opens. Shot-only.
+    #[arg(long = "shot-setup", value_enum, hide = true)]
+    shot_setup: Option<fno_app::SetupShot>,
     /// Paint a sample fleet of this many agents. Shot-only.
     #[arg(long = "shot-agents", hide = true)]
     shot_agents: Option<usize>,
@@ -376,6 +379,7 @@ fn main() {
             keys: args.shot_keys,
             size: args.shot_size,
             hq: args.shot_hq,
+            setup: args.shot_setup,
             agents: args.shot_agents,
             mail: args.shot_mail.map(into_mail_shot),
             first_run: args.shot_first_run.map(|f| match f {

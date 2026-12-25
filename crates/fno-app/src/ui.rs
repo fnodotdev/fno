@@ -371,10 +371,20 @@ pub(super) enum Edit {
 /// One line of typed text: the palette's query, the Mods install URL.
 /// Escape closes, Enter submits, backspace pops, other text appends.
 /// Control characters drop, and the cap holds no matter what arrives.
-#[derive(Debug)]
 pub(super) struct LineField {
     text: String,
     max: usize,
+    /// A secret: it shows as dots, and no debug print holds it.
+    masked: bool,
+}
+
+impl std::fmt::Debug for LineField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LineField")
+            .field("text", &self.shown())
+            .field("max", &self.max)
+            .finish()
+    }
 }
 
 impl LineField {
@@ -382,6 +392,24 @@ impl LineField {
         Self {
             text: String::new(),
             max,
+            masked: false,
+        }
+    }
+
+    /// A field for a secret.
+    pub(super) fn masked(max: usize) -> Self {
+        Self {
+            masked: true,
+            ..Self::new(max)
+        }
+    }
+
+    /// The text as the screen may show it.
+    pub(super) fn shown(&self) -> String {
+        if self.masked {
+            "•".repeat(self.text.chars().count())
+        } else {
+            self.text.clone()
         }
     }
 
@@ -400,7 +428,7 @@ impl LineField {
         self.text.clear();
     }
 
-    fn push(&mut self, text: &str) {
+    pub(super) fn push(&mut self, text: &str) {
         for ch in text.chars().filter(|c| !c.is_control()) {
             if self.text.chars().count() < self.max {
                 self.text.push(ch);

@@ -126,6 +126,7 @@ fn run_with_error(
                         true
                     });
                     root.first_run = first_run;
+                    root.offer_setup(cx);
                     window.focus(&root.focus, cx);
                     root.start_update(cx);
                     root

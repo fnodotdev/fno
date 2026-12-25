@@ -55,7 +55,7 @@ const RAISE_SETTLE: Duration = Duration::from_millis(50);
 pub fn run(opts: ShotOptions) -> i32 {
     let hold = opts.hold;
     SHOT_SIZE.get_or_init(|| opts.size);
-    let (hq, agents) = (opts.hq, opts.agents);
+    let (hq, setup, agents) = (opts.hq, opts.setup, opts.agents);
     // The PR-row demo stamp: the shot frames paint one agent row's PR
     // tokens and can open its sheet without a world that has PR rows.
     crate::pr_sheet::enable_demo();
@@ -166,7 +166,7 @@ pub fn run(opts: ShotOptions) -> i32 {
             root
         });
         cx.spawn(async move |cx| {
-            finish_shot(cx, open, hold, hq, tap, ui, keys.as_deref(), &out).await;
+            finish_shot(cx, open, hold, hq, setup, tap, ui, keys.as_deref(), &out).await;
         })
         .detach();
     });
@@ -178,6 +178,7 @@ async fn finish_shot(
     open: gpui::Task<gpui::Result<gpui::WindowHandle<crate::window::Root>>>,
     hold: bool,
     hq: Option<crate::HqShot>,
+    setup: Option<crate::SetupShot>,
     tap: Option<(f64, f64)>,
     ui: Option<crate::UiShot>,
     keys: Option<&str>,
@@ -216,7 +217,7 @@ async fn finish_shot(
     // refresh once the feeds land, then capture. The display link keeps running
     // at visible occlusion so the refresh presents for real. The optional tap
     // posts after the settle so the fold it opens presents before the capture.
-    if !settle_then_tap(cx, &handle, w, hq, tap, ui, keys).await {
+    if !settle_then_tap(cx, &handle, w, hq, setup, tap, ui, keys).await {
         eprintln!("fno-app --shot: the board feeds never settled; no frame captured");
         remove_pin_dir(&pin_dir());
         cx.update(|app| app.quit());
@@ -522,6 +523,7 @@ async fn settle_then_tap(
     handle: &gpui::WindowHandle<crate::window::Root>,
     w: *mut AnyObject,
     hq: Option<crate::HqShot>,
+    setup: Option<crate::SetupShot>,
     tap: Option<(f64, f64)>,
     ui: Option<crate::UiShot>,
     keys: Option<&str>,
@@ -538,6 +540,11 @@ async fn settle_then_tap(
                 .timer(Duration::from_millis(200))
                 .await;
             handle.update(cx, |_, window, _| window.refresh()).ok();
+        }
+    }
+    if let Some(shot) = setup {
+        if !open_setup(cx, handle, shot).await {
+            return false;
         }
     }
     // The keys land after the settle, so the pane already holds the
@@ -582,6 +589,36 @@ async fn settle_then_tap(
             .await;
     }
     true
+}
+
+/// How long the setup flow may take to reach the state a shot asked for.
+const SETUP_BUDGET: Duration = Duration::from_secs(10);
+
+/// Open one setup state and wait for the flow to reach it. False when it
+/// never did, so no other page passes for the one asked.
+async fn open_setup(
+    cx: &mut gpui::AsyncApp,
+    handle: &gpui::WindowHandle<crate::window::Root>,
+    shot: crate::SetupShot,
+) -> bool {
+    handle
+        .update(cx, |root, _, cx| root.shot_setup(shot, cx))
+        .ok();
+    let deadline = std::time::Instant::now() + SETUP_BUDGET;
+    while std::time::Instant::now() < deadline {
+        cx.background_executor().timer(SETTLE_POLL).await;
+        let there = handle.update(cx, |root, window, _| {
+            window.refresh();
+            root.setup_shot_ready()
+        });
+        if there.unwrap_or(false) {
+            // The page's last change presents before the capture.
+            cx.background_executor().timer(SETTLE_POLL).await;
+            return true;
+        }
+    }
+    eprintln!("fno-app --shot: setup never reached the state {shot:?}");
+    false
 }
 
 /// How long the frame count must hold still for a pane to count as quiet.

@@ -510,6 +510,9 @@ pub struct AppShotArgs {
     /// detail, the other two map views, or the Work page
     #[arg(long, value_parser = ["map", "agent", "machines", "subway", "work", "work-question"])]
     pub hq: Option<String>,
+    /// First-setup state the frame opens, with sample answers
+    #[arg(long, value_parser = ["no-fno", "offer", "question", "checklist", "testing", "check-failed", "confirm", "explicit", "review", "secret", "chat", "applying", "done", "done-needs-you"])]
+    pub setup: Option<String>,
     /// Paint a sample fleet of this many agents instead of the seeded world
     #[arg(long, value_parser = ["0", "2", "10", "40"])]
     pub agents: Option<String>,

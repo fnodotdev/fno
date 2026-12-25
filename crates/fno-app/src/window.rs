@@ -62,6 +62,9 @@ mod watch_input_tests;
 
 mod attach;
 mod chat_attach;
+mod setup;
+mod setup_shot;
+pub(crate) use setup::SetupAct;
 
 actions!(fno_app, [KeyboardShortcuts, GoTo, OpenSettings, ShowHosts]);
 
@@ -330,6 +333,8 @@ pub struct Root {
     pub(super) closed: Option<String>,
     /// The no-server offer: set when the attach found no socket listening.
     pub(super) offer: Option<crate::first_run::Offer>,
+    /// First setup, over the whole window until it ends.
+    setup: Option<setup::Setup>,
     /// A launch with no saved state: the start view adds the key card.
     pub(super) first_run: bool,
     pub(super) metrics: Metrics,
@@ -631,6 +636,7 @@ impl Root {
             shot_mail: None,
             closed: None,
             offer: None,
+            setup: None,
             first_run: false,
             metrics,
             palette: prelude.palette,
@@ -3298,6 +3304,10 @@ impl Root {
             shift: ks.modifiers.shift,
             cmd: ks.modifiers.platform,
         };
+        if self.setup.is_some() {
+            self.setup_key(&key, window, cx);
+            return;
+        }
         if self.chord(&key, cx) {
             cx.stop_propagation();
             return;
@@ -4595,6 +4605,9 @@ impl Root {
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare_render(window, cx);
+        if self.setup.is_some() {
+            return self.setup_view(cx);
+        }
 
         let main = match self.main {
             _ if self.offer.is_some() => self.offer_view(cx),

@@ -32,6 +32,7 @@ mod pane_seam;
 mod pr_sheet;
 mod right_pane;
 mod settings;
+mod setup_page;
 mod sheet;
 mod shot;
 mod skills;
@@ -135,6 +136,8 @@ pub struct ShotOptions {
     pub size: (f32, f32),
     /// The HQ state the frame opens, through the click that opens it.
     pub hq: Option<HqShot>,
+    /// The setup state the frame opens, driven there by the real flow.
+    pub setup: Option<SetupShot>,
     /// Paint a sample fleet of this many agents instead of the world's.
     pub agents: Option<usize>,
     /// Keys typed into the focused pane before the capture, a script
@@ -168,6 +171,32 @@ pub enum HqShot {
     Work,
     /// The Work page with a question open.
     WorkQuestion,
+}
+
+/// The `--shot-setup` states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum SetupShot {
+    /// No `fno` on this Mac.
+    NoFno,
+    /// Wire everything found, or walk through setup.
+    Offer,
+    Question,
+    Checklist,
+    /// A harness check under way.
+    Testing,
+    CheckFailed,
+    Confirm,
+    /// The question Enter does not answer.
+    Explicit,
+    /// The changes to approve.
+    Review,
+    Secret,
+    /// The chat channel's own questions.
+    Chat,
+    Applying,
+    Done,
+    /// The last page with changes the person must finish.
+    DoneNeedsYou,
 }
 
 /// The --shot-update values.
@@ -392,6 +421,7 @@ pub fn run(opts: Options) -> i32 {
             update: shot.update,
             size: shot.size,
             hq: shot.hq,
+            setup: shot.setup,
             agents: shot.agents,
             keys: shot.keys,
             mail: shot.mail,

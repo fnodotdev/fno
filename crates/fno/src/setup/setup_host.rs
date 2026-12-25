@@ -114,6 +114,12 @@ pub struct Run<'a> {
     pub offer: bool,
 }
 
+/// The git repository this process stands in, or `None` outside one: an app
+/// opened from the Dock stands in `/`.
+pub fn project_here() -> Option<PathBuf> {
+    Some(setup_run::repo_root()).filter(|root| root.join(".git").exists())
+}
+
 /// How a finished run went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Way {

@@ -621,6 +621,12 @@ pub fn split_choice(choice: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// A harness by the name people know it by.
+pub fn harness_label(name: &str) -> &str {
+    let known = HARNESS_LIST.iter().find(|h| h.name == name);
+    known.map_or(name, |h| h.label)
+}
+
 /// What the person answered on one screen, in a few words. `None` when the
 /// screen recorded nothing.
 fn answer_text(state: &State, id: &str) -> Option<String> {
@@ -644,10 +650,7 @@ fn answer_text(state: &State, id: &str) -> Option<String> {
         "harnesses" => Some(list(
             picked(id)?
                 .iter()
-                .map(|name| {
-                    let known = HARNESS_LIST.iter().find(|h| h.name == name.as_str());
-                    known.map_or(name.clone(), |h| h.label.to_string())
-                })
+                .map(|name| harness_label(name).to_string())
                 .collect(),
         )),
         "services" => Some(list(

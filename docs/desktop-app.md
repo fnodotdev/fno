@@ -19,6 +19,16 @@ The `codesign -s -` step gives the binary an ad-hoc signature. No developer acco
 
 Each app release ships `fno-app-macos.tar.gz` on its own `fno-app-v<version>` release. The bundle holds a universal binary, so it runs on Apple silicon and Intel Macs, macOS 11 or later. It holds `fno-app.app`, signed with a Developer ID, notarized and stapled, so it opens with no prompt. If the release was built without the notary secrets, the bundle is Developer ID signed but not notarized, so Gatekeeper asks once. If it was built without the certificate secrets, the bundle is ad-hoc signed instead. Then Gatekeeper asks once. Clear the prompt with `xattr -d com.apple.quarantine fno-app.app`. The app runs the `fno` and `fno-agent` it finds beside itself, then on `PATH`, so install fno first.
 
+## First launch
+
+On a Mac that fno has not set up, the app opens on setup instead of the main window. The steps are on the left and one question is on the right. The questions, their order and their recommended answers are the same as in `fno do wizard`, because both run one flow. Arrows or 1 to 9 pick, Space ticks a list, Enter continues, ⌘[ goes back and Esc cancels.
+
+The app needs the `fno` command to run setup. If it finds none, the first page shows the install line with a Copy button. Run the line in Terminal, then press Check again.
+
+Setup writes nothing until you answer Yes to "Write these changes?". If you cancel before that, or quit the app at any point, the next launch offers setup again. Skip setup wires the agent CLIs it finds, writes the safe defaults and does not ask again. To go through setup later, run `fno do wizard` in a terminal.
+
+An app opened from the Dock stands in no project, so setup skips the project step. A window that watches a remote Mac never opens on setup.
+
 ## Updates
 
 The app checks the `fno-app-v*` release feed at launch and every 6 hours after, until it stages a build. It downloads the newest stable release in the background and proves it before it offers it. Four proofs must pass. The sha256 file must match. `codesign --verify --deep --strict` must pass. The Team ID must equal the running app's Team ID. The new binary must name the release version. A build that fails any proof is dropped, and the app tries again at the next check.
