@@ -1,13 +1,17 @@
 name: cli-ci
 
 # PR re-pushes share a group keyed by head_ref and cancel their own running
-# run. A main push keys by sha, so every merge keeps its own settled run and
-# a burst of merges never cancels the run before it. The enterprise plan
-# gives main enough slots to run them side by side. The repo is user-owned,
-# so GitHub has no merge queue for it: the main run and the fno merge queue
-# are the batch that runs every lane.
+# run. Main pushes share one group: the running run always finishes, and
+# GitHub keeps only the newest waiting one. The account runs about 180 jobs at
+# once, and a run per merge spent a third of its main minutes on commits that
+# a waiting newer one already replaced. rust-ci keeps a run per merge, and
+# release.yml picks from those. The group names the push, so a nightly or a
+# manual run on main never takes the waiting place. Its colon keeps a branch
+# name from matching it, because a pull request run cancels its group. The repo
+# is user-owned, so GitHub has no merge queue for it: the main run and the fno
+# merge queue are the batch that runs every lane.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.head_ref || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && 'push:main' || github.head_ref || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 on:
