@@ -1923,7 +1923,14 @@ pub(crate) fn make_decision(
     } else {
         answer.to_string()
     };
-    let subject = match (&grant_subject, &retraction) {
+    let refusal_subject = review_refusal_subject(question_event).filter(|_| {
+        let authority = req.provenance.get("authority_source");
+        operator_can_grant(req) || authority.and_then(Value::as_str) == Some("chat_attested")
+    });
+    let subject = match (
+        grant_subject.as_ref().or(refusal_subject.as_ref()),
+        &retraction,
+    ) {
         (Some(subject), _) => subject.clone(),
         (None, Some((subject, _))) => subject.clone(),
         // The asker typed the node and a gate reads its rulings by subject,
@@ -2154,6 +2161,14 @@ fn merge_grant_subject(question_event: &Value) -> Option<String> {
         .and_then(|data| data.get("subject"))
         .and_then(Value::as_str)?;
     crate::merge_grant::parse_head_grant_subject(subject).map(|_| subject.to_string())
+}
+
+/// The branch whose refused review record this question asks about. The merge
+/// door reads the user's answer there, from the board or from chat.
+fn review_refusal_subject(question_event: &Value) -> Option<String> {
+    crate::question_intake::str_field(question_event, "subject")
+        .filter(|subject| crate::review_refusal::is_subject(subject))
+        .map(str::to_string)
 }
 
 /// The subject prefix a retraction question carries:

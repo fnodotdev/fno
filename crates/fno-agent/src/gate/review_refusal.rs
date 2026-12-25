@@ -94,9 +94,15 @@ fn rows(
     Ok(out)
 }
 
+const SUBJECT: &str = "review-refused:";
+
 /// The decision subject on which the user lifts a branch's refusals.
 pub fn subject(repo: &str, branch: &str) -> String {
-    format!("review-refused:{repo}#{branch}")
+    format!("{SUBJECT}{repo}#{branch}")
+}
+
+pub(crate) fn is_subject(subject: &str) -> bool {
+    subject.starts_with(SUBJECT)
 }
 
 #[derive(Deserialize)]
@@ -112,9 +118,11 @@ struct Ruling {
     lane: Option<String>,
     lifecycle: Option<String>,
     decision: Option<String>,
+    /// False on an answer whose door could not prove who gave it.
+    proven: Option<bool>,
 }
 
-/// When the user last allowed the record on this subject. A decision of an
+/// When the user allowed the record on this subject, if that still holds. A decision of an
 /// agent or a lead is no answer here.
 fn allowed_at(cwd: &Path, subject: &str) -> Result<Option<i64>, Unread> {
     let bytes = crate::pr_admission::decisions_at(cwd, subject)
@@ -128,18 +136,21 @@ fn allowed_in(payload: &[u8]) -> Result<Option<i64>, Unread> {
     if rulings.damaged > 0 {
         return Err(Unread::Decisions("damaged rows".into()));
     }
-    Ok(rulings
+    // The newest answer decides, so a later "keep it refused" ends an allow.
+    let newest = rulings
         .decisions
         .iter()
-        .filter(|r| r.lane.as_deref() == Some("user"))
+        .filter(|r| r.lane.as_deref() == Some("user") && r.proven != Some(false))
         .filter(|r| matches!(r.lifecycle.as_deref(), None | Some("live" | "unscoped")))
-        .filter(|r| {
-            let word = r.decision.as_deref().unwrap_or("").trim_start();
+        .filter_map(|r| Some((ms(r.ts.as_deref()?)?, r.decision.as_deref()?)))
+        .max_by_key(|(at, _)| *at);
+    Ok(newest
+        .filter(|(_, answer)| {
+            let word = answer.trim_start();
             let end = word.find(|c: char| !c.is_alphanumeric());
             word[..end.unwrap_or(word.len())].eq_ignore_ascii_case("allow")
         })
-        .filter_map(|r| ms(r.ts.as_deref()?))
-        .max())
+        .map(|(at, _)| at))
 }
 
 /// The refusals that stand on `branch`, one per refused session. With
@@ -229,7 +240,7 @@ pub fn emit_refusal(
 
 fn user_lift(repo: &str, branch: &str) -> String {
     format!(
-        "To allow it, the user runs: fno inbox decide '{}' 'allow' --authority operator",
+        "To have it allowed, ask the user: the lead files fno inbox outstanding ask \"Allow the refused review record on {branch}?\" --subject '{}' --option \"Allow the record\" --option \"Keep it refused\" --scope internal --why \"<the check's reason>\". The user answers on the board or in chat. An answer that starts with Allow lifts it.",
         subject(repo, branch)
     )
 }

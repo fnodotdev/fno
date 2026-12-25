@@ -547,7 +547,9 @@ While the refusal stands:
 - The refused session can record a fail. It can record a pass only after it ran `fno do review read` again at that head. The same call sent again is refused.
 - The merge door holds with `review_refused`. If the review rounds are used up, it still holds. A pass recorded at the head before the refusal clears it. CI keeps running.
 
-Two things lift it: a later pass from the refused session, or the user's decision `allow` on the subject `review-refused:<repo>#<branch>`. A decision of an agent or a lead does not. If the log cannot be read, the emitter and the merge door both refuse.
+Two things lift it: a later pass from the refused session, or the user's answer. For the answer, the lead files a question with `fno inbox outstanding ask` and the subject `review-refused:<repo>#<branch>`. The user answers it on the board, or in chat and a session closes it with `--authority chat_attested --quote`. An answer that starts with `Allow` lifts the refusal. A lead's own answer does not, and neither does one from a phone. If the log cannot be read, the emitter and the merge door both refuse.
+
+A refusal lives in the log of one machine. A merge from another machine sees only the PR comment.
 
 Two refusals leave no row. If a person rejects the prompt, Claude Code sends no event. Other harnesses have no such event wired. An event without a verdict, because the checker was unavailable, is no refusal.
 

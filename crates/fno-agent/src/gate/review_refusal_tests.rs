@@ -67,12 +67,16 @@ fn a_refused_record_stops_other_sessions_until_a_new_review_or_the_user() {
     assert!(state(Some("h1"), None).unwrap().is_empty());
 
     // The user's word lifts it when it is later. An agent's word does not.
-    let ruling = |lane: &str| {
-        let row = json!({"decisions": [{"ts": "1970-01-01T00:02:00Z", "lane": lane, "lifecycle": "live", "decision": "allow: I read it"}]});
-        allowed_in(row.to_string().as_bytes()).unwrap()
+    let answer = |ts: &str, lane: &str, text: &str| json!({"ts": ts, "lane": lane, "lifecycle": "live", "decision": text, "proven": true});
+    let ruling = |answers: &[serde_json::Value]| {
+        allowed_in(json!({"decisions": answers}).to_string().as_bytes()).unwrap()
     };
-    assert_eq!(ruling("coord"), None);
-    assert!(state(None, ruling("user")).unwrap().is_empty());
+    let (early, late) = ("1970-01-01T00:02:00Z", "1970-01-01T00:03:00Z");
+    let allow = answer(early, "user", "Allow the record");
+    let keep = answer(late, "user", "Keep it refused");
+    assert_eq!(ruling(&[answer(early, "agent", "Allow the record")]), None);
+    assert_eq!(ruling(&[allow.clone(), keep]), None);
+    assert!(state(None, ruling(&[allow])).unwrap().is_empty());
     assert_eq!(state(None, Some(99_000)).unwrap().len(), 1);
 
     // The refused session's own later pass lifts it for everybody.
