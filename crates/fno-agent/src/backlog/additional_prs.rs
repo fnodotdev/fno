@@ -388,6 +388,11 @@ pub(crate) fn apply_stamps(entries: &mut [Value], stamps: &[PrStamp]) {
 /// it.
 const PR_STATE_CACHE_TTL: Duration = Duration::from_secs(600);
 
+/// No eviction beyond the TTL check on read: entries for a session that
+/// never comes up again sit until the process exits. The daemon restarts
+/// often enough (an update, a crash watchdog) that one process's lifetime
+/// bounds the key count to roughly one roster's worth, never an
+/// unbounded history.
 fn pr_state_cache() -> &'static Mutex<HashMap<(String, String), (Instant, Option<PrState>)>> {
     static CACHE: OnceLock<Mutex<HashMap<(String, String), (Instant, Option<PrState>)>>> =
         OnceLock::new();
@@ -402,7 +407,8 @@ fn pr_state_cache() -> &'static Mutex<HashMap<(String, String), (Instant, Option
 /// relaunch `gh` for every one of them on every retirement sweep.
 pub(crate) fn gh_pr_state(path: &str, cwd: &str) -> Option<PrState> {
     let key = (path.to_string(), cwd.to_string());
-    if let Ok(cache) = pr_state_cache().lock() {
+    {
+        let cache = pr_state_cache().lock().unwrap_or_else(|e| e.into_inner());
         if let Some((seen, state)) = cache.get(&key) {
             if seen.elapsed() < PR_STATE_CACHE_TTL {
                 return *state;
@@ -410,9 +416,10 @@ pub(crate) fn gh_pr_state(path: &str, cwd: &str) -> Option<PrState> {
         }
     }
     let state = gh_pr_state_uncached(path, cwd);
-    if let Ok(mut cache) = pr_state_cache().lock() {
-        cache.insert(key, (Instant::now(), state));
-    }
+    pr_state_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, (Instant::now(), state));
     state
 }
 
