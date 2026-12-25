@@ -106,6 +106,45 @@ fn auto_wire_pure_contracts_hold() {
         claude_wire(&home, "0.0.19", &run),
         Outcome::Installed("skills-dir; no `claude plugin update`".into())
     );
+    // A transient marketplace-add failure recovers on its one retry: the
+    // preferred path still installs clean, with no failure to report.
+    let retries = std::cell::RefCell::new(0usize);
+    let recovers = |argv: &[&str]| {
+        if argv.contains(&"marketplace") {
+            *retries.borrow_mut() += 1;
+            if *retries.borrow() == 1 {
+                Err("marketplace: boom".into())
+            } else {
+                Ok(String::new())
+            }
+        } else {
+            Ok(String::new())
+        }
+    };
+    assert_eq!(
+        claude_wire(&home, "0.0.19", &recovers),
+        Outcome::Installed(String::new())
+    );
+    assert_eq!(*retries.borrow(), 2);
+    // A step that still fails after its retry falls back to skills-dir, and
+    // the note names the failed step, its error, and the finishing command -
+    // never a silent "Installed" that hides the degraded path.
+    let stuck_install = |argv: &[&str]| {
+        if argv.contains(&"clone") {
+            Ok(String::new())
+        } else if argv.contains(&"install") {
+            Err("`claude plugin install fno@fno` exited 1: network unreachable".into())
+        } else {
+            Ok(String::new())
+        }
+    };
+    assert!(matches!(
+        claude_wire(&home, "0.0.19", &stuck_install),
+        Outcome::Installed(note)
+            if note.contains("network unreachable")
+                && note.contains("finish it yourself")
+                && note.contains("claude plugin install fno@fno")
+    ));
     // A listed fno@fno at another version is stale: the leg refreshes the
     // catalog, updates, and re-reads. A matching version changes nothing,
     // and an update that leaves the old version fails naming the fix.

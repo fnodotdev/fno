@@ -939,7 +939,7 @@ pub fn owner_from_env() -> Option<(u32, u64)> {
 
 /// The current process identity in the environment shape inherited by every
 /// test-spawned daemon or client.
-pub fn self_owner_env() -> [(&'static str, String); 3] {
+pub fn self_owner_env() -> [(&'static str, String); 4] {
     let pid = std::process::id();
     let birth = crate::daemon::process_start_time(pid)
         .expect("the current test process must have a readable birth time");
@@ -952,6 +952,9 @@ pub fn self_owner_env() -> [(&'static str, String); 3] {
         // designed suppression: the mux spawn and the toast skip, the
         // channel verdict stays honest.
         ("FNO_TEST_HERMETIC", "1".to_string()),
+        // A test drives the binary in the place of the front door, so the
+        // child prints no old-spelling line.
+        (crate::old_spelling::FRONT_DOOR_ENV, "1".to_string()),
     ]
 }
 
