@@ -61,7 +61,7 @@ mod shot_mail_tests;
 mod watch_input_tests;
 
 mod attach;
-pub(crate) use attach::refusal;
+pub(crate) use attach::{refusal, removed_elsewhere};
 mod chat_attach;
 
 actions!(fno_app, [KeyboardShortcuts, GoTo, OpenSettings, ShowHosts]);

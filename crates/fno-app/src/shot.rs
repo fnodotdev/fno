@@ -1072,6 +1072,7 @@ impl crate::window::Root {
             | crate::UiShot::RemoteRemove
             | crate::UiShot::RemoteRemoved
             | crate::UiShot::RemoteRefused
+            | crate::UiShot::RemoteGone
             | crate::UiShot::RemoteCode
             | crate::UiShot::RemoteChat
             | crate::UiShot::RemoteTerminal
@@ -1138,6 +1139,9 @@ impl crate::window::Root {
                             &crate::window::Action::Show(crate::MainView::Mods),
                             "demo-host",
                         ));
+                    }
+                    crate::UiShot::RemoteGone => {
+                        self.closed = Some(crate::window::removed_elsewhere("demo-host"));
                     }
                     crate::UiShot::RemoteOldServer => {
                         self.closed = Some(

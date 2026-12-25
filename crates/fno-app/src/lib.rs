@@ -186,6 +186,7 @@ pub enum UiShot {
     RemoteRemove,
     RemoteRemoved,
     RemoteRefused,
+    RemoteGone,
     RemoteCode,
     RemoteChat,
     RemoteTerminal,

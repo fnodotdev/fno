@@ -138,6 +138,11 @@ impl Root {
 /// The one sentence a remote window says when it refuses input.
 pub(super) const WATCHING: &str = "This window only watches the remote host.";
 
+/// Why a watching window stops redialing a host another window removed.
+pub(crate) fn removed_elsewhere(host: &str) -> String {
+    format!("{host} was removed from this Mac. Choose This Mac in Connect a host.")
+}
+
 /// What a refused click says: the action by name where it has one.
 pub(crate) fn refusal(action: &Action, host: &str) -> String {
     let name = match action {
@@ -349,9 +354,22 @@ impl Root {
         self._retry = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             this.update(cx, |root, cx| {
-                if root.target_generation == generation {
-                    root.dial_target(cx);
+                if root.target_generation != generation {
+                    return;
                 }
+                // Another window can remove the host: never redial with its old key.
+                let gone = root.watching_host().filter(|name| {
+                    crate::hosts::host_store()
+                        .load()
+                        .is_ok_and(|saved| !saved.iter().any(|h| h.name == *name))
+                });
+                if let Some(said) = gone.map(removed_elsewhere) {
+                    root.closed = Some(said);
+                    root._retry = None;
+                    cx.notify();
+                    return;
+                }
+                root.dial_target(cx);
             })
             .ok();
         }));

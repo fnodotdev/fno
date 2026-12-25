@@ -497,7 +497,7 @@ pub struct AppShotArgs {
     /// the row menu (`row-menu-node` gives the agent a node first), the
     /// in-tab rename field, the scrolled-back pill, or the demo row's
     /// read-only PR sheet
-    #[arg(long, value_parser = ["row-menu", "row-menu-node", "tab-rename", "scrolled", "pr-sheet", "remote-hosts", "remote-remove", "remote-removed", "remote-refused", "remote-code", "remote-chat", "remote-terminal", "remote-old-server", "remote-reconnect"])]
+    #[arg(long, value_parser = ["row-menu", "row-menu-node", "tab-rename", "scrolled", "pr-sheet", "remote-hosts", "remote-remove", "remote-removed", "remote-refused", "remote-gone", "remote-code", "remote-chat", "remote-terminal", "remote-old-server", "remote-reconnect"])]
     pub ui: Option<String>,
     /// Settings sheet the frame opens before the capture: its panel,
     /// filter, page, machines list, the add flow, or the refused add row
