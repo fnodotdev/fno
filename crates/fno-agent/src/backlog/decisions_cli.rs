@@ -2711,10 +2711,10 @@ mod tests {
 
     #[test]
     fn a_pr_expiry_reads_its_own_pr_not_the_nodes_other_one() {
-        // x-867d: node x-5a58 carries a merged fno PR as its primary and an
-        // OPEN fno-web PR as an `additional_prs` entry. A hold with
-        // `expiry pr` on the open PR must not read the node's primary
-        // `merge_status` and call itself expired.
+        // A node carries a merged PR as its primary and an OPEN second PR
+        // as an `additional_prs` entry. A hold with `expiry pr` on the open
+        // PR must not read the node's primary `merge_status` and call
+        // itself expired.
         let text = [
             envelope(
                 "d-aaaa1001",
@@ -2735,7 +2735,7 @@ mod tests {
         let (rows, damaged) = rows_from_jsonl(&text);
         assert_eq!(damaged, 0);
         let node = json!({
-            "id": "x-5a58",
+            "id": "x-eeee",
             "pr_number": 1752,
             "pr_url": "https://github.com/fnodotdev/fno/pull/1752",
             "merge_status": "merged",
