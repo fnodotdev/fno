@@ -365,7 +365,7 @@ pub fn resolve_key(which: &str) -> Option<SessionKey> {
                 harness
             };
             let session_id = match rest {
-                "newest" if harness != "agy" => newest_for(harness)?,
+                "newest" => newest_for(harness)?,
                 id => id.to_string(),
             };
             return Some(SessionKey {
