@@ -570,6 +570,14 @@ fn a_request_cannot_replace_the_profile_with_its_own_config() {
     assert_ne!(next.name, Profile::new(true, |_| json!({})).unwrap().name);
     let saved = Value::Object(resume_config(&next));
     assert_eq!(saved.get("default_permissions"), Some(&json!(next.name)));
+
+    // A link in the place of the temp folder leaves what it leads to alone.
+    std::fs::remove_dir(&temp).unwrap();
+    std::os::unix::fs::symlink(state.path(), &temp).unwrap();
+    let modified = || state.path().metadata().unwrap().modified().unwrap();
+    let before = modified();
+    assert!(renew(&temp).is_err());
+    assert_eq!(modified(), before);
 }
 
 #[test]

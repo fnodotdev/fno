@@ -92,14 +92,19 @@ fn takes_own_temp(cwd: &Path) -> bool {
     socket.parent() == graph.parent() && longest.is_none_or(|dir| has_room(&dir))
 }
 
-/// Make the temp folder when it is not there, and mark it as used now.
+/// Make the temp folder when it is not there, and mark it as used now. A link in
+/// its place is refused.
 pub(crate) fn renew(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)?;
-    std::fs::File::open(dir)?.set_modified(std::time::SystemTime::now())
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(dir)?
+        .set_modified(std::time::SystemTime::now())
 }
 
 /// The temp folder of the thread that a start or resume reply describes.
