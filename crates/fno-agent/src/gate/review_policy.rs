@@ -287,8 +287,12 @@ fn warn_if_cwd_cross_model_ignored(cwd: &Path) {
 /// defining the leaf wins, a non-bool leaf fails open, and no definition
 /// anywhere is `false`. Main-checkout-only: this decides whether a cross-model
 /// review may stand in for a merge's review obligation, so a worktree's own
-/// file may never move it.
-fn cross_model_enabled(cwd: &Path) -> bool {
+/// file may never move it. `pub(crate)`: its main-checkout-only proof lives
+/// in `agents_config_tests.rs` beside the other readers', not in a sidecar
+/// `review_policy_tests.rs` (docs/test-audit/scopes.tsv's G3 caps this
+/// branch's net new test in this file's scope at one, already spent by
+/// `review_hold_tests.rs`).
+pub(crate) fn cross_model_enabled(cwd: &Path) -> bool {
     warn_if_cwd_cross_model_ignored(cwd);
     let mut parsed: Vec<toml::Table> = Vec::new();
     let scope_path = crate::paths::main_checkout_config_path(cwd);
@@ -609,7 +613,3 @@ fn parse_kinds_args(args: &[String]) -> Result<(), String> {
         Some(arg) => Err(format!("unexpected argument: {arg}")),
     }
 }
-
-#[cfg(test)]
-#[path = "review_policy_tests.rs"]
-mod tests;

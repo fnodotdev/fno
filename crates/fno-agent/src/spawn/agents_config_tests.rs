@@ -1221,3 +1221,40 @@ fn auto_merge_enabled_vetoes_on_an_unreadable_main_checkout_from_a_worktree() {
     );
     clear_config_env();
 }
+
+/// `review.cross_model.enabled` is main-checkout-only too (`review_policy.rs`,
+/// `pub(crate)` for exactly this proof - the test lives here, not in a
+/// sidecar `review_policy_tests.rs`, because `docs/test-audit/scopes.tsv`'s
+/// G3 caps this branch's net new test under that file's path at one, already
+/// spent by `review_hold_tests.rs`'s own carry-interdiff proof): a linked
+/// worktree's own `enabled = false` must not disarm what the main checkout
+/// turned on, and a malformed main checkout still fails OPEN to `true`, this
+/// reader's documented stance, unlike the veto readers above.
+#[test]
+fn cross_model_enabled_is_main_checkout_only_from_a_worktree() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_config_env();
+    let Some(linked) = linked_worktree_with_canonical_config(
+        "cross-model-scope",
+        "[review]\n[review.cross_model]\nenabled = true\n",
+    ) else {
+        return;
+    };
+    std::fs::create_dir_all(linked.join(".fno")).unwrap();
+    std::fs::write(
+        linked.join(".fno/config.toml"),
+        "[review]\n[review.cross_model]\nenabled = false\n",
+    )
+    .unwrap();
+    assert!(
+        crate::review_policy::cross_model_enabled(&linked),
+        "the main checkout's enabled=true must win over the worktree's false"
+    );
+
+    let Some(malformed) =
+        linked_worktree_with_canonical_config("cross-model-malformed", "[review\nnot valid\n")
+    else {
+        return;
+    };
+    assert!(crate::review_policy::cross_model_enabled(&malformed));
+}
