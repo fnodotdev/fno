@@ -107,6 +107,12 @@ pub(super) struct FleetArms {
     // verdict pattern), so the tick reads a mutex instead of config files.
     last_gc_sweep: Instant,
     retire_interval_next: Arc<crate::gc::RetireIntervalCell>,
+    // The roster-clear stage's own cadence (node x-e476): decoupled from
+    // `last_gc_sweep`'s gc-dominated self-throttle, so a finished session
+    // leaves the claude agent list within minutes instead of waiting out
+    // whatever interval the costly gc stage's own cost has driven it to.
+    last_roster_sweep: Instant,
+    roster_sweep_in_flight: Arc<std::sync::atomic::AtomicBool>,
     // The state-file sweep: its own hourly stamp and one-in-flight gate.
     last_state_sweep: Instant,
     state_sweep_in_flight: Arc<std::sync::atomic::AtomicBool>,
@@ -248,6 +254,12 @@ impl FleetArms {
             board_render: crate::board_render_arm::Arm::default(),
             last_gc_sweep: Instant::now(),
             retire_interval_next: crate::gc::seed_retire_interval_cell(&opts.agents_config_cwd),
+            // Due on the first tick, so a finished session never waits out a
+            // full interval after a daemon restart.
+            last_roster_sweep: now
+                .checked_sub(crate::gc::ROSTER_SWEEP_INTERVAL)
+                .unwrap_or(now),
+            roster_sweep_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             // Due on the first tick, so a daemon that restarts often still sweeps.
             last_state_sweep: now
                 .checked_sub(crate::gc::STATE_SWEEP_INTERVAL)
@@ -328,8 +340,25 @@ impl FleetArms {
                         crate::gc::mux_tab_sweep(None, &prune_cwd, false, false)
                     }
                 },
-                crate::gc::production_roster_sweep,
                 crate::gc::production_team_sweep,
+            );
+        }
+        // Roster-clear stage: its own short cadence (node x-e476), decoupled
+        // from `retirement_sweep`'s gc-dominated self-throttle so a finished
+        // session leaves the claude agent list within minutes even while
+        // the gc stage's own interval is slowed toward its ceiling.
+        // roster_reap already defers to whatever the fno registry currently
+        // says, so it tolerates running out of step with the gc stage above.
+        if warm.admit("roster_sweep")
+            && crate::runtime::arm_pass::admit_on("roster_sweep", &ctx.home)
+        {
+            crate::gc::maybe_roster_sweep(
+                &mut self.last_roster_sweep,
+                &self.roster_sweep_in_flight,
+                ctx.home.clone(),
+                ctx.opts.agents_config_cwd.clone(),
+                ctx.home.events_jsonl(),
+                crate::gc::production_roster_sweep,
             );
         }
         if warm.admit("state_sweep") && crate::runtime::arm_pass::admit_on("state_sweep", &ctx.home)
