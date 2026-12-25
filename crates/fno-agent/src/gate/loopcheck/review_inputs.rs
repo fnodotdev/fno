@@ -122,16 +122,24 @@ pub(crate) fn resolve_review_inputs(
         let mut merged = std::fs::read_to_string(&global_path)
             .map(|sc| parse_or_emit(&sc, &global_path))
             .unwrap_or_default();
-        // A linked worktree carries no `.fno/config.toml` of its own: the
-        // project's policy leaves (posture, required_bots, reviewers, ...)
-        // live at the main checkout. Climb there first so a fresh worktree
-        // reads the project's real value instead of silently falling back
-        // to the weaker global-only inference. `canonical_repo_root` is a
-        // no-op from the main checkout itself, and resolves to `cwd` when
-        // the root cannot be determined (not a git repo, detached `.git`).
-        let local_root =
-            crate::paths::canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
-        let local_path = local_root.join(".fno/config.toml");
+        // A linked worktree usually carries no `.fno/config.toml` of its
+        // own: the project's policy leaves (posture, required_bots,
+        // reviewers, ...) live at the main checkout, so a fresh worktree
+        // made by `claude --worktree` or EnterWorktree would otherwise fall
+        // back to the weaker global-only inference. Prefer cwd's own file
+        // when one genuinely exists there (a setup-worktree.sh symlink, or a
+        // deliberate per-worktree override), climbing to the canonical root
+        // only when cwd carries none - the same precedence
+        // `spawn::agents_config::config_candidates` already uses for this
+        // exact gap, so the two readers cannot silently disagree.
+        let cwd_local_path = cwd.join(".fno/config.toml");
+        let local_path = if cwd_local_path.is_file() {
+            cwd_local_path
+        } else {
+            crate::paths::canonical_repo_root(cwd)
+                .map(|root| root.join(".fno/config.toml"))
+                .unwrap_or(cwd_local_path)
+        };
         if let Ok(sc) = std::fs::read_to_string(&local_path) {
             let local = parse_or_emit(&sc, &local_path);
             if local.attended_wall_cap_minutes.is_some() {
