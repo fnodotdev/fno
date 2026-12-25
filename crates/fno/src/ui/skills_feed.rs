@@ -5,6 +5,7 @@
 //! what is true now, never what was asked for.
 
 use crate::cli_hooks::{atomic_write, env_path, load_settings, write_json};
+use jsonc_parser::cst::CstRootNode;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -476,9 +477,12 @@ fn load(project: &Path, homes: &Homes, errors: &mut Vec<String>) -> Configs {
             continue;
         };
         // OpenCode reads comments; only a write refuses them.
-        match jsonc_parser::parse_to_serde_value::<Value>(&text, &Default::default()) {
-            Ok(Value::Object(map)) => opencode_rules(&map, &path, &mut configs.opencode),
-            Ok(_) => {}
+        match CstRootNode::parse(&text, &Default::default()) {
+            Ok(root) => {
+                if let Some(Value::Object(map)) = root.to_serde_value() {
+                    opencode_rules(&map, &path, &mut configs.opencode);
+                }
+            }
             Err(e) => errors.push(format!("{}: does not parse ({e})", path.display())),
         }
     }

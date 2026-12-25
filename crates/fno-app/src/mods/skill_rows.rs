@@ -182,10 +182,10 @@ fn render_row(root: &Root, cx: &mut Context<Root>, skills: &Skills, i: usize, ro
         .child(ui::text(folders(row), Role::Meta, &p));
     let shared = skills.name_shared(row);
     if !shared.is_empty() {
-        let verb = if shared.len() == 1 { "turns" } else { "turn" };
+        let turns = if shared.len() == 1 { "turns" } else { "turn" };
         words = words.child(note(
             format!(
-                "Another skill has this name. {} {verb} off both.",
+                "Another skill has this name. {} {turns} off both.",
                 shared.join(" and ")
             ),
             p.warn,
