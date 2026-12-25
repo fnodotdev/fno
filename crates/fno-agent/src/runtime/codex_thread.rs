@@ -790,6 +790,7 @@ pub fn parse_resolved_sandbox(raw: &str) -> Option<Value> {
 }
 
 use crate::codex_profile::Profile;
+use crate::codex_sockets::Kept;
 
 pub use crate::codex_posture::{resolve_thread_posture, CodexPosture};
 
@@ -3169,12 +3170,15 @@ fn profile_for(
         )));
     }
     typed.roots.extend(granted);
-    let Some(open) = crate::codex_profile::Open::thread(cwd, &typed) else {
-        return Err(ThreadDriverError::Protocol(
+    let no_answer = || {
+        ThreadDriverError::Protocol(
             "codex did not say what your sandbox settings allow, so the worker's sandbox cannot \
              be built. Try again"
                 .into(),
-        ));
+        )
+    };
+    let Some(open) = crate::codex_profile::Open::thread(cwd, &typed) else {
+        return Err(no_answer());
     };
     let profile = crate::codex_profile::definition(cwd, &typed.roots, open);
     if profile.is_none() && crate::codex_profile::is_in_a_repo(cwd) {
@@ -3183,7 +3187,11 @@ fn profile_for(
             cwd.display()
         )));
     }
-    Ok(profile)
+    match profile.as_ref().map(|profile| profile.check(&typed, cwd)) {
+        Some(Kept::No(why)) => Err(ThreadDriverError::Protocol(why)),
+        Some(Kept::Unknown) => Err(no_answer()),
+        Some(Kept::Yes) | None => Ok(profile),
+    }
 }
 
 /// The sandbox a resumed thread's turns echo. A bounded thread that comes back

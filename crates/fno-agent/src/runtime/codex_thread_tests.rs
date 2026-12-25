@@ -21,11 +21,13 @@ async fn a_bounded_thread_runs_under_the_profile_or_does_not_start() {
     let bin = tempfile::tempdir().unwrap();
     let answer = r#"#!/bin/sh
 case "$*" in *trust_level*) ;; *) echo open tmpdir ;; esac
-echo open slash_tmp; echo asked
+echo asked
 "#;
     crate::write_exec_stub(bin.path(), "codex", answer);
     let path = crate::path_with(bin.path());
     let _path = crate::claims::EnvVarGuard::set("PATH", path.to_str().unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let _temp = crate::claims::EnvVarGuard::set("TMPDIR", temp.path().to_str().unwrap());
     crate::codex_profile::IN_FORCE.set(true);
     let bounded = CodexPosture::bounded();
     let mut thread = CodexThread::start(repo.path(), None, &bounded, None)
@@ -48,6 +50,13 @@ echo open slash_tmp; echo asked
         why.contains("`fno mail ask` opens the thread again"),
         "{why}"
     );
+    crate::write_exec_stub(bin.path(), "codex", crate::codex_sockets::LEAKY_CODEX);
+    let leaky = CodexThread::start(repo.path(), None, &bounded, None).await;
+    let leaky = leaky
+        .err()
+        .expect("no thread with open sockets")
+        .to_string();
+    crate::write_exec_stub(bin.path(), "codex", answer);
     std::fs::write(repo.path().join(".git/HEAD"), "broken").unwrap();
     let refused = CodexThread::start(repo.path(), None, &bounded, None).await;
     let line = |cwd: &Path| crate::codex_profile::older_setting_note(cwd).unwrap_or_default();
@@ -60,8 +69,13 @@ echo open slash_tmp; echo asked
     let name = start.get("permissions").and_then(Value::as_str).unwrap();
     let profile = start.pointer(&format!("/config/permissions/{name}"));
     let entry = |key: &str| profile.and_then(|profile| profile.pointer(key));
-    assert!(entry("/filesystem/:slash_tmp").is_some(), "{start}");
-    assert!(entry("/filesystem/:tmpdir").is_none(), "{start}");
+    let shared = temp.path().canonicalize().unwrap();
+    let files = entry("/filesystem").and_then(Value::as_object).unwrap();
+    assert!(!files.contains_key(shared.to_str().unwrap()), "{start}");
+    assert!(entry("/network/unix_sockets").is_some(), "{start}");
+    let switch = start.pointer("/config/features.network_proxy.enabled");
+    assert_eq!(switch, Some(&json!(true)));
+    assert!(leaky.contains("left local sockets open"), "{leaky}");
     assert_eq!(entry("/network/enabled"), Some(&json!(true)));
     assert!(start.get("sandbox").is_none(), "{start}");
     let turn = daemon.first_params("turn/start").expect("a turn/start");

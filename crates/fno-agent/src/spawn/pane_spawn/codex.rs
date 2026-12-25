@@ -128,7 +128,15 @@ impl PaneArm for CodexArm {
         // its prompt instead of parking on the folder-trust modal, whose row
         // carries no session id and stalled every spawn read behind it.
         ensure_codex_folder_trust(&ctx.cwd);
-        Ok(build_wrapped(ctx))
+        let plan = build_wrapped(ctx);
+        match crate::codex_profile::refusal(&plan.wrapped, &ctx.cwd) {
+            None => Ok(plan),
+            Some(line) => Err(PaneRefusal {
+                line,
+                exit_code: crate::sandbox_probe::EXIT_SANDBOX_UNREACHABLE,
+                after_pane: None,
+            }),
+        }
     }
 
     /// The two-oracle bind wait, then the held seed. The spine owns the row
@@ -330,7 +338,13 @@ pub(crate) fn build_wrapped(ctx: &PaneContext) -> ArmPlan {
     }
     ArmPlan {
         wrapped: argv,
-        held_seed: (!ctx.message.is_empty()).then(|| ctx.message.clone()),
+        held_seed: (!ctx.message.is_empty()).then(|| {
+            let line = crate::codex_profile::start_line();
+            line.map_or_else(
+                || ctx.message.clone(),
+                |line| format!("{}\n\n{line}", ctx.message),
+            )
+        }),
         delivered_seed: None,
         preassigned_id: None,
     }

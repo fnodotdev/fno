@@ -908,7 +908,13 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
     let pane = ask_pane_client("thread-plain", None).await;
     assert_eq!(pane, PaneClient::Takes);
 
-    let answer = "#!/bin/sh\necho open slash_tmp; echo open tmpdir; echo asked\n";
+    let temp = tempfile::tempdir().unwrap();
+    let _temp = crate::claims::EnvVarGuard::set("TMPDIR", temp.path().to_str().unwrap());
+    crate::write_exec_stub(bin.path(), "codex", crate::codex_sockets::LEAKY_CODEX);
+    let open = saved_thread_config("thread-fenced", repo.path()).await;
+    assert_eq!(open, Err(OPEN_SOCKETS));
+    assert!(thread_waits(OPEN_SOCKETS));
+    let answer = "#!/bin/sh\necho open tmpdir; echo asked\n";
     crate::write_exec_stub(bin.path(), "codex", answer);
     let sent = deliver_via_codex_daemon("thread-fenced", "hello").await;
     assert!(sent.is_ok(), "{sent:?}");
@@ -922,9 +928,13 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
         .and_then(|name| name.as_str());
     let profile = saved.pointer(&format!("/permissions/{}", name.unwrap()));
     let entry = |key: &str| profile.and_then(|profile| profile.pointer(key));
-    // The last turn had no `/tmp`, and it had its network.
-    assert!(entry("/filesystem/:slash_tmp").is_none(), "{saved}");
-    assert!(entry("/filesystem/:tmpdir").is_some(), "{saved}");
+    // The last turn had the temp folder and its network.
+    let shared = temp.path().canonicalize().unwrap();
+    let files = entry("/filesystem").and_then(|files| files.as_object());
+    assert_eq!(
+        files.unwrap().get(shared.to_str().unwrap()),
+        Some(&json!("write"))
+    );
     assert_eq!(entry("/network/enabled"), Some(&json!(true)));
     let plain = saved_thread_config("thread-plain", repo.path()).await;
     assert_eq!(plain, Ok(None));

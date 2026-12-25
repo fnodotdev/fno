@@ -13,7 +13,6 @@ fn linked() -> GitDirs {
 }
 
 const OPEN: Open = Open {
-    slash_tmp: true,
     tmpdir: true,
     network: true,
 };
@@ -24,6 +23,7 @@ fn named(table: Value) -> Profile {
         name,
         table,
         temp: None,
+        ssh: None,
     }
 }
 
@@ -38,7 +38,8 @@ fn codex_stub(dir: &Path, script: &str) -> crate::claims::EnvVarGuard {
 /// The profile of a worker in a folder no entry names.
 fn made(git: &GitDirs, roots: &[&str]) -> Value {
     let roots: Vec<String> = roots.iter().map(|root| root.to_string()).collect();
-    definition_for(git, Path::new("/w"), &roots, OPEN, None)
+    let sockets = Sockets::default();
+    definition_for(git, Path::new("/w"), &roots, OPEN, None, &sockets)
 }
 
 fn files(definition: &Value) -> &Map<String, Value> {
@@ -140,7 +141,9 @@ fn a_worker_in_the_main_checkout_keeps_its_index_and_still_cannot_steer_git() {
 fn a_granted_folder_inside_a_git_dir_is_dropped() {
     // Of the temp folders, a worker writes its own, whatever else it writes.
     let own = Path::new("/w/state/tmp/a");
-    let wide = definition_for(&linked(), Path::new("/w"), &["/w".into()], OPEN, Some(own));
+    let w = Path::new("/w");
+    let sockets = Sockets::default();
+    let wide = definition_for(&linked(), w, &["/w".into()], OPEN, Some(own), &sockets);
     assert_eq!(access(&wide, "/w/state/tmp/a/x"), "write");
     assert_eq!(access(&wide, "/w/state/tmp/b"), "read");
     assert_eq!(access(&wide, "/w/x"), "write");
@@ -285,19 +288,26 @@ fn a_worker_gets_only_what_codex_says_its_older_table_leaves_open() {
     std::fs::create_dir_all(tmp.path().join("shared")).unwrap();
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q"]);
+    let shared = tmp.path().join("t");
+    std::fs::create_dir(&shared).unwrap();
+    let _temp = crate::claims::EnvVarGuard::set("TMPDIR", shared.to_str().unwrap());
+    let shared = shared.canonicalize().unwrap();
     let limits = |profile: &Value| {
-        let has = |name: &str| files(profile).contains_key(name);
+        let temp = files(profile).get(shared.to_str().unwrap()) == Some(&json!("write"));
         let network = profile.pointer("/network/enabled") == Some(&json!(true));
-        (has(":slash_tmp"), has(":tmpdir"), network)
+        let listed = profile.pointer("/network/unix_sockets").is_some();
+        assert_eq!(listed, network, "a worker with network has the socket list");
+        assert_eq!(access(profile, "/tmp/x"), "read");
+        (temp, network)
     };
     let _codex = codex_stub(
         tmp.path(),
         r#"case "$*" in *network_access=off*) exit 1 ;; esac
-case "$*" in *exclude_slash_tmp=true*|*"--profile strict"*|*"--disable tmp"*) ;; *) echo open slash_tmp ;; esac
+case "$*" in *exclude_tmpdir_env_var=true*|*"--profile strict"*|*"--disable tmp"*) ;; *) echo open tmpdir ;; esac
 case "$*" in *network_access=false*) ;; *) echo open network ;; esac
-echo open tmpdir; echo asked"#,
+echo asked"#,
     );
-    let fenced = |typed: &[&str]| {
+    let launch = |typed: &[&str]| {
         let mut argv = vec!["codex".to_string(), "-sworkspace-write".into()];
         argv.extend(["--add-dir".to_string(), "../shared".into()]);
         let full = |set: &&str| Some(set.to_string()).filter(|set| set.starts_with('-'));
@@ -306,6 +316,10 @@ echo open tmpdir; echo asked"#,
         IN_FORCE.set(true);
         let argv = fence_argv(argv, &repo);
         IN_FORCE.set(false);
+        argv
+    };
+    let fenced = |typed: &[&str]| {
+        let argv = launch(typed);
         let token = argv.iter().find(|token| token.starts_with("permissions."));
         let set: toml::Table = toml::from_str(token.unwrap()).unwrap();
         let set = serde_json::to_value(set).unwrap();
@@ -313,33 +327,43 @@ echo open tmpdir; echo asked"#,
         profiles.unwrap().values().next().unwrap().clone()
     };
     let on = "network_access=true";
-    assert_eq!(limits(&fenced(&[on])), (true, true, true));
-    let typed = [on, "network_access=false", "exclude_slash_tmp=true"];
+    assert_eq!(limits(&fenced(&[on])), (true, true));
+    let typed = [on, "network_access=false", "exclude_tmpdir_env_var=true"];
     let profile = fenced(&typed);
-    assert_eq!(limits(&profile), (false, true, false));
-    let shared = tmp.path().canonicalize().unwrap().join("shared/x");
-    assert_eq!(access(&profile, shared.to_str().unwrap()), "write");
+    assert_eq!(limits(&profile), (false, false));
+    let added = tmp.path().canonicalize().unwrap().join("shared/x");
+    assert_eq!(access(&profile, added.to_str().unwrap()), "write");
 
     // A config profile brings limits of its own, and stays on the argv.
     // So does a feature.
     for own in ["--profile=strict", "--disable=tmp"] {
-        assert_eq!(limits(&fenced(&[own])), (false, true, true), "{own}");
+        assert_eq!(limits(&fenced(&[own])), (false, true), "{own}");
     }
 
     // A value codex refuses closes all, whatever stands beside it.
     let refused = fenced(&[on, "network_access=off"]);
-    assert_eq!(limits(&refused), (false, false, false));
+    assert_eq!(limits(&refused), (false, false));
+
+    // codex is asked about the finished argv, and only where the list counts.
+    assert_eq!(refusal(&launch(&[on]), &repo), None);
+    let without = launch(&["network_access=false"]);
+    crate::write_exec_stub(tmp.path(), "codex", crate::codex_sockets::LEAKY_CODEX);
+    assert_eq!(refusal(&without, &repo), None);
+    let why = refusal(&launch(&[on]), &repo).expect("no worker with open sockets");
+    assert!(why.contains("left local sockets open"), "{why}");
 
     // A saved thread keeps what its last turn had, its network included.
-    let had =
-        json!({"excludeSlashTmp": true, "excludeTmpdirEnvVar": false, "networkAccess": false});
-    let had = Open::recorded(Some(&had));
     let kept = Open {
-        slash_tmp: false,
         network: false,
         ..OPEN
     };
-    assert_eq!(Open::saved(&repo, had), Some(kept));
+    // codex records the temp folder by its path, and an older fno did not.
+    for had in [
+        json!({"excludeTmpdirEnvVar": false, "networkAccess": false}),
+        json!({"excludeTmpdirEnvVar": true, "writableRoots": [shared]}),
+    ] {
+        assert_eq!(Open::saved(&repo, Open::recorded(Some(&had))), Some(kept));
+    }
     assert_eq!(Open::saved(&repo, OPEN), Some(OPEN));
     assert_eq!(Open::recorded(None), Open::default());
 
@@ -358,16 +382,15 @@ chmod 755 "$outer"
         crate::write_exec_stub(tmp.path(), "codex", &script);
         let answer = Open::answer(&repo, &[]).expect("an answer");
         assert_eq!(answer.tmpdir, is_open, "{outer} {inner}");
-        assert!(answer.slash_tmp);
     }
 
     // codex is asked once more when it gives no answer.
     let once = r#"#!/bin/sh
 [ -e "$0.asked" ] || { : > "$0.asked"; exit 1; }
-echo open slash_tmp; echo asked
+echo open tmpdir; echo asked
 "#;
     crate::write_exec_stub(tmp.path(), "codex", once);
-    assert!(Open::answer(&repo, &[]).is_some_and(|open| open.slash_tmp));
+    assert!(Open::answer(&repo, &[]).is_some_and(|open| open.tmpdir));
 
     // Without an answer a thread does not load, so it loses nothing for good.
     crate::write_exec_stub(tmp.path(), "codex", "#!/bin/sh\nexit 1\n");
@@ -516,6 +539,8 @@ fn a_config_key_cannot_drop_the_profile_of_a_bounded_flag() {
         "codex",
         "-sworkspace-write",
         "-csandbox_mode='read-only'",
+        "-cfeatures.network_proxy=false",
+        "--disable=network_proxy",
         "--",
         "-s",
     ];
@@ -542,6 +567,7 @@ fn a_request_cannot_replace_the_profile_with_its_own_config() {
             "permissions": {"fno-bounded-1": {"filesystem": {":root": "write"}}},
             "permissions.fno-bounded-1.filesystem": {":root": "write"},
             "sandbox_workspace_write.writable_roots": ["/"],
+            "features.network_proxy": false,
             "shell_environment_policy": {"set": {"MINE": "1"}},
         }
     });
@@ -560,6 +586,7 @@ fn a_request_cannot_replace_the_profile_with_its_own_config() {
                 "model_reasoning_effort": "high",
                 "default_permissions": "fno-bounded-1",
                 "permissions": {"fno-bounded-1": profile.table},
+                "features.network_proxy.enabled": true,
                 "shell_environment_policy": {"set": env},
             }
         })

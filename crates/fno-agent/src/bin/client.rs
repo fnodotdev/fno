@@ -1953,6 +1953,9 @@ fn spawn_seed(params: &Value, lane: &SpawnLane<'_>) -> Result<SpawnSeed, i32> {
     } else {
         fno_agent::spawn_payload::finalize_spawn_payload_at(&enriched_message, &cwd)
     };
+    let line = fno_agent::codex_profile::start_line()
+        .filter(|_| lane.provider == "codex" && substrate != "pane" && !message.is_empty());
+    let message = line.map_or(message.clone(), |line| format!("{message}\n\n{line}"));
     if !fleet_laws.is_empty() {
         // The receipt names the laws the seed carries: stderr keeps
         // stdout/JSON clean for the line-by-line receipt consumers.
