@@ -3060,9 +3060,30 @@ impl Probes for RealProbes {
             return None;
         }
         let node = pr_bound_entry(cwd, facts.number);
-        let repair = node
+        let mut repair = node
             .as_ref()
             .is_some_and(|e| node_carries_tag(e, MAIN_REPAIR_TAG));
+        // The release workflow's own pin and version-sync PRs carry no
+        // backlog node - nothing to tag main-repair on - yet a stuck one
+        // (no work item, so it ranks last) blocks every other PR the
+        // publish-freshness gate needs it to clear first. Grant the same
+        // rank by branch shape instead, gated on the repo's own release
+        // bot as the PR author: naming a branch this way claims nothing
+        // for anyone else.
+        if !repair && release_bot_repair_branch(&facts.head_ref) {
+            repair = self
+                .run_gh(
+                    cwd,
+                    &[
+                        "api".to_string(),
+                        format!("repos/{{owner}}/{{repo}}/pulls/{}", facts.number),
+                        "--jq".to_string(),
+                        ".user.login".to_string(),
+                    ],
+                )
+                .map(|(ok, out)| ok && out.trim() == RELEASE_BOT_LOGIN)
+                .unwrap_or(false);
+        }
         let priority = node
             .as_ref()
             .and_then(|e| e.get("priority")?.as_str()?.strip_prefix('p')?.parse().ok())
@@ -3333,6 +3354,19 @@ pub(crate) fn merge_slot_holder(cwd: &Path, base_ref: &str) -> Option<u64> {
 /// through a red main, because it IS the repair. The visual gate reads it
 /// too: the lane's whole point is merging without further ceremony.
 pub(crate) const MAIN_REPAIR_TAG: &str = "main-repair";
+
+/// The identity `release.yml` stamps on every commit its pin and
+/// version-sync steps make (`git config user.email
+/// 41898282+github-actions[bot]@users.noreply.github.com`), and so the
+/// author GitHub records for the PRs those steps open.
+const RELEASE_BOT_LOGIN: &str = "github-actions[bot]";
+
+/// A head ref shaped like the release workflow's own pin or version-sync
+/// branch (`plugin-pin/vX` / `version-sync/vX`, see `.github/workflows/release.yml`).
+/// Shape alone names nothing: [`RELEASE_BOT_LOGIN`] still gates the rank.
+fn release_bot_repair_branch(head_ref: &str) -> bool {
+    head_ref.starts_with("plugin-pin/") || head_ref.starts_with("version-sync/")
+}
 
 /// The refusal: the red run named, then the repair lane.
 fn main_red_reason(workflow: &str, sha: &str, lane: &str) -> String {

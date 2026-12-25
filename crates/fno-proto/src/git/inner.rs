@@ -256,12 +256,7 @@ pub(super) fn settings(
         let set = entries.iter().rev().find(|set| !set.own && set.key == key);
         set.map(|set| set.value.as_slice())
     };
-    // Settings of the person's that send git into a nested repository.
     let mut given: Vec<(&[u8], &[u8])> = Vec::new();
-    given.push((b"diff.submodule", b"short"));
-    given.push((b"push.recurseSubmodules", b"no"));
-    given.push((b"status.submoduleSummary", b"false"));
-    given.push((b"submodule.recurse", b"false"));
     // The hooks folder needs no setting: git looks into the repository itself,
     // and so it does for a path that is not a full one.
     let hooks = theirs(b"core.hookspath").filter(|path| matches!(path.first(), Some(b'/' | b'~')));
