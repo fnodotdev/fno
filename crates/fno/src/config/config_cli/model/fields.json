@@ -4036,6 +4036,10 @@
     {
      "name": "file_nodes",
      "default": true
+    },
+    {
+     "name": "parent",
+     "default": null
     }
    ]
   },
@@ -4045,7 +4049,8 @@
     {
      "name": "refusal_fold",
      "default": {
-      "file_nodes": true
+      "file_nodes": true,
+      "parent": null
      }
     }
    ]

@@ -1402,6 +1402,18 @@
           "default": true,
           "title": "File Nodes",
           "type": "boolean"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent"
         }
       },
       "title": "FrictionRefusalFoldBlock",
