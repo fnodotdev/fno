@@ -2182,6 +2182,10 @@ const NO_FOLDER: &str = "thread-folder-missing";
 /// setting. fno sends no turn there: a person answers in the pane.
 pub(crate) const NO_PROFILE: &str = "thread-has-no-current-profile";
 
+/// codex's own file for a full-access thread does not say which access its last
+/// turn had, so its mail waits.
+pub(crate) const ACCESS_UNREAD: &str = "codex-file-names-no-access";
+
 /// The registry did not say whether the thread had the profile.
 const ROW_UNREAD: &str = "registry-unread";
 
@@ -2205,6 +2209,7 @@ pub(crate) fn thread_waits(reason: &str) -> bool {
         STOPPED,
         NOT_REOPENED,
         ROW_UNREAD,
+        ACCESS_UNREAD,
         TURN_UNACKED,
     ];
     reason.split(';').any(|token| known.contains(&token))
@@ -2450,9 +2455,11 @@ fn profile_roots(record: Option<&ThreadRecord>, cwd: &Path) -> Vec<String> {
 /// codex turn/start policy is per-turn on the deployed server, so a turn that
 /// carries none runs under the thread-START posture; echoing the last policy
 /// is what keeps a steered thread where it was. `None` when no rollout
-/// resolves, the newest `turn_context` lies past the scan bound, or its
-/// policy is unreadable: an unreadable newest record stops the scan and the
-/// caller falls back to the probe, never echoes an older turn's policy.
+/// resolves, it has no `turn_context`, or the newest one's policy is
+/// unreadable: an unreadable newest record stops the scan and the caller
+/// falls back to the probe, never echoes an older turn's policy. The scan has
+/// no bound: one turn can write any amount, and mail for a full-access thread
+/// waits when nothing is found.
 async fn last_rollout_turn(thread_id: &str) -> LastTurn {
     let thread_id = thread_id.to_string();
     tokio::task::spawn_blocking(move || {
@@ -2464,7 +2471,7 @@ async fn last_rollout_turn(thread_id: &str) -> LastTurn {
             &path,
             len,
             "turn_context|thread_settings_applied",
-            crate::session_truth::CODEX_MODEL_SCAN_LIMIT,
+            len,
             &|line| {
                 let named = serde_json::from_str::<ProfileLine>(line).ok();
                 if let Some(ours) = named.as_ref().and_then(ProfileLine::saved_ours) {
@@ -2513,10 +2520,9 @@ fn policy_type(policy: &serde_json::Value) -> Option<&str> {
 /// this lane never narrows a thread. A failed read is NOT a delivery failure:
 /// the turn still goes out, policy-less. Measured 2026-09-14 on codex 0.154.0:
 /// resume on a loaded thread answers Ok carrying `sandbox`, and the rollout
-/// does not grow. A registry row recording full access, or a rollout whose
-/// last turn ran full access, re-asserts it instead: the turn carries
-/// `{"type":"dangerFullAccess"}` and the probe is skipped, so an out-of-band
-/// narrowing is healed by the next delivered turn. The grant is the row's
+/// does not grow. A rollout whose last turn ran full access re-asserts it
+/// instead: the turn carries `{"type":"dangerFullAccess"}` and the probe is
+/// skipped. Only the rollout decides that. The grant is the row's
 /// recorded roots plus the roots resolved from the thread's cwd, never the
 /// sender's `FNO_WORKER_ADD_DIRS`.
 async fn inject(
@@ -2529,17 +2535,13 @@ async fn inject(
     let record = recorded_thread(thread_id)
         .await
         .map_err(ReviewStartError::Reason)?;
-    // A full-access row decides the posture alone: the rollout read buys
-    // nothing and is skipped outright.
-    let turn = if record.as_ref().is_some_and(|r| r.full_access) {
-        LastTurn::default()
-    } else {
-        let turn = last_rollout_turn(thread_id).await;
-        if turn.lost_profile(record.as_ref()) {
-            return Err(ReviewStartError::Reason(NO_PROFILE));
-        }
-        turn
-    };
+    let turn = last_rollout_turn(thread_id).await;
+    if turn.lost_profile(record.as_ref()) {
+        return Err(ReviewStartError::Reason(NO_PROFILE));
+    }
+    if turn.policy.is_none() && record.as_ref().is_some_and(|r| r.full_access) {
+        return Err(ReviewStartError::Reason(ACCESS_UNREAD));
+    }
     let unknown = turn.unknown(record.as_ref());
     let mut fenced = turn.fenced || unknown.is_some();
     let last = turn.policy;
@@ -2550,9 +2552,7 @@ async fn inject(
     let mut policy = None;
     // What a fenced thread needs when the server holds it no longer.
     let mut unloaded = None;
-    if record.as_ref().is_some_and(|r| r.full_access)
-        || last.as_ref().and_then(policy_type) == Some("dangerFullAccess")
-    {
+    if last.as_ref().and_then(policy_type) == Some("dangerFullAccess") {
         policy = Some(json!({"type": "dangerFullAccess"}));
     } else if let Some(echo) = last
         .as_ref()
