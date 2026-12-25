@@ -398,6 +398,7 @@ jobs:
     with:
       version: ${{ needs.resolve.outputs.version }}
       ref: ${{ needs.resolve.outputs.sha }}
+      fat_lto: true
 
   publish-nightly:
     name: publish the nightly pre-release (rolling, replaceable, no registry)
