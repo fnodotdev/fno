@@ -255,6 +255,27 @@ const RETASK_NOISE_MARKERS: [&str; 4] = [
     "<local-command-",
 ];
 
+#[derive(serde::Deserialize, Default)]
+struct TranscriptTurn {
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default, rename = "isMeta")]
+    is_meta: bool,
+    message: Option<TurnMessage>,
+}
+
+#[derive(serde::Deserialize)]
+struct TurnMessage {
+    content: Option<serde_json::Value>,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct TurnContentItem {
+    #[serde(default, rename = "type")]
+    kind: String,
+    text: Option<String>,
+}
+
 /// A `TranscriptLast`-only reading of a `user`-role turn, deliberately
 /// wider than `transcript_turns::turn_text` (left unchanged for its other
 /// callers): a retask can arrive wrapped in a `<command-args>` or
@@ -266,29 +287,28 @@ const RETASK_NOISE_MARKERS: [&str; 4] = [
 /// name still counts, rendered as its own JSON text: dropping an unknown
 /// shape risks the same wrong retirement the filter exists to prevent.
 fn transcript_last_turn_text(value: &serde_json::Value) -> Option<String> {
-    if value.get("type").and_then(serde_json::Value::as_str) != Some("user") {
+    let turn: TranscriptTurn = serde_json::from_value(value.clone()).ok()?;
+    if turn.kind != "user" || turn.is_meta {
         return None;
     }
-    if value.get("isMeta") == Some(&serde_json::Value::Bool(true)) {
-        return None;
-    }
-    let content = value.get("message").and_then(|m| m.get("content"))?;
+    let content = turn.message?.content?;
     let text = match content {
-        serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Array(items) => {
-            let has_tool_result = items
+        serde_json::Value::String(s) => s,
+        serde_json::Value::Array(raw_items) => {
+            let items: Vec<TurnContentItem> = raw_items
                 .iter()
-                .any(|i| i.get("type").and_then(serde_json::Value::as_str) == Some("tool_result"));
-            if has_tool_result {
+                .map(|i| serde_json::from_value(i.clone()).unwrap_or_default())
+                .collect();
+            if items.iter().any(|i| i.kind == "tool_result") {
                 return None;
             }
             let joined = items
                 .iter()
-                .filter_map(|i| i.get("text").and_then(serde_json::Value::as_str))
+                .filter_map(|i| i.text.clone())
                 .collect::<Vec<_>>()
                 .join("\n");
             if joined.is_empty() {
-                content.to_string()
+                serde_json::Value::Array(raw_items).to_string()
             } else {
                 joined
             }
