@@ -68,7 +68,7 @@ Every executing run (not `--list`, which is a dry run) writes `.fno/changed-last
 
 ### Full-gate sharding and the changed-smoke boundary
 
-The full gate uses one pytest job, one stress job and four rest legs. `smoke-rest` skips pytest and the stress harness, and splits the rest of the registry by measured weight: each step, heaviest first, goes to the lightest leg. The stress harness builds its own test binaries, so `smoke-stress` runs it without the smoke setup. The weights live in `scripts/ci/smoke-step-seconds.tsv`, and an unlisted step counts 2 seconds. The runner adds `Build the debug binary (for journey tests)` to legs with later Rust steps, preserving binary-absent ordering before that build.
+The full gate uses one pytest job, one stress job and four rest legs. `smoke-rest` skips pytest and the stress harness. It splits the rest of the registry by measured weight: each step, heaviest first, goes to the lightest leg. The stress harness builds its own test binaries, so `smoke-stress` runs it without the smoke setup. The weights live in `scripts/ci/smoke-step-seconds.tsv`, and an unlisted step counts 2 seconds. The runner adds `Build the debug binary (for journey tests)` to legs with later Rust steps, preserving binary-absent ordering before that build.
 
 The `smoke` aggregator is the required check. It asserts that every matrix lane result is `success`, with one exception. When the lane was off or the selector itself was cancelled, a skipped leg on a pull request passes. In both cases the shards skip with nothing real to aggregate. A single failed, cancelled, or missing leg otherwise keeps the required check non-green.
 
