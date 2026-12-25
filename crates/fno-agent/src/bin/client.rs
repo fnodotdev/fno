@@ -1618,7 +1618,7 @@ fn sandbox_launch_or_refuse(
     home: &AgentsHome,
     cwd: &std::path::Path,
     params: &Value,
-    gate_guard: &mut Option<fno_agent::spawn_guard::SpawnHold>,
+    gate_guard: &mut Option<fno_agent::spawn_gate::GateGuard>,
 ) -> Result<(), i32> {
     if let Err((code, reason)) = fno_agent::sandbox_launch::arm(home, cwd) {
         eprintln!("fno-agent spawn: [sandbox] refused: {reason}");
