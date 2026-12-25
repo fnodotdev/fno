@@ -23,6 +23,7 @@ fn mappers_map_both_transports_onto_the_rest_keys() {
         "merge_commit_sha": null,
         "user": {"login": "jj"},
         "auto_merge": null,
+        "comments": 4,
     });
     let rest = rest_payload(7, &pulls).expect("a well-formed pulls body maps");
     assert_eq!(rest.get("state").and_then(Value::as_str), Some("OPEN"));
@@ -35,6 +36,7 @@ fn mappers_map_both_transports_onto_the_rest_keys() {
         rest.get("merge_state_status").and_then(Value::as_str),
         Some("clean")
     );
+    assert_eq!(rest.get("comments").and_then(Value::as_u64), Some(4));
 
     // A pulls body with no head sha refuses the mapper; the command reports
     // that as the malformed-body refusal.
