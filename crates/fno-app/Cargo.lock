@@ -1867,7 +1867,7 @@ dependencies = [
 
 [[package]]
 name = "fno-agent"
-version = "0.0.23"
+version = "0.0.24"
 dependencies = [
  "base64 0.22.1",
  "blake3",
