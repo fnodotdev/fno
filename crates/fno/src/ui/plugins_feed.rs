@@ -117,9 +117,16 @@ fn found_door() -> Option<std::path::PathBuf> {
 /// The `fno` this process runs for its own work: itself, or in the desktop
 /// app the door's `fno`. `None` when the app finds none.
 pub fn fno_path() -> Option<std::path::PathBuf> {
-    let exe = std::env::current_exe().ok()?;
+    own_fno(std::env::current_exe().ok()?, found_door)
+}
+
+/// `exe` itself, whatever `$FNO_BIN` pins, or `door`'s answer for the app.
+fn own_fno(
+    exe: std::path::PathBuf,
+    door: impl FnOnce() -> Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
     if is_app(&exe) {
-        found_door()
+        door()
     } else {
         Some(exe)
     }
@@ -416,18 +423,24 @@ mod tests {
     #[test]
     fn the_app_runs_fno_and_never_itself() {
         let dir = tempfile::tempdir().unwrap();
-        let app = dir.path().join("fno-app");
-        let installed = std::path::PathBuf::from("/bin/fno");
-        let door = |exe: &std::path::Path, found: Option<&std::path::PathBuf>| {
-            door_in(exe.into(), || found.cloned())
+        let (apps, bins) = (dir.path().join("apps"), dir.path().join("bins"));
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::create_dir_all(&bins).unwrap();
+        let app = apps.join("fno-app");
+        // The pin arrives as `server::fno_bin` gives it: in place of `exe`.
+        let door = |exe: &std::path::Path, pin: Option<&str>| {
+            let pinned = pin.map_or(exe, std::path::Path::new);
+            let on_path = || Some(bins.join("fno")).filter(|p| p.is_file());
+            own_fno(exe.into(), || door_in(pinned.into(), on_path))
         };
 
         let plain = std::path::Path::new("/opt/x/fno");
-        assert_eq!(door(plain, Some(&installed)), Some(plain.into()));
+        assert_eq!(door(plain, Some("/pin/fno")), Some(plain.into()));
         assert_eq!(door(&app, None), None, "no fno is installed");
-        assert_eq!(door(&app, Some(&installed)), Some(installed.clone()));
-        let beside = dir.path().join("fno");
-        std::fs::write(&beside, "").unwrap();
-        assert_eq!(door(&app, Some(&installed)), Some(beside));
+        std::fs::write(bins.join("fno"), "").unwrap();
+        assert_eq!(door(&app, None), Some(bins.join("fno")));
+        std::fs::write(apps.join("fno"), "").unwrap();
+        assert_eq!(door(&app, None), Some(apps.join("fno")));
+        assert_eq!(door(&app, Some("/pin/fno")), Some("/pin/fno".into()));
     }
 }
