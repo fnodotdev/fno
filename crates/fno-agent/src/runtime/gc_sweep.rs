@@ -4439,6 +4439,40 @@ fn eval_projects_dirs(state_root: &std::path::Path) -> Vec<PathBuf> {
     dirs
 }
 
+/// The rows of the PR status cache, each kind's own folder, and their locks.
+fn reap_pr_status_family(
+    roots: &StateReapRoots,
+    config: &crate::agents_config::StateReapConfig,
+    apply: bool,
+    family: &mut StateReapFamilySummary,
+) {
+    reap_pr_status_rows(
+        &roots.state_root,
+        &roots.pr_status_dir,
+        config.pr_status_cache_retain_days,
+        apply,
+        family,
+    );
+    for kind in crate::pr_status::memo::KINDS {
+        reap_pr_status_rows(
+            &roots.state_root,
+            &roots.pr_status_dir.join(kind),
+            config.pr_status_cache_retain_days,
+            apply,
+            family,
+        );
+    }
+    reap_lock_family(
+        &roots.state_root,
+        &roots.pr_status_dir,
+        config.locks_retain_days,
+        &is_lock_extension,
+        apply,
+        family,
+        &|_| {},
+    );
+}
+
 fn reap_state_files_with_roots(
     roots: StateReapRoots,
     config: crate::agents_config::StateReapConfig,
@@ -4533,31 +4567,7 @@ fn reap_state_files_with_roots(
         apply,
         &mut summary.worker_temps,
     );
-    reap_pr_status_rows(
-        &roots.state_root,
-        &roots.pr_status_dir,
-        config.pr_status_cache_retain_days,
-        apply,
-        &mut summary.pr_status_cache,
-    );
-    for kind in crate::pr_status::memo::KINDS {
-        reap_pr_status_rows(
-            &roots.state_root,
-            &roots.pr_status_dir.join(kind),
-            config.pr_status_cache_retain_days,
-            apply,
-            &mut summary.pr_status_cache,
-        );
-    }
-    reap_lock_family(
-        &roots.state_root,
-        &roots.pr_status_dir,
-        config.locks_retain_days,
-        &is_lock_extension,
-        apply,
-        &mut summary.pr_status_cache,
-        &|_| {},
-    );
+    reap_pr_status_family(&roots, &config, apply, &mut summary.pr_status_cache);
     summary.totals = state_reap_totals(&summary);
     summary
 }
