@@ -1908,6 +1908,9 @@ pub fn recompute_status(connection: &Connection) -> Result<(), StoreDbError> {
             "in_review".into()
         } else if row.locked || row.open_do {
             "in_progress".into()
+        } else if row.status == "blocked" && !waiting.contains(&row.id) {
+            // As in the whole-graph pass: the word ends with the last blocker.
+            "idea".into()
         } else {
             row.status.clone()
         };

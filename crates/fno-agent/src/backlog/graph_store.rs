@@ -2065,6 +2065,7 @@ pub(crate) fn recompute_statuses_within(
                 .blocked_by()
                 .str_items()
                 .any(|blocker| !completed_ids.contains(blocker));
+        let word_expired = facts.status().as_str() == Some("blocked") && !holds_blocked;
         let rung = if !locked
             && !open_do
             && !completed
@@ -2153,6 +2154,10 @@ pub(crate) fn recompute_statuses_within(
                 "status".to_string(),
                 Value::String(rung_to_graph_status(derived).to_string()),
             );
+        } else if word_expired {
+            // No blocker of its own holds it. Its children can still make it
+            // read blocked below, and a reader takes a plan's rung over idea.
+            obj.insert("status".to_string(), Value::String("idea".into()));
         }
     }
 
