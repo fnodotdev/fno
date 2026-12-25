@@ -7,7 +7,7 @@
 
 use super::bg_process_guard::{shlex_tokens, strip_heredocs};
 use super::test_run_guard::{basename, segments};
-use crate::review_refusal::{pr_branch, standing, PR_LINE};
+use crate::review_refusal::{pr_branch, standing, Refusal};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -119,6 +119,10 @@ fn record(dir: &Path, session: &str) {
     let journal = crate::loopcheck::default_global_events_path();
     let told = standing(&journal, dir, &repo, &branch, None).is_ok_and(|r| !r.is_empty());
     let node = crate::eval::correction_fold::node_from_branch(&branch);
+    let refusal = Refusal {
+        session: session.to_string(),
+        at_ms: chrono::Utc::now().timestamp_millis(),
+    };
     let row = serde_json::json!({
         "repo": repo, "branch": branch, "session_id": session,
         "node": node.as_deref().unwrap_or(""),
@@ -151,7 +155,7 @@ fn record(dir: &Path, session: &str) {
         .and_then(|prs| prs.into_iter().next());
     if let Some(pr) = pr {
         let path = format!("repos/{slug}/issues/{}/comments", pr.number);
-        let body = format!("body={PR_LINE}");
+        let body = format!("body={}", refusal.pr_line(&repo, &branch));
         output(dir, &["gh", "api", &path, "-X", "POST", "-f", &body], 15);
     }
 }

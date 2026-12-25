@@ -549,7 +549,9 @@ While the refusal stands:
 
 Two things lift it: a later pass from the refused session, or the user's answer. For the answer, the lead files a question with `fno inbox outstanding ask` and the subject `review-refused:<repo>#<branch>`. The user answers it on the board, or in chat and a session closes it with `--authority chat_attested --quote`. An answer that starts with `Allow` lifts the refusal. A lead's own answer does not, and neither does one from a phone. If the log cannot be read, the emitter and the merge door both refuse.
 
-A refusal lives in the log of one machine. A merge from another machine sees only the PR comment.
+A refusal lives in the log of one machine. A merge from another machine sees only the line on the PR, so the merge door reads the PR body and the comments of our own account. A line holds the merge unless this machine's log has the same refusal. The log then decides. The line carries a short hash that names the refusal without naming the session. Only the user's later answer on the merging machine lifts a line from another one, because every agent can write on the PR. An answer given on the other machine does not arrive here. Merge from that machine instead.
+
+The comments are read only when the PR has some. If they cannot be read, the merge door refuses. An edit can remove the line from the body, so a refusal from before the PR opened holds only while that line stays.
 
 Two refusals leave no row. If a person rejects the prompt, Claude Code sends no event. Other harnesses have no such event wired. An event without a verdict, because the checker was unavailable, is no refusal.
 

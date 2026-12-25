@@ -461,6 +461,9 @@ pub struct PrFacts {
     /// payload as the head, so no second probe can disagree with it about which
     /// head it describes.
     pub armed: bool,
+    /// How many issue comments the PR has, so a PR without any costs no
+    /// comment read. `None` when the payload carried no count.
+    pub comments: Option<u64>,
 }
 
 /// One `fno do pr status` read, both facts. `verdict` is the CI word the
@@ -3935,6 +3938,7 @@ pub fn facts_from_pulls(pulls: &Value, fallback_pr: Option<u64>) -> Result<PrFac
             .get("auto_merge")
             .map(|v| !v.is_null())
             .unwrap_or(false),
+        comments: pulls.pointer("/comments").and_then(Value::as_u64),
     })
 }
 
@@ -3956,6 +3960,7 @@ pub(crate) fn facts_from_rest(pulls: &Value) -> Option<PrFacts> {
             "html_url": at("/html_url"),
             "body": body,
             "auto_merge": at("/auto_merge"),
+            "comments": at("/comments"),
             "state": crate::pr_status::cache::pr_state_word(pulls),
         }),
         None,
@@ -4018,6 +4023,7 @@ pub fn parse_pr_facts(payload: &Value) -> Result<PrFacts, String> {
             .get("auto_merge")
             .map(|v| !v.is_null())
             .unwrap_or(false),
+        comments: payload.pointer("/comments").and_then(Value::as_u64),
     })
 }
 

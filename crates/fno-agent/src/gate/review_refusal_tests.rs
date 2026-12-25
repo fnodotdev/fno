@@ -91,3 +91,120 @@ fn a_refused_record_stops_other_sessions_until_a_new_review_or_the_user() {
     };
     assert!(emit_refusal(Err(Unread::Row), &emit, REPO, "b").is_some());
 }
+
+/// A refusal in another machine's log is known here only by its line on the
+/// PR. The line holds the merge, and nothing but the user's later answer on
+/// this machine lifts it.
+#[test]
+fn a_line_on_the_pr_holds_the_merge_when_this_log_has_no_such_refusal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let journal = tmp.path().join("events.jsonl");
+    let refusal = |session: &str| Refusal {
+        session: session.into(),
+        at_ms: 100_000,
+    };
+    let line = refusal("there").pr_line(REPO, "b");
+    assert!(!line.contains("there"));
+
+    struct Seen<'a> {
+        body: &'a str,
+        count: Option<u64>,
+        comments: Result<serde_json::Value, Unread>,
+        login: Option<&'a str>,
+        allowed: Option<i64>,
+    }
+    let none = || Seen {
+        body: "",
+        count: Some(1),
+        comments: Ok(json!([])),
+        login: Some("Us"),
+        allowed: None,
+    };
+    let by = |login: &str, text: &str| Ok(json!([{"body": text, "user": {"login": login}}]));
+    let probe = |seen: Seen| {
+        let facts = PrFacts {
+            url: "https://github.com/o/r/pull/7".into(),
+            head_ref: "b".into(),
+            head_sha: "h".into(),
+            body: Some(seen.body.into()),
+            comments: seen.count,
+            ..Default::default()
+        };
+        let read = |slug: &str| {
+            assert_eq!(slug, "o/r");
+            seen.comments.map(|v| serde_json::from_value(v).unwrap())
+        };
+        let login = seen.login.map(str::to_string);
+        probe_with(&journal, &facts, read, || login, |_| Ok(seen.allowed))
+    };
+    let holds = |seen: Seen| matches!(probe(seen), ProbeOutcome::Refused(_));
+    let clear = |seen: Seen| probe(seen) == ProbeOutcome::Clear;
+
+    // The hook writes a comment and `pr create` writes the body.
+    let posted = || Seen {
+        comments: by("us", &line),
+        ..none()
+    };
+    let in_body = format!("## Goal\n{line}\n");
+    assert!(holds(posted()));
+    assert!(holds(Seen {
+        body: &in_body,
+        count: Some(0),
+        ..none()
+    }));
+    // A payload without a count is read, and an unknown login still holds.
+    assert!(holds(Seen {
+        count: None,
+        login: None,
+        ..posted()
+    }));
+
+    // Another account, a quote and a PR with no comments hold nothing.
+    let quote = format!("> {line}");
+    for comments in [by("else", &line), by("us", &quote), Ok(json!([]))] {
+        assert!(clear(Seen { comments, ..none() }));
+    }
+    assert!(clear(Seen {
+        count: Some(0),
+        comments: Err(Unread::Row),
+        ..none()
+    }));
+    // A read that failed is unknown, never clear.
+    assert!(matches!(
+        probe(Seen {
+            comments: Err(Unread::Row),
+            ..none()
+        }),
+        ProbeOutcome::Inconclusive(_)
+    ));
+
+    // Text on the PR lifts nothing. A later answer of the user does.
+    let lifted = format!("{line}\nAllow the record. Lifted.");
+    assert!(holds(Seen {
+        comments: by("us", &lifted),
+        ..none()
+    }));
+    assert!(holds(Seen {
+        allowed: Some(100_000),
+        ..posted()
+    }));
+    assert!(clear(Seen {
+        allowed: Some(100_001),
+        ..posted()
+    }));
+
+    // A refusal of this log is judged by the log: once its session has
+    // recorded a pass, its own comment holds no longer.
+    let row = json!({"repo": REPO, "branch": "b", "session_id": "me", "head_sha": "h", "node": ""});
+    log(&journal, 100, EVENT, row);
+    let mine = refusal("me").pr_line(REPO, "b");
+    let own = || Seen {
+        comments: by("us", &mine),
+        ..none()
+    };
+    assert!(holds(own()));
+    let pass = json!({"reviewer": "code-review", "verdict": "pass", "repo": REPO, "branch": "b", "head_sha": "h", "session_id": "t", "attester_session_id": "me"});
+    log(&journal, 130, "review_attestation", pass);
+    assert!(clear(own()));
+    assert!(holds(posted()));
+}
