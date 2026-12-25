@@ -380,8 +380,7 @@ fn catalog_keys_and_models() -> (Vec<(&'static str, &'static str)>, Vec<String>)
     let mut keys = Vec::new();
     let mut models: Vec<String> = Vec::new();
     let dir = model_catalog::state_dir();
-    // A stale catalog still names models.
-    model_catalog::refresh_if_stale(&dir).ok();
+    model_catalog::refresh_if_stale(&dir);
     let Ok(catalog) = model_catalog::load(&dir) else {
         return (keys, models);
     };
@@ -752,6 +751,16 @@ fn exchange_app<H: Host>(host: &mut H, state: &mut State) -> Option<bool> {
     Some(true)
 }
 
+/// Keep the answers beside the report. Best-effort: setup goes on without.
+fn save_answers(state: &State) -> Option<PathBuf> {
+    let path = answers_path();
+    if let Err(e) = fs::write(&path, answers_toml(state)) {
+        eprintln!("fno do wizard: cannot write {}: {e}", path.display());
+        return None;
+    }
+    Some(path)
+}
+
 /// The whole of setup on one host, from the lock to the report.
 pub fn run<H: Host>(host: &mut H, run: &Run<'_>) -> End {
     let no_file = |path: PathBuf, e: io::Error| End::NoFile {
@@ -832,25 +841,16 @@ pub fn run<H: Host>(host: &mut H, run: &Run<'_>) -> End {
         }
         None => super::first_step::for_root(run.root.as_deref()),
     };
-    let mut files: Vec<String> = Vec::new();
-    let answers_file = answers_path();
-    let answers_file = match fs::write(&answers_file, answers_toml(&state)) {
-        Ok(()) => {
-            files.push(answers_file.display().to_string());
-            Some(answers_file)
-        }
-        Err(e) => {
-            eprintln!(
-                "fno do wizard: cannot write {}: {e}",
-                answers_file.display()
-            );
-            None
-        }
-    };
+    let answers_file = save_answers(&state);
     // A cancelled run never reaches this line, so the next launch offers
     // setup again.
     write_done_marker();
-    files.push(report_path().display().to_string());
+    let report_file = report_path();
+    let files: Vec<String> = answers_file
+        .iter()
+        .chain([&report_file])
+        .map(|path| path.display().to_string())
+        .collect();
     let part = |pass: Option<Applied>| pass.map_or(serde_json::Value::Null, |p| p.report);
     let mut report = unwritten(run, &rid, "finished", Some(&state));
     report["next_action"] = json!(next);
@@ -863,7 +863,7 @@ pub fn run<H: Host>(host: &mut H, run: &Run<'_>) -> End {
         way: Way::Walked,
         landed,
         next,
-        report_file: report_path(),
+        report_file,
         answers_file,
         report,
     })
