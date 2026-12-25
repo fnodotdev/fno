@@ -580,7 +580,11 @@ fn only_a_reply_that_names_the_profile_counts_as_fenced() {
     )));
     assert!(reply_is_fenced(&named(json!({"id": "fno-bounded"}))));
     // Such a name leads to no temp folder, and so does a path in it.
-    for id in ["fno-bounded", "fno-bounded-1", "fno-bounded-../../../agents"] {
+    for id in [
+        "fno-bounded",
+        "fno-bounded-1",
+        "fno-bounded-../../../agents",
+    ] {
         assert_eq!(temp_of_reply(&named(json!({"id": id}))), None);
     }
     assert!(!reply_is_fenced(&named(json!({"id": "fno-boundedly"}))));
