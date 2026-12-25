@@ -279,7 +279,7 @@ fn ceiling(name: &str, interval: Duration) -> Option<Duration> {
         // count is cut (prefetch_open_pr_reads batches by repo identity,
         // not by the raw cwd every worktree already differs on), so a
         // pass every 600s fits the 0.40-core target.
-        "retirement_sweep" => 10 * MINUTE,
+        "retirement_sweep" | "roster_sweep" => 10 * MINUTE,
         // The low-disk check and the hourly build cap run in this pass.
         "worktree_sweep" => 120 * MINUTE,
         "park_sweep" => 30 * MINUTE,
@@ -619,6 +619,7 @@ mod tests {
             ("question_judge", 3_600, 3_600),
             ("pr_idle", 900, 7_200),
             ("retirement_sweep", 300, 600),
+            ("roster_sweep", 300, 600),
             ("worktree_sweep", 600, 7_200),
             ("park_sweep", 600, 1_800),
             ("machine_watch", 300, 900),
