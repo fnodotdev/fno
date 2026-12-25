@@ -12,8 +12,7 @@ use std::ffi::OsString;
 use std::io::{IsTerminal, Read, Write};
 use std::process::{Command, Stdio};
 
-/// The commands the native surface serves. The old `fno inbox law` spelling
-/// forwards here instead of holding its own write door.
+/// The commands the native surface serves.
 pub const NATIVE_LAW_SUBCOMMANDS: &[&str] = &[
     "set", "stage", "match", "retract", "restore", "renew", "history", "recheck", "upkeep",
     "rescope", "archive",
@@ -21,25 +20,15 @@ pub const NATIVE_LAW_SUBCOMMANDS: &[&str] = &[
 
 /// Classify `fno inbox decisions <action> ...` for the front door:
 /// `Some(rest)` runs natively, `None` falls through to the listing read.
-/// `fno inbox law <action>` is the old spelling: it prints the new one once
-/// and runs.
 pub fn classify_inbox_law(args: &[OsString]) -> Option<Vec<OsString>> {
     let [a0, a1, a2, ..] = args else {
         return None;
     };
     let (a0, a1, a2) = (a0.to_str()?, a1.to_str()?, a2.to_str()?);
-    if a0 != "inbox" || !NATIVE_LAW_SUBCOMMANDS.contains(&a2) {
+    if a0 != "inbox" || a1 != "decisions" || !NATIVE_LAW_SUBCOMMANDS.contains(&a2) {
         return None;
     }
-    let rest = args.get(2..)?.to_vec();
-    match a1 {
-        "decisions" => Some(rest),
-        "law" => {
-            eprintln!("fno inbox law {a2} is now fno inbox decisions {a2}");
-            Some(rest)
-        }
-        _ => None,
-    }
+    Some(args.get(2..)?.to_vec())
 }
 
 /// Classify `fno inbox decide ...` for the front door: the decide record
@@ -360,42 +349,17 @@ mod tests {
     #[test]
     fn classify_routes_new_subcommands() {
         let mk = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
-        assert_eq!(
-            classify_inbox_law(&mk(&["inbox", "decisions", "retract"])).map(|r| r.len()),
-            Some(1),
-            "the new spelling"
-        );
+        for action in NATIVE_LAW_SUBCOMMANDS {
+            assert_eq!(
+                classify_inbox_law(&mk(&["inbox", "decisions", action])),
+                Some(mk(&[action]))
+            );
+        }
         assert_eq!(
             classify_inbox_law(&mk(&["inbox", "decisions", "x-aaaa"])),
             None,
             "a subject still reads as the listing"
         );
-        assert_eq!(
-            classify_inbox_law(&mk(&["inbox", "law", "retract"])).map(|r| r.len()),
-            Some(1)
-        );
-        assert_eq!(
-            classify_inbox_law(&mk(&["inbox", "law", "history"])).map(|r| r.len()),
-            Some(1)
-        );
-        assert_eq!(
-            classify_inbox_law(&mk(&["inbox", "law", "restore"])).map(|r| { r.len() }),
-            Some(1)
-        );
-        assert_eq!(
-            classify_inbox_law(&mk(&["inbox", "law", "upkeep"])).map(|r| { r.len() }),
-            Some(1)
-        );
-        assert_eq!(
-            classify_inbox_law(&mk(&["inbox", "law", "rescope"])).map(|r| { r.len() }),
-            Some(1)
-        );
-        assert_eq!(
-            classify_inbox_law(&mk(&["inbox", "decisions", "archive"])).map(|r| { r.len() }),
-            Some(1)
-        );
-        // Unknown subcommands still fall through to the Python group.
-        assert!(classify_inbox_law(&mk(&["inbox", "law", "nope"])).is_none());
-        assert!(classify_inbox_law(&mk(&["inbox", "law"])).is_none());
+        assert!(classify_inbox_law(&mk(&["inbox", "decisions"])).is_none());
     }
 }

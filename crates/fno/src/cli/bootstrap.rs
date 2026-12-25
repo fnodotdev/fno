@@ -34,6 +34,7 @@ pub fn forward_agents(args: &[OsString], label: &str) -> ! {
     let bin = crate::digest_overlay::fno_agent_bin();
     let mut command = bootstrap_command(&bin);
     command.args(args);
+    command.env(fno_agent::old_spelling::FRONT_DOOR_ENV, "1");
     #[cfg(unix)]
     {
         let err = crate::process_admission::bootstrap_exec(&mut command);
