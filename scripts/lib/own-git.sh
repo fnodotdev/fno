@@ -10,6 +10,12 @@
 #
 # `status` and `diff` do not report uncommitted work in a nested repository. A
 # script that is about to delete a tree asks fno_nested_repos too.
+
+# The checkouts that the person's config names, one a line: know_projects in
+# git.rs. Asked one time here, and never taken from the environment. With no
+# answer the files alone say which repository a folder is in.
+_own_git_projects="$(fno agent internal pr canonical-check --projects 2>/dev/null </dev/null)" || _own_git_projects=""
+
 git() {
     local dir=. sub="" i=1 n="${GIT_CONFIG_COUNT:-0}" name root settings=() inner=""
     while ((i <= $#)); do
@@ -135,6 +141,28 @@ _own_git_dirs() {
     _own_git_dirs_from "$dir" || _own_git_dirs_from "$1"
 }
 
+# The same for the project that the config names at $1, or for the linked
+# worktree of a project that git's own list has there, as known in git/inner.rs.
+_own_git_known_dirs() {
+    local project listed tree
+    while IFS= read -r project; do
+        [[ "$project" == /* && -d "$project/.git" ]] || continue
+        if [[ "$project" -ef "$1" ]]; then
+            _own_git_dirs_set "$project/.git" "$project/.git"
+            return 0
+        fi
+        listed="$project/.git/worktrees/${1##*/}"
+        [[ -f "$listed/gitdir" ]] || continue
+        _own_git_path_in "$listed/gitdir"
+        tree="$REPLY"
+        [[ "$tree" == /* ]] || tree="$listed/$tree"
+        [[ "${tree%/*}" -ef "$1" ]] || continue
+        _own_git_dirs_set "$listed" "$project/.git"
+        return 0
+    done <<< "$_own_git_projects"
+    return 1
+}
+
 _own_git_dirs_from() {
     local dir="$1" shared="$1" unread=""
     [[ -d "$dir" ]] || return 1
@@ -211,17 +239,20 @@ _own_git_is_inner() {
 
 # Whether each repository on the way up from $1 is part of the ones around it.
 _own_git_is_ordinary() {
-    local start="$1" place dirs=() own=()
+    local start="$1" place from by dirs=() own=()
     while _own_git_is_below_home "$start"; do
-        if _own_git_dirs "$start"; then
+        for from in _own_git_dirs _own_git_known_dirs; do
+            "$from" "$start" || continue
             own=("${dirs[@]}")
             for place in "$start" "${own[@]}"; do
                 while _own_git_is_below_home "$place"; do
-                    if _own_git_dirs "$place" && ! _own_git_is_part; then return 1; fi
+                    for by in _own_git_dirs _own_git_known_dirs; do
+                        if "$by" "$place" && ! _own_git_is_part; then return 1; fi
+                    done
                     place="${place%/*}"
                 done
             done
-        fi
+        done
         start="${start%/*}"
     done
 }

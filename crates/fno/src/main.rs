@@ -2044,6 +2044,7 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
 }
 
 fn main() {
+    fno_proto::git::know_projects(fno_agent::agents_config::projects);
     fno::chokepoint_events::install();
     let args = apply_isolation_flags(env::args_os().skip(1).collect());
     // git replace refs show other content than a commit holds. Every git a

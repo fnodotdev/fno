@@ -138,6 +138,7 @@ fn main() {
     // git replace refs show other content than a commit holds. Every git this
     // process starts ignores them.
     std::env::set_var("GIT_NO_REPLACE_OBJECTS", "1");
+    fno_proto::git::know_projects(fno_agent::agents_config::projects);
     fno_agent::chokepoint_events::install();
     fno_agent::usage_events::take_cli_start();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -2683,6 +2684,9 @@ fn unresolvable_ask_exit(params: &Value, name: &str) -> i32 {
 /// but the arms rows print either way.
 async fn run_status(json_out: bool) -> i32 {
     let home = AgentsHome::from_env();
+    if let Some(line) = fno_agent::restart_run::unfinished_restart(&home) {
+        eprintln!("fno agent: {line}");
+    }
     let req = Request::new(1, "agent.status", Value::Object(Map::new()));
     match call_if_running(&home, &req).await {
         Ok(resp) => match resp.payload {

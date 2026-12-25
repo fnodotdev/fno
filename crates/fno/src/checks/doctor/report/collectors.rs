@@ -74,6 +74,11 @@ impl Report {
             map.insert("daemon_drift".into(), daemon_drift_warning());
             map.insert("index_lock".into(), index_lock_warning());
             map.insert(
+                "unfinished_restart".into(),
+                json!(fno_agent::paths::AgentsHome::from_env_opt()
+                    .and_then(|home| fno_agent::restart_run::unfinished_restart(&home))),
+            );
+            map.insert(
                 "mux_server_stale".into(),
                 Value::Array(probes.or_empty_vec("mux_server_stale")),
             );
