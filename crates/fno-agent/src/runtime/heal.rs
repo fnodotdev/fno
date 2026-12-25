@@ -303,20 +303,20 @@ const SIGNATURES: &[Signature] = &[
     },
     Signature {
         name: "rustfmt-drift",
-        plan: "auto: cargo +1.94.1 fmt --all in each crate rustfmt named",
+        plan: "escalate: cargo +1.94.1 fmt --all in each crate rustfmt named",
         matches: |c| c.check.contains("cargo fmt --check") || fmt_crates(c.log).is_some(),
+        // Reports the pinned command for a person to run, same as every other
+        // signature that needs a toolchain (`cargo-test`, `review-gate`,
+        // `smoke-step`, `guard-script`, `shard-rollup`): heal runs nothing
+        // here itself.
         resolve: |c| {
             let crates = fmt_crates(c.log).unwrap_or_else(default_fmt_crates);
-            Remedy::Auto {
-                run: crates
-                    .iter()
-                    .map(|dir| Cmd::new(dir, &["cargo", PINNED_FMT, "fmt", "--all"]))
-                    .collect(),
-                verify: crates
-                    .iter()
-                    .map(|dir| Cmd::new(dir, &["cargo", PINNED_FMT, "fmt", "--all", "--check"]))
-                    .collect(),
-            }
+            let repro = crates
+                .iter()
+                .map(|dir| Cmd::new(dir, &["cargo", PINNED_FMT, "fmt", "--all"]).render())
+                .collect::<Vec<_>>()
+                .join(" && ");
+            Remedy::Escalate { repro }
         },
         rerunnable: false,
     },

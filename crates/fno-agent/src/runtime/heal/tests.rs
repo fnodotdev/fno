@@ -36,13 +36,10 @@ fn classify_rows() {
     let f = classify(&ctx("cargo fmt --check (pinned)", &log), false);
     assert_eq!(f.signature, "rustfmt-drift");
     match f.remedy {
-        Remedy::Auto { run, verify } => {
-            assert_eq!(run.len(), 1, "one crate drifted: {run:?}");
-            assert_eq!(run[0].cwd, "crates/fno");
-            assert_eq!(run[0].argv, vec!["cargo", "+1.94.1", "fmt", "--all"]);
-            assert_eq!(verify[0].argv.last().unwrap(), "--check");
+        Remedy::Escalate { repro } => {
+            assert_eq!(repro, "cd crates/fno && cargo +1.94.1 fmt --all");
         }
-        other => panic!("expected Auto, got {other:?}"),
+        other => panic!("expected Escalate, got {other:?}"),
     }
 
     let log = strip_timestamps(&format!(
@@ -50,18 +47,23 @@ fn classify_rows() {
     ));
     let f = classify(&ctx("cargo fmt --check (pinned)", &log), false);
     match f.remedy {
-        Remedy::Auto { run, .. } => {
-            let dirs: Vec<&str> = run.iter().map(|c| c.cwd.as_str()).collect();
-            assert_eq!(dirs, vec!["crates/fno", "crates/fno-agent"]);
+        Remedy::Escalate { repro } => {
+            assert_eq!(
+                repro,
+                "cd crates/fno && cargo +1.94.1 fmt --all && cd crates/fno-agent && cargo +1.94.1 fmt --all"
+            );
         }
-        other => panic!("expected Auto, got {other:?}"),
+        other => panic!("expected Escalate, got {other:?}"),
     }
 
     let f = classify(&ctx("cargo fmt --check (pinned)", "log unavailable"), false);
     assert_eq!(f.signature, "rustfmt-drift");
     match f.remedy {
-        Remedy::Auto { run, .. } => assert_eq!(run.len(), 2, "{run:?}"),
-        other => panic!("expected Auto, got {other:?}"),
+        Remedy::Escalate { repro } => {
+            assert!(repro.contains("crates/fno-agent"), "{repro}");
+            assert!(repro.contains("crates/fno"), "{repro}");
+        }
+        other => panic!("expected Escalate, got {other:?}"),
     }
 
     // The Python lint and type gates are gone with `cli/src`: their logs
