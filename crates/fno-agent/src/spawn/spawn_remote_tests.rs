@@ -175,6 +175,55 @@ fn the_relay_carries_a_resolved_parent_edge_over_the_hop() {
     assert!(parent_edge_args(Some("  ")).is_empty());
 }
 
+#[test]
+fn the_spawned_by_edge_rides_before_the_prompt_not_after() {
+    // The prompt ("fix", "it") sits at the tail of plan.words, verbatim.
+    // A spawn-owned flag after it refuses on the far side, so the edge
+    // must splice in right after `agent spawn`, never at the end.
+    let plan = spawn_plan(
+        &[
+            "--name".to_string(),
+            "quinlan@mbp3".to_string(),
+            "fix".to_string(),
+            "it".to_string(),
+        ],
+        "mac2",
+    )
+    .expect("plan");
+    let words = relay_words(&plan.words, Some("s-parent"));
+    assert_eq!(
+        words,
+        vec![
+            "agent",
+            "spawn",
+            "--spawned-by",
+            "s-parent",
+            "--name",
+            "quinlan",
+            "fix",
+            "it",
+        ]
+    );
+    // No resolved session splices in nothing: the words are unchanged.
+    assert_eq!(relay_words(&plan.words, None), plan.words);
+}
+
+#[test]
+fn raw_name_flag_reads_the_caller_typed_at_host_value_unstripped() {
+    let args = |words: &[&str]| -> Vec<String> { words.iter().map(|w| w.to_string()).collect() };
+    assert_eq!(
+        raw_name_flag(&args(&["--name", "w@studio64", "fix", "it"])),
+        Some("w@studio64".to_string())
+    );
+    assert_eq!(
+        raw_name_flag(&args(&["--name=w@studio64", "fix"])),
+        Some("w@studio64".to_string())
+    );
+    // A `--` fence hides a harness flag of the same spelling.
+    assert_eq!(raw_name_flag(&args(&["--", "--name", "x@y"])), None);
+    assert_eq!(raw_name_flag(&args(&["fix", "it"])), None);
+}
+
 /// The relay crosses the shared launch-gate helper before it plans the
 /// hop: a held fleet stop answers the fleet-stop code where the plan
 /// validation's usage error stood. Both pins keep every arm off the

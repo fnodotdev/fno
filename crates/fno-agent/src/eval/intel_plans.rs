@@ -381,10 +381,8 @@ pub(crate) fn apply_rulings(facts: &mut NodeFacts, rulings: &[(String, String)],
 
 /// Nodes with a reverted merge, from the merge subjects that name the branch.
 fn reverted_nodes(repo: &Path) -> BTreeSet<String> {
-    let mut cmd = std::process::Command::new("git");
-    cmd.arg("-C")
-        .arg(repo)
-        .args(["log", "--grep=^Revert", "--format=%s"]);
+    let mut cmd = fno_proto::git::git_at(repo);
+    cmd.args(["log", "--grep=^Revert", "--format=%s"]);
     let mut out = BTreeSet::new();
     let Ok(output) = crate::bounded_cmd::output_with_timeout_result(cmd, 60) else {
         return out;

@@ -11,7 +11,6 @@
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::finalize::resolve_handoffs_dir;
 use crate::identity::canonical_handle;
@@ -186,7 +185,7 @@ pub(crate) fn repo_root() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("FNO_REPO_ROOT") {
         return Some(PathBuf::from(p));
     }
-    let out = Command::new("git")
+    let out = fno_proto::git::git_in(".")
         .args(["rev-parse", "--show-toplevel"])
         .output_bounded(LOCAL_SECS)
         .ok()?;

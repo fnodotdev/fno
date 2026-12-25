@@ -390,7 +390,7 @@ fn stale_test_scratch() -> Vec<PathBuf> {
 }
 
 fn registered_worktrees() -> Vec<String> {
-    let out = Command::new("git")
+    let out = fno_proto::git::git_in(".")
         .args(["worktree", "list", "--porcelain"])
         .output_bounded(LOCAL_SECS);
     let Ok(out) = out else {

@@ -1093,6 +1093,7 @@ fn shot(args: &crate::cli_args::AppShotArgs) -> i32 {
         ("--shot-size", Some(args.size.as_str())),
         ("--shot-hq", args.hq.as_deref()),
         ("--shot-agents", args.agents.as_deref()),
+        ("--shot-mail", args.mail.as_deref()),
     ] {
         if let Some(value) = value {
             cmd.arg(flag).arg(value);

@@ -387,8 +387,8 @@ fn load_agent_context(
 /// same one the Python leg paid, so a wedged git cannot hang orientation.
 fn detect_project_root(warnings: &mut Vec<String>) -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let mut cmd = std::process::Command::new("git");
-    cmd.args(["rev-parse", "--show-toplevel"]).current_dir(&cwd);
+    let mut cmd = fno_proto::git::git_in(&cwd);
+    cmd.args(["rev-parse", "--show-toplevel"]);
     if let Some(out) = crate::bounded_cmd::output_with_timeout(cmd, 2) {
         if out.status.success() {
             let text = String::from_utf8_lossy(&out.stdout).trim().to_string();

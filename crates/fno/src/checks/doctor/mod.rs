@@ -532,9 +532,8 @@ pub(crate) fn bounded_command(argv: &[String]) -> Option<(i32, String, String)> 
 
 fn run_bounded(argv: &[String], deadline: std::time::Instant) -> Option<(i32, String, String)> {
     use std::os::unix::process::CommandExt;
-    use std::process::{Command, Stdio};
-    let mut child = Command::new(&argv[0])
-        .args(&argv[1..])
+    use std::process::Stdio;
+    let mut child = fno_proto::git::argv_in(argv, ".")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

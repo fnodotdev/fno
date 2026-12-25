@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # fno hook: runtime helper - context run
-# One group of the context producers in hooks/context-hooks.json, stale-while-revalidate: the answer comes from the cached pass and a detached pass refreshes it. The leg lives in crates/fno-agent/src/runtime/hook/front/session_start.rs.
+# One group of the context producers in hooks/context-hooks.json. Most
+# groups are stale-while-revalidate: the answer comes from a cached pass and
+# a detached pass refreshes it. A group whose every producer is bound to one
+# session's identity (codex-whoami, codex-post-compact,
+# claude-session-start-live, reached directly here by pi) never caches,
+# since a cache hit would replay a different session's answer - it runs
+# live on the context-run-live leg instead. The legs live in
+# crates/fno-agent/src/runtime/hook/front/session_start.rs.
 # No fno-agent usually means a plugin-only install with no fno yet. Then no leg can answer, so this shim runs the front-door hook, which prints the install notice.
 HOOK_DIR="${BASH_SOURCE[0]%/*}"
 source "$HOOK_DIR/lib/agents-bin.sh"
@@ -11,4 +18,11 @@ if [[ -z "$(fno_agent_bin "$HOOK_DIR/..")" ]]; then
     echo "fno: fno-agent not found; install footnote: curl -fsSL fno.sh | sh" >&2
     exit 0
 fi
-exec "$HOOK_DIR/hook-front.sh" SessionStart --leg context-run "$@"
+case "${1:-}" in
+    codex-whoami|codex-post-compact|claude-session-start-live)
+        exec "$HOOK_DIR/hook-front.sh" SessionStart --leg context-run-live "$@"
+        ;;
+    *)
+        exec "$HOOK_DIR/hook-front.sh" SessionStart --leg context-run "$@"
+        ;;
+esac

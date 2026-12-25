@@ -409,9 +409,7 @@ pub(crate) fn resolve(manifest: &Path, fno_base: Option<&Path>) -> Result<Resolv
 /// This repo's registered trees, canonical root first when git cannot answer
 /// (a fixture repo in tests, a checkout mid-teardown).
 fn registered_trees(root: &Path) -> Vec<PathBuf> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let out = fno_proto::git::git_at(root)
         .args(["worktree", "list", "--porcelain"])
         .output_bounded(LOCAL_SECS);
     let trees: Vec<PathBuf> = match out {
@@ -492,8 +490,7 @@ fn tracked_files(tree: &Path, dir: &Path) -> bool {
     let Ok(relative) = dir.strip_prefix(phys(tree)) else {
         return true;
     };
-    let Ok(output) = Command::new("git")
-        .current_dir(tree)
+    let Ok(output) = fno_proto::git::git_in(tree)
         .args(["ls-files", "-z", "--"])
         .arg(relative)
         .output_bounded(LOCAL_SECS)

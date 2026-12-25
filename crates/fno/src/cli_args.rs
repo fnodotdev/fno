@@ -513,6 +513,10 @@ pub struct AppShotArgs {
     /// Paint a sample fleet of this many agents instead of the seeded world
     #[arg(long, value_parser = ["0", "2", "10", "40"])]
     pub agents: Option<String>,
+    /// Seed the chat composer's last-send state: `sending`, `sent`,
+    /// `pasted` (a delivered paste fallback), or `refused`
+    #[arg(long, value_parser = ["sending", "sent", "pasted", "refused"])]
+    pub mail: Option<String>,
     /// fno-app binary to shoot with (default: `$FNO_APP_BIN`, then the
     /// front door's sibling, then PATH)
     #[arg(long, value_name = "PATH")]

@@ -731,9 +731,8 @@ pub(crate) fn rm_take_worktree(entry: &state::RegistryEntry) -> Option<PruneOutc
         crate::worktree::init_lock::release_stale(cwd);
         // Run git FROM the worktree (the daemon's cwd is usually no repo);
         // git allows a forced self-removal from inside the leaf.
-        let mut cmd = std::process::Command::new("git");
-        cmd.current_dir(cwd)
-            .args(["worktree", "remove", "--force", cwd]);
+        let mut cmd = fno_proto::git::git_in(cwd);
+        cmd.args(["worktree", "remove", "--force", cwd]);
         output_with_timeout(cmd, RM_SUBPROCESS_TIMEOUT_SECS)
             .ok_or_else(|| "the removal timed out".to_string())
             .and_then(|out| {

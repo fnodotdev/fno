@@ -1904,9 +1904,8 @@ pub(crate) fn evidence_repo_root() -> std::path::PathBuf {
         return std::path::PathBuf::from(root);
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    if let Ok(output) = std::process::Command::new("git")
+    if let Ok(output) = fno_proto::git::git_in(&cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(&cwd)
         .output_bounded(LOCAL_SECS)
     {
         if output.status.success() {

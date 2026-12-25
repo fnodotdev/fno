@@ -42,7 +42,6 @@ use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::Mutex;
 
 const EXIT_OK: i32 = 0;
@@ -410,9 +409,7 @@ fn classify(
 }
 
 fn git_out(repo: &std::path::Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    let out = fno_proto::git::git_at(repo)
         .args(args)
         .output_bounded(LOCAL_SECS)
         .map_err(|error| format!("git {}: {error}", args.first().unwrap_or(&"")))?;

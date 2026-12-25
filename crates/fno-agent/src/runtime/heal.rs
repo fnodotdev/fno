@@ -1018,15 +1018,23 @@ fn refuse_wrong_worktree(a: &Args, head_ref: &str) -> Option<String> {
     )
     .map(|(_, out, _)| out.trim().to_string())
     .unwrap_or_default();
-    let dirty = run(&a.git_bin, &["status", "--porcelain"], &a.cwd, READ_TIMEOUT)
-        .map(|(_, out, _)| !out.trim().is_empty())
-        .unwrap_or(true);
+    let status = run(&a.git_bin, &["status", "--porcelain"], &a.cwd, READ_TIMEOUT);
+    let dirty = !status.is_ok_and(|(ok, out, _)| ok && out.trim().is_empty());
     let mut reasons = Vec::new();
     if branch != head_ref {
         reasons.push(format!("on branch {branch}, the PR's head is {head_ref}"));
     }
     if dirty {
         reasons.push("the worktree has uncommitted changes".to_string());
+    }
+    // `git status` does not say whether a nested repository holds work.
+    match fno_proto::git::nested_repos(std::path::Path::new(&a.cwd), None) {
+        None => reasons.push("the index was not read".to_string()),
+        Some(nested) => reasons.extend(
+            nested
+                .first()
+                .map(|repo| format!("a repository is checked out at {}", repo.display())),
+        ),
     }
     if reasons.is_empty() {
         None
@@ -3337,7 +3345,13 @@ fn run_one(a: &Args, pr: &str) -> (i32, Vec<String>, Vec<String>) {
     let mut committed = false;
     if !healed.is_empty() && dirty(a) {
         let msg = format!("style: heal {}", healed.join(", "));
-        let _ = run(&a.git_bin, &["add", "-u"], &a.cwd, READ_TIMEOUT);
+        // An unread index stages nothing, and the commit below then says so.
+        let nested = fno_proto::git::nested_repos(std::path::Path::new(&a.cwd), None);
+        if let Some(own) = nested.and_then(|nested| fno_proto::git::own_tree(&nested)) {
+            let mut add = vec!["add", "-u", "--"];
+            add.extend(own.iter().map(String::as_str));
+            run(&a.git_bin, &add, &a.cwd, READ_TIMEOUT).ok();
+        }
         let commit = ["-c", crate::git_paths::NO_HOOKS, "commit", "-m", &msg];
         let commit = if a.unattended {
             &commit[..]

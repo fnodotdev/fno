@@ -97,9 +97,8 @@ pub(crate) fn state_root() -> PathBuf {
 }
 
 pub(crate) fn git_out(dir: &Path, args: &[&str]) -> Option<std::process::Output> {
-    std::process::Command::new("git")
+    fno_proto::git::git_in(dir)
         .args(args)
-        .current_dir(dir)
         .output_bounded(LOCAL_SECS)
         .ok()
 }
@@ -141,8 +140,8 @@ pub(crate) fn parse_porcelain_rows(text: &str) -> Vec<(Option<String>, String)> 
 
 /// A `git` run bounded by `secs`; a timeout or spawn failure reads as None.
 pub(crate) fn git_bounded(dir: &Path, args: &[&str], secs: u64) -> Option<std::process::Output> {
-    let mut cmd = std::process::Command::new("git");
-    cmd.args(args).current_dir(dir);
+    let mut cmd = fno_proto::git::git_in(dir);
+    cmd.args(args);
     run_bounded(cmd, secs)
 }
 

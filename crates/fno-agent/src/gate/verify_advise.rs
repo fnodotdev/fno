@@ -76,8 +76,8 @@ pub fn read_plan_acs(plan_path: &Path) -> Result<Option<String>, String> {
 
 /// `git <args>` in `cwd`; empty string on any failure (the `_git` shape).
 fn git_out(cwd: &Path, args: &[&str]) -> String {
-    let mut cmd = std::process::Command::new("git");
-    cmd.args(args).current_dir(cwd);
+    let mut cmd = fno_proto::git::git_in(cwd);
+    cmd.args(args);
     match crate::bounded_cmd::output_with_timeout_result(cmd, 30) {
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
         _ => String::new(),

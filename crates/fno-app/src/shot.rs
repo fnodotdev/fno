@@ -88,6 +88,7 @@ pub fn run(opts: ShotOptions) -> i32 {
     let draft = opts.draft.clone();
     let harness = opts.harness.clone();
     let diff = opts.diff;
+    let mail = opts.mail;
     // Pre-warm before gpui starts: connect and drain to the world's
     // first layout on plain sockets, so the one frame the window paints
     // synchronously at open carries the world's data. gpui draws once at
@@ -141,6 +142,7 @@ pub fn run(opts: ShotOptions) -> i32 {
                 first_run,
                 diff,
                 agents,
+                mail,
                 window,
                 cx,
             );
@@ -339,9 +341,7 @@ fn write_pin(dir: &std::path::Path, theme: &str) -> std::io::Result<()> {
 fn seed_repo(dir: &std::path::Path) {
     let git = |args: &[&str]| {
         fno::process_admission::std_output(
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(dir)
+            fno_proto::git::git_at(dir)
                 .args(["-c", "commit.gpgsign=false", "-c", "user.name=demo"])
                 .args(["-c", "user.email=demo@example.invalid"])
                 .args(args)

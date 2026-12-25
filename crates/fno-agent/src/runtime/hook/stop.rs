@@ -1576,9 +1576,7 @@ pub(crate) fn first_raw_field(content: &str, keys: &[&str]) -> Option<String> {
 /// The one subprocess the ownership path may spend: a single `git rev-parse
 /// --git-path` naming the delivery-pending prefix.
 fn git_delivery_prefix(repo_root: &Path) -> PathBuf {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
+    let out = fno_proto::git::git_at(repo_root)
         .args(["rev-parse", "--git-path", "fno-delivery-finalize-pending-"])
         .output_bounded(LOCAL_SECS)
         .ok()

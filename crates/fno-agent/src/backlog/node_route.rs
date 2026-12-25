@@ -368,7 +368,13 @@ pub fn resolve(
     for (source, answer) in strong {
         if source != NodeSource::Sessions && route.node.is_some() {
             if let Some(node) = &answer {
-                if sessions_set.contains(node) {
+                // The parent epic of a node the sessions name is the same
+                // work seen one level up: a worker named after its epic.
+                if sessions_set.contains(node)
+                    || sessions_set
+                        .iter()
+                        .any(|own| graph.parents.get(own) == Some(node))
+                {
                     route.agreeing.push(source);
                     continue;
                 }

@@ -24,7 +24,7 @@
 use crate::authorized_merge::ProbeOutcome;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// The one decision value that counts as an affirmative draft ruling. The
@@ -185,13 +185,9 @@ fn run_bounded(argv: &[String], cwd: Option<&Path>, secs: u64) -> (i32, String, 
     if let Some(line) = crate::gh_budget::admit_spawn(std::ffi::OsStr::new(&argv[0]), &argv[1..]) {
         return (75, String::new(), line);
     }
-    let mut cmd = Command::new(&argv[0]);
-    cmd.args(&argv[1..])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(cwd) = cwd {
-        cmd.current_dir(cwd);
-    }
+    let cwd = cwd.unwrap_or(Path::new("."));
+    let mut cmd = fno_proto::git::argv_in(argv, cwd);
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(_) => return (127, String::new(), String::new()),

@@ -1,6 +1,7 @@
 // Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
 #![allow(clippy::disallowed_methods)]
 use super::*;
+use std::process::Command;
 
 /// Both mappers land on the same REST keys: the pulls body through the
 /// shared state/mergeability mappers, the gh shape with the GraphQL

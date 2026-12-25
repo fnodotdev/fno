@@ -292,11 +292,8 @@ fn web_root(cwd: &Path, flag: Option<&str>) -> Result<PathBuf, DocsError> {
 /// an unreadable freshness never blocks.
 fn commits_behind(web: &Path) -> Option<u64> {
     let git = |args: &[&str], secs: u64| {
-        let mut cmd = Command::new("git");
-        cmd.arg("-C")
-            .arg(web)
-            .args(args)
-            .env("GIT_TERMINAL_PROMPT", "0");
+        let mut cmd = fno_proto::git::git_at(web);
+        cmd.args(args).env("GIT_TERMINAL_PROMPT", "0");
         output_with_timeout(cmd, secs)
     };
     let _ = git(&["fetch", "--quiet", "origin", "main"], 30);
@@ -684,7 +681,7 @@ fn surface(tail: &[String]) -> Result<i32, DocsError> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut files: Vec<String> = Vec::new();
     for spec in [format!("{base}...HEAD"), "HEAD".to_string()] {
-        let out = Command::new("git")
+        let out = fno_proto::git::git_in(".")
             .args(["diff", "--name-only", &spec])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())

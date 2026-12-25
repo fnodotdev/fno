@@ -2058,9 +2058,8 @@ fn coverage_satisfied_in_latest_event(cwd: &Path) -> bool {
     let content = crate::event_store::journal_text(&path, &["review_coverage"]);
     // Pin to the current HEAD: a coverage event for a prior commit doesn't
     // describe what finalize is about to arm. (finding 2.)
-    let head = std::process::Command::new("git")
+    let head = fno_proto::git::git_in(cwd)
         .args(["rev-parse", "HEAD"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|o| o.status.success())
@@ -2412,9 +2411,8 @@ fn parse_utc_epoch(ts: &str) -> Option<i64> {
 
 /// Run `git <args>` in cwd, returning trimmed stdout on success.
 pub(crate) fn git_capture(cwd: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
+    let out = fno_proto::git::git_in(cwd)
         .args(args)
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
@@ -2544,10 +2542,8 @@ fn branch_token(raw: &str) -> String {
 /// Run git against a temporary index: a branch rescue must capture untracked
 /// files without staging anything in the real index.
 fn git_with_temp_index(cwd: &Path, index: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
+    let out = fno_proto::git::git_on_index(cwd, index)
         .args(args)
-        .current_dir(cwd)
-        .env("GIT_INDEX_FILE", index)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
@@ -2675,8 +2671,7 @@ fn commit_wip_in_place(cwd: &Path, reason: &str) -> Option<WipRescue> {
     // Nobody is present, so no hook runs. A signing key that is not available
     // must never cost the work, so the second try goes unsigned.
     let commit = |config: &[&str]| {
-        Command::new("git")
-            .current_dir(cwd)
+        fno_proto::git::git_in(cwd)
             .args(["-c", crate::git_paths::NO_HOOKS])
             .args(config)
             .args(["commit", "-q", "-m", &message])

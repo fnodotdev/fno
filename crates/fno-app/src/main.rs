@@ -127,6 +127,11 @@ struct Args {
     /// Paint a sample fleet of this many agents. Shot-only.
     #[arg(long = "shot-agents", hide = true)]
     shot_agents: Option<usize>,
+    /// The chat composer's last-send state the frame seeds: `sending`,
+    /// `sent`, `pasted` (a delivered paste fallback), or `refused`.
+    /// Shot-only.
+    #[arg(long = "shot-mail", value_enum, hide = true)]
+    shot_mail: Option<ShotMail>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -199,6 +204,25 @@ enum ShotUpdate {
     Ready,
     /// The release notes card of a build just installed.
     Notes,
+}
+
+/// The --shot-mail values: the four chat-composer send states.
+#[derive(clap::ValueEnum, Clone)]
+enum ShotMail {
+    Sending,
+    Sent,
+    /// A delivered paste fallback: mail was refused, but the pane got it.
+    Pasted,
+    Refused,
+}
+
+fn into_mail_shot(m: ShotMail) -> fno_app::MailShot {
+    match m {
+        ShotMail::Sending => fno_app::MailShot::Sending,
+        ShotMail::Sent => fno_app::MailShot::Sent,
+        ShotMail::Pasted => fno_app::MailShot::Pasted,
+        ShotMail::Refused => fno_app::MailShot::Refused,
+    }
 }
 
 /// The --shot-find values.
@@ -353,6 +377,7 @@ fn main() {
             size: args.shot_size,
             hq: args.shot_hq,
             agents: args.shot_agents,
+            mail: args.shot_mail.map(into_mail_shot),
             first_run: args.shot_first_run.map(|f| match f {
                 ShotFirstRun::KeyCard => fno_app::FirstRunShot::KeyCard,
                 ShotFirstRun::NoServer => fno_app::FirstRunShot::NoServer,

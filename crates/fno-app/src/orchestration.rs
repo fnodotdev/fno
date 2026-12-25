@@ -33,6 +33,11 @@ fn composer(root: &Root, cx: &mut Context<Root>) -> Div {
         Some(MailState::Sent(v)) => {
             out = out.child(ui::text(v.clone(), Role::Meta, &p).text_color(rgb(p.ok)))
         }
+        // The HQ composer never falls back to a paste: it has no pane to
+        // paste into. Kept for MailState's exhaustive match.
+        Some(MailState::Pasted(v)) => {
+            out = out.child(ui::text(v.clone(), Role::Meta, &p).text_color(rgb(p.muted)))
+        }
         Some(MailState::Refused(v)) => {
             out = out.child(ui::text(v.clone(), Role::Fact, &p).text_color(rgb(p.error)))
         }

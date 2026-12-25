@@ -668,8 +668,8 @@ pub(crate) fn fold(history_rows: &[Row], inputs: &Inputs) -> Value {
 // ---- the readers: everything below touches git, the event store or a file.
 
 pub(crate) fn git(repo: &Path, args: &[&str]) -> Option<String> {
-    let mut cmd = std::process::Command::new("git");
-    cmd.arg("-C").arg(repo).args(args);
+    let mut cmd = fno_proto::git::git_at(repo);
+    cmd.args(args);
     let out = crate::bounded_cmd::output_with_timeout_result(cmd, 30).ok()?;
     out.status
         .success()

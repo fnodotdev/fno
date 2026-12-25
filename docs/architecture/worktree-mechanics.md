@@ -49,6 +49,10 @@ Forbidden locations (regardless of config):
 - Anything beneath `$CODEX_HOME/worktrees`. Footnote never allocates there.
 
 
+### A bare main repository
+
+A bare repository works as the main repository, and so does a `.bare` folder beside a `.git` file that points to it. A bare repository inside the working tree of another repository is different: `fno` does not read it from its own root. Keep it outside that tree, or work in one of its worktrees.
+
 ## Branch names
 
 A node's work branches at `<kind>/<node>-<mini-slug>`, for example `feature/x-aaaa-install-channels`. The kind comes from the node row. Type `bug` gives `bugfix/`. Type `chore` or `docs` (or a docs domain) gives `chore/`. Everything else gives `feature/`. The mini-slug is up to 4 words of the node's immutable slug. Words keep only `[a-z0-9]`, and the joined tail caps at 30 chars. The node id stays whole, so the branch maps back. A slug word that parses as a second node id (`fix-dead`, `beef`) drops from the tail. Every scanner then reads exactly the node back.
@@ -170,7 +174,7 @@ Only the merged sweep sets the flag. `archive-worktree.sh --done-node` re-reads 
 
 `aggressive` salvages the tracked diff, then prunes. The gate reads the key. A modified-tracked tree then reaches the done-node arm under the usual gates: node `done` or `superseded`, no live claim, 30 minute grace. Its `done-node` receipt carries `prune_done=aggressive`. `archive-worktree.sh` answers the marker: every tracked change (staged and unstaged) goes to `refs/fno/salvage/<node>` as one `git stash create` commit. The working tree is never touched, and the shared stash stack never sees it. The ref lands in the same namespace the commit-time salvage hook and the re-dispatch recovery read. An existing ref at a different sha gets `-<short sha>` appended, never clobbered. The script then reads the ref back and compares it with the files and the index. A failed save or a difference keeps the tree (exit 5). Git cannot save an index with an unmerged entry, so such a tree stays.
 
-Both values keep the branch. Both still block on conflicts (`unmerged`), a worker mid-setup (`unborn`), an unanswerable probe (`probe-failed`), a live claim, a live cwd, and the grace window. A missing or malformed value reads as `balanced`.
+Both values keep the branch. Both still block on conflicts (`unmerged`), a checked-out nested repository (`nested-repo`), a worker mid-setup (`unborn`), an unanswerable probe (`probe-failed`), a live claim, a live cwd, and the grace window. A missing or malformed value reads as `balanced`.
 
 ### The unborn bucket
 

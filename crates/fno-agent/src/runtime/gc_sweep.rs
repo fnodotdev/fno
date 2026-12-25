@@ -393,6 +393,9 @@ pub struct GraphRead {
     /// its key set is the id set the name and transcript routes resolve
     /// against, so no second id read exists.
     pub statuses: HashMap<String, String>,
+    /// Node id -> `parent`. A name route that answers the parent epic of a
+    /// node the session's own rows name agrees with them.
+    pub parents: HashMap<String, String>,
     /// Node id -> `project`, for the project-pause rule in
     /// [`crate::gc::paused_reason`].
     pub projects: HashMap<String, String>,
@@ -425,6 +428,11 @@ pub struct GraphRead {
     /// [`gh_pr_is_open`]; tests stage answers here so no test touches the
     /// network.
     pub pr_reads: HashMap<(String, u64), Option<bool>>,
+    /// Staged per-pass answers for the branch read: `cwd -> Some(Some(pr))`
+    /// an open PR on the branch checked out there, `Some(None)` none open,
+    /// `None` unreadable. Production leaves it empty and resolves misses
+    /// through [`crate::gc_open_pr_guard::branch_open_pr`].
+    pub branch_prs: HashMap<String, Option<Option<u64>>>,
     /// Node id -> the node's declared `plan_path`, verbatim from the graph
     /// row. The merged-lag release reads delivery through it: the last
     /// merge is one ship, the plan's promise is the whole delivery.
@@ -619,6 +627,7 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
     let mut plan_written: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
     let mut statuses: HashMap<String, String> = HashMap::new();
     let mut projects: HashMap<String, String> = HashMap::new();
+    let mut parents: HashMap<String, String> = HashMap::new();
     let mut plan_paths: HashMap<String, String> = HashMap::new();
     let mut merged_ref_counts: HashMap<String, usize> = HashMap::new();
     let mut do_nodes: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
@@ -642,6 +651,9 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
         }
         if let Some(project) = entry.get("project").and_then(Value::as_str) {
             projects.insert(node_id.to_string(), project.to_string());
+        }
+        if let Some(parent) = crate::backlog::row_facts::str_field(entry, "parent") {
+            parents.insert(node_id.to_string(), parent.to_string());
         }
         merged_ref_counts.insert(
             node_id.to_string(),
@@ -755,6 +767,7 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
         closed_planning,
         plan_written,
         statuses,
+        parents,
         projects,
         pr_state,
         pr_number,
@@ -762,6 +775,7 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
         delivery_merged_refs: merged_ref_counts,
         do_nodes,
         pr_reads: HashMap::new(),
+        branch_prs: HashMap::new(),
     })
 }
 
@@ -1753,6 +1767,15 @@ fn read_session_obligations(home: &AgentsHome, sid: &str) -> Option<GraphRead> {
     Some(graph)
 }
 
+/// Does this session hold an open execute row on a node that is not done?
+pub(crate) fn executing_unfinished(graph: &GraphRead, sid_key: &str) -> bool {
+    graph.open_do.get(sid_key).is_some_and(|nodes| {
+        nodes
+            .iter()
+            .any(|node| graph.statuses.get(node).map(String::as_str) != Some("done"))
+    })
+}
+
 /// The open do row that still obliges a session to stay. Past the idle
 /// hour a do row on a done node is the stale record of finished work; a do
 /// row on a node still open is fresh work, and it holds.
@@ -2102,6 +2125,17 @@ pub(crate) fn run_with_release(
         pr_cache.borrow_mut().insert(key, fresh);
         fresh
     };
+    let branch_cache: std::cell::RefCell<HashMap<String, Option<Option<u64>>>> =
+        std::cell::RefCell::new(HashMap::new());
+    let branch_read = |cwd: &str| -> Option<Option<u64>> {
+        if let Some(staged) = graph.as_ref().and_then(|g| g.branch_prs.get(cwd)) {
+            return *staged;
+        }
+        *branch_cache
+            .borrow_mut()
+            .entry(cwd.to_string())
+            .or_insert_with(|| crate::gc_open_pr_guard::branch_open_pr(cwd))
+    };
     let mut staged: Vec<Option<(ProvenanceVerdict, Option<i64>)>> =
         Vec::with_capacity(registry.entries.len());
     // One evals-history read per pass: the terminal set joins the roster once,
@@ -2318,6 +2352,11 @@ pub(crate) fn run_with_release(
         // merged or closed answer releases; an unread PR state keeps, because
         // the recorded PR is the positive fact. Paused work has no driver to
         // keep, so it asks nothing.
+        // A worker with an open execute row on a node that records no PR can
+        // still drive one: the PR on its branch answers, and an unread
+        // answer keeps the row.
+        let sid_key = sid.to_ascii_lowercase();
+        let mut open_pr_unread: Option<String> = None;
         let (open_pr, pr_settled) = match &verdict.work {
             _ if paused.is_some() => (None, false),
             WorkState::Open { node, .. } => {
@@ -2334,7 +2373,23 @@ pub(crate) fn run_with_release(
                         (Some((node, pr)), false)
                     }
                     OpenPrVerdict::Settled { .. } => (None, true),
-                    OpenPrVerdict::None => (None, false),
+                    OpenPrVerdict::None => {
+                        let unrecorded = graph.pr_number.get(node).copied().flatten().is_none();
+                        let executing = graph
+                            .open_do
+                            .get(&sid_key)
+                            .is_some_and(|nodes| nodes.contains(node));
+                        match (unrecorded && executing && quiet_past_grace)
+                            .then(|| branch_read(&e.cwd))
+                        {
+                            Some(Some(Some(pr))) => (Some((node.clone(), pr)), false),
+                            Some(None) => {
+                                open_pr_unread = Some(node.clone());
+                                (None, false)
+                            }
+                            _ => (None, false),
+                        }
+                    }
                 }
             }
             // A done node this session drove whose PR GitHub still reads open.
@@ -2363,7 +2418,10 @@ pub(crate) fn run_with_release(
             owns_worktree,
             worktree_clean: None,
             branch_merged: None,
-            planner: crate::planning_lane::signals(graph, sid, &e.name).is_some(),
+            // An open execute row on an unfinished node is a worker's, and a
+            // worker never takes the planner's window.
+            planner: crate::planning_lane::signals(graph, sid, &e.name).is_some()
+                && !executing_unfinished(graph, &sid_key),
             fno_skill: quiet
                 .then(|| crate::reap_evidence::fno_skill(hits.as_deref()))
                 .flatten(),
@@ -2378,6 +2436,7 @@ pub(crate) fn run_with_release(
                 .get(sid.to_ascii_lowercase().as_str())
                 .cloned(),
             open_pr,
+            open_pr_unread,
             peer_drives_pr,
             paused: paused.clone(),
             eval_finished: crate::eval_reap::is_finished_eval_row(
