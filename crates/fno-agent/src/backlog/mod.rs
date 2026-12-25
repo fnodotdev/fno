@@ -3126,7 +3126,7 @@ mod tests {
         assert!(write(&graph, &mut once, "Renamed").unwrap());
         let row = stored_one(&graph);
         assert_eq!(note_bodies(&row), ["confirmed"]);
-        assert_eq!(row["title"], "Renamed");
+        assert_eq!(row.pointer("/title"), Some(&"Renamed".into()));
 
         // A writer that loses every attempt says so and saves nothing.
         let mut turn = 0;
@@ -3142,7 +3142,8 @@ mod tests {
             refused.to_string().contains("nothing was saved"),
             "{refused}"
         );
-        assert_eq!(stored_one(&graph)["title"], "Renamed");
+        let row = stored_one(&graph);
+        assert_eq!(row.pointer("/title"), Some(&"Renamed".into()));
     }
 
     /// A node row put back from an older copy no longer names the lists its
@@ -3170,8 +3171,8 @@ mod tests {
         authoritative_sync(&graph, &before, &after).unwrap();
         let row = stored_one(&graph);
         assert_eq!(note_bodies(&row), ["stored"]);
-        assert_eq!(row["pr_number"], 7);
-        assert_eq!(row["title"], "Renamed");
+        assert_eq!(row.pointer("/pr_number"), Some(&7.into()));
+        assert_eq!(row.pointer("/title"), Some(&"Renamed".into()));
 
         // A writer whose own read missed the rows deletes none of them.
         let mut blind = read_entries(&graph).unwrap();
@@ -3188,7 +3189,7 @@ mod tests {
         authoritative_sync(&graph, &blind, &after).unwrap();
         let row = stored_one(&graph);
         assert_eq!(note_bodies(&row), ["stored", "new"]);
-        assert_eq!(row["pr_number"], 7);
+        assert_eq!(row.pointer("/pr_number"), Some(&7.into()));
 
         // A writer that loaded a row can still remove it.
         let before = read_entries(&graph).unwrap();
