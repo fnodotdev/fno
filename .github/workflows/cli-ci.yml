@@ -1068,18 +1068,20 @@ jobs:
   test-agents-integration:
     needs: [pr-affected]
     if: ${{ !cancelled() && needs.pr-affected.outputs.cargo_agents == 'true' }}
-    name: cargo test integration (fno-agent) ${{ matrix.shard }}/8
+    name: cargo test integration (fno-agent) ${{ matrix.shard }}/6
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-24.04
     # The real-process integration tests run apart from test-agents, in
     # shards split by test name (scripts/ci/cargo-test-shard.sh). One
     # job used to run them all serially, and one binary, tests/loop_check.rs,
     # took 997 of the suite's 1734 test seconds on 2026-09-24, so a split by
     # binary could not beat that one file. On 2026-12-25 four shards each
-    # compiled for 12 minutes and ran 3 to 9 minutes of tests, so eight run.
+    # compiled for 12 minutes and ran 3 to 9 minutes of tests. Six cost about
+    # the same runner time as those four did, because each now compiles once
+    # less. More shards queue: the account runs about 180 jobs at once.
     # Provisioning mirrors test-agents step for step: verify_evidence_parity
     # and tests/common spawn bare python3 (yaml, psutil), blueprint_judge
     # shells rg, and the real-process tests spawn both built binaries. The aggregator reads
@@ -1174,7 +1176,7 @@ jobs:
           CARGO_HOME: /home/runner/.cargo
           RUSTUP_HOME: /home/runner/.rustup
           FNO_TEST_HERMETIC: "0"
-        run: bash scripts/ci/cargo-test-shard.sh crates/fno-agent ${{ matrix.shard }} 8 --test-threads=1
+        run: bash scripts/ci/cargo-test-shard.sh crates/fno-agent ${{ matrix.shard }} 6 --test-threads=1
 
   test-mux:
     needs: [pr-affected]
