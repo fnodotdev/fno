@@ -109,29 +109,37 @@ fn fno_door() -> std::path::PathBuf {
 }
 
 /// The `fno` this process runs for its own work: itself, or in the desktop
-/// app, which is its own executable and speaks none of these commands, the
-/// `fno` beside it, else the one on PATH. `None` when the app finds neither.
+/// app, which is its own executable and speaks none of these commands,
+/// `$FNO_BIN`, then the `fno` beside it, then the one on PATH. `None` when the app finds neither.
 pub fn fno_path() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    door_in(exe, std::env::var_os("PATH").as_deref())
+    door_in(exe, std::env::var_os("FNO_BIN"), std::env::var_os("PATH"))
 }
 
-fn door_in(exe: std::path::PathBuf, path: Option<&std::ffi::OsStr>) -> Option<std::path::PathBuf> {
+fn door_in(
+    exe: std::path::PathBuf,
+    pin: Option<std::ffi::OsString>,
+    path: Option<std::ffi::OsString>,
+) -> Option<std::path::PathBuf> {
     if exe.file_stem().is_none_or(|s| s != "fno-app") {
         return Some(exe);
+    }
+    if let Some(pin) = pin {
+        return Some(pin.into());
     }
     let beside = exe.with_file_name("fno");
     if beside.is_file() {
         return Some(beside);
     }
-    std::env::split_paths(path?)
+    std::env::split_paths(&path?)
         .map(|dir| dir.join("fno"))
         .find(|p| p.is_file())
 }
 
 /// `exe` when it speaks fno's commands, else the `fno` the app runs.
 fn door_for(exe: std::path::PathBuf) -> std::path::PathBuf {
-    door_in(exe, std::env::var_os("PATH").as_deref()).unwrap_or_else(|| "fno".into())
+    door_in(exe, std::env::var_os("FNO_BIN"), std::env::var_os("PATH"))
+        .unwrap_or_else(|| "fno".into())
 }
 
 /// The argv of `fno config plugin <args>` through the one door, for a host
@@ -404,16 +412,21 @@ mod tests {
         std::fs::create_dir_all(&apps).unwrap();
         std::fs::create_dir_all(&bins).unwrap();
         let app = apps.join("fno-app");
-        let path = Some(bins.as_os_str());
+        let door = |exe: &std::path::Path, pin: Option<&str>| {
+            door_in(
+                exe.into(),
+                pin.map(Into::into),
+                Some(bins.clone().into_os_string()),
+            )
+        };
 
-        assert_eq!(
-            door_in("/opt/x/fno".into(), path),
-            Some("/opt/x/fno".into())
-        );
-        assert_eq!(door_in(app.clone(), path), None, "no fno is installed");
+        let plain = std::path::Path::new("/opt/x/fno");
+        assert_eq!(door(plain, Some("/pin/fno")), Some(plain.into()));
+        assert_eq!(door(&app, None), None, "no fno is installed");
         std::fs::write(bins.join("fno"), "").unwrap();
-        assert_eq!(door_in(app.clone(), path), Some(bins.join("fno")));
+        assert_eq!(door(&app, None), Some(bins.join("fno")));
         std::fs::write(apps.join("fno"), "").unwrap();
-        assert_eq!(door_in(app, path), Some(apps.join("fno")));
+        assert_eq!(door(&app, None), Some(apps.join("fno")));
+        assert_eq!(door(&app, Some("/pin/fno")), Some("/pin/fno".into()));
     }
 }
