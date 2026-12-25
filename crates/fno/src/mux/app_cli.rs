@@ -1073,7 +1073,8 @@ fn shot(args: &crate::cli_args::AppShotArgs) -> i32 {
     if let Some(view) = mode {
         cmd.arg("--shot-mode").arg(view.as_spelling());
         if matches!(view, AppView::Diff) {
-            cmd.arg("--shot-diff");
+            cmd.arg("--shot-diff")
+                .arg(args.diff.as_deref().unwrap_or("rest"));
         }
         if matches!(view, AppView::Chat) {
             // The seeded session id, not `newest`: newest resolves inside

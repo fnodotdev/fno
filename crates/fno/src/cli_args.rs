@@ -369,7 +369,7 @@ pub enum AppView {
     Mods,
     /// The questions and decisions that wait on the user
     Inbox,
-    /// The working diff and queued feedback
+    /// One session's working diff and its comments
     Diff,
 }
 
@@ -520,6 +520,10 @@ pub struct AppShotArgs {
     /// `pasted` (a delivered paste fallback), or `refused`
     #[arg(long, value_parser = ["sending", "sent", "pasted", "refused"])]
     pub mail: Option<String>,
+    /// Diff view state the frame opens, with `--mode diff` (default: rest).
+    /// The last six are what a refresh or a failed send leaves
+    #[arg(long, value_parser = ["rest", "hover", "range", "hunk", "comment-open", "saved", "edit", "draft", "deleted", "ready", "picker", "sent", "worker-gone", "many-files", "no-change", "reading", "long-lines", "lines-changed", "file-gone", "sending", "refused", "not-submitted", "not-confirmed"])]
+    pub diff: Option<String>,
     /// fno-app binary to shoot with (default: `$FNO_APP_BIN`, then the
     /// front door's sibling, then PATH)
     #[arg(long, value_name = "PATH")]
@@ -1528,7 +1532,7 @@ mod tests {
             other => panic!("typed app open expected, got {other:?}"),
         }
         let r = classify(&os(&[
-            "mux", "app", "shot", "--out", "x.png", "--theme", "light", "--mode", "diff",
+            "mux", "app", "shot", "--out", "x.png", "--mode", "diff", "--diff", "sent",
         ]));
         match r {
             FrontDoor::Mux(MuxParsed {
@@ -1537,8 +1541,9 @@ mod tests {
                 op,
                 AppOp::Shot(AppShotArgs {
                     mode: Some(AppView::Diff),
+                    diff: Some(state),
                     ..
-                })
+                }) if state == "sent"
             )),
             other => panic!("typed app shot expected, got {other:?}"),
         }

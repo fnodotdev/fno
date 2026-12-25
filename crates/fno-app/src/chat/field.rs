@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use gpui::{
     fill, point, px, relative, rgba, size, App, Bounds, Element, ElementId, Font, GlobalElementId,
-    Hsla, LayoutId, Pixels, Point, ScrollHandle, SharedString, Style, TextRun, UnderlineStyle,
-    Window, WrappedLine,
+    Hsla, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollHandle,
+    SharedString, Style, TextRun, UnderlineStyle, Window, WrappedLine,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -214,6 +214,73 @@ impl Default for FieldState {
             goal_x: Cell::new(None),
             dragging: Cell::new(false),
         }
+    }
+}
+
+impl FieldState {
+    /// Run `f` on the painted layout, re-shaped first when `draft` has
+    /// changed since the last paint. None before the first paint.
+    pub fn with_layout<R>(
+        &self,
+        draft: &Draft,
+        window: &Window,
+        f: impl FnOnce(&Layout) -> R,
+    ) -> Option<R> {
+        let slot = self.layout.borrow();
+        let layout = slot.as_ref()?;
+        if layout.is_current(draft) {
+            return Some(f(layout));
+        }
+        Some(f(&layout.reshaped(draft, window)))
+    }
+
+    /// The byte offset nearest a window point.
+    pub fn offset_at(&self, draft: &Draft, at: Point<Pixels>, window: &Window) -> Option<usize> {
+        let len = draft.text().len();
+        self.with_layout(draft, window, |l| l.index_for_point(at - l.origin, len))
+    }
+
+    /// Move the caret one visual row, holding the goal column.
+    pub fn vertical(&self, draft: &mut Draft, up: bool, extend: bool, window: &Window) {
+        let (from, len) = (draft.caret(), draft.text().len());
+        let goal = self.goal_x.get();
+        let moved = self.with_layout(draft, window, |l| {
+            let goal = goal.unwrap_or_else(|| l.position_for_index(from).x);
+            (l.vertical(from, up, goal, len), goal)
+        });
+        if let Some((to, goal)) = moved {
+            self.goal_x.set(Some(goal));
+            draft.move_to(to, extend);
+        }
+    }
+
+    /// A press in the field: the caret, a word on the second click, all of
+    /// it on the third. False before the first paint.
+    pub fn press(&self, draft: &mut Draft, ev: &MouseDownEvent, window: &Window) -> bool {
+        let Some(at) = self.offset_at(draft, ev.position, window) else {
+            return false;
+        };
+        match ev.click_count {
+            1 => draft.move_to(at, ev.modifiers.shift),
+            2 => draft.select_word_at(at),
+            _ => draft.select_all(),
+        }
+        self.dragging.set(true);
+        self.goal_x.set(None);
+        true
+    }
+
+    /// The pointer moved with the button held from a press: true when the
+    /// selection followed it.
+    pub fn drag(&self, draft: &mut Draft, ev: &MouseMoveEvent, window: &Window) -> bool {
+        if !self.dragging.get() || ev.pressed_button != Some(MouseButton::Left) {
+            return false;
+        }
+        let at = self.offset_at(draft, ev.position, window);
+        if let Some(at) = at {
+            draft.move_to(at, true);
+        }
+        at.is_some()
     }
 }
 

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use gpui::{div, prelude::*, px, relative, rgb, Context, Div, ElementId, Stateful, Task};
 use serde::{Deserialize, Serialize};
 
+use super::diff_view::{self, DiffAct};
 use super::link::Layout;
 use super::palette::Palette;
 use super::ui::{self, Role};
@@ -138,6 +139,15 @@ pub fn mounted(root: &Root) -> bool {
             root.main,
             MainView::Chat | MainView::Terminal | MainView::Diff
         )
+        && !(root.main == MainView::Diff && diff_needs_the_room(root))
+}
+
+/// The narrowest a diff reads at beside this panel; under it the panel
+/// yields its column.
+const DIFF_MIN: f32 = 480.0;
+
+fn diff_needs_the_room(root: &Root) -> bool {
+    f32::from(root.width) - root.left_w - WIDTH < DIFF_MIN
 }
 
 /// The focused row's pane: its live directory and the machine its pty runs
@@ -162,6 +172,16 @@ fn pane_facts<'a>(layout: &'a Layout, a: &AgentRow) -> (Option<&'a str>, Option<
 }
 
 fn subject(root: &Root) -> Option<&AgentRow> {
+    // The diff view names the session it reads. A send moves the focus for
+    // a moment, and the panel must not follow it.
+    if let Some(v) = root.diff.as_ref().filter(|_| root.main == MainView::Diff) {
+        let sid = Some(v.id.key.session_id.as_str());
+        let mut agents = root.layout.agents.iter();
+        let row = agents.find(|a| a.harness_session_id.as_deref() == sid);
+        if row.is_some() {
+            return row;
+        }
+    }
     let chat = root.chat.key.as_ref().map(|k| k.session_id.as_str());
     super::chat::focused_agent(&root.layout, root.main, chat)
 }
@@ -270,22 +290,78 @@ pub struct FileDiff {
     pub hunks: Vec<Hunk>,
 }
 
-/// One hunk: where it starts in each file and the numbered lines it holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl FileDiff {
+    /// The lines added and removed.
+    pub fn counts(&self) -> (usize, usize) {
+        let lines = || self.hunks.iter().flat_map(|h| &h.lines);
+        let count = |sign| lines().filter(|l| l.sign() == sign).count();
+        (count('+'), count('-'))
+    }
+}
+
+/// One hunk: where it starts in each file and how long it runs there, the
+/// text git prints after the second `@@`, and the numbered lines it holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Hunk {
     pub old_start: u64,
+    pub old_len: u64,
     pub new_start: u64,
+    pub new_len: u64,
+    pub heading: String,
     pub lines: Vec<DiffLine>,
 }
 
 /// One line of a hunk. `no` is the line's number in the new file for an
 /// added or context line and in the old file for a deleted one, so a
-/// comment names a number the agent's own reader shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// comment names a number the agent's own reader shows. A context line
+/// carries both.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum DiffLine {
     Add { no: u64, text: String },
     Del { no: u64, text: String },
-    Ctx { no: u64, text: String },
+    Ctx { old: u64, no: u64, text: String },
+}
+
+impl DiffLine {
+    pub fn text(&self) -> &str {
+        match self {
+            DiffLine::Add { text, .. }
+            | DiffLine::Del { text, .. }
+            | DiffLine::Ctx { text, .. } => text,
+        }
+    }
+
+    /// git's own sign for the line.
+    pub fn sign(&self) -> char {
+        match self {
+            DiffLine::Add { .. } => '+',
+            DiffLine::Del { .. } => '-',
+            DiffLine::Ctx { .. } => ' ',
+        }
+    }
+
+    /// The line's number before the change.
+    pub fn old_no(&self) -> Option<u64> {
+        match self {
+            DiffLine::Add { .. } => None,
+            DiffLine::Del { no, .. } => Some(*no),
+            DiffLine::Ctx { old, .. } => Some(*old),
+        }
+    }
+
+    /// The line's number after the change.
+    pub fn new_no(&self) -> Option<u64> {
+        match self {
+            DiffLine::Del { .. } => None,
+            DiffLine::Add { no, .. } | DiffLine::Ctx { no, .. } => Some(*no),
+        }
+    }
+
+    /// The same change to the same text, wherever its number moved to.
+    pub fn same_text(&self, other: &DiffLine) -> bool {
+        self.sign() == other.sign() && self.text() == other.text()
+    }
 }
 
 /// The full working diff of `cwd`, against the same base `read_changes`
@@ -326,7 +402,7 @@ pub fn parse_diff(text: &str) -> Vec<FileDiff> {
     let mut cur: Option<FileDiff> = None;
     let mut hunk: Option<Hunk> = None;
     // Body lines the open hunk still expects; 0 means no hunk is open.
-    let mut owed: usize = 0;
+    let mut owed: u64 = 0;
     let mut old_no: u64 = 0;
     let mut new_no: u64 = 0;
     let mut old_path: Option<String> = None;
@@ -339,15 +415,11 @@ pub fn parse_diff(text: &str) -> Vec<FileDiff> {
                     f.hunks.push(h);
                 }
             }
-            let (old_start, new_start, count) = hunk_head(rest);
-            old_no = old_start;
-            new_no = new_start;
-            owed = count;
-            hunk = Some(Hunk {
-                old_start,
-                new_start,
-                lines: Vec::new(),
-            });
+            let head = hunk_head(rest).unwrap_or_default();
+            old_no = head.old_start;
+            new_no = head.new_start;
+            owed = head.old_len.saturating_add(head.new_len);
+            hunk = Some(head);
             continue;
         }
         let is_body = owed > 0
@@ -387,6 +459,7 @@ pub fn parse_diff(text: &str) -> Vec<FileDiff> {
                 }
                 _ => {
                     h.lines.push(DiffLine::Ctx {
+                        old: old_no,
                         no: new_no,
                         text: body.into(),
                     });
@@ -444,29 +517,27 @@ pub fn parse_diff(text: &str) -> Vec<FileDiff> {
     files
 }
 
-/// A hunk header's starts and its owed body lines, from the text after
-/// `@@ `, like `-10,2 +10,2 @@ fn run() {`. A side writes its count bare
-/// when it is 1 (`@@ -3 +3 @@`). An unreadable header starts nothing, so a
-/// stray `@@` line cannot shift the numbers after it.
-fn hunk_head(rest: &str) -> (u64, u64, usize) {
-    let mut toks = rest.split_whitespace();
-    let (Some(old), Some(new), Some(dash)) = (toks.next(), toks.next(), toks.next()) else {
-        return (0, 0, 0);
-    };
-    if !old.starts_with('-') || !new.starts_with('+') || !dash.starts_with("@@") {
-        return (0, 0, 0);
-    }
-    let (Some((old_start, old_n)), Some((new_start, new_n))) = (hunk_side(old), hunk_side(new))
-    else {
-        return (0, 0, 0);
-    };
-    (old_start, new_start, old_n.saturating_add(new_n))
+/// A hunk header, from the text after `@@ `, like
+/// `-10,2 +10,2 @@ fn run() {`. A side writes its count bare when it is 1
+/// (`@@ -3 +3 @@`). An unreadable header reads as none and starts nothing,
+/// so a stray `@@` line cannot shift the numbers after it.
+fn hunk_head(rest: &str) -> Option<Hunk> {
+    let (sides, heading) = rest.split_once(" @@")?;
+    let (old, new) = sides.split_once(' ')?;
+    let (old_start, old_len) = hunk_side(old.strip_prefix('-')?)?;
+    let (new_start, new_len) = hunk_side(new.strip_prefix('+')?)?;
+    Some(Hunk {
+        old_start,
+        old_len,
+        new_start,
+        new_len,
+        heading: heading.trim().to_string(),
+        lines: Vec::new(),
+    })
 }
 
 /// One `@@` side: its start and its line count, 1 when the count is bare.
-/// The caller has checked the sign byte.
-fn hunk_side(tok: &str) -> Option<(u64, usize)> {
-    let digits = &tok[1..];
+fn hunk_side(digits: &str) -> Option<(u64, u64)> {
     match digits.split_once(',') {
         Some((no, n)) => Some((no.parse().ok()?, n.parse().ok()?)),
         None => Some((digits.parse().ok()?, 1)),
@@ -794,6 +865,16 @@ fn changes_card(
     cx: &mut Context<Root>,
 ) -> (String, Option<usize>, Div) {
     let title = "Changes".to_string();
+    if let Some(v) = root.diff.as_ref().filter(|_| root.main == MainView::Diff) {
+        let same = a.harness_session_id.as_deref() == Some(v.id.key.session_id.as_str());
+        if same && !v.files().is_empty() {
+            return (
+                title,
+                Some(v.files().len()),
+                diff_files(root, v.files(), p, cx),
+            );
+        }
+    }
     if let Some(r) = &a.remote {
         return (
             title,
@@ -850,9 +931,12 @@ fn changes_card(
                         .hover(move |s| s.text_color(rgb(fg)))
                         .child(ui::clamp(path.clone(), Role::Meta, p))
                         .child(ui::text(format!("+{add} -{del}"), Role::Fact, p))
-                        .on_click(cx.listener(move |root, _, _, cx| {
-                            root.act(Action::OpenDiff, cx);
-                        })),
+                        .on_click({
+                            let act = DiffAct::Open(path.clone());
+                            cx.listener(move |root, _, _, cx| {
+                                root.act(Action::Diff(act.clone()), cx);
+                            })
+                        }),
                 );
             }
             if n > TOP {
@@ -862,6 +946,47 @@ fn changes_card(
         }
     };
     (title, None, body)
+}
+
+/// Every file of the open diff, in its order, with the comments that wait
+/// on it. A click goes to the file.
+fn diff_files(root: &Root, files: &[FileDiff], p: &Palette, cx: &mut Context<Root>) -> Div {
+    let (added, removed) = diff_view::totals(files);
+    let total = format!("+{added} \u{2212}{removed}");
+    let mut out = div()
+        .flex()
+        .flex_col()
+        .child(ui::text(total, Role::Body, p).pb(px(4.0)));
+    let fg = p.fg;
+    for (i, f) in files.iter().enumerate() {
+        let (added, removed) = f.counts();
+        let counts = if f.binary {
+            "binary".to_string()
+        } else {
+            format!("+{added} \u{2212}{removed}")
+        };
+        let name = f.path.rsplit('/').next().unwrap_or(&f.path);
+        let act = DiffAct::Open(f.path.clone());
+        out = out.child(
+            div()
+                .id(ElementId::NamedInteger("diff-file".into(), i as u64))
+                .flex()
+                .flex_row()
+                .items_center()
+                .w_full()
+                .h(px(20.0))
+                .gap(px(8.0))
+                .cursor_pointer()
+                .hover(move |s| s.text_color(rgb(fg)))
+                .child(ui::clamp(name.to_string(), Role::Meta, p))
+                .children(diff_view::note_count(diff_view::waiting(root, &f.path), p))
+                .child(ui::text(counts, Role::Fact, p).flex_none())
+                .on_click(cx.listener(move |root, _, _, cx| {
+                    root.act(Action::Diff(act.clone()), cx);
+                })),
+        );
+    }
+    out
 }
 
 fn context_card(a: &AgentRow, p: &Palette) -> (String, Option<usize>, Div) {
@@ -1152,11 +1277,15 @@ index 3333333..4444444 100644
         let [h1, h2] = app.hunks.as_slice() else {
             panic!("want 2 hunks, got {}", app.hunks.len())
         };
-        assert_eq!((h1.old_start, h1.new_start), (10, 10));
+        assert_eq!((h1.old_start, h1.old_len), (10, 2));
+        assert_eq!((h1.new_start, h1.new_len), (10, 2));
+        assert_eq!(h1.heading, "fn run() {");
+        assert_eq!(app.counts(), (2, 1));
         assert_eq!(
             h1.lines,
             vec![
                 DiffLine::Ctx {
+                    old: 10,
                     no: 10,
                     text: "unchanged".into()
                 },
@@ -1171,10 +1300,12 @@ index 3333333..4444444 100644
             ]
         );
         assert_eq!((h2.old_start, h2.new_start), (40, 42));
+        assert_eq!((h2.old_len, h2.new_len), (2, 3));
         assert_eq!(
             h2.lines,
             vec![
                 DiffLine::Ctx {
+                    old: 40,
                     no: 42,
                     text: "context three".into()
                 },
@@ -1183,6 +1314,7 @@ index 3333333..4444444 100644
                     text: "added three".into()
                 },
                 DiffLine::Ctx {
+                    old: 41,
                     no: 44,
                     text: "context four".into()
                 },
@@ -1191,10 +1323,12 @@ index 3333333..4444444 100644
         let [h3] = lib.hunks.as_slice() else {
             panic!("want 1 hunk, got {}", lib.hunks.len())
         };
+        assert_eq!(h3.heading, "", "a bare header names nothing");
         assert_eq!(
             h3.lines,
             vec![
                 DiffLine::Ctx {
+                    old: 3,
                     no: 3,
                     text: "ctx in lib".into()
                 },
@@ -1236,6 +1370,7 @@ index 3333333..4444444 100644
             hunk.lines,
             vec![
                 DiffLine::Ctx {
+                    old: 1,
                     no: 1,
                     text: "fn main() {".into()
                 },
