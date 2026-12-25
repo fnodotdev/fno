@@ -1211,7 +1211,10 @@ decision index. Run `fno backlog decide-reindex` before retrying."
             return decide_class_refusal(
                 qid,
                 &class,
-                provenance.authority_source.as_deref().unwrap_or("agent"),
+                provenance
+                    .authority_source
+                    .as_deref()
+                    .unwrap_or("unattributed"),
             );
         }
     }
@@ -1523,11 +1526,12 @@ pub(crate) fn after_decide(
             eprintln!(
                 "decide: {} recorded, but question {} is class {class} and the asking \
 project's questions.rules.deny keeps it from {}; the ruling stands and the question \
-stays open. Close it yourself: fno inbox outstanding clear {} --answer \"<the user's \
-answer>\" --authority chat_attested --quote \"<their words>\".",
+stays open. Only when the user answered in chat, record their exact words with: \
+fno inbox outstanding clear {} --answer \"<their answer>\" --authority chat_attested \
+--quote \"<their words>\".",
                 crate::numbers::display(decision_id),
                 crate::numbers::display(qid),
-                authority.unwrap_or("agent"),
+                authority.unwrap_or("unattributed"),
                 crate::numbers::display(qid)
             );
         } else {
@@ -1687,23 +1691,24 @@ fn decision_row_str<'a>(row: &'a Value, key: &str) -> &'a str {
     row.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-/// Whether `authority` may close `qid` through `--question-id`: `agent`,
-/// `role`, `team` and `beastmode` are never the user's own voice, so each
-/// is checked against the question's own class (`denied_class`, the same
-/// read `fno inbox outstanding clear` gates on - reused, never copied).
-/// `operator` and `chat_attested` are the user-equivalent lanes and are
-/// never checked. `None` for an allowed close, a question this door
-/// cannot read, or a class the asking project's rules do not reserve for
-/// the user.
+/// Whether `authority` may close `qid` through `--question-id`: `operator`
+/// and `chat_attested` are the only lanes that are the user's own voice
+/// (an attended terminal, or an explicit quote of the user's words), so
+/// the check runs for everything else - `agent`, `role`, `team`,
+/// `beastmode`, and `None` (`resolve_decider_lanes`'s state 3, an
+/// unattributed caller with no session and no terminal). The gate must
+/// hold the checked side by default: a caller the resolver could not
+/// attribute at all is never the one case this check waves through. The
+/// class read (`denied_class`) is the same one `fno inbox outstanding
+/// clear` gates on - reused, never copied. `None` for an allowed close, a
+/// question this door cannot read, or a class the asking project's rules
+/// do not reserve for the user.
 fn question_class_refusal(
     index: &std::path::Path,
     qid: &str,
     authority: Option<&str>,
 ) -> Option<String> {
-    if !matches!(
-        authority,
-        Some("agent") | Some("role") | Some("team") | Some("beastmode")
-    ) {
+    if matches!(authority, Some("operator") | Some("chat_attested")) {
         return None;
     }
     let (asked, _) = crate::question_intake::question_rows(index);
@@ -1712,14 +1717,15 @@ fn question_class_refusal(
 }
 
 /// The decide door's class-denied refusal, before anything records: names
-/// the two ways that work instead - a ruling on the subject with no
-/// `--question-id`, or the user's own words through the outstanding door.
+/// the way that still works (rule the subject with no `--question-id`),
+/// and the one way to close it, which is never an agent's invented quote.
 fn decide_class_refusal(qid: &str, class: &str, authority: &str) -> i32 {
     eprintln!(
         "decide: refused. question {} is class {class}, and the asking project's \
 questions.rules.deny keeps it from {authority}. Nothing was recorded. Rule on the \
-subject without --question-id, or close it yourself: fno inbox outstanding clear {} \
---answer \"<the user's answer>\" --authority chat_attested --quote \"<their words>\".",
+subject without --question-id. Only when the user answered in chat, record their \
+exact words with: fno inbox outstanding clear {} --answer \"<their answer>\" \
+--authority chat_attested --quote \"<their words>\".",
         crate::numbers::display(qid),
         crate::numbers::display(qid)
     );

@@ -466,6 +466,33 @@ fn decide_with_question_id_on_a_user_only_class_refuses_and_leaves_it_open() {
         closed.contains("q-noneaa1"),
         "the class-none question closed"
     );
+
+    // resolve_decider_lanes' state 3: no session identity, no attended
+    // terminal, no explicit --authority - authority_source resolves to
+    // None. The gate's checked side must hold by default for this caller
+    // too: nobody attributed it, so it is never the operator/chat_attested
+    // voice either. q-tasteaa1 is still open from the refusal above.
+    let unattributed_argv = [
+        "x-nodeq2",
+        "Ship it",
+        "--question-id",
+        "q-tasteaa1",
+        "--why",
+        "ship it",
+    ];
+    let code = decide_door_write(
+        decide_argv(&unattributed_argv),
+        DecideIdentity::Forced(None),
+    );
+    assert_eq!(
+        code, 3,
+        "an unattributed caller (authority None) is checked too"
+    );
+    let (_, closed) = crate::question_intake::question_rows(&index);
+    assert!(
+        !closed.contains("q-tasteaa1"),
+        "still open after the unattributed attempt"
+    );
 }
 
 #[test]
