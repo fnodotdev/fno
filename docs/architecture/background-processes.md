@@ -80,6 +80,7 @@ The gated table: one row per arm the readout can show. The scheduler cell is the
 | `reap` | `daemon` | `fno agent internal runtime daemon` | reaps rows, processes, claims and worktrees of merged PRs | 60 s |
 | `orphan_reap` | `daemon` | `fno agent internal runtime daemon` | reaps confirmed orphaned test binaries, mux servers, and any lease-carrying process whose owner process died | 300 s |
 | `retire` | `daemon` | `fno agent internal runtime daemon` | retires finished work | 300 s |
+| `roster` | `daemon` | `fno agent internal runtime daemon` | clears the user's session list on its own cadence, decoupled from `retire` | 60 s |
 | `machine_watch` | `daemon` | `fno agent internal runtime daemon` | watches sustained machine footprint | 300 s |
 | `remote_control_watch` | `daemon` | `fno agent internal runtime daemon` | journals Remote Control bridge-connection drops and regains on claude processes with the machine load at that moment | 60 s |
 | `claude_restart_watch` | `daemon` | `fno agent internal runtime daemon` | revives claude thread workers whose job identity a Claude daemon restart moved, through boot revival's revive door | 120 s |

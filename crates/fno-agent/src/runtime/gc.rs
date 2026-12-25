@@ -1543,6 +1543,7 @@ pub fn maybe_roster_sweep(
     home: AgentsHome,
     grace_cwd: PathBuf,
     events: PathBuf,
+    hold_gate: fn(&AgentsHome) -> Option<String>,
     roster_sweep: fn(
         &AgentsHome,
         &Path,
@@ -1558,6 +1559,21 @@ pub fn maybe_roster_sweep(
     tokio::task::spawn_blocking(move || {
         let _gate =
             crate::runtime::arm_pass::Gate::new(flag, "roster_sweep", ROSTER_SWEEP_INTERVAL);
+        let emitter = EventEmitter::new(events, "daemon");
+        // The same boot-revival hold the registry sweep honors (moved out of
+        // that arm's shared gate, which used to cover this stage too): a
+        // reboot ages every transcript past every window, so a sweep that
+        // runs before the boot pass finishes would retire the fleet the
+        // revival exists to bring back. roster_reap reads the same
+        // quiet-transcript signal, so it needs the same hold on its own.
+        if let Some(reason) = hold_gate(&home) {
+            let _ = emitter.emit(
+                "retire_held_for_boot_revival",
+                &serde_json::json!({"reason": reason, "arm": "roster_sweep"}),
+            );
+            crate::boot_revival::start(&home);
+            return;
+        }
         let mut stage_launches =
             crate::runtime::arm_pass::launches_for("roster_sweep").unwrap_or(0);
         let mut stage_clock = Instant::now();
@@ -1590,8 +1606,10 @@ pub fn maybe_roster_sweep(
         } else {
             None
         };
-        let journal =
-            crate::loop_runtime::Journal::new_raw(events, crate::daemon::global_events_path(&home));
+        let journal = crate::loop_runtime::Journal::new_raw(
+            home.events_jsonl(),
+            crate::daemon::global_events_path(&home),
+        );
         crate::tick_ledger::emit_tick(
             &journal,
             "roster",
@@ -2214,6 +2232,7 @@ mod tests {
                 home.clone(),
                 dir.clone(),
                 home.events_jsonl(),
+                crate::boot_revival::hold_reason,
                 noop_roster_sweep,
             );
             wait_for_line(&home.events_jsonl(), "\"arm\":\"roster\"", 5);
@@ -2225,6 +2244,7 @@ mod tests {
                 home.clone(),
                 dir.clone(),
                 home.events_jsonl(),
+                crate::boot_revival::hold_reason,
                 noop_roster_sweep,
             );
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -2259,6 +2279,7 @@ mod tests {
                 home.clone(),
                 dir.clone(),
                 home.events_jsonl(),
+                crate::boot_revival::hold_reason,
                 noop_roster_sweep,
             );
             wait_for_line(&home.events_jsonl(), "\"type\":\"retire_stage_cost\"", 5);

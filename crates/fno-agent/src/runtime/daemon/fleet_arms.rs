@@ -358,6 +358,7 @@ impl FleetArms {
                 ctx.home.clone(),
                 ctx.opts.agents_config_cwd.clone(),
                 ctx.home.events_jsonl(),
+                crate::boot_revival::hold_reason,
                 crate::gc::production_roster_sweep,
             );
         }

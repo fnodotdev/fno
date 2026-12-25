@@ -217,6 +217,14 @@ pub const KNOWN_ARMS: &[ArmSpec] = &[
         reader: None,
     },
     ArmSpec {
+        arm: "roster",
+        default_interval_s: 60,
+        scheduler: SCHED_DAEMON,
+        upstream: None,
+        arm_key: None,
+        reader: None,
+    },
+    ArmSpec {
         arm: "machine_watch",
         default_interval_s: 300,
         scheduler: SCHED_DAEMON,
