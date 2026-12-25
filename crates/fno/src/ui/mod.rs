@@ -81,6 +81,8 @@ pub mod registry_label;
 #[cfg(feature = "app")]
 pub mod sideline_color;
 #[cfg(feature = "app")]
+pub(crate) mod skills_feed;
+#[cfg(feature = "app")]
 pub mod splash;
 #[cfg(feature = "app")]
 pub mod team_census;

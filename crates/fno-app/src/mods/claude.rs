@@ -1,7 +1,9 @@
 use super::harness::{self, Group};
+use super::skill_rows::{self, Skills};
 use super::*;
 use fno::app_api::claude_feed as feed;
 use fno::app_api::harness_plugins::{self as other, Harness, Plugin as OtherPlugin};
+use fno::app_api::skills_feed;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,6 +18,9 @@ pub(super) enum Click {
     Remove(String),
     RemoveConfirm,
     RemoveCancel,
+    Skill(PathBuf, skills_feed::Harness, bool),
+    SkillArm(PathBuf, skills_feed::Harness),
+    SkillCancel,
 }
 #[derive(Clone)]
 pub(super) enum Work {
@@ -25,26 +30,34 @@ pub(super) enum Work {
     Pane(Vec<String>, u64, String),
     List(Harness, PathBuf),
     Remove(PathBuf, String),
+    Skill(PathBuf, Box<skills_feed::Row>, skills_feed::Harness, bool),
 }
 pub(super) enum Answer {
     Read(
         PathBuf,
         Result<Vec<feed::Plugin>, ReadFailed>,
         feed::ConnectorRead,
-        Vec<crate::skills::Skill>,
+        skills_feed::Read,
     ),
     Switch(PathBuf, String, bool, Result<(), ReadFailed>),
     Pane(Result<(), ReadFailed>),
     Checked(PathBuf, feed::Connector, String),
     Listed(Harness, PathBuf, Result<Vec<OtherPlugin>, ReadFailed>),
     Removed(PathBuf, String, Result<(), ReadFailed>),
+    Skill(
+        PathBuf,
+        PathBuf,
+        skills_feed::Harness,
+        Result<(), ReadFailed>,
+        skills_feed::Read,
+    ),
 }
 pub(super) struct Page {
     pub(super) section: usize,
     project: PathBuf,
     plugins: Vec<feed::Plugin>,
     connectors: Vec<feed::Connector>,
-    skills: Vec<crate::skills::Skill>,
+    skills: Skills,
     plugin_error: Option<ReadFailed>,
     connector_error: Option<ReadFailed>,
     notice: Option<String>,
@@ -67,7 +80,7 @@ impl Default for Page {
             project: PathBuf::new(),
             plugins: Vec::new(),
             connectors: Vec::new(),
-            skills: Vec::new(),
+            skills: Skills::default(),
             plugin_error: None,
             connector_error: None,
             notice: None,
@@ -88,7 +101,7 @@ impl Default for Page {
 pub(super) fn read(project: PathBuf) -> Answer {
     let connectors = feed::connectors(&project);
     let plugins = feed::plugins(&project);
-    let skills = crate::skills::list("claude", &project.to_string_lossy());
+    let skills = skill_rows::read(&project);
     Answer::Read(project, plugins, connectors, skills)
 }
 /// The answer when no thread could be started for `work`.
@@ -103,13 +116,20 @@ pub(super) fn start_failed(work: Work, reason: String) -> Answer {
                 errors: vec![error],
                 refreshed: Vec::new(),
             },
-            Vec::new(),
+            skills_feed::Read::default(),
         ),
         Work::Switch(project, id, on) => Answer::Switch(project, id, on, Err(error)),
         Work::Check(project, name) => Answer::Checked(project, name, error.0),
         Work::Pane(..) => Answer::Pane(Err(error)),
         Work::List(harness, project) => Answer::Listed(harness, project, Err(error)),
         Work::Remove(project, spec) => Answer::Removed(project, spec, Err(error)),
+        Work::Skill(project, row, harness, _) => Answer::Skill(
+            project,
+            row.real,
+            harness,
+            Err(error),
+            skills_feed::Read::default(),
+        ),
     }
 }
 pub(super) fn perform(work: Work) -> Answer {
@@ -148,6 +168,10 @@ pub(super) fn perform(work: Work) -> Answer {
             let done = other::remove_opencode(&project, &spec);
             Answer::Removed(project, spec, done)
         }
+        Work::Skill(project, row, harness, on) => {
+            let (done, read) = skill_rows::switch(&project, &row, harness, on);
+            Answer::Skill(project, row.real, harness, done, read)
+        }
     }
 }
 impl Page {
@@ -185,7 +209,10 @@ impl Page {
                         self.connectors.push(row);
                     }
                 }
-                self.skills = skills;
+                self.skills.listed(skills);
+            }
+            Answer::Skill(project, real, harness, done, read) if project == self.project => {
+                self.skills.switched(real, harness, done, read);
             }
             Answer::Switch(project, id, on, result) if project == self.project => {
                 self.pending.remove(&id);
@@ -277,6 +304,19 @@ pub(super) fn act(root: &mut Root, click: Click) {
             }
         }
         Click::Cancel => page.confirm = None,
+        Click::SkillArm(real, harness) => page.skills.armed = Some((real, harness)),
+        Click::SkillCancel => page.skills.armed = None,
+        Click::Skill(real, harness, on) => {
+            if let Some(row) = page.skills.start(&real, harness) {
+                let project = page.project.clone();
+                root.ext.ask(Ask::Claude(Work::Skill(
+                    project,
+                    Box::new(row),
+                    harness,
+                    on,
+                )));
+            }
+        }
         Click::Install => {
             let id = page.install.text().trim().to_string();
             launch(root, "plugin", "install", id);
@@ -398,7 +438,8 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
         .overflow_y_scroll()
         .p_3()
         .gap_2();
-    let claude_shown = page.section != 1 || page.claude_installed;
+    // The Skills section lists every harness, so it has its own header line.
+    let claude_shown = page.section != 3 && (page.section != 1 || page.claude_installed);
     if page.section == 1 && claude_shown {
         out = out.child(ui::text("Claude", Role::Label, &p));
     }
@@ -409,7 +450,7 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
             &p,
         ));
     }
-    if page.reading && claude_shown {
+    if page.reading && (claude_shown || page.section == 3) {
         out = out.child(ui::text("Reading…", Role::Meta, &p));
     }
     if let Some(message) = &page.notice {
@@ -436,7 +477,7 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
             harness::render(root, cx, &page.others, page.remove_confirm.as_deref(), out)
         }
         2 => render_connectors(root, cx, out),
-        3 => render_skills(root, cx, out),
+        3 => skill_rows::render(root, cx, &page.skills, &page.project, out),
         _ => out,
     };
     div().flex().flex_col().flex_1().min_h_0().child(out)
@@ -585,30 +626,6 @@ fn render_connectors(root: &Root, cx: &mut Context<Root>, mut out: Stateful<Div>
     out
 }
 
-fn render_skills(root: &Root, _cx: &mut Context<Root>, mut out: Stateful<Div>) -> Stateful<Div> {
-    let page = &root.ext.claude;
-    let p = root.palette;
-
-    for skill in page
-        .skills
-        .iter()
-        .filter(|s| s.source != crate::skills::Source::Plugin)
-    {
-        out = out.child(ui::text(
-            format!(
-                "{} · On · {} · {}",
-                skill.name,
-                skill.source.label(),
-                skill.description
-            ),
-            Role::Body,
-            &p,
-        ));
-    }
-
-    out
-}
-
 fn render_confirm(root: &Root, cx: &mut Context<Root>, mut out: Stateful<Div>) -> Stateful<Div> {
     let page = &root.ext.claude;
     let p = root.palette;
@@ -717,7 +734,7 @@ pub(super) fn seed(page: &mut super::Page, state: &str) {
     }
     page.claude.section = match state {
         "connectors" | "sign-in" => 2,
-        "skills" => 3,
+        "skills" | "skills-failed" | "skills-limited" | "skills-empty" => 3,
         "fno" => 0,
         _ => 1,
     };
@@ -725,11 +742,10 @@ pub(super) fn seed(page: &mut super::Page, state: &str) {
         "demo-calendar".into(),
         "project".into(),
     )];
-    page.claude.skills = vec![crate::skills::Skill {
-        name: "review-notes".into(),
-        description: "Summarize the review in this project".into(),
-        source: crate::skills::Source::Project,
-    }];
+    if page.claude.section == 3 {
+        page.claude.project = PathBuf::from("/demo/shop");
+        page.claude.skills = skill_rows::seed(state);
+    }
     if state == "confirm" {
         page.claude.confirm = Some("star-map@demo-market".into());
     }
@@ -760,9 +776,28 @@ mod tests {
             PathBuf::from("/previous"),
             Ok(Vec::new()),
             feed::ConnectorRead::default(),
-            Vec::new(),
+            skills_feed::Read::default(),
         ));
         assert_eq!(page.plugins.len(), 2);
+        // A skill switch that failed keeps the row and says why; a reply for
+        // another project changes nothing.
+        page.skills = skill_rows::seed("skills");
+        let real = page.skills.read.rows.first().unwrap().real.clone();
+        let claude = skills_feed::Harness::Claude;
+        assert!(page.skills.start(&real, claude).is_some());
+        assert!(page.skills.start(&real, claude).is_none());
+        for project in ["/previous", "/current"] {
+            page.apply(Answer::Skill(
+                PathBuf::from(project),
+                real.clone(),
+                claude,
+                Err(ReadFailed("still on".into())),
+                skills_feed::Read::default(),
+            ));
+            assert_eq!(page.skills.failed.is_some(), project == "/current");
+        }
+        assert_eq!(page.skills.read.rows.len(), 6);
+        assert!(page.skills.pending.is_empty());
         page.apply(Answer::Switch(
             PathBuf::from("/current"),
             "star-map@demo-market".into(),
@@ -775,7 +810,7 @@ mod tests {
             PathBuf::from("/current"),
             Err(ReadFailed("timeout".into())),
             feed::ConnectorRead::default(),
-            Vec::new(),
+            skills_feed::Read::default(),
         ));
         assert_eq!(page.plugins.len(), 2);
         assert_eq!(page.plugin_error, Some(ReadFailed("timeout".into())));
