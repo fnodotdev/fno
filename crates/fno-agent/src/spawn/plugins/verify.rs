@@ -247,6 +247,7 @@ fn schema_conditions(manifest: &PackManifest) -> Vec<Condition> {
         ("scenarios", manifest.scenarios.len()),
         ("mods", manifest.mods.len()),
         ("layouts", manifest.layouts.len()),
+        ("kits", manifest.kits.len()),
     ];
     let detail = counts
         .iter()

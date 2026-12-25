@@ -96,6 +96,23 @@ pub struct Scenario {
     pub recorded_result: String,
 }
 
+/// One skill a kit asks a worker to load. `from` names the place, so one
+/// name in two places (the project vs. the user's own folders) is never a
+/// guess. Step 1 declares only `"home"`.
+#[derive(Clone, Debug)]
+pub struct KitSkill {
+    pub id: String,
+    pub from: String,
+    pub required: bool,
+}
+
+/// A named list of skills a spawned worker can load beside the fno plugin.
+#[derive(Clone, Debug)]
+pub struct Kit {
+    pub id: String,
+    pub skills: Vec<KitSkill>,
+}
+
 #[derive(Clone, Debug)]
 pub struct PackManifest {
     pub id: String,
@@ -113,6 +130,7 @@ pub struct PackManifest {
     pub depends_on: Vec<Dependency>,
     pub mods: Vec<Mod>,
     pub layouts: Vec<Layout>,
+    pub kits: Vec<Kit>,
 }
 
 fn pep440(value: &str, label: &str, at: &str) -> Result<(), String> {
@@ -259,6 +277,61 @@ fn scenario(value: &Value, at: &str) -> Result<Scenario, String> {
     })
 }
 
+/// A kit skill id: one safe path component, or two joined by one `:`
+/// (`plugin:skill`), because the id becomes a folder name under the kit.
+fn kit_skill_id_ok(value: &str) -> bool {
+    match value.splitn(2, ':').collect::<Vec<_>>().as_slice() {
+        [one] => super::is_safe_component(one),
+        [plugin, skill] => super::is_safe_component(plugin) && super::is_safe_component(skill),
+        _ => false,
+    }
+}
+
+fn kit_skill(value: &Value, at: &str) -> Result<KitSkill, String> {
+    let obj = object(value, at)?;
+    only_fields(obj, &["id", "from", "required"], at)?;
+    let id = required_str(obj, "id", at)?;
+    if !kit_skill_id_ok(&id) {
+        return Err(format!(
+            "{at}.id: {} is not one safe component or two joined by one ':'",
+            py(&id)
+        ));
+    }
+    Ok(KitSkill {
+        id,
+        from: models::choice(obj, "from", &["home"], None, at)?,
+        required: lax_bool(obj, "required", true, at)?,
+    })
+}
+
+fn kit(value: &Value, at: &str) -> Result<Kit, String> {
+    let obj = object(value, at)?;
+    only_fields(obj, &["id", "skills"], at)?;
+    let id = required_str(obj, "id", at)?;
+    if !super::is_safe_component(&id) {
+        return Err(format!(
+            "{at}.id: {} is not one safe path component",
+            py(&id)
+        ));
+    }
+    let skills = items(obj, "skills", at, kit_skill)?;
+    if skills.is_empty() {
+        return Err(format!(
+            "{at}.skills: a kit must declare at least one skill"
+        ));
+    }
+    // Two skills whose last component matches would share a built folder.
+    let folder_name = |skill_id: &str| skill_id.rsplit(':').next().unwrap_or(skill_id).to_string();
+    unique(
+        "kit skill folder",
+        &skills
+            .iter()
+            .map(|s| folder_name(&s.id))
+            .collect::<Vec<_>>(),
+    )?;
+    Ok(Kit { id, skills })
+}
+
 fn dependency(value: &Value, at: &str) -> Result<Dependency, String> {
     let obj = object(value, at)?;
     only_fields(obj, &["pack_id", "version_range"], at)?;
@@ -309,6 +382,7 @@ impl PackManifest {
                 "depends_on",
                 "mods",
                 "layouts",
+                "kits",
             ],
             at,
         )?;
@@ -334,6 +408,7 @@ impl PackManifest {
             depends_on: items(obj, "depends_on", at, dependency)?,
             mods: typed(obj, "mods").map_err(|e| format!("{at}.mods: {e}"))?,
             layouts: typed(obj, "layouts").map_err(|e| format!("{at}.layouts: {e}"))?,
+            kits: items(obj, "kits", at, kit)?,
         };
         let ids = |list: Vec<&String>| list.into_iter().cloned().collect::<Vec<_>>();
         unique(
@@ -384,6 +459,7 @@ impl PackManifest {
             "scenarios",
             &ids(manifest.scenarios.iter().map(|s| &s.id).collect()),
         )?;
+        unique("kits", &ids(manifest.kits.iter().map(|k| &k.id).collect()))?;
         // Agents and dependencies do not count: a pack of only those is empty.
         let empty = manifest.roles.is_empty()
             && manifest.skills.is_empty()
@@ -394,7 +470,8 @@ impl PackManifest {
             && manifest.permissions.is_empty()
             && manifest.scenarios.is_empty()
             && manifest.mods.is_empty()
-            && manifest.layouts.is_empty();
+            && manifest.layouts.is_empty()
+            && manifest.kits.is_empty();
         if empty {
             return Err("a pack must declare at least one component".into());
         }
@@ -446,9 +523,24 @@ impl PackManifest {
         })
     }
 
+    fn kits_json(&self) -> Value {
+        json!(self
+            .kits
+            .iter()
+            .map(|k| json!({
+                "id": k.id,
+                "skills": k.skills.iter().map(|s| json!({
+                    "id": s.id,
+                    "from": s.from,
+                    "required": s.required,
+                })).collect::<Vec<_>>(),
+            }))
+            .collect::<Vec<_>>())
+    }
+
     /// `to_json` with the UI components, which join the digest input only
     /// when declared: a pack without them keeps the digest it had before
-    /// mods and layouts existed, so no install record goes stale.
+    /// mods, layouts and kits existed, so no install record goes stale.
     fn digest_input(&self) -> Value {
         let mut value = self.to_json();
         if let Value::Object(map) = &mut value {
@@ -457,6 +549,9 @@ impl PackManifest {
             }
             if !self.layouts.is_empty() {
                 map.insert("layouts".into(), json!(self.layouts));
+            }
+            if !self.kits.is_empty() {
+                map.insert("kits".into(), self.kits_json());
             }
         }
         value
