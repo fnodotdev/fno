@@ -317,7 +317,8 @@ impl LockGuard {
 
 impl Drop for LockGuard {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        // A lock that stays names a dead process, and the next run takes it.
+        fs::remove_file(&self.path).ok();
     }
 }
 
@@ -379,7 +380,8 @@ fn catalog_keys_and_models() -> (Vec<(&'static str, &'static str)>, Vec<String>)
     let mut keys = Vec::new();
     let mut models: Vec<String> = Vec::new();
     let dir = model_catalog::state_dir();
-    let _ = model_catalog::refresh_if_stale(&dir);
+    // A stale catalog still names models.
+    model_catalog::refresh_if_stale(&dir).ok();
     let Ok(catalog) = model_catalog::load(&dir) else {
         return (keys, models);
     };
@@ -553,7 +555,8 @@ fn answers_toml(state: &State) -> String {
 }
 
 pub(crate) fn write_report(value: &serde_json::Value) {
-    let _ = fs::create_dir_all(sidecar());
+    // A folder that cannot be made shows as the failed write below.
+    fs::create_dir_all(sidecar()).ok();
     let text = serde_json::to_string_pretty(value).unwrap_or_default();
     if let Err(e) = fs::write(report_path(), text) {
         eprintln!("fno do wizard: cannot write the report: {e}");
@@ -726,6 +729,29 @@ fn log_end(run: &Run<'_>, rid: &str, state: &State, status: &str) {
     );
 }
 
+/// The quota offer's exchange, after a yes. It runs outside the pure flow:
+/// the redirect code is a credential and the screen walk never reads a
+/// secret. Answers whether the App was made, or `None` when nobody asked.
+fn exchange_app<H: Host>(host: &mut H, state: &mut State) -> Option<bool> {
+    if state.answers.get("github-app") != Some(&Answer::Yes) {
+        return None;
+    }
+    host.phase(Phase::GithubApp);
+    let RoundTrip::Created {
+        app_id,
+        installation_pin,
+    } = wizard::github_app_round_trip(host)
+    else {
+        state.answers.insert("github-app", Answer::No);
+        return Some(false);
+    };
+    state.answers.insert("github-app", Answer::Text(app_id));
+    if let Some(pin) = installation_pin {
+        state.answers.insert("github-app-pin", Answer::Text(pin));
+    }
+    Some(true)
+}
+
 /// The whole of setup on one host, from the lock to the report.
 pub fn run<H: Host>(host: &mut H, run: &Run<'_>) -> End {
     let no_file = |path: PathBuf, e: io::Error| End::NoFile {
@@ -771,28 +797,7 @@ pub fn run<H: Host>(host: &mut H, run: &Run<'_>) -> End {
         return End::Cancelled(report);
     }
 
-    // The quota offer's exchange runs here, outside the pure flow: the
-    // redirect code is a credential and the screen walk never reads a secret.
-    let mut app = None;
-    if state.answers.get("github-app") == Some(&Answer::Yes) {
-        host.phase(Phase::GithubApp);
-        let made = wizard::github_app_round_trip(host);
-        app = Some(matches!(made, RoundTrip::Created { .. }));
-        match made {
-            RoundTrip::Created {
-                app_id,
-                installation_pin,
-            } => {
-                state.answers.insert("github-app", Answer::Text(app_id));
-                if let Some(pin) = installation_pin {
-                    state.answers.insert("github-app-pin", Answer::Text(pin));
-                }
-            }
-            _ => {
-                state.answers.insert("github-app", Answer::No);
-            }
-        }
-    }
+    let app = exchange_app(host, &mut state);
     host.phase(Phase::Apply { app });
 
     // Apply through the run lanes. The join lane backs up and restores
