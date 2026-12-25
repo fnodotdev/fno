@@ -7,6 +7,9 @@ use fno::app_api::skills_feed::{self as feed, Harness, Homes, Row, Scope, State}
 use std::path::{Path, PathBuf};
 
 const CELL_W: f32 = 108.0;
+/// A page with less room than this beside the sidebar puts the switches under
+/// the text.
+const STACK_BELOW: f32 = 700.0;
 
 #[derive(Default)]
 pub(super) struct Skills {
@@ -160,9 +163,9 @@ pub(super) fn render(
 
 fn render_row(root: &Root, cx: &mut Context<Root>, skills: &Skills, i: usize, row: &Row) -> Div {
     let p = root.palette;
+    let narrow = f32::from(root.width) - root.left_w < STACK_BELOW;
     let note = |text: String, color: u32| ui::text(text, Role::Meta, &p).text_color(rgb(color));
     let mut words = div()
-        .flex_1()
         .min_w_0()
         .flex()
         .flex_col()
@@ -203,19 +206,27 @@ fn render_row(root: &Root, cx: &mut Context<Root>, skills: &Skills, i: usize, ro
     if let Some((_, harness)) = skills.armed.as_ref().filter(|(real, _)| *real == row.real) {
         words = words.child(confirm_line(root, cx, i, &row.real, *harness));
     }
-    let mut line = div()
+    let line = div()
         .w_full()
         .flex_none()
         .py_2()
         .flex()
-        .flex_row()
-        .items_center()
         .gap_2()
         .border_b_1()
-        .border_color(rgb(p.border))
-        .child(words);
+        .border_color(rgb(p.border));
+    if narrow {
+        let mut switches = div().flex().flex_row().flex_wrap().gap_2();
+        for harness in Harness::ALL {
+            if row.state(harness).is_some() {
+                switches = switches.child(harness_cell(root, cx, skills, i, row, harness));
+            }
+        }
+        return line.flex_col().child(words.w_full()).child(switches);
+    }
+    let mut line = line.flex_row().items_center().child(words.flex_1());
     for harness in Harness::ALL {
-        line = line.child(harness_cell(root, cx, skills, i, row, harness));
+        let cell = harness_cell(root, cx, skills, i, row, harness);
+        line = line.child(div().w(px(CELL_W)).flex_none().child(cell));
     }
     line
 }
@@ -271,7 +282,7 @@ fn confirm_line(
         ))
 }
 
-/// One harness column: empty when that harness does not read the skill.
+/// One harness switch: empty when that harness does not read the skill.
 fn harness_cell(
     root: &Root,
     cx: &mut Context<Root>,
@@ -281,7 +292,7 @@ fn harness_cell(
     harness: Harness,
 ) -> Div {
     let p = root.palette;
-    let cell = div().w(px(CELL_W)).flex_none().flex().flex_row();
+    let cell = div().flex_none().flex().flex_row();
     let Some(state) = row.state(harness) else {
         return cell;
     };
