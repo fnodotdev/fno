@@ -184,7 +184,6 @@ enum Kind {
     },
     Kinds,
     Refusal,
-    Alias,
     UnknownFlag,
 }
 
@@ -456,12 +455,6 @@ fn cases(now: f64) -> Vec<Case> {
         kind: Kind::Refusal,
     });
     v.push(Case {
-        label: "alias-root-spelling",
-        files: bare.clone(),
-        markers: &[],
-        kind: Kind::Alias,
-    });
-    v.push(Case {
         label: "unknown-flag",
         files: bare.clone(),
         markers: &[],
@@ -573,13 +566,6 @@ the lane's emit step."
                     ),
                 ],
             ),
-            Kind::Alias => {
-                let (out, exit) = assess_alias_outcome(&base);
-                (
-                    Some(exit),
-                    vec![out, "fno review is now fno do review\n".to_string()],
-                )
-            }
             Kind::Kinds => {
                 let record = fno_agent::review_policy::kinds_record(&base);
                 (Some(0), vec![record])
@@ -608,10 +594,6 @@ the lane's emit step."
             None,
         );
     }
-}
-
-fn assess_alias_outcome(base: &Path) -> (String, i32) {
-    fno_agent::review_policy::assess_outcome(base, None, None, Some("M"), &[])
 }
 
 /// The door's own posture through the real binary: help exits 0 on stdout,

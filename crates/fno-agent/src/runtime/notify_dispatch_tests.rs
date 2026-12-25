@@ -61,12 +61,10 @@ fn micros_stamp_matches_the_python_shape() {
 }
 
 #[test]
-fn classify_claims_the_two_spellings_only() {
+fn classify_claims_the_inbox_spelling_only() {
     let os = |a: &[&str]| -> Vec<OsString> { a.iter().map(OsString::from).collect() };
     assert!(classify_inbox_notify(&os(&["inbox", "notify", "T"])).is_some());
     assert!(classify_inbox_notify(&os(&["inbox", "mail"])).is_none());
-    assert!(classify_root_notify(&os(&["notify", "T", "B"])).is_some());
-    assert!(classify_root_notify(&os(&["notifyx"])).is_none());
 }
 
 /// A stub `fno` whose argv lands in a file, so a seam spawn's shape is

@@ -82,7 +82,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Prove the packaged hooks relay and warn on a raw archive
+      - name: Prove the packaged hooks relay and warn on the shipped payload
         run: bash scripts/ci/check-plugin-hooks.sh
 
   # The OpenCode plugin suites: the repo-local orchestration plugin and the

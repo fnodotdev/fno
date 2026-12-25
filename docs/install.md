@@ -17,7 +17,7 @@ In any Claude Code session:
 /plugin install fno@fno
 ```
 
-The catalog pins the fno entry to the newest release tag with its commit sha, and the release job moves that pin. Turn on auto-update so releases reach you: in `/plugin`, open **Marketplaces**, select **fno**, and choose **Enable auto-update** (it is off by default). Without it, run `/plugin marketplace update fno` after a release.
+The catalog pins the fno entry to a folder inside the release tag, not the whole repository. It holds no git history and no Rust source, only the skills and hooks a session actually loads. The release job moves that pin. Turn on auto-update so releases reach you: in `/plugin`, open **Marketplaces**, select **fno**, and choose **Enable auto-update** (it is off by default). Without it, run `/plugin marketplace update fno` after a release.
 
 The add clones the repository, so a slow connection can hit the 120-second "Add marketplace" timeout. Retrying usually lands it.
 
@@ -36,9 +36,11 @@ On the first session after install, footnote prints the install plan and starts 
 Codex CLI:
 
 ```
-codex plugin marketplace add fnodotdev/fno
+codex plugin marketplace add fnodotdev/fno --sparse .agents/plugins
 codex plugin add fno@fno
 ```
+
+The `--sparse .agents/plugins` flag matters. Without it Codex clones the whole repository as its catalog, instead of the one folder the catalog entry names. Codex asks for your approval again whenever a new fno version changes a hook's contents. Approve the version you expect. Never approve a version you did not expect to change.
 
 Antigravity (`agy`): run `bash scripts/install/agy-plugin.sh` from a clone. It installs a staged payload and checks that `agy plugin list` names Footnote. For a slow install, set `AGY_PLUGIN_INSTALL_TIMEOUT_S=120`.
 
