@@ -8,6 +8,9 @@
 # Exit 1 when the section is missing or is not in the shape readers get: an
 # opening paragraph, then `### topic` headings with bullets. A pasted commit
 # list is refused too: GitHub's generated notes, `git log`, or commit titles.
+# Also exit 1 when the section has no `### Experimental features` heading, or
+# when that heading's body does not name every switch under `experimental`
+# in fields.json (D2884: every release names its experimental features).
 set -euo pipefail
 
 version="${1:?usage: release-notes.sh <X.Y.Z>}"
@@ -32,6 +35,18 @@ types='feat|fix|perf|refactor|docs|test|chore|ci|build|style|revert'
 pasted="$(grep -E "^[-*] (.* by @[^ ]+ in https://|\`?[0-9a-f]{7,40}\`? |(${types})(\([^)]*\))?!?: )" \
   <<< "$section" | head -1 || true)"
 [ -z "$pasted" ] || refuse "this bullet is a pasted commit, not a note for readers: ${pasted}"
+
+exp="$(awk '/^### Experimental features$/ { on = 1; next } /^### / { on = 0 } on' <<< "$section")"
+[ -n "$exp" ] || refuse "the notes for ${version} have no '### Experimental features' section"
+fields_json="crates/fno/src/config/config_cli/model/fields.json"
+if [ -f "$fields_json" ]; then
+  while IFS= read -r switch; do
+    [ -n "$switch" ] || continue
+    words="${switch//_/ }"
+    grep -qi -- "$words" <<< "$exp" ||
+      refuse "the Experimental features section for ${version} does not name '${words}'"
+  done < <(jq -r '.models.SettingsModel.fields[] | select(.name == "experimental") | .default | keys[]' "$fields_json")
+fi
 
 printf '## v%s\n\n%s\n' "$version" "$section"
 prev="$({ git tag -l 'v[0-9]*' | grep -vE 'rc|dev' || true; echo "v${version}"; } | sort -uV |
