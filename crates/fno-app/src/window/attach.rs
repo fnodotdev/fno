@@ -140,7 +140,7 @@ pub(super) const WATCHING: &str = "This window only watches the remote host.";
 
 /// Why a watching window stops redialing a host another window removed.
 pub(crate) fn removed_elsewhere(host: &str) -> String {
-    format!("{host} was removed from this Mac. Choose This Mac in Connect a host.")
+    format!("{host} was removed from this Mac.")
 }
 
 /// What a refused click says: the action by name where it has one.
@@ -240,6 +240,20 @@ impl Root {
 
     pub(crate) fn watching_host(&self) -> Option<&str> {
         self.target.remote_name()
+    }
+
+    /// The window stopped because its host was removed, not because the
+    /// link dropped: there is nothing to reconnect to.
+    pub(crate) fn host_removed(&self) -> bool {
+        self.watching_host()
+            .is_some_and(|host| self.closed.as_deref() == Some(removed_elsewhere(host).as_str()))
+    }
+
+    pub(crate) fn use_this_mac(&mut self, cx: &mut Context<Self>) {
+        let local = crate::link::Target::Local {
+            session: "default".into(),
+        };
+        self.switch_target(local, cx);
     }
 
     pub(crate) fn switch_target(&mut self, target: crate::link::Target, cx: &mut Context<Self>) {

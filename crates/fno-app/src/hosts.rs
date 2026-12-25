@@ -134,12 +134,7 @@ fn body(root: &Root, state: &HostsState, cx: &mut Context<Root>) -> Div {
         )
         .on_click(cx.listener(|root, _, _, cx| {
             root.close_hosts(cx);
-            root.switch_target(
-                crate::link::Target::Local {
-                    session: "default".into(),
-                },
-                cx,
-            );
+            root.use_this_mac(cx);
         })),
     );
     for host in &state.saved {
@@ -442,12 +437,7 @@ impl Root {
     fn remove_host(&mut self, name: &str, cx: &mut Context<Self>) {
         let removed = host_store().remove(name);
         if removed.is_ok() && self.watching_host() == Some(name) {
-            self.switch_target(
-                crate::link::Target::Local {
-                    session: "default".into(),
-                },
-                cx,
-            );
+            self.use_this_mac(cx);
         }
         if let Some(state) = self.hosts.as_mut() {
             state.removing = None;

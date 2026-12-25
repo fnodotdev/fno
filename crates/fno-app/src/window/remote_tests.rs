@@ -95,6 +95,11 @@ fn remote_actions_refuse_local_reads_and_launches(cx: &mut TestAppContext) {
         assert!(root.corner_toast().is_some());
     });
     root.update(cx, |root, cx| {
+        // Only a removed host swaps Reconnect for Use This Mac.
+        root.closed = Some("demo-host disconnected. Reconnecting…".into());
+        assert!(!root.host_removed());
+        root.closed = Some(removed_elsewhere("demo-host"));
+        assert!(root.host_removed());
         let watched = root.target.clone();
         root.rename = Some(mux_modes::Rename::for_agent("old-agent".into()));
         root.switch_target(watched, cx);

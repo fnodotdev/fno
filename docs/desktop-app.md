@@ -65,7 +65,7 @@ A remote window says `Watching <host>` in the footer and chat. It shows terminal
 
 The app keeps each paired host and its device key in `~/Library/Application Support/fno-app/remote-hosts.json`. This file must have mode 0600. The app refuses a file other users can read. Do not share or copy it. Each new pairing creates a fresh device key.
 
-To forget a host, press Remove beside it in Connect a host, then confirm. The app deletes the saved host and its device key. A window watching it returns to This Mac. Another window already watching it stays connected until its link drops. It then stops and says the host was removed. The other Mac still lists the device until you run `fno config remote revoke <id>` there.
+To forget a host, press Remove beside it in Connect a host, then confirm. The app deletes the saved host and its device key. A window watching it returns to This Mac. Another window already watching it stays connected until its link drops. It then stops, says the host was removed, and offers Use This Mac. The other Mac still lists the device until you run `fno config remote revoke <id>` there.
 
 A dropped link retries with a growing delay and keeps the remote target selected. A refusal, revoked key, bad certificate or unsupported server stops the retry. The app never opens the local mux as a fallback. Choose This Mac explicitly to return to it. On the first Mac, `fno config remote devices` lists devices, and `fno config remote revoke <id>` ends a device's open sessions within 5 seconds. Pair again with a new offer to restore access.
 

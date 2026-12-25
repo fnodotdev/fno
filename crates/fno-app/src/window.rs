@@ -4568,7 +4568,18 @@ impl Root {
                         .px_4()
                         .py_3()
                         .child(self.closed.clone().unwrap_or_default())
-                        .when(self._retry.is_none(), |row| {
+                        .when(self.host_removed(), |row| {
+                            row.child(
+                                ui::button(
+                                    "remote-use-this-mac",
+                                    "Use This Mac",
+                                    ui::Button::Primary,
+                                    &self.palette,
+                                )
+                                .on_click(cx.listener(|root, _, _, cx| root.use_this_mac(cx))),
+                            )
+                        })
+                        .when(self._retry.is_none() && !self.host_removed(), |row| {
                             row.child(
                                 ui::button(
                                     "remote-reconnect",
