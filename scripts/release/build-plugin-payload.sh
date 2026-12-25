@@ -3,7 +3,8 @@
 # minus the folders listed in crates/fno-agent/src/spawn/plugin_dropped_trees.txt
 # (crates, tests, evals, cli/scripts, .github). No .git, no Rust source, no
 # Cargo manifest. `cli/src` stays: opencode setup reads its bridge from the
-# plugin root.
+# plugin root. Of docs/ only the files stay that a shipped skill, hook, agent
+# or command names, as a path or as a link to this repo.
 #
 # Works entirely in a scratch GIT_INDEX_FILE, never the working tree's own
 # index: read-tree the revision, drop each listed folder, write-tree. The
@@ -11,8 +12,9 @@
 # copy), so a payload built from an older commit uses that commit's list.
 #
 # Then it checks and refuses on any violation:
-#   - every kept top-level folder (plus cli/src) has the same tree id as in
-#     the source revision
+#   - every kept top-level folder (plus cli/src, less docs) has the same tree
+#     id as in the source revision
+#   - every docs file that a shipped file names exists
 #   - hooks/hooks.json and hooks/codex-hooks.json keep their source blob ids,
 #     and every ${PLUGIN_ROOT}-style path they name exists in the payload
 #   - the skills/*/SKILL.md count equals the source count
@@ -59,7 +61,18 @@ if [[ "${#dropped[@]}" -eq 0 ]]; then
 fi
 
 idx="$(mktemp -t fno-plugin-payload-index.XXXXXX)"
-trap 'rm -f "$idx"' EXIT
+scan_dir="$(mktemp -d -t fno-plugin-payload-scan.XXXXXX)"
+trap 'rm -rf "$idx" "$scan_dir"' EXIT
+git archive "$rev" -- hooks skills agents commands 2>/dev/null | tar -x -C "$scan_dir" 2>/dev/null || true
+
+# The docs files that shipped files name, one "path<TAB>file:line" per name.
+# A path under another root, as in ${REPO_ROOT}/docs/x.md, is a file of the
+# user's project. Test files name made-up pages.
+# shellcheck disable=SC2016
+docs_named="$(cd "$scan_dir" && find . -type f -not -path '*/tests/*' -print0 | xargs -0 perl -ne '
+  s{https?://[^\s)>"\x27`]+}{ $& =~ m{^https?://github\.com/fnodotdev/fno/(?:blob|tree|raw)/[^/]+/(docs/[\w./-]+)} ? " $1 " : " " }ge;
+  while (m{(?:(?<![\w./\}-])(?:\.\./)*|PLUGIN_ROOT\}?"?/)(docs/[\w./-]*\.\w+)}g) { print "$1\t", substr($ARGV, 2), ":$.\n" }
+  close ARGV if eof;')"
 export GIT_INDEX_FILE="$idx"
 git read-tree "$rev"
 for tree in "${dropped[@]}"; do
@@ -71,6 +84,18 @@ for tree in "${dropped[@]}"; do
   # "staged content different from both the file and the HEAD" and refuses.
   git rm --cached -r -q -f --ignore-unmatch -- "$tree" >/dev/null
 done
+docs_missing=""
+while IFS=$'\t' read -r page where; do
+  [[ -n "$page" ]] || continue
+  [[ -n "$(git ls-files -- "$page")" ]] || docs_missing+="  ${page}, named at ${where}"$'\n'
+done <<<"$docs_named"
+if [[ -n "$docs_missing" ]]; then
+  echo "build-plugin-payload.sh: shipped files name docs files that do not exist:" >&2
+  printf '%s' "$docs_missing" >&2
+  exit 1
+fi
+{ git ls-files -- docs | grep -vxFf <(cut -f1 <<<"$docs_named") || true; } |
+  git update-index --force-remove --stdin
 payload_tree="$(git write-tree)"
 unset GIT_INDEX_FILE
 
@@ -98,6 +123,7 @@ has_dropped_descendant() {
 while IFS=$' \t' read -r mode kind obj name; do
   [[ "$kind" == tree ]] || continue
   is_dropped "$name" && continue
+  [[ "$name" == docs ]] && continue
   has_dropped_descendant "$name" && continue
   source_id="$(git rev-parse "${rev}:${name}")"
   payload_id="$(git rev-parse "${payload_tree}:${name}" 2>/dev/null || true)"
@@ -166,14 +192,11 @@ fi
 # (dropped_tree_read) checks: the tree name must not continue into a
 # hyphen, underscore or alnum (so cli/src, not just cli/scripts, stays legal).
 dropped_alt="$(printf '%s\n' "${dropped[@]}" | sed -E 's/[.[\*^$()+?{}|\/]/\\&/g' | paste -sd'|' -)"
-scan_dir="$(mktemp -d -t fno-plugin-payload-scan.XXXXXX)"
-git archive "$payload_tree" -- hooks skills agents commands 2>/dev/null | tar -x -C "$scan_dir" 2>/dev/null || true
 runtime_hit="$(
   find "$scan_dir" -type f -print0 |
     xargs -0 perl -ne "print \"\$ARGV: \$_\" if /(CLAUDE_)?PLUGIN_ROOT[}\"]*\\/(${dropped_alt})(?![-_[:alnum:]])/" 2>/dev/null |
     head -1
 )"
-rm -rf "$scan_dir"
 if [[ -n "$runtime_hit" ]]; then
   echo "build-plugin-payload.sh: a dropped-tree path is read at run time - ${runtime_hit#"$scan_dir"/}" >&2
   exit 1
