@@ -278,10 +278,10 @@ const REFUSED_DDL: &str = "CREATE TABLE IF NOT EXISTS main.backlog_refused (
   ops TEXT NOT NULL
 );";
 
-/// How many dead-letter batches the cap keeps: the newest, the only one any
-/// reader reads. One name feeds the trim's SELECT and the event's kept field,
-/// so the two cannot drift.
-const REFUSED_CAP: i64 = 1;
+/// The characters of refused statements the replica keeps, newest batch first.
+/// The newest batch always stays. One batch says what was refused last; the
+/// ones before it say what keeps being refused.
+const REFUSED_CAP: i64 = 8 * 1024 * 1024;
 
 /// The primary-side bookkeeping. `backlog_cas.n` takes only 1, so a
 /// conditional statement that matched no row fails its batch. A batch id
@@ -1562,13 +1562,15 @@ fn repair(
     // and a `backlog_refused_trimmed` event below.
     let dropped_refused: Vec<(i64, String)> = {
         let mut statement = transaction
-            .prepare(&format!(
-                "SELECT id, batch FROM backlog_refused WHERE id NOT IN
-                 (SELECT id FROM backlog_refused ORDER BY id DESC LIMIT {REFUSED_CAP})"
-            ))
+            .prepare(
+                "SELECT id, batch FROM
+                 (SELECT id, batch, SUM(LENGTH(ops)) OVER (ORDER BY id DESC) AS size
+                  FROM backlog_refused)
+                 WHERE size > ?1 AND id < (SELECT MAX(id) FROM backlog_refused)",
+            )
             .map_err(|e| e.to_string())?;
         let rows = statement
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .query_map([REFUSED_CAP], |row| Ok((row.get(0)?, row.get(1)?)))
             .map_err(|e| e.to_string())?;
         let collected: Result<Vec<(i64, String)>, _> = rows.collect();
         collected.map_err(|e| e.to_string())?
@@ -1689,10 +1691,10 @@ fn notice_refusal(
     let Some(emitter) = space_emitter() else {
         return;
     };
-    let _ = emitter.emit(
-        "backlog_refused_flush",
-        &refused_flush_data(taken, batch, error),
-    );
+    let data = refused_flush_data(taken, batch, error);
+    if let Err(error) = emitter.emit("backlog_refused_flush", &data) {
+        eprintln!("backlog-share: backlog_refused_flush was not stored: {error}");
+    }
 }
 
 /// Say loudly what the dead-letter cap dropped: one stderr line and a
@@ -1716,14 +1718,19 @@ fn announce_refused_trim(dropped: &[(i64, String)]) {
     let Some(emitter) = space_emitter() else {
         return;
     };
-    let _ = emitter.emit(
-        "backlog_refused_trimmed",
-        &json!({
-            "dropped_ids": dropped.iter().map(|(id, _)| id).collect::<Vec<_>>(),
-            "dropped_batches": named,
-            "kept": REFUSED_CAP,
-        }),
-    );
+    let data = trimmed_data(dropped, named);
+    if let Err(error) = emitter.emit("backlog_refused_trimmed", &data) {
+        eprintln!("backlog-share: backlog_refused_trimmed was not stored: {error}");
+    }
+}
+
+/// The `backlog_refused_trimmed` event body.
+fn trimmed_data(dropped: &[(i64, String)], named: Vec<String>) -> Value {
+    json!({
+        "dropped_ids": dropped.iter().map(|(id, _)| id).collect::<Vec<_>>(),
+        "dropped_batches": named,
+        "kept": REFUSED_CAP,
+    })
 }
 
 /// The operator notice for one refused flush: the nodes and columns the
