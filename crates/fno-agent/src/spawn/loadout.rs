@@ -318,6 +318,12 @@ fn read_skill_frontmatter(skill_md: &Path) -> Result<SkillFrontmatter, LeftOutRe
 /// folder (`CLAUDE_PLUGIN_ROOT`, or `SKILL.md` naming `../`). Read-only;
 /// fails closed on unreadable or unparseable frontmatter.
 fn check_skill_folder(dir: &Path) -> Result<(), LeftOutReason> {
+    if dir
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return Err(LeftOutReason::new("the skill folder is a symlink"));
+    }
     if dir.join("hooks").join("hooks.json").is_file() {
         return Err(LeftOutReason::new("the skill folder carries its own hooks"));
     }
