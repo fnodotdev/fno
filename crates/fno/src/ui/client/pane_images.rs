@@ -228,6 +228,12 @@ pub(super) fn paint(
             if hovered && !thumb && !chips_only {
                 if let Some(r) = preview_rect(spot, dims, font) {
                     st.draw(spot, term(r), cells, cols);
+                    let hit = Hit {
+                        pane: *pid,
+                        rect: r,
+                        at,
+                    };
+                    st.hits.push(hit);
                 }
             }
         }
