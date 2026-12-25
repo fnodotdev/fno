@@ -9,7 +9,7 @@
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::loopcheck::{resolve_review_inputs, ReviewInputs};
-use crate::merge_grant::{parse_worktree_list, read_bound_manifest, BoundRead};
+use crate::merge_grant::{parse_worktree_list, read_bound_manifest, BoundRead, WorktreeEntry};
 use crate::pr_status_facts::GhProbe;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -1125,6 +1125,44 @@ A review hold is a lease: it lapses on its TTL whether or not the holder session
     activity(blocker.as_deref().unwrap_or(""), &detail, hold, reading)
 }
 
+/// Why the checkouts could not be read, for the probe's note.
+struct NotListed(String);
+
+/// The checkout on `branch` and its commit: from git's own files, else from
+/// `git worktree list`.
+fn local_checkout(cwd: &Path, branch: &str) -> Result<Option<WorktreeEntry>, NotListed> {
+    match crate::pr_worktree::resolve_from_files(cwd, branch) {
+        Some(None) => return Ok(None),
+        Some(Some(path)) => {
+            let name = format!("refs/heads/{branch}");
+            if let Some(head) = crate::pr_worktree::ref_from_files(cwd, &name) {
+                return Ok(Some(WorktreeEntry {
+                    path: path.to_string_lossy().into_owned(),
+                    head: Some(head),
+                    branch: Some(branch.to_string()),
+                }));
+            }
+        }
+        None => {}
+    }
+    let listed = fno_proto::git::git_in(cwd)
+        .args(["worktree", "list", "--porcelain"])
+        .output_bounded(LOCAL_SECS)
+        .map_err(|_| NotListed("git worktree list could not run".into()))?;
+    if !listed.status.success() {
+        let err = String::from_utf8_lossy(&listed.stderr);
+        let note = err.trim().lines().next();
+        return Err(NotListed(
+            note.unwrap_or("git worktree list failed").to_string(),
+        ));
+    }
+    Ok(
+        parse_worktree_list(&String::from_utf8_lossy(&listed.stdout))
+            .into_iter()
+            .find(|e| e.branch.as_deref() == Some(branch) && Path::new(&e.path).is_dir()),
+    )
+}
+
 /// The derived layer: `(blocker, detail, reading)`. A failed enumeration
 /// blocks; a run that matches no worktree clears.
 fn worktree_probe(
@@ -1134,39 +1172,17 @@ fn worktree_probe(
 ) -> (Option<&'static str>, String, Value) {
     let mut reading =
         json!({"probed": false, "path": null, "dirty": null, "head": null, "note": ""});
-    let Ok(listed) = fno_proto::git::git_in(cwd)
-        .args(["worktree", "list", "--porcelain"])
-        .output_bounded(LOCAL_SECS)
-    else {
-        reading["note"] = json!("git worktree list could not run");
-        return (
-            Some(WORKTREE_PROBE_FAILED),
-            "worktree probe could not run: git worktree list could not run; refusing to assume nothing is in flight".into(),
-            reading,
-        );
-    };
-    if !listed.status.success() {
-        let err = String::from_utf8_lossy(&listed.stderr);
-        let note = err
-            .trim()
-            .lines()
-            .next()
-            .unwrap_or("git worktree list failed");
-        reading["note"] = json!(note);
-        return (
-            Some(WORKTREE_PROBE_FAILED),
-            format!(
+    let matched = match local_checkout(cwd, branch) {
+        Ok(matched) => matched,
+        Err(NotListed(note)) => {
+            let detail = format!(
                 "worktree probe could not run: {note}; refusing to assume nothing is in flight"
-            ),
-            reading,
-        );
-    }
+            );
+            reading["note"] = json!(note);
+            return (Some(WORKTREE_PROBE_FAILED), detail, reading);
+        }
+    };
     reading["probed"] = json!(true);
-    let text = String::from_utf8_lossy(&listed.stdout);
-    let entries = parse_worktree_list(&text);
-    let matched = entries
-        .iter()
-        .find(|e| e.branch.as_deref() == Some(branch) && std::path::Path::new(&e.path).is_dir());
     let Some(matched) = matched else {
         reading["note"] = json!("no local worktree on this branch");
         return (None, String::new(), reading);

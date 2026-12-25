@@ -713,6 +713,9 @@ fn glob_match(pattern: &str, name: &str) -> bool {
 /// merge authority reader fails closed, never reads a dead git as "no
 /// worktrees bind".
 fn worktree_paths(cwd: &Path) -> Result<Vec<PathBuf>, String> {
+    if let Some(paths) = crate::pr_worktree::paths_from_files(cwd) {
+        return Ok(paths);
+    }
     let out = git_cmd(cwd, &["worktree", "list", "--porcelain"])
         .ok_or_else(|| "git worktree list did not answer inside its budget".to_string())?;
     if !out.status.success() {
