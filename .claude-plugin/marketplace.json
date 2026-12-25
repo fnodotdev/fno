@@ -18,7 +18,7 @@
         "source": "url",
         "url": "https://github.com/fnodotdev/fno.git",
         "ref": "bench/0.0.23-ship-receipt",
-        "sha": "47efbf7839b35b513c1a1e24a0a37f4fb3ee4f82"
+        "sha": "8fe5c62d6bcf83cb3adb672006bbdf35afff1fb7"
       },
       "description": "Set the targets. Your agents do the rest. Say F[no] to mostly done.",
       "category": "workflow",
