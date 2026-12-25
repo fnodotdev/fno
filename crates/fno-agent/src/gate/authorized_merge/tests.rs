@@ -286,7 +286,7 @@ impl Probes for Fake {
     }
     fn node_binding(&self, cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
         if let Some(graph) = &self.binding_graph {
-            return match node_binding_entries(graph, facts) {
+            return match node_binding_entries(graph, cwd, facts) {
                 Some(rows) => node_binding_from_entries(cwd, &rows, facts),
                 None => ProbeOutcome::Inconclusive("graph unreadable".into()),
             };
