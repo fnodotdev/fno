@@ -368,6 +368,26 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
                     Err(code)
                 };
             }
+            // No relay ran: the bus named no foreign host. A session-shaped
+            // SEND token (never a reply's direct address: `args.token` is
+            // the send-only form) with no live-local evidence of any kind,
+            // against a store that read back a clean negative, is a refusal
+            // naming the form that would reach it - never the silent local
+            // write a session nobody has ever placed anywhere earns today.
+            if let Some(token) = args.token {
+                if is_session_shaped(token)
+                    && token_reachable.is_none()
+                    && crate::mail_remote::store_has_no_record_of(&key)
+                {
+                    let quoted = py_repr(token);
+                    eprintln!(
+                        "fno mail send: {quoted} resolves on no local store \
+and the shared store has no record of its host. If it lives on a known \
+machine, send to {token}@<host>."
+                    );
+                    return Err(UNKNOWN_AGENT_EXIT);
+                }
+            }
         }
     }
 

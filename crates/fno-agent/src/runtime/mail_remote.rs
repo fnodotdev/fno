@@ -439,6 +439,21 @@ pub(crate) fn relay_send_if_known_remote(
     Some(cmd_send(&words))
 }
 
+/// Whether a configured shared store answered with a clean negative for
+/// `key`: not "no store", not "unreadable", a real read that named no
+/// host. `relay_send_if_known_remote`'s `None` cannot tell these apart,
+/// and a caller deciding whether to refuse a session-shaped send needs to.
+/// `false` on no store or an unreadable one, so a read that could not run
+/// never reads as a confirmed absence.
+pub(crate) fn store_has_no_record_of(key: &str) -> bool {
+    match store_path() {
+        StorePath::Primary(remote) => {
+            matches!(mail_bus::latest_host_for_name(&remote, key), Ok(None))
+        }
+        _ => false,
+    }
+}
+
 fn cmd_send(args: &[String]) -> i32 {
     let words: Vec<String> = args.to_vec();
     let Some(target) = words.first() else {

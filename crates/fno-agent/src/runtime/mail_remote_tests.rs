@@ -552,6 +552,13 @@ fn relay_units_guard_their_contracts() {
         None,
         "no known host makes no choice"
     );
+    // A zero-evidence refusal needs a confirmed-empty store, never a
+    // guess: with no shared store configured (this process's default in
+    // test), the read must stay false so the caller falls open.
+    assert!(
+        !crate::mail_remote::store_has_no_record_of("ed2495bd"),
+        "no configured store never reads as a confirmed absence"
+    );
     // The route gate: uncarryable words never short-circuit it (the
     // foreign route refuses them naming each; Python keeps its own
     // flags locally), while a duplicated body still forwards.
