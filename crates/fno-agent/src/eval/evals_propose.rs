@@ -786,7 +786,8 @@ fn candidate_ref(
     tag: &str,
     edits: &[(std::path::PathBuf, Vec<u8>)],
 ) -> Result<String, ProposeError> {
-    let dir = std::env::temp_dir().join(format!("fno-propose-ref-{}", tag.replace('/', "-")));
+    let name = format!("fno-propose-ref-{}", tag.replace('/', "-"));
+    let dir = crate::paths_cli::job_worktrees(repo).join(name);
     let dir_s = dir.to_string_lossy().into_owned();
     // A stale tree from a crashed cycle; none is the usual case.
     drop(git_out(repo, &["worktree", "remove", "--force", &dir_s]));

@@ -32,11 +32,7 @@ where
 pub fn common_dir(cwd: &Path) -> Option<PathBuf> {
     common_dir_with(cwd, |args| {
         let out = crate::process_admission::output_bounded(
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(cwd)
-                .arg("rev-parse")
-                .args(args),
+            fno_proto::git::git_at(cwd).arg("rev-parse").args(args),
             10,
         )
         .ok()?;

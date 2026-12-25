@@ -179,13 +179,39 @@ fn a_served_diff_runs_nothing_from_the_checkout_and_hides_no_file() {
 
 #[test]
 fn an_object_planted_under_another_name_is_refused() {
+    for kind in [":a.txt", "^{tree}"] {
+        let fixture = Fixture::new();
+        let old = fixture.loose(&format!("{}{kind}", fixture.base));
+        let new = fixture.loose(&format!("{}{kind}", fixture.head));
+        std::fs::remove_file(&new).unwrap();
+        std::fs::copy(old, new).unwrap();
+        let refused = fixture.ask(&fixture.diff()).unwrap_err();
+        assert!(refused.contains("does not match its name"), "{refused}");
+    }
+}
+
+/// A bounded worker cannot write the store, so the daemon answers for it.
+#[test]
+fn the_daemon_says_which_commits_a_head_adds_and_records_no_row() {
     let fixture = Fixture::new();
-    let old = fixture.loose(&format!("{}:a.txt", fixture.base));
-    let new = fixture.loose(&format!("{}:a.txt", fixture.head));
-    std::fs::remove_file(&new).unwrap();
-    std::fs::copy(old, new).unwrap();
-    let refused = fixture.ask(&fixture.diff()).unwrap_err();
-    assert!(refused.contains("does not match its name"), "{refused}");
+    let objects = fixture.checkout().join(".git/objects");
+    let branch = git(&fixture.checkout(), &["symbolic-ref", "--short", "HEAD"]);
+    let ask = json!({
+        "ask": "covered", "objects": objects,
+        "question": {
+            "repo": REPO, "base": branch, "base_seen": "", "from": [], "head": fixture.head,
+            "about": "commits",
+        },
+    });
+    let answer = fixture.ask(&ask).unwrap();
+    let known = json!({"commits": {"merge_base": fixture.base, "since": [fixture.head]}});
+    assert_eq!(json!(answer.known), known);
+    assert_eq!(fixture.store().brokered_since("x-aaaa", "").unwrap(), 0);
+
+    let mut bad = ask;
+    *bad.pointer_mut("/question/base").unwrap() = json!("a:b");
+    let refused = fixture.ask(&bad).unwrap_err();
+    assert!(refused.contains("does not name a GitHub repo"), "{refused}");
 }
 
 #[test]
@@ -228,7 +254,7 @@ fn a_claim_the_broker_cannot_check_records_nothing() {
         ),
         (
             with(diff.clone(), "head", json!("a".repeat(40))),
-            "git merge-base",
+            "git rev-list",
         ),
         (
             with(diff.clone(), "repo", json!("github.com/example/../app")),

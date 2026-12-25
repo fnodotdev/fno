@@ -84,6 +84,13 @@ The public repository restarts the version line at 0.0.x. The private-repository
 - The daemon keeps fewer copies of rules, questions and check-ins in memory (#1685, #1687). A backlog pass that changes nothing writes nothing (#1705).
 - `fno doctor` shows the last finished pass of each daemon job. Before, it called jobs late that were on time (#1688).
 
+### Experimental features
+
+Two features are still in progress, and both are off. Turn one on in the mux: open the menu, choose settings, then the Experimental tab. Your choice is saved.
+
+- Pane share: copy a link that lets another person watch one pane.
+- Other machines: the sidebar groups your sessions by machine and shows the ones on your other machines.
+
 ### Before you update
 
 - `fno backlog intake` needs `audience`, `why` and `done_means` in the frontmatter of a plan that makes a new item. It names what is missing (#1712).

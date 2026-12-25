@@ -76,33 +76,12 @@ fn fold(raw: &str) -> Result<Value, String> {
         if !line.contains("\"tool_use\"") {
             continue;
         }
-        let Ok(row) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        if row.get("type").and_then(Value::as_str) != Some("assistant")
-            || row.get("isSidechain").and_then(Value::as_bool) == Some(true)
-        {
-            continue;
-        }
-        let empty: Vec<Value> = Vec::new();
-        let blocks = row
-            .get("message")
-            .and_then(|m| m.get("content"))
-            .and_then(Value::as_array)
-            .unwrap_or(&empty);
-        for block in blocks {
-            if block.get("type").and_then(Value::as_str) == Some("tool_use")
-                && block.get("name").and_then(Value::as_str) == Some("Skill")
-            {
-                if let Some(skill) = block
-                    .get("input")
-                    .and_then(|i| i.get("skill"))
-                    .and_then(Value::as_str)
-                {
-                    reinvoked.push(skill.to_string());
-                }
-            }
-        }
+        reinvoked.extend(
+            crate::runtime::observer::calls_on_line(&line)
+                .into_iter()
+                .filter(|call| call.kind == crate::runtime::observer::InvocationKind::Skill)
+                .map(|call| call.name),
+        );
     }
     let mut checked = 0usize;
     let mut stale: Vec<Value> = Vec::new();

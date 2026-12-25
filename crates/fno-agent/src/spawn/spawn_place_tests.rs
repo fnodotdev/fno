@@ -48,6 +48,26 @@ fn an_account_bearing_spawn_stays_local() {
 }
 
 #[test]
+fn an_eval_workers_own_marker_stays_local() {
+    // The eval runner stamps FNO_EVAL_WORKER=1 on the child `fno` process it
+    // spawns (crates/fno-agent/src/eval/evals/runner.rs), so this process's
+    // own env is the signal: no cross-host relay for any eval attempt,
+    // account or not, bare params included.
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let prior = std::env::var_os(crate::evals::runner::EVAL_WORKER_MARKER);
+    std::env::set_var(crate::evals::runner::EVAL_WORKER_MARKER, "1");
+    assert!(stays_local(&Value::Null));
+    std::env::set_var(crate::evals::runner::EVAL_WORKER_MARKER, "0");
+    assert!(!stays_local(&Value::Null));
+    match prior {
+        Some(v) => std::env::set_var(crate::evals::runner::EVAL_WORKER_MARKER, v),
+        None => std::env::remove_var(crate::evals::runner::EVAL_WORKER_MARKER),
+    }
+}
+
+#[test]
 fn ambient_provenance_is_not_a_relay_leg() {
     // The ambient parent capture stamps spawned_by_session on every
     // in-session spawn; only the explicit ssh-leg marker skips placement.

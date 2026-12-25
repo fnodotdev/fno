@@ -61,9 +61,12 @@ pub fn unfinished(
     turn_ended: bool,
 ) -> Option<(String, String)> {
     assignments.iter().find_map(|(node, status)| {
+        // The planner's own close receipt finishes its assignment whatever
+        // status the node holds: a think row closes with the node an idea.
         let moved_on = crate::gc::PLANNING_MOVED_ON_STATUSES.contains(&status.as_str());
-        let marked = closed.contains(node) || plan_written.contains(node);
-        let complete = crate::gc::PLANNING_COMPLETE_STATUSES.contains(&status.as_str()) && marked;
+        let complete = closed.contains(node)
+            || (crate::gc::PLANNING_COMPLETE_STATUSES.contains(&status.as_str())
+                && plan_written.contains(node));
         if moved_on || complete || turn_ended {
             None
         } else {

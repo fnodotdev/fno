@@ -310,8 +310,8 @@ fn sha256(text: &str) -> String {
 }
 
 fn git_head(dir: &Path) -> Option<String> {
-    let mut cmd = std::process::Command::new("git");
-    cmd.arg("-C").arg(dir).args(["rev-parse", "HEAD"]);
+    let mut cmd = fno_proto::git::git_at(dir);
+    cmd.args(["rev-parse", "HEAD"]);
     let out = crate::bounded_cmd::output_with_timeout(cmd, 10)?;
     out.status
         .success()

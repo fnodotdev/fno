@@ -367,3 +367,56 @@ fn merged_listing_stop_stops_only_below_the_oldest_candidate() {
     assert!(!merged_listing_stop(&[json!({"createdAt": null})], cutoff));
     assert!(!merged_listing_stop(&[], cutoff));
 }
+
+#[test]
+fn effective_reconcile_cwd_maps_a_foreign_recorded_cwd_through_the_projects_local_root() {
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let local_root = tempfile::tempdir().unwrap();
+    let cfg_dir = tempfile::tempdir().unwrap();
+    let cfg = cfg_dir.path().join("settings.yaml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "work:\n  projects:\n    fno:\n      path: {}\n",
+            local_root.path().display()
+        ),
+    )
+    .unwrap();
+    let prior = std::env::var_os("FNO_CONFIG");
+    std::env::set_var("FNO_CONFIG", &cfg);
+
+    // A node bound on another machine records that machine's own cwd,
+    // which does not exist here; the node's `project` is the only thing
+    // that still resolves to a real local directory.
+    assert_eq!(
+        effective_reconcile_cwd("/Users/other-machine/code/fnodotdev/fno", Some("fno")),
+        local_root.path().display().to_string()
+    );
+    // A cwd that already names this project's own local root answers the
+    // same path either way: unchanged if it reads as a live checkout, or
+    // remapped to the identical project root otherwise.
+    assert_eq!(
+        effective_reconcile_cwd(local_root.path().to_str().unwrap(), Some("fno")),
+        local_root.path().display().to_string()
+    );
+    // No project, or a project with no local mapping: the foreign cwd
+    // passes through unchanged (callers fail closed from there).
+    assert_eq!(
+        effective_reconcile_cwd("/Users/other-machine/code/fnodotdev/fno", None),
+        "/Users/other-machine/code/fnodotdev/fno"
+    );
+    assert_eq!(
+        effective_reconcile_cwd(
+            "/Users/other-machine/code/fnodotdev/fno",
+            Some("no-such-project")
+        ),
+        "/Users/other-machine/code/fnodotdev/fno"
+    );
+
+    match prior {
+        Some(v) => std::env::set_var("FNO_CONFIG", v),
+        None => std::env::remove_var("FNO_CONFIG"),
+    }
+}

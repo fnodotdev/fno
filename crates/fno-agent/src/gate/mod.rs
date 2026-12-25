@@ -135,6 +135,7 @@ pub mod test_smoke_discovery;
 pub mod test_smoke_registry;
 pub mod trust_broker;
 pub(crate) mod trust_copy;
+pub mod trust_coverage;
 pub(crate) mod trust_objects;
 pub mod trust_store;
 pub mod verify_advise;

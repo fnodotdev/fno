@@ -14,6 +14,7 @@
 //! on its own.
 
 mod claude;
+mod harness;
 mod layouts;
 
 use std::collections::{HashMap, HashSet};
@@ -110,32 +111,23 @@ pub(super) fn start() -> std::io::Result<(Sender<Ask>, UnboundedReceiver<Reply>)
         .name("fno-app-plugins".into())
         .spawn(move || {
             for ask in ask_rx {
-                if let Ask::Claude(claude::Work::Read(project)) = &ask {
-                    let project = project.clone();
-                    let sender = out.clone();
-                    let failed_project = project.clone();
-                    if let Err(e) = std::thread::Builder::new()
-                        .name("fno-app-claude-read".into())
-                        .spawn(move || {
-                            if sender.send(Reply::Claude(claude::read(project))).is_err() {
-                                return;
-                            }
-                        })
-                    {
-                        if out
-                            .send(Reply::Claude(claude::read_failed(
-                                failed_project,
-                                e.to_string(),
-                            )))
-                            .is_err()
-                        {
-                            return;
+                let reply = match ask {
+                    // Each harness call runs on its own thread, so a slow one
+                    // holds neither the others nor the mod reads.
+                    Ask::Claude(work) => {
+                        let sender = out.clone();
+                        let failed = work.clone();
+                        let started = std::thread::Builder::new()
+                            .name("fno-app-harness".into())
+                            .spawn(move || {
+                                // A failed send means the page is gone.
+                                drop(sender.send(Reply::Claude(claude::perform(work))));
+                            });
+                        match started {
+                            Ok(_) => continue,
+                            Err(e) => Reply::Claude(claude::start_failed(failed, e.to_string())),
                         }
                     }
-                    continue;
-                }
-                let reply = match ask {
-                    Ask::Claude(work) => Reply::Claude(claude::perform(work)),
                     Ask::Installed => {
                         Reply::Installed(feed::parse_installed(feed::fno_read_json(&feed::LS)))
                     }

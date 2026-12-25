@@ -76,8 +76,6 @@ fn run_with_error(
         // The widths a previous run dragged; the constants stand in when the
         // state file carries none.
         let left_w = restored.as_ref().and_then(|s| s.left_w);
-        let board_next_w = restored.as_ref().and_then(|s| s.board_next_w);
-        let board_feed_w = restored.as_ref().and_then(|s| s.board_feed_w);
         // Where the exit paths write; a HOME-less environment saves nothing.
         let state_path = crate::app_state::state_path();
         let first_run = restored.is_none();
@@ -103,8 +101,6 @@ fn run_with_error(
                         folds.clone(),
                         group_by,
                         left_w,
-                        board_next_w,
-                        board_feed_w,
                         metrics,
                         startup_error.clone(),
                         window,
@@ -121,8 +117,6 @@ fn run_with_error(
                         folds,
                         group_by,
                         left_w: root.left_w,
-                        board_next_w: root.board_next_w,
-                        board_feed_w: root.board_feed_w,
                         chat_key: pinned,
                         right,
                         path: state_path,
@@ -180,8 +174,6 @@ pub(super) fn build_root(
     folds: HashSet<String>,
     group_by: GroupBy,
     left_w: Option<f32>,
-    board_next_w: Option<f32>,
-    board_feed_w: Option<f32>,
     metrics: Metrics,
     startup_error: Option<String>,
     window: &mut Window,
@@ -197,12 +189,11 @@ pub(super) fn build_root(
         folds,
         group_by,
         left_w,
-        board_next_w,
-        board_feed_w,
         metrics,
         window,
         cx,
     );
+    root.hq.allow_count();
     if remote {
         root.target = target.clone();
         if let Some(error) = startup_error {
@@ -225,8 +216,6 @@ pub(super) type RootConstructor = fn(
     Option<SessionKey>,
     HashSet<String>,
     GroupBy,
-    Option<f32>,
-    Option<f32>,
     Option<f32>,
     Metrics,
     &mut Window,

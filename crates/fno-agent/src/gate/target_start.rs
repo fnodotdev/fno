@@ -84,10 +84,36 @@ struct Args {
     steps: bool,
 }
 
-fn append_advisory_init_flag(init_args: &mut Vec<String>, advisory: bool) {
-    if advisory {
-        init_args.push("--advisory".into());
+/// The argv both start sites hand to init. Only a typed `--size` goes through.
+/// The node's own size does not: init turns size S into `no_external`, and the
+/// stop gate then skips outside reviews.
+fn init_args(node: &str, args: &Args, plan_path: Option<&str>, model: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = vec!["--input".into(), node.to_string()];
+    let valued = [
+        ("--plan-path", plan_path.map(str::to_string)),
+        ("--size", args.size.clone()),
+        ("--model", model.map(str::to_string)),
+        ("--harness", args.harness.clone()),
+        ("--deliverables", args.deliverables.map(|n| n.to_string())),
+    ];
+    for (flag, value) in valued {
+        if let Some(value) = value {
+            out.extend([flag.to_string(), value]);
+        }
     }
+    let switches = [
+        ("--beastmode", args.beastmode),
+        ("--no-merge", args.no_merge),
+        ("--advisory", args.advisory),
+        ("--steps", args.steps),
+    ];
+    out.extend(
+        switches
+            .into_iter()
+            .filter(|(_, on)| *on)
+            .map(|(flag, _)| flag.to_string()),
+    );
+    out
 }
 
 fn parse_args(rest: &[String]) -> Result<Args, Fail> {
@@ -208,7 +234,11 @@ pub fn run(rest: &[String]) -> i32 {
     let deadline = Instant::now() + std::time::Duration::from_secs(START_DEADLINE_S);
     match run_body(&args, deadline) {
         Ok(code) => code,
-        Err(f) => finish_fail(&f),
+        Err(f) => {
+            let code = finish_fail(&f);
+            eprintln!("{}", crate::target_orient::refused_lines(&f.message));
+            code
+        }
     }
 }
 
@@ -249,11 +279,9 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
         }
         if receipt.verdict == "refused" || (receipt.verdict == "forked" && is_linked_worktree(&cwd))
         {
-            if let Some(next) = &receipt.next {
-                eprintln!("next: {next}");
-            }
+            let next = receipt.next.as_ref().map(|next| format!("next: {next}"));
             return Err(Fail {
-                message: String::new(),
+                message: next.unwrap_or_default(),
                 code: receipt.exit_code(),
             });
         }
@@ -594,9 +622,7 @@ fn stage_timeout_exit(step: &str, extra: &str) -> ! {
 
 /// `git -C <cwd> <args>` stdout, trimmed, or None (the `_git_out` twin).
 fn git_out(cwd: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
+    let out = fno_proto::git::git_at(cwd)
         .args(args)
         .output_bounded(LOCAL_SECS)
         .ok()?;
@@ -745,8 +771,8 @@ fn refresh_remote(cwd: &Path, remote: &str) -> (bool, String) {
             return (false, TIMED_OUT.to_string());
         }
     }
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(cwd).args(["fetch", "--quiet", remote]);
+    let mut cmd = fno_proto::git::git_at(cwd);
+    cmd.args(["fetch", "--quiet", remote]);
     let out = crate::bounded_cmd::output_with_timeout_result(cmd, REMOTE_FETCH_BUDGET_S);
     match out {
         Err(e) => (false, e.to_string()),
@@ -1634,6 +1660,10 @@ fn bind_worktree(
             .filter(|h| !h.is_empty())
             .unwrap_or_else(|| "?".to_string());
         println!(
+            "{}",
+            crate::target_orient::report(wt_path, crate::target_orient::Entry::Own)
+        );
+        println!(
             "worktree={}  base={}  node=already-claimed holder={holder} state={state_word}  {}",
             wt_path.display(),
             truthful_base(wt_path, base_label, false),
@@ -1682,6 +1712,10 @@ fn bind_worktree(
     } else {
         format!("successor took over from {prior}")
     };
+    println!(
+        "{}",
+        crate::target_orient::report(wt_path, crate::target_orient::Entry::Takeover)
+    );
     println!(
         "worktree={}  base={}  node=reacquired ({outcome_note})",
         wt_path.display(),
@@ -2546,32 +2580,7 @@ fn start_codex_native(
         args.harness.as_deref(),
         args.harness.is_some(),
     );
-    let mut init_args: Vec<String> = vec!["--input".into(), node.to_string()];
-    if let Some(p) = plan_path {
-        init_args.extend(["--plan-path".into(), p.to_string()]);
-    }
-    if let Some(size) = &args.size {
-        init_args.extend(["--size".into(), size.clone()]);
-    }
-    if let Some(m) = &resolved_model {
-        init_args.extend(["--model".into(), m.clone()]);
-    }
-    if let Some(h) = &args.harness {
-        init_args.extend(["--harness".into(), h.clone()]);
-    }
-    if args.beastmode {
-        init_args.push("--beastmode".into());
-    }
-    if args.no_merge {
-        init_args.push("--no-merge".into());
-    }
-    append_advisory_init_flag(&mut init_args, args.advisory);
-    if let Some(n) = args.deliverables {
-        init_args.extend(["--deliverables".into(), n.to_string()]);
-    }
-    if args.steps {
-        init_args.push("--steps".into());
-    }
+    let init_args = init_args(node, args, plan_path, resolved_model.as_deref());
     let code = run_bounded_init(&init_args, cwd, deadline, node)?;
     if code != 0 {
         return Err(fail_code(
@@ -2670,9 +2679,7 @@ fn prepare_codex_native_branch(cwd: &Path, node: &str) -> Result<String, Fail> {
              expected detached HEAD or {branch}."
         )));
     }
-    let dirty = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
+    let dirty = fno_proto::git::git_at(cwd)
         .args(["status", "--porcelain"])
         .output_bounded(LOCAL_SECS);
     match dirty {
@@ -2692,10 +2699,10 @@ fn prepare_codex_native_branch(cwd: &Path, node: &str) -> Result<String, Fail> {
              to claim an arbitrary branch."
         )));
     }
-    let switched = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
-        .args(["switch", "-c", &branch, &base])
+    let switched = fno_proto::git::git_at(cwd)
+        // --quiet: the list of local changes would read the new tree under
+        // settings that were made for the old one.
+        .args(["switch", "--quiet", "-c", &branch, &base])
         .output_bounded(LOCAL_SECS);
     match switched {
         Ok(o) if o.status.success() => {}
@@ -2916,34 +2923,7 @@ fn init_from_worktree(
         args.harness.as_deref(),
         args.harness.is_some(),
     );
-    let mut init_args: Vec<String> = vec!["--input".into(), node.to_string()];
-    if args.no_merge {
-        init_args.push("--no-merge".into());
-    }
-    append_advisory_init_flag(&mut init_args, args.advisory);
-    if let Some(p) = plan_path {
-        init_args.extend(["--plan-path".into(), p.to_string()]);
-    }
-    if let Some(size) = &args.size {
-        init_args.extend(["--size".into(), size.clone()]);
-    }
-    if let Some(m) = &model {
-        init_args.extend(["--model".into(), m.clone()]);
-    }
-    if let Some(h) = &args.harness {
-        init_args.extend(["--harness".into(), h.clone()]);
-    }
-    if args.beastmode {
-        init_args.push("--beastmode".into());
-    }
-    if let Some(n) = args.deliverables {
-        init_args.extend(["--deliverables".into(), n.to_string()]);
-    }
-    // The real --steps flag: forwarded so init stamps the stop gate's steps
-    // mode. No environment variable ahead of it.
-    if args.steps {
-        init_args.push("--steps".into());
-    }
+    let init_args = init_args(node, args, plan_path, model.as_deref());
     let code = run_bounded_init(&init_args, wt_path, deadline, node)?;
     if code != 0 {
         if created_this_run && !in_place {

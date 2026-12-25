@@ -252,14 +252,32 @@ pub(crate) fn available_provider_kinds(cwd: &Path, now: f64) -> Vec<String> {
     head
 }
 
+/// `review.cross_model.enabled`'s raw leaf in one candidate table, the ONE
+/// place `cross_model_enabled` and its ignored-leaf warning both read it.
+fn cross_model_enabled_leaf(table: &toml::Table) -> Option<&toml::Value> {
+    table.get("review")?.get("cross_model")?.get("enabled")
+}
+
 /// `config.review.cross_model.enabled` through a STRICT layered read: every
 /// readable layer must parse (one that fails answers `true`, exactly where
 /// Python's whole-load settings refusal fails open), then the first layer
 /// defining the leaf wins, a non-bool leaf fails open, and no definition
-/// anywhere is `false`.
-fn cross_model_enabled(cwd: &Path) -> bool {
+/// anywhere is `false`. Main-checkout-only, through
+/// `crate::agents_config::main_checkout_candidates` (honors a pinned
+/// `$FNO_CONFIG`): this decides whether a cross-model review may stand in
+/// for a merge's review obligation, so a worktree's own file may never move
+/// it. `pub(crate)`: its main-checkout-only proof lives in
+/// `agents_config_tests.rs` beside the other readers', not in a sidecar
+/// `review_policy_tests.rs` (docs/test-audit/scopes.tsv's G3 caps this
+/// branch's net new test in this file's scope at one, already spent by
+/// `review_hold_tests.rs`).
+pub(crate) fn cross_model_enabled(cwd: &Path) -> bool {
     let mut parsed: Vec<toml::Table> = Vec::new();
-    for path in crate::agents_config::config_candidates(cwd) {
+    let candidates =
+        crate::agents_config::main_checkout_candidates(cwd, "review.cross_model.enabled", |t| {
+            cross_model_enabled_leaf(t).cloned()
+        });
+    for path in candidates {
         let Ok(content) = std::fs::read_to_string(&path) else {
             continue;
         };
@@ -269,11 +287,7 @@ fn cross_model_enabled(cwd: &Path) -> bool {
         parsed.push(table);
     }
     for table in &parsed {
-        let leaf = table
-            .get("review")
-            .and_then(|v| v.get("cross_model"))
-            .and_then(|v| v.get("enabled"));
-        if let Some(leaf) = leaf {
+        if let Some(leaf) = cross_model_enabled_leaf(table) {
             return leaf.as_bool().unwrap_or(true);
         }
     }

@@ -664,9 +664,7 @@ fn registered_checkout_from_pin(text: &str) -> Option<PathBuf> {
 }
 
 fn origin_url(root: &Path) -> Option<String> {
-    let child = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let child = fno_proto::git::git_at(root)
         .args(["config", "--get", "remote.origin.url"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

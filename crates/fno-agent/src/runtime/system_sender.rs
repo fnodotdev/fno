@@ -60,6 +60,22 @@ pub fn is_system_sender(sender: &str) -> bool {
         || LEGACY_ALIASES.iter().any(|(legacy, _)| sender == *legacy)
 }
 
+/// True only when the sender is an arm this table actually names, or a
+/// recognized legacy stamp: the strict read, for a caller that must know a
+/// daemon arm answers for the address rather than merely that it wears the
+/// `fno/` shape every sender shares. A hand-picked `fno/<name>` that is not
+/// in `SYSTEM_ARMS` fails this even though `is_system_sender` passes it.
+pub fn is_known_system_arm(sender: &str) -> bool {
+    if let Some(arm) = sender.strip_prefix("fno/") {
+        if SYSTEM_ARMS.contains(&arm) {
+            return true;
+        }
+    }
+    LEGACY_ALIASES
+        .iter()
+        .any(|(legacy, canonical)| sender == *legacy || sender == *canonical)
+}
+
 /// The bare-`fno` guard (R13): a sender resolving to exactly `fno` is not a
 /// name. The refusal names the fix; a caller that ignores it produces a row
 /// the fleet cannot answer.

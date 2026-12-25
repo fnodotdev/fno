@@ -1,5 +1,7 @@
+use super::harness::{self, Group};
 use super::*;
 use fno::app_api::claude_feed as feed;
+use fno::app_api::harness_plugins::{self as other, Harness, Plugin as OtherPlugin};
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11,12 +13,18 @@ pub(super) enum Click {
     Install,
     Check(feed::Connector),
     Login(feed::Connector),
+    Remove(String),
+    RemoveConfirm,
+    RemoveCancel,
 }
+#[derive(Clone)]
 pub(super) enum Work {
     Read(PathBuf),
     Switch(PathBuf, String, bool),
     Check(PathBuf, feed::Connector),
     Pane(Vec<String>, u64, String),
+    List(Harness, PathBuf),
+    Remove(PathBuf, String),
 }
 pub(super) enum Answer {
     Read(
@@ -28,6 +36,8 @@ pub(super) enum Answer {
     Switch(PathBuf, String, bool, Result<(), ReadFailed>),
     Pane(Result<(), ReadFailed>),
     Checked(PathBuf, feed::Connector, String),
+    Listed(Harness, PathBuf, Result<Vec<OtherPlugin>, ReadFailed>),
+    Removed(PathBuf, String, Result<(), ReadFailed>),
 }
 pub(super) struct Page {
     pub(super) section: usize,
@@ -44,6 +54,9 @@ pub(super) struct Page {
     reading: bool,
     pending: HashSet<String>,
     confirm: Option<String>,
+    claude_installed: bool,
+    others: Vec<Group>,
+    remove_confirm: Option<String>,
     pub(super) install: LineField,
 }
 
@@ -64,6 +77,9 @@ impl Default for Page {
             reading: false,
             pending: HashSet::new(),
             confirm: None,
+            claude_installed: true,
+            others: harness::groups(),
+            remove_confirm: None,
             install: LineField::new(512),
         }
     }
@@ -75,18 +91,26 @@ pub(super) fn read(project: PathBuf) -> Answer {
     let skills = crate::skills::list("claude", &project.to_string_lossy());
     Answer::Read(project, plugins, connectors, skills)
 }
-pub(super) fn read_failed(project: PathBuf, reason: String) -> Answer {
-    let error = ReadFailed(format!("Claude reader did not start: {reason}"));
-    Answer::Read(
-        project,
-        Err(error.clone()),
-        feed::ConnectorRead {
-            rows: Vec::new(),
-            errors: vec![error],
-            refreshed: Vec::new(),
-        },
-        Vec::new(),
-    )
+/// The answer when no thread could be started for `work`.
+pub(super) fn start_failed(work: Work, reason: String) -> Answer {
+    let error = ReadFailed(format!("reader did not start: {reason}"));
+    match work {
+        Work::Read(project) => Answer::Read(
+            project,
+            Err(error.clone()),
+            feed::ConnectorRead {
+                rows: Vec::new(),
+                errors: vec![error],
+                refreshed: Vec::new(),
+            },
+            Vec::new(),
+        ),
+        Work::Switch(project, id, on) => Answer::Switch(project, id, on, Err(error)),
+        Work::Check(project, name) => Answer::Checked(project, name, error.0),
+        Work::Pane(..) => Answer::Pane(Err(error)),
+        Work::List(harness, project) => Answer::Listed(harness, project, Err(error)),
+        Work::Remove(project, spec) => Answer::Removed(project, spec, Err(error)),
+    }
 }
 pub(super) fn perform(work: Work) -> Answer {
     match work {
@@ -116,6 +140,14 @@ pub(super) fn perform(work: Work) -> Answer {
             anchor,
             Some(&server),
         )),
+        Work::List(harness, project) => {
+            let read = other::plugins(harness, &project);
+            Answer::Listed(harness, project, read)
+        }
+        Work::Remove(project, spec) => {
+            let done = other::remove_opencode(&project, &spec);
+            Answer::Removed(project, spec, done)
+        }
     }
 }
 impl Page {
@@ -170,6 +202,20 @@ impl Page {
                 self.checking.remove(&name.key());
                 self.checks.insert(name.key(), status);
             }
+            Answer::Listed(harness, project, read) if project == self.project => {
+                if let Some(group) = self.others.iter_mut().find(|g| g.harness == harness) {
+                    group.listed(read);
+                }
+            }
+            Answer::Removed(project, spec, done) if project == self.project => {
+                let group = self
+                    .others
+                    .iter_mut()
+                    .find(|g| g.harness == Harness::Opencode);
+                if let Some(message) = group.and_then(|g| g.removed(&spec, done)) {
+                    self.notice = Some(message);
+                }
+            }
             Answer::Pane(result) => {
                 self.pending.remove("pane");
                 self.notice = Some(match result {
@@ -204,9 +250,21 @@ pub(super) fn act(root: &mut Root, click: Click) {
     match click {
         Click::Section(section) => {
             page.section = section;
+            let mut asks = Vec::new();
+            if section == 1 {
+                page.claude_installed = other::installed("claude");
+                for group in &mut page.others {
+                    if group.start() {
+                        asks.push(Work::List(group.harness, project.clone()));
+                    }
+                }
+            }
             if section != 0 && !page.reading {
                 page.reading = true;
-                root.ext.ask(Ask::Claude(Work::Read(project)));
+                asks.push(Work::Read(project));
+            }
+            for work in asks {
+                root.ext.ask(Ask::Claude(work));
             }
         }
         Click::Switch(id, true) => {
@@ -230,6 +288,20 @@ pub(super) fn act(root: &mut Root, click: Click) {
             }
         }
         Click::Login(id) => launch(root, "mcp", "login", id.claude_name),
+        Click::Remove(spec) => page.remove_confirm = Some(spec),
+        Click::RemoveCancel => page.remove_confirm = None,
+        Click::RemoveConfirm => {
+            let group = page
+                .others
+                .iter_mut()
+                .find(|g| g.harness == Harness::Opencode);
+            if let (Some(spec), Some(group)) = (page.remove_confirm.take(), group) {
+                if group.removing.insert(spec.clone()) {
+                    let project = page.project.clone();
+                    root.ext.ask(Ask::Claude(Work::Remove(project, spec)));
+                }
+            }
+        }
     }
 }
 fn send_switch(root: &mut Root, id: String, on: bool) {
@@ -268,7 +340,7 @@ fn launch(root: &mut Root, group: &str, action: &str, id: String) {
         root.session.clone(),
     )));
 }
-fn button(
+pub(super) fn button(
     root: &Root,
     cx: &mut Context<Root>,
     id: String,
@@ -279,7 +351,7 @@ fn button(
         gpui::SharedString::from(id),
         label.to_string(),
         if matches!(&click, Click::Section(i) if *i == root.ext.claude.section)
-            || matches!(&click, Click::Confirm)
+            || matches!(&click, Click::Confirm | Click::RemoveConfirm)
         {
             Button::Primary
         } else {
@@ -291,7 +363,7 @@ fn button(
 }
 pub(super) fn sections(root: &Root, cx: &mut Context<Root>) -> Div {
     let mut out = div().flex().flex_row().gap_2().p_3();
-    for (i, label) in ["Mods", "Claude plugins", "Connectors", "Skills"]
+    for (i, label) in ["Mods", "Plugins", "Connectors", "Skills"]
         .iter()
         .enumerate()
     {
@@ -325,47 +397,70 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
         .min_h_0()
         .overflow_y_scroll()
         .p_3()
-        .gap_2()
-        .child(ui::text(
+        .gap_2();
+    let claude_shown = page.section != 1 || page.claude_installed;
+    if page.section == 1 && claude_shown {
+        out = out.child(ui::text("Claude", Role::Label, &p));
+    }
+    if claude_shown {
+        out = out.child(ui::text(
             "Claude default account · project, user and plugin sources",
             Role::Meta,
             &p,
         ));
-    if page.reading {
+    }
+    if page.reading && claude_shown {
         out = out.child(ui::text("Reading…", Role::Meta, &p));
     }
     if let Some(message) = &page.notice {
         out = out.child(ui::text(message.clone(), Role::Body, &p));
     }
     let error = match page.section {
-        1 => page.plugin_error.as_ref(),
+        1 => page.plugin_error.as_ref().filter(|_| claude_shown),
         2 => page.connector_error.as_ref(),
         _ => None,
     };
     if let Some(e) = error {
         let message = if page.section == 1 {
-            let reason =
-                e.0.strip_prefix("claude plugin list --json ")
-                    .unwrap_or(&e.0)
-                    .replace("gave no answer in ", "no answer in ")
-                    .replace("15s", "15 s");
-            if page.plugins.is_empty() {
-                format!("Could not load plugins ({reason}).")
-            } else {
-                format!("Could not refresh plugins ({reason}). Showing the last list.")
-            }
+            load_error("claude plugin list --json", e, page.plugins.is_empty())
         } else {
             e.0.clone()
         };
         out = out.child(ui::text(message, Role::Body, &p).text_color(rgb(p.warn)));
     }
     out = match page.section {
-        1 => render_plugins(root, cx, out),
+        1 => {
+            if claude_shown {
+                out = render_plugins(root, cx, out);
+            }
+            harness::render(root, cx, &page.others, page.remove_confirm.as_deref(), out)
+        }
         2 => render_connectors(root, cx, out),
         3 => render_skills(root, cx, out),
         _ => out,
     };
     div().flex().flex_col().flex_1().min_h_0().child(out)
+}
+
+/// The one sentence a failed plugin read shows.
+pub(super) fn load_error(command: &str, error: &ReadFailed, nothing_listed: bool) -> String {
+    let reason = error
+        .0
+        .strip_prefix(command)
+        .map_or(error.0.as_str(), str::trim_start)
+        .replace("gave no answer in ", "no answer in ");
+    let reason = match reason
+        .strip_prefix("no answer in ")
+        .and_then(|r| r.strip_suffix('s'))
+    {
+        Some(secs) => format!("no answer in {secs} s"),
+        None => reason,
+    };
+    if nothing_listed {
+        format!("Could not load plugins ({reason}).")
+    } else {
+        format!("Could not refresh plugins ({reason}). Showing the last list.")
+    }
 }
 
 fn render_plugins(root: &Root, cx: &mut Context<Root>, mut out: Stateful<Div>) -> Stateful<Div> {
@@ -566,7 +661,11 @@ pub(super) fn key(root: &mut Root, key: &Key, cx: &mut Context<Root>) -> bool {
     if key.cmd || key.ctrl || root.ext.claude.section != 1 {
         return false;
     }
-    if root.ext.claude.confirm.is_some() {
+    if root.ext.claude.remove_confirm.is_some() {
+        if key.key == "escape" {
+            act(root, Click::RemoveCancel);
+        }
+    } else if root.ext.claude.confirm.is_some() {
         match key.key {
             "enter" => return true,
             "escape" => act(root, Click::Cancel),
@@ -597,6 +696,33 @@ pub(super) fn seed(page: &mut super::Page, state: &str) {
         page.shipped = super::feed::parse_shipped(Ok(br#"{"shipped":[{"pack_id":"fno-panels","dir":"/demo/fno-panels","layouts":[{"id":"review-desk","title":"Review desk","enabled":false}]}]}"#.to_vec())).unwrap_or_default();
     }
     page.claude.plugins = feed::parse_plugins(br#"[{"id":"star-map@demo-market","version":"1.2.0","scope":"project","enabled":false,"installPath":"/demo"},{"id":"paper-notes@demo-market","version":"2.0.1","scope":"user","enabled":true,"installPath":"/demo"}]"#).unwrap_or_default();
+    let demo = [
+        (
+            Harness::Codex,
+            vec![
+                ("desk-tools@demo-market", "1.4.0", true, None),
+                ("slide-maker@demo-market", "0.9.2", false, None),
+            ],
+        ),
+        (
+            Harness::Opencode,
+            vec![("tide-notes", "3.1.0", true, Some("tide-notes@latest"))],
+        ),
+    ];
+    for (harness, rows) in demo {
+        if let Some(group) = page.claude.others.iter_mut().find(|g| g.harness == harness) {
+            group.installed = true;
+            group.plugins = rows
+                .into_iter()
+                .map(|(name, version, enabled, remove)| OtherPlugin {
+                    name: name.into(),
+                    version: version.into(),
+                    enabled,
+                    remove: remove.map(String::from),
+                })
+                .collect();
+        }
+    }
     page.claude.section = match state {
         "connectors" | "sign-in" => 2,
         "skills" => 3,

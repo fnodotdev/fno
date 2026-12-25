@@ -247,13 +247,16 @@ fn git_facts(repo: &Path, listing: &str) -> GitFacts {
 }
 
 /// Classify every worktree registered to `repo`. The graph read is strict:
-/// an unreadable store fails the leg, never silently zeroes it.
-pub fn sweep(repo: &Path) -> Vec<Row> {
+/// an unreadable store fails the leg, never silently zeroes it. `None` when
+/// git gives no answer about a repository that is there.
+pub fn sweep(repo: &Path) -> Option<Vec<Row>> {
     let listing = match git_out(repo, &["worktree", "list", "--porcelain"]) {
         Some(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
+        _ if fno_proto::git::has_repository(repo) => return None,
         _ => String::new(),
     };
-    let worktrees = super::parse_porcelain_rows(&listing);
+    let mut worktrees = super::parse_porcelain_rows(&listing);
+    worktrees.retain(|(_, path)| !crate::paths_cli::is_job_worktree(Path::new(path)));
     // The layout table's anchor, not a bare <state>/graph.db: a migrated
     // install keeps the store at <state>/db/graph.db, and a strict read of
     // the legacy spelling would fail the leg on every normal installation
@@ -268,7 +271,14 @@ pub fn sweep(repo: &Path) -> Vec<Row> {
     }
     let (join_map, registry_ok) = super::status::registry_join();
     let facts = git_facts(repo, &listing);
-    sweep_over(worktrees, &facts, entries, graph_ok, join_map, registry_ok)
+    Some(sweep_over(
+        worktrees,
+        &facts,
+        entries,
+        graph_ok,
+        join_map,
+        registry_ok,
+    ))
 }
 
 /// A worker is not stranded while it holds its node. Its registry row can keep
@@ -483,7 +493,10 @@ pub fn run_client(args: &[String]) -> i32 {
 }
 
 fn run_stranded_print(repo: &Path, as_json: bool, apply: bool, wake: bool) -> i32 {
-    let rows = sweep(repo);
+    let Some(rows) = sweep(repo) else {
+        eprintln!("fno-agent worktree-stranded: git gives no answer in {repo:?}");
+        return 1;
+    };
     // Nothing acts or records without --apply: the deleted leg's
     // classify-and-print default, and the reason a plain `stranded --json`
     // stays a read.

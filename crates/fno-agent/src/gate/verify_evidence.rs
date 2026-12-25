@@ -15,7 +15,6 @@
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::OnceLock;
 
 use chrono::{DateTime, Utc};
@@ -324,8 +323,7 @@ fn parse_provider_cli(content: &str, pid: &str) -> Option<String> {
 }
 
 fn git_show_toplevel(git_bin: &str) -> Option<PathBuf> {
-    let out = Command::new(git_bin)
-        .args(["rev-parse", "--show-toplevel"])
+    let out = fno_proto::git::tool_in(git_bin, &["rev-parse", "--show-toplevel"], ".")
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {

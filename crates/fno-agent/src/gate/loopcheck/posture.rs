@@ -131,7 +131,7 @@ pub(super) fn carry_interdiff_lines_resolved(settings: &Settings) -> usize {
     }
 }
 
-pub(super) fn resolve_posture_config(settings: &Settings) -> PostureConfig {
+pub(crate) fn resolve_posture_config(settings: &Settings) -> PostureConfig {
     if let Some(p) = settings.posture.as_deref() {
         if let Some((components, rank, cost, freshness, diversity)) = posture_rung(p) {
             return PostureConfig {

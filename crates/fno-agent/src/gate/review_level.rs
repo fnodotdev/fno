@@ -14,7 +14,7 @@
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -222,9 +222,7 @@ fn git_out(cwd: &Path, git_args: &[&str]) -> Option<String> {
         .create_new(true)
         .open(&stdout_path)
         .ok()?;
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
+    let mut child = fno_proto::git::git_at(cwd)
         .args(git_args)
         .stdout(Stdio::from(out_file))
         .stderr(Stdio::null())

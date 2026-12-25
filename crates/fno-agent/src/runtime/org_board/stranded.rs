@@ -197,6 +197,7 @@ pub(crate) fn read_stranded_trees(
     spent_err: &str,
 ) -> SourceRead {
     let mut rows: Vec<Value> = Vec::new();
+    let mut failed: Vec<(&Path, String)> = Vec::new();
     for repo in repos {
         if Budget::spawn_bound(dl).is_zero() {
             return SourceRead::over_budget(spent_err.to_string());
@@ -212,11 +213,15 @@ pub(crate) fn read_stranded_trees(
         let listing = match run_with_timeout(&cmd, Path::new("."), Budget::spawn_bound(dl)) {
             Ok(out) => String::from_utf8_lossy(&out).into_owned(),
             Err(e) if e.over_budget() => return SourceRead::over_budget(e.message().to_string()),
-            Err(e) => return SourceRead::err(e.message().to_string()),
+            Err(e) => {
+                failed.push((repo.as_path(), e.message().to_string()));
+                continue;
+            }
         };
         let trees: Vec<(PathBuf, Option<String>, String, bool)> =
             parse_worktree_porcelain(&listing)
                 .into_iter()
+                .filter(|(tree, _)| !crate::paths_cli::is_job_worktree(tree))
                 .filter_map(|(tree, branch)| {
                     let (id, resumable) = tree_node_id(&tree, branch.as_deref(), candidates)?;
                     candidates
@@ -259,6 +264,17 @@ pub(crate) fn read_stranded_trees(
             }
         }
     }
+    // One repository without an answer does not take the others' rows away. It
+    // gets a row of its own, so nobody reads it as one with nothing stranded.
+    if failed.len() == repos.len() {
+        if let Some((_, why)) = failed.pop() {
+            return SourceRead::err(why);
+        }
+    }
+    let unread = failed.into_iter();
+    rows.extend(
+        unread.map(|(repo, why)| json!({"repo": repo.display().to_string(), "unread": why})),
+    );
     SourceRead::ok(Value::Array(rows))
 }
 

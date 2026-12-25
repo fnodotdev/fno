@@ -178,9 +178,7 @@ pub fn authority_granted(raw: &Option<BTreeMap<String, String>>) -> bool {
 // ── git helpers (self-contained so orient never imports target_init) ─────────
 
 fn git_out(cwd: &Path, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(cwd)
+    let out = fno_proto::git::git_at(cwd)
         .args(args)
         .output_bounded(LOCAL_SECS)
         .ok()?;
@@ -221,18 +219,48 @@ fn graph_rows() -> Result<Vec<serde_json::Value>, String> {
     crate::target_init::graph_rows(&cwd).ok_or_else(|| "graph unreadable".to_string())
 }
 
-/// The graph entry for `node_id` by id (case-insensitive), or a read error so
-/// the node line can degrade distinctly (not-in-graph vs unreadable).
-fn graph_entry(node_id: &str) -> Result<Option<serde_json::Value>, String> {
+/// The fields of a graph row that the receipt reads.
+#[derive(Debug, Default, serde::Deserialize)]
+struct NodeRow {
+    status: Option<String>,
+    pr_number: Option<i64>,
+    merge_status: Option<String>,
+    plan_path: Option<String>,
+    size: Option<String>,
+    difficulty: Option<String>,
+    done_means: Option<String>,
+    details: Option<String>,
+}
+
+impl NodeRow {
+    fn status(&self) -> &str {
+        self.status.as_deref().unwrap_or_default().trim()
+    }
+
+    /// A pr_number of 0 reads like absence.
+    fn pr(&self) -> Option<i64> {
+        self.pr_number.filter(|p| *p != 0)
+    }
+}
+
+/// Why the graph or the row could not be read.
+#[derive(Debug, Clone)]
+struct Unread(String);
+
+/// The graph row, or none when the graph does not hold the node.
+type RowRead = Result<Option<NodeRow>, Unread>;
+
+fn graph_entry(node_id: &str) -> RowRead {
     let low = node_id.to_ascii_lowercase();
-    graph_rows().map(|rows| {
-        rows.into_iter().find(|e| {
-            e.get("id")
-                .and_then(|v| v.as_str())
-                .map(|id| id.to_ascii_lowercase() == low)
-                .unwrap_or(false)
-        })
-    })
+    let row = graph_rows().map_err(Unread)?.into_iter().find(|e| {
+        e.get("id")
+            .and_then(|v| v.as_str())
+            .map(|id| id.to_ascii_lowercase() == low)
+            .unwrap_or(false)
+    });
+    row.map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| Unread(format!("row unreadable: {e}")))
 }
 
 fn graph_find(graph: &[serde_json::Value], token: &str) -> Option<serde_json::Value> {
@@ -252,36 +280,29 @@ fn graph_find(graph: &[serde_json::Value], token: &str) -> Option<serde_json::Va
 
 // ── the report lines ──────────────────────────────────────────────────────────
 
-fn node_line(node_id: Option<&str>, manifest_raw: &Option<BTreeMap<String, String>>) -> String {
+fn node_line(
+    node_id: Option<&str>,
+    row: &RowRead,
+    manifest_raw: &Option<BTreeMap<String, String>>,
+) -> String {
     let Some(node_id) = node_id else {
         return "fresh (no node bound)".to_string();
     };
     let resolve = format!("resolve: fno backlog get {node_id}");
-    let entry = match graph_entry(node_id) {
-        Ok(e) => e,
-        Err(exc) => return format!("unknown (graph unreadable: {exc}) | {resolve}"),
+    let entry = match row {
+        Ok(Some(entry)) => entry,
+        Ok(None) => return format!("unknown (not in graph) | {resolve}"),
+        Err(Unread(why)) => return format!("unknown (graph unreadable: {why}) | {resolve}"),
     };
-    let Some(entry) = entry else {
-        return format!("unknown (not in graph) | {resolve}");
-    };
-    let status = entry
-        .get("status")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    // pr_number 0 reads like absence (Python truthiness).
-    let pr = entry
-        .get("pr_number")
-        .and_then(|v| v.as_i64())
-        .filter(|p| *p != 0);
+    let status = entry.status();
+    let pr = entry.pr();
     // `done` is terminal FIRST: an advisory / no-ship node is `done` without
     // a PR and must not fall through to claim/fresh.
     if status == "done" {
         let Some(pr) = pr else {
             return "done (no PR)".to_string();
         };
-        if entry.get("merge_status").and_then(|v| v.as_str()) == Some("merged") {
+        if entry.merge_status.as_deref() == Some("merged") {
             return format!("shipped (PR #{pr} merged)");
         }
         return format!("shipped (PR #{pr}, awaiting merge)");
@@ -306,7 +327,7 @@ fn node_line(node_id: Option<&str>, manifest_raw: &Option<BTreeMap<String, Strin
     }
     format!(
         "fresh ({})",
-        if status.is_empty() { "ready" } else { &status }
+        if status.is_empty() { "ready" } else { status }
     )
 }
 
@@ -382,6 +403,14 @@ fn worktree_line(project_root: &Path, node_id: Option<&str>) -> String {
     }
 }
 
+/// Whether an agent's local cargo is refused in this repo: its cargo config
+/// routes rustc through the fno wrapper, or the config freezes agent builds.
+fn cargo_runs_in_ci(project_root: &Path) -> bool {
+    std::fs::read_to_string(project_root.join(".cargo/config.toml"))
+        .is_ok_and(|text| text.contains("cargo-rustc-wrapper.sh"))
+        || crate::test_run::agent_freeze_set(project_root)
+}
+
 fn tests_line(project_root: &Path) -> String {
     let mut cmds: Vec<&str> = Vec::new();
     if project_root.join("pyproject.toml").is_file()
@@ -390,7 +419,11 @@ fn tests_line(project_root: &Path) -> String {
         cmds.push("pytest");
     }
     if project_root.join("Cargo.toml").is_file() || project_root.join("crates").is_dir() {
-        cmds.push("cargo test");
+        cmds.push(if cargo_runs_in_ci(project_root) {
+            "cargo test in CI only: compile nothing here, push with `fno do pr push`"
+        } else {
+            "cargo test"
+        });
     }
     if project_root.join("package.json").is_file() {
         cmds.push("npm test");
@@ -411,19 +444,48 @@ fn path_token_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"`([^`\s]+/[^`\s]+\.[A-Za-z0-9_]+)`").unwrap())
 }
 
-/// Render the plan line from an ALREADY-RESOLVED binding, so the plan line
-/// and boundary-reconcile answer off one read.
-fn plan_line_from_bound(bound_plan: Option<&str>, project_root: &Path) -> String {
-    let Some(bound) = bound_plan.filter(|b| !b.trim().is_empty()) else {
-        return "none (no plan bound)".to_string();
+/// The bound plan as this run read it, so every line answers off one read.
+enum PlanRead {
+    Absent,
+    Unreadable(String),
+    Bound {
+        path: String,
+        text: String,
+        /// The one classifier's answer, never a second read of the frontmatter.
+        rung: &'static str,
+    },
+}
+
+fn read_plan(bound: Result<Option<String>, Unread>) -> PlanRead {
+    let path = match bound {
+        Ok(path) => path.filter(|p| !p.trim().is_empty()),
+        Err(_) => return PlanRead::Unreadable("graph unreadable".into()),
     };
-    let file_part = bound.split('#').next().unwrap_or(bound);
-    let text = match std::fs::read_to_string(file_part) {
-        Ok(t) => t,
-        Err(exc) => return format!("unknown (plan unreadable: {exc})"),
+    let Some(path) = path else {
+        return PlanRead::Absent;
     };
+    let file_part = path.split('#').next().unwrap_or(&path);
+    match std::fs::read_to_string(file_part) {
+        Ok(text) => PlanRead::Bound {
+            rung: crate::backlog_ready::plan_rung(
+                &serde_json::json!({ "plan_path": path, "cwd": "." }),
+            ),
+            path,
+            text,
+        },
+        Err(exc) => PlanRead::Unreadable(exc.to_string()),
+    }
+}
+
+fn plan_line(plan: &PlanRead, project_root: &Path) -> String {
+    let (path, text, rung) = match plan {
+        PlanRead::Absent => return "none (no plan bound)".to_string(),
+        PlanRead::Unreadable(why) => return format!("unknown (plan unreadable: {why})"),
+        PlanRead::Bound { path, text, rung } => (path, text, rung),
+    };
+    let head = format!("{path} (status: {rung})");
     let mut seen: Vec<String> = Vec::new();
-    for cap in path_token_re().captures_iter(&text) {
+    for cap in path_token_re().captures_iter(text) {
         let token = cap[1].to_string();
         if !seen.contains(&token) {
             seen.push(token);
@@ -440,38 +502,28 @@ fn plan_line_from_bound(bound_plan: Option<&str>, project_root: &Path) -> String
     }
     let total = present + stale;
     if total == 0 {
-        return "none (no file paths found in plan)".to_string();
+        return format!("{head}; it names no file paths");
     }
     let mut parts = vec![format!("{present} present")];
     if stale > 0 {
         parts.push(format!("{stale} stale-reference"));
     }
-    format!("{total} paths: {}", parts.join(", "))
+    format!("{head}; {total} paths: {}", parts.join(", "))
 }
 
 /// The plan the node is actually bound to. An empty manifest field is a
 /// CARRIER miss, not an unbound node: when a node is bound, its graph entry's
 /// plan_path is the truth. A graph read error propagates.
-fn bound_plan_path(
-    plan_path: Option<&str>,
-    node_id: Option<&str>,
-) -> Result<Option<String>, String> {
-    if plan_path.map(|p| !p.trim().is_empty()).unwrap_or(false) || node_id.is_none() {
-        return Ok(plan_path.map(str::to_string));
+fn bound_plan_path(plan_path: Option<String>, row: &RowRead) -> Result<Option<String>, Unread> {
+    if plan_path.as_deref().is_some_and(|p| !p.trim().is_empty()) {
+        return Ok(plan_path);
     }
-    let entry = graph_entry(node_id.unwrap_or(""))?;
-    let stored = entry
+    let row = row.as_ref().map_err(Clone::clone)?;
+    Ok(row
         .as_ref()
-        .and_then(|e| e.get("plan_path"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    Ok(if stored.is_empty() {
-        None
-    } else {
-        Some(stored)
-    })
+        .and_then(|r| r.plan_path.as_deref())
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty()))
 }
 
 // ── boundary-reconcile (the port of fno/plan/boundary.py) ────────────────────
@@ -1120,14 +1172,225 @@ fn done_when_line(manifest_raw: &Option<BTreeMap<String, String>>, project_root:
     line
 }
 
+// ── what is owed, and the one next action ────────────────────────────────────
+
+/// What the two lines are decided from.
+struct Start<'a> {
+    node: Option<&'a str>,
+    row: &'a RowRead,
+    plan: &'a PlanRead,
+    /// This tree holds a live session on the node.
+    held: bool,
+    /// The run ends in a document, not in a PR.
+    advisory: bool,
+    /// A blocker landed after the plan was written.
+    stale: bool,
+    /// The run takes instructions the short path does not cover.
+    special_mode: bool,
+    /// The run itself is size M or L, typed or raised by the blast floor.
+    sized_up: bool,
+    /// Another session, or a parent node, worked in this tree before.
+    takeover: bool,
+    /// The plan, or the node when no plan is bound, names a file in this tree.
+    names_a_file: bool,
+}
+
+/// How a start reached a tree that already holds a manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entry {
+    /// This session's own tree, new or repeated.
+    Own,
+    /// Another session, or a parent node, worked in this tree before.
+    Takeover,
+}
+
+/// Whether the text names a file that exists in the tree, in backticks or not.
+/// Prose tokens such as `e.g` match the shape, so existence decides.
+fn names_a_file(text: &str, project_root: &Path) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.[A-Za-z0-9]{1,5}").expect("a literal pattern")
+    });
+    re.find_iter(text).map(|token| token.as_str()).any(|token| {
+        !token.starts_with('/') && !token.contains("..") && project_root.join(token).is_file()
+    })
+}
+
+/// Why this node takes the full path, or `None` when it takes the short one.
+/// A fact that cannot be read is a reason for the full path. The answer
+/// changes what a session reads, never what the stop gate checks, so the
+/// node's size must not reach init: a size S manifest sets `no_external`.
+fn full_path_reason(start: &Start) -> Option<String> {
+    let Ok(Some(row)) = start.row else {
+        return Some("the node could not be read".into());
+    };
+    let is = |field: &Option<String>, want: &str| {
+        field
+            .as_deref()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case(want))
+    };
+    if start.takeover {
+        return Some("another session worked in this tree".into());
+    }
+    if !is(&row.size, "S") {
+        return Some("the node's size is not S".into());
+    }
+    if start.sized_up {
+        return Some("the run is sized above S".into());
+    }
+    if is(&row.difficulty, "high") {
+        return Some("the difficulty is high".into());
+    }
+    if let Some(pr) = row.pr() {
+        return Some(format!("PR #{pr} is open"));
+    }
+    if row.status() == "done" {
+        return Some("the node is done".into());
+    }
+    if !start.held {
+        return Some("this tree does not hold the node".into());
+    }
+    if start.advisory || start.special_mode {
+        return Some("the run mode has its own rules".into());
+    }
+    if start.stale {
+        return Some("a blocker landed after the plan".into());
+    }
+    if row
+        .done_means
+        .as_deref()
+        .is_none_or(|v| v.trim().is_empty())
+    {
+        return Some("the node has no acceptance criteria".into());
+    }
+    match start.plan {
+        PlanRead::Absent => {}
+        PlanRead::Unreadable(_) => return Some("the plan could not be read".into()),
+        PlanRead::Bound { path, text, rung } => {
+            if *rung != "ready" {
+                return Some("the plan is not ready".into());
+            }
+            match crate::wave::declared_wave_count(Path::new(path)) {
+                Some(1) => {}
+                Some(_) => return Some("the plan has more than one wave".into()),
+                // None is also what a strategy that does not parse reads as.
+                None if text.lines().any(|l| l.trim() == "## Execution Strategy") => {
+                    return Some("the plan's waves could not be read".into())
+                }
+                None => {}
+            }
+            if !crate::pr_create::open_unknowns(text).is_empty() {
+                return Some("the plan has open unknowns".into());
+            }
+        }
+    }
+    (!start.names_a_file).then(|| "no file in this tree is named".into())
+}
+
+/// The receipt's `path` value.
+fn path_line(start: &Start) -> String {
+    match full_path_reason(start) {
+        Some(reason) => format!("full, because {reason}"),
+        None => "small: read references/small-path.md in place of the Phase loads table".into(),
+    }
+}
+
+/// `(owed, next)`. The plan gaps are the ones `fno do pr create` refuses on,
+/// read by its own functions.
+fn owed_and_next(start: &Start) -> (String, String) {
+    let node = start.node.unwrap_or("<node>");
+    let row = match (start.node, start.row) {
+        (_, Ok(Some(row))) => Some(row),
+        (None, _) => None,
+        (Some(_), Ok(None) | Err(_)) => {
+            let resolve = format!("`fno backlog get {node}`");
+            return (
+                format!("unknown | resolve: {resolve}"),
+                format!("run {resolve}, because the node could not be read"),
+            );
+        }
+    };
+    if row.is_some_and(|r| r.status() == "done") {
+        return ("nothing".into(), "stop, the node is done".into());
+    }
+    let pr = row.and_then(NodeRow::pr);
+    let mut owed: Vec<String> = Vec::new();
+    let mut plan_step: Option<String> = None;
+    match start.plan {
+        PlanRead::Absent => {
+            plan_step = Some(if full_path_reason(start).is_none() {
+                format!(
+                    "write the ask as checkable lines with `fno backlog note {node}`, then build"
+                )
+            } else {
+                "open references/init-state.md at the branch for a node with no plan".into()
+            });
+        }
+        PlanRead::Unreadable(_) => {
+            owed.push("unknown plan gaps | resolve: open the bound plan".into());
+            plan_step = Some("find the bound plan, because it could not be read".into());
+        }
+        PlanRead::Bound { path, text, rung } => {
+            let open = crate::pr_create::open_unknowns(text).len();
+            if crate::pr_create::premises_missing(text) {
+                owed.push("premise verdicts".into());
+                plan_step = Some(
+                    "load fno:verify-footnotes and write one verdict per premise under ## Premises"
+                        .into(),
+                );
+            }
+            if open > 0 {
+                owed.push(format!("{open} open unknowns in the plan"));
+                plan_step = plan_step.or(Some("settle the open unknowns in the plan".into()));
+            }
+            if matches!(*rung, "idea" | "design") {
+                owed.push("a ready plan".into());
+                plan_step = Some(format!("run the fno:blueprint skill on {path}"));
+            }
+        }
+    }
+    if start.stale {
+        owed.insert(0, "Step 0".into());
+    }
+    owed.push(match pr {
+        _ if start.advisory => "the written document, eval-green".into(),
+        Some(pr) => format!("CI green and a review at the head of PR #{pr}"),
+        None => "a PR with CI green and a review at its head".into(),
+    });
+    let next = if !start.held {
+        format!("run `fno do target start {node}`")
+    } else if start.stale {
+        "do Step 0: read the PR of each stale blocker, then append a landed section to the plan"
+            .into()
+    } else if let Some(pr) = pr {
+        format!("run `fno do pr status {pr}` and clear its first blocker")
+    } else {
+        plan_step.unwrap_or_else(|| "build: edit the files the plan names, then commit".into())
+    };
+    (owed.join("; "), next)
+}
+
+/// The two lines a refused start prints. A refusal that names its own next
+/// step keeps it.
+pub(crate) fn refused_lines(refusal: &str) -> String {
+    let mut lines = "owed: unknown until a start succeeds".to_string();
+    if !refusal.contains("next: ") {
+        lines
+            .push_str("\nnext: do what the refusal says, and edit nothing before a start succeeds");
+    }
+    lines
+}
+
 // ── assembly + render ─────────────────────────────────────────────────────────
 
-/// Resolve all eight orientation lines. Read-only; never raises.
-/// The report lines, shared by the render and the `target-status` transport
-/// door. The overrides carry the python `load_orientation` contract: an
-/// explicit node or plan wins over the manifest's own.
+/// Resolve every orientation line. Read-only; never raises.
+/// The report lines, shared by the start receipt and `target-status`. The
+/// overrides carry the python `load_orientation` contract: an
+/// explicit node or plan wins over the manifest's own. `entry` is a start's
+/// alone: on `target-status` the run's own PR would turn a small run full.
 fn orient_lines(
     project_root: &Path,
+    entry: Option<Entry>,
     node_override: Option<String>,
     plan_override: Option<String>,
 ) -> Vec<(&'static str, String)> {
@@ -1141,36 +1404,67 @@ fn orient_lines(
         let pp = pp.trim_matches(['"', '\'']).to_string();
         (!pp.is_empty() && pp != "null").then_some(pp)
     });
-    // boundary-reconcile reads the SAME binding the plan line does; a graph
-    // read error degrades to the constant the Python twin renders.
-    let (bound_plan, plan_text) = match bound_plan_path(plan_path.as_deref(), node_id.as_deref()) {
-        Ok(Some(bound)) => {
-            let text = plan_line_from_bound(Some(&bound), project_root);
-            (Some(bound), text)
-        }
-        Ok(None) => (None, "none (no plan bound)".to_string()),
-        Err(_) => (
-            plan_path.clone(),
-            "unknown (plan unreadable: graph unreadable)".to_string(),
-        ),
+    // Every line below reads the SAME row and the SAME plan text.
+    let row = node_id.as_deref().map_or(Ok(None), graph_entry);
+    let bound = bound_plan_path(plan_path.clone(), &row);
+    let boundary_plan = bound.clone().unwrap_or(plan_path);
+    let plan = read_plan(bound);
+    let boundary = boundary_line(node_id.as_deref(), boundary_plan.as_deref(), project_root);
+    let says = |key: &str| manifest_str(&manifest_raw, key).eq_ignore_ascii_case("true");
+    let claim = manifest_str(&manifest_raw, "target_claim_key");
+    let ours = node_id
+        .as_deref()
+        .is_none_or(|n| claim == format!("node:{n}"));
+    let held = ours && manifest_liveness(&manifest_raw).0 == "live";
+    let named_in = match (&plan, &row) {
+        (PlanRead::Bound { text, .. }, _) => text.as_str(),
+        (_, Ok(Some(row))) => row.details.as_deref().unwrap_or_default(),
+        _ => "",
     };
-    vec![
-        ("node", node_line(node_id.as_deref(), &manifest_raw)),
+    let start = Start {
+        node: node_id.as_deref(),
+        row: &row,
+        plan: &plan,
+        held,
+        advisory: says("no_ship") || says("advisory"),
+        stale: boundary.starts_with("STALE"),
+        special_mode: authority_granted(&manifest_raw)
+            || manifest_str(&manifest_raw, "turn_mode") == "steps"
+            || says("batched"),
+        sized_up: ["M", "L"]
+            .iter()
+            .any(|size| manifest_str(&manifest_raw, "target_size").eq_ignore_ascii_case(size)),
+        takeover: entry == Some(Entry::Takeover),
+        names_a_file: names_a_file(named_in, project_root),
+    };
+    let (owed, next) = owed_and_next(&start);
+    let path = entry.map(|_| path_line(&start));
+    let mut lines = vec![
+        ("node", node_line(node_id.as_deref(), &row, &manifest_raw)),
         ("attended", attended_line(&manifest_raw)),
         ("worktree", worktree_line(project_root, node_id.as_deref())),
         ("tests", tests_line(project_root)),
-        ("plan", plan_text),
-        (
-            "boundary-reconcile",
-            boundary_line(node_id.as_deref(), bound_plan.as_deref(), project_root),
-        ),
+        ("plan", plan_line(&plan, project_root)),
+        ("boundary-reconcile", boundary),
         ("manifest-live", manifest_live_line(&manifest_raw)),
         ("done-when", done_when_line(&manifest_raw, project_root)),
-    ]
+    ];
+    if held {
+        lines.push((
+            "rules",
+            "edit only in this worktree; init has run, so never run it again; stage files by name, never `git add -A`".to_string(),
+        ));
+    }
+    if let Some(path) = path {
+        lines.push(("path", path));
+    }
+    lines.push(("owed", owed));
+    lines.push(("next", next));
+    lines
 }
 
-pub fn report(project_root: &Path) -> String {
-    let lines = orient_lines(project_root, None, None);
+pub fn report(project_root: &Path, entry: Entry) -> String {
+    let lines = orient_lines(project_root, Some(entry), None, None);
     let width = lines.iter().map(|(l, _)| l.len()).max().unwrap_or(0) + 2;
     lines
         .iter()
@@ -1179,80 +1473,11 @@ pub fn report(project_root: &Path) -> String {
         .join("\n")
 }
 
-/// The one transport-vs-argv decision the door makes after reading stdin:
-/// payload bytes mean a `command_call` request; no value bytes mean a bare
-/// argv call inherited an empty pipe. `Some` carries the input to the
-/// transport parse; `None` renders the argv report.
-fn transport_payload(input: &str) -> Option<&str> {
-    if input.trim().is_empty() {
-        None
-    } else {
-        Some(input)
-    }
-}
-
-/// The `target-status` door, two modes. The transport shape reads one
-/// `command_call` payload on stdin (`{"root": path, "node": id?,
-/// "plan_path": path?}`) and prints `{"lines": [...]}` for the caller to
-/// render. The argv shape is the deleted Python command's own surface: the
-/// front door execs `target-status [node] [--plan-path P] [--json]` and the
-/// door resolves the root itself and renders text or JSON exactly as the
-/// Python caller did (the padded `label: value` lines, or one indented JSON
-/// object). A bare shell call with a TTY stdin takes the argv mode; a piped
-/// stdin with no args keeps the transport contract. Exit 3 names a bad
-/// request on stderr; exit 2 a usage error.
+/// `target-status [node] [--plan-path P] [--json]`: the report as padded
+/// `label: value` lines, or one JSON object (a duplicate label keeps its last
+/// value). It never reads stdin: an agent's shell holds stdin open, and a read
+/// there waits forever. Exit 2 is a usage error.
 pub fn run_status(args: &[String]) -> i32 {
-    if !args.is_empty() || std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        return run_status_argv(args);
-    }
-    let mut input = String::new();
-    use std::io::Read as _;
-    if std::io::stdin().read_to_string(&mut input).is_err() {
-        eprintln!("target-status: stdin read failed");
-        return 3;
-    }
-    // An empty or whitespace pipe is a bare argv call, not a payload: the
-    // front door execs this door with inherited stdin, so an agent shell's
-    // bare `fno do target status` arrives here with zero bytes. Parsing
-    // them read an EOF and refused the door every non-TTY caller shares;
-    // a real command_call payload always carries a JSON value.
-    let Some(payload) = transport_payload(&input) else {
-        return run_status_argv(args);
-    };
-    let req: serde_json::Value = match serde_json::from_str(payload) {
-        Ok(v) => v,
-        Err(error) => {
-            eprintln!("target-status: bad payload: {error}");
-            return 3;
-        }
-    };
-    let Some(root) = req.get("root").and_then(|v| v.as_str()).map(PathBuf::from) else {
-        eprintln!("target-status: payload has no root");
-        return 3;
-    };
-    let node = req
-        .get("node")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    let plan = req
-        .get("plan_path")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    let lines: Vec<(String, String)> = orient_lines(&root, node, plan)
-        .into_iter()
-        .map(|(label, value)| (label.to_string(), value))
-        .collect();
-    println!("{}", serde_json::json!({ "lines": lines }));
-    0
-}
-
-/// The deleted Python command's render, byte-shape for byte-shape: `--json`
-/// prints one pretty JSON object of the lines (a duplicate label collapses
-/// to its last value, the Python dict build), and text pads `label:` to the
-/// longest label plus one column, then the value.
-fn run_status_argv(args: &[String]) -> i32 {
     let mut positional: Vec<String> = Vec::new();
     let mut plan = None;
     let mut json = false;
@@ -1270,7 +1495,7 @@ fn run_status_argv(args: &[String]) -> i32 {
     }
     let node = positional.first().cloned();
     let root = crate::target_gates::resolve_repo_root();
-    let lines: Vec<(String, String)> = orient_lines(&root, node, plan)
+    let lines: Vec<(String, String)> = orient_lines(&root, None, node, plan)
         .into_iter()
         .map(|(label, value)| (label.to_string(), value))
         .collect();
@@ -1309,3 +1534,7 @@ mod boundary_flow_tests;
 #[cfg(test)]
 #[path = "worktree_line_tests.rs"]
 mod worktree_line_tests;
+
+#[cfg(test)]
+#[path = "owed_next_tests.rs"]
+mod owed_next_tests;

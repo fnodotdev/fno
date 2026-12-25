@@ -1082,6 +1082,11 @@
           },
           "title": "Artifacts",
           "type": "object"
+        },
+        "repeat_rules": {
+          "default": false,
+          "title": "Repeat Rules",
+          "type": "boolean"
         }
       },
       "title": "ContextBlock",
@@ -1397,6 +1402,18 @@
           "default": true,
           "title": "File Nodes",
           "type": "boolean"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent"
         }
       },
       "title": "FrictionRefusalFoldBlock",

@@ -74,6 +74,11 @@ impl Report {
             map.insert("daemon_drift".into(), daemon_drift_warning());
             map.insert("index_lock".into(), index_lock_warning());
             map.insert(
+                "unfinished_restart".into(),
+                json!(fno_agent::paths::AgentsHome::from_env_opt()
+                    .and_then(|home| fno_agent::restart_run::unfinished_restart(&home))),
+            );
+            map.insert(
                 "mux_server_stale".into(),
                 Value::Array(probes.or_empty_vec("mux_server_stale")),
             );
@@ -286,9 +291,7 @@ fn deployed_config_keys() -> Option<Vec<String>> {
 fn source_config_keys(source: Option<&Path>) -> Option<Vec<String>> {
     let source = source?;
     let output = bounded_output(
-        Command::new("git").args([
-            "-C",
-            &source.to_string_lossy(),
+        fno_proto::git::git_at(source).args([
             "show",
             "HEAD:./crates/fno/src/config/config_cli/model/fields.json",
         ]),
@@ -1260,12 +1263,7 @@ fn git_checkout_identity(path: &Path) -> Option<(PathBuf, PathBuf)> {
 
 fn git_common_dir(path: &Path) -> Option<String> {
     let out = bounded_output(
-        Command::new("git").args([
-            "-C",
-            &path.to_string_lossy(),
-            "rev-parse",
-            "--git-common-dir",
-        ]),
+        fno_proto::git::git_at(path).args(["rev-parse", "--git-common-dir"]),
         10,
     )
     .ok()?;

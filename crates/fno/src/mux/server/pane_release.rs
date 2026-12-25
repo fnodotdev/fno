@@ -40,10 +40,18 @@ impl Core {
         }
         // A `!` run reads its last screen before the entry goes.
         self.shell_run_settle(pid);
+        // Set below, from `entry`, for the `pane_watch` retirement at the end
+        // of this function - `entry` itself does not live that long.
+        let mut exit_detail = PaneExitDetail::Unknown;
         if let Some(entry) = self.panes.remove(&pid) {
             if kill {
                 let _ = entry.pty.is_child_alive();
             }
+            exit_detail = match entry.pty.exit_code() {
+                Some(0) => PaneExitDetail::Success,
+                Some(code) => PaneExitDetail::Failure(code),
+                None => PaneExitDetail::Unknown,
+            };
             if kill || entry.pty.is_reap_ready() {
                 super::dead_panes::remember(
                     pid,
@@ -104,8 +112,13 @@ impl Core {
         if let Some(tx) = self.pane_watch.remove(&pid) {
             // Last observable tick before the sender drops: a watcher that
             // reads it sees `exited`; one blocked in `changed()` sees the
-            // sender-dropped error and treats it identically.
-            tx.send_modify(|t| t.exited = true);
+            // sender-dropped error and treats it identically. `exit_detail`
+            // rides along so `run_wait` can tell success, failure, and an
+            // operator kill / lost keeper (both `Unknown`) apart.
+            tx.send_modify(|t| {
+                t.exited = true;
+                t.exit_detail = Some(exit_detail);
+            });
         }
     }
 }

@@ -1,6 +1,7 @@
 // Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
 #![allow(clippy::disallowed_methods)]
 use super::*;
+use std::path::PathBuf;
 use std::process::Command;
 
 fn run_git(dir: &Path, args: &[&str]) {
@@ -81,6 +82,30 @@ fn an_ahead_worktree_still_mismatches_and_a_missing_object_fails_closed() {
     let (temp, branch, pr_head) = fixture("ahead");
     with_hermetic_claims(|| {
         let repo = temp.path().join("repo");
+        // Git's own files name the same checkouts and commits as git does,
+        // for loose refs and for packed ones.
+        let listed = Command::new("git")
+            .args(["worktree", "list", "--porcelain"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        let listed = parse_worktree_list(&String::from_utf8_lossy(&listed.stdout));
+        let paths: Vec<PathBuf> = listed.iter().map(|e| PathBuf::from(&e.path)).collect();
+        assert_eq!(crate::pr_worktree::paths_from_files(&repo), Some(paths));
+        for pack in [false, true] {
+            if pack {
+                run_git(&repo, &["pack-refs", "--all"]);
+            }
+            for want in &listed {
+                let name = want.branch.as_deref().unwrap();
+                let full = format!("refs/heads/{name}");
+                assert_eq!(crate::pr_worktree::ref_from_files(&repo, &full), want.head);
+                let Ok(Some(found)) = local_checkout(&repo, name) else {
+                    panic!("{name} has a checkout");
+                };
+                assert_eq!((&found.path, &found.head), (&want.path, &want.head));
+            }
+        }
         // The worktree holds one commit the PR head lacks: still a mismatch.
         let reading = review_activity(repo.as_path(), &branch, &pr_head);
         assert_eq!(reading["blocker"], WORKTREE_HEAD_MISMATCH, "{}", reading);
