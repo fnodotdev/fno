@@ -767,6 +767,20 @@ fn log_end(run: &Run<'_>, rid: &str, state: &State, status: &str) {
     );
 }
 
+/// The end of a run whose questions stopped before the changes were approved.
+fn stopped<H: Host>(host: &mut H, run: &Run<'_>, rid: &str, state: &State) -> End {
+    if host.skip_asked() {
+        return skip_setup(host, run, rid, Way::Skipped);
+    }
+    if let Some(why) = host.unread() {
+        return unread(run, rid, state, why);
+    }
+    let report = unwritten(run, rid, "cancelled", Some(state));
+    write_report(&report);
+    log_end(run, rid, state, "cancelled");
+    End::Cancelled(report)
+}
+
 /// The quota offer's exchange, after a yes. It runs outside the pure flow:
 /// the redirect code is a credential and the screen walk never reads a
 /// secret. Answers whether the App was made, or `None` when nobody asked.
@@ -833,16 +847,7 @@ pub fn run<H: Host>(host: &mut H, run: &Run<'_>) -> End {
     let cancelled =
         offered == Some(Pick::Cancel) || walk(host, &mut state, &mut probes) == Next::Cancel;
     if cancelled {
-        if host.skip_asked() {
-            return skip_setup(host, run, &rid, Way::Skipped);
-        }
-        if let Some(why) = host.unread() {
-            return unread(run, &rid, &state, why);
-        }
-        let report = unwritten(run, &rid, "cancelled", Some(&state));
-        write_report(&report);
-        log_end(run, &rid, &state, "cancelled");
-        return End::Cancelled(report);
+        return stopped(host, run, &rid, &state);
     }
 
     let app = exchange_app(host, &mut state);
