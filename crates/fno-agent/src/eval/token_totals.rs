@@ -6,6 +6,11 @@
 //! file keeps its tokens by local day and model, so a later reader can split
 //! the total without reading the transcripts again. A transcript its harness
 //! has since deleted keeps its count: those tokens were still spent.
+//!
+//! A message counts once in each file that holds it. A resumed or forked
+//! session copies old messages into its own file, so those count again. On
+//! one machine that was 2.3% of the claude tokens. The store keeps no message
+//! ids to tell the copies apart.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, BufReader, Write};

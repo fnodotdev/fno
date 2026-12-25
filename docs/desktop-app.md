@@ -111,7 +111,7 @@ The Fleet page is one column. At the top are the figures fno counts: tokens on t
 
 Two bars split the tokens by harness and by model. A model with no room for its name goes into "others". Most tokens are cache reads, so the harness bar says what share came from the cache. "7 days", "30 days" and "All time" at the right of the page bar set the time the figures and the bars cover. The grid and the streak do not change with it. In a narrow window the bars go below the map.
 
-The token count covers every Claude and Codex transcript on this machine, and no other harness. The first count takes a while. Until it is whole, the page says how far it is and shows no token days and no bars. It reads only while HQ is on screen in an active window.
+The token count covers every Claude and Codex transcript on this machine, and no other harness. A resumed or forked session copies old messages into its own transcript, and a copied message counts in each file. On one machine that added about 2% to the Claude tokens. The first count takes a while. Until it is whole, the page says how far it is and shows no token days and no bars. It reads only while HQ is on screen in an active window.
 
 A ring to each live machine follows. The outer ring splits by what the agents do, the inner ring is memory in use, and the number is the agent count. A machine with no recent beat has no ring, only the time it was last seen. The map then shows every agent in one of three views: Projects, Machines or Subway. Color and fill carry an agent's state, and its shape names its machine. A ring marks a lead, and a small diamond marks an agent whose question waits on you. When names do not all fit, a line under the map counts the hidden ones, and pointing at a dot shows its name.
 
