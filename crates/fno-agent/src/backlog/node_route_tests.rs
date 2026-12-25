@@ -118,17 +118,12 @@ fn route_rows() {
 
 // The sessions join outranks everything; later sources corroborate.
 
-// The operator's wrong-retirement path: head names a done node, a
-// mid-transcript retask names an open one, and the tail goes quiet.
-// The full backward walk answers from the retask, so the witness
-// disagrees and holds instead of retiring on the head.
-
 // AC3-HP: a later source naming the SAME node corroborates.
 
 // AC1-HP: a strong dispatch record owns the verdict; a conflicting
 // transcript mention cannot veto it.
 
-// AC4-EDGE: two witnesses that disagree are not evidence.
+// AC4-EDGE: two STRONG-tier witnesses that disagree are not evidence.
 
 // AC1-HP: a session dispatched under several nodes carries one
 // sessions[] row per node, so a later strong source answering ANY of
@@ -199,3 +194,77 @@ fn verdict_rows() {
 
 // The cap is the valve for a transcript that names nothing: the walk
 // stops at the bound instead of reading the whole file.
+
+fn transcript_file(dir: &std::path::Path, lines: &[&str]) -> Vec<PathBuf> {
+    let path = dir.join("t.jsonl");
+    std::fs::write(&path, lines.join("\n")).expect("write transcript");
+    vec![path]
+}
+
+// AC-HP (x-b226): the launch prompt's node (TranscriptFirst) governs even
+// when a passing mention elsewhere (TranscriptLast) names a different one -
+// the mention corroborates on agreement and is dropped on disagreement,
+// never a veto.
+#[test]
+fn a_passing_mention_does_not_veto_the_launch_prompt() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = transcript_file(
+        &dir,
+        &[
+            r#"{"type":"user","message":{"content":"work on x-42bd please"}}"#,
+            r#"{"type":"assistant","message":{"content":"saw x-cf20 mentioned in passing"}}"#,
+        ],
+    );
+    let g = graph(&[("x-42bd", "done"), ("x-cf20", "ready")]);
+    let e = entry("codex-turnend-probe", None);
+    let route = resolve(&e, "sid-none", &g, Some(&paths));
+    assert_eq!(route.node.as_deref(), Some("x-42bd"));
+    assert_eq!(route.source, Some(NodeSource::TranscriptFirst));
+    assert_eq!(route.conflict, None);
+    assert_eq!(
+        route.work_state(&g.statuses),
+        WorkState::AllDone {
+            nodes: vec!["x-42bd".into()]
+        }
+    );
+}
+
+// AC-EDGE (x-b226): no launch-prompt node at all, only a passing mention
+// (TranscriptLast alone) - too weak to stand in on its own, so no node
+// resolves rather than reading open work on a session that never carried it.
+#[test]
+fn a_passing_mention_alone_resolves_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = transcript_file(
+        &dir,
+        &[
+            r#"{"type":"user","message":{"content":"smoke test, read-only"}}"#,
+            r#"{"type":"assistant","message":{"content":"checked x-2d51 in passing"}}"#,
+        ],
+    );
+    let g = graph(&[("x-2d51", "deferred")]);
+    let e = entry("codex-turnend-probe", None);
+    let route = resolve(&e, "sid-none", &g, Some(&paths));
+    assert_eq!(route.node, None);
+    assert_eq!(route.source, None);
+    assert_eq!(route.work_state(&g.statuses), WorkState::NoProvenance);
+}
+
+// AC-HP (x-b226): a later mention of the SAME node still corroborates.
+#[test]
+fn a_passing_mention_of_the_same_node_corroborates() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = transcript_file(
+        &dir,
+        &[
+            r#"{"type":"user","message":{"content":"work on x-42bd please"}}"#,
+            r#"{"type":"assistant","message":{"content":"finished x-42bd"}}"#,
+        ],
+    );
+    let g = graph(&[("x-42bd", "done")]);
+    let e = entry("codex-turnend-probe", None);
+    let route = resolve(&e, "sid-none", &g, Some(&paths));
+    assert_eq!(route.node.as_deref(), Some("x-42bd"));
+    assert_eq!(route.source, Some(NodeSource::TranscriptFirst));
+    assert_eq!(route.agreeing, vec![NodeSource::TranscriptLast]);
+}

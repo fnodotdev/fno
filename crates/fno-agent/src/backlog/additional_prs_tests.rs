@@ -9,6 +9,38 @@ fn a_stored_url_under_a_moved_repo_reads_at_its_new_home() {
     );
 }
 
+// AC-HP: a full repos/owner/repo path names its own resource, so a node
+// cwd this machine never had still gets a real directory to spawn into.
+#[test]
+fn a_full_path_reads_with_no_node_cwd() {
+    let missing = "/Users/bb16/code/fnodotdev/fno";
+    let got = gh_read_cwd("repos/o/r/pulls/333", missing).expect("a fallback cwd");
+    assert!(got.is_dir());
+    assert_ne!(got, std::path::Path::new(missing));
+}
+
+// AC-EDGE: a template path has no owner/repo of its own - only the node's
+// own cwd can fill it from a git remote - so a missing cwd stays unreadable.
+#[test]
+fn a_template_path_with_a_missing_cwd_stays_unreadable() {
+    let missing = "/Users/bb16/code/fnodotdev/fno";
+    assert_eq!(gh_read_cwd("repos/{owner}/{repo}/pulls/333", missing), None);
+}
+
+// A cwd this machine does have is used as-is, for either path shape.
+#[test]
+fn an_existing_cwd_is_used_as_is() {
+    let here = std::env::current_dir().expect("a cwd");
+    assert_eq!(
+        gh_read_cwd("repos/o/r/pulls/1", here.to_str().unwrap()),
+        Some(here.clone())
+    );
+    assert_eq!(
+        gh_read_cwd("repos/{owner}/{repo}/pulls/1", here.to_str().unwrap()),
+        Some(here)
+    );
+}
+
 fn node(id: &str, pr_url: &str, merge_status: Value) -> Value {
     json!({"id": id, "pr_url": pr_url, "merge_status": merge_status})
 }

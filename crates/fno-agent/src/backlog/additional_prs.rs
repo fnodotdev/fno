@@ -376,28 +376,46 @@ pub(crate) fn apply_stamps(entries: &mut [Value], stamps: &[PrStamp]) {
     }
 }
 
+/// The directory `gh api <path>` should run in. A path `rest_path_and_number`
+/// already filled with a concrete owner/repo names its resource on its own -
+/// `gh` consults no local git remote for it - so a `cwd` this machine never
+/// had (a node created on another Mac) only needs a real directory to spawn
+/// into, not the node's own one. A `{owner}`/`{repo}` template path has no
+/// such name of its own: it is the git remote in `cwd` that fills it in, so
+/// a missing `cwd` there stays unreadable.
+fn gh_read_cwd(path: &str, cwd: &str) -> Option<std::path::PathBuf> {
+    let cwd_path = std::path::Path::new(cwd);
+    if cwd_path.is_dir() {
+        return Some(cwd_path.to_path_buf());
+    }
+    if path.contains('{') {
+        return None;
+    }
+    Some(std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/")))
+}
+
 /// The state-shaped REST read behind the sweep's PR questions: `gh api
 /// <path>` in the given cwd. `None` unreadable - an unreadable answer never
 /// stamps and never retires. Bounded 30s; the caller caches per
 /// `(path, cwd)` for one pass, so steady state pays nothing.
 pub(crate) fn gh_pr_state(path: &str, cwd: &str) -> Option<PrState> {
+    let cwd_path = gh_read_cwd(path, cwd)?;
     // The sweep repeats these reads, so a door-eligible GET rides the ETag
     // door; a refusal degrades to the same None an unreadable answer
     // reads as. The plain spawn is the fallback for ineligible argv.
-    let cwd_path = std::path::Path::new(cwd);
     let argv = ["api".to_string(), path.to_string()];
     let spawn = |args: &[&str]| {
         crate::loopcheck::bounded_read(
             "gh".as_ref(),
             args,
-            cwd_path,
+            &cwd_path,
             "gc-sweep",
             std::time::Duration::from_secs(30),
         )
         .map(|out| (out.status.success(), out.stdout, String::new()))
         .map_err(|e| crate::loopcheck::bounded_read_diagnostic("gc-sweep", &e))
     };
-    let answer = crate::gh_etag::route(&argv, cwd_path, &spawn).unwrap_or_else(|| {
+    let answer = crate::gh_etag::route(&argv, &cwd_path, &spawn).unwrap_or_else(|| {
         spawn(&["api", path])
             .map(|(ok, out, err)| (ok, String::from_utf8_lossy(&out).into_owned(), err))
     });

@@ -12,10 +12,16 @@
 //! (the reverse join), `Registry` (the stored `node` field), and `Name` (the
 //! node id embedded in the row name) - followed by a weak tier of transcript
 //! mentions - `TranscriptFirst` (the first user message, which carries the
-//! dispatch brief) and `TranscriptLast`. The first source that answers owns
-//! the verdict; sources disagree only within their tier. A weak source never
-//! vetoes a strong record, and a wrong retirement must be impossible rather
-//! than merely rare.
+//! dispatch brief - the launch prompt itself) and `TranscriptLast`. The first
+//! source that answers owns the verdict; strong-tier sources disagree with
+//! each other. A weak source never vetoes a strong record, and within the
+//! weak tier `TranscriptLast` never vetoes `TranscriptFirst` either: a
+//! passing mention found anywhere in the transcript corroborates the launch
+//! prompt's node when it agrees, and is dropped, not contested, when it
+//! does not - a single stray mention must not hold a session past a launch
+//! prompt's own done verdict, or stand in alone for a launch prompt that
+//! named no node at all. A wrong retirement must be impossible rather than
+//! merely rare; a wrong *hold* must not be bought at that price.
 //!
 //! There is deliberately no mux-pane source: measured on the live registry,
 //! the transcript route already resolves every row a name cannot, and the
@@ -388,21 +394,22 @@ pub fn resolve(
         return route;
     }
 
-    // The weak tier: transcript mentions. Both witnesses still cross-check
-    // when no dispatch record answered.
-    let weak = [
-        (
-            NodeSource::TranscriptFirst,
-            transcript_first(transcripts, &ids),
-        ),
-        (
-            NodeSource::TranscriptLast,
-            transcript_last(transcripts, &ids),
-        ),
-    ];
-    for (source, answer) in weak {
-        if !merge(&mut route, source, answer) {
-            return route;
+    // The weak tier: transcript mentions. TranscriptFirst carries the
+    // dispatch brief - the launch prompt itself - so it alone may settle
+    // the route here (route.node is None on entry, so it can only set,
+    // never conflict). TranscriptLast is a passing mention found anywhere
+    // in the transcript: it corroborates when it names the same node, and
+    // is otherwise dropped rather than contested. Letting it stand alone,
+    // or veto TranscriptFirst on disagreement, is exactly how a session
+    // launched on a done node, or one launched on no node at all, read as
+    // held on a stray mention it never acted on.
+    if let Some(node) = transcript_first(transcripts, &ids) {
+        route.node = Some(node);
+        route.source = Some(NodeSource::TranscriptFirst);
+    }
+    if let (Some(last), Some(first)) = (transcript_last(transcripts, &ids), &route.node) {
+        if last == *first {
+            route.agreeing.push(NodeSource::TranscriptLast);
         }
     }
     route
