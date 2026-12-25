@@ -1887,22 +1887,21 @@ fn a_docs_pairs_blocked_by_in_another_repo_never_holds_this_repos_same_numbered_
     };
     assert_eq!(blocked_by_probe(tmp.path(), &facts), ProbeOutcome::Clear);
 
-    // Third: an unreadable OWN url (facts.url fails to resolve to a slug)
-    // must keep, not drop, a readable-url carrier that matches by number -
-    // the conservative side, since dropping it would silently clear a
-    // real blocker. "repo-b" carries this PR number and its own blocker,
-    // same as above; only `facts.url` changes to something unparseable.
-    let unreadable_own_url_facts = PrFacts {
-        number: 9001,
-        head_ref: "feature/x-9ab1".to_string(),
-        url: "not-a-url".to_string(),
-        body: Some("Fixes x-9ab1\n".to_string()),
-        ..open_facts()
-    };
-    assert!(matches!(
-        blocked_by_probe(tmp.path(), &unreadable_own_url_facts),
-        ProbeOutcome::Refused(_)
-    ));
+    // Third: the pure filter. An unreadable OWN url (`here: None`) must
+    // keep, not drop, every readable-url carrier that matches by number -
+    // the conservative side, since dropping one would silently clear a
+    // real blocker just because our own repo could not be determined.
+    let candidates = vec![
+        json!({"id": "x-9ab1", "pr_number": 9001, "pr_url": "https://github.com/o/repo-a/pull/9001"}),
+        json!({"id": "x-234d", "pr_number": 9001, "pr_url": "https://github.com/o/repo-b/pull/9001"}),
+    ];
+    let kept = carriers_in_repo(candidates, 9001, None, &BTreeMap::new(), None);
+    let kept_ids: Vec<&str> = kept.iter().filter_map(RowFacts::id_of).collect();
+    assert_eq!(
+        kept_ids,
+        vec!["x-9ab1", "x-234d"],
+        "an unreadable own url must keep every readable-url carrier as a candidate"
+    );
 
     // Fourth: a linked worktree carries no `.fno/config.toml` of its own.
     // `resolve_review_inputs` must climb to the main checkout (via
