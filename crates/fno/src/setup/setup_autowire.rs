@@ -270,7 +270,12 @@ fn skills_dir_fallback(dest: &Path, run: Run, preferred_failure: Option<String>)
     // plugin.json; git clone refuses to write into it. Clear it so a re-run
     // recovers.
     if dest.exists() {
-        let _ = std::fs::remove_dir_all(dest);
+        if let Err(e) = std::fs::remove_dir_all(dest) {
+            return Outcome::Failed(format!(
+                "could not clear the stale skills-dir clone at {}: {e}",
+                dest.display()
+            ));
+        }
     }
     match run(&[
         "git",
