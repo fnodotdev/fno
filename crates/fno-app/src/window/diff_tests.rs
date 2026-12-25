@@ -363,7 +363,8 @@ fn keeps_newlines_for_a_worker_that_is_not_focused(cx: &mut TestAppContext) {
     let back = proto::read_msg_sync::<_, ClientMsg>(&mut server).unwrap();
     assert_eq!(back, ClientMsg::Command(Command::FocusPane(1)));
     answer(&root, cx, &req, Ok(()));
-    next_write(&root, cx, &mut server);
+    let enter = next_write(&root, cx, &mut server);
+    answer(&root, cx, &enter, Ok(()));
 
     // The same words to a pane with no bracketed paste go as one line: a
     // newline there would submit early.
@@ -375,7 +376,6 @@ fn keeps_newlines_for_a_worker_that_is_not_focused(cx: &mut TestAppContext) {
     };
     apply(&root, cx, vec![Event::Layout(to_alpha)]);
     queue_one(cx);
-    cx.update(|_, cx| root.update(cx, |root, _| root.review.send = None));
     click(cx, "diff-send");
     let req = next_write(&root, cx, &mut server);
     let text = String::from_utf8(req.bytes).unwrap();
