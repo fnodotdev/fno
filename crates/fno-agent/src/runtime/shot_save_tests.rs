@@ -140,3 +140,24 @@ fn the_vault_anchor_is_the_nodes_checkout_not_job_tmp() {
     assert_eq!(vault_anchor(&job_tmp, None), job_tmp);
     let _ = std::fs::remove_dir_all(&t);
 }
+
+#[test]
+fn a_job_tmp_cwd_files_shots_under_the_nodes_project_or_refuses() {
+    let home = Path::new("/home/w");
+    let vroot = Path::new("/vault");
+    let job_tmp = home.join(".claude/jobs/3a6d/tmp");
+    assert_eq!(
+        pick_mux_dir(Some("fno"), Some(vroot), &job_tmp, Some(home)),
+        MuxDir::Project(vroot.join("internal/fno/mux")),
+        "the node's project names the folder, never the job dir's `.claude`"
+    );
+    assert_eq!(
+        pick_mux_dir(None, Some(vroot), &job_tmp, Some(home)),
+        MuxDir::HarnessFolder
+    );
+    assert_eq!(
+        pick_mux_dir(None, Some(vroot), Path::new("/code/fno"), Some(home)),
+        MuxDir::Anchor,
+        "a checkout with no project keeps naming the folder itself"
+    );
+}
