@@ -237,27 +237,22 @@ pub fn claude_wire(home: &Path, want: &str, run: Run) -> Outcome {
     // a transient failure. An old `claude` lacks the `plugin` subcommand
     // entirely; route straight to skills-dir, with nothing to retry or report.
     if run(&["claude", "plugin", "--help"]).is_ok() {
-        let preferred = retry_once(
-            &["claude", "plugin", "marketplace", "add", MARKETPLACE],
-            run,
-        )
-        .and_then(|()| retry_once(&["claude", "plugin", "install", "fno@fno"], run));
-        return match preferred {
-            Ok(()) => Outcome::Installed(String::new()),
-            Err(e) => skills_dir_fallback(&dest, run, Some(e)),
+        let add = &["claude", "plugin", "marketplace", "add", MARKETPLACE];
+        let install = &["claude", "plugin", "install", "fno@fno"];
+        let preferred_failure = retry_once(add, run).or_else(|| retry_once(install, run));
+        return match preferred_failure {
+            None => Outcome::Installed(String::new()),
+            Some(e) => skills_dir_fallback(&dest, run, Some(e)),
         };
     }
     skills_dir_fallback(&dest, run, None)
 }
 
-/// Run `argv` once more after a failure. The second attempt's `Err` is what
-/// callers see: it already carries the command and its exit detail, from
-/// `run`'s own error shape.
-fn retry_once(argv: &[&str], run: Run) -> Result<(), String> {
-    if run(argv).is_ok() {
-        return Ok(());
-    }
-    run(argv).map(|_| ())
+/// Run `argv`, retrying once on failure. `None` on success; the second
+/// attempt's error on failure, already carrying the command and its exit
+/// detail, from `run`'s own error shape.
+fn retry_once(argv: &[&str], run: Run) -> Option<String> {
+    run(argv).err().and_then(|_| run(argv).err())
 }
 
 /// The command a person runs once their network or the marketplace is
