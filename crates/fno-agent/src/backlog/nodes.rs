@@ -2019,8 +2019,9 @@ pub fn recompute_status(connection: &Connection) -> Result<(), StoreDbError> {
                     &kid_stamps,
                 )
         };
-        if let Some(status) = crate::graph_store::rolled_up_status(&child_statuses, holds) {
-            rows[pidx].status = status.into();
+        let rolled = crate::graph_store::rolled_up_status(&child_statuses, holds);
+        if let (Some(status), Some(row)) = (rolled, rows.get_mut(pidx)) {
+            row.status = status.into();
         }
     }
     // Only rows whose status or defect moved are written.

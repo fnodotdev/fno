@@ -2236,8 +2236,10 @@ pub(crate) fn recompute_statuses_within(
                 .insert("status".to_string(), Value::String("deferred".into()));
             continue;
         }
-        let child_statuses: Vec<&str> = children_by_parent[&pid]
-            .iter()
+        let child_statuses: Vec<&str> = children_by_parent
+            .get(&pid)
+            .into_iter()
+            .flatten()
             .filter_map(|ci| entries.get(*ci))
             .map(|c| {
                 RowFacts::of(c).map_or("", |kid| {
