@@ -271,17 +271,24 @@ impl Question {
     }
 }
 
-/// The diff between two commits of the repository at `cwd`, from the store.
-/// `None` where the local repository is the one to answer.
-pub fn diff_between(cwd: &Path, from: &str, to: &str) -> Option<Result<Vec<u8>, NotRead>> {
+/// The diff between two commits of the repository at `cwd` and the names of its
+/// files, from the store. `None` where the local repository is the one to
+/// answer.
+pub fn diff_between(
+    cwd: &Path,
+    from: &str,
+    to: &str,
+) -> Option<Result<(Vec<u8>, Vec<u8>), NotRead>> {
     let repo = crate::finalize::repo_identity_from_git_remote(cwd)?;
     if !is_github_repo(&repo) || crate::trust_store::is_bounded() {
         return None;
     }
-    let read = || -> Result<Vec<u8>, NotRead> {
+    let read = || -> Result<(Vec<u8>, Vec<u8>), NotRead> {
         let objects = object_folder(cwd)?;
         let root = crate::agents_config::state_dir(cwd).ok_or(NotRead::NoStateRoot)?;
-        Ok(ObjectStore::open(&root, "https://", None)?.diff_of(&objects, from, to)?)
+        let store = ObjectStore::open(&root, "https://", None)?;
+        let diff = store.diff_of(&objects, from, to)?;
+        Ok((diff, store.read(&["diff", "--name-only", from, to])?))
     };
     Some(read())
 }

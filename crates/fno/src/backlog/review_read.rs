@@ -438,11 +438,14 @@ pub(crate) fn serve(scope: &Scope) -> Result<Served, ScopeError> {
     let cwd = std::env::current_dir().map_err(|_| ScopeError::Git("the current folder"))?;
     // First, because in a partial clone this read fetches the files.
     let local = git_bytes(&["diff", &range]).ok_or(GIT)?;
-    let diff = match fno_agent::trust_coverage::diff_between(&cwd, &scope.base, &scope.head) {
+    let own = fno_agent::trust_coverage::diff_between(&cwd, &scope.base, &scope.head);
+    let (diff, names) = match own {
         Some(own) => own.map_err(ScopeError::Store)?,
-        None => local,
+        None => {
+            let names = git_bytes(&["diff", "--name-only", &range]).ok_or(GIT)?;
+            (local, names)
+        }
     };
-    let names = git_bytes(&["diff", "--name-only", &range]).ok_or(GIT)?;
     let names = String::from_utf8(names).map_err(|_| GIT)?;
     let sha = format!("{:x}", Sha256::digest(&diff));
     let files = names.lines().map(str::to_string).collect();
