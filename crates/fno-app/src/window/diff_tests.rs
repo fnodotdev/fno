@@ -296,6 +296,12 @@ fn keeps_the_draft_when_a_row_or_the_composer_is_clicked(cx: &mut TestAppContext
     cx.simulate_keystrokes("x");
     click(cx, "diff-no-0-0-0");
     assert_eq!(texts(&root, cx, NoteState::Draft), ["half", "onex"]);
+
+    // A fold closes the field in that file, so no key goes to it unseen.
+    cx.simulate_keystrokes("c t w o");
+    click(cx, "diff-fold-row-0");
+    assert_eq!(field(&root, cx), None);
+    assert_eq!(texts(&root, cx, NoteState::Draft), ["half", "onex", "two"]);
 }
 
 #[gpui::test]

@@ -282,7 +282,8 @@ fn drop_sent(root: &mut Root, id: &DiffId, cx: &mut Context<Root>) {
 }
 
 /// Open a session's working diff, at `file` when one is named, and read it
-/// off the UI thread. The diff already open keeps its place.
+/// off the UI thread. The same diff keeps its place, and one that comes back
+/// from another view is read again: the worker may have moved on.
 pub(super) fn open(
     root: &mut Root,
     key: SessionKey,
@@ -298,6 +299,9 @@ pub(super) fn open(
     if root.diff.as_ref().is_some_and(|v| v.id == id) {
         if let Some(v) = root.diff.as_mut() {
             v.back = back;
+        }
+        if root.main != MainView::Diff {
+            read(root, cx);
         }
     } else {
         leave(root, cx);
@@ -433,7 +437,15 @@ pub(super) fn act(root: &mut Root, act: DiffAct, cx: &mut Context<Root>) {
             read(root, cx);
         }
         DiffAct::Fold(file) => {
-            if let Some(path) = v.files().get(file).map(|f| f.path.clone()) {
+            let Some(path) = v.files().get(file).map(|f| f.path.clone()) else {
+                return;
+            };
+            // A field or a selection in a folded file would take keys unseen.
+            if v.composer.as_ref().is_some_and(|c| c.path == path) {
+                keep_draft(root, Leave::Away, cx);
+            }
+            if let Some(v) = root.diff.as_mut() {
+                v.sel = v.sel.filter(|s| s.file != file);
                 if !v.folded.remove(&path) {
                     v.folded.insert(path);
                 }
