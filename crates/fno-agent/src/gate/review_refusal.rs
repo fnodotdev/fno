@@ -10,6 +10,9 @@
 //! records a pass after it. The emitter lets that session pass only when it
 //! read the review diff again after the refusal, so the same call sent again
 //! lifts nothing.
+//!
+//! The log belongs to one machine. A refusal on another one reaches the merge
+//! door through the line it left on the PR, which can only add a hold.
 
 use crate::authorized_merge::{PrFacts, ProbeOutcome};
 use crate::event_store::{journal_text_checked, EventQuery};
@@ -27,6 +30,8 @@ pub enum Unread {
     Row,
     #[error("the user's decisions could not be read: {0}")]
     Decisions(String),
+    #[error("the PR comments could not be read: {0}")]
+    Comments(String),
 }
 
 /// One refusal that stands: the refused session and when.
@@ -283,25 +288,172 @@ pub fn pr_branch<E>(
 
 /// The merge door's probe. An unreadable log is unknown, never clear.
 pub(crate) fn probe(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
+    probe_with(
+        &crate::loopcheck::default_global_events_path(),
+        facts,
+        |slug| pr_comments(cwd, slug, facts.number),
+        crate::gh_login::current,
+        |subject| allowed_at(cwd, subject),
+    )
+}
+
+fn probe_with(
+    journal: &Path,
+    facts: &PrFacts,
+    comments: impl FnOnce(&str) -> Result<Vec<Comment>, Unread>,
+    login: impl FnOnce() -> Option<String>,
+    allowed: impl Fn(&str) -> Result<Option<i64>, Unread>,
+) -> ProbeOutcome {
     let Some(repo) = crate::merge_grant::qualified_repo_from_pr_url(&facts.url) else {
         return ProbeOutcome::Inconclusive(format!("{EVENT}: the PR URL named no repository"));
     };
     let repo = repo.to_lowercase();
-    let journal = crate::loopcheck::default_global_events_path();
-    match standing(&journal, cwd, &repo, &facts.head_ref, Some(&facts.head_sha)) {
-        Ok(refusals) if refusals.is_empty() => ProbeOutcome::Clear,
-        Ok(_) => ProbeOutcome::Refused(format!(
-            "{EVENT}: a permission check refused a review record on {}. The refused session can run fno do review read again, review and record. {}",
-            facts.head_ref,
-            user_lift(&repo, &facts.head_ref)
+    let branch = &facts.head_ref;
+    let unknown = |why: Unread| ProbeOutcome::Inconclusive(format!("{EVENT}: unknown, {why}"));
+    match standing_with(journal, &repo, branch, Some(&facts.head_sha), &allowed) {
+        Ok(refusals) if refusals.is_empty() => {}
+        Ok(_) => {
+            return ProbeOutcome::Refused(format!(
+                "{EVENT}: a permission check refused a review record on {branch}. The refused session can run fno do review read again, review and record. {}",
+                user_lift(&repo, branch)
+            ))
+        }
+        Err(why) => return unknown(why),
+    }
+    match held_by_line(journal, &repo, facts, comments, login, allowed) {
+        Ok(false) => ProbeOutcome::Clear,
+        Ok(true) => ProbeOutcome::Refused(format!(
+            "{EVENT}: a line on the PR says that a permission check refused a review record on {branch}, and this machine's log has no such refusal. Merge from the machine that refused it, or get the user's answer here. {}",
+            user_lift(&repo, branch)
         )),
-        Err(why) => ProbeOutcome::Inconclusive(format!("{EVENT}: unknown, {why}")),
+        Err(why) => unknown(why),
     }
 }
 
-/// The line a PR carries. It is public, so it names no session and quotes no
-/// reason.
-pub(crate) const PR_LINE: &str = "Review record refused: a permission check refused a review record for this branch. The merge waits until the refused session reviews the diff again, or a person allows the record.";
+/// Whether a refusal line on the PR holds the merge. A line that names a
+/// refusal of this machine's own log does not, because the log also knows
+/// whether that one still stands. The body needs no author check, because the
+/// door refuses an outside PR anyway. No text on the PR lifts a line, since
+/// every agent can write there.
+fn held_by_line(
+    journal: &Path,
+    repo: &str,
+    facts: &PrFacts,
+    comments: impl FnOnce(&str) -> Result<Vec<Comment>, Unread>,
+    login: impl FnOnce() -> Option<String>,
+    allowed: impl FnOnce(&str) -> Result<Option<i64>, Unread>,
+) -> Result<bool, Unread> {
+    let mut found = lines(facts.body.as_deref().unwrap_or_default());
+    if facts.comments != Some(0) {
+        let (_, slug) = repo.split_once('/').unwrap_or_default();
+        let mut posted = comments(slug)?;
+        posted.retain(|c| !c.lines().is_empty());
+        if !posted.is_empty() {
+            // Without our own login, every author's line counts.
+            let ours = login();
+            let ours = |c: &&Comment| {
+                let author = c.user.as_ref().map(|user| user.login.as_str());
+                ours.as_deref()
+                    .is_none_or(|me| author.is_some_and(|a| a.eq_ignore_ascii_case(me)))
+            };
+            found.extend(posted.iter().filter(ours).flat_map(Comment::lines));
+        }
+    }
+    if found.is_empty() {
+        return Ok(false);
+    }
+    let own: Vec<String> = rows(journal, EVENT, repo, &facts.head_ref)?
+        .into_iter()
+        .map(|(_, data)| mark(repo, &facts.head_ref, &data.session_id.unwrap_or_default()))
+        .collect();
+    found.retain(|line| !own.contains(&line.mark));
+    if found.is_empty() {
+        return Ok(false);
+    }
+    let allowed = allowed(&subject(repo, &facts.head_ref))?;
+    Ok(found
+        .iter()
+        .any(|line| allowed.is_none_or(|at| at <= line.at_ms)))
+}
+
+#[derive(Deserialize)]
+struct Comment {
+    body: Option<String>,
+    user: Option<Author>,
+}
+
+#[derive(Deserialize)]
+struct Author {
+    login: String,
+}
+
+impl Comment {
+    fn lines(&self) -> Vec<Line> {
+        lines(self.body.as_deref().unwrap_or_default())
+    }
+}
+
+/// Every comment of the PR, through the shared conditional read.
+fn pr_comments(cwd: &Path, slug: &str, number: u64) -> Result<Vec<Comment>, Unread> {
+    use crate::pr_status_facts::{GhProbe, RealGhProbe};
+    let path = format!("repos/{slug}/issues/{number}/comments?per_page=100");
+    let args = ["api", "--paginate", "--slurp", &path].map(str::to_string);
+    let (ok, stdout, stderr) = RealGhProbe.run_gh(cwd, &args).map_err(Unread::Comments)?;
+    if !ok {
+        return Err(Unread::Comments(stderr.trim().to_string()));
+    }
+    let pages: Vec<Vec<Comment>> =
+        serde_json::from_str(&stdout).map_err(|e| Unread::Comments(e.to_string()))?;
+    Ok(pages.into_iter().flatten().collect())
+}
+
+/// How the line on a PR starts. It is public, so it names no session, no
+/// machine and no reason. A line that is on a PR already must stay readable,
+/// so this text does not change.
+const PR_LINE: &str = "Review record refused: a permission check refused a review record for this branch. The merge waits until the refused session reviews the diff again, or a person allows the record.";
+
+/// A refusal line as read back from a PR.
+struct Line {
+    mark: String,
+    /// 0 when the line gives no time: then any answer of the user lifts it.
+    at_ms: i64,
+}
+
+/// Names one session's refusal on one branch without naming the session.
+fn mark(repo: &str, branch: &str, session: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("{repo}#{branch}#{session}"));
+    format!("{digest:x}")[..12].to_string()
+}
+
+impl Refusal {
+    /// The line this refusal leaves on its PR.
+    pub(crate) fn pr_line(&self, repo: &str, branch: &str) -> String {
+        let at = chrono::DateTime::from_timestamp_millis(self.at_ms).unwrap_or_default();
+        format!(
+            "{PR_LINE} (ref {} {})",
+            mark(repo, branch, &self.session),
+            at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        )
+    }
+}
+
+/// The refusal lines in a PR body or a comment. A quoted one does not start
+/// its line, so it is none.
+fn lines(text: &str) -> Vec<Line> {
+    text.lines()
+        .filter_map(|line| line.trim_end().strip_prefix(PR_LINE))
+        .map(|rest| {
+            let named = rest.trim().strip_prefix("(ref ");
+            let named = named.and_then(|r| r.strip_suffix(')')?.split_once(' '));
+            let (mark, at) = named.unwrap_or_default();
+            Line {
+                mark: mark.to_string(),
+                at_ms: ms(at).unwrap_or_default(),
+            }
+        })
+        .collect()
+}
 
 #[cfg(test)]
 #[path = "review_refusal_tests.rs"]

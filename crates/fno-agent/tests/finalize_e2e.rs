@@ -128,7 +128,7 @@ fn setup(session_id: &str) -> Env {
     let pr_info = cwd.join("pr-info.json");
     fs::write(
         &pr_info,
-        "{\"pr\": 358, \"url\": \"https://github.com/o/r/pull/358\", \"state\": \"OPEN\", \
+        "{\"pr\": 358, \"url\": \"https://github.com/o/r/pull/358\", \"state\": \"OPEN\", \"comments\": 0, \
          \"head_sha\": \"abc123def456abc123def456abc123def456abc1\"}",
     )
     .unwrap();

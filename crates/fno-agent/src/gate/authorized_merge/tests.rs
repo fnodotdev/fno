@@ -116,6 +116,7 @@ fn open_facts() -> PrFacts {
         body: Some("Backlog-Closure: x-aaaa\n".to_string()),
         state: "OPEN".to_string(),
         armed: false,
+        comments: Some(0),
     }
 }
 
@@ -176,6 +177,7 @@ fn review_posted_gate_covers_its_five_cases() {
             body: None,
             state: "OPEN".to_string(),
             armed: false,
+            comments: Some(0),
         };
         let gate = |outcome: ProbeOutcome| {
             crate::merge_gates::review_posted_gate(

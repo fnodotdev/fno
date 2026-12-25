@@ -1085,15 +1085,17 @@ fn contained_notices(
     out
 }
 
-/// The line for a branch whose review record was refused and not lifted.
-fn refused_record_line(cwd: &Path, branch: &str) -> Option<&'static str> {
-    let repo = crate::finalize::repo_identity_from_git_remote(cwd)?;
+/// The lines for a branch whose review record was refused and not lifted.
+fn refused_record_lines(cwd: &Path, branch: &str) -> Vec<String> {
+    let Some(repo) = crate::finalize::repo_identity_from_git_remote(cwd) else {
+        return Vec::new();
+    };
     let journal = crate::loopcheck::default_global_events_path();
     match crate::review_refusal::standing(&journal, cwd, &repo, branch, None) {
-        Ok(refusals) => (!refusals.is_empty()).then_some(crate::review_refusal::PR_LINE),
+        Ok(refusals) => refusals.iter().map(|r| r.pr_line(&repo, branch)).collect(),
         Err(why) => {
             eprintln!("pr-create: warning: refused review records are unknown: {why}");
-            None
+            Vec::new()
         }
     }
 }
@@ -1386,7 +1388,7 @@ fn run(a: &Args, gh: Gh) -> i32 {
                 return 0;
             }
             let epic = crate::epic_issue::body_ref_line(&a.cwd, &body);
-            let refused = refused_record_line(&a.cwd, &branch).map(str::to_string);
+            let refused = refused_record_lines(&a.cwd, &branch);
             for line in epic.into_iter().chain(refused) {
                 add_body_line(&a.body_file, &line);
             }
