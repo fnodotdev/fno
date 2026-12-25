@@ -107,7 +107,7 @@ pub(super) struct FleetArms {
     // verdict pattern), so the tick reads a mutex instead of config files.
     last_gc_sweep: Instant,
     retire_interval_next: Arc<crate::gc::RetireIntervalCell>,
-    // The roster-clear stage's own cadence (node x-e476): decoupled from
+    // The roster-clear stage's own cadence: decoupled from
     // `last_gc_sweep`'s gc-dominated self-throttle, so a finished session
     // leaves the claude agent list within minutes instead of waiting out
     // whatever interval the costly gc stage's own cost has driven it to.
@@ -343,7 +343,7 @@ impl FleetArms {
                 crate::gc::production_team_sweep,
             );
         }
-        // Roster-clear stage: its own short cadence (node x-e476), decoupled
+        // Roster-clear stage: its own short cadence, decoupled
         // from `retirement_sweep`'s gc-dominated self-throttle so a finished
         // session leaves the claude agent list within minutes even while
         // the gc stage's own interval is slowed toward its ceiling.

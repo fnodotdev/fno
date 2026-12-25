@@ -1390,7 +1390,7 @@ pub fn maybe_retirement_sweep(
         stages.push(("unowned", ms, launches));
         // The roster-clear stage moved to its own cadence (`maybe_roster_sweep`,
         // arm "roster_sweep"), decoupled from this arm's gc-dominated
-        // self-throttle: see node x-e476. roster_reap already defers to
+        // self-throttle. roster_reap already defers to
         // whatever the fno registry currently says (an owned row is the
         // registry sweep's business), so running it off this pass costs it
         // nothing - a row this pass retires this tick just reads gone on
@@ -1522,7 +1522,7 @@ pub fn maybe_retirement_sweep(
     });
 }
 
-/// The roster-clear stage's own cadence (node x-e476): a finished session
+/// The roster-clear stage's own cadence: a finished session
 /// used to wait behind `retirement_sweep`'s gc-dominated self-throttle,
 /// which climbs toward a 7200s ceiling (`gc` was 85 of 95 launches and 89%
 /// of the wall time in one measured pass, `arm_pass.rs`'s per-name cost_ns
@@ -2195,7 +2195,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir.path());
     }
 
-    // --- the roster-clear sweep arm (node x-e476: its own cadence,
+    // --- the roster-clear sweep arm (its own cadence,
     // decoupled from the gc-dominated retirement_sweep arm above) ---
 
     #[test]
