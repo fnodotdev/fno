@@ -3853,7 +3853,7 @@ event_types:
           description: "One object per held row: id, reason, detail, age_s (nullable), escalated."
 
   - name: retire_stage_cost
-    description: "One row per daemon retire tick naming the wall time and child-launch count each of the sweep's own stages (teams, zombie, gc, nudge, unowned, roster, builds, mux) spent, read off the same pass the cost governor charges: which stage actually pays for a stretched cadence, instead of one opaque total."
+    description: "One row per daemon retire or roster-sweep tick naming the wall time and child-launch count each of the sweep's own stages spent, read off the same pass the cost governor charges: which stage actually pays for a stretched cadence, instead of one opaque total. The retirement_sweep arm's tick names teams, zombie, gc, nudge, unowned, builds, mux; the independent roster_sweep arm's tick names its own single roster stage."
     # Same writer as retire_holds (loop_runtime.rs Journal::append), same
     # hardcoded envelope source "loop" for a tick the scheduler names
     # "daemon" in data.

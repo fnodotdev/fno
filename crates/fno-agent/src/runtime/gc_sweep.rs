@@ -999,6 +999,71 @@ pub(crate) fn gh_pr_is_open(pr: u64, cwd: &str) -> Option<bool> {
 /// bounded at 30s, so a serial pass over a dozen held rows ran for minutes.
 const PR_PREFETCH_WORKERS: usize = 16;
 
+/// The repo identity for a cwd, with no subprocess: every worktree of one
+/// clone shares the same `.git` common dir, so grouping PR-state keys by
+/// this - not the raw cwd, which almost every worktree already differs on
+/// (measured: 158 rows, 122 distinct cwds, one node progress note) - is
+/// what lets many worktrees of one repo share one batched read. A main
+/// checkout's `.git` is a directory; a linked worktree's is a file naming
+/// its own `gitdir`, under which a `commondir` file names the shared one,
+/// relative to it.
+fn repo_identity(cwd: &str) -> Option<PathBuf> {
+    let git_path = Path::new(cwd).join(".git");
+    let meta = std::fs::symlink_metadata(&git_path).ok()?;
+    let common = if meta.is_dir() {
+        git_path
+    } else {
+        let contents = std::fs::read_to_string(&git_path).ok()?;
+        let gitdir_line = contents.lines().find_map(|l| l.strip_prefix("gitdir:"))?;
+        let gitdir = Path::new(gitdir_line.trim());
+        let gitdir = if gitdir.is_absolute() {
+            gitdir.to_path_buf()
+        } else {
+            git_path.parent()?.join(gitdir)
+        };
+        match std::fs::read_to_string(gitdir.join("commondir")) {
+            Ok(rel) => gitdir.join(rel.trim()),
+            Err(_) => gitdir,
+        }
+    };
+    std::fs::canonicalize(&common).ok()
+}
+
+#[derive(serde::Deserialize)]
+struct OpenPullNumberRow {
+    number: u64,
+}
+
+/// Every currently open PR number in one repo, through the ETag door
+/// `gh_etag` documents for exactly this shape (an open-pulls listing,
+/// almost always one page) - never `gh pr list`, which spends a
+/// different, pricier GraphQL quota. The caller only trusts a positive
+/// hit here (the PR is open). A number absent from this set is NOT
+/// evidence the PR is closed: `owner/repo` is read off the cwd's own
+/// remote, and a PR filed against a different repo (a fork, a renamed
+/// remote) never appears here even while open. Reading absence as
+/// closed would retire a row whose session is still live. `None` on any
+/// read failure, so the caller falls back to the per-PR read for every
+/// key in that repo.
+fn open_pr_numbers_for_cwd(cwd: &str) -> Option<std::collections::HashSet<u64>> {
+    let pages = crate::pr_push::gh_api_pages_conditional(
+        "gh",
+        Path::new(cwd),
+        "repos/{owner}/{repo}/pulls?state=open&per_page=100",
+    )
+    .ok()?;
+    // Reuses the same page-to-rows flatten `pr-heal`'s own open-pulls read
+    // already relies on, so this never drifts from that tested shape.
+    let rows = crate::heal_sweep::pull_rows(&pages);
+    let mut numbers = std::collections::HashSet::with_capacity(rows.len());
+    for row in rows {
+        if let Ok(parsed) = serde_json::from_value::<OpenPullNumberRow>(row) {
+            numbers.insert(parsed.number);
+        }
+    }
+    Some(numbers)
+}
+
 /// The `(cwd, pr)` pairs the open-PR keep can ask about: the PR of every
 /// unmerged node a row's session drives, minus keys the graph read staged.
 fn prefetch_keys(graph: &GraphRead, rows: &[&state::RegistryEntry]) -> Vec<(String, u64)> {
@@ -1045,24 +1110,71 @@ fn prefetch_open_pr_reads(
     if keys.len() < 2 {
         return;
     }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let answers: std::sync::Mutex<Vec<((String, u64), Option<bool>)>> =
-        std::sync::Mutex::new(Vec::with_capacity(keys.len()));
-    std::thread::scope(|scope| {
-        for _ in 0..PR_PREFETCH_WORKERS.min(keys.len()) {
-            scope.spawn(crate::runtime::arm_pass::inherit_work(|| loop {
-                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some((cwd, pr)) = keys.get(i) else { break };
-                let answer = gh_pr_is_open(*pr, cwd);
-                if let Ok(mut out) = answers.lock() {
-                    out.push(((cwd.clone(), *pr), answer));
-                }
-            }));
+    // Batch first, by repo IDENTITY (the shared git common dir), not the
+    // raw cwd: almost every row in this fleet holds its own worktree, so
+    // a batch keyed by cwd groups almost nothing. A repo with two or more
+    // keys across any of its worktrees gets one open-pulls REST read
+    // instead of one `gh api` launch per PR. A repo whose identity could
+    // not be read, or whose batched read failed, falls through to the
+    // per-PR path below exactly as before.
+    let mut by_repo: std::collections::BTreeMap<PathBuf, Vec<(String, u64)>> =
+        std::collections::BTreeMap::new();
+    let mut remaining: Vec<(String, u64)> = Vec::new();
+    for (cwd, pr) in keys {
+        match repo_identity(&cwd) {
+            Some(identity) => by_repo.entry(identity).or_default().push((cwd, pr)),
+            None => remaining.push((cwd, pr)),
         }
-    });
-    if let Ok(done) = answers.into_inner() {
-        cache.borrow_mut().extend(done);
     }
+    let mut answers_all: Vec<((String, u64), Option<bool>)> = Vec::new();
+    for (_, group) in by_repo {
+        if group.len() < 2 {
+            remaining.extend(group);
+            continue;
+        }
+        let Some((representative, _)) = group.first() else {
+            remaining.extend(group);
+            continue;
+        };
+        let representative = representative.clone();
+        match open_pr_numbers_for_cwd(&representative) {
+            // The batch answers "open" only: a PR it does not list still
+            // takes the per-PR read below, never a batched "closed".
+            Some(open) => {
+                for (cwd, pr) in group {
+                    if open.contains(&pr) {
+                        answers_all.push(((cwd, pr), Some(true)));
+                    } else {
+                        remaining.push((cwd, pr));
+                    }
+                }
+            }
+            None => remaining.extend(group),
+        }
+    }
+    if !remaining.is_empty() {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let answers: std::sync::Mutex<Vec<((String, u64), Option<bool>)>> =
+            std::sync::Mutex::new(Vec::with_capacity(remaining.len()));
+        std::thread::scope(|scope| {
+            for _ in 0..PR_PREFETCH_WORKERS.min(remaining.len()) {
+                scope.spawn(crate::runtime::arm_pass::inherit_work(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((cwd, pr)) = remaining.get(i) else {
+                        break;
+                    };
+                    let answer = gh_pr_is_open(*pr, cwd);
+                    if let Ok(mut out) = answers.lock() {
+                        out.push(((cwd.clone(), *pr), answer));
+                    }
+                }));
+            }
+        });
+        if let Ok(done) = answers.into_inner() {
+            answers_all.extend(done);
+        }
+    }
+    cache.borrow_mut().extend(answers_all);
 }
 
 /// Every open do row sitting on a settled node. Every clause is a positive

@@ -1041,3 +1041,44 @@ fn a_foreign_checkout_read_carries_no_local_gates() {
         Some(&json!("not_asked"))
     );
 }
+
+/// A PR that no optional reviewer reviewed has no thread of theirs, so the
+/// GraphQL thread read never starts. One review by such a reviewer starts it.
+#[test]
+fn threads_are_read_only_when_an_optional_reviewer_reviewed() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _bin = crate::distress::fno_bin_env_test_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let threads = json!({"data": {"repository": {"pullRequest": {"reviewThreads": {
+        "pageInfo": {"hasNextPage": false, "endCursor": null},
+        "nodes": [{"isResolved": false, "isOutdated": false, "comments": {"nodes": [
+            {"author": {"login": "chatgpt-codex-connector"}}
+        ]}}],
+    }}}}});
+    let stub = crate::write_exec_stub(
+        dir.path(),
+        "fno",
+        &format!(
+            "#!/bin/sh\necho read >> {}/reads\necho '{threads}'\n",
+            dir.path().display()
+        ),
+    );
+    let _fno = crate::claims::EnvVarGuard::set("FNO_BIN", stub.to_str().unwrap());
+    let ask = |login: &str| {
+        let mut gh = FakeGh::from_fixture("green_settled");
+        gh.raw = json!({"review_pages": [[{"user": {"login": login}, "state": "COMMENTED"}]]});
+        reviews::optional_reviews(&gh, dir.path(), 9, "o/r")
+    };
+    let out = ask("a-person");
+    assert_eq!(out.pointer("/optional_reviews"), Some(&json!([])));
+    assert_eq!(out.pointer("/optional_reviews_unresolved"), Some(&json!(0)));
+    assert!(!dir.path().join("reads").exists(), "no thread to read");
+    let out = ask("chatgpt-codex-connector[bot]");
+    assert_eq!(out.pointer("/optional_reviews_unresolved"), Some(&json!(1)));
+    let reads = std::fs::read_to_string(dir.path().join("reads")).unwrap();
+    assert_eq!(reads.lines().count(), 1);
+}

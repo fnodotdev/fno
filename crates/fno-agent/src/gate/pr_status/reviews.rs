@@ -91,6 +91,15 @@ pub(crate) fn optional_reviews<P: GhProbe>(probe: &P, cwd: &Path, pr: u64, slug:
     let Some(reviews) = fetch_reviews(probe, cwd, slug, pr) else {
         return reviews_unknown();
     };
+    // A thread starts with a review comment, and GitHub lists the review that
+    // holds it. No review by an optional reviewer means no thread to count.
+    let reviewed = reviews.iter().any(|review| {
+        let login = review.pointer("/user/login").and_then(Value::as_str);
+        reviewer_matches(login.unwrap_or(""), &names)
+    });
+    if !reviewed {
+        return compose_reviews(&reviews, &names, &[]);
+    }
     let Some(threads) = fetch_threads(cwd, pr, slug) else {
         return reviews_unknown();
     };
@@ -921,17 +930,22 @@ pub(crate) fn payload_read(cwd: &Path, pr: u64, head: Option<&str>) -> Option<bo
         return Some(true);
     }
     for page in 1..=10 {
-        let mut cmd = std::process::Command::new("gh");
-        cmd.args([
-            "api",
-            &format!("repos/{slug}/pulls/{pr}/files?per_page=100&page={page}"),
-        ]);
-        cmd.current_dir(cwd);
-        let out = crate::gh_budget::output(cmd).ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        let rows = serde_json::from_str::<Value>(&String::from_utf8_lossy(&out.stdout)).ok()?;
+        let path = format!("repos/{slug}/pulls/{pr}/files?per_page=100&page={page}");
+        let args = ["api", path.as_str()];
+        let bound = std::time::Duration::from_secs(crate::bounded_cmd::NET_SECS);
+        let body = match crate::gate::gh_curl::get(cwd, &args, bound) {
+            Some((_, body, _)) => body,
+            None => {
+                let mut cmd = std::process::Command::new("gh");
+                cmd.args(args).current_dir(cwd);
+                let out = crate::gh_budget::output(cmd).ok()?;
+                if !out.status.success() {
+                    return None;
+                }
+                String::from_utf8_lossy(&out.stdout).into_owned()
+            }
+        };
+        let rows = serde_json::from_str::<Value>(&body).ok()?;
         let list = rows.as_array()?;
         let code = list
             .iter()
