@@ -1030,7 +1030,7 @@ fn repo_identity(cwd: &str) -> Option<PathBuf> {
 }
 
 #[derive(serde::Deserialize)]
-struct OpenPrRow {
+struct OpenPullNumberRow {
     number: u64,
 }
 
@@ -1054,7 +1054,7 @@ fn open_pr_numbers_for_cwd(cwd: &str) -> Option<std::collections::HashSet<u64>> 
     let rows = crate::heal_sweep::pull_rows(&pages);
     let mut numbers = std::collections::HashSet::with_capacity(rows.len());
     for row in rows {
-        if let Ok(parsed) = serde_json::from_value::<OpenPrRow>(row) {
+        if let Ok(parsed) = serde_json::from_value::<OpenPullNumberRow>(row) {
             numbers.insert(parsed.number);
         }
     }
