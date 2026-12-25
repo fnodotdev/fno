@@ -260,7 +260,7 @@ fn plugin_skill_dir(
             names.join(", ")
         )));
     }
-    let (key, installs) = matches[0];
+    let (key, installs) = *matches.first().expect("checked non-empty above");
     if installed.disabled.contains(key) {
         return Err(LeftOutReason::new(format!("plugin {plugin} is turned off")));
     }

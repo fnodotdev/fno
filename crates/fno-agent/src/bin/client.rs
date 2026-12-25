@@ -1597,6 +1597,53 @@ fn maybe_run_spawn(
 
 /// The client-side spawn, step by step. `Ok(None)` hands the spawn to the
 /// daemon RPC; `Err(code)` is a refusal's exit before any lane launched.
+fn harness_args_from_params(params: &Value) -> Vec<String> {
+    params
+        .get("harness_args")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_str())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Arms the sandbox for a sandboxed launch, then refuses a kit: it needs a
+/// host `--plugin-dir`, and the sandboxed launch passes no host path at all
+/// (claude_ask.rs's headless arm).
+fn sandbox_launch_or_refuse(
+    home: &AgentsHome,
+    cwd: &std::path::Path,
+    params: &Value,
+    gate_guard: &mut Option<fno_agent::spawn_guard::SpawnHold>,
+) -> Result<(), i32> {
+    if let Err((code, reason)) = fno_agent::sandbox_launch::arm(home, cwd) {
+        eprintln!("fno-agent spawn: [sandbox] refused: {reason}");
+        if let Some(g) = gate_guard.as_mut() {
+            g.release();
+        }
+        return Err(code);
+    }
+    if params
+        .pointer("/kit")
+        .and_then(Value::as_str)
+        .is_some_and(|k| !k.is_empty())
+    {
+        eprintln!(
+            "fno-agent spawn: [sandbox] refused: --kit needs a host --plugin-dir; \
+             no worker launched, node stays dispatchable."
+        );
+        if let Some(g) = gate_guard.as_mut() {
+            g.release();
+        }
+        return Err(2);
+    }
+    Ok(())
+}
+
 fn client_spawn(
     home: &AgentsHome,
     params: &Value,
@@ -1613,8 +1660,7 @@ fn client_spawn(
     let seed = spawn_seed(params, &lane)?;
     let provider = lane.provider;
 
-    // Validate the provider FIRST so an unknown provider is a client-side
-    // error (exit 2) for every substrate, never a fall-through to the daemon.
+    // Validate FIRST: an unknown provider is client-side (exit 2) for every substrate.
     if !KNOWN_PROVIDERS.contains(&provider) {
         eprintln!(
             "unknown provider {}; supported: {}",
@@ -1627,34 +1673,19 @@ fn client_spawn(
     // `--print` answers here; a sandbox block writes its settings file.
     let sandbox_settings =
         fno_agent::spawn_bare::pre_gate(params, provider, name, route.as_mut(), &seed.cwd)?;
-    // fno's computed writable-dir set, published by the Python spawn seam. A
-    // worker that cannot write ~/.fno takes no node claim, and the graph then
-    // reads that node free while it works. Read once here so every lane below
-    // carries it.
+    // fno's writable-dir set: a worker that cannot write ~/.fno takes no node
+    // claim, so the graph reads that node free while it works.
     let state_dirs = fno_agent::claude_ask::state_dirs_from_env();
-    let harness_args: Vec<String> = params
-        .get("harness_args")
-        .and_then(|v| v.as_array())
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|v| v.as_str())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    // Nobody is there to answer an AskUserQuestion prompt in a thread, bg or
-    // headless worker, so it is always denied, beside any tool the caller
-    // already named. Owned here (not None) so spawn_claude_flags can borrow
-    // it; a pane never reaches this function and keeps the tool.
+    let harness_args = harness_args_from_params(params);
+    // Nobody answers an AskUserQuestion in a thread, bg or headless worker,
+    // so it is always denied, beside any caller-named tool.
     let disallowed_tools = fno_agent::claude_ask::deny_ask_user_question(&harness_args);
     let route_env: Vec<(&str, &str)> = route
         .iter()
         .flat_map(|r| r.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .collect();
 
-    // The compose's model-pin basis, read before the gate guard consumes the
-    // timing: it rides into the claude lane's receipt and row write.
+    // Read before the gate guard consumes timing: rides the receipt and row write.
     let model_basis = spawn_timing
         .as_deref()
         .and_then(|t| t.model_basis())
@@ -1670,29 +1701,7 @@ fn client_spawn(
         spawn_timing,
     )?;
     if seed.sandboxed {
-        if let Err((code, reason)) = fno_agent::sandbox_launch::arm(home, &seed.cwd) {
-            eprintln!("fno-agent spawn: [sandbox] refused: {reason}");
-            if let Some(g) = gate_guard.as_mut() {
-                g.release();
-            }
-            return Err(code);
-        }
-        // A kit's second --plugin-dir names a host path; the sandboxed
-        // launch passes no host path at all (claude_ask.rs's headless arm).
-        if params
-            .pointer("/kit")
-            .and_then(Value::as_str)
-            .is_some_and(|k| !k.is_empty())
-        {
-            eprintln!(
-                "fno-agent spawn: [sandbox] refused: --kit needs a host --plugin-dir; \
-                 no worker launched, node stays dispatchable."
-            );
-            if let Some(g) = gate_guard.as_mut() {
-                g.release();
-            }
-            return Err(2);
-        }
+        sandbox_launch_or_refuse(home, &seed.cwd, params, &mut gate_guard)?;
     }
 
     let call = SpawnCall {

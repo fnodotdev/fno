@@ -59,7 +59,10 @@ fn a_recorded_version_wins_over_an_unrecorded_newer_sibling() {
 
     let resolved = resolve("t", plugin_root.path(), home.path()).expect("resolves");
     assert_eq!(resolved.loaded.len(), 1);
-    assert_eq!(resolved.loaded[0].dir, v210.join("skills").join("myskill"));
+    assert_eq!(
+        resolved.loaded.first().unwrap().dir,
+        v210.join("skills").join("myskill")
+    );
 }
 
 #[test]
@@ -117,7 +120,7 @@ fn a_home_skill_beats_an_agents_skill_of_the_same_id() {
 
     let resolved = resolve("t", plugin_root.path(), home.path()).expect("resolves");
     assert_eq!(
-        resolved.loaded[0].dir,
+        resolved.loaded.first().unwrap().dir,
         home.path().join(".claude").join("skills").join("dup")
     );
 }
@@ -180,7 +183,11 @@ fn a_plugin_level_hook_is_noted_but_does_not_block_the_skill() {
     let resolved = resolve("t", plugin_root.path(), home.path()).expect("resolves");
     assert_eq!(resolved.loaded.len(), 1);
     assert_eq!(resolved.plugin_notes.len(), 1);
-    assert!(resolved.plugin_notes[0].contains("hookplugin"));
+    assert!(resolved
+        .plugin_notes
+        .first()
+        .unwrap()
+        .contains("hookplugin"));
 }
 
 #[test]
