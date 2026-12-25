@@ -1877,6 +1877,19 @@ pub fn recompute_status(connection: &Connection) -> Result<(), StoreDbError> {
             .or_default()
             .push((started_at, holder));
     }
+    // Each node with a blocker that is not done, or that no row names.
+    let mut waiting_statement = connection.prepare(
+        "SELECT r.related_node_id
+             FROM (SELECT node_id, related_node_id FROM relations WHERE type = 'blocks'
+                   UNION ALL
+                   SELECT node_id, related_node_id FROM relations_unresolved
+                   WHERE type = 'blocks') r
+             LEFT JOIN nodes b ON b.id = r.node_id
+             WHERE b.completed_at IS NULL OR b.completed_at LIKE 'deferred:%'",
+    )?;
+    let waiting = waiting_statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<std::collections::HashSet<_>, _>>()?;
     // Driver pass, same precedence as the whole-graph derivation: completed,
     // superseded, deferred, PR, held. Otherwise the stored status keeps.
     // The ownership defect clears every pass and restamps only for a live
@@ -1895,6 +1908,9 @@ pub fn recompute_status(connection: &Connection) -> Result<(), StoreDbError> {
             "in_review".into()
         } else if row.locked || row.open_do {
             "in_progress".into()
+        } else if row.status == "blocked" && !waiting.contains(&row.id) {
+            // As in the whole-graph pass: the word ends with the last blocker.
+            "idea".into()
         } else {
             row.status.clone()
         };
@@ -1977,10 +1993,10 @@ pub fn recompute_status(connection: &Connection) -> Result<(), StoreDbError> {
         if rows[pidx].completed || rows[pidx].superseded || rows[pidx].deferred {
             continue;
         }
-        let child_statuses: Vec<String> = rows
+        let child_statuses: Vec<&str> = rows
             .iter()
             .filter(|row| row.parent.as_deref() == Some(pid.as_str()))
-            .map(|row| row.status.clone())
+            .map(|row| crate::graph_store::counted_status(&row.status, waiting.contains(&row.id)))
             .collect();
         // The same holds the whole-graph pass reads: own plan work (the
         // has_own_plan_work typed twin; any PR row is evidence, an
@@ -2003,15 +2019,9 @@ pub fn recompute_status(connection: &Connection) -> Result<(), StoreDbError> {
                     &kid_stamps,
                 )
         };
-        if !child_statuses.is_empty() && child_statuses.iter().all(|s| s == "done") {
-            if !holds {
-                rows[pidx].status = "done".into();
-            }
-        } else if child_statuses
-            .iter()
-            .any(|s| s == "in_review" || s == "in_progress")
-        {
-            rows[pidx].status = "in_progress".into();
+        let rolled = crate::graph_store::rolled_up_status(&child_statuses, holds);
+        if let (Some(status), Some(row)) = (rolled, rows.get_mut(pidx)) {
+            row.status = status.into();
         }
     }
     // Only rows whose status or defect moved are written.

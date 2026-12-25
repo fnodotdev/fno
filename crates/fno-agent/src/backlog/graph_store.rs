@@ -2065,6 +2065,7 @@ pub(crate) fn recompute_statuses_within(
                 .blocked_by()
                 .str_items()
                 .any(|blocker| !completed_ids.contains(blocker));
+        let word_expired = facts.status().as_str() == Some("blocked") && !holds_blocked;
         let rung = if !locked
             && !open_do
             && !completed
@@ -2153,6 +2154,10 @@ pub(crate) fn recompute_statuses_within(
                 "status".to_string(),
                 Value::String(rung_to_graph_status(derived).to_string()),
             );
+        } else if word_expired {
+            // No blocker of its own holds it. Its children can still make it
+            // read blocked below, and a reader takes a plan's rung over idea.
+            obj.insert("status".to_string(), Value::String("idea".into()));
         }
     }
 
@@ -2231,13 +2236,19 @@ pub(crate) fn recompute_statuses_within(
                 .insert("status".to_string(), Value::String("deferred".into()));
             continue;
         }
-        let child_statuses: Vec<Option<String>> = children_by_parent[&pid]
-            .iter()
+        let child_statuses: Vec<&str> = children_by_parent
+            .get(&pid)
+            .into_iter()
+            .flatten()
             .filter_map(|ci| entries.get(*ci))
             .map(|c| {
-                RowFacts::of(c)
-                    .and_then(|kid| kid.status().as_str())
-                    .map(str::to_string)
+                RowFacts::of(c).map_or("", |kid| {
+                    let waits = kid
+                        .blocked_by()
+                        .str_items()
+                        .any(|blocker| !completed_ids.contains(blocker));
+                    counted_status(kid.status().as_str().unwrap_or_default(), waits)
+                })
             })
             .collect();
         // A container carrying live work of its own is NOT done just because
@@ -2264,44 +2275,80 @@ pub(crate) fn recompute_statuses_within(
                 || has_own_plan_work(&entries[pidx])
                 || reopen_holds_epic(parent_reopened.as_deref(), &kid_stamps)
         };
-        if !child_statuses.is_empty() && child_statuses.iter().all(|s| s.as_deref() == Some("done"))
-        {
-            if !holds {
-                entries[pidx]
-                    .as_object_mut()
-                    .unwrap()
-                    .insert("status".to_string(), Value::String("done".into()));
-            }
-        } else if child_statuses
-            .iter()
-            .any(|s| matches!(s.as_deref(), Some("in_review") | Some("in_progress")))
-        {
+        if let Some(status) = rolled_up_status(&child_statuses, holds) {
             entries[pidx]
                 .as_object_mut()
                 .unwrap()
-                .insert("status".to_string(), Value::String("in_progress".into()));
-        } else if child_statuses.iter().any(|s| s.as_deref() == Some("ready")) {
-            entries[pidx]
-                .as_object_mut()
-                .unwrap()
-                .insert("status".to_string(), Value::String("ready".into()));
-        } else {
-            // "Open" = not terminal (done/superseded). A container with at
-            // least one open child, none of them building/in_review/ready,
-            // where every open child reads literally "blocked", rolls up to
-            // blocked. Falling through (no open children, or a mix that is
-            // neither all-blocked nor done/building/ready, e.g. idea/design)
-            // leaves the parent's own leaf-derived status untouched.
-            let open: Vec<&Option<String>> = child_statuses
-                .iter()
-                .filter(|s| !matches!(s.as_deref(), Some("done") | Some("superseded")))
-                .collect();
-            if !open.is_empty() && open.iter().all(|s| s.as_deref() == Some("blocked")) {
-                entries[pidx]
-                    .as_object_mut()
-                    .unwrap()
-                    .insert("status".to_string(), Value::String("blocked".into()));
-            }
+                .insert("status".to_string(), Value::String(status.into()));
+        }
+    }
+}
+
+/// The word a child counts as in its container's roll-up. A child that waits
+/// for an unfinished blocker keeps its own stored word, but nobody can start
+/// it, so it must not make its container read `ready`.
+pub(crate) fn counted_status(status: &str, waits: bool) -> &str {
+    if waits && matches!(status, "idea" | "design" | "ready") {
+        "blocked"
+    } else {
+        status
+    }
+}
+
+/// The status an open container takes from its children, or None when it keeps
+/// its own. `holds` says that it has unfinished work of its own, so finished
+/// children do not finish it. Both derivations ask here. When one of them knew
+/// fewer answers, each write moved the stored status back.
+pub(crate) fn rolled_up_status(children: &[&str], holds: bool) -> Option<&'static str> {
+    if children.is_empty() {
+        return None;
+    }
+    if children.iter().all(|s| *s == "done") {
+        return (!holds).then_some("done");
+    }
+    if children
+        .iter()
+        .any(|s| matches!(*s, "in_review" | "in_progress"))
+    {
+        return Some("in_progress");
+    }
+    if children.contains(&"ready") {
+        return Some("ready");
+    }
+    // A mix with an idea or a design child, or no open child at all, says
+    // nothing about the container.
+    let mut open = children
+        .iter()
+        .filter(|s| !matches!(**s, "done" | "superseded"))
+        .peekable();
+    (open.peek().is_some() && open.all(|s| *s == "blocked")).then_some("blocked")
+}
+
+/// Put the stored status back on each row that carries the read-time
+/// `blocked`. No writer sets that word: it is worked out from `blocked_by` on
+/// each read. Many writers plan on rows read for display, and saving the word
+/// moved the stored status each time another machine saw other blockers.
+fn restore_stored_status(stored: &[Value], rows: &mut [Value]) {
+    let stored = index_by_id(stored);
+    for row in rows {
+        let status = |row: &Value| {
+            RowFacts::of(row).and_then(|facts| facts.status().as_str().map(str::to_string))
+        };
+        let seen: &Value = row;
+        if status(seen).as_deref() != Some("blocked") {
+            continue;
+        }
+        let before = RowFacts::id_of(seen)
+            .and_then(|id| stored.get(id).copied())
+            .and_then(status);
+        let Some(before) = before else { continue };
+        // The overlay leaves these alone, so here the writer moved the row.
+        if before == "blocked" || OVERLAY_TERMINAL_STATUSES.contains(&before.as_str()) {
+            continue;
+        }
+        if let Some(object) = row.as_object_mut() {
+            object.insert("status".to_string(), Value::String(before));
+            object.insert("blocked_reason".to_string(), Value::Null);
         }
     }
 }
@@ -3143,6 +3190,10 @@ fn prepare_mutate(
         .len()
         .saturating_sub(raw.iter().filter(|e| e.is_object()).count());
     let mut entries = working_entries;
+    restore_stored_status(&raw, &mut entries);
+    if let Some(planned) = planned.as_mut() {
+        restore_stored_status(&raw, planned);
+    }
 
     // The presence invariant holds at the STORE boundary, not only at the
     // typed update path: the Python mutator runs client-side against plain
