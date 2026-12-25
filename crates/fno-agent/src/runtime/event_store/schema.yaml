@@ -1489,8 +1489,8 @@ event_types:
     consumers: [operator]
 
   - name: backlog_refused_flush
-    description: "A shared-backlog flush the primary refused. The take-back covers only the nodes the refusal named (the whole batch when the refusal names no node, as with a global table or a failed request): the primary's copy comes back for those nodes' rows, every other change in the batch re-queues for the next flush, and an INSERT the take-back covers keeps its local row. The refused statements are kept in the replica's backlog_refused table for inspection; the cap keeps the newest batch and trims older ones, announced on stderr and by backlog_refused_trimmed. The same facts are on stderr. Emitted after the take-back transaction commits, so the event never lands without the retention."
-    sources: [daemon]
+    description: "A shared-backlog flush the primary refused. The take-back covers only the nodes the refusal named (the whole batch when the refusal names no node, as with a global table or a failed request): the primary's copy comes back for those nodes' rows, every other change in the batch re-queues for the next flush, and an INSERT the take-back covers keeps its local row. The refused statements are kept in the replica's backlog_refused table for inspection; the cap keeps the newest ones by size and trims older ones, announced on stderr and by backlog_refused_trimmed. The same facts are on stderr. Emitted after the take-back transaction commits, so the event never lands without the retention."
+    sources: [daemon, backlog]
     data:
       required: [nodes, tables, batch, error]
       properties:
@@ -1509,8 +1509,8 @@ event_types:
     consumers: [operator]
 
   - name: backlog_refused_trimmed
-    sources: [daemon]
-    description: "The replica's backlog_refused dead-letter cap trimmed older batches. Nothing replayable is lost: a refused batch's statements are the take-back's already-reverted rows and the writes that were still valid re-queued, and no reader re-sends a refused batch. The cap keeps the newest batch. Emitted after the trim commits; stderr names the same ids."
+    sources: [daemon, backlog]
+    description: "The replica's backlog_refused dead-letter cap trimmed older batches. Nothing replayable is lost: a refused batch's statements are the take-back's already-reverted rows and the writes that were still valid re-queued, and no reader re-sends a refused batch. The cap keeps the newest batches up to a size. Emitted after the trim commits; stderr names the same ids."
     data:
       required: [dropped_ids, dropped_batches, kept]
       properties:
@@ -1522,7 +1522,7 @@ event_types:
           description: "The same rows as '<id> (<batch>)' strings."
         kept:
           type: integer
-          description: "Batches the cap keeps (the newest one)."
+          description: "Characters of refused statements the cap keeps. The newest batch always stays."
     consumers: [operator]
 
   - name: page_relief_done

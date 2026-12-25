@@ -682,3 +682,39 @@ fn the_stale_row_guard_text_names_the_row_instead_of_the_check() {
     assert!(message.contains("pull_requests"), "{message}");
     assert!(!message.contains(CAS_GUARD), "{message}");
 }
+
+/// The store refuses an event whose source its schema does not name, and the
+/// emitter's caller only prints that. So both refusal events are stored here
+/// the way a refused flush sends them.
+#[test]
+fn a_refusal_is_stored_as_an_event_and_the_last_batches_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let emitter = crate::events::EventEmitter::new(dir.path().join("events.jsonl"), "backlog");
+    let refused = refused_flush_data(&[], "batch", "refused");
+    emitter.emit("backlog_refused_flush", &refused).unwrap();
+    let trimmed = trimmed_data(&[(1, "batch".into())], vec!["1 (batch)".into()]);
+    emitter.emit("backlog_refused_trimmed", &trimmed).unwrap();
+
+    let primary = test_primary::start();
+    let (a, b) = (machine(), machine());
+    on(&primary, &a);
+    seed(&a.graph).unwrap();
+    add_node(&a, "x-1", "first");
+    flush(&a.graph).unwrap();
+    on(&primary, &b);
+    sync(&b.graph).unwrap();
+    for round in 0..2 {
+        on(&primary, &a);
+        retitle(&a, "x-1", &format!("a {round}"));
+        flush(&a.graph).unwrap();
+        on(&primary, &b);
+        retitle(&b, "x-1", &format!("b {round}"));
+        flush(&b.graph).unwrap_err();
+    }
+    let kept: i64 = replica(&b.graph)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM backlog_refused", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, 2);
+    route_to_primary(None);
+}
