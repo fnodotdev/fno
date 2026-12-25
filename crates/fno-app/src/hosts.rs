@@ -21,7 +21,9 @@ pub(super) struct HostsState {
     pub generation: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub pairing: bool,
     /// The paired hosts as last read; the step repaints without the file.
-    pub saved: Result<Vec<PairedHost>, String>,
+    pub saved: Vec<PairedHost>,
+    /// Why the last read of the saved hosts failed.
+    pub unread: Option<String>,
     /// The host whose removal waits for its confirm.
     pub removing: Option<String>,
 }
@@ -30,8 +32,13 @@ pub(super) fn removed_note(name: &str) -> String {
     format!("Removed {name} and its device key.")
 }
 
-fn saved_hosts() -> Result<Vec<PairedHost>, String> {
-    host_store().load().map_err(|e| e.to_string())
+impl HostsState {
+    fn read_saved(&mut self) {
+        match host_store().load() {
+            Ok(hosts) => (self.saved, self.unread) = (hosts, None),
+            Err(e) => (self.saved, self.unread) = (Vec::new(), Some(e.to_string())),
+        }
+    }
 }
 
 /// The join line a new machine runs: point its store at the fleet's
@@ -135,17 +142,15 @@ fn body(root: &Root, state: &HostsState, cx: &mut Context<Root>) -> Div {
             );
         })),
     );
-    match &state.saved {
-        Ok(hosts) => {
-            for host in hosts {
-                panel = panel.child(if state.removing.as_deref() == Some(host.name.as_str()) {
-                    remove_confirm(&host.name, &p, cx)
-                } else {
-                    paired_row(root, host, &p, cx)
-                });
-            }
-        }
-        Err(e) => panel = panel.child(ui::text(e.clone(), Role::Hint, &p)),
+    for host in &state.saved {
+        panel = panel.child(if state.removing.as_deref() == Some(host.name.as_str()) {
+            remove_confirm(&host.name, &p, cx)
+        } else {
+            paired_row(root, host, &p, cx)
+        });
+    }
+    if let Some(why) = &state.unread {
+        panel = panel.child(ui::text(why.clone(), Role::Hint, &p));
     }
     panel = panel.child(
         ui::role(div(), Role::Label, &p)
@@ -409,15 +414,18 @@ impl Root {
         self.goto = None;
         self.settings = None;
         self.close_hosts(cx);
-        self.hosts = Some(HostsState {
+        let mut state = HostsState {
             note: None,
             code: None,
             field: ui::LineField::new(4096),
             generation: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pairing: false,
-            saved: saved_hosts(),
+            saved: Vec::new(),
+            unread: None,
             removing: None,
-        });
+        };
+        state.read_saved();
+        self.hosts = Some(state);
         cx.notify();
     }
 
@@ -443,7 +451,7 @@ impl Root {
         }
         if let Some(state) = self.hosts.as_mut() {
             state.removing = None;
-            state.saved = saved_hosts();
+            state.read_saved();
             state.note = Some(match removed {
                 Ok(()) => removed_note(name),
                 Err(e) => e.to_string(),
@@ -603,7 +611,7 @@ impl Root {
                 state.code = None;
                 match result {
                     Ok(outcome) => {
-                        state.saved = saved_hosts();
+                        state.read_saved();
                         if let Some(reason) = outcome.refusal {
                             state.note = Some(format!("{} is paired. {reason}", outcome.host.name));
                             cx.notify();

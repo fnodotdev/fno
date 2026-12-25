@@ -1114,13 +1114,14 @@ impl crate::window::Root {
                             paired_at: 0,
                         };
                         if let Some(state) = self.hosts.as_mut() {
-                            state.saved = Ok(vec![sample("demo-host"), sample("studio-mac")]);
+                            state.saved = vec![sample("demo-host"), sample("studio-mac")];
+                            state.unread = None;
                             match ui {
                                 crate::UiShot::RemoteRemove => {
                                     state.removing = Some("studio-mac".into());
                                 }
                                 crate::UiShot::RemoteRemoved => {
-                                    state.saved = Ok(vec![sample("demo-host")]);
+                                    state.saved = vec![sample("demo-host")];
                                     state.note = Some(crate::hosts::removed_note("studio-mac"));
                                 }
                                 crate::UiShot::RemoteCode => {
