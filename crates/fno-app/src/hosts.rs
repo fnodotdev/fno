@@ -226,7 +226,7 @@ fn remove_confirm(name: &str, p: &Palette, cx: &mut Context<Root>) -> Div {
         .py_2()
         .child(ui::role(div(), Role::Name, p).child(format!("Remove {name}?")))
         .child(ui::role(div(), Role::Hint, p).child(format!(
-            "This Mac deletes its device key. {name} still lists this device: run fno config remote revoke there."
+            "This Mac deletes its device key. {name} still lists this device until you run fno config remote revoke <id> there."
         )))
         .child(
             div()
