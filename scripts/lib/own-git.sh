@@ -119,29 +119,50 @@ _own_git_real() {
 
 # The git directory of the folder $1 and the one that it shares with its
 # worktrees, in dirs. Exits non-zero when $1 is not the top of a repository and
-# not a git directory itself.
+# not a git directory itself. As GitDirs in git/inner.rs, one that does not read
+# right counts too.
 _own_git_dirs() {
     local dir="$1/.git"
     if [[ -f "$dir" ]]; then
-        _own_git_path_in "$dir"
-        dir="${REPLY#gitdir: }"
-        [[ "$dir" == /* ]] || dir="$1/$dir"
-        [[ "$REPLY" == "gitdir: "* ]] || dir="$1"
+        if [[ -r "$dir" ]]; then _own_git_path_in "$dir"; else REPLY=""; fi
+        if [[ "$REPLY" == "gitdir: "* ]]; then
+            dir="${REPLY#gitdir: }"
+            [[ "$dir" == /* ]] || dir="$1/$dir"
+        fi
+        _own_git_dirs_from "$dir" || _own_git_dirs_set "$dir" "$dir"
+        return 0
     fi
     _own_git_dirs_from "$dir" || _own_git_dirs_from "$1"
 }
 
 _own_git_dirs_from() {
-    local dir="$1" shared="$1"
-    dirs=()
-    if [[ -f "$dir/commondir" ]]; then
+    local dir="$1" shared="$1" unread=""
+    [[ -d "$dir" ]] || return 1
+    if [[ ! -x "$dir" ]]; then
+        unread=1
+    elif [[ -f "$dir/commondir" && ! -r "$dir/commondir" ]]; then
+        unread=1
+    elif [[ -f "$dir/commondir" ]]; then
         _own_git_path_in "$dir/commondir"
         shared="$REPLY"
         [[ "$shared" == /* ]] || shared="$dir/$shared"
     fi
-    [[ -e "$dir/HEAD" || -L "$dir/HEAD" ]] || return 1
-    [[ -e "$shared/refs" || -L "$shared/refs" ]] || return 1
-    for dir in "$dir" "$shared"; do
+    if [[ -z "$unread" ]]; then
+        if [[ ! -e "$dir/HEAD" && ! -L "$dir/HEAD" ]]; then
+            # A project can have a folder with one of these two names.
+            [[ -e "$dir/config" && ! -d "$dir/config" ]] \
+                || [[ -L "$dir/config" && ! -d "$dir/config" ]] \
+                || [[ -e "$dir/commondir" && ! -d "$dir/commondir" ]] || return 1
+        fi
+        [[ -e "$shared/refs" || -L "$shared/refs" || (-d "$shared" && ! -x "$shared") ]] || return 1
+    fi
+    _own_git_dirs_set "$dir" "$shared"
+}
+
+_own_git_dirs_set() {
+    local dir
+    dirs=()
+    for dir in "$1" "$2"; do
         if _own_git_real "$dir"; then dir="$REPLY"; fi
         dirs+=("$dir")
     done
@@ -168,26 +189,38 @@ _own_git_is_part() {
 # Whether the repository that $1 is in lies in the tree of another one and is
 # not part of it, as is_inner in git/inner.rs.
 _own_git_is_inner() {
-    local REPLY home="" place dirs=() own=() places=()
+    local REPLY home="" named="$1" real
     if _own_git_real "${HOME:-/}"; then home="$REPLY"; fi
     _own_git_real "$1" || return 1
-    places=("$REPLY")
-    place="$REPLY"
-    while [[ -n "$place" && "$place" != "$home" ]]; do
-        if _own_git_dirs "$place"; then
+    real="$REPLY"
+    if [[ "$named" != /* ]]; then
+        _own_git_real . || return 1
+        named="$REPLY/$named"
+    fi
+    if ! _own_git_is_ordinary "$real"; then return 0; fi
+    [[ "$named" != "$real" ]] || return 1
+    ! _own_git_is_ordinary "$named"
+}
+
+# Whether each repository on the way up from $1 is part of the ones around it.
+_own_git_is_ordinary() {
+    local start="$1" place dirs=() own=()
+    while _own_git_is_below_home "$start"; do
+        if _own_git_dirs "$start"; then
             own=("${dirs[@]}")
-            break
+            for place in "$start" "${own[@]}"; do
+                while _own_git_is_below_home "$place"; do
+                    if _own_git_dirs "$place" && ! _own_git_is_part; then return 1; fi
+                    place="${place%/*}"
+                done
+            done
         fi
-        place="${place%/*}"
+        start="${start%/*}"
     done
-    ((${#own[@]})) || return 1
-    for place in "${places[@]}" "${own[@]}"; do
-        while [[ -n "$place" && "$place" != "$home" ]]; do
-            if _own_git_dirs "$place" && ! _own_git_is_part; then return 0; fi
-            place="${place%/*}"
-        done
-    done
-    return 1
+}
+
+_own_git_is_below_home() {
+    [[ -n "$1" && "$1" != "$home" && ! "$1" -ef "$home" ]]
 }
 
 # For the git() that calls this: what git gets in the repository at $1 beside
