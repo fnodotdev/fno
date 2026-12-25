@@ -246,37 +246,17 @@ fn transcript_first(paths: Option<&[PathBuf]>, ids: &HashSet<String>) -> Option<
     None
 }
 
-/// True when this line is a turn a person or a peer actually sent - typed
-/// text or delivered mail - riding the harness's own "user" role. A tool
-/// result and a loaded skill body ride that same role, so the role alone
-/// never answers: every content block must read as plain text, and a bare
-/// string content counts whole. An assistant line is excluded by the role
-/// check alone.
-fn is_real_user_turn(value: &serde_json::Value) -> bool {
-    if value.get("type").and_then(serde_json::Value::as_str) != Some("user") {
-        return false;
-    }
-    let Some(content) = value.get("message").and_then(|m| m.get("content")) else {
-        return false;
-    };
-    match content {
-        serde_json::Value::String(_) => true,
-        serde_json::Value::Array(items) if !items.is_empty() => items.iter().all(|item| {
-            item.get("type").and_then(serde_json::Value::as_str) != Some("tool_result")
-        }),
-        _ => false,
-    }
-}
-
 /// The last node-naming REAL user turn, wherever it sits, is the second
 /// witness. A mid-transcript retask (head names a done node, a real user
 /// turn in the middle names an open one, tail goes quiet) must answer from
 /// the retask, not the head, so this walks backward from EOF and stops at
-/// the first naming turn that passes [`is_real_user_turn`]. A tool result
-/// or a loaded skill body can carry any node id in its own text; neither is
-/// a turn anyone sent, and skipping past them is the whole point of the
-/// filter. The 8 MiB cap is the valve for a transcript that names nothing,
-/// not a window over the evidence.
+/// the first such turn. `transcript_turns::turn_text` is the one place
+/// that already tells a real turn from a tool result, a loaded skill body
+/// (harness framing text starting with `<`), or an assistant line; this
+/// scans its returned text, not the raw JSON, so a node-id-shaped field
+/// elsewhere on the line (a session id, say) never answers in its place.
+/// The 8 MiB cap is the valve for a transcript that names nothing, not a
+/// window over the evidence.
 fn transcript_last(paths: Option<&[PathBuf]>, ids: &HashSet<String>) -> Option<String> {
     let path = newest(paths?)?;
     let mut answer = None;
@@ -287,10 +267,10 @@ fn transcript_last(paths: Option<&[PathBuf]>, ids: &HashSet<String>) -> Option<S
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
             return false;
         };
-        if !is_real_user_turn(&value) {
+        let Some(text) = crate::transcript_turns::turn_text(&value) else {
             return false;
-        }
-        match first_node_token(line, ids) {
+        };
+        match first_node_token(&text, ids) {
             Some(node) => {
                 answer = Some(node);
                 true
@@ -436,7 +416,7 @@ pub fn resolve(
         route.node = Some(node);
         route.source = Some(NodeSource::TranscriptFirst);
     }
-    // TranscriptLast reads only a real user turn (see is_real_user_turn):
+    // TranscriptLast reads only a real user turn (see transcript_last):
     // a tool result or a loaded skill body never retasks a session, and
     // neither does assistant text. With no launch node, the newest such
     // turn's node is real information and stands in by itself. With one,
