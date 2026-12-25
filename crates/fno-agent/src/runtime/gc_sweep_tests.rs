@@ -489,9 +489,10 @@ fn state_reap_has_failures_reads_the_claim_tmp_family() {
 /// Two linked worktrees of one repo share the same `.git` common dir, so
 /// `repo_identity` reads the same value for both - the whole point of
 /// keying the open-PR batch by this instead of by the raw cwd, which a
-/// worktree fleet almost never shares.
+/// worktree fleet almost never shares. Two unrelated repos never collide:
+/// each resolves to its own `.git`.
 #[test]
-fn repo_identity_matches_across_two_worktrees_of_one_repo() {
+fn repo_identity_matches_across_worktrees_and_differs_across_repos() {
     let tmp = tempfile::tempdir().unwrap();
     let main_git = tmp.path().join("main").join(".git");
     std::fs::create_dir_all(&main_git).unwrap();
@@ -512,17 +513,9 @@ fn repo_identity_matches_across_two_worktrees_of_one_repo() {
     let wt_identity = repo_identity(wt_root.to_str().unwrap());
     assert!(main_identity.is_some());
     assert_eq!(main_identity, wt_identity);
-}
 
-/// Two unrelated repos never collide: each resolves to its own `.git`.
-#[test]
-fn repo_identity_differs_across_two_unrelated_repos() {
-    let tmp = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(tmp.path().join("repo-a").join(".git")).unwrap();
     std::fs::create_dir_all(tmp.path().join("repo-b").join(".git")).unwrap();
-    let a = repo_identity(tmp.path().join("repo-a").to_str().unwrap());
-    let b = repo_identity(tmp.path().join("repo-b").to_str().unwrap());
-    assert!(a.is_some());
-    assert!(b.is_some());
-    assert_ne!(a, b);
+    let other_identity = repo_identity(tmp.path().join("repo-b").to_str().unwrap());
+    assert!(other_identity.is_some());
+    assert_ne!(main_identity, other_identity);
 }
