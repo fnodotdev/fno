@@ -675,6 +675,13 @@ jobs:
           bash scripts/ci/check-control-sock-writers.sh --self-test
           bash scripts/ci/check-control-sock-writers.sh
 
+      - name: one constructor for git
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          bash scripts/ci/check-git-constructor.sh --self-test
+          bash scripts/ci/check-git-constructor.sh
+
       - name: dispatch-observability test journals stay hermetic
         if: ${{ !cancelled() }}
         timeout-minutes: 5
@@ -897,6 +904,13 @@ jobs:
           PR_BASE_REF: ${{ github.base_ref || 'main' }}
           SKILL_EVALS_BASE_SHA: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: bash scripts/ci/check-skill-has-evals.sh
+
+      # The runner of the skill cases refuses a paid lane. The stub run proves
+      # each refusal and starts no worker.
+      - name: Skill cases run only on our own network (self-test)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash scripts/ops/run-skill-cases.sh --self-test
 
       # The growth-studio pack declares its scenarios in plugin.yaml, and pack
       # verification only checks that each command is runnable - it never

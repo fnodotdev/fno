@@ -472,14 +472,8 @@ fn pr_acquire_records_resolved_head() {
 
 // ── the stdin JSON door (no argv) ────────────────────────────────────────────
 
-#[test]
-fn stdin_door_acquires_and_answers_registered() {
-    let fx = fixture("repo");
-    let head = repo_head(&fx.repo);
-    let payload = format!(
-        r#"{{"action":"acquire","branch":"feat/a","head":"{head}","holder":"review-session:s1","verb":"/fno:review","cwd":"REPO"}}"#
-    );
-    let payload = payload.replace("REPO", &fx.repo.to_string_lossy());
+/// One payload through the stdin door of the built binary, and its answer.
+fn door(fx: &Fixture, payload: serde_json::Value) -> serde_json::Value {
     let mut cmd = Command::new(fx.bin_path());
     cmd.args(["claim", "review-hold"]);
     cmd.current_dir(&fx.repo);
@@ -511,17 +505,59 @@ fn stdin_door_acquires_and_answers_registered() {
             .stdin
             .take()
             .unwrap()
-            .write_all(payload.as_bytes())
+            .write_all(payload.to_string().as_bytes())
             .unwrap();
     }
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(0));
-    let answer: serde_json::Value =
-        serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).unwrap();
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn stdin_door_acquires_and_answers_registered() {
+    let fx = fixture("repo");
+    let answer = door(
+        &fx,
+        serde_json::json!({
+            "action": "acquire", "branch": "feat/a", "head": repo_head(&fx.repo),
+            "holder": "review-session:s1", "verb": "/fno:review", "cwd": fx.repo,
+        }),
+    );
     assert_eq!(answer["registered"], true);
     assert_eq!(answer["branch"], "feat/a");
     // The hold actually took.
     let (rc, out_line, _err) = run(&fx, &["metadata", "--branch", "feat/a"], &[]);
     assert_eq!(rc, 0);
     assert!(out_line.contains("review-session:s1"));
+}
+
+/// `fno do review read --resolve` reads these three fields to name the next
+/// step. The question alone must leave no hold behind.
+#[test]
+fn stdin_door_budget_answers_the_cap_and_takes_no_hold() {
+    let fx = fixture("repo");
+    let other = "1111111111111111111111111111111111111111";
+    seed_chain(&fx, [other, "2222222222222222222222222222222222222222"], 0);
+    let hold = || run(&fx, &["metadata", "--branch", "feat/a"], &[]);
+    let before = hold();
+    // Used, the cap, and whether a new round is refused.
+    let ask = |flags: &[&str]| {
+        let answer = door(
+            &fx,
+            serde_json::json!({
+                "action": "budget", "branch": "feat/a", "head": repo_head(&fx.repo),
+                "flags": flags, "cwd": fx.repo,
+            }),
+        );
+        let number = |key| answer.get(key).and_then(|v| v.as_i64());
+        let refusal = answer.get("refusal").and_then(|v| v.as_str());
+        (
+            number("rounds_used"),
+            number("max_rounds"),
+            refusal.map(|why| !why.is_empty()),
+        )
+    };
+    assert_eq!(ask(&[]), (Some(2), Some(2), Some(true)));
+    assert_eq!(ask(&["--verify-fixes"]), (Some(2), Some(2), Some(false)));
+    assert_eq!(hold(), before);
 }

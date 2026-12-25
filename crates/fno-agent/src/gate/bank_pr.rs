@@ -7,6 +7,7 @@
 
 #[allow(unused_imports)]
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
+use crate::paths_cli::job_worktrees;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -60,7 +61,7 @@ pub fn open_with(
     if let Ok(Some(url)) = existing_pr(root, branch) {
         return Ok(url);
     }
-    let tree = std::env::temp_dir().join(format!("fno-bank-pr-{}", branch.replace('/', "-")));
+    let tree = job_worktrees(root).join(format!("fno-bank-pr-{}", branch.replace('/', "-")));
     let tree_s = tree.to_string_lossy().into_owned();
     let _ = run(root, "git", &["worktree", "remove", "--force", &tree_s]);
     run(root, "git", &["fetch", "origin", "main"])?;
@@ -150,8 +151,8 @@ pub fn ship(
     edits: &[(PathBuf, Vec<u8>)],
 ) -> Result<String, BankPrError> {
     if let Some(url) = existing_pr(root, branch)? {
-        let tree =
-            std::env::temp_dir().join(format!("fno-bank-pr-push-{}", branch.replace('/', "-")));
+        let name = format!("fno-bank-pr-push-{}", branch.replace('/', "-"));
+        let tree = job_worktrees(root).join(name);
         let tree_s = tree.to_string_lossy().into_owned();
         let _ = run(root, "git", &["worktree", "remove", "--force", &tree_s]);
         run(root, "git", &["fetch", "origin", branch])?;
@@ -189,7 +190,7 @@ pub fn ship(
         append_body_ids(root, branch, edits)?;
         return Ok(url);
     }
-    let tree = std::env::temp_dir().join(format!("fno-bank-pr-{}", branch.replace('/', "-")));
+    let tree = job_worktrees(root).join(format!("fno-bank-pr-{}", branch.replace('/', "-")));
     let tree_s = tree.to_string_lossy().into_owned();
     let _ = run(root, "git", &["worktree", "remove", "--force", &tree_s]);
     run(root, "git", &["fetch", "origin", "main"])?;
@@ -287,6 +288,10 @@ mod tests {
             &["remote", "add", "origin", origin.to_str().unwrap()],
         );
         git(&work, &["push", "-u", "origin", "main"]);
+        let base = dir.path().join("trees");
+        let config = format!("[paths]\nworktrees_base = \"{}\"\n", base.display());
+        std::fs::create_dir(work.join(".fno")).unwrap();
+        std::fs::write(work.join(".fno/config.toml"), config).unwrap();
         (dir, work)
     }
 
@@ -306,6 +311,7 @@ mod tests {
             Ok(())
         });
         assert!(!seen.borrow().exists(), "worktree removed");
+        assert_eq!(seen.borrow().parent(), Some(job_worktrees(&work).as_path()));
         let log = Command::new("git")
             .args(["--git-dir", "../origin.git", "log", branch, "--format=%s"])
             .current_dir(&work)

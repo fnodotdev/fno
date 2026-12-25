@@ -188,7 +188,7 @@ pub enum MuxCmd {
         #[command(subcommand)]
         op: WorkspaceOp,
     },
-    /// `mux app open|show|focus|answer|shot|state|close ...`: drive the fno-app
+    /// `mux app open|show|focus|answer|approve|shot|state|close ...`: drive the fno-app
     /// desktop app from scripts and agents. A bare `mux app` refuses with
     /// usage; the full guide prints at `fno whoami guide app`.
     App {
@@ -497,12 +497,26 @@ pub struct AppShotArgs {
     /// the row menu (`row-menu-node` gives the agent a node first), the
     /// in-tab rename field, the scrolled-back pill, or the demo row's
     /// read-only PR sheet
-    #[arg(long, value_parser = ["row-menu", "row-menu-node", "tab-rename", "scrolled", "pr-sheet"])]
+    #[arg(long, value_parser = ["row-menu", "row-menu-node", "tab-rename", "scrolled", "pr-sheet", "remote-hosts", "remote-code", "remote-chat", "remote-terminal", "remote-old-server", "remote-reconnect"])]
     pub ui: Option<String>,
     /// Settings sheet the frame opens before the capture: its panel,
     /// filter, page, machines list, the add flow, or the refused add row
     #[arg(long, value_parser = ["panel", "filter", "page", "machines", "add", "add-refused"])]
     pub settings: Option<String>,
+    /// The window's size in points
+    #[arg(long, value_parser = ["1360x840", "760x840"], default_value = "1360x840")]
+    pub size: String,
+    /// HQ state the frame opens, as a click opens it: the map, one agent's
+    /// detail, the other two map views, or the Work page
+    #[arg(long, value_parser = ["map", "agent", "machines", "subway", "work", "work-question"])]
+    pub hq: Option<String>,
+    /// Paint a sample fleet of this many agents instead of the seeded world
+    #[arg(long, value_parser = ["0", "2", "10", "40"])]
+    pub agents: Option<String>,
+    /// Seed the chat composer's last-send state: `sending`, `sent`,
+    /// `pasted` (a delivered paste fallback), or `refused`
+    #[arg(long, value_parser = ["sending", "sent", "pasted", "refused"])]
+    pub mail: Option<String>,
     /// fno-app binary to shoot with (default: `$FNO_APP_BIN`, then the
     /// front door's sibling, then PATH)
     #[arg(long, value_name = "PATH")]
@@ -968,12 +982,14 @@ pub fn pane_group_help() -> String {
         "{}; commands: {}
 {}
 {}
+{}
 {}",
         crate::mux_cli::PANE_REFERENCE_USAGE,
         PANE_COMMANDS_LIST,
         crate::mux_cli::PANE_SEND_RAW_HELP,
         crate::mux_cli::PANE_RUN_WORKER_HELP,
-        crate::mux_cli::PANE_LS_IDENTITY_HELP
+        crate::mux_cli::PANE_LS_IDENTITY_HELP,
+        crate::mux_cli::PANE_WAIT_EXIT_HELP
     )
 }
 
@@ -1537,6 +1553,18 @@ mod tests {
                 other => panic!("typed harness shot expected, got {other:?}"),
             }
         }
+        // A size or a fleet the shots do not have refuses, and names the
+        // ones they do.
+        for (flag, value, allowed) in [
+            ("--agents", "7", "0, 2, 10, 40"),
+            ("--size", "10x10", "1360x840, 760x840"),
+        ] {
+            let r = classify(&os(&["mux", "app", "shot", "--out", "x.png", flag, value]));
+            match r {
+                FrontDoor::Usage { message } => assert!(message.contains(allowed), "{message}"),
+                other => panic!("{flag} {value} must refuse, got {other:?}"),
+            }
+        }
         // The approve command parses with its positional PR and --repo; it
         // is the satisfier of config.review.human = ui.
         let r = classify(&os(&[
@@ -1952,5 +1980,11 @@ pub fn refusal_line(cmd: &str, err: &clap::Error) -> String {
         .trim()
         .trim_start_matches("error: ")
         .trim();
-    format!("{cmd}: {first}")
+    // A value outside a closed set gets that set beside it.
+    let allowed = rendered
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("[possible values:"))
+        .map_or_else(String::new, |l| format!(" {l}"));
+    format!("{cmd}: {first}{allowed}")
 }

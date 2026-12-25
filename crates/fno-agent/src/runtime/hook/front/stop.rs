@@ -817,10 +817,8 @@ fn canonical_root(d: &Path) -> Option<PathBuf> {
             }
         }
     }
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(d)
-        .args(["worktree", "list", "--porcelain"]);
+    let mut cmd = fno_proto::git::git_at(d);
+    cmd.args(["worktree", "list", "--porcelain"]);
     let listed = stdout_any(super::bounded(cmd, None, 3));
     if let Some(first) = listed
         .lines()
@@ -1291,6 +1289,16 @@ fn operator_capture_nudge(args: &[String]) -> i32 {
             return 0;
         }
     }
+    // Only a project that chose tracking gets the nudge. Never `governed`
+    // here: the Claude SessionStart pass is cached by folder for a day, so
+    // a governed run's text would wrongly replay into the next ordinary
+    // session on that machine. The Stop block still covers a governed run.
+    if !matches!(
+        crate::backlog::tracking::chosen(&super::cwd()),
+        crate::backlog::tracking::Choice::On
+    ) {
+        return 0;
+    }
     // The payload names this session and its transcript, so the read never
     // rests on the ambient identity a hook process may lack.
     let transcript = payload.transcript_path.clone().unwrap_or_default();
@@ -1647,8 +1655,8 @@ fn posix_cksum(mut input: impl Read) -> Option<(u32, u64)> {
 }
 
 fn git_out(repo_root: &Path, args: &[&str]) -> String {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(repo_root).args(args);
+    let mut cmd = fno_proto::git::git_at(repo_root);
+    cmd.args(args);
     stdout_any(super::bounded(cmd, None, CHILD_SECS))
 }
 

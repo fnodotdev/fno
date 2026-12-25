@@ -22,7 +22,7 @@ fn facts(dirty: bool) -> Facts {
         worktree: "/work/tree".into(),
         branch: "feature/x".into(),
         head: "abc1234".into(),
-        dirty,
+        dirty: Some(dirty),
         transcript: Some(Transcript {
             path: "/store/projects/p/sid-1.jsonl".into(),
             store: "claude".into(),
@@ -39,6 +39,7 @@ fn facts(dirty: bool) -> Facts {
 struct Fake {
     rows_json: String,
     calls: RefCell<Vec<String>>,
+    nested: Option<Vec<PathBuf>>,
 }
 
 impl Fake {
@@ -46,6 +47,7 @@ impl Fake {
         Fake {
             rows_json: rows_json.into(),
             calls: RefCell::new(Vec::new()),
+            nested: Some(Vec::new()),
         }
     }
     fn ssh_calls(&self) -> usize {
@@ -74,6 +76,10 @@ impl Shell for Fake {
             stdout,
             stderr: String::new(),
         })
+    }
+
+    fn nested_repos(&self, _dir: &Path) -> Option<Vec<PathBuf>> {
+        self.nested.clone()
     }
 }
 
@@ -228,6 +234,20 @@ fn dry_run_prints_the_steps_and_runs_no_ssh() {
     .unwrap();
     let text = render_dry_run(&plan);
     assert!(text.contains("nothing is moved") && text.contains("4. worktree sync"));
+}
+
+fn a_tree_that_git_did_not_read_refuses_before_any_ssh() {
+    let mut shell = Fake::new(ROWS);
+    shell.nested = None;
+    let worker = row("w1", "claude", None);
+    let facts = gather_facts(&shell, &worker, &locate_ok);
+    assert_eq!(
+        build_plan(&worker, facts, "imac", "laptop").unwrap_err(),
+        Refusal::UnreadTree("/work/tree".into())
+    );
+    let opts = parse_args(&args(&["w1", "--to", "imac"])).unwrap();
+    assert_eq!(move_one(&opts, &shell, "laptop", &locate_ok), 2);
+    assert_eq!(shell.ssh_calls(), 0);
 }
 
 fn a_refused_preflight_stops_nothing() {
@@ -397,6 +417,7 @@ fn every_refusal_happens_before_a_step_runs() {
     hosts_that_name_this_machine_or_no_machine_refuse();
     a_codex_row_exits_2_naming_codex_and_runs_no_ssh();
     an_unknown_name_refuses_before_any_ssh();
+    a_tree_that_git_did_not_read_refuses_before_any_ssh();
     a_refused_preflight_stops_nothing();
     the_daemon_probe_tells_gui_born_from_ssh_and_job_born();
     a_path_with_a_space_or_a_quote_is_not_plain();

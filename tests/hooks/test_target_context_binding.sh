@@ -29,6 +29,11 @@ fail() { echo "  FAIL: $*"; FAIL=$((FAIL + 1)); }
 TMP="$(mktemp -d -t target-context-XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 
+# Every resolve writes a diagnostic line (postcompact_log_resolution); pin it
+# to a scratch file so this suite never touches the real user's
+# ~/.fno/hook-logs.
+export FNO_POSTCOMPACT_SID_LOG="$TMP/sid-resolve.jsonl"
+
 NODE="x-59b0"
 SID="sess-context-worker"
 
@@ -47,8 +52,11 @@ setup_repo() { # $1 = plan_path_kind (file|dir|missing)
 }
 
 run_hook() { # $1 = repo (cwd), echoes the hook's stdout
+    # CLAUDE_CODE_SESSION_ID pinned to the event's own sid: the resolver now
+    # checks the two against each other, so the ambient session this suite
+    # itself runs inside must not leak in and read as a conflict.
     (cd "$1" && printf '{"source":"compact","session_id":"%s"}' "$SID" \
-        | CLAUDE_PLUGIN_ROOT="$REPO_ROOT" bash "$TARGET_HOOK" 2>/dev/null)
+        | CLAUDE_PLUGIN_ROOT="$REPO_ROOT" CLAUDE_CODE_SESSION_ID="$SID" bash "$TARGET_HOOK" 2>/dev/null)
 }
 
 count_occurrences() { # $1 = haystack, $2 = needle -> count on stdout

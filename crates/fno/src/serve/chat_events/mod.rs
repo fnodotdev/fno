@@ -498,6 +498,14 @@ pub fn tail_sync(
 }
 
 impl ChatTail {
+    /// Adopt a stream whose ChatTail request was already sent by its transport.
+    pub fn from_stream(stream: std::os::unix::net::UnixStream) -> Self {
+        Self {
+            stream,
+            done: false,
+        }
+    }
+
     /// A second handle on the socket. Shutting it down ends a `next` that
     /// waits on an idle session, so a reader thread can be stopped.
     pub fn closer(&self) -> std::io::Result<std::os::unix::net::UnixStream> {

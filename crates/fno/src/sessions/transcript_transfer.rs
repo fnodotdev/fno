@@ -134,7 +134,7 @@ fn safe_rel(rel: &str) -> Option<PathBuf> {
 }
 
 fn current_branch() -> String {
-    std::process::Command::new("git")
+    fno_proto::git::git_in(".")
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
         .output_bounded(LOCAL_SECS)
         .ok()

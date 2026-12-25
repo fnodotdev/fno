@@ -430,10 +430,8 @@ fn real_gh(args: &[String], cwd: &Path) -> Result<String, GhErr> {
 }
 
 fn real_git_origin(canonical: &Path) -> Option<String> {
-    let mut cmd = std::process::Command::new("git");
-    cmd.arg("-C")
-        .arg(canonical)
-        .args(["remote", "get-url", "origin"]);
+    let mut cmd = fno_proto::git::git_at(canonical);
+    cmd.args(["remote", "get-url", "origin"]);
     let out = crate::bounded_cmd::output_with_timeout(cmd, PROBE_TIMEOUT_SECS)?;
     if !out.status.success() {
         return None;
@@ -446,8 +444,8 @@ fn real_git_origin(canonical: &Path) -> Option<String> {
 /// receipt; an unreadable head keeps the receipt pull-counted but headless
 /// (the pull itself landed - that is the part the marker chain cares about).
 fn real_git_pull(canonical: &Path) -> Result<String, String> {
-    let mut pull = std::process::Command::new("git");
-    pull.arg("-C").arg(canonical).args(["pull", "--ff-only"]);
+    let mut pull = fno_proto::git::git_at(canonical);
+    pull.args(["pull", "--ff-only"]);
     let out = match crate::bounded_cmd::output_with_timeout(pull, RE_PULL_TIMEOUT_SECS) {
         Some(out) => out,
         None => return Err("git not found or unreadable".to_string()),
@@ -459,8 +457,8 @@ fn real_git_pull(canonical: &Path) -> Result<String, String> {
             tail(String::from_utf8_lossy(&out.stderr).trim())
         ));
     }
-    let mut rev = std::process::Command::new("git");
-    rev.arg("-C").arg(canonical).args(["rev-parse", "HEAD"]);
+    let mut rev = fno_proto::git::git_at(canonical);
+    rev.args(["rev-parse", "HEAD"]);
     match crate::bounded_cmd::output_with_timeout(rev, PROBE_TIMEOUT_SECS) {
         Some(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).trim().to_string()),
         _ => Ok(String::new()),
@@ -659,10 +657,8 @@ fn bin_platform() -> Option<&'static str> {
 /// runs, so the merge's own rev may never publish while a later one does.
 fn pull_crates_rev(canonical: &Path, sha: &str) -> Option<String> {
     ["@{upstream}", sha].into_iter().find_map(|at| {
-        let mut log = std::process::Command::new("git");
-        log.arg("-C")
-            .arg(canonical)
-            .args(["log", "-1", "--format=%H", at, "--", "crates/"]);
+        let mut log = fno_proto::git::git_at(canonical);
+        log.args(["log", "-1", "--format=%H", at, "--", "crates/"]);
         let out = crate::bounded_cmd::output_with_timeout(log, PROBE_TIMEOUT_SECS)?;
         let rev = String::from_utf8_lossy(&out.stdout).trim().to_string();
         (out.status.success() && !rev.is_empty()).then_some(rev)
@@ -677,11 +673,8 @@ fn real_build(canonical: &Path, sha: &str) -> Build {
     let Some(platform) = bin_platform() else {
         return Build::Unknown("CI builds no binary for this platform".to_string());
     };
-    let mut fetch = std::process::Command::new("git");
-    fetch
-        .arg("-C")
-        .arg(canonical)
-        .args(["fetch", "--quiet", "origin"]);
+    let mut fetch = fno_proto::git::git_at(canonical);
+    fetch.args(["fetch", "--quiet", "origin"]);
     match crate::bounded_cmd::output_with_timeout(fetch, RE_PULL_TIMEOUT_SECS) {
         Some(out) if out.status.success() => {}
         _ => return Build::Unknown("git fetch origin failed".to_string()),

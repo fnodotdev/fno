@@ -858,9 +858,8 @@ pub(crate) fn checks_running(cwd: &Path, slug: &str, head: &str) -> Option<bool>
 
 pub(crate) fn git_slug(cwd: &Path) -> Option<String> {
     let asked = || {
-        std::process::Command::new("git")
+        fno_proto::git::git_in(cwd)
             .args(["remote", "get-url", "origin"])
-            .current_dir(cwd)
             .output_bounded(LOCAL_SECS)
             .ok()
             .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())

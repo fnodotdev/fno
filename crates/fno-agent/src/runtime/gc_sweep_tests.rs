@@ -1,5 +1,36 @@
 use super::*;
 
+/// PR 1781's safety rule: a repo's batched open-pulls listing answers
+/// "open" only. A PR the listing does not name - whether a sibling in its
+/// group is listed or the whole group comes back empty - must still take
+/// the per-PR read (land in `remaining`), and must never be answered here
+/// as closed (`Some(false)`) merely for being absent from the list.
+#[test]
+fn partition_batch_answer_defers_an_absent_pr_to_the_per_pr_read_not_closed() {
+    let group = vec![("repo-a".to_string(), 10u64), ("repo-a".to_string(), 11u64)];
+    let open: std::collections::HashSet<u64> = [10u64].into_iter().collect();
+
+    let (answered, remaining) = partition_batch_answer(group, &open);
+
+    assert_eq!(answered, vec![(("repo-a".to_string(), 10u64), Some(true))]);
+    // PR 11 is absent from the batch's open list: it owes the per-PR
+    // read, and this function answers nothing for it - in particular,
+    // never `Some(false)`.
+    assert_eq!(remaining, vec![("repo-a".to_string(), 11u64)]);
+    assert!(!answered
+        .iter()
+        .any(|((_, pr), answer)| *pr == 11 && *answer == Some(false)));
+
+    // An empty batch answer (every PR in the group missing from the
+    // listing) sends the whole group to the per-PR read; none invented
+    // as closed.
+    let group = vec![("repo-b".to_string(), 20u64), ("repo-b".to_string(), 21u64)];
+    let empty: std::collections::HashSet<u64> = std::collections::HashSet::new();
+    let (answered, remaining) = partition_batch_answer(group.clone(), &empty);
+    assert!(answered.is_empty());
+    assert_eq!(remaining, group);
+}
+
 /// Candidate selection follows the min-seq pull_requests row, which supplies
 /// the primary PR facts in the node JSON.
 #[test]
@@ -484,4 +515,38 @@ fn state_reap_has_failures_reads_the_claim_tmp_family() {
         state_reap_has_failures(&failed),
         "a claim_tmp delete failure marks the sweep failed"
     );
+}
+
+/// Two linked worktrees of one repo share the same `.git` common dir, so
+/// `repo_identity` reads the same value for both - the whole point of
+/// keying the open-PR batch by this instead of by the raw cwd, which a
+/// worktree fleet almost never shares. Two unrelated repos never collide:
+/// each resolves to its own `.git`.
+#[test]
+fn repo_identity_matches_across_worktrees_and_differs_across_repos() {
+    let tmp = tempfile::tempdir().unwrap();
+    let main_git = tmp.path().join("main").join(".git");
+    std::fs::create_dir_all(&main_git).unwrap();
+
+    let wt_admin = main_git.join("worktrees").join("wt1");
+    std::fs::create_dir_all(&wt_admin).unwrap();
+    std::fs::write(wt_admin.join("commondir"), "../..\n").unwrap();
+
+    let wt_root = tmp.path().join("wt1");
+    std::fs::create_dir_all(&wt_root).unwrap();
+    std::fs::write(
+        wt_root.join(".git"),
+        format!("gitdir: {}\n", wt_admin.display()),
+    )
+    .unwrap();
+
+    let main_identity = repo_identity(tmp.path().join("main").to_str().unwrap());
+    let wt_identity = repo_identity(wt_root.to_str().unwrap());
+    assert!(main_identity.is_some());
+    assert_eq!(main_identity, wt_identity);
+
+    std::fs::create_dir_all(tmp.path().join("repo-b").join(".git")).unwrap();
+    let other_identity = repo_identity(tmp.path().join("repo-b").to_str().unwrap());
+    assert!(other_identity.is_some());
+    assert_ne!(main_identity, other_identity);
 }

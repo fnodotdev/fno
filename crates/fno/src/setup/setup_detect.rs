@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::process_admission::{std_command, std_spawn};
+use crate::process_admission::std_spawn;
 
 /// One probe subprocess, capped: spawn, poll, kill at the deadline. std
 /// has no timeout, so the poll loop is the whole implementation. `Err`
@@ -28,9 +28,8 @@ pub(crate) fn bounded_output(argv: &[&str]) -> Result<String, String> {
 /// The timeout message carries the cap, so a hung installer never reads
 /// like a hung probe.
 pub(crate) fn bounded_for(argv: &[&str], cap: Duration) -> Result<String, String> {
-    let mut cmd = std_command(argv[0]);
-    cmd.args(&argv[1..])
-        .stdin(std::process::Stdio::null())
+    let mut cmd = fno_proto::git::argv_in(argv, ".");
+    cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     let mut child = std_spawn(&mut cmd).map_err(|e| format!("{}: {e}", argv[0]))?;

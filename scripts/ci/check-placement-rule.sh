@@ -525,6 +525,12 @@ crates/fno-agent/src/runtime/session_start_bytes_tests.rs
 crates/fno-agent/src/spawn/occupancy_classify_tests.rs
 crates/fno-agent/src/spawn/project_sandbox_tests.rs
 crates/fno-agent/src/spawn/spawn_promote_tests.rs
+# merge_architect_tests.rs and promise_tests.rs build a synthetic
+# `.claude/settings.local.json` fixture (`plans_fixture()`) to pin
+# `plansDirectory` deterministically for the shared plan-lookup tests; no
+# footnote state is written there.
+crates/fno-agent/src/gate/merge_architect_tests.rs
+crates/fno-agent/src/backlog/promise_tests.rs
 EOF
 )
 

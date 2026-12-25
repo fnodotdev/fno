@@ -50,11 +50,31 @@ fn global_journal_rows_are_repo_scoped_and_deduped_against_the_project_log() {
     text.push_str(&global_attest_line(&ts(4), "dddddddddd", "feature/x", repo));
     text.push('\n');
     std::fs::write(&journal, &text).unwrap();
-    let narrowed = crate::event_store::repo_attestation_text(&journal, repo);
+    let narrowed = crate::event_store::repo_attestation_text(&journal, repo, &[]);
     let rows: Vec<&str> = narrowed.lines().collect();
     assert!(
         matches!(rows.as_slice(), [stored, live]
             if stored.contains("aaaaaaaaaa") && live.contains("dddddddddd")),
         "{narrowed}"
     );
+    // Named texts narrow the stored rows byte for byte. The live line still
+    // answers, and after the caller's own check nothing is lost or added.
+    let kept = |text: &str, name: &str| -> Vec<String> {
+        let lines = text.lines().filter(|line| line.contains(name));
+        lines.map(str::to_string).collect()
+    };
+    let whole = crate::event_store::review_text(&journal);
+    for (name, stored) in [
+        ("bbbbbbbbbb", 1),
+        ("feature/x", 2),
+        ("feature_x", 0),
+        ("FEATURE", 0),
+    ] {
+        let named = crate::event_store::review_text_naming(&journal, name);
+        assert_eq!(named.lines().count(), stored + 1, "{name}: {named}");
+        assert_eq!(kept(&named, name), kept(&whole, name), "{name}");
+    }
+    let names = ["nothing", "aaaaaaaaaa"];
+    let named = crate::event_store::repo_attestation_text(&journal, repo, &names);
+    assert_eq!(named, narrowed);
 }

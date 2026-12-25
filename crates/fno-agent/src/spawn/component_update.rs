@@ -330,15 +330,8 @@ fn rev_is_descendant(expected: &str, observed: &str, repo_dir: &Path) -> Option<
     if expected == observed || expected.is_empty() || observed.is_empty() {
         return None;
     }
-    let out = std::process::Command::new("git")
-        .args([
-            "-C",
-            repo_dir.to_str()?,
-            "merge-base",
-            "--is-ancestor",
-            expected,
-            observed,
-        ])
+    let out = fno_proto::git::git_at(repo_dir.to_str()?)
+        .args(["merge-base", "--is-ancestor", expected, observed])
         .output_bounded(LOCAL_SECS)
         .ok()?;
     match out.status.code() {

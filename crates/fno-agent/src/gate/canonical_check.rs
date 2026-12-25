@@ -16,8 +16,8 @@ const PROBE_TIMEOUT_SECS: u64 = 10;
 const SHOW_CAP: usize = 5;
 
 fn git_out(dir: &Path, args: &[&str], secs: u64) -> Option<String> {
-    let mut cmd = std::process::Command::new("git");
-    cmd.arg("-C").arg(dir).args(args);
+    let mut cmd = fno_proto::git::git_at(dir);
+    cmd.args(args);
     let out = output_with_timeout(cmd, secs)?;
     if !out.status.success() {
         return None;
@@ -74,10 +74,8 @@ pub(crate) struct Probe {
 /// callers, and a failed fetch just means a staler answer.
 pub(crate) fn probe(canonical: &Path, fetch: bool) -> Probe {
     if fetch {
-        let mut cmd = std::process::Command::new("git");
-        cmd.arg("-C")
-            .arg(canonical)
-            .args(["fetch", "--quiet", "origin"]);
+        let mut cmd = fno_proto::git::git_at(canonical);
+        cmd.args(["fetch", "--quiet", "origin"]);
         let _ = output_with_timeout(cmd, FETCH_TIMEOUT_SECS);
     }
     let default = default_branch(canonical);

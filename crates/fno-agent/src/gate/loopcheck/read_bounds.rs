@@ -232,6 +232,14 @@ pub(crate) fn stopgate_harness_margin_remaining_ms() -> u64 {
     })
 }
 
+/// When a stop check stops waiting for fno's own git store. One fetch there can
+/// take longer than a whole fire. `None` outside a stop check.
+pub(crate) fn stopgate_store_deadline() -> Option<std::time::Instant> {
+    const MOST: std::time::Duration = std::time::Duration::from_secs(10);
+    STOPGATE_READS.with(|cell| cell.borrow().1)?;
+    Some(std::time::Instant::now() + MOST.min(stopgate_read_timeout()))
+}
+
 /// What remains of this fire's aggregate budget at the moment of the call,
 /// in ms: the spend side of the drain instrumentation, captured when the
 /// drain starts. 0 when no fire is stamped, which only non-stop-gate

@@ -60,42 +60,23 @@ Disabled (the default) is byte-for-byte the pre-feature behavior. Inspect a plan
 
 ## Step 2: Initialize State
 
-First, invoke the init helper with an explicit trigger so the state file is created (if missing) with fresh provider capability detection and scratchpad scaffolding. The helper is guarded: it only acts when `TARGET_START=1` is set, which prevents ambient tool uses from spawning stub state files in unrelated projects.
+`fno do target start <node>` already did this step: it makes the worktree, writes the manifest and claims the node. Read its receipt, then go to Step 3. Do not run init again.
 
-Pass `TARGET_INPUT` and (if the input is an existing plan path) `TARGET_PLAN_PATH` in the same invocation. The helper writes them into the initial state file so the stop hook's stub detector never mistakes a just-starting target for an abandoned empty state.
-
-Also pass `TARGET_SIZE` (the size resolved in Step 1c - `S`, `M`, or `L`) so the helper renders the live skip-flag block and the `skip_flags_initial` provenance snapshot from the same source. This is REQUIRED for the snapshot to match the resolved profile; without it, the snapshot freezes to the legacy `M`-shaped defaults and the drift detector will block any later phase-skip the size profile actually requires (the failure mode that produced the BLOCKED-reject loop in inbox msg-b5312b / PR #500).
-
-Pass `--beastmode` / `--beast` (or `TARGET_BEASTMODE=1`) when the invocation carried the `beastmode` / `beast` modifier, so init stamps `authority: full`. Without it the field is absent and the session keeps the default stop-and-ask posture. See [SKILL.md §Authority](../SKILL.md#authority-the-beastmode-grant).
-
-Pass `--steps` to `fno do target init` when the invocation carried the `steps` / `ordinary` / `regular` modifier, or a trailing `--steps` token, so init stamps `turn_mode: steps`. Only the literal `steps` stamps; the other two are input synonyms. Without it the field is absent and the run keeps the looping stop-gate default. In steps mode the stop hook allows each stop without releasing the claim or finalizing, so an outer skill advances the run one instructed step at a time.
-
-Per-flag CLI overrides from Step 1c (e.g. `--no-docs`) can be layered on top via `TARGET_NO_EXTERNAL`, `TARGET_NO_DOCS`, `TARGET_NO_SHIP`, `TARGET_NO_BROWSER`, `TARGET_NO_CLEAN`, `TARGET_NO_HOW_TO`, `TARGET_NO_MEMORY` (any of `1` / `true` / `yes` to set the flag, empty / unset to keep the profile default).
+With no node, or in a worktree that is already yours, run init once from that worktree:
 
 ```bash
-TARGET_START=1 \
-TARGET_INPUT="{user-input}" \
-TARGET_PLAN_PATH="{plan-path}" \
-TARGET_SIZE="{resolved-size-S-M-or-L}" \
-bash "${CLAUDE_PLUGIN_ROOT}/hooks/helpers/init-target-state.sh"
+fno do target init --input "{user-input}" --plan-path "{plan-path}" --size {S|M|L}
 ```
 
-Then read or overwrite `.fno/target-state.md` with the session-specific fields below. If a prior `status: COMPLETE` or `status: BLOCKED` file exists and you are starting a new run (not resuming), delete it before writing the fresh state so the helper does not short-circuit. See [state-schema.md](state-schema.md) for full schema.
+When the input is an idea, leave out `--plan-path`. Always pass `--size` with the size resolved in Step 1c, so the skip flags and their `skip_flags_initial` snapshot come from the same profile. Without it, the snapshot can disagree with the profile, and the drift detector blocks a phase that the profile skips.
 
-> **Note :** The example below shows a PRE-WEDGE manifest. The current manifest has no `status`, `current_phase`, `iteration`, or `completion_gates`. See `references/state-schema.md` for the current field list.
+Pass `--beastmode` / `--beast` when the invocation carried the `beastmode` / `beast` modifier, so init stamps `authority: full`. Only the flag counts: init overwrites an inherited `TARGET_BEASTMODE`. Without it the field is absent and the session keeps the default stop-and-ask posture. See [SKILL.md §Authority](../SKILL.md#authority-the-beastmode-grant).
 
-```yaml
----
-# PRE-WEDGE FORMAT - for historical reference only
-input: "Add AI chat feature"
-input_type: idea | plan
-execution_mode: main | agent | fork  # How to dispatch tasks
-status: IN_PROGRESS           # removed in
-current_phase: think          # removed in
-iteration: 1                  # removed in
-mode: interactive              # interactive | autonomous
----
-```
+Pass `--steps` when the invocation carried the `steps` / `ordinary` / `regular` modifier, or a trailing `--steps` token, so init stamps `turn_mode: steps`. Only the literal `steps` stamps; the other two are input synonyms. Without it the field is absent and the run keeps the looping stop-gate default. In steps mode the stop hook allows each stop without releasing the claim or finalizing, so an outer skill advances the run one instructed step at a time.
+
+Init reads the per-flag overrides of Step 1c (e.g. `--no-docs`) from its environment. They are `TARGET_NO_EXTERNAL`, `TARGET_NO_DOCS`, `TARGET_NO_SHIP`, `TARGET_NO_BROWSER`, `TARGET_NO_CLEAN`, `TARGET_NO_HOW_TO` and `TARGET_NO_MEMORY`. `1`, `true` or `yes` sets the flag. An empty or unset value keeps the profile default.
+
+Never write, overwrite or delete `target-state.md`. It is write-once for agent tools. Init archives the manifest of a finished or dead session itself, and refuses one that another session holds. If init refuses, do what the refusal names. See [state-schema.md](state-schema.md) for the fields.
 
 ## Step 3: Detect Input Type
 
@@ -118,9 +99,9 @@ else
 fi
 ```
 
-**IMPORTANT:** Update `plan_path:` in target-state.md whenever the plan directory is known:
-- For plan input: set immediately from the input argument
-- For idea input: set after `/blueprint` creates the plan directory
+**IMPORTANT:** The manifest needs `plan_path` as soon as the plan exists:
+- For plan input: init set it from `--plan-path`
+- For idea input: after `/blueprint` creates the plan, run `fno do state set --field plan_path --value <plan>`
 
 `fno agent loop finalize` uses `plan_path` to stamp the plan frontmatter on ship. Session-state files (HANDOFF.md, SUMMARY.md, STATE.md, target-state.md) are transient and are NOT archived. The durable record is the plan frontmatter stamp, the run rows, git history, and any beastmode COMPLETION.md ledger.
 

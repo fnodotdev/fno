@@ -96,6 +96,21 @@ fn fail_closed(source: String) -> Policy {
     }
 }
 
+/// The parsed `[autonomy]` table, when present and well-formed.
+fn autonomy_block(table: &toml::Table) -> Option<&toml::Table> {
+    table.get("autonomy")?.as_table()
+}
+
+/// One candidate's raw `mode`/`allow` leaves, the ONE place `resolve`,
+/// `resolve_for_merge`, and the ignored-leaf warning below all read them, so
+/// none of the three can read this block differently.
+fn autonomy_leaves(table: &toml::Table) -> (Option<&toml::Value>, Option<&toml::Value>) {
+    match autonomy_block(table) {
+        Some(block) => (block.get("mode"), block.get("allow")),
+        None => (None, None),
+    }
+}
+
 /// The first candidate carrying a leaf decides that leaf, the precedence
 /// `auto_merge_enabled` reads. A file that cannot be read or parsed could be
 /// the one narrowing authority, so it fails closed rather than falling through.
@@ -111,16 +126,59 @@ pub fn resolve(cwd: &Path) -> Policy {
         let Some(table) = parse_config(&content) else {
             return fail_closed(path.display().to_string());
         };
-        let Some(block) = table.get("autonomy").and_then(toml::Value::as_table) else {
-            continue;
-        };
+        let (mode_leaf, allow_leaf) = autonomy_leaves(&table);
         if mode.is_none() {
-            if let Some(leaf) = block.get("mode") {
+            if let Some(leaf) = mode_leaf {
                 mode = Some((parse_mode(leaf), path.display().to_string()));
             }
         }
         if allow.is_none() {
-            allow = block.get("allow").map(parse_allow);
+            allow = allow_leaf.map(parse_allow);
+        }
+    }
+    let (mode, source) = mode.unwrap_or((Mode::Balanced, "default".to_string()));
+    Policy {
+        mode,
+        allow: allow.unwrap_or_default(),
+        source,
+    }
+}
+
+/// `resolve`, but scoped to `crate::agents_config::main_checkout_candidates`
+/// (the main checkout, honoring a pinned `$FNO_CONFIG`, then the global
+/// file), for the merge disposition only: `autonomy.mode`/`autonomy.allow`
+/// decide whether a merge may run unasked, so a worktree's own file may
+/// never move them, same as every other merge-deciding leaf. The restart and
+/// law dispositions keep reading the worktree-first `resolve` above - only
+/// the merge action moved.
+pub fn resolve_for_merge(cwd: &Path) -> Policy {
+    let candidates = crate::agents_config::main_checkout_candidates(cwd, "autonomy.mode", |t| {
+        autonomy_leaves(t).0.cloned()
+    });
+    // Same candidates either way; this second call's return is unused, kept
+    // only for its ignored-leaf warning on `autonomy.allow`.
+    let _ = crate::agents_config::main_checkout_candidates(cwd, "autonomy.allow", |t| {
+        autonomy_leaves(t).1.cloned()
+    });
+    let mut mode = None;
+    let mut allow = None;
+    for path in candidates {
+        let content = match std::fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return fail_closed(path.display().to_string()),
+        };
+        let Some(table) = parse_config(&content) else {
+            return fail_closed(path.display().to_string());
+        };
+        let (mode_leaf, allow_leaf) = autonomy_leaves(&table);
+        if mode.is_none() {
+            if let Some(leaf) = mode_leaf {
+                mode = Some((parse_mode(leaf), path.display().to_string()));
+            }
+        }
+        if allow.is_none() {
+            allow = allow_leaf.map(parse_allow);
         }
     }
     let (mode, source) = mode.unwrap_or((Mode::Balanced, "default".to_string()));
@@ -183,7 +241,11 @@ pub fn status_json(cwd: &Path) -> Value {
         "allow": policy.allow.iter().map(|a| a.word()).collect::<Vec<_>>(),
         "source": policy.source,
         "restart": word(Action::Restart),
-        "merge": word(Action::Merge),
+        // Merge reads its own, main-checkout-only resolve: `auto_merge_enabled`
+        // below resolves through `resolve_for_merge`, and this field must agree
+        // with the authority it reports on, not with the worktree-first
+        // `policy` above.
+        "merge": resolve_for_merge(cwd).disposition(Action::Merge).word(),
         "law": word(Action::Law),
         "merge_enabled": crate::agents_config::auto_merge_enabled(cwd),
     })

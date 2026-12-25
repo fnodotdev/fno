@@ -113,9 +113,8 @@ impl From<std::io::Error> for WalkStop {
 }
 
 fn tracked_files(root: &Path) -> Result<Vec<String>, String> {
-    if let Ok(out) = Command::new("git")
+    if let Ok(out) = fno_proto::git::git_in(root)
         .arg("ls-files")
-        .current_dir(root)
         .output_bounded(LOCAL_SECS)
     {
         if out.status.success() {
@@ -386,9 +385,8 @@ pub fn shell_run(cmd: &str, root: &Path, timeout: u64) -> Result<RunOutcome, Str
 }
 
 fn head_sha(root: &Path) -> String {
-    Command::new("git")
+    fno_proto::git::git_in(root)
         .args(["rev-parse", "HEAD"])
-        .current_dir(root)
         .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|o| o.status.success())

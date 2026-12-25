@@ -111,25 +111,6 @@ fn render(err: &Value, block: &Value) -> String {
     )
 }
 
-fn valid_expiry_ref(r: &Value) -> bool {
-    let nonblank = |k: &str| {
-        r.get(k)
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
-    };
-    match r.get("kind").and_then(Value::as_str) {
-        Some("node") => nonblank("node_id"),
-        Some("pr") => {
-            nonblank("repository")
-                && r.get("number")
-                    .and_then(Value::as_i64)
-                    .is_some_and(|n| n > 0)
-                && r.get("number").is_some_and(Value::is_i64)
-        }
-        _ => false,
-    }
-}
-
 /// The node's decisions as the check reads them. `Err` carries the finished
 /// T or W line: an unread index is never an empty one.
 fn decisions(node: &str) -> Result<Value, String> {
@@ -220,8 +201,8 @@ fn live_lines(answer: &Value, block: &Value, out: &mut Vec<String>) {
             .get("decision_id")
             .and_then(Value::as_str)
             .unwrap_or("<missing>");
-        if !valid_expiry_ref(&row["expiry_ref"]) {
-            out.push(format!("E\tcoord decision {did} has invalid expiry_ref shape; use a node ref with node_id or a PR ref with repository and positive number"));
+        if crate::decision_index::Expiry::read(&row["expiry_ref"]).is_none() {
+            out.push(format!("E\tcoord decision {did} has invalid expiry_ref shape; use never, a date ref with an RFC 3339 at, a node ref with node_id or a PR ref with repository and positive number"));
         } else if row.get("lifecycle").and_then(Value::as_str) == Some("unscoped") {
             out.push(format!("E\tcoord decision {did} has explicit expiry_ref but no positive closure evidence; repair the graph evidence and re-validate"));
         }

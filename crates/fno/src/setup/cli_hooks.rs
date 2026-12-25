@@ -119,9 +119,8 @@ pub(crate) fn env_path(key: &str) -> Option<PathBuf> {
 }
 
 fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(dir)
         .args(args)
-        .current_dir(dir)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output_bounded(LOCAL_SECS)

@@ -21,9 +21,10 @@
 //! queued (unmeasured CI warns, never blocks). The first clear sighting of a
 //! head starts the clock under `pr-idle/<repo>-<pr>.json`. At 2 hours mail
 //! goes to the live lead whose scope names the PR repo's project, else -
-//! when no live scope covers the repo - to the live workers registered in
-//! the repo, and the operator gets a phone notice; at 6 hours both are
-//! raised again. A new head, a read that is held, not ready or not green, a
+//! when no live scope covers the repo - to the one live session bound to
+//! the PR's own node, else to nobody; the operator gets a phone notice
+//! either way. At 6 hours both are raised again. A new head, a read that is
+//! held, not ready or not green, a
 //! closed PR or a PR its body holds resets it. A sighted order is held by
 //! its recorded row, not by the comment text: the consumed order id keeps
 //! its own file beside the clock, so the stale comment never re-records a
@@ -31,6 +32,9 @@
 //! file only dies when the PR leaves the open set.
 //! Contract: docs/architecture/pr-heal.md, "The idle-PR alarm".
 
+use crate::graph_keeper::node_carries_pr;
+use crate::graph_store::read_pr_rows;
+use crate::org_board::scope::graph_json_path;
 use crate::paths::AgentsHome;
 use crate::state;
 use serde::{Deserialize, Serialize};
@@ -209,8 +213,9 @@ fn sight_step(
 /// unreadable: only a clean listing drops the clock of a PR that left the
 /// set. `sights` carries the comment sight for each clock-worthy PR; a PR
 /// with no entry had no readable sight this pass and starts no new clock.
-/// `recipients` is the routed session list from [`route_recipients`],
-/// not every live lead.
+/// `recipients_for` resolves the routed session list from
+/// [`route_recipients`] for one PR, not every live lead; it is a closure,
+/// not a flat list, because the owner fallback differs per PR.
 pub(crate) fn run_repo(
     home: &AgentsHome,
     now: i64,
@@ -218,7 +223,7 @@ pub(crate) fn run_repo(
     open: Option<&HashSet<u64>>,
     reads: &[Read],
     sights: &HashMap<u64, Sight>,
-    recipients: &[String],
+    recipients_for: &dyn Fn(u64) -> Vec<String>,
     runner: crate::burn_watch::Runner<'_>,
     phone: &mut dyn FnMut(&str, &str, Option<&str>) -> bool,
 ) -> Result<(), String> {
@@ -269,6 +274,7 @@ pub(crate) fn run_repo(
             seen.told.clear();
             seen.phoned = false;
         }
+        let recipients = recipients_for(read.pr);
         let pending: Vec<&String> = recipients
             .iter()
             .filter(|l| !seen.told.contains(*l))
@@ -319,16 +325,17 @@ pub(crate) fn run_repo(
 
 /// The sessions that can act on one repo's idle PR: the live teams whose
 /// scope names the repo's project (scope members are project names at rungs
-/// 0/1), else - when no live scope covers the repo - the live workers
-/// registered in it. A rung-2 epic scope names graph nodes, never a repo, so
-/// it falls through to the workers; a lead whose scope excludes the repo
-/// never hears a PR it cannot act on. An empty answer mails nobody; the
+/// 0/1), else - when no live scope covers the repo - the one live session
+/// bound to the PR's own node, else nobody. A rung-2 epic scope names graph
+/// nodes, never a repo, so it falls through to the owner check; a lead
+/// whose scope excludes the repo never hears a PR it cannot act on. `owner`
+/// is spent lazily, only when no team covers, so a project with a live lead
+/// never pays for the graph read. An empty answer mails nobody; the
 /// operator phone notice is the remaining backstop.
 pub(crate) fn route_recipients(
     teams: &[crate::territory::Team],
     project: Option<&str>,
-    repo_root: &Path,
-    registry: &crate::state::Registry,
+    owner: impl FnOnce() -> Option<String>,
 ) -> Vec<String> {
     // A free fn, not a closure: a closure holding `out` mutably would span
     // the `out.is_empty()` gate below and fail the borrow check (E0502).
@@ -348,28 +355,61 @@ pub(crate) fn route_recipients(
         }
     }
     if out.is_empty() {
-        for row in &registry.entries {
-            let is_lead = row
-                .role_scope
-                .as_deref()
-                .is_some_and(|s| !s.trim().is_empty());
-            if is_lead
-                || !crate::spawn_gate::status_is_liveish(&row.status)
-                || row.harness_session_id.as_deref().is_none_or(str::is_empty)
-            {
-                continue;
-            }
-            let raw = if row.project_root.is_empty() {
-                row.cwd.as_str()
-            } else {
-                row.project_root.as_str()
-            };
-            if crate::paths::canonical_repo_root(Path::new(raw)).as_deref() == Some(repo_root) {
-                push_sid(&mut out, row.harness_session_id.as_ref());
-            }
-        }
+        push_sid(&mut out, owner().as_ref());
     }
     out
+}
+
+/// The one live session bound to the node that carries `pr` in `slug`, read
+/// off the registry's own `node` field - the same stamp a spawn writes at
+/// birth ([`crate::state::RegistryEntry::node`]). `None` when no node
+/// carries the PR, more than one does (an ambiguous owner never routes, the
+/// same fail-closed floor the durable merge grant already applies), or no
+/// live row names it.
+fn pr_owner_session(
+    registry: &crate::state::Registry,
+    graph_path: &Path,
+    slug: &str,
+    pr: u64,
+) -> Option<String> {
+    let entries = read_pr_rows(graph_path, Some(pr as i64)).ok()?;
+    pr_owner_from_entries(&entries, registry, slug, pr)
+}
+
+/// The pure core of [`pr_owner_session`], over already-read graph entries:
+/// testable with no graph database. `entries` is every node a raw PR-number
+/// read named, which [`node_carries_pr`] then scopes to `slug`.
+/// The one field this function reads off a node entry, as a typed
+/// deserialize rather than an ad-hoc indexed read (rust-style R1).
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct NodeId {
+    id: String,
+}
+
+fn pr_owner_from_entries(
+    entries: &[Value],
+    registry: &crate::state::Registry,
+    slug: &str,
+    pr: u64,
+) -> Option<String> {
+    let owners: Vec<&Value> = entries
+        .iter()
+        .filter(|n| node_carries_pr(n, pr as i64, Some(slug)))
+        .collect();
+    let [node] = owners[..] else {
+        return None;
+    };
+    let node_id = NodeId::deserialize(node).ok()?.id;
+    registry.entries.iter().find_map(|row| {
+        (row.node.as_deref() == Some(node_id.as_str())
+            && crate::spawn_gate::status_is_liveish(&row.status)
+            && row
+                .harness_session_id
+                .as_deref()
+                .is_some_and(|s| !s.is_empty()))
+        .then(|| row.harness_session_id.clone().unwrap_or_default())
+    })
 }
 
 /// The decision warnings that hold the alarm though `ready` reads true: the
@@ -901,6 +941,53 @@ fn record_comment_hold(
     }
 }
 
+/// The comment sight, gathered only for the reads the alarm would clock:
+/// the newest order-bearing comment id through the etag door (the path
+/// must be literalized first, or the `{` in it never qualifies), and
+/// whether a hold row already stands. A read with no sight starts no new
+/// clock this pass.
+fn gather_sights(
+    slug: &str,
+    root: &Path,
+    reads: &[Read],
+    first_error: &mut Option<String>,
+) -> HashMap<u64, Sight> {
+    let mut sights: HashMap<u64, Sight> = HashMap::new();
+    for read in reads {
+        if !read.ready || !read.green || read.held {
+            continue;
+        }
+        let comments_path = crate::pr_push::literalize(
+            root,
+            &format!(
+                "repos/{{owner}}/{{repo}}/issues/{}/comments?per_page=100",
+                read.pr
+            ),
+        );
+        match crate::pr_push::gh_api_pages_conditional("gh", root, &comments_path) {
+            Ok(pages) => {
+                let order_id = newest_order_id(pages);
+                sights.insert(
+                    read.pr,
+                    Sight {
+                        order_id,
+                        row_live: if order_id.is_some() {
+                            live_hold_row(slug, read.pr)
+                        } else {
+                            false
+                        },
+                    },
+                );
+            }
+            Err(e) => {
+                first_error
+                    .get_or_insert(format!("{slug}: PR {} comments read failed: {e}", read.pr));
+            }
+        }
+    }
+    sights
+}
+
 pub(crate) fn run_pass(home: &AgentsHome, now: i64) -> Result<(), String> {
     let teams: Vec<crate::territory::Team> =
         match crate::territory::live_teams(&home.registry_json()) {
@@ -958,46 +1045,15 @@ pub(crate) fn run_pass(home: &AgentsHome, now: i64) -> Result<(), String> {
             .iter()
             .filter_map(|pr| memo_read(home, now, &slug, root, *pr, listed.get(pr)))
             .collect();
-        // The comment sight, gathered only for the reads the alarm would
-        // clock: the newest order-bearing comment id through the etag door
-        // (the path must be literalized first, or the { in it never
-        // qualifies), and whether a hold row already stands.
-        let mut sights: HashMap<u64, Sight> = HashMap::new();
-        for read in &reads {
-            if !read.ready || !read.green || read.held {
-                continue;
-            }
-            let comments_path = crate::pr_push::literalize(
-                root,
-                &format!(
-                    "repos/{{owner}}/{{repo}}/issues/{}/comments?per_page=100",
-                    read.pr
-                ),
-            );
-            match crate::pr_push::gh_api_pages_conditional("gh", root, &comments_path) {
-                Ok(pages) => {
-                    let order_id = newest_order_id(pages);
-                    sights.insert(
-                        read.pr,
-                        Sight {
-                            order_id,
-                            row_live: if order_id.is_some() {
-                                live_hold_row(&slug, read.pr)
-                            } else {
-                                false
-                            },
-                        },
-                    );
-                }
-                Err(e) => {
-                    first_error
-                        .get_or_insert(format!("{slug}: PR {} comments read failed: {e}", read.pr));
-                }
-            }
-        }
+        let sights = gather_sights(&slug, root, &reads, &mut first_error);
         let mut phone = crate::operator_notice::notify_operator_confirmed;
         let project = crate::backlog::create_cli::detect_project(root);
-        let recipients = route_recipients(&teams, project.as_deref(), root, &registry);
+        let graph_path = graph_json_path(root);
+        let recipients_for = |pr: u64| {
+            route_recipients(&teams, project.as_deref(), || {
+                pr_owner_session(&registry, &graph_path, &slug, pr)
+            })
+        };
         if let Err(e) = run_repo(
             home,
             now,
@@ -1005,7 +1061,7 @@ pub(crate) fn run_pass(home: &AgentsHome, now: i64) -> Result<(), String> {
             Some(&open),
             &reads,
             &sights,
-            &recipients,
+            &recipients_for,
             &mut crate::burn_watch::run_command,
             &mut phone,
         ) {

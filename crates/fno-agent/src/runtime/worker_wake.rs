@@ -199,6 +199,10 @@ fn run_pass_with(
         {
             continue;
         }
+        if row.is_stopped_on_purpose() {
+            report_skip(dry_run, row, "stopped");
+            continue;
+        }
         let mut disabled: Vec<String> = [
             ["recovery", "enabled"].as_slice(),
             ["autonomy", "enabled"].as_slice(),

@@ -731,9 +731,8 @@ pub(crate) fn rm_take_worktree(entry: &state::RegistryEntry) -> Option<PruneOutc
         crate::worktree::init_lock::release_stale(cwd);
         // Run git FROM the worktree (the daemon's cwd is usually no repo);
         // git allows a forced self-removal from inside the leaf.
-        let mut cmd = std::process::Command::new("git");
-        cmd.current_dir(cwd)
-            .args(["worktree", "remove", "--force", cwd]);
+        let mut cmd = fno_proto::git::git_in(cwd);
+        cmd.args(["worktree", "remove", "--force", cwd]);
         output_with_timeout(cmd, RM_SUBPROCESS_TIMEOUT_SECS)
             .ok_or_else(|| "the removal timed out".to_string())
             .and_then(|out| {
@@ -1645,7 +1644,9 @@ pub(crate) mod sandbox_host;
 mod status;
 mod thread_row_status;
 use codex_thread_lane::{lane_name_collision_verdict, spawn_codex_thread_lane};
-use codex_thread_resume::{ensure_codex_thread_handle, schedule_codex_thread_recovery};
+use codex_thread_resume::{
+    ensure_codex_thread_handle, handle_reopen_thread, schedule_codex_thread_recovery,
+};
 pub(crate) use report::{find_uuid_backfill_row, UuidBackfill};
 use report::{flush_buffered_inside_leg, handle_report};
 pub(crate) use thread_row_status::notify_transition;
@@ -1784,6 +1785,7 @@ pub(super) async fn dispatch_agent(ctx: &Arc<Ctx>, req: &Request) -> Response {
         Some("spawn") => handle_spawn(ctx, req).await,
         Some("ask") => handle_ask(ctx, req).await,
         Some("review-start") => handle_review_start(ctx, req).await,
+        Some("reopen_thread") => handle_reopen_thread(ctx, req).await,
         Some("switchboard") | Some("switchboard_v2") => handle_switchboard(ctx, req).await,
         Some("stop") => handle_stop(ctx, req).await,
         Some("rm") => rm::handle_rm(ctx, req).await,
@@ -2797,7 +2799,8 @@ async fn handle_ask(ctx: &Ctx, req: &Request) -> Response {
             };
         }
     };
-    if entry.status == AgentStatus::Orphaned {
+    // A codex thread is still on disk, so its lane below opens it again.
+    if entry.status == AgentStatus::Orphaned && !is_codex_thread_entry(&entry) {
         return Response::err(
             req.id,
             ErrorCode::InvalidStatus,
@@ -3260,82 +3263,6 @@ fn switchboard_identity_matches(entry: &RegistryEntry, identity: &Value) -> bool
     )
 }
 
-/// Drive a mail body into a hosted codex thread through its actor. Delivered
-/// means ACCEPTED (start/steer ack carries the turn id); the reply itself
-/// surfaces later via `agent_ask_done`. Any acceptance failure demotes to the
-/// durable path the same way the claude stream lane's drive failures do.
-async fn deliver_to_codex_thread(
-    ctx: &Ctx,
-    req: &Request,
-    to_entry: &RegistryEntry,
-    from: &str,
-    body: &str,
-    timeout_ms: u64,
-) -> Response {
-    let to = to_entry.name.clone();
-    let handle = match ensure_codex_thread_handle(ctx, to_entry).await {
-        Ok(handle) => handle,
-        Err(error) => {
-            return Response::ok(
-                req.id,
-                json!({"delivered": false, "reason": format!("codex thread unavailable: {error}")}),
-            )
-        }
-    };
-    let (accept_tx, accept_rx) = tokio::sync::oneshot::channel();
-    if let Err(error) = handle
-        .submit_with_accept(body.to_string(), Some(accept_tx))
-        .await
-    {
-        return Response::ok(req.id, json!({"delivered": false, "reason": error}));
-    }
-    // Acceptance is a start/steer ack (milliseconds in practice); the caller's
-    // timeout_ms is the outer backstop, same shape as the claude drive bound.
-    let outcome = match tokio::time::timeout(Duration::from_millis(timeout_ms), accept_rx).await {
-        Ok(Ok(Ok(turn_id))) => Ok(turn_id),
-        Ok(Ok(Err(reason))) => Err(reason),
-        Ok(Err(_)) => Err("codex thread actor dropped the acceptance".into()),
-        Err(_) => Err("turn acceptance timed out".into()),
-    };
-    match outcome {
-        Ok(turn_id) => {
-            let _ = ctx.emitter.emit(
-                "agent_deliver_injected",
-                &json!({
-                    "name": to,
-                    "from_name": from,
-                    "provider": "codex",
-                    "transport": "switchboard",
-                    "turn_id": turn_id,
-                }),
-            );
-            Response::ok(
-                req.id,
-                json!({
-                    "delivered": true,
-                    "identity_verified": true,
-                    "transport": "switchboard",
-                    "turn_id": turn_id,
-                    "reply": null,
-                }),
-            )
-        }
-        Err(reason) => {
-            let _ = ctx.emitter.emit(
-                "agent_deliver_demoted",
-                &json!({
-                    "name": to,
-                    "from_name": from,
-                    "provider": "codex",
-                    "transport": "switchboard",
-                    "reason": reason,
-                }),
-            );
-            Response::ok(req.id, json!({"delivered": false, "reason": reason}))
-        }
-    }
-}
-
 async fn handle_switchboard(ctx: &Ctx, req: &Request) -> Response {
     let to = match req.params.get("to").and_then(|v| v.as_str()) {
         Some(s) => s.to_string(),
@@ -3413,16 +3340,6 @@ async fn handle_switchboard(ctx: &Ctx, req: &Request) -> Response {
             req.id,
             json!({"delivered": false, "reason": "recipient-identity-changed"}),
         );
-    }
-
-    // A codex hosted thread is driven through its actor: submit the
-    // body and answer delivered on ACCEPTANCE - the protocol's own receipt
-    // (turn/start ack when idle, steer ack when driving) - never a whole-turn
-    // wait. The claude stream lane below waits out the turn because it mirrors
-    // B's reply; a codex thread's reply surfaces later via `agent_ask_done`,
-    // so there is nothing to mirror here.
-    if is_codex_thread_entry(&to_entry) {
-        return deliver_to_codex_thread(ctx, req, &to_entry, &from, &body, timeout_ms).await;
     }
 
     // B must be a held stream-json thread. A non-claude peer (PTY lane) or a

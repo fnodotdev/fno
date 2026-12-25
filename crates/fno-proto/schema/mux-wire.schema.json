@@ -5272,6 +5272,31 @@
         }
       ]
     },
+    "PaneExitDetail": {
+      "description": "(v141) The real cause behind a [`WaitOutcome::PaneExited`], carried\nbeside it on [`ServerMsg::WaitDone`] rather than inside the variant (an\nenum-shape change would break an old client reading a new server's bare\n`\"PaneExited\"`, and the reverse). `Unknown` covers a closed pane, a lost\nkeeper, and a server that went away mid-wait - it is never reported as\n`Success`.",
+      "oneOf": [
+        {
+          "enum": [
+            "Success",
+            "Unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "Failure": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "Failure"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "PaneInfo": {
       "description": "One pane's metadata in a [`crate::ServerMsg::PaneList`]. `cwd` is\nthe squad's canonical root; `child_pid` is `None` only if the OS never\nreported one.",
       "properties": {
@@ -6562,6 +6587,17 @@
           "properties": {
             "WaitDone": {
               "properties": {
+                "exit_detail": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/PaneExitDetail"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "(v141) Set only for `outcome: PaneExited`: success, a failing\ncode, or unknown (closed pane / lost keeper / server gone).\nDefault-absent so an older reader, and an older server's reply,\nboth still parse - a missing value reads as unknown, never as\nsuccess."
+                },
                 "outcome": {
                   "$ref": "#/$defs/WaitOutcome"
                 }
@@ -8227,7 +8263,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "min_compat_proto": 58,
-  "proto_version": 140,
+  "proto_version": 141,
   "roots": {
     "ClientMsg": {
       "$ref": "#/$defs/ClientMsg"

@@ -11,7 +11,7 @@ allowed-tools: Read
 
 # Triage
 
-Propose an optimal ordering for pending specs on `~/.fno/graph.json`
+Propose an optimal ordering for pending specs in the backlog graph
 based on dependencies, sequencing, priority versus project goals, and
 duplicate detection.
 
@@ -239,7 +239,7 @@ translate positional words into the equivalent flag:
    fno backlog triage apply /tmp/triage-cleaned.json [--pick id1,id2]
    ```
 
-   Apply runs inside a single `locked_mutate_graph()` so `graph.md`
+   Apply is one graph transaction, so `graph.md`
    re-renders once with all mutations. Report the applied count plus any
    flagged duplicates for the user to resolve manually.
 

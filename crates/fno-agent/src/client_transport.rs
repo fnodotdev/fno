@@ -21,8 +21,7 @@ pub fn transport_early_arms(args: &[String]) -> Option<i32> {
         // Permanent GitHub-fact rows (merged PRs, repo metadata); reconcile
         // and base-lineage reach it through command_call; transport-only.
         Some("gh-cache") => Some(crate::gh_cache::run()),
-        // `target-status`: the orientation report door; Python's `fno do
-        // target status` reaches it through command_call, transport-only.
+        // `target-status`: the orientation report `fno do target status` execs.
         Some("target-status") => Some(crate::target_orient::run_status(&args[1..])),
         _ => None,
     }
