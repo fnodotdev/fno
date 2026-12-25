@@ -1129,7 +1129,11 @@ fn prefetch_open_pr_reads(
             remaining.extend(group);
             continue;
         }
-        let representative = group[0].0.clone();
+        let Some((representative, _)) = group.first() else {
+            remaining.extend(group);
+            continue;
+        };
+        let representative = representative.clone();
         match open_pr_numbers_for_cwd(&representative) {
             Some(open) => {
                 for (cwd, pr) in group {
