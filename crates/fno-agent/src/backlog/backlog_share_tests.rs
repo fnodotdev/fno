@@ -1069,48 +1069,79 @@ fn a_node_the_primary_lacks_is_judged_by_proof() {
 #[test]
 fn a_decision_the_primary_holds_does_not_stop_the_queue() {
     let (primary, a, b) = pair();
-    let rule = |m: &Machine, id: &str, text: &str| {
+    // One ruling on `x-1`, with or without a known writer.
+    let rule = |m: &Machine, id: &str, text: &str, by: &str, session: Option<&str>| {
         on(&primary, m);
-        TEST_SESSION.with(|s| *s.borrow_mut() = Some("s-writer".to_string()));
+        TEST_SESSION.with(|s| *s.borrow_mut() = session.map(str::to_string));
         let event = json!({"type": "operator_decision", "source": "test",
-                           "data": {"decision_id": id, "decision": text, "subject": "x-1"}});
+                           "data": {"decision_id": id, "decision": text, "subject": "x-1",
+                                    "authority_source": by}});
         let connection = crate::backlog::open(&m.graph).unwrap();
         crate::backlog::decisions::record(&connection, &event).unwrap();
         TEST_SESSION.with(|s| *s.borrow_mut() = None);
     };
-    let read = |sql: &str| -> String {
+    let links = |connection: &Connection| -> String {
+        let sql = "SELECT group_concat(link, ';') FROM (SELECT node_id || event_id || seq
+                   || created_at AS link FROM node_decisions ORDER BY link)";
+        connection.query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    let ruling = |connection: &Connection, id: &str| -> String {
+        let sql = "SELECT json_extract(data, '$.decision') FROM decisions WHERE event_id = ?1";
+        connection.query_row(sql, [id], |r| r.get(0)).unwrap()
+    };
+    // A rules and sends. B rules on the same number, writes a title, and sends.
+    // Then all three stores agree, and B's title is there.
+    let clash = |id: &str, first: (&str, &str), second: (&str, &str), session: Option<&str>| {
+        rule(&a, id, first.0, first.1, Some("s-first"));
+        flush(&a.graph).unwrap();
+        rule(&b, id, second.0, second.1, session);
+        write(&primary, &b, "x-2", "title", json!(format!("beside {id}")));
+        beat(&primary, &b);
+        beat(&primary, &a);
+        assert_eq!((outbox(&a), outbox(&b)), (0, 0), "{id}");
+        let (on_a, on_b) = (replica(&a.graph).unwrap(), replica(&b.graph).unwrap());
         let db = primary.db.lock().unwrap();
-        db.query_row(sql, [], |r| r.get(0)).unwrap()
+        let sql = format!("SELECT title FROM {NODES} WHERE id = 'x-2'");
+        let title: String = db.query_row(&sql, [], |r| r.get(0)).unwrap();
+        assert_eq!(title, format!("beside {id}"));
+        let kept = ruling(&db, id);
+        for machine in [&on_a, &on_b] {
+            assert_eq!(ruling(machine, id), kept, "{id}");
+            assert_eq!(links(machine), links(&db), "{id}");
+        }
+        kept
     };
-    let links = "SELECT group_concat(node_id || event_id) FROM node_decisions";
-    // Both machines hold one ruling, so its row and its link both clash.
-    rule(&a, "D1", "the same");
-    flush(&a.graph).unwrap();
-    rule(&b, "D1", "the same");
-    write(&primary, &b, "x-2", "title", json!("still sent"));
-    beat(&primary, &b);
-    assert_eq!((outbox(&b), read(links)), (0, "x-1D1".to_string()));
-    let title = format!("SELECT title FROM {NODES} WHERE id = 'x-2'");
-    assert_eq!(read(&title), "still sent");
-    assert!(mails(&b).is_empty());
+    // Each mail on B from the `from`th on: its reader, and that it names the
+    // node and the answer that is gone.
+    let told = |from: usize| -> Vec<Option<String>> {
+        let connection = replica(&b.graph).unwrap();
+        let sql = "SELECT session, node, body FROM backlog_mail ORDER BY id";
+        let mut statement = connection.prepare(sql).unwrap();
+        let rows = statement.query_map([], |r| {
+            let (node, body): (String, String) = (r.get(1)?, r.get(2)?);
+            assert!(node == "x-1" && body.contains("lost answer"), "{body}");
+            r.get(0)
+        });
+        rows.unwrap().map(Result::unwrap).skip(from).collect()
+    };
+    let (writer, lead) = (Some("s-writer".to_string()), None::<String>);
+    let (agent, user) = ("agent", "operator");
 
-    // Two answers to one question: the first stays, the second is told.
-    rule(&a, "D2", "the first");
-    flush(&a.graph).unwrap();
-    rule(&b, "D2", "the second");
-    write(&primary, &b, "x-2", "title", json!("sent again"));
-    beat(&primary, &b);
-    assert_eq!((outbox(&b), read(&title)), (0, "sent again".to_string()));
-    let kept = "SELECT json_extract(data, '$.decision') FROM decisions WHERE event_id = 'D2'";
-    assert_eq!(read(kept), "the first");
-    let local = crate::backlog::open(&b.graph).unwrap();
-    let here: String = local.query_row(kept, [], |r| r.get(0)).unwrap();
-    assert_eq!(here, "the first");
-    let mails = mails(&b);
-    let [(Some(to), body)] = mails.as_slice() else {
-        panic!("one mail for the ruling that is not kept: {mails:?}");
-    };
-    assert_eq!(to, "s-writer");
-    assert!(body.contains("D2") && body.contains("the second"), "{body}");
+    // The same ruling on both sides is no news.
+    let same = ("one answer", agent);
+    assert_eq!(clash("D1", same, same, Some("s-writer")), "one answer");
+    assert!(told(0).is_empty());
+    // The first one stays. The lead hears it even when no writer is known.
+    let (kept, lost) = (("first", agent), ("lost answer", agent));
+    assert_eq!(clash("D2", kept, lost, Some("s-writer")), "first");
+    assert_eq!(told(0), [writer.clone(), lead.clone()]);
+    assert_eq!(clash("D3", kept, lost, None), "first");
+    assert_eq!(told(2), [lead.clone()]);
+    // The user's answer replaces an agent's, and not another one of the user.
+    assert_eq!(clash("D4", lost, ("mine", user), None), "mine");
+    assert_eq!(told(3), [lead.clone()]);
+    let (kept, lost) = (("first", user), ("lost answer", user));
+    assert_eq!(clash("D5", kept, lost, Some("s-writer")), "first");
+    assert_eq!(told(4), [writer, lead]);
     route_to_primary(None);
 }

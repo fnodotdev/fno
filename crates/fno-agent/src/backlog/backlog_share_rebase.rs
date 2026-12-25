@@ -11,7 +11,7 @@ use super::{
 };
 use crate::backlog::StoreDbError;
 use crate::store_remote::Remote;
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -353,8 +353,9 @@ pub(super) fn rebase(
 
 /// The primary holds the decision or the decision link that `changes[held]`
 /// inserts. Take its row, and queue the rest of the batch again. Two answers
-/// to one question take one number, so the primary can hold another ruling:
-/// the first one stays, and the writer of the second is told.
+/// to one question take one number, so the primary can hold another ruling.
+/// The first one stays, unless only the second is the user's own answer: that
+/// one goes up as an update of the primary's row. The lead is told each time.
 pub(super) fn adopt(
     remote: &Remote,
     connection: &mut Connection,
@@ -391,10 +392,23 @@ pub(super) fn adopt(
     let ruling =
         |row: &[SqlValue]| -> Option<Value> { serde_json::from_str(at(row, "data")?.text()?).ok() };
     let (ours, theirs) = (ruling(&change.new), ruling(row));
+    let ours_stands = ours != theirs
+        && user_answer(ours.as_ref(), at(&change.new, "created_at"))
+        && !user_answer(theirs.as_ref(), at(row, "created_at"));
+    let mut kept = row.clone();
+    if ours_stands {
+        kept = change.new.clone();
+        // The key stays the primary's, so the other machines see one row.
+        if let Some(i) = columns.iter().position(|c| c == "seq") {
+            if let (Some(mine), Some(primary)) = (kept.get_mut(i), row.get(i)) {
+                *mine = primary.clone();
+            }
+        }
+    }
 
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     remove(&transaction, table, &filter, &owner)?;
-    replace(&transaction, table, columns, row)?;
+    replace(&transaction, table, columns, &kept)?;
     drop_sent(&transaction, sent.iter().copied())?;
     transaction.execute("DELETE FROM graph_meta WHERE key = ?1", [SENDING])?;
     for (i, other) in changes.iter().enumerate() {
@@ -402,22 +416,79 @@ pub(super) fn adopt(
             queue(&transaction, other, writers.of(other).as_deref())?;
         }
     }
-    let id = at(&change.new, "event_id");
-    let id = id.as_ref().and_then(SqlValue::text).unwrap_or(table);
+    let names = writers.of(change);
+    if ours_stands {
+        let update = Change {
+            op: Op::Update,
+            old: row.clone(),
+            new: kept,
+            ..change.clone()
+        };
+        queue(&transaction, &update, names.as_deref())?;
+    }
     if ours != theirs {
-        let text = ours.as_ref().and_then(|r| r.pointer("/decision")?.as_str());
-        let text: String = text.unwrap_or("no text").chars().take(300).collect();
-        let body = format!(
-            "{id}: another machine recorded a different ruling under this number first. That one \
-             stays. Yours is not kept: `{text}`. Read both, and record yours again if it still applies."
-        );
-        eprintln!("backlog-share: {body}");
-        for writer in writers.of(change).iter().flat_map(|names| names.split(',')) {
-            tell(&transaction, Some(writer), id, None, &body)?;
-        }
+        let id = at(&change.new, "event_id");
+        let id = id.as_ref().and_then(SqlValue::text).unwrap_or(table);
+        let gone = if ours_stands { &theirs } else { &ours };
+        let gone = gone.as_ref().and_then(|r| r.pointer("/decision")?.as_str());
+        tell_ruling(&transaction, id, ours_stands, gone, names.as_deref())?;
     }
     stamp_fresh(&transaction, "adopt")?;
     transaction.commit().map_err(StoreDbError::from)
+}
+
+/// Whether a stored ruling is the user's own answer, as the merge gates read
+/// it. One that waits for proof is not.
+fn user_answer(ruling: Option<&Value>, at: Option<SqlValue>) -> bool {
+    let Some(mut ruling) = ruling.cloned() else {
+        return false;
+    };
+    if let (Some(fields), Some(SqlValue::Text(at))) = (ruling.as_object_mut(), at) {
+        fields.insert("ts".to_string(), at.into());
+    }
+    crate::decision_index::is_user_ruling(&ruling) && !crate::decision_index::is_unproven(&ruling)
+}
+
+/// Two rulings took the number `id`, and the one that reads `gone` does not
+/// stay. The writer of ours is told when ours goes. The lead of the node it
+/// rules on is told each time, because a ruling can have no known writer.
+fn tell_ruling(
+    connection: &Connection,
+    id: &str,
+    ours_stands: bool,
+    gone: Option<&str>,
+    writers: Option<&str>,
+) -> Result<(), StoreDbError> {
+    let gone: String = gone.unwrap_or("no text").chars().take(300).collect();
+    let body = if ours_stands {
+        format!(
+            "{id}: the user answered this question after another answer took the number. The \
+             user's answer stands on each machine now. This one is gone: `{gone}`. Look at the \
+             work that followed it."
+        )
+    } else {
+        format!(
+            "{id}: another machine recorded a different ruling under this number first. That one \
+             stays. This one is not kept: `{gone}`. Read both, and record it again if it still \
+             applies."
+        )
+    };
+    eprintln!("backlog-share: {body}");
+    let node: Option<(String, Option<String>)> = connection
+        .query_row(
+            "SELECT n.id, n.parent_id FROM node_decisions d JOIN nodes n ON n.id = d.node_id
+             WHERE d.event_id = ?1 ORDER BY d.seq LIMIT 1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let (node, parent) = node.unwrap_or_else(|| (id.to_string(), None));
+    if !ours_stands {
+        for writer in writers.iter().flat_map(|names| names.split(',')) {
+            tell(connection, Some(writer), &node, parent.as_deref(), &body)?;
+        }
+    }
+    tell(connection, None, &node, parent.as_deref(), &body)
 }
 
 fn queued_for(connection: &Connection, node: &str) -> Result<Vec<Queued>, StoreDbError> {
