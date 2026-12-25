@@ -201,26 +201,26 @@ fn transcript_file(dir: &std::path::Path, lines: &[&str]) -> Vec<PathBuf> {
     vec![path]
 }
 
-// AC-HP: the launch prompt's node (TranscriptFirst) governs even
-// when a passing mention elsewhere (TranscriptLast) names a different one -
-// the mention corroborates on agreement and is dropped on disagreement,
-// never a veto.
+// AC-HP: a later real user turn naming a DIFFERENT node that is itself
+// done carries no retask risk, so it is dropped, never contested - the
+// launch prompt's done verdict stands.
 #[test]
-fn a_passing_mention_does_not_veto_the_launch_prompt() {
+fn a_different_but_also_done_mention_is_dropped() {
     let dir = tempfile::tempdir().expect("tempdir");
     let paths = transcript_file(
         dir.path(),
         &[
             r#"{"type":"user","message":{"content":"work on x-42bd please"}}"#,
-            r#"{"type":"assistant","message":{"content":"saw x-cf20 mentioned in passing"}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"text","text":"also closed out x-cf20"}]}}"#,
         ],
     );
-    let g = graph(&[("x-42bd", "done"), ("x-cf20", "ready")]);
+    let g = graph(&[("x-42bd", "done"), ("x-cf20", "done")]);
     let e = entry("codex-turnend-probe", None);
     let route = resolve(&e, "sid-none", &g, Some(&paths));
     assert_eq!(route.node.as_deref(), Some("x-42bd"));
     assert_eq!(route.source, Some(NodeSource::TranscriptFirst));
     assert_eq!(route.conflict, None);
+    assert!(route.agreeing.is_empty());
     assert_eq!(
         route.work_state(&g.statuses),
         WorkState::AllDone {
@@ -229,11 +229,57 @@ fn a_passing_mention_does_not_veto_the_launch_prompt() {
     );
 }
 
-// AC-EDGE: no launch-prompt node at all, only a passing mention
-// (TranscriptLast alone) - too weak to stand in on its own, so no node
-// resolves rather than reading open work on a session that never carried it.
+// The operator's wrong-retirement path: the launch prompt names a done
+// node, a later real user turn (typed text or peer mail) retasks it onto
+// an open one, and the tail goes quiet. The newest real-user-turn witness
+// answers from the retask, so it conflicts with the launch node and holds
+// instead of retiring on the head.
 #[test]
-fn a_passing_mention_alone_resolves_nothing() {
+fn a_retask_from_a_real_user_turn_keeps_the_row() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = transcript_file(
+        dir.path(),
+        &[
+            r#"{"type":"user","message":{"content":"work on x-42bd please"}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"text","text":"actually, switch to x-cf20 instead"}]}}"#,
+            r#"{"type":"assistant","message":{"content":"ok, working on it now"}}"#,
+        ],
+    );
+    let g = graph(&[("x-42bd", "done"), ("x-cf20", "ready")]);
+    let e = entry("codex-turnend-probe", None);
+    let route = resolve(&e, "sid-none", &g, Some(&paths));
+    assert_eq!(route.node.as_deref(), Some("x-42bd"));
+    assert_eq!(
+        route.conflict,
+        Some((NodeSource::TranscriptLast, "x-cf20".to_string()))
+    );
+}
+
+// A tool result rides the harness's own "user" role too, exactly like a
+// real user turn; it must not be read as a person retasking the session.
+#[test]
+fn a_tool_result_is_not_a_real_user_turn() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = transcript_file(
+        dir.path(),
+        &[
+            r#"{"type":"user","message":{"content":"work on x-42bd please"}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"x-cf20 appears in this output"}]}}"#,
+        ],
+    );
+    let g = graph(&[("x-42bd", "done"), ("x-cf20", "ready")]);
+    let e = entry("codex-turnend-probe", None);
+    let route = resolve(&e, "sid-none", &g, Some(&paths));
+    assert_eq!(route.node.as_deref(), Some("x-42bd"));
+    assert_eq!(route.conflict, None);
+}
+
+// AC-EDGE: no launch-prompt node at all, and the only mention is assistant
+// text, never a real user turn - too weak to stand in on its own, so no
+// node resolves rather than reading open work on a session that never
+// carried it.
+#[test]
+fn an_assistant_only_mention_with_no_launch_node_resolves_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");
     let paths = transcript_file(
         dir.path(),
@@ -250,7 +296,30 @@ fn a_passing_mention_alone_resolves_nothing() {
     assert_eq!(route.work_state(&g.statuses), WorkState::NoProvenance);
 }
 
-// AC-HP: a later mention of the SAME node still corroborates.
+// AC-HP: with no launch-prompt node, a real user turn (typed text or peer
+// mail) is real information, not a stray mention - it stands in by itself.
+#[test]
+fn a_real_user_turn_alone_stands_in_for_no_launch_node() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = transcript_file(
+        dir.path(),
+        &[
+            r#"{"type":"user","message":{"content":"smoke test, read-only"}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"text","text":"mailed over: pick up x-2d51"}]}}"#,
+        ],
+    );
+    let g = graph(&[("x-2d51", "ready")]);
+    let e = entry("codex-turnend-probe", None);
+    let route = resolve(&e, "sid-none", &g, Some(&paths));
+    assert_eq!(route.node.as_deref(), Some("x-2d51"));
+    assert_eq!(route.source, Some(NodeSource::TranscriptLast));
+    assert!(matches!(
+        route.work_state(&g.statuses),
+        WorkState::Open { .. }
+    ));
+}
+
+// AC-HP: a later real user turn naming the SAME node still corroborates.
 #[test]
 fn a_passing_mention_of_the_same_node_corroborates() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -258,7 +327,7 @@ fn a_passing_mention_of_the_same_node_corroborates() {
         dir.path(),
         &[
             r#"{"type":"user","message":{"content":"work on x-42bd please"}}"#,
-            r#"{"type":"assistant","message":{"content":"finished x-42bd"}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"text","text":"finished x-42bd"}]}}"#,
         ],
     );
     let g = graph(&[("x-42bd", "done")]);

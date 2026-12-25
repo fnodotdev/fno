@@ -13,7 +13,9 @@ fn a_stored_url_under_a_moved_repo_reads_at_its_new_home() {
 // cwd this machine never had still gets a real directory to spawn into.
 #[test]
 fn a_full_path_reads_with_no_node_cwd() {
-    let missing = "/Users/bb16/code/fnodotdev/fno";
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let missing = tmp.path().join("no-such-node-cwd");
+    let missing = missing.to_str().expect("utf8 path");
     let got = gh_read_cwd("repos/o/r/pulls/333", missing).expect("a fallback cwd");
     assert!(got.is_dir());
     assert_ne!(got, std::path::Path::new(missing));
@@ -23,7 +25,9 @@ fn a_full_path_reads_with_no_node_cwd() {
 // own cwd can fill it from a git remote - so a missing cwd stays unreadable.
 #[test]
 fn a_template_path_with_a_missing_cwd_stays_unreadable() {
-    let missing = "/Users/bb16/code/fnodotdev/fno";
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let missing = tmp.path().join("no-such-node-cwd");
+    let missing = missing.to_str().expect("utf8 path");
     assert_eq!(gh_read_cwd("repos/{owner}/{repo}/pulls/333", missing), None);
 }
 
