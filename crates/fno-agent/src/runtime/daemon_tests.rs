@@ -65,6 +65,11 @@ async fn bind_supervisor_socket_concurrent_only_one_survives() {
     }
     assert_eq!(ok_count, 1, "exactly one bind must survive the race");
     assert_eq!(already_running, 7);
+    // On Linux the known name leads into the folder that a sandbox hides.
+    let known = home.supervisor_sock();
+    let is_link = std::fs::read_link(&known).is_ok();
+    assert_eq!(is_link, cfg!(target_os = "linux"));
+    assert!(std::os::unix::net::UnixStream::connect(&known).is_ok());
     drop(results);
     std::fs::remove_dir_all(home.root()).ok();
 }

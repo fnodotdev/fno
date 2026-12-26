@@ -1110,7 +1110,7 @@ pub async fn bind_supervisor_socket(
     }
     let _ = std::fs::remove_file(&sock);
 
-    let listener = match UnixListener::bind(&sock) {
+    let listener = match bind_main(home) {
         Ok(l) => l,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             // Defensive: should be unreachable while we hold the lock.
@@ -1139,6 +1139,44 @@ pub async fn bind_supervisor_socket(
     }
 
     Ok((listener, lock_file))
+}
+
+/// Bind the main socket. On Linux it is in [`AgentsHome::main_dir`] with a link
+/// at its known name. Where that fails, for example because the path gets too
+/// long, it is at the known name itself.
+fn bind_main(home: &AgentsHome) -> std::io::Result<UnixListener> {
+    let sock = home.supervisor_sock();
+    if cfg!(target_os = "linux") {
+        let real = main_socket(home);
+        let bound = std::fs::create_dir_all(home.main_dir())
+            .and_then(|()| paths::set_dir_mode_0700(&home.main_dir()))
+            .and_then(|()| {
+                std::fs::remove_file(&real).ok();
+                let listener = UnixListener::bind(&real)?;
+                std::os::unix::fs::symlink("main/supervisor.sock", &sock)?;
+                Ok(listener)
+            });
+        match bound {
+            Ok(listener) => return Ok(listener),
+            Err(e) => eprintln!("daemon: no socket in {}: {e}", home.main_dir().display()),
+        }
+        std::fs::remove_file(&real).ok();
+    }
+    UnixListener::bind(&sock)
+}
+
+fn main_socket(home: &AgentsHome) -> PathBuf {
+    home.main_dir().join("supervisor.sock")
+}
+
+fn remove_sockets(home: &AgentsHome) {
+    for path in [
+        home.supervisor_sock(),
+        main_socket(home),
+        home.sandboxed_sock(),
+    ] {
+        std::fs::remove_file(path).ok();
+    }
 }
 
 /// True when `sock` still resolves to the inode we originally bound. A
@@ -1573,8 +1611,7 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
         .map(|ino| socket_inode_matches(&sock_path, ino))
         .unwrap_or(true);
     if still_ours {
-        let _ = std::fs::remove_file(&sock_path);
-        std::fs::remove_file(ctx.home.sandboxed_sock()).ok();
+        remove_sockets(&ctx.home);
     }
     crate::quiet_retire::log_exit(exit_reason);
     emit_state(&ctx.emitter, DaemonState::Exited);

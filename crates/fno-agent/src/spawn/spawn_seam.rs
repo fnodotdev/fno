@@ -721,6 +721,7 @@ const PROTECTED_STATE: &[&str] = &[
 /// for the daemon.
 const PROTECTED_AGENTS: &[&str] = &[
     "fleet-stop.json",
+    "main",
     "machine_key.pk8",
     "machine_pins.json",
     "remote",

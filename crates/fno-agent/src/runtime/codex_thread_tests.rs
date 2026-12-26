@@ -59,6 +59,13 @@ echo asked
         .err()
         .expect("no thread with open sockets")
         .to_string();
+    // A Linux machine where codex runs nothing under the profile.
+    let no_mounts = "#!/bin/sh\ncase \"$*\" in *\" -P \"*) exit 1 ;; esac\necho asked\n";
+    crate::write_exec_stub(bin.path(), "codex", no_mounts);
+    crate::codex_hidden::MOUNTS.set(true);
+    let without = profile_for(repo.path(), Default::default(), Vec::new());
+    crate::codex_hidden::MOUNTS.set(false);
+    assert!(without.is_ok_and(|profile| profile.is_none()), "it starts");
     crate::write_exec_stub(bin.path(), "codex", answer);
     std::fs::write(repo.path().join(".git/HEAD"), "broken").unwrap();
     let refused = CodexThread::start(repo.path(), None, &bounded, None).await;

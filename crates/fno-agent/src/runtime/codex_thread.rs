@@ -3245,6 +3245,9 @@ fn profile_for(
     }
     match profile.as_ref().map(|profile| profile.check(&typed, cwd)) {
         Some(Kept::No(why)) => Err(ThreadDriverError::Protocol(why)),
+        // A Linux machine can refuse codex its mounts. The worker then starts as
+        // it does without the profile, and the spawn printed a line.
+        Some(Kept::Unknown) if crate::codex_hidden::mounts() => Ok(None),
         Some(Kept::Unknown) => Err(no_answer()),
         Some(Kept::Yes) | None => Ok(profile),
     }
