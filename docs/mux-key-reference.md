@@ -24,7 +24,7 @@ Each row is one action id. Put the id in `~/.fno/keybindings.json` with a key st
 | `swap-pane-next` | `}` | `}` | `}` | swap with next pane |
 | `zoom-pane` | unbound | `z` | unbound | zoom pane |
 | `next-pane` | unbound | `o` | unbound | next pane |
-| `diff-pane` | `D` | `D` | `D` | toggle git diff pane |
+| `diff-pane` | `D` | `D` | `D` | changes: diff, files, commit |
 | `new-tab` | `c` | `c` | `c` | new tab |
 | `new-workspace` | `N` | `N` | `N` | new workspace |
 | `next-tab` | `n` | `n` | `n` | next tab |

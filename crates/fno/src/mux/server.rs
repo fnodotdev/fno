@@ -73,6 +73,7 @@ pub(crate) mod agent_rows_apply;
 mod agent_rows_join;
 mod attach_argv;
 mod block_nav;
+mod changes_dir;
 mod chat_stream;
 mod client_input;
 mod client_read;
@@ -1208,98 +1209,6 @@ mod osc_reply;
 mod pane_meta;
 mod pane_output;
 
-/// Is an executable `delta` on `path`? Takes the PATH value rather than reading
-/// the environment so a test can probe a scratch dir without mutating
-/// process-wide state that its parallel siblings share.
-///
-/// The execute bit is the point: a non-executable `delta` (a half-finished
-/// install, a data file of that name) would be selected as the renderer and
-/// then fail to exec, losing the diff into a dead pipe.
-fn delta_in_path(path: Option<&std::ffi::OsStr>) -> bool {
-    path.is_some_and(|p| std::env::split_paths(p).any(|d| is_executable_file(&d.join("delta"))))
-}
-
-fn is_executable_file(f: &std::path::Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    // Follows symlinks, so a dangling link is not mistaken for a binary.
-    std::fs::metadata(f).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
-/// The renderer chain for a diff pane: delta when installed, git's own
-/// color output through `less` otherwise. Resolved at each open, never cached,
-/// so installing or removing delta takes effect on the next toggle.
-///
-/// `--paging=always` is load-bearing: without it delta dumps and exits on a
-/// short diff, which reads as a broken pane rather than a small diff.
-fn diff_pager() -> &'static str {
-    if delta_in_path(std::env::var_os("PATH").as_deref()) {
-        "delta --paging=always"
-    } else {
-        "less -R"
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Test override for the diff pane's shell program (see [`diff_argv`]):
-    /// points a test at a nonexistent binary so the spawn-failure path runs.
-    static DIFF_SHELL: std::cell::RefCell<Option<String>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-fn set_diff_shell(program: &str) {
-    DIFF_SHELL.with(|p| *p.borrow_mut() = Some(program.to_string()));
-}
-
-/// The diff pane's argv: the assembled script handed to a shell. The
-/// script is built per call, so the renderer chain is re-probed at each open.
-fn diff_argv() -> Vec<String> {
-    #[cfg(not(test))]
-    let sh = "sh".to_string();
-    #[cfg(test)]
-    let sh = DIFF_SHELL
-        .with(|p| p.borrow().clone())
-        .unwrap_or_else(|| "sh".to_string());
-    vec![sh, "-c".to_string(), diff_script(diff_pager())]
-}
-
-/// The diff pane's shell script, rendering the working diff into `pager`. Pure
-/// so the behavioral tests can run it for real with `cat`.
-///
-/// Every branch prints something. A pane that exits with no output is the
-/// silent failure this feature is most exposed to: an empty diff, a repo with
-/// no commits yet, and a non-git cwd would all produce one, and the operator
-/// reads the flash-and-exit as "the feature is broken" rather than "there is
-/// nothing to show". So the clean case states itself, an unborn HEAD diffs
-/// against the empty tree, and a non-repo lets git's own error text through.
-/// Untracked files are invisible to `git diff`, hence the header count.
-fn diff_script(pager: &str) -> String {
-    format!(
-        r#"{{
-if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  git rev-parse --is-inside-work-tree 2>&1
-else
-  rev=HEAD
-  label=HEAD
-  if ! git rev-parse --verify -q HEAD >/dev/null 2>&1; then
-    rev=$(git hash-object -t tree /dev/null)
-    label="the empty tree (no commits yet)"
-  fi
-  u=$(git ls-files --others --exclude-standard | wc -l | tr -d ' ')
-  if [ "$u" -gt 0 ]; then
-    echo "$u untracked file(s) not shown"
-  fi
-  if git diff --quiet "$rev" 2>/dev/null; then
-    echo "no changes vs $label"
-  else
-    git -c color.ui=always diff "$rev"
-  fi
-fi
-}} | {pager}"#
-    )
-}
-
 /// Sanitize a wire-supplied name: strip control characters (they would corrupt
 /// chrome cells), trim, cap at `cap` chars. The cap lives HERE and not only in
 /// the overlay: `Command` is a wire surface, and the TUI is not the only
@@ -1684,16 +1593,6 @@ pub(crate) struct Core {
     /// keeper owns the PTY for worker panes, so this map is a placement marker,
     /// not the child-lifetime owner.
     detached_panes: HashMap<u64, DetachedPane>,
-    /// The one live diff pane, as `(source cwd, pane id)`. One at a
-    /// time by construction, so the "at most one pane per source" invariant
-    /// needs no per-source map and no GC: a stale id (the pane was closed by
-    /// any other path) reads as closed, and the next toggle opens fresh.
-    ///
-    /// Scope is the whole session, not a view: opening a diff on one tab
-    /// closes one open on another. Deliberate for v1 - a diff pane is a
-    /// glance, and one operator wanting two at once is the case to hear about
-    /// before building per-view state for it.
-    diff_pane: Option<(String, u64)>,
     /// (v124) Focus-recall state behind the tmux parity commands; runtime
     /// only, see [`focus_recall::FocusRecall`].
     recall: focus_recall::FocusRecall,
@@ -8230,120 +8129,6 @@ impl Core {
         }
     }
 
-    /// Toggle the git working-diff pane, for the row the menu pinned or the
-    /// focused pane (keybind).
-    ///
-    /// Close runs before open so a press is always a close when one is live -
-    /// never a queued reopen. That is what makes a double-press converge: the
-    /// second press resolves against the state the first one left, so two
-    /// presses land on open-then-closed, never two panes for one source.
-    ///
-    /// Every path ends in a visible layout change or a notice; a press that
-    /// does nothing at all would read as a dead keybind.
-    fn toggle_diff_pane(
-        &mut self,
-        client_id: u64,
-        view: (u64, TabId),
-        vp: Rect,
-        agent: Option<String>,
-        pane: Option<u64>,
-    ) -> Flow {
-        let focus = self.viewed_tab(view).map(|t| t.focus);
-        let mut ambiguous = false;
-        let src = match (&agent, pane) {
-            // A pinned pane is the exact row that was clicked and carries its
-            // own spawn cwd, so it resolves a row `agent_rows` synthesized from
-            // the tree (never in `self.agents`) and separates two rows that
-            // share a name.
-            (_, Some(p)) if self.panes.contains_key(&p) => self.panes[&p].cwd.clone(),
-            (Some(name), _) => {
-                let mut hits = self.agents.iter().filter(|a| &a.name == name);
-                match (hits.next(), hits.next()) {
-                    (Some(a), None) => a.cwd.clone(),
-                    // Names are not unique. Diffing the first match would show
-                    // one worker's worktree under another's row - the wrong
-                    // answer, delivered convincingly.
-                    (Some(_), Some(_)) => {
-                        ambiguous = true;
-                        String::new()
-                    }
-                    _ => String::new(),
-                }
-            }
-            // Keybind path, and the fallback when a named pane has since died.
-            _ => focus
-                .and_then(|p| self.panes.get(&p))
-                .map(|p| p.cwd.clone())
-                .unwrap_or_default(),
-        };
-        if let Some((open_src, pid)) = self.diff_pane.take() {
-            // A recorded pane the registry no longer knows was closed by some
-            // other path (close-pane, tab close, squad teardown). Treat it as
-            // already closed rather than let a stale id wedge the toggle.
-            if self.panes.contains_key(&pid) {
-                let flow = self.close_pane(pid);
-                if open_src == src || matches!(flow, Flow::Shutdown) {
-                    return flow;
-                }
-                // A different source: the old pane is gone, fall through and
-                // open this one (at most one diff pane in the session).
-            }
-        }
-        if src.is_empty() {
-            let why = if ambiguous {
-                "more than one row goes by that name - focus its pane and press the diff key"
-            } else {
-                "no worktree to diff for this row"
-            };
-            self.notice(client_id, why);
-            return Flow::Continue;
-        }
-        // A spawn silently ignores a cwd that is not a directory and lands in
-        // the server's own cwd instead - which for a diff pane would render
-        // some OTHER repo's diff under this row's name. Refuse pre-spawn: a
-        // reaped worktree must say so, not show a plausible wrong answer.
-        if !std::path::Path::new(&src).is_dir() {
-            self.notice(client_id, format!("worktree is gone: {src}"));
-            return Flow::Continue;
-        }
-        let (rows, cols) = focus
-            .and_then(|p| self.panes.get(&p))
-            .map(|e| e.vt.size())
-            .unwrap_or((vp.rows, vp.cols));
-        let argv = diff_argv();
-        // Spawn-first: `spawn_pane_cmd` touches no tree, so a spawn failure
-        // leaves the layout untouched with nothing to roll back.
-        let pid = match self.spawn_pane_cmd(&argv, rows, cols, &src) {
-            Ok(p) => p,
-            Err(e) => {
-                self.notice(client_id, format!("diff pane failed: {e}"));
-                return Flow::Continue;
-            }
-        };
-        let Some(tab) = self.viewed_tab_mut(view) else {
-            // Reachable on a source switch: closing the old diff pane can empty
-            // its tab, which retires the tab and re-anchors the view, leaving
-            // the id captured before the close pointing at nothing. Say so -
-            // reaping in silence here would read as a dead keybind.
-            self.reap_pane(pid);
-            self.notice(client_id, "diff pane: the tab closed under the toggle");
-            return Flow::Continue;
-        };
-        match tree::split(tab, vp, Axis::Horizontal, pid) {
-            Ok(()) => {
-                self.diff_pane = Some((src, pid));
-                self.push_layout(true);
-            }
-            Err(e) => {
-                // Refused (too narrow): reap the pre-spawned pane; the tree was
-                // never touched.
-                self.reap_pane(pid);
-                self.notice(client_id, e.to_string());
-            }
-        }
-        Flow::Continue
-    }
-
     fn command(&mut self, client_id: u64, cmd: Command) -> Flow {
         // Commands act on the SENDER's view (Locked 3/4). A command from a
         // just-deregistered client has nothing to act on: drop fail-closed.
@@ -8396,8 +8181,14 @@ impl Core {
                 }
                 Flow::Continue
             }
-            Command::ToggleDiffPane { agent, pane } => {
-                self.toggle_diff_pane(client_id, view, vp, agent, pane)
+            Command::ToggleDiffPane { .. } => {
+                let said = "the diff pane is now the Changes view: update fno, then attach again";
+                self.notice(client_id, said);
+                Flow::Continue
+            }
+            Command::ChangesDir { agent, pane, seq } => {
+                self.changes_dir(client_id, view, agent, pane, seq);
+                Flow::Continue
             }
             Command::ClosePane => {
                 let Some(tab) = self.viewed_tab(view) else {

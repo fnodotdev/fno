@@ -488,7 +488,12 @@ fn default_true() -> bool {
 /// floor stays 58.
 /// v141: `ServerMsg::WaitDone.exit_detail` ([`PaneExitDetail`], serde
 /// default), the real cause behind a `PaneExited` outcome; floor stays 58.
-pub const PROTO_VERSION: u32 = 141;
+/// v142: `Command::ChangesDir` and `ServerMsg::ChangesDir`, the directory the
+/// Changes view reads and commits in; floor stays 58.
+pub const PROTO_VERSION: u32 = 142;
+
+/// The first server that answers [`Command::ChangesDir`].
+pub const CHANGES_PROTO: u32 = 142;
 
 /// The first server that answers a thread placement check and reads a typed
 /// launch placement.
@@ -2098,23 +2103,24 @@ pub enum Command {
     /// agent rows (the sideline click path); a stale id is refused fail-closed
     /// with a notice, like the other catalog-named commands.
     FocusPane(u64),
-    /// (v38) Toggle the git working-diff pane for one source worktree.
-    ///
-    /// The menu path sends the clicked row's pinned identity: `pane` when the
-    /// row has one, `agent` as its name. `pane` is what the server resolves
-    /// first - it carries its own cwd, so it reaches a row synthesized from the
-    /// tree rather than the registry, and it separates two rows sharing a name
-    /// (the server refuses an ambiguous name rather than pick one). Both `None`
-    /// is the keybind path: the focused pane's own spawn cwd.
-    ///
-    /// At most one diff pane is live at a time: a press on the same source
-    /// closes it, a press on a different one closes the old and opens the new.
-    /// Read-only - the pane only renders a diff, never writes.
+    /// (v38) The retired diff pane. An older client still sends it, and the
+    /// server answers with a notice to update; [`Self::ChangesDir`] replaced it.
     ToggleDiffPane {
         #[serde(default)]
         agent: Option<String>,
         #[serde(default)]
         pane: Option<u64>,
+    },
+    /// (v142) Ask which directory one row's changes live in, answered by
+    /// [`ServerMsg::ChangesDir`] to the asking client only. `pane` outranks
+    /// `agent`, so it separates two rows sharing a name; a shared name with no
+    /// pane is refused. Both `None` is the key: the focused pane. Read-only.
+    ChangesDir {
+        #[serde(default)]
+        agent: Option<String>,
+        #[serde(default)]
+        pane: Option<u64>,
+        seq: u64,
     },
     /// (v69) The operator's repaint gesture for a garbled pane: the
     /// server nudges the child's winsize (two SIGWINCHes over the existing
@@ -3723,7 +3729,7 @@ mod tests {
         // re-assert the same literal, which caught nothing a single pin does
         // not and turned every bump into a three-file edit; they now assert
         // only their own wire shapes.
-        assert_eq!(PROTO_VERSION, 141);
+        assert_eq!(PROTO_VERSION, 142);
         // v64 added `PanePlacement.portal` and `AgentRow.portal`.
         // Both are additive `#[serde(default)]` fields, so the floor does NOT
         // move with them - a v63 client still attaches. Pinned beside the

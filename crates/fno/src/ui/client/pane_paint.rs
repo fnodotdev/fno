@@ -72,9 +72,7 @@ impl View {
                     // The seam outline is a keyboard-focus mark: it reads the
                     // shared owner, so a pane loses it while the feed or the
                     // backlog owns typing.
-                    if *pid == self.layout.focus
-                        && self.input_owner() == super::region_focus::RegionOwner::Pane
-                    {
+                    if *pid == self.layout.focus && self.pane_has_keys() {
                         focused[r * cols + c] = true;
                     }
                     if is_framed {
@@ -399,8 +397,7 @@ impl View {
         // The frame accent is the pane's keyboard-focus mark: the server
         // focus alone is not enough while the feed or the backlog owns
         // typing - an inactive pane must lose its accent (AC3-HP).
-        let focused_pane = pid == self.layout.focus
-            && self.input_owner() == super::region_focus::RegionOwner::Pane;
+        let focused_pane = pid == self.layout.focus && self.pane_has_keys();
         // The grip rides the top edge of multi-pane tabs (None on a lone
         // pane or one too narrow to spare the cells), exactly as drawn.
         let has_grip = self.layout.panes.len() >= 2 && self.grip_span(rect).is_some();

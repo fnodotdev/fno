@@ -192,6 +192,12 @@ pub enum Event {
         name: String,
         lines: Vec<String>,
     },
+    /// The directory a row menu's Diff asked for, or why there is none.
+    ChangesDir {
+        agent: Option<String>,
+        dir: Option<String>,
+        why: String,
+    },
 }
 
 /// Map one server message to an app event. `None` for messages the app
@@ -239,6 +245,9 @@ fn to_event(msg: ServerMsg) -> Option<Event> {
         ServerMsg::Bye { reason } => Some(Event::Closed(reason)),
         ServerMsg::AgentLaunch(u) => Some(Event::Launch(u)),
         ServerMsg::PeekBody { name, lines, .. } => Some(Event::Peek { name, lines }),
+        ServerMsg::ChangesDir {
+            agent, dir, why, ..
+        } => Some(Event::ChangesDir { agent, dir, why }),
         _ => None,
     }
 }

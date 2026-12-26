@@ -300,6 +300,13 @@ pub(super) async fn dispatch_event(
         }
         Event::OpenFeed => feed_view::toggle(view, sock_w).await?,
         Event::OpenReview => backlog_board::pr_review::toggle_split(view, sock_w).await?,
+        Event::OpenChanges => {
+            for msg in changes_view::toggle(view) {
+                write_msg(sock_w, &msg)
+                    .await
+                    .map_err(|e| format!("changes send failed: {e}"))?;
+            }
+        }
         Event::FocusFeed => feed_view::focus(view, sock_w).await?,
         Event::OpenTeam => view.open_org_modal(),
         Event::ToggleBell => bell::toggle(view),

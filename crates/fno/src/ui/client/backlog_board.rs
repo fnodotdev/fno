@@ -48,6 +48,8 @@ pub(crate) enum BoardMsg {
     ReviewLoaded(Box<pr_review::Landed>),
     /// The review overlay's send finished; its last line is the notice.
     ReviewSent { ok: bool, notice: String },
+    /// The Changes view's read or commit landed; it guards its own opening.
+    Changes(changes_view::Landed),
 }
 
 pub(crate) type BoardTx = tokio::sync::mpsc::UnboundedSender<(u64, BoardMsg)>;
@@ -447,6 +449,7 @@ pub(crate) fn maybe_kick(view: &mut View, tx: &BoardTx) {
         b.flush_paint_stats();
     }
     pr_review::kick_split(view, tx);
+    changes_view::kick(view, tx);
     let Some(b) = view.backlog_board.as_mut() else {
         return;
     };
@@ -530,6 +533,9 @@ pub(crate) async fn fold_once(view: &mut View) {
 /// A fold landed: apply only to the still-open, same-generation board
 /// (the feed fold's contract, one consumer in the run loop).
 pub(crate) fn apply_fold(view: &mut View, gen: u64, msg: BoardMsg) {
+    if let BoardMsg::Changes(landed) = msg {
+        return changes_view::land(view, landed);
+    }
     let Some(msg) = pr_review::split_fold(view, gen, msg) else {
         return;
     };
@@ -542,6 +548,7 @@ pub(crate) fn apply_fold(view: &mut View, gen: u64, msg: BoardMsg) {
     let mut notice: Option<String> = None;
     match msg {
         BoardMsg::ReviewLoaded(landed) => return pr_review::land_board(view, *landed),
+        BoardMsg::Changes(_) => return,
         BoardMsg::ReviewSent { ok, notice: n } => {
             if let Some(review) = b.review.as_mut() {
                 pr_review::sent(review, ok);

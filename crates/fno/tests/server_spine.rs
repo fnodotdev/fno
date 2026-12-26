@@ -247,6 +247,7 @@ fn wait_for_raw_frame(
             | Ok(ServerMsg::LinkHover { .. })
             | Ok(ServerMsg::PaneInputResult(_))
             | Ok(ServerMsg::PeekBody { .. })
+            | Ok(ServerMsg::ChangesDir { .. })
             | Ok(ServerMsg::PaneFocused { .. })
             | Ok(ServerMsg::TabList { .. })
             | Ok(ServerMsg::LayoutTree { .. })
