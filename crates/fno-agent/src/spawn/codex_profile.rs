@@ -17,6 +17,7 @@
 //! turn on a fenced thread sends none. It does not name the profile either:
 //! codex would build the profile again, from config that can differ by then.
 
+use crate::codex_blocked::Reader;
 use crate::codex_hidden::mounts;
 use crate::codex_sockets::{shared_temp, Kept, Sockets};
 use serde_json::{json, Map, Value};
@@ -253,7 +254,7 @@ fn version_supported(installed: Option<&str>) -> bool {
 /// installed.
 pub fn doctor_note(cwd: &Path) -> Option<String> {
     crate::codex_ask::installed_codex_version()?;
-    older_setting_note(cwd).or_else(|| {
+    older_setting_note(cwd, Reader::Doctor).or_else(|| {
         let open = Open {
             tmpdir: false,
             network: true,
@@ -265,16 +266,19 @@ pub fn doctor_note(cwd: &Path) -> Option<String> {
     })
 }
 
-/// The line a spawn in `cwd` and the doctor print when the older setting stays
-/// in use there.
-pub(crate) fn older_setting_note(cwd: &Path) -> Option<String> {
+/// What a spawn in `cwd` and the doctor print when the older setting stays in
+/// use there.
+pub(crate) fn older_setting_note(cwd: &Path, reader: Reader) -> Option<String> {
     if supported() {
         let works = if mounts() {
             runs_here(cwd)
         } else {
             git_dirs(cwd).is_some()
         };
-        return (!works).then(|| no_profile_note(cwd));
+        return (!works).then(|| no_profile_note(cwd, reader));
+    }
+    if let Some(note) = crate::codex_blocked::note(cwd, reader) {
+        return Some(note);
     }
     Some(if cfg!(any(target_os = "macos", target_os = "linux")) {
         format!(
@@ -289,7 +293,7 @@ pub(crate) fn older_setting_note(cwd: &Path) -> Option<String> {
 }
 
 /// Whether codex runs a command in `cwd` with the profile.
-fn runs_here(cwd: &Path) -> bool {
+pub(crate) fn runs_here(cwd: &Path) -> bool {
     let open = Open {
         tmpdir: false,
         network: true,
@@ -299,7 +303,10 @@ fn runs_here(cwd: &Path) -> bool {
 }
 
 /// The line for a folder that gets no profile on a machine that has it.
-fn no_profile_note(cwd: &Path) -> String {
+fn no_profile_note(cwd: &Path, reader: Reader) -> String {
+    if let Some(note) = crate::codex_blocked::note(cwd, reader) {
+        return note;
+    }
     if is_in_a_repo(cwd) && mounts() {
         return "codex runs no command with fno's sandbox profile here, or git gave no answer. A \
                 bounded codex worker uses the older sandbox setting, which lets it change \
@@ -444,6 +451,10 @@ proxied() { case "$HTTPS_PROXY" in http://127.0.0.1:*) test -z "$CODEX_SANDBOX_N
 { (exec 3<>/dev/udp/127.0.0.1/9) || proxied; } && echo "open network"
 echo asked"#;
 
+/// The line for a worker that gets the closed default of [`Open`].
+const NO_ANSWER: &str = "codex did not say what your sandbox settings allow: this worker gets no \
+                         temp folder and no network";
+
 /// What the older setting leaves open. codex reads none of its table under a
 /// profile, so a limit that a person set there has to go into the definition.
 /// The default is closed.
@@ -458,10 +469,7 @@ impl Open {
     /// codex gives no answer.
     pub(crate) fn asked(cwd: &Path, typed: &Typed) -> Self {
         Self::answer(cwd, &typed.config).unwrap_or_else(|| {
-            eprintln!(
-                "sandbox-probe: codex did not say what your sandbox settings allow: this worker \
-                 gets no temp folder and no network"
-            );
+            eprintln!("sandbox-probe: {NO_ANSWER}");
             Self::default()
         })
     }
@@ -976,7 +984,7 @@ pub(crate) fn fence_argv(argv: Vec<String>, cwd: &Path) -> Vec<String> {
         return argv;
     }
     fence_argv_with(argv, |typed| {
-        let profile = definition_or_note(cwd, &typed)?;
+        let profile = definition_or_note(cwd, &typed, Reader::Headless)?;
         for note in repo_notes(cwd) {
             eprintln!("sandbox-probe: {note}");
         }
@@ -984,14 +992,20 @@ pub(crate) fn fence_argv(argv: Vec<String>, cwd: &Path) -> Vec<String> {
     })
 }
 
-fn definition_or_note(cwd: &Path, typed: &Typed) -> Option<Profile> {
+fn definition_or_note(cwd: &Path, typed: &Typed, reader: Reader) -> Option<Profile> {
+    let answer = supported()
+        .then(|| Open::answer(cwd, &typed.config))
+        .flatten();
     let definition = supported()
-        .then(|| definition(cwd, &typed.roots, Open::asked(cwd, typed)))
+        .then(|| definition(cwd, &typed.roots, answer.unwrap_or_default()))
         .flatten()
         .filter(|profile| !mounts() || profile.check(typed, cwd) == Kept::Yes);
     if definition.is_none() {
-        let note = older_setting_note(cwd).unwrap_or_else(|| no_profile_note(cwd));
+        let note = older_setting_note(cwd, reader);
+        let note = note.unwrap_or_else(|| no_profile_note(cwd, reader));
         eprintln!("sandbox-probe: {note}");
+    } else if answer.is_none() {
+        eprintln!("sandbox-probe: {NO_ANSWER}");
     }
     definition
 }
@@ -1008,7 +1022,7 @@ pub(crate) fn fence_pane_argv(argv: Vec<String>, cwd: &Path) -> Vec<String> {
             return None;
         }
         typed.roots = crate::provider::codex_writable_roots(cwd);
-        definition_or_note(cwd, &typed)
+        definition_or_note(cwd, &typed, Reader::Pane)
     })
 }
 
