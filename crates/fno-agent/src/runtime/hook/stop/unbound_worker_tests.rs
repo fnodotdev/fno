@@ -65,6 +65,16 @@ fn a_spawn_bound_worker_gets_a_start_remedy_but_a_visitor_does_not() {
     )
     .unwrap();
     assert!(reason("worker", dir.path()).is_some());
+    for (seed, remedy) in [
+        (Some("/fno:blueprint node-1234"), false),
+        (Some("$fno:think node-1234"), false),
+        (Some("/fno:target node-1234"), true),
+        (None, true),
+    ] {
+        data.entries[0].spawn_payload = seed.map(str::to_owned);
+        crate::registry_store::replace_document(&registry, serde_json::to_value(&data).unwrap());
+        assert_eq!(reason("worker", dir.path()).is_some(), remedy, "{seed:?}");
+    }
     if let Some(row) = data.entries.first_mut() {
         row.node_basis = Some("parent".into());
     }

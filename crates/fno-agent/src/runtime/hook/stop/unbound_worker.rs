@@ -27,6 +27,13 @@ fn reason_in(
             && row.node_basis.as_deref() != Some("parent")
             && crate::manifest_lookup::paths_eq(Path::new(&row.cwd), cwd)
     })?;
+    // A planning spawn never builds, so a free claim after its close is the finished state, not an unstarted target.
+    if matches!(
+        crate::spawn_phase::seed_phase(row.spawn_payload.as_deref().unwrap_or("")),
+        Some("blueprint" | "think")
+    ) {
+        return None;
+    }
     let node = row.node.as_deref().filter(|node| {
         !node.is_empty() && node.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     })?;
