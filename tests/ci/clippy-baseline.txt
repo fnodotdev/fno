@@ -7737,7 +7737,6 @@ crates/fno-agent/src/runtime/mail_cli/hold.rs	clippy::too_many_lines	pub fn run_
 crates/fno-agent/src/runtime/mail_cli/hold.rs	clippy::too_many_lines	pub(crate) fn release(session_id: &str, held_for_s: i64) -> Value {
 crates/fno-agent/src/runtime/mail_cli/mod.rs	clippy::indexing_slicing	"ack" => ack::run_ack(&rest[1..]),
 crates/fno-agent/src/runtime/mail_cli/mod.rs	clippy::indexing_slicing	"drain-self" => drain_self::run_drain_self(&rest[1..]),
-crates/fno-agent/src/runtime/mail_cli/mod.rs	clippy::indexing_slicing	"hold" | "dnd" => hold::run_hold(&rest[1..]),
 crates/fno-agent/src/runtime/mail_cli/mod.rs	clippy::indexing_slicing	"hold-release" => hold::run_hold_release(&rest[1..]),
 crates/fno-agent/src/runtime/mail_cli/mod.rs	clippy::indexing_slicing	"pane-prepare" => pane_prepare::run(&rest[1..]),
 crates/fno-agent/src/runtime/mail_cli/mod.rs	clippy::indexing_slicing	"reply" => reply::run(&rest[1..]),

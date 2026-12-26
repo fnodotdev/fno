@@ -1,10 +1,9 @@
 //! The `fno agent` menu: twelve entries, each holding at most twelve commands,
-//! and nothing hidden except a retired spelling: it still answers with its
-//! replacement notice, but no help list shows it. A nested spelling is
-//! rewritten lexically to the argv
-//! that answers today, so no command's behavior, flags or output change. An old
-//! flat spelling still answers for one release: [`moved_from`] names the nested
-//! form for the front door's one stderr line, then it runs as before.
+//! and nothing hidden except a retired spelling: it names its replacement, but
+//! no help list shows it. A nested spelling is rewritten lexically to the argv
+//! that answers today, so no command's behavior, flags or output change.
+//! [`route`] names the nested form an old flat spelling is now, and the front
+//! door refuses a typed one. An unknown word refuses.
 //! `fno doctor lint menu-caps` counts this table as the `agents` group.
 
 use fno_agent::old_spelling::Moved;
@@ -18,8 +17,8 @@ pub struct Node {
     /// The words after `agents` this node forwards to. Empty for a group
     /// only this table defines.
     pub legacy: &'static [&'static str],
-    /// Older spellings (words after `agents`) that still answer, with the
-    /// notice, for one release.
+    /// Older spellings (words after `agents`). A typed one refuses and names
+    /// this node; a program's call still runs.
     pub old: &'static [&'static [&'static str]],
     pub children: &'static [Node],
     /// A group whose bare or flag-led spelling forwards its legacy argv.
@@ -537,14 +536,11 @@ const ENTRIES: &[Node] = &[
 ];
 
 /// The whole `agents` group as one node.
-pub static ROOT: Node = Node {
-    strict: false,
-    ..group(
-        "agents",
-        "sessions, mail, roles and the loop that drives them",
-        ENTRIES,
-    )
-};
+pub static ROOT: Node = group(
+    "agents",
+    "sessions, mail, roles and the loop that drives them",
+    ENTRIES,
+);
 
 /// What the front door does with an invocation this module claims.
 #[derive(Debug, PartialEq, Eq)]
@@ -884,8 +880,25 @@ fn retired_remote(words: &[OsString]) -> Option<String> {
     ))
 }
 
+/// Rewrite one `fno` command line to the words the doors match, and name the
+/// move an old spelling owes.
+pub fn route(args: &mut Vec<OsString>) -> Option<Moved> {
+    let moved = crate::command_names::rewrite_old(args);
+    crate::command_names::route_agent_root(args);
+    // `fno mail ...` is the agents mail group at the root: rewrite it to the
+    // nested spelling so every door sees the argv it owns.
+    let at = crate::command_names::command_at(args);
+    if args.get(at).is_some_and(|word| word == "mail") {
+        args.insert(at, OsString::from("agents"));
+    }
+    match (moved, moved_from(args.get(at..).unwrap_or_default())) {
+        (Some(first), Some(next)) => Some(first.then(next)),
+        (first, next) => first.or(next),
+    }
+}
+
 /// The old spelling an `agents ...` argv holds, and the nested form it is now.
-pub fn moved_from(args: &[OsString]) -> Option<Moved> {
+fn moved_from(args: &[OsString]) -> Option<Moved> {
     let (root, rest) = args.split_first()?;
     if root != "agents" {
         return None;
@@ -1043,7 +1056,7 @@ mod tests {
                 Some((Agents::Run(got), Some(notice))) => {
                     assert_eq!(got, osv(argv), "{old:?}");
                     assert!(notice.contains(new), "{notice}");
-                    assert!(notice.contains("one release"), "{notice}");
+                    assert!(notice.contains("Nothing ran"), "{notice}");
                 }
                 other => panic!("{old:?}: expected a noticed Run, got {other:?}"),
             }
@@ -1130,7 +1143,12 @@ mod tests {
             other => panic!("expected Refuse, got {other:?}"),
         }
         assert_eq!(run(&["mail", "read", "fmail-x"]), None);
-        assert_eq!(run(&["no-such-command"]), None);
+        match run(&["no-such-command"]) {
+            Some((Agents::Refuse(line), None)) => {
+                assert!(line.starts_with("fno agent no-such-command: unknown command"));
+            }
+            other => panic!("expected Refuse, got {other:?}"),
+        }
         // Menus are native and list every child.
         match run(&["--help"]) {
             Some((Agents::Help(text), None)) => {
@@ -1154,6 +1172,13 @@ mod tests {
             Some(Agents::Help(text)) => assert!(text.contains("hq - The HQ chart"), "{text}"),
             other => panic!("help org: expected the hq menu, got {other:?}"),
         }
+        // One command line crosses both tables and names one move.
+        let mut argv = osv(&["-J", "agents", "list", "--all"]);
+        let moved = route(&mut argv).expect("two old spellings");
+        assert_eq!(
+            (moved.old.as_str(), moved.new.as_str()),
+            ("fno agents list", "fno agent session list")
+        );
         assert_eq!(classify(&osv(&["mux", "ls"])), None);
         assert!(matches!(
             classify(&osv(&["agents", "promote", "x"])),

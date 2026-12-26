@@ -154,7 +154,9 @@ pub fn main() {
     let handed_over = fno_agent::old_spelling::take_front_door();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(moved) = fno_agent::old_spelling::direct(&args).filter(|_| !handed_over) {
-        moved.tell();
+        if moved.refuse() {
+            fno_agent::usage_events::exit_cli(2);
+        }
     }
     // Debug breadcrumbs: with `debug = true` in the global config the
     // invocation names the log and records itself before any door can exit

@@ -138,6 +138,7 @@ fn restart() -> Result<(), InstallError> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     std::os::unix::process::CommandExt::process_group(&mut restart, 0);
+    crate::old_spelling::hand_over(&mut restart);
     restart.spawn().map_err(InstallError::Spawn)?;
     crate::runtime::arm_pass::note_launch();
     Ok(())

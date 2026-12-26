@@ -165,7 +165,7 @@ const CODES: &[(&str, &str)] = &[
     ),
     (
         "daemon_start_failed",
-        "run `fno-agent restart --if-down`, read its cause, then rerun `fno config setup run`",
+        "run `fno restart --if-down`, read its cause, then rerun `fno config setup run`",
     ),
     (
         "cargo_bin_off_path",
@@ -1108,7 +1108,7 @@ fn step_daemon(rep: &mut Report) {
             // skip reason, never swallowed.
             if is_daemon_serving() {
                 rep.skipped.push(format!(
-                    "daemon: serving; a restart tail leg failed, rerun `fno-agent restart --if-down` to read it ({restart_err})"
+                    "daemon: serving; a restart tail leg failed, rerun `fno restart --if-down` to read it ({restart_err})"
                 ));
                 rep.done.push("daemon: fno-agent daemon serving".into());
             } else {

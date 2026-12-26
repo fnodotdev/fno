@@ -509,7 +509,7 @@ resolve_project() {
     return 0
   fi
   canon="$(printf '%s' "$out" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-  path="$("$bin" backlog project-root "$canon" 2>/dev/null)" || path=""
+  path="$(FNO_FRONT_DOOR=1 "$bin" backlog project-root "$canon" 2>/dev/null)" || path=""
   path="${path#"${path%%[![:space:]]*}"}"
   path="${path%"${path##*[![:space:]]}"}"
   [[ -n "$path" ]] || { printf "error\tproject '%s' resolved to no path in settings\n" "$canon"; return 0; }

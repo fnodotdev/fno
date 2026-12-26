@@ -24,7 +24,7 @@ fn a_bare_evidence_less_close_is_refused_and_names_the_repairs() {
     // The remedy must name the door every caller can run: the typer
     // surface retired `backlog update --completion-note`, so naming bare
     // `fno` there sends a Python-CLI user to a refused command.
-    assert!(error.contains("fno-agent backlog update"), "{error}");
+    assert!(error.contains("fno backlog update"), "{error}");
 }
 
 #[test]

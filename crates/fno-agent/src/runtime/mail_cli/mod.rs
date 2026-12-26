@@ -56,7 +56,6 @@ pub fn run(rest: &[String]) -> i32 {
             && matches!(
                 cmd,
                 "hold"
-                    | "dnd"
                     | "hold-release"
                     | "seed-provenance"
                     | "team"
@@ -71,7 +70,7 @@ pub fn run(rest: &[String]) -> i32 {
             print_help(Some(cmd));
             0
         }
-        "hold" | "dnd" => hold::run_hold(&rest[1..]),
+        "hold" => hold::run_hold(rest.get(1..).unwrap_or_default()),
         "hold-release" => hold::run_hold_release(&rest[1..]),
         "seed-provenance" => seed_provenance::run(&rest[1..]),
         "team" => team::run_team(&rest[1..]),
@@ -85,7 +84,7 @@ pub fn run(rest: &[String]) -> i32 {
         "drain-self" => drain_self::run_drain_self(&rest[1..]),
         other => {
             eprintln!(
-                "fno-agent mail: unknown command {other:?} (hold | dnd | hold-release | seed-provenance | team | withdraw | backfill | sent | send | reply | pane-prepare | unread | ack | drain-self)"
+                "fno-agent mail: unknown command {other:?} (hold | hold-release | seed-provenance | team | withdraw | backfill | sent | send | reply | pane-prepare | unread | ack | drain-self)"
             );
 
             2
@@ -232,7 +231,7 @@ Options:
 fn print_help(command: Option<&str>) {
     let path = command.unwrap_or("<command>");
     println!("Usage: fno-agent mail {path} [args]\n\nfno-agent mail - the do-not-disturb hold, team broadcast, sent view, withdraw, backfill, unread listing, ack, raw prompt-line send, reply, and drain-self for agent mail");
-    println!("  hold [--minutes N | --for N] [--status] [--off]   alias: dnd");
+    println!("  hold [--minutes N | --for N] [--status] [--off]");
     println!("  hold-release --handle KEY [--poll-s S]");
     println!("  backfill [--all | --since T --until T] [--apply] [--root DIR]... [--live PATH]");
     println!("           every past SendMessage its receiver block joins, dry run by default");

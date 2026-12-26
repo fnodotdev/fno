@@ -373,7 +373,7 @@ pub(crate) fn launch_agent_label(file_name: &str, plist: &str) -> Option<String>
     ours.then(|| label.to_string())
 }
 
-fn launch_agents() -> Vec<(String, PathBuf)> {
+pub(crate) fn launch_agents() -> Vec<(String, PathBuf)> {
     if !cfg!(target_os = "macos") {
         return Vec::new();
     }

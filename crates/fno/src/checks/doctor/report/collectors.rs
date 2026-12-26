@@ -110,7 +110,12 @@ impl Report {
                 "source_checkout_sync".into(),
                 source_checkout_sync(src.as_deref()),
             );
-            map.insert("launch_agents".into(), launch_agent_failures());
+            let mut agents = launch_agent_failures();
+            let old = old_launch_agents(&crate::uninstall::launch_agents());
+            if let (false, Some(section)) = (old.is_empty(), agents.as_object_mut()) {
+                section.insert("old".into(), json!(old));
+            }
+            map.insert("launch_agents".into(), agents);
             map.insert("disk_free".into(), disk_free_report());
             map.insert(
                 "build_cap".into(),
@@ -1105,6 +1110,36 @@ fn probe_answer_base(url: &str) -> AnswerUrl {
     }
 }
 
+/// The installed launch agents that call an old spelling. launchd starts them,
+/// so the front door refuses their call as a typed one.
+fn old_launch_agents(installed: &[(String, PathBuf)]) -> Vec<Value> {
+    installed
+        .iter()
+        .filter_map(|(label, path)| {
+            let moved = plist_move(&std::fs::read_to_string(path).ok()?)?;
+            Some(json!({"label": label, "old": moved.old, "new": moved.new}))
+        })
+        .collect()
+}
+
+/// The move the command of one plist owes.
+fn plist_move(plist: &str) -> Option<fno_agent::old_spelling::Moved> {
+    let (_, rest) = plist.split_once("<key>ProgramArguments</key>")?;
+    let (array, _) = rest.split_once("</array>")?;
+    let mut words = array
+        .split("<string>")
+        .skip(1)
+        .filter_map(|word| word.split_once("</string>"))
+        .map(|(word, _)| word.to_string());
+    let program = words.next()?;
+    let words: Vec<String> = words.collect();
+    match Path::new(&program).file_name()?.to_str()? {
+        "fno-agent" => fno_agent::old_spelling::direct(&words),
+        "fno" => crate::agents_menu::route(&mut words.into_iter().map(Into::into).collect()),
+        _ => None,
+    }
+}
+
 fn launch_agent_failures() -> Value {
     let Some(binary) = resolve_binary() else {
         return json!({"applicable": false, "dead": []});
@@ -1328,6 +1363,37 @@ mod tests {
     use std::path::PathBuf;
 
     const RLIM_INFINITY: u64 = u64::MAX;
+
+    #[test]
+    fn a_launch_agent_that_calls_an_old_spelling_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let installed: Vec<(String, PathBuf)> = [
+            ("sh.fno.law-upkeep", "/x/fno inbox law upkeep run --apply"),
+            ("sh.fno.old-reap", "/x/fno-agent reap"),
+            ("sh.fno.pr-watcher", "/x/fno do pr watch tick"),
+            ("sh.fno.other", "/bin/sh /x/fno reap"),
+        ]
+        .map(|(label, command)| {
+            let words: String = command
+                .split(' ')
+                .map(|word| format!("<string>{word}</string>\n"))
+                .collect();
+            let path = dir.path().join(format!("{label}.plist"));
+            let plist = format!(
+                "<key>ProgramArguments</key>\n<array>\n{words}</array>\n<string>tail</string>"
+            );
+            std::fs::write(&path, plist).unwrap();
+            (label.to_string(), path)
+        })
+        .into();
+        assert_eq!(
+            super::old_launch_agents(&installed),
+            [
+                serde_json::json!({"label": "sh.fno.law-upkeep", "old": "fno inbox law", "new": "fno inbox decisions"}),
+                serde_json::json!({"label": "sh.fno.old-reap", "old": "fno-agent reap", "new": "fno agent registry reap"}),
+            ]
+        );
+    }
 
     #[test]
     fn linux_low_soft_with_raisable_hard_is_not_a_blocker() {
