@@ -229,6 +229,16 @@ fn transcript_path(projects_base: &Path, session: &str) -> Option<PathBuf> {
         .or_else(|| crate::codex_store::codex_rollout_path(None, session))
 }
 
+/// A line's `"timestamp":"..."` value read by substring, not a full parse:
+/// the non-strict scan's whole point is one string search per line, and
+/// this keeps that bound while still giving the bounded-tail caller below
+/// the window's earliest moment.
+fn line_timestamp(line: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    let rest = line.split_once("\"timestamp\":\"")?.1;
+    let value = rest.split('"').next()?;
+    chrono::DateTime::parse_from_rfc3339(value).ok()
+}
+
 fn scan_transcript(path: &Path, limit: Option<u64>, strict: bool) -> Option<TranscriptEvidence> {
     use std::io::{Seek, SeekFrom};
     let file = std::fs::File::open(path).ok()?;
@@ -250,14 +260,11 @@ fn scan_transcript(path: &Path, limit: Option<u64>, strict: bool) -> Option<Tran
             break;
         }
         let line = String::from_utf8_lossy(&bytes);
+        if evidence.since.is_none() {
+            evidence.since = line_timestamp(&line);
+        }
         let (reached, developer) = if strict {
             let record = serde_json::from_str::<TranscriptRecord>(&line).ok()?;
-            if evidence.since.is_none() {
-                evidence.since = record
-                    .timestamp
-                    .as_deref()
-                    .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
-            }
             let developer = record.kind == "response_item"
                 && record
                     .payload
@@ -341,6 +348,50 @@ pub(crate) fn present_mail_ids(
         false,
     )
     .map(|e| e.ids)
+}
+
+/// The initial tail window `present_mail_ids_since` reads, doubled on a
+/// miss: a transcript can grow past 400 MB on a long session, and an
+/// unbounded read of it (the whole-file `present_mail_ids` above) can take
+/// tens of seconds -- longer than a hook has to answer, so the read is cut
+/// off before it ever prints or acknowledges and mail queues up unread.
+const PRESENT_IDS_INITIAL_TAIL_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Doublings tried before giving up and reading the whole file: 2 MiB *
+/// 2^20 is past 2 TiB, far beyond any real transcript, so this is a
+/// correctness floor, not a real limit on how far the scan can widen.
+const PRESENT_IDS_MAX_DOUBLINGS: u32 = 20;
+
+/// `present_mail_ids`, bounded to the window that could possibly hold a
+/// delivery of mail no older than `since` (normally the oldest still-unread
+/// message's own `ts`): nothing can be delivered before it was sent, so a
+/// window whose earliest line already reads at or before `since` is
+/// complete for this purpose. Starts at [`PRESENT_IDS_INITIAL_TAIL_BYTES`]
+/// and doubles until that holds or the whole file has been read.
+/// `since: None` keeps the unbounded read, for a caller with no timestamp
+/// to bound by.
+pub(crate) fn present_mail_ids_since(
+    projects_base: &Path,
+    session: &str,
+    since: Option<&str>,
+) -> Option<std::collections::HashSet<String>> {
+    let path = crate::claude_drive::find_transcript_in(projects_base, session)?;
+    let Some(since) = since.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()) else {
+        return scan_transcript(&path, None, false).map(|e| e.ids);
+    };
+    let length = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    let mut tail = PRESENT_IDS_INITIAL_TAIL_BYTES;
+    for _ in 0..PRESENT_IDS_MAX_DOUBLINGS {
+        if tail >= length {
+            return scan_transcript(&path, None, false).map(|e| e.ids);
+        }
+        let evidence = scan_transcript(&path, Some(tail), false)?;
+        if evidence.since.is_some_and(|earliest| earliest <= since) {
+            return Some(evidence.ids);
+        }
+        tail = tail.saturating_mul(2);
+    }
+    scan_transcript(&path, None, false).map(|e| e.ids)
 }
 
 /// Hosted receipts are retried only after a bounded transcript proves absence.

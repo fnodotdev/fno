@@ -147,6 +147,13 @@ impl Pending<'_> {
     }
 }
 
+/// Messages one `pending` pass renders and acknowledges. A backlog that
+/// grew large while delivery was stuck (the transcript scan it depends on
+/// can itself run slow) stays capped per pass rather than building one
+/// envelope sized to the whole backlog; the rest stays unread for the next
+/// pass.
+const PENDING_RENDER_BATCH: usize = 20;
+
 /// Scan, dedup and render one session's unread ordinary mail. `landed`
 /// names ids this same pass already delivered by another lane. A transcript
 /// read failure dedups nothing: print everything rather than risk a drop.
@@ -200,12 +207,31 @@ pub(crate) fn pending<'a>(
                 .unwrap_or(usize::MAX)
         });
     }
-    let unread = collected;
-    // The transcript can run to tens of MB: read it only when there is mail.
+    let mut unread = collected;
+    // Oldest-first (the scans above return it that way): nothing in `unread`
+    // could have landed in the transcript before this one was sent, so it
+    // bounds how far back `present_mail_ids_since` must read. Read before
+    // the batch truncation below, which must not narrow the bound to the
+    // batch's own oldest member -- that member IS the oldest already.
+    let since_ts = unread
+        .first()
+        .and_then(|m| m.get("ts"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    // A backlog of many unread messages renders, and acks, in capped
+    // batches: one huge envelope is itself slow to build and to read, and
+    // every unbatched message stays unread for the next pass to pick up.
+    unread.truncate(PENDING_RENDER_BATCH);
+    // The transcript can run to hundreds of MB: read it only when there is
+    // mail, and only as far back as this batch could possibly need.
     let present = if unread.is_empty() {
         None
     } else {
-        crate::mail_control_drain::present_mail_ids(projects_base, session)
+        crate::mail_control_drain::present_mail_ids_since(
+            projects_base,
+            session,
+            since_ts.as_deref(),
+        )
     };
     let rows: Vec<(&Value, bool)> = unread
         .into_iter()
@@ -619,5 +645,47 @@ mod tests {
                 "live row not drained: {out}"
             );
         });
+    }
+
+    /// A backlog past the per-pass cap renders and acknowledges only the
+    /// cap's worth, oldest first; the rest stays unread for the next pass
+    /// to pick up, never one envelope sized to the whole backlog.
+    #[test]
+    fn pending_caps_a_backlog_to_one_batch_per_pass() {
+        let session = "d9daf3e8-1111-2222-3333-444455556666";
+        let (_dir, bus) = bus_fixture("render-batch-cap");
+        let projects = _dir.path().join("projects");
+        let total = PENDING_RENDER_BATCH + 5;
+        let rows: Vec<Value> = (0..total)
+            .map(|i| {
+                json!({
+                    "id": format!("msg-{i:03}"),
+                    "to": session,
+                    "from": "lead",
+                    "kind": "send",
+                    "body": format!("item {i}"),
+                    "ts": format!("2026-01-01T00:{i:02}:00Z"),
+                })
+            })
+            .collect();
+        let first = pending(&bus, &rows, session, &projects, &[], false);
+        let rendered = first.rows.iter().filter(|(_, r)| *r).count();
+        assert_eq!(rendered, PENDING_RENDER_BATCH, "one pass renders one batch");
+        assert!(first.lines.join("\n").contains("item 0"), "oldest first");
+        assert!(
+            !first
+                .lines
+                .join("\n")
+                .contains(&format!("item {}", total - 1)),
+            "the overflow must not render in the same pass"
+        );
+        acknowledge(&bus, &rows, &first);
+        let second = pending(&bus, &rows, session, &projects, &[], false);
+        let rendered_second = second.rows.iter().filter(|(_, r)| *r).count();
+        assert_eq!(rendered_second, 5, "the remainder renders on the next pass");
+        assert!(second
+            .lines
+            .join("\n")
+            .contains(&format!("item {}", total - 1)));
     }
 }
