@@ -61,7 +61,13 @@ die()  { printf 'fno: %s\n' "$*" >&2; exit "${2:-1}"; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 # fno does nothing without one of these on PATH already or installed next.
-have_agent_cli() { have claude || have codex || have opencode; }
+# The full wired set (crates/fno/src/setup/setup_autowire.rs HARNESS_LIST):
+# claude, gemini, codex, opencode, pi, omp, agy, footnote. The notice below
+# still only suggests the three most people reach for first.
+have_agent_cli() {
+	have claude || have gemini || have codex || have opencode \
+		|| have pi || have omp || have agy || have footnote
+}
 
 # fetch_to <url> <file>: download over HTTPS, preferring curl, else wget.
 # A github.com release download sends a bearer token when GH_TOKEN or

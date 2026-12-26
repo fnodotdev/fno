@@ -16,6 +16,9 @@
 #   7. the PATH hint names the link dir,
 #   8. a headless run without FNO_NO_WIRE keeps the non-interactive setup:
 #      no wizard opens where no controlling terminal exists (agents, CI).
+#  11. no agent CLI on PATH: the installer says one is needed, exactly once,
+#  12. a stub agent CLI (gemini) on PATH silences that notice,
+#  13. every run prints exactly one next: line.
 #
 # The whole run is isolated into a temp HOME and runs from a cwd outside any
 # git repo. Per-check pass/fail; exits non-zero on any miss.
@@ -72,6 +75,37 @@ if [ "$RC" -eq 0 ]; then
   pass "install" "fno.sh installed the tarball (rc=0)"
 else
   miss "install" "rc=$RC out: $(printf '%s' "$OUT" | tail -2)"
+fi
+
+# --- check 11: no agent CLI on PATH -> the installer says one is needed, once ---
+# This clean machine carries none of the eight wired CLIs (claude, gemini,
+# codex, opencode, pi, omp, agy, footnote), the same assumption check 4
+# already rests on for uv and Python.
+NOTICE_COUNT=$(printf '%s' "$INSTALL_OUT" | grep -c 'fno needs an agent CLI')
+if [ "$NOTICE_COUNT" -eq 1 ]; then
+  pass "agent-cli-notice" "no agent CLI on PATH: the installer said one is needed, once"
+else
+  miss "agent-cli-notice" "notice printed $NOTICE_COUNT time(s), want 1: $(printf '%s' "$INSTALL_OUT" | tail -2)"
+fi
+
+# --- check 13: every run prints exactly one next: line ---
+NEXT_COUNT=$(printf '%s' "$INSTALL_OUT" | grep -c '^fno: next:')
+if [ "$NEXT_COUNT" -eq 1 ]; then
+  pass "one-next-step" "the installer printed exactly one next: line"
+else
+  miss "one-next-step" "printed $NEXT_COUNT next: line(s), want 1: $(printf '%s' "$INSTALL_OUT" | tail -2)"
+fi
+
+# --- check 12: a stub agent CLI on PATH silences the no-agent-CLI notice ---
+STUBBIN="$BASE_TMP/stubbin"
+mkdir -p "$STUBBIN"
+printf '#!/bin/sh\nexit 0\n' > "$STUBBIN/gemini"
+chmod +x "$STUBBIN/gemini"
+run_capture env PATH="$STUBBIN:$PATH" FNO_INSTALL_TARBALL="$TARBALL" sh "$INSTALLER"
+if [ "$RC" -eq 0 ] && ! printf '%s' "$OUT" | grep -qF 'fno needs an agent CLI'; then
+  pass "agent-cli-stub" "a stub gemini on PATH silenced the no-agent-CLI notice"
+else
+  miss "agent-cli-stub" "rc=$RC out: $(printf '%s' "$OUT" | tail -2)"
 fi
 
 # --- check 2: the four binaries in the install dir, linked into the PATH dir ---

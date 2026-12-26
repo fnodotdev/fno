@@ -1645,23 +1645,33 @@ fn service_key_set(exe: &Path, step: &str, key: &str, value: &str, rep: &mut Rep
     }
 }
 
-/// The non-macOS shape for a launchd step: a needs_human row carrying the
-/// command, so the person runs it where launchd exists.
-fn service_platform(step: &str, command: &str, rep: &mut Report) {
+/// The non-macOS shape for a launchd step. `explicit` is true only when the
+/// person named this exact step with `--only`: there, a needs_human row
+/// carries the command to run elsewhere. Reached any other way - the
+/// default `fno config setup run` proposes every Approve step, launchd or
+/// not, and the wizard's apply pass runs whatever was confirmed with no
+/// platform check of its own - a person on Linux never asked for this one
+/// by name, so it rides `skipped` with the same plain reason instead of a
+/// needs_human row nobody off macOS can act on.
+fn service_platform(step: &str, command: &str, rep: &mut Report, explicit: bool) {
     let message = format!("{step}: launchd services are macOS-only; run `{command}` there");
-    rep.rows
-        .push(row("needs_human", "service_platform", message.clone()));
-    rep.needs_human.push(message);
+    if explicit {
+        rep.rows
+            .push(row("needs_human", "service_platform", message.clone()));
+        rep.needs_human.push(message);
+    } else {
+        rep.skipped.push(message);
+    }
 }
 
 /// The pr-watcher: install and load the launchd agent, then write its
 /// enable key. An already-loaded agent restarts nothing but still writes
 /// the key, so `--only pr-watcher` leaves `pr_watch.enabled = true` on
 /// disk whether or not the install ran this time.
-fn step_pr_watcher(exe: &Path, rep: &mut Report, loaded: &mut Vec<String>) {
+fn step_pr_watcher(exe: &Path, rep: &mut Report, loaded: &mut Vec<String>, explicit: bool) {
     const COMMAND: &str = "fno-agent pr-watch install --ensure";
     if !crate::setup_services::macos() {
-        service_platform("pr-watcher", COMMAND, rep);
+        service_platform("pr-watcher", COMMAND, rep, explicit);
         return;
     }
     if crate::setup_services::is_loaded(&crate::setup_services::pr_watcher_label()) {
@@ -1701,12 +1711,13 @@ fn step_pr_watcher(exe: &Path, rep: &mut Report, loaded: &mut Vec<String>) {
 /// dependency, the key is the consent. With no agent the key stays
 /// unwritten - enabling heal where nothing watches would describe a state
 /// nothing maintains.
-fn step_auto_heal(exe: &Path, rep: &mut Report) {
+fn step_auto_heal(exe: &Path, rep: &mut Report, explicit: bool) {
     if !crate::setup_services::macos() {
         service_platform(
             "auto-heal",
             "fno-agent pr-watch install --ensure, then rerun with --only auto-heal",
             rep,
+            explicit,
         );
         return;
     }
@@ -1722,9 +1733,14 @@ fn step_auto_heal(exe: &Path, rep: &mut Report) {
 
 /// The groom agent: one launchd install, no config key behind it. A
 /// loaded agent skips for the same reason the pr-watcher's does.
-fn step_groom_agent(exe: &Path, rep: &mut Report, loaded: &mut Vec<String>) {
+fn step_groom_agent(exe: &Path, rep: &mut Report, loaded: &mut Vec<String>, explicit: bool) {
     if !crate::setup_services::macos() {
-        service_platform("groom-agent", "fno backlog groom --install-agent", rep);
+        service_platform(
+            "groom-agent",
+            "fno backlog groom --install-agent",
+            rep,
+            explicit,
+        );
         return;
     }
     if crate::setup_services::is_loaded(&crate::setup_services::groom_label()) {
@@ -1755,9 +1771,14 @@ fn step_groom_agent(exe: &Path, rep: &mut Report, loaded: &mut Vec<String>) {
 /// --attention-api` up across reboots, so the /fno page and the phone answer
 /// buttons come back after a machine restart. A loaded agent skips, the
 /// pr-watcher's reason.
-fn step_web_bridge_agent(exe: &Path, rep: &mut Report, loaded: &mut Vec<String>) {
+fn step_web_bridge_agent(exe: &Path, rep: &mut Report, loaded: &mut Vec<String>, explicit: bool) {
     if !crate::setup_services::macos() {
-        service_platform("web-bridge-agent", "fno mux web install-agent", rep);
+        service_platform(
+            "web-bridge-agent",
+            "fno mux web install-agent",
+            rep,
+            explicit,
+        );
         return;
     }
     if crate::setup_services::is_loaded(&crate::setup_services::web_bridge_label()) {
@@ -1791,12 +1812,13 @@ fn step_web_bridge_agent(exe: &Path, rep: &mut Report, loaded: &mut Vec<String>)
 /// skips, the pr-watcher's reason. Unlike the command-backed service steps
 /// this one installs in-process: the installer lives in this crate and
 /// there is no CLI command for it (the menu caps hold).
-fn step_daemon_agent(rep: &mut Report, loaded: &mut Vec<String>) {
+fn step_daemon_agent(rep: &mut Report, loaded: &mut Vec<String>, explicit: bool) {
     if !crate::setup_services::macos() {
         service_platform(
             "daemon-agent",
             "fno config setup run --only daemon-agent",
             rep,
+            explicit,
         );
         return;
     }
@@ -3010,11 +3032,13 @@ pub(crate) fn apply_wizard_pending(
                     }
                 }
             }
-            "pr-watcher" => step_pr_watcher(exe, &mut rep, &mut loaded),
-            "auto-heal" => step_auto_heal(exe, &mut rep),
-            "groom-agent" => step_groom_agent(exe, &mut rep, &mut loaded),
-            "web-bridge-agent" => step_web_bridge_agent(exe, &mut rep, &mut loaded),
-            "daemon-agent" => step_daemon_agent(&mut rep, &mut loaded),
+            // Wizard-confirmed, never an `--only` invocation: off macOS
+            // these ride `skipped`, never `needs_human` (explicit=false).
+            "pr-watcher" => step_pr_watcher(exe, &mut rep, &mut loaded, false),
+            "auto-heal" => step_auto_heal(exe, &mut rep, false),
+            "groom-agent" => step_groom_agent(exe, &mut rep, &mut loaded, false),
+            "web-bridge-agent" => step_web_bridge_agent(exe, &mut rep, &mut loaded, false),
+            "daemon-agent" => step_daemon_agent(&mut rep, &mut loaded, false),
             "projects" => step_projects(exe, root, &mut rep),
             "messaging" => step_messaging(exe, true, Some(&[p.value.as_str()]), &mut rep),
             "attention-remote" => step_attention_remote(exe, true, &mut rep),
@@ -3389,9 +3413,12 @@ pub fn run(tail: &[OsString]) -> i32 {
                 }
             }
             (Layer::Global, "daemon") => step_daemon(&mut rep),
-            (Layer::Global, "daemon-agent") => step_daemon_agent(&mut rep, &mut loaded),
+            // Kind::Approve steps reach this arm only when `--only` named
+            // them (the loop above proposes-and-continues otherwise), so
+            // off macOS these are the person's own explicit ask: true.
+            (Layer::Global, "daemon-agent") => step_daemon_agent(&mut rep, &mut loaded, true),
             (Layer::Global, "web-bridge-agent") => {
-                step_web_bridge_agent(&exe, &mut rep, &mut loaded)
+                step_web_bridge_agent(&exe, &mut rep, &mut loaded, true)
             }
             (Layer::Global, "gh-auth") => step_gh_auth(&mut rep),
             (Layer::Global, "prereqs") => step_prereqs(&mut rep, in_source_checkout(&root)),
@@ -3401,9 +3428,9 @@ pub fn run(tail: &[OsString]) -> i32 {
                 .push("accounts: review with `fno config accounts`; login needs a browser".into()),
             (Layer::Global, "local-inference") => step_local_inference(&exe, &opts, &mut rep),
             (Layer::Global, "guardrails") => step_guardrails(&exe, &mut rep),
-            (Layer::Global, "pr-watcher") => step_pr_watcher(&exe, &mut rep, &mut loaded),
-            (Layer::Global, "auto-heal") => step_auto_heal(&exe, &mut rep),
-            (Layer::Global, "groom-agent") => step_groom_agent(&exe, &mut rep, &mut loaded),
+            (Layer::Global, "pr-watcher") => step_pr_watcher(&exe, &mut rep, &mut loaded, true),
+            (Layer::Global, "auto-heal") => step_auto_heal(&exe, &mut rep, true),
+            (Layer::Global, "groom-agent") => step_groom_agent(&exe, &mut rep, &mut loaded, true),
             (Layer::Global, "projects") => step_projects(&exe, &root, &mut rep),
             (Layer::Global, "render-path") => step_render_path(&exe, &mut rep),
             (Layer::Global, "backlog-prefix") => step_backlog_prefix(&exe, &root, &mut rep),

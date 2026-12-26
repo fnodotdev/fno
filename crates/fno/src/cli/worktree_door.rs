@@ -151,7 +151,7 @@ fn worktree_leaf(tail: &[String]) -> Option<Launch> {
         Some("reapable") => agents_launch("worktree-reapable", &tail[1..]),
         Some("overlap-record") => agents_launch("worktree-overlap-record", &tail[1..]),
         Some("overlaps") => agents_launch("worktree-overlaps", &tail[1..]),
-        Some("status") => Some(status_launch(&tail[1..])),
+        Some("status") => Some(status_launch(tail.get(1..).unwrap_or_default())),
         Some("cleanup") => Some(Launch::Lifecycle(tail.to_vec())),
         Some("archive") => Some(Launch::Lifecycle(tail.to_vec())),
         _ => Some(Launch::Refuse(
@@ -257,9 +257,12 @@ mod tests {
         .unwrap();
         match launch {
             Launch::Agents(argv) => {
-                assert_eq!(argv[0], "worktree-status");
-                assert_eq!(argv[1], "--repo");
-                assert_eq!(argv[3], "--json");
+                let [op, flag, _repo, json_flag] = argv.as_slice() else {
+                    panic!("expected op, --repo, <repo>, --json, got {argv:?}");
+                };
+                assert_eq!(op, "worktree-status");
+                assert_eq!(flag, "--repo");
+                assert_eq!(json_flag, "--json");
             }
             other => panic!("expected an agents launch, got {other:?}"),
         }
