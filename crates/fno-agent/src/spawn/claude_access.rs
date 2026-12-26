@@ -6,7 +6,7 @@
 //! starts read the record beside the transcript.
 
 use crate::reentry::ReentryPlan;
-use crate::relaunch_flags::{flag_value, same_route_file};
+use crate::relaunch_flags::{flag_value, same_route_file, SKIPS_PERMISSIONS};
 use crate::state::RegistryEntry;
 use crate::trust_store::{TrustError, TrustStore};
 use serde::{Deserialize, Serialize};
@@ -249,7 +249,7 @@ fn names_a_route(settings: &str) -> bool {
 
 /// The mode a launch names in its flags.
 fn launch_mode(flags: &[String]) -> Option<String> {
-    let skips = || flags.iter().any(|f| f == "--dangerously-skip-permissions");
+    let skips = || flags.iter().any(|f| f == SKIPS_PERMISSIONS);
     flag_value(flags, "--permission-mode")
         .map(str::to_string)
         .or_else(|| skips().then(|| BYPASS.to_string()))

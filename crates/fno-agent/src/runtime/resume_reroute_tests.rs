@@ -121,6 +121,7 @@ impl Stage {
             "/p",
             "--strict-mcp-config",
             // Older than the turns, which ran on auto.
+            "--dangerously-skip-permissions",
             "--permission-mode",
             "bypassPermissions"
         ]);
