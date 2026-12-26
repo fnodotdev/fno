@@ -38,9 +38,9 @@ impl Stage {
         file.to_string_lossy().into_owned()
     }
 
-    fn transcript(&self, project: &str, lines: &[serde_json::Value]) {
+    fn transcript(&self, project: &str, lines: &[serde_json::Value]) -> String {
         let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
-        self.write(&format!("projects/{project}/{SESSION}.jsonl"), &text);
+        self.write(&format!("projects/{project}/{SESSION}.jsonl"), &text)
     }
 
     fn start<'a>(&'a self, job: Option<&'a [String]>, route: Option<&'a str>) -> Start<'a> {
@@ -157,10 +157,7 @@ fn a_session_comes_back_in_the_folder_of_its_newest_transcript() {
     let [old, new] = ["old", "new"].map(|name| root.join(name));
     std::fs::create_dir_all(&old).unwrap();
     std::fs::create_dir_all(new.join("src")).unwrap();
-    stage.transcript(&project(&old), &[json!({ "cwd": old })]);
-    let file = stage.projects[0]
-        .join(project(&old))
-        .join(format!("{SESSION}.jsonl"));
+    let file = stage.transcript(&project(&old), &[json!({ "cwd": old })]);
     let hour = std::time::Duration::from_secs(3600);
     let earlier = std::time::SystemTime::now() - hour;
     let open = std::fs::File::options().write(true).open(file).unwrap();
