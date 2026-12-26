@@ -855,6 +855,20 @@ pub fn compute_children(entries: &mut [Value]) {
     }
 }
 
+const CHILDREN: &str = "children";
+
+/// [`compute_children`] for an export of the rows as stored: only a parent
+/// gets the key.
+pub(crate) fn fill_children(entries: &mut [Value]) {
+    compute_children(entries);
+    for row in entries.iter_mut().filter_map(Value::as_object_mut) {
+        let none = matches!(row.get(CHILDREN), Some(Value::Array(kids)) if kids.is_empty());
+        if none {
+            row.shift_remove(CHILDREN);
+        }
+    }
+}
+
 /// Reconcile the lock-owner field to locked_by, mirroring session_id
 /// (store._normalize_lock_fields). Idempotent; mutates in place.
 pub fn normalize_lock_fields(entries: &mut [Value]) {

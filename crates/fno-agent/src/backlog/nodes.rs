@@ -662,6 +662,9 @@ pub fn save(connection: &Connection, node: &Node) -> Result<(), StoreDbError> {
     for (key, value) in node.residual_json() {
         extras_map.entry(key).or_insert(value);
     }
+    // Every read works the children out. A stored copy put each change of a
+    // child into its parent's row, where two machines then clashed.
+    extras_map.remove("children");
     // A cost list node_costs can hold lives there (costs::save, called by
     // the aggregate save); any other rides extras as before.
     if node.costs.as_deref().is_some_and(costs::holds) {
@@ -1108,6 +1111,8 @@ fn base_from_parts(
     // The extras column feeds apply_residual; the two bookkeeping keys this
     // module wrote at save time are ours, so pop them before it runs.
     let mut residual: Map<String, Value> = serde_json::from_str(&extras)?;
+    // A row saved by an older build can hold a stale copy.
+    residual.remove("children");
     let supersession_extras = match residual.remove("supersession_extras") {
         None | Some(Value::Null) => Map::new(),
         Some(Value::Object(map)) => map,

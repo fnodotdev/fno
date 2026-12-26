@@ -2422,7 +2422,12 @@ fn query_rows(
             && query.fields.is_none()
             && !query.with_blockers);
     if raw_export {
-        return Ok(merged.into_iter().map(|(_, _, row)| row).collect());
+        let mut rows: Vec<Value> = merged.into_iter().map(|(_, _, row)| row).collect();
+        // A raw read can hold a part of the graph, so it names no children.
+        if !query.raw {
+            crate::graph_store::fill_children(&mut rows);
+        }
+        return Ok(rows);
     }
     let mut rows: Vec<Value> = merged.into_iter().map(|(_, _, row)| row).collect();
     let asked_count = rows.len();
@@ -2695,8 +2700,14 @@ pub(crate) fn rows_touched(
         .collect()
 }
 
+/// The part of a row that its own write decides. The children are worked out
+/// from other rows, so a change there is no change of this row.
 fn canonical_row(row: &Value) -> String {
-    crate::graph_store::to_python_pretty_json(&sorted_value(&model::strip_nulls_value(row)))
+    let mut own = model::strip_nulls_value(row);
+    if let Some(fields) = own.as_object_mut() {
+        fields.shift_remove("children");
+    }
+    crate::graph_store::to_python_pretty_json(&sorted_value(&own))
 }
 
 #[cfg(test)]
