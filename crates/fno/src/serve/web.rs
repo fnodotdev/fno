@@ -1458,16 +1458,16 @@ async fn hq_mine_look(
     }
 }
 
-/// `GET /hq/decisions.json`: every recorded decision plus the ids the
+/// `GET /hq/decisions.json`: one page of recorded decisions plus the ids the
 /// user marked reviewed. Read-only: a retract or an overrule needs a real
 /// tty, so the page writes nothing.
 async fn hq_decisions(
-    Query(q): Query<WsQuery>,
+    Query(q): Query<HashMap<String, String>>,
     State(st): State<AppState>,
     Extension(grants): Extension<Grants>,
     headers: HeaderMap,
 ) -> Response {
-    if !token_ok(q.t.as_deref(), &st.token) {
+    if !token_ok(q.get("t").map(String::as_str), &st.token) {
         return unauthorized();
     }
     // Decision rows name nodes across the machine; no per-node cut exists.
@@ -1477,14 +1477,7 @@ async fn hq_decisions(
             "scoped invites read a node-scoped fold; the decision log is machine-wide",
         );
     }
-    let read = tokio::task::spawn_blocking(|| {
-        crate::decisions_overlay::load().map(|rows| {
-            let reviewed =
-                crate::decisions_overlay::load_reviewed(&crate::decisions_table::store_path());
-            serde_json::json!({"decisions": rows, "reviewed": reviewed})
-        })
-    })
-    .await;
+    let read = tokio::task::spawn_blocking(move || super::web_paging::decisions_page(&q)).await;
     match read {
         Ok(Ok(body)) => json_response(&body),
         Ok(Err(e)) => plain_status(StatusCode::BAD_GATEWAY, &e),
@@ -1526,10 +1519,13 @@ async fn backlog_model(
         return unauthorized();
     }
     let scope = read_scope(&headers, &st, &grants);
-    let q = match backlog_model::Query::from_pairs(&raw) {
+    let mut q = match backlog_model::Query::from_pairs(&raw) {
         Ok(q) => q,
         Err(e) => return plain_status(StatusCode::BAD_REQUEST, &e.to_string()),
     };
+    if q.view == backlog_model::View::List {
+        q.limit.get_or_insert(200);
+    }
     // The question journal is 38 MB: read it only when the parsed query
     // actually asks `has:question`, over a clone of the cached inputs.
     let wants_questions =

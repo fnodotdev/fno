@@ -1176,8 +1176,16 @@ function laneKeyOf(card, lanesBy, parents, byId) {
     if (state.all) p.set("all", "1");
     return p;
   }
+  // The list view holds its first `listLimit` rows; scrolling near the end
+  // raises it a page at a time, and the 10 s poll re-reads only what is
+  // held. A new filter, sort or view starts again at one page.
+  const LIST_PAGE = 200;
+  let listLimit = LIST_PAGE, listKey = "", listGrowing = false;
   function modelQs() {
     const p = filterParams(new URLSearchParams());
+    const key = p.toString();
+    if (key !== listKey) { listKey = key; listLimit = LIST_PAGE; }
+    if (state.view === "list") p.set("limit", String(listLimit));
     if (t) p.set("t", t);
     return p.toString();
   }
@@ -1736,8 +1744,23 @@ function laneKeyOf(card, lanesBy, parents, byId) {
     gridEl.style.width = "100%";
     gridEl.appendChild(sortHeader());
     for (const lane of lanes) gridEl.appendChild(listSection(lane));
+    const page = board.page;
+    if (page) {
+      const more = document.createElement("p");
+      more.className = "empty";
+      more.textContent = page.shown + " of " + page.total + " rows" + (page.shown < page.total ? " \u00b7 scroll for the next " + LIST_PAGE : "");
+      gridEl.appendChild(more);
+    }
     mainEl.scrollTop = top;
   }
+  mainEl.addEventListener("scroll", async () => {
+    const page = board && board.page;
+    if (state.view !== "list" || !page || listGrowing || page.shown >= page.total) return;
+    if (mainEl.scrollHeight - mainEl.scrollTop - mainEl.clientHeight > 600) return;
+    listGrowing = true;
+    listLimit = page.offset + page.shown + LIST_PAGE;
+    try { await fetchBoard(); } finally { listGrowing = false; }
+  });
   // The sticky header row of sortable column buttons, one grid like the
   // list rows. A click cycles none -> ascending -> descending -> none, rides
   // the page URL, and redraws from the answer already held (no refetch).

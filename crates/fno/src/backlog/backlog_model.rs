@@ -51,7 +51,8 @@ pub enum View {
     /// The kanban grid: cells keep their per-column caps.
     #[default]
     Kanban,
-    /// The list: lanes carry every card, uncapped, so no row is hidden.
+    /// The list: lanes carry every card, uncapped, so no row is hidden; a
+    /// `limit` pages it, and every row stays reachable by the next page.
     List,
     /// The focus node's family graph.
     Graph,
@@ -78,6 +79,12 @@ pub struct Query {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub sort: Option<String>,
     pub all: bool,
+    /// The list view's page: rows from `offset`, at most `limit`. `None`
+    /// serves every row (the static snapshot holds the whole list).
+    #[serde(skip)]
+    pub offset: usize,
+    #[serde(skip)]
+    pub limit: Option<usize>,
 }
 
 /// Why a board query's pairs did not parse. `Display` is the line the page
@@ -166,6 +173,8 @@ impl Query {
                     q.q = val.map(str::to_string);
                 }
                 "all" => q.all = matches!(v.as_str(), "1" | "true" | ""),
+                "offset" => q.offset = val.and_then(|v| v.parse().ok()).unwrap_or(0),
+                "limit" => q.limit = val.and_then(|v| v.parse().ok()),
                 _ => {}
             }
         }
@@ -456,6 +465,18 @@ pub struct Board {
     /// only there. The same facts the snapshot embeds.
     pub id_sequential: bool,
     pub id_prefix: String,
+    /// The list view's page, when the query asked one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<Page>,
+}
+
+/// Which rows of the list a paged answer holds: `shown` rows from `offset`
+/// of `total`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Page {
+    pub offset: usize,
+    pub shown: usize,
+    pub total: usize,
 }
 
 /// One graph session row joined to the roster.
@@ -865,6 +886,7 @@ pub fn board(inp: &Inputs, q: &Query) -> Board {
             search_keys: None,
             id_sequential: crate::backlog::id_mode::facts().sequential,
             id_prefix: crate::backlog::id_mode::facts().prefix.clone(),
+            page: None,
         };
     }
     let order = order_of(inp);
@@ -1006,7 +1028,11 @@ pub fn board(inp: &Inputs, q: &Query) -> Board {
         totals: KanbanColumn::ALL.into_iter().map(total_of).collect(),
         flow: inp.flow.clone(),
     };
-    let lanes = build_lanes(filtered, order, inp, &q.lanes, q.view == View::List);
+    let mut lanes = build_lanes(filtered, order, inp, &q.lanes, q.view == View::List);
+    let page = q
+        .limit
+        .filter(|_| q.view == View::List)
+        .map(|limit| page_lanes(&mut lanes, q.sort.as_deref(), q.offset, limit));
     Board {
         schema: 1,
         version: inp.version,
@@ -1024,6 +1050,77 @@ pub fn board(inp: &Inputs, q: &Query) -> Board {
         search_keys: None,
         id_sequential: crate::backlog::id_mode::facts().sequential,
         id_prefix: crate::backlog::id_mode::facts().prefix.clone(),
+        page,
+    }
+}
+
+/// Cut the list to one page: the lanes' cards in drawn order, each lane's
+/// cards sorted by the `sort:` term first, so a page never orders only the
+/// rows already held. Cell totals stay whole for the lane headers.
+fn page_lanes(lanes: &mut [Lane], sort: Option<&str>, offset: usize, limit: usize) -> Page {
+    let mut drawn: Vec<(usize, String)> = Vec::new();
+    for (i, lane) in lanes.iter().enumerate() {
+        let mut cards: Vec<&Card> = lane.cells.iter().flat_map(|c| &c.cards).collect();
+        if let Some(sort) = sort.filter(|s| !s.is_empty()) {
+            sort_cards(&mut cards, sort);
+        }
+        drawn.extend(cards.into_iter().map(|c| (i, c.id.clone())));
+    }
+    let total = drawn.len();
+    let keep: HashSet<(usize, String)> = drawn.into_iter().skip(offset).take(limit).collect();
+    for (i, lane) in lanes.iter_mut().enumerate() {
+        for cell in &mut lane.cells {
+            cell.cards.retain(|c| keep.contains(&(i, c.id.clone())));
+        }
+    }
+    Page {
+        offset,
+        shown: keep.len(),
+        total,
+    }
+}
+
+/// The list page's column sort (`sortCards` in web_backlog.html): `-key`
+/// runs descending, a missing value sorts last either way, and `size`
+/// ranks XS to XL.
+fn sort_cards(cards: &mut [&Card], sort: &str) {
+    let (desc, key) = sort.strip_prefix('-').map_or((false, sort), |k| (true, k));
+    let rank = |c: &Card| -> Option<Value> {
+        let v = match key {
+            "lead" => c.lead.as_ref().map(|l| json!(l.name)),
+            "size" => c
+                .size
+                .as_deref()
+                .and_then(|s| ["XS", "S", "M", "L", "XL"].iter().position(|x| *x == s))
+                .map(|n| json!(n)),
+            _ => serde_json::to_value(c)
+                .ok()
+                .and_then(|v| v.get(key).cloned()),
+        };
+        v.filter(|v| !v.is_null() && v.as_str() != Some(""))
+    };
+    let mut keyed: Vec<(Option<Value>, &Card)> = cards.iter().map(|&c| (rank(c), c)).collect();
+    keyed.sort_by(|(a, _), (b, _)| match (a, b) {
+        (None, None) => std::cmp::Ordering::Equal,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (Some(a), Some(b)) => {
+            let ord = match (a.as_f64(), b.as_f64()) {
+                (Some(x), Some(y)) => x.total_cmp(&y),
+                _ => a
+                    .as_str()
+                    .unwrap_or_default()
+                    .cmp(b.as_str().unwrap_or_default()),
+            };
+            if desc {
+                ord.reverse()
+            } else {
+                ord
+            }
+        }
+    });
+    for (slot, (_, card)) in cards.iter_mut().zip(keyed) {
+        *slot = card;
     }
 }
 

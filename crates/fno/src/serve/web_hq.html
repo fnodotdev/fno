@@ -86,7 +86,7 @@ body[data-density="compact"] .wrap{gap:6px;padding-top:6px}body[data-density="co
   </section>
   <section class="tablewrap" id="view-decisions" hidden aria-label="Decisions">
     <div class="ttools"><select id="dec-lane" aria-label="Lane"></select><select id="dec-state" aria-label="State"></select><select id="dec-author" aria-label="Author"></select><label><input type="checkbox" id="dec-audit"> audit queue</label><span id="dec-count"></span></div>
-    <div class="tscroll"><table id="dec-table"><colgroup><col style="width:7%"><col style="width:10%"><col style="width:8%"><col style="width:9%"><col style="width:3%"><col style="width:8%"><col style="width:6%"><col style="width:13%"><col style="width:19%"><col style="width:17%"></colgroup><thead><tr><th>state</th><th>lane</th><th>date</th><th>who</th><th>Q</th><th>node</th><th>PR</th><th>description</th><th>decision</th><th>question</th></tr></thead><tbody id="dec-body"></tbody></table></div>
+    <div class="tscroll"><table id="dec-table"><colgroup><col style="width:7%"><col style="width:10%"><col style="width:8%"><col style="width:9%"><col style="width:3%"><col style="width:8%"><col style="width:6%"><col style="width:13%"><col style="width:19%"><col style="width:17%"></colgroup><thead><tr><th>state</th><th>lane</th><th>date</th><th>who</th><th>Q</th><th>node</th><th>PR</th><th>description</th><th>decision</th><th>question</th></tr></thead><tbody id="dec-body"></tbody></table></div><p class="empty" id="dec-more"></p>
   </section>
 </div>
 <aside class="drawer" id="drawer" aria-hidden="true" aria-label="Seat details">
@@ -518,7 +518,7 @@ let rows = [], hiddenHosts = new Set(), hiddenStates = new Set(), sort = {col: 5
 const keyOf = (r) => r.host + "/" + (r.s.session_id || r.s.name);
 for (const [id, view] of [["tab-synapse", "view-synapse"], ["tab-table", "view-table"], ["tab-decisions", "view-decisions"]]) {
   document.getElementById(id).onclick = () => {
-    if (view === "view-decisions") loadDecisions();
+    if (view === "view-decisions") initDecisions();
     for (const t of ["synapse", "table", "decisions"]) {
       document.getElementById("tab-" + t).setAttribute("aria-selected", String("view-" + t === view));
       document.getElementById("view-" + t).hidden = "view-" + t !== view;
@@ -914,31 +914,45 @@ const decWho = (r) => ["chat_attested", "operator"].includes(r.authority_source)
 function decSelect(id, label, values) {
   const s = document.getElementById(id);
   s.replaceChildren(...["all " + label, ...values].map((v, i) => { const o = el("option", null, v); o.value = i ? v : ""; return o; }));
-  s.onchange = decPaint;
+  s.onchange = () => loadDecisions(false);
 }
-function decPaint() {
-  const pick = (id) => document.getElementById(id).value, audit = document.getElementById("dec-audit").checked;
-  const shown = decRows.filter((r) => (!pick("dec-lane") || r.lane === pick("dec-lane")) && (!pick("dec-state") || r.lifecycle === pick("dec-state")) && (!pick("dec-author") || decWho(r) === pick("dec-author")) && (!audit || ((r.lane === "unattributed" || decWho(r) === "?") && !decReviewed.has(r.decision_id)))).sort((a, b) => (a.ts < b.ts ? 1 : -1));
-  const cap = 300;
-  document.getElementById("dec-count").textContent = shown.length > cap ? "newest " + cap + " of " + shown.length : shown.length + " of " + decRows.length;
-  document.getElementById("dec-body").replaceChildren(...shown.slice(0, cap).map((r) => {
-    const tr = el("tr");
-    for (const v of [r.lifecycle, r.lane, (r.ts || "").slice(0, 10), decName(r), r.quote ? "Q" : "", r.subject_node || "", r.subject_pr || "", (r.subject_node || r.subject_pr || r.subject_text) ? r.subject_text : (r.subject || ""), r.decision, r.question || ""]) tr.append(el("td", null, v));
-    tr.children[2].style.whiteSpace = "nowrap";
-    return tr;
-  }));
+function decRow(r) {
+  const tr = el("tr");
+  for (const v of [r.lifecycle, r.lane, (r.ts || "").slice(0, 10), decName(r), r.quote ? "Q" : "", r.subject_node || "", r.subject_pr || "", (r.subject_node || r.subject_pr || r.subject_text) ? r.subject_text : (r.subject || ""), r.decision, r.question || ""]) tr.append(el("td", null, v));
+  tr.children[2].style.whiteSpace = "nowrap";
+  return tr;
 }
-async function loadDecisions() {
+// One page of 100 rows from the bridge, filtered there; the sentinel under
+// the table asks the next page as it scrolls into view.
+let decTotal = 0, decAll = 0, decBusy = false;
+async function loadDecisions(more) {
+  if (decBusy || (more && decRows.length >= decTotal)) return;
+  decBusy = true;
+  const pick = (id) => document.getElementById(id).value;
+  const qs = new URLSearchParams({offset: more ? decRows.length : 0, limit: 100, lane: pick("dec-lane"), state: pick("dec-state"), author: pick("dec-author"), audit: document.getElementById("dec-audit").checked ? "1" : ""});
   let body;
   loading.start("reading decisions");
-  try { const res = await fetch(decUrl, {cache: "no-store"}); if (!res.ok) throw new Error(res.status); body = await res.json(); } catch (e) { loading.fail("decisions not reachable: " + e.message); document.getElementById("dec-count").textContent = "decisions not reachable: " + e.message; return; }
+  try { const res = await fetch(decUrl + "&" + qs, {cache: "no-store"}); if (!res.ok) throw new Error(res.status); body = await res.json(); } catch (e) { decBusy = false; loading.fail("decisions not reachable: " + e.message); document.getElementById("dec-count").textContent = "decisions not reachable: " + e.message; return; }
   loading.done();
-  decRows = body.decisions || []; decReviewed = new Set(body.reviewed || []);
+  decBusy = false;
+  const page = body.decisions || [];
+  decRows = more ? decRows.concat(page) : page;
+  decReviewed = new Set(body.reviewed || []); decTotal = body.total || 0; decAll = body.all || 0;
+  const tbody = document.getElementById("dec-body");
+  if (more) tbody.append(...page.map(decRow)); else tbody.replaceChildren(...page.map(decRow));
+  document.getElementById("dec-count").textContent = decRows.length + " of " + decTotal + (decTotal !== decAll ? " (" + decAll + " recorded)" : "");
+  document.getElementById("dec-more").textContent = decRows.length < decTotal ? "scroll for the next 100" : "";
+}
+let decInit = false;
+function initDecisions() {
+  if (decInit) return loadDecisions(false);
+  decInit = true;
   decSelect("dec-lane", "lanes", ["law", "coord", "grant", "unattributed"]);
   decSelect("dec-state", "states", ["live", "expired", "superseded", "retracted", "retired", "unscoped"]);
   decSelect("dec-author", "authors", ["user", "agent", "?"]);
-  document.getElementById("dec-audit").onchange = decPaint;
-  decPaint();
+  document.getElementById("dec-audit").onchange = () => loadDecisions(false);
+  new IntersectionObserver((seen) => { if (seen.some((x) => x.isIntersecting) && decRows.length) loadDecisions(true); }, {rootMargin: "600px"}).observe(document.getElementById("dec-more"));
+  loadDecisions(false);
 }
 const loading = window.fnoLoading || {start() {}, done() {}, fail() {}, timing() {}};
 async function load() {
