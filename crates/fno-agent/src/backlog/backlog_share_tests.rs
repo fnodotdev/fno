@@ -1225,6 +1225,67 @@ fn a_change_to_a_child_leaves_its_parents_row_alone() {
     route_to_primary(None);
 }
 
+/// Each machine closes one of a parent's last two children and does not know
+/// of the other close. The next write on a machine that holds both, to any
+/// node, closes the parent there, and the sync carries it.
+#[test]
+fn a_parent_closes_when_two_machines_close_its_last_children() {
+    let (primary, a, b) = pair();
+    let edit = |m: &Machine, apply: &dyn Fn(&mut Vec<Value>)| {
+        on(&primary, m);
+        crate::graph_store::mutate_rows(&m.graph, Duration::from_secs(5), None, None, |rows| {
+            apply(rows);
+            Ok(true)
+        })
+        .unwrap();
+    };
+    let put = |rows: &mut Vec<Value>, id: &str, field: &str, value: &str| {
+        for row in rows.iter_mut() {
+            if row.pointer("/id").and_then(Value::as_str) == Some(id) {
+                row[field] = json!(value);
+            }
+        }
+    };
+    edit(&a, &|rows| {
+        for id in ["x-3", "x-4"] {
+            let mut row = rows.first().cloned().unwrap();
+            for field in ["id", "slug"] {
+                row[field] = json!(id);
+            }
+            rows.push(row);
+        }
+        put(rows, "x-2", "parent", "x-1");
+        put(rows, "x-3", "parent", "x-1");
+    });
+    beat(&primary, &b);
+    beat(&primary, &a);
+    for (m, child) in [(&a, "x-2"), (&b, "x-3")] {
+        edit(m, &|rows| {
+            put(rows, child, "completed_at", "2026-02-01T00:00:00+00:00");
+            put(rows, child, "completion_note", "closed");
+        });
+    }
+    let status = |m: &Machine, id: &str| {
+        let row = stored(m, id).unwrap();
+        row.pointer("/status").cloned().unwrap()
+    };
+    for m in [&a, &b, &a] {
+        beat(&primary, m);
+    }
+    for m in [&a, &b] {
+        assert_eq!(
+            (status(m, "x-2"), status(m, "x-3")),
+            (json!("done"), json!("done"))
+        );
+    }
+    write(&primary, &b, "x-4", "rank", json!(1.0));
+    assert_eq!(status(&b, "x-1"), json!("done"));
+    beat(&primary, &b);
+    beat(&primary, &a);
+    assert_eq!(status(&a, "x-1"), json!("done"));
+    route_to_primary(None);
+}
+
 fn shared_sql(m: &Machine, sql: &str) {
     let connection = crate::backlog::open(&m.graph).unwrap();
     connection.execute_batch(sql).unwrap();
