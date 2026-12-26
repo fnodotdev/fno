@@ -624,7 +624,12 @@ fn note_codex_limits(args: &[String], cwd: &Path) {
     if !is_bounded_codex_spawn(args) {
         return;
     }
-    let older = crate::codex_profile::older_setting_note(cwd);
+    let kind = flag_value(&args[1..], &["--as", "--substrate"]);
+    let reader = match kind.as_deref() {
+        Some("pane") => crate::codex_blocked::Reader::Pane,
+        _ => crate::codex_blocked::Reader::Thread,
+    };
+    let older = crate::codex_profile::older_setting_note(cwd, reader);
     let limits = match older {
         Some(_) => Vec::new(),
         None => crate::codex_profile::repo_notes(cwd),

@@ -158,12 +158,8 @@ pub enum ThreadDriverError {
     Timeout,
     #[error("codex app-server protocol: {0}")]
     Protocol(String),
-    #[error(
-        "{}: its sandbox setting was changed, so no turn started. `fno mail ask` opens the thread \
-         again with its recorded limits",
-        crate::codex_inject::NO_PROFILE
-    )]
-    NoProfile,
+    #[error("{}: {0}", crate::codex_inject::NO_PROFILE)]
+    NoProfile(String),
     #[error("no turn started: neither the codex server nor the thread's grants name its sandbox")]
     NoSandbox,
 }
@@ -1001,6 +997,8 @@ pub struct CodexThread {
     /// The thread had the bounded profile and has it no longer, so it takes no
     /// turn from fno.
     lost_profile: bool,
+    /// Why, where the machine is the reason and not another client.
+    why_lost: Option<String>,
     /// The sandbox posture the server resolved for this thread, echoed back on
     /// every per-turn override so the grant widens the roots and changes
     /// nothing else. `None` when the thread is not `workspaceWrite`.
@@ -1271,6 +1269,7 @@ impl CodexThread {
             fenced: false,
             temp: None,
             lost_profile: false,
+            why_lost: None,
             requested: CodexPosture::bounded(),
             resolved_sandbox: None,
             resolved_sandbox_type: None,
@@ -1405,8 +1404,24 @@ impl CodexThread {
 
     /// The thread's row says that it ran under the profile. When the server
     /// holds it without the profile now, it takes no turn.
-    pub(crate) fn had_profile(&mut self) {
+    pub(crate) async fn had_profile(&mut self) {
         self.lost_profile = !self.fenced;
+        if self.lost_profile {
+            self.why_lost = why_no_profile(&self.cwd).await;
+        }
+    }
+
+    fn no_profile(&self) -> ThreadDriverError {
+        ThreadDriverError::NoProfile(match &self.why_lost {
+            Some(why) => {
+                format!("{why}. This thread keeps its recorded limits, so no turn started")
+            }
+            None => {
+                "its sandbox setting was changed, so no turn started. `fno mail ask` opens the \
+                     thread again with its recorded limits"
+                    .to_string()
+            }
+        })
     }
 
     /// What a turn's policy is built from. A fenced thread names nothing, so
@@ -1414,7 +1429,7 @@ impl CodexThread {
     /// is renewed for the turn.
     fn turn_grant(&self) -> Result<(&[String], Option<&Value>), ThreadDriverError> {
         if self.lost_profile {
-            return Err(ThreadDriverError::NoProfile);
+            return Err(self.no_profile());
         }
         Ok(if self.fenced {
             if let Some(dir) = &self.temp {
@@ -3254,6 +3269,13 @@ fn profile_for(
         Some(Kept::Unknown) => Err(no_answer()),
         Some(Kept::Yes) | None => Ok(profile),
     }
+}
+
+/// [`crate::codex_blocked::why_no_profile`] off the async loop.
+pub(crate) async fn why_no_profile(cwd: &Path) -> Option<String> {
+    let cwd = cwd.to_path_buf();
+    let why = tokio::task::spawn_blocking(move || crate::codex_blocked::why_no_profile(&cwd));
+    why.await.ok().flatten()
 }
 
 /// The sandbox a resumed thread's turns echo. A bounded thread that comes back
