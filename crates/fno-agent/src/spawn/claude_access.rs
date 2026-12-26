@@ -510,7 +510,21 @@ fn tell(
         user_hold: None,
     };
     let cwd = Path::new(&row.cwd);
-    let text = crate::outstanding_cmds::question_file_text(crate::outstanding_cmds::QuestionFile {
+    let text = lead_question(&what, why, card.tried);
+    let raised = match (row.role_level, node) {
+        (None, _) => raise_blocker(cwd, &card, run),
+        (Some(_), Some(_)) => raise_card(cwd, &card, &text, run),
+        (Some(_), None) => Err(RaiseError::NoNode),
+    };
+    match raised {
+        Err(error) if !notice(&key, &format!("{what} {why}")) => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Only the user widens or lowers a lead's access, and the question says so.
+fn lead_question(what: &str, why: &str, tried: &str) -> String {
+    let file = crate::outstanding_cmds::question_file_text(crate::outstanding_cmds::QuestionFile {
         question: &format!("{what} Which mode does this lead get?"),
         options: &[
             (
@@ -525,20 +539,12 @@ fn tell(
         recommend: 1,
         recommend_why: "because its work waits until it runs",
         not_thought_through: "Whether another lead already took over its work.",
-        tried: card.tried,
+        tried,
         evidence: why,
         reversible: "yes",
         meanwhile: "The session stays down. Its transcript is kept.",
     });
-    let raised = match (row.role_level, node) {
-        (None, _) => raise_blocker(cwd, &card, run),
-        (Some(_), Some(_)) => raise_card(cwd, &card, &text, run),
-        (Some(_), None) => Err(RaiseError::NoNode),
-    };
-    match raised {
-        Err(error) if !notice(&key, &format!("{what} {why}")) => Err(error),
-        _ => Ok(()),
-    }
+    format!("{file}\n## Why user\nmoney-security\n")
 }
 
 #[cfg(test)]

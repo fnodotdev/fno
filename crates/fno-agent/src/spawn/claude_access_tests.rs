@@ -169,9 +169,10 @@ fn a_session_comes_back_in_the_folder_of_its_newest_transcript() {
 
 /// A question names an open node, and a lead often holds its nodes only in its
 /// scope. With none open, or when the question is refused, the user gets a notice.
+/// The question of a lead passes the door that files it.
 #[test]
 fn a_session_that_stays_down_is_always_told() {
-    let _stage = Stage::new();
+    let stage = Stage::new();
     let row = |node: Option<&str>, scope: Option<&str>, level: Option<u32>| RegistryEntry {
         name: "down".into(),
         node: node.map(str::to_string),
@@ -192,14 +193,17 @@ fn a_session_that_stays_down_is_always_told() {
     ] {
         assert_eq!(card_node(&row(node, scope, None), open), want, "{scope:?}");
     }
+    let mut questions = Vec::new();
     for (level, node, asks) in [
         (Some(1), Some("x-3c4d"), 1),
         (Some(1), None, 0),
         (None, None, 1),
     ] {
         let (mut asked, mut notices) = (0, Vec::new());
-        let mut refuse = |_: &[String], _: &str| {
+        let mut refuse = |argv: &[String], _: &str| {
             asked += 1;
+            let file = crate::relaunch_flags::flag_value(argv, "--question-file");
+            questions.push(std::fs::read_to_string(file.unwrap()).unwrap());
             (2, String::new(), "refused".to_string())
         };
         let mut notice = |key: &str, body: &str| {
@@ -216,4 +220,17 @@ fn a_session_that_stays_down_is_always_told() {
         assert!(told.is_ok(), "{told:?}");
         assert_eq!((asked, notices.len()), (asks, 1), "{level:?} {node:?}");
     }
+    let root = stage.root.path();
+    let ask = serde_json::from_value(json!({
+        "question": questions.first(),
+        "node": "x-3c4d",
+        "session_id": "s1",
+        "asker": "fno",
+        "cwd": root,
+        "storage_root": root,
+        "index_path": root.join("questions.jsonl"),
+    }));
+    let home = crate::paths::AgentsHome::at(root.join("agents"));
+    let filed = crate::question_intake::run_intake(&ask.unwrap(), &home);
+    assert_eq!(filed.exit_code, 0, "{:?}", filed.lines);
 }
