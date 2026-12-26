@@ -2040,6 +2040,150 @@ fn session_start_live_producer_breakdown() {
     }
 }
 
+/// x-7d0d scratch probe (not a budget gate): the lead's follow-up on
+/// `session_start_live_producer_breakdown` - that fixture's isolated parts
+/// summed to 37ms of the 152ms with-fno/without-fno SessionStart gap, which
+/// only bounds the PROCESS cost, not the WHOLE event's wall time (the
+/// producers run concurrently, so summed isolated times cannot read as the
+/// group's wall clock). This fixture instead runs the REAL
+/// `hook-front.sh SessionStart` chain whole, varying only which producers
+/// the live group declares, and reports the WHOLE event's total for each
+/// variant: full (every producer), none (the floor), and one-removed for
+/// each of the two producers whose own isolated p50
+/// (`session_start_live_producer_breakdown`: attest-model.sh 28.5ms,
+/// operator-capture-nudge.sh 14.2ms) is large enough to plausibly move a
+/// concurrent group's wall clock. The other five producers (2-9ms each)
+/// are skipped: removing one of them cannot shorten a wall time bounded by
+/// a 28.5ms sibling, so a variant for each would only add CI cost with no
+/// signal. Each variant gets its own physical copy of `hooks/` (hook-front.sh
+/// resolves siblings from its own location, and context-run reads
+/// `${CLAUDE_PLUGIN_ROOT}/hooks/context-hooks.json`), so the one live leg
+/// command from the REAL hooks.json runs unmodified against each shadow
+/// root via a per-sample env override.
+#[test]
+#[ignore]
+fn session_start_whole_event_leave_one_out() {
+    let _guard = BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let b = bench();
+    let hooks = fs::read_to_string(b.root.join("hooks/hooks.json")).unwrap();
+    let manifest: HooksFile = serde_json::from_str(&hooks).unwrap();
+    let legs = chain_commands(&manifest, "SessionStart", "");
+    assert!(
+        !legs.is_empty(),
+        "hooks.json registers no SessionStart hook"
+    );
+
+    let mut start = stop_payload(VISITOR_SID, None);
+    if let Some(fields) = start.as_object_mut() {
+        fields.insert("hook_event_name".into(), json!("SessionStart"));
+        fields.insert("source".into(), json!("startup"));
+    }
+
+    let declaration: Value =
+        serde_json::from_str(&fs::read_to_string(b.root.join("hooks/context-hooks.json")).unwrap())
+            .unwrap();
+    let live_group = declaration["groups"]["claude-session-start-live"].clone();
+    let all_producers: Vec<Value> = live_group["producers"].as_array().unwrap().clone();
+    let live_producers: Vec<Value> = all_producers
+        .iter()
+        .filter(|p| {
+            p.get("sources")
+                .and_then(Value::as_array)
+                .is_none_or(|s| s.iter().any(|v| v.as_str() != Some("compact")))
+        })
+        .cloned()
+        .collect();
+    assert!(
+        !live_producers.is_empty(),
+        "claude-session-start-live producers"
+    );
+
+    let watch_substrings = ["attest-model", "operator-capture-nudge"];
+    let watch_ids: Vec<String> = live_producers
+        .iter()
+        .map(|p| p["id"].as_str().unwrap().to_string())
+        .filter(|id| watch_substrings.iter().any(|w| id.contains(w)))
+        .collect();
+    assert_eq!(
+        watch_ids.len(),
+        watch_substrings.len(),
+        "expected both watched producers present in the live group: {watch_ids:?}"
+    );
+
+    // variant tag -> the live group's producers array for that run.
+    let mut variants: Vec<(String, Vec<Value>)> =
+        vec![("full".to_string(), live_producers.clone())];
+    for id in &watch_ids {
+        let without: Vec<Value> = live_producers
+            .iter()
+            .filter(|p| p["id"].as_str() != Some(id.as_str()))
+            .cloned()
+            .collect();
+        variants.push((format!("without-{id}"), without));
+    }
+    variants.push(("none".to_string(), Vec::new()));
+
+    let shadow_base = b.base.join("whole-event-shadows");
+    let n = sample_count().min(20);
+    for (tag, producers) in &variants {
+        let shadow = shadow_base.join(tag);
+        let _ = fs::remove_dir_all(&shadow);
+        fs::create_dir_all(&shadow).unwrap();
+        assert!(Command::new("cp")
+            .args([
+                "-R",
+                &b.root.join("hooks").display().to_string(),
+                &shadow.display().to_string()
+            ])
+            .status()
+            .unwrap()
+            .success());
+        let mut shadow_decl = declaration.clone();
+        shadow_decl["groups"]["claude-session-start-live"]["producers"] = json!(producers);
+        write(
+            &shadow.join("hooks/context-hooks.json"),
+            &shadow_decl.to_string(),
+        );
+        let mut env = b.env.clone();
+        env.insert(
+            "CLAUDE_PLUGIN_ROOT".to_string(),
+            shadow.display().to_string(),
+        );
+
+        let mut sums: Vec<f64> = Vec::new();
+        for i in 0..(n + 3) {
+            let mut sum = 0.0_f64;
+            for leg in &legs {
+                let args = vec!["sh".to_string(), "-c".to_string(), leg.clone()];
+                let (ms, code, _, _) = sample_once(&args, Some(&start), &env, &b.repo, None);
+                sum += ms;
+                if i < 3 {
+                    continue; // warmup, recorded nowhere
+                }
+                let row = json!({"fixture": format!("whole_event_{tag}"), "iteration": i - 3,
+                    "leg": leg, "ms": ms, "exit": code});
+                writeln!(
+                    fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(b.out.join(format!("whole_event_{tag}.jsonl")))
+                        .unwrap(),
+                    "{row}"
+                )
+                .unwrap();
+            }
+            if i >= 3 {
+                sums.push(sum);
+            }
+        }
+        let (p50, p90v) = (percentile(&mut sums, 50), p90(&mut sums));
+        println!(
+            "session-start whole event, variant {tag} ({} producers): p50 {p50:.1}ms p90 {p90v:.1}ms (advisory scratch probe, no budget)",
+            producers.len()
+        );
+    }
+}
+
 /// Every command the event's matching hooks.json groups register, in order.
 /// A matcher there is an alternation of exact tool names; an empty or absent
 /// one matches every call.
