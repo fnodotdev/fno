@@ -50,6 +50,7 @@ pub mod harness_roster;
 pub mod keeper_spawn;
 pub mod lane_heal;
 pub mod lanes;
+pub(crate) mod launch_access;
 pub mod launch_exec;
 pub mod launch_flags;
 pub mod launch_record;

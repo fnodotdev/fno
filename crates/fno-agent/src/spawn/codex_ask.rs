@@ -1589,7 +1589,15 @@ fn dispatch_resume(
                 11,
             );
         }
-        c => PathBuf::from(c),
+        shown => match crate::launch_access::folder(&session_id, shown) {
+            Ok(folder) => PathBuf::from(folder),
+            Err(why) => {
+                return AskOutcome::err(
+                    format!("the folder of codex session {session_id} is unread ({why})"),
+                    11,
+                )
+            }
+        },
     };
 
     emit_event(

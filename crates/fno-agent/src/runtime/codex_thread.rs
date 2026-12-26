@@ -32,6 +32,7 @@ use crate::codex_inject::{
     parse_loaded_list_response, parse_review_start_response, review_start_request_json,
     AppServerSink, AppServerStream, ReviewDelivery, ReviewTarget, MAX_LOADED_PAGES,
 };
+use crate::codex_posture::CodexSandbox;
 use crate::thread_permission::Answer;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -627,6 +628,39 @@ fn posture_roots(policy: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Whether the server's answer allows more than `requested`. An answer can take
+/// away from a request, never add to it.
+fn is_wider(resolved: &Value, requested: CodexSandbox) -> bool {
+    let within: &[&str] = match requested {
+        CodexSandbox::DangerFullAccess => return false,
+        CodexSandbox::WorkspaceWrite => &["workspaceWrite", "readOnly"],
+        CodexSandbox::ReadOnly => &["readOnly"],
+    };
+    let name = resolved.pointer("/type").and_then(Value::as_str);
+    !name.is_some_and(|name| within.contains(&name))
+}
+
+/// A bounded request as a turn carries it. `now`, what the thread has, gives the
+/// details of the same sandbox, and no root.
+pub(crate) fn requested_policy(
+    requested: CodexSandbox,
+    now: Option<&Value>,
+    roots: &[String],
+) -> Value {
+    let name = requested.as_policy_type();
+    let same = now.filter(|now| now.pointer("/type").and_then(Value::as_str) == Some(name));
+    let mut policy = same
+        .cloned()
+        .unwrap_or_else(|| json!({"type": name, "networkAccess": false}));
+    if requested != CodexSandbox::WorkspaceWrite {
+        return policy;
+    }
+    if let Some(fields) = policy.as_object_mut() {
+        fields.remove("writableRoots");
+    }
+    sandbox_policy_with_roots(&policy, roots)
+}
+
 /// The `turn/start` sandboxPolicy: the thread's RESOLVED posture echoed with
 /// its roots widened, or - when the server named no sandbox at all - the
 /// recorded REQUEST built into a policy, marked `requested` so no reader can
@@ -646,6 +680,10 @@ pub(crate) fn turn_policy(
     requested: &CodexPosture,
     state_dirs: &[String],
 ) -> Option<(Value, &'static str)> {
+    if resolved.is_some_and(|resolved| is_wider(resolved, requested.sandbox)) {
+        let policy = requested_policy(requested.sandbox, None, state_dirs);
+        return Some((policy, "requested"));
+    }
     if let Some(resolved) = resolved {
         return Some(match resolved.get("type").and_then(Value::as_str) {
             Some("workspaceWrite") => (sandbox_policy_with_roots(resolved, state_dirs), "resolved"),
@@ -1100,7 +1138,9 @@ impl CodexThread {
                 "harness_session_id is required for codex resume".into(),
             ));
         }
-        let cwd = cwd.into();
+        let cwd = crate::codex_inject::settled_cwd(thread_id, cwd.into())
+            .await
+            .map_err(|reason| ThreadDriverError::Protocol(reason.into()))?;
         let mut driver = Self::launch(cwd.clone()).await?;
         let definition = crate::codex_inject::saved_thread_config(thread_id, &cwd)
             .await

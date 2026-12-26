@@ -523,3 +523,30 @@ fn thread_resume_turns_memory_off_unless_the_caller_sets_it() {
         Some(&json!(false))
     );
 }
+
+/// The server's answer can take away from a request, never add to it.
+#[test]
+fn a_bounded_request_never_echoes_a_wider_answer() {
+    let roots = vec!["/more".to_string()];
+    for (mode, answer, want) in [
+        (
+            "workspace-write:never",
+            "dangerFullAccess",
+            "workspaceWrite",
+        ),
+        ("workspace-write:never", "readOnly", "readOnly"),
+        ("read-only:never", "workspaceWrite", "readOnly"),
+        (
+            "danger-full-access:never",
+            "workspaceWrite",
+            "workspaceWrite",
+        ),
+    ] {
+        let asked = CodexPosture::from_record(Some(mode), None);
+        let answer = json!({"type": answer});
+        let (policy, _) = turn_policy(Some(&answer), &asked, &roots).unwrap();
+        assert_eq!(policy.pointer("/type"), Some(&json!(want)), "{mode}");
+        let has_roots = policy.to_string().contains("/more");
+        assert_eq!(has_roots, want == "workspaceWrite", "{policy}");
+    }
+}

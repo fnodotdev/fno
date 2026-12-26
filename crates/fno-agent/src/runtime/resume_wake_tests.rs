@@ -380,7 +380,7 @@ fn a_promoted_resume_wakes_over_the_daemon_whether_loaded_or_not() {
     std::fs::create_dir_all(&sessions).unwrap();
     std::fs::write(
         sessions.join("rollout-2026-11-06T03-19-27-sess-1.jsonl"),
-        "{\"type\":\"turn_context\",\"payload\":{\"sandbox_policy\":{\"type\":\"danger-full-access\"}}}\n",
+        "{\"type\":\"turn_context\",\"payload\":{\"cwd\":\"/tmp/x\",\"sandbox_policy\":{\"type\":\"danger-full-access\"}}}\n",
     )
     .unwrap();
     let io = ScriptedViewport::new("idle codex tui");
