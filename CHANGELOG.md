@@ -117,6 +117,10 @@ Two features are still in progress, and both are off. Turn one on in the mux: op
 - In a repository that lies inside another one, fno's Git stops at a setting that fno does not know. It names the folder and the setting (#1774).
 - To install the small plugin in Codex, use `codex plugin marketplace add fnodotdev/fno --sparse .agents/plugins`. Without `--sparse`, Codex downloads the whole repository (#1745).
 
+### Known limits
+
+- On Linux, a sandboxed Codex worker cannot run any command. This started in 0.0.22, and the next release fixes it. Ubuntu 24.04 is an exception: with its default settings, Codex's own sandbox cannot start there, and the next release does not change that. Until then, also on Ubuntu 24.04, `fno agent spawn -H codex --as headless --yolo "<task>"` works. That worker has no sandbox, so use it only for a task that you trust with your whole account.
+
 ## [0.0.23] - 2026-12-25
 
 52 merged pull requests since v0.0.22. This is a small release that makes everyday work more reliable. `fno do pr status` answers much faster. A Codex worker keeps working after fno or Codex updates itself. `fno uninstall` leaves nothing behind. Your question list holds only what you can answer. Much of the rest makes the daemon's background jobs finish in the time they get.
