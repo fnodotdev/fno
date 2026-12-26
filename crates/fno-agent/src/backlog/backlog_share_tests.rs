@@ -1163,5 +1163,134 @@ fn a_decision_the_primary_holds_does_not_stop_the_queue() {
     route_to_primary(None);
 }
 
+/// Two machines that each change another child of one parent touch no common
+/// row, and each read still shows the children as they are.
+#[test]
+fn a_change_to_a_child_leaves_its_parents_row_alone() {
+    let (primary, a, b) = pair();
+    let set = |m: &Machine, id: &str, field: &str, value: &str| {
+        on(&primary, m);
+        crate::graph_store::mutate_rows(&m.graph, Duration::from_secs(5), None, None, |rows| {
+            for row in rows.iter_mut() {
+                if row.pointer("/id").and_then(Value::as_str) == Some(id) {
+                    row[field] = json!(value);
+                }
+            }
+            Ok(true)
+        })
+        .unwrap();
+    };
+    set(&a, "x-2", "parent", "x-1");
+    // A row that an older build saved holds a copy of the children.
+    shared_sql(
+        &a,
+        &format!(
+            "UPDATE {NODES} SET extras = json_set(extras, '$.children',
+                 json('[{{\"id\":\"x-2\",\"title\":\"stale\"}}]')) WHERE id = 'x-1'"
+        ),
+    );
+    beat(&primary, &a);
+    beat(&primary, &b);
+    let parent = |m: &Machine| -> (i64, String) {
+        let sql = format!("SELECT version, updated_at FROM {NODES} WHERE id = 'x-1'");
+        let connection = crate::backlog::open(&m.graph).unwrap();
+        connection
+            .query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+    };
+    let before = parent(&b);
+    set(&b, "x-2", "title", "renamed child");
+    assert_eq!(parent(&b), before);
+    beat(&primary, &a);
+    for m in [&a, &b] {
+        on(&primary, m);
+        let served = crate::graph_store::read_rows(&m.graph).unwrap();
+        for rows in [served, crate::backlog::read_entries(&m.graph).unwrap()] {
+            let titles: Vec<_> = rows
+                .iter()
+                .filter_map(|row| row.pointer("/children/0/title"))
+                .collect();
+            assert_eq!(titles, [&json!("renamed child")]);
+        }
+    }
+    // The parent's own write drops the old copy.
+    set(&a, "x-1", "title", "renamed parent");
+    let sql = format!(
+        "SELECT COUNT(*) FROM {NODES} WHERE json_extract(extras, '$.children') IS NOT NULL"
+    );
+    let held = primary.db.lock().unwrap();
+    let copies: i64 = held.query_row(&sql, [], |r| r.get(0)).unwrap();
+    assert_eq!(copies, 0);
+    drop(held);
+    route_to_primary(None);
+}
+
+/// Each machine closes one of a parent's last two children and does not know
+/// of the other close. The sync leaves the parent open. The next write that
+/// runs the rollup over the whole graph, such as a note on any node, closes it.
+#[test]
+fn a_parent_closes_when_two_machines_close_its_last_children() {
+    let (primary, a, b) = pair();
+    let edit = |m: &Machine, apply: &dyn Fn(&mut Vec<Value>)| {
+        on(&primary, m);
+        crate::graph_store::mutate_rows(&m.graph, Duration::from_secs(5), None, None, |rows| {
+            apply(rows);
+            Ok(true)
+        })
+        .unwrap();
+    };
+    let put = |rows: &mut Vec<Value>, id: &str, field: &str, value: &str| {
+        for row in rows.iter_mut() {
+            if row.pointer("/id").and_then(Value::as_str) == Some(id) {
+                row[field] = json!(value);
+            }
+        }
+    };
+    edit(&a, &|rows| {
+        for id in ["x-3", "x-4"] {
+            let mut row = rows.first().cloned().unwrap();
+            let fields = row.as_object_mut().unwrap();
+            for field in ["id", "slug"] {
+                fields.insert(field.into(), json!(id));
+            }
+            rows.push(row);
+        }
+        put(rows, "x-2", "parent", "x-1");
+        put(rows, "x-3", "parent", "x-1");
+    });
+    beat(&primary, &b);
+    beat(&primary, &a);
+    for (m, child) in [(&a, "x-2"), (&b, "x-3")] {
+        edit(m, &|rows| {
+            put(rows, child, "completed_at", "2026-02-01T00:00:00+00:00");
+            put(rows, child, "completion_note", "closed");
+        });
+    }
+    let status = |m: &Machine, id: &str| {
+        let row = stored(m, id).unwrap();
+        row.pointer("/status").cloned().unwrap()
+    };
+    for m in [&a, &b, &a] {
+        beat(&primary, m);
+    }
+    for m in [&a, &b] {
+        assert_eq!(
+            (status(m, "x-2"), status(m, "x-3")),
+            (json!("done"), json!("done"))
+        );
+    }
+    write(&primary, &b, "x-4", "rank", json!(1.0));
+    assert_eq!(status(&b, "x-1"), json!("done"));
+    beat(&primary, &b);
+    beat(&primary, &a);
+    assert_eq!(status(&a, "x-1"), json!("done"));
+    route_to_primary(None);
+}
+
+fn shared_sql(m: &Machine, sql: &str) {
+    let connection = crate::backlog::open(&m.graph).unwrap();
+    connection.execute_batch(sql).unwrap();
+}
+
 #[path = "backlog_share_check_tests.rs"]
 mod check_tests;
