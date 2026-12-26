@@ -626,3 +626,12 @@ fn only_an_unattended_push_and_fold_skip_the_hooks() {
         }
     }
 }
+
+#[test]
+fn effective_push_timeout_honors_remaining_in_both_directions_and_the_floor_with_none() {
+    let raised = Duration::from_secs(1800);
+    assert_eq!(effective_push_timeout(Some(raised)), raised);
+    let shorter = Duration::from_secs(5);
+    assert_eq!(effective_push_timeout(Some(shorter)), shorter);
+    assert_eq!(effective_push_timeout(None), PUSH_TIMEOUT);
+}
