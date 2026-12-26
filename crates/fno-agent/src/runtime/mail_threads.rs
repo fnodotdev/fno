@@ -490,15 +490,10 @@ fn read_chats(chats: &Path, since: Option<u64>) -> Option<(Vec<ChatLines>, Older
     Some((files, older))
 }
 
-/// The projection of one chats store. `now` decides which announcements
-/// still stand.
-pub(crate) fn project_at(chats: &Path, registry: &[Value], now: u64) -> Value {
-    project_since(chats, registry, now, None).0
-}
-
-/// [`project_at`] over only the chat files written at or after `since`,
-/// with what the cut left out.
-fn project_since(chats: &Path, registry: &[Value], now: u64, since: Option<u64>) -> (Value, Older) {
+/// The projection of one chats store, over every chat file or with `since`
+/// only those written at or after it, and what that cut left out. `now`
+/// decides which announcements still stand.
+fn project_at(chats: &Path, registry: &[Value], now: u64, since: Option<u64>) -> (Value, Older) {
     let mut participants: BTreeMap<String, Value> = BTreeMap::new();
     // Counterparty scope counts and latest row per ended participant (R3).
     let mut scope_votes: BTreeMap<String, BTreeMap<String, (usize, String)>> = BTreeMap::new();
@@ -1062,7 +1057,7 @@ pub fn run_mail_threads(args: &[String]) -> i32 {
             stages.mark("registry");
             let now = now_secs();
             let floor = bounds.floor(now);
-            let (mut projection, older) = project_since(&chats, &registry, now, floor);
+            let (mut projection, older) = project_at(&chats, &registry, now, floor);
             stages.mark("project");
             let (mut here, seen) = crate::mail_arm::local_bus_facts();
             // Mail this store never saw rides the shared bus. No store, or an
@@ -1977,7 +1972,7 @@ mod tests {
         let broken = root.join("chats").join("chat-eeeeeeeeeeeeeeee");
         std::fs::create_dir_all(&broken).unwrap();
         std::fs::write(broken.join("messages.jsonl"), "{not json\n").unwrap();
-        let projection = project_at(&chats, &registry, now);
+        let (projection, _) = project_at(&chats, &registry, now, None);
         let threads = projection.get("threads").and_then(Value::as_array).unwrap();
         let participants = projection
             .get("participants")
@@ -2227,10 +2222,11 @@ mod tests {
         assert_eq!(reply["meta"]["lane"], "mux-reply");
         assert_eq!(reply["word_count"], 3);
         assert_eq!(reply["body"], "re: user reply");
-        let journaled = project_at(
+        let (journaled, _) = project_at(
             &crate::chats::chats_dir(),
             &[],
             crate::state::rfc3339_like_to_secs("2026-10-02T12:00:00Z").unwrap(),
+            None,
         );
         let projected = journaled["threads"]
             .as_array()
@@ -2375,7 +2371,7 @@ mod tests {
         };
 
         let first_since = now - 7 * day;
-        let (first, older) = project_since(&chats, &[], now, Some(first_since));
+        let (first, older) = project_at(&chats, &[], now, Some(first_since));
         assert_eq!(ids(&first), ["fmail-new"]);
         assert_eq!(
             older,
@@ -2392,7 +2388,7 @@ mod tests {
             "a quiet month steps to the newest older chat, not 7 days"
         );
 
-        let (widened, rest) = project_since(&chats, &[], now, Some(next));
+        let (widened, rest) = project_at(&chats, &[], now, Some(next));
         assert_eq!(ids(&widened), ["fmail-old", "fmail-new"]);
         assert_eq!(rest.chats, 0);
         assert_eq!(
