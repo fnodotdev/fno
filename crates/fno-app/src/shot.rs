@@ -149,6 +149,9 @@ pub fn run(opts: ShotOptions) -> i32 {
             if let Some(state) = mods_state {
                 let state = [
                     "connectors",
+                    "skills-failed",
+                    "skills-limited",
+                    "skills-empty",
                     "skills",
                     "confirm",
                     "failed",

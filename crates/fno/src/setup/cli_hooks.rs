@@ -291,6 +291,20 @@ fn sync_object(obj: &CstObject, old: &Map<String, Value>, new: &Map<String, Valu
                     None => prop.set_value(to_input(nv)),
                 }
             }
+            // A cut tail goes element by element, so an append then a
+            // remove restores the user's bytes.
+            (Some(Value::Array(oa)), Value::Array(na))
+                if na.len() < oa.len() && oa.starts_with(na) =>
+            {
+                match prop.array_value() {
+                    Some(arr) => {
+                        for element in arr.elements().into_iter().skip(na.len()) {
+                            element.remove();
+                        }
+                    }
+                    None => prop.set_value(to_input(nv)),
+                }
+            }
             _ => prop.set_value(to_input(nv)),
         }
     }

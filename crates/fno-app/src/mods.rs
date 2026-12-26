@@ -15,6 +15,7 @@
 
 mod claude;
 mod harness;
+mod skill_rows;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
