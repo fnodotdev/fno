@@ -154,13 +154,6 @@ impl Pending<'_> {
 /// pass.
 const PENDING_RENDER_BATCH: usize = 20;
 
-/// Scan, dedup and render one session's unread ordinary mail. `landed`
-/// names ids this same pass already delivered by another lane. A transcript
-/// read failure dedups nothing: print everything rather than risk a drop.
-///
-/// The scan reads rows addressed to the full session id only: two
-/// same-window codex ids share the first-eight head, so a head-addressed row
-/// would render the sibling's mail at this session's prompt.
 /// One session's unread ordinary mail, deduped across its address forms and,
 /// with hosted recovery, chronologically resorted: each form's cursor scan
 /// and a recovery sweep behind a shared id dedup, which is also how
@@ -249,6 +242,13 @@ fn render_lines(handle: &str, rows: &[(&Value, bool)], remaining: usize) -> Vec<
     lines
 }
 
+/// Scan, dedup and render one session's unread ordinary mail. `landed`
+/// names ids this same pass already delivered by another lane. A transcript
+/// read failure dedups nothing: print everything rather than risk a drop.
+///
+/// The scan reads rows addressed to the full session id only: two
+/// same-window codex ids share the first-eight head, so a head-addressed row
+/// would render the sibling's mail at this session's prompt.
 pub(crate) fn pending<'a>(
     bus_dir: &Path,
     msgs: &'a [Value],

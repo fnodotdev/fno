@@ -53,34 +53,41 @@ fn reach(hit: Option<&str>, ambiguous: Vec<String>, degraded: Vec<&'static str>)
 /// mail: nothing is queued, and the refusal names the candidate set.
 #[test]
 fn ambiguous_offline_sender_handle_refuses_without_queuing() {
-    let _guard = crate::claims::test_env_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let dir = tempfile::tempdir().unwrap();
-    let _bus =
-        crate::claims::EnvVarGuard::set("FNO_BUS_DIR", dir.path().join("bus").to_str().unwrap());
-    let code = route_ladder(
-        &reach(
+    {
+        let _guard = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let _bus = crate::claims::EnvVarGuard::set(
+            "FNO_BUS_DIR",
+            dir.path().join("bus").to_str().unwrap(),
+        );
+        let code = route_ladder(
+            &reach(
+                None,
+                vec![
+                    "aaaaaaaa-1111-2222-3333-4444deadbeef".to_string(),
+                    "bbbbbbbb-1111-2222-3333-5555deadbeef".to_string(),
+                ],
+                vec![],
+            ),
+            "deadbeef",
+            false,
             None,
-            vec![
-                "aaaaaaaa-1111-2222-3333-4444deadbeef".to_string(),
-                "bbbbbbbb-1111-2222-3333-5555deadbeef".to_string(),
-            ],
-            vec![],
-        ),
-        "deadbeef",
-        false,
-        None,
-        "ack",
-        None,
-        "m-1",
-        None,
-    );
-    assert_ne!(code, 0, "an ambiguous handle refuses");
-    assert!(
-        !dir.path().join("bus").join("messages.jsonl").exists(),
-        "an ambiguous handle queues nothing"
-    );
+            "ack",
+            None,
+            "m-1",
+            None,
+        );
+        assert_ne!(code, 0, "an ambiguous handle refuses");
+        assert!(
+            !dir.path().join("bus").join("messages.jsonl").exists(),
+            "an ambiguous handle queues nothing"
+        );
+    }
+    // The guard above must drop before this call: test_env_lock() is a
+    // plain Mutex, not reentrant, and a chained call made while still
+    // holding it deadlocks the same thread on its own lock forever.
     unresolvable_bare_handle_refuses_without_queuing();
 }
 
@@ -88,31 +95,35 @@ fn ambiguous_offline_sender_handle_refuses_without_queuing() {
 /// ':', nothing local resolves it) must refuse, not float a durable row to
 /// an address nothing can ever drain.
 fn unresolvable_bare_handle_refuses_without_queuing() {
-    let _guard = crate::claims::test_env_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let dir = tempfile::tempdir().unwrap();
-    let _bus =
-        crate::claims::EnvVarGuard::set("FNO_BUS_DIR", dir.path().join("bus").to_str().unwrap());
-    // A `fno/`-prefixed name is deliberately not used here: it reads as a
-    // system arm before it ever reaches route_ladder (x-eed1), so it would
-    // not exercise this refusal in the real reply command, only in this
-    // direct call.
-    let code = route_ladder(
-        &reach(None, vec![], vec![]),
-        "studio64/ghost-worker",
-        false,
-        None,
-        "ack",
-        None,
-        "m-1",
-        None,
-    );
-    assert_ne!(code, 0, "an unresolvable bare handle refuses");
-    assert!(
-        !dir.path().join("bus").join("messages.jsonl").exists(),
-        "an unresolvable bare handle queues nothing"
-    );
+    {
+        let _guard = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let _bus = crate::claims::EnvVarGuard::set(
+            "FNO_BUS_DIR",
+            dir.path().join("bus").to_str().unwrap(),
+        );
+        // A `fno/`-prefixed name is deliberately not used here: it reads as
+        // a system arm before it ever reaches route_ladder, so it would not
+        // exercise this refusal in the real reply command, only in this
+        // direct call. Tracked separately as a known gap.
+        let code = route_ladder(
+            &reach(None, vec![], vec![]),
+            "studio64/ghost-worker",
+            false,
+            None,
+            "ack",
+            None,
+            "m-1",
+            None,
+        );
+        assert_ne!(code, 0, "an unresolvable bare handle refuses");
+        assert!(
+            !dir.path().join("bus").join("messages.jsonl").exists(),
+            "an unresolvable bare handle queues nothing"
+        );
+    }
     full_session_id_reply_keeps_the_durable_floor();
 }
 
@@ -121,27 +132,31 @@ fn unresolvable_bare_handle_refuses_without_queuing() {
 /// durable floor by that same id, so a reply to it must still queue, not
 /// refuse the way an unresolvable bare name does.
 fn full_session_id_reply_keeps_the_durable_floor() {
-    let _guard = crate::claims::test_env_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let dir = tempfile::tempdir().unwrap();
-    let _bus =
-        crate::claims::EnvVarGuard::set("FNO_BUS_DIR", dir.path().join("bus").to_str().unwrap());
-    let code = route_ladder(
-        &reach(None, vec![], vec![]),
-        "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-        false,
-        None,
-        "ack",
-        None,
-        "m-1",
-        None,
-    );
-    assert_eq!(code, 0, "a full session id keeps its durable floor");
-    assert!(
-        dir.path().join("bus").join("messages.jsonl").exists(),
-        "a full session id must still queue a durable reply"
-    );
+    {
+        let _guard = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let _bus = crate::claims::EnvVarGuard::set(
+            "FNO_BUS_DIR",
+            dir.path().join("bus").to_str().unwrap(),
+        );
+        let code = route_ladder(
+            &reach(None, vec![], vec![]),
+            "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+            false,
+            None,
+            "ack",
+            None,
+            "m-1",
+            None,
+        );
+        assert_eq!(code, 0, "a full session id keeps its durable floor");
+        assert!(
+            dir.path().join("bus").join("messages.jsonl").exists(),
+            "a full session id must still queue a durable reply"
+        );
+    }
     short_session_head_reply_keeps_the_durable_floor();
 }
 
