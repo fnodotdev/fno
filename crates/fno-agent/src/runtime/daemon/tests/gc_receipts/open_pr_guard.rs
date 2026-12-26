@@ -320,7 +320,7 @@ fn gc_sweep_keeps_a_rebound_worker_on_its_current_node_open_pr() {
 
 /// A session keeps while any PR on any node it executed reads open, closed
 /// execute rows included; one whose PRs all read settled still retires.
-/// Both 2026-12-25 specimens, each an exited row past its exit stamp: the
+/// Both reaped specimens, each an exited row past its exit stamp: the
 /// first node's primary merged while its wave-2 additional PR stays open;
 /// the second session's ended execute row sits on a node whose primary is
 /// open, beside a later node that is done and merged.
