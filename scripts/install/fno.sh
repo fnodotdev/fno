@@ -342,11 +342,12 @@ wizard_pending() {
 # quick for a person: setup waits for their first `fno`. This is also the
 # installer's one and only "next:" line - report_success names what got
 # installed, this names what to do about it, so the two are never printed
-# twice or at odds.
+# twice or at odds. The no-agent-CLI notice below is informational, not a
+# stop: fno still has config and gh/jq/git checks to run with or without
+# one, so it never skips the rest of this function.
 run_setup_once() {
 	if ! have_agent_cli; then
-		say "next: fno needs an agent CLI - install Claude Code (https://claude.com/download), Codex (https://developers.openai.com/codex/cli) or opencode (https://opencode.ai), then run 'fno' to finish setup."
-		return 0
+		say "fno needs an agent CLI to do anything: install Claude Code (https://claude.com/download), Codex (https://developers.openai.com/codex/cli) or opencode (https://opencode.ai)."
 	fi
 	if [ -n "${FNO_NO_WIRE:-}" ]; then
 		say "next: run 'fno --help' to get started."

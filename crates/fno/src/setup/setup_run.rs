@@ -466,7 +466,7 @@ pub const STEPS: &[Step] = &[
         layer: Layer::Global,
         kind: Kind::Report,
         question: "Check the optional machine tools?",
-        effect: "names `brew install macmon` when the resource meter's sampler is absent",
+        effect: "on macOS, names `brew install macmon` when the resource meter's sampler is absent; macmon has no Linux build",
     },
     Step {
         id: "permission-rules",
