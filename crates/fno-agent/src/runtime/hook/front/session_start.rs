@@ -737,11 +737,13 @@ fn daemon_liveness_leg(_args: &[String]) -> i32 {
 
 /// A missing socket reads down with no connect. A socket that refuses, or
 /// does not accept within 1 s, is one a dead daemon left behind. Anything
-/// that is not a socket says nothing.
+/// that is not a socket says nothing, and neither does one that a sandbox
+/// hides from this process.
 fn daemon_down(sock: &Path) -> bool {
     use std::os::unix::fs::FileTypeExt;
-    let Ok(meta) = std::fs::metadata(sock) else {
-        return true;
+    let meta = match std::fs::metadata(sock) {
+        Ok(meta) => meta,
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
     };
     if !meta.file_type().is_socket() {
         return false;

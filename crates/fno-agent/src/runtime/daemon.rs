@@ -1110,7 +1110,7 @@ pub async fn bind_supervisor_socket(
     }
     let _ = std::fs::remove_file(&sock);
 
-    let listener = match UnixListener::bind(&sock) {
+    let listener = match connection::bind_main(home) {
         Ok(l) => l,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             // Defensive: should be unreachable while we hold the lock.
@@ -1573,8 +1573,7 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
         .map(|ino| socket_inode_matches(&sock_path, ino))
         .unwrap_or(true);
     if still_ours {
-        let _ = std::fs::remove_file(&sock_path);
-        std::fs::remove_file(ctx.home.sandboxed_sock()).ok();
+        connection::remove_sockets(&ctx.home);
     }
     crate::quiet_retire::log_exit(exit_reason);
     emit_state(&ctx.emitter, DaemonState::Exited);

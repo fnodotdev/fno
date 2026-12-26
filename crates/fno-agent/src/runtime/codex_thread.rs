@@ -3233,8 +3233,13 @@ fn profile_for(
                 .into(),
         )
     };
-    let Some(open) = crate::codex_profile::Open::thread(cwd, &typed) else {
-        return Err(no_answer());
+    let open = match crate::codex_profile::Open::thread(cwd, &typed) {
+        Some(open) => open,
+        // A Linux machine can refuse codex its mounts, and codex then runs
+        // nothing. The worker starts as it does without the profile, and the
+        // spawn printed a line.
+        None if crate::codex_hidden::mounts() => return Ok(None),
+        None => return Err(no_answer()),
     };
     let profile = crate::codex_profile::definition(cwd, &typed.roots, open);
     if profile.is_none() && crate::codex_profile::is_in_a_repo(cwd) {
@@ -3245,6 +3250,7 @@ fn profile_for(
     }
     match profile.as_ref().map(|profile| profile.check(&typed, cwd)) {
         Some(Kept::No(why)) => Err(ThreadDriverError::Protocol(why)),
+        Some(Kept::Unknown) if crate::codex_hidden::mounts() => Ok(None),
         Some(Kept::Unknown) => Err(no_answer()),
         Some(Kept::Yes) | None => Ok(profile),
     }
