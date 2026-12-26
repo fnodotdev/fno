@@ -1881,6 +1881,11 @@ fn started_as_agent() -> bool {
 fn main() {
     // Before every door: `fno-agent` has its own grammar, flags and counts.
     if started_as_agent() {
+        // Before the agent runs: the first command an older updater starts from
+        // the files it placed, and the only one that costs these probes.
+        if env::args_os().skip(1).take(2).eq(["pr-watch", "refresh"]) {
+            fno::install::agent_link::join_own_build();
+        }
         return fno_agent::client_main::main();
     }
     fno_proto::git::know_projects(fno_agent::agents_config::projects);

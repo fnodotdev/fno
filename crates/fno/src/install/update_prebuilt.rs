@@ -13,6 +13,8 @@ use std::process::Stdio;
 
 use sha2::{Digest, Sha256};
 
+use crate::install::agent_link;
+
 pub(crate) const BIN_CACHE_TAG: &str = "bin-cache";
 const DEFAULT_REPO: &str = "fnodotdev/fno";
 
@@ -463,10 +465,9 @@ fn proves_rev(unpacked: &Path, crates_rev: &str) -> Result<(), String> {
 /// the `gh` shim execing a binary no install ever landed. Every copy lands
 /// first as a temp file beside its target, and only then do the renames run,
 /// so a failed copy leaves the old set whole. A rename over a running binary
-/// is safe on unix: the live process keeps its old inode.
+/// is safe on unix: the live process keeps its old inode. A tarball that holds
+/// `fno-agent` as a link lands it as a link.
 pub(crate) fn swap_into(unpacked: &Path, bin_dir: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-
     let missing: Vec<&str> = BINARIES
         .iter()
         .copied()
@@ -486,13 +487,12 @@ pub(crate) fn swap_into(unpacked: &Path, bin_dir: &Path) -> Result<(), String> {
         Err(e) => return Err(format!("{}: {e}", unpacked.display())),
     };
     names.sort();
+    agent_link::sort_for_landing(&mut names, unpacked);
     std::fs::create_dir_all(bin_dir).map_err(|e| format!("{}: {e}", bin_dir.display()))?;
     let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
     for name in &names {
         let tmp = bin_dir.join(format!(".{name}.prebuilt-{}", std::process::id()));
-        let copied = std::fs::copy(unpacked.join(name), &tmp)
-            .and_then(|_| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)));
-        if let Err(e) = copied {
+        if let Err(e) = agent_link::stage(unpacked, name, &tmp) {
             let _ = std::fs::remove_file(&tmp);
             for (t, _) in &staged {
                 let _ = std::fs::remove_file(t);
