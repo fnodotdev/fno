@@ -227,6 +227,11 @@ pub(crate) fn pending<'a>(
             since_ts.as_deref(),
         )
     };
+    let seen_of = |m: &Value| -> bool {
+        let id = m.get("id").and_then(Value::as_str).unwrap_or("");
+        (!recovery_ids.contains(id) && present.as_ref().is_some_and(|p| p.contains(id)))
+            || landed.iter().any(|l| l == id)
+    };
     // The render cap counts only rows that actually render: an already-seen
     // row (landed by another lane) costs nothing to skip, so it is
     // acknowledged along with the batch, in front of it, rather than eating
@@ -236,9 +241,7 @@ pub(crate) fn pending<'a>(
     let mut rows: Vec<(&Value, bool)> = Vec::new();
     let mut rendered_count = 0usize;
     for m in &unread {
-        let id = m.get("id").and_then(Value::as_str).unwrap_or("");
-        let seen = (!recovery_ids.contains(id) && present.as_ref().is_some_and(|p| p.contains(id)))
-            || landed.iter().any(|l| l == id);
+        let seen = seen_of(*m);
         if !seen && rendered_count >= PENDING_RENDER_BATCH {
             break;
         }
@@ -247,7 +250,15 @@ pub(crate) fn pending<'a>(
         }
         rows.push((*m, !seen));
     }
-    let remaining = unread.len() - rows.len();
+    // How many mails still wait after this pass: the deferred tail can hold
+    // already-seen rows too (acked next pass for free, same as this one),
+    // and those are not mail anyone is waiting on.
+    let mut remaining = 0usize;
+    for m in &unread[rows.len()..] {
+        if !seen_of(*m) {
+            remaining += 1;
+        }
+    }
     let to_render: Vec<&Value> = rows.iter().filter(|(_, r)| *r).map(|(m, _)| *m).collect();
     let mut lines: Vec<String> = Vec::new();
     if !to_render.is_empty() {

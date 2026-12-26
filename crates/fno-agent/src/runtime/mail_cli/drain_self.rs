@@ -97,12 +97,18 @@ pub fn run_drain_self(args: &[String]) -> i32 {
     // read failure is not evidence of absence, so print everything. Bounded
     // to the oldest candidate's own ts: an unbounded scan here pays the same
     // whole-transcript cost drain()'s control-pending flag used to hide.
-    let since = earliest_ts(drained.iter().chain(job_msgs.iter()));
-    let present = present_mail_ids_since(
-        &crate::claude_drive::claude_projects_dir(),
-        &sid,
-        since.as_deref(),
-    );
+    // Skipped entirely with nothing to dedup against -- a no-mail run has no
+    // candidate to bound by and nothing a scan could change.
+    let present = if drained.is_empty() && job_msgs.is_empty() {
+        None
+    } else {
+        let since = earliest_ts(drained.iter().chain(job_msgs.iter()));
+        present_mail_ids_since(
+            &crate::claude_drive::claude_projects_dir(),
+            &sid,
+            since.as_deref(),
+        )
+    };
     let landed = |m: &Value| match &present {
         Some(ids) => ids.contains(&str_field(m, "id", "")),
         None => false,

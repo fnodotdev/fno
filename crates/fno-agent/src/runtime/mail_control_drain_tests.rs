@@ -457,18 +457,15 @@ fn present_mail_ids_since_stops_at_the_byte_cap() {
     let projects = dir.path().join("projects");
     std::fs::create_dir_all(projects.join("p")).unwrap();
     let mut text = String::new();
-    // ~40 MiB of ancient filler, past the 32 MiB cap: the id that follows
-    // sits beyond any window the cap allows, so it must not be found.
-    for _ in 0..20_000 {
-        text.push_str(&filler_line("2000-01-01T00:00:00Z"));
-    }
     let tag = "<fno_mail id=\"past-the-cap\" from=\"lead\">body</fno_mail>";
     text.push_str(&format!(
         "{}\n",
         json!({"type": "user", "timestamp": "2000-06-01T00:00:00Z", "content": tag})
     ));
-    // ~2 MiB of filler newer than the target but older than `since`.
-    for _ in 0..1_000 {
+    // ~37 MiB of filler AFTER the target, newer than it but older than
+    // `since`: a tail read works backward from EOF, so this is what must
+    // push the target past the 32 MiB cap, not filler placed before it.
+    for _ in 0..18_000 {
         text.push_str(&filler_line("2025-01-01T00:00:00Z"));
     }
     std::fs::write(projects.join("p").join(format!("{session}.jsonl")), &text).unwrap();
