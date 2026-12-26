@@ -87,6 +87,31 @@ pub(crate) const BASH_SHELL_INIT: &str = r#"if [ -z "${_FNO_OSC133:-}" ]; then
 fi
 "#;
 
+fn ground_snippet(snippet: &str, ground: Option<&str>, saved_theme: Option<&str>) -> String {
+    if crate::digest_overlay::colorfgbg_is_light(ground)
+        && saved_theme == Some("custom:fno:footnote-superscript")
+    {
+        snippet.replace(
+            "          command claude \"$@\"",
+            "          command claude --settings '{\"theme\":\"custom:fno:footnote-paper\"}' \"$@\"",
+        )
+    } else {
+        snippet.to_owned()
+    }
+}
+
+fn saved_claude_theme() -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Preferences {
+        theme: Option<String>,
+    }
+    let root = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("HOME"))?;
+    let bytes = std::fs::read(std::path::Path::new(&root).join(".claude.json")).ok()?;
+    serde_json::from_slice::<Preferences>(&bytes).ok()?.theme
+}
+
 /// `fno mux shell-init <zsh|bash>`: print an eval-able OSC 133 snippet so a
 /// pane's shell emits command-block markers. A pane that never runs it still
 /// captures ONE implicit block; a terminal whose shell already emits OSC 133
@@ -111,6 +136,8 @@ pub fn shell_init(shell: Option<&str>, json: bool) -> i32 {
             return EXIT_USAGE;
         }
     };
+    let ground = std::env::var("COLORFGBG").ok();
+    let snippet = ground_snippet(snippet, ground.as_deref(), saved_claude_theme().as_deref());
     let completion = completion.unwrap_or_default();
     // --json keeps the envelope additive: the snippet is byte-identical, and
     // the completion generated from the typed tree rides its own field. The
@@ -133,11 +160,12 @@ pub fn shell_init(shell: Option<&str>, json: bool) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{BASH_SHELL_INIT, ZSH_SHELL_INIT};
+    use super::{ground_snippet, BASH_SHELL_INIT, ZSH_SHELL_INIT};
 
     /// The shell-init hook is behavioral: with the pane's theme pinned, a
     /// plain `claude` call grows the `--settings` flag; a `--settings` the
-    /// user passed wins; nothing pinned passes through untouched. bash runs
+    /// user passed wins; nothing pinned passes through untouched, except a
+    /// saved Superscript theme on light ground, which gets its light twin. bash runs
     /// everywhere this suite runs; zsh may be absent on CI images, and the
     /// zsh hook carries the same body. dash (the ubuntu /bin/sh) has no
     /// DEBUG trap, so the bash snippet runs under bash.
@@ -204,6 +232,59 @@ mod tests {
             !stdout.contains("--settings"),
             "bash unpinned: passthrough must not inject: {stdout:?}"
         );
+
+        for (ground, expected) in [
+            (Some("0;15"), "footnote-paper"),
+            (Some("15;0"), ""),
+            (None, ""),
+        ] {
+            for (shell, snippet) in [("bash", BASH_SHELL_INIT), ("zsh", ZSH_SHELL_INIT)] {
+                if std::process::Command::new(shell)
+                    .arg("-c")
+                    .arg("exit 0")
+                    .status()
+                    .is_err()
+                {
+                    continue;
+                }
+                let snippet =
+                    ground_snippet(snippet, ground, Some("custom:fno:footnote-superscript"));
+                let (ok, stdout) = run(&snippet, "", "--version", shell);
+                assert!(ok, "{shell} unpinned: script failed");
+                assert_eq!(stdout.contains("--settings"), !expected.is_empty());
+                assert!(
+                    stdout.contains(expected),
+                    "{shell} ground {ground:?}: {stdout:?}"
+                );
+                let (ok, stdout) = run(&snippet, "", "--settings=mine --version", shell);
+                assert!(ok && stdout.contains("--settings=mine"));
+                assert!(!stdout.contains("custom:fno:"), "{stdout:?}");
+            }
+        }
+
+        for saved in [
+            None,
+            Some("dark"),
+            Some("custom:fno:other"),
+            Some("custom:fno:footnote-paper"),
+        ] {
+            for (shell, snippet) in [("bash", BASH_SHELL_INIT), ("zsh", ZSH_SHELL_INIT)] {
+                if std::process::Command::new(shell)
+                    .arg("-c")
+                    .arg("exit 0")
+                    .status()
+                    .is_err()
+                {
+                    continue;
+                }
+                let snippet = ground_snippet(snippet, Some("0;15"), saved);
+                let (ok, stdout) = run(&snippet, "", "--version", shell);
+                assert!(
+                    ok && !stdout.contains("--settings"),
+                    "{shell} saved {saved:?}: {stdout:?}"
+                );
+            }
+        }
 
         if std::process::Command::new("zsh")
             .arg("-c")
