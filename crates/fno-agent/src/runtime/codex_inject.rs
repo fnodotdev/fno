@@ -2558,11 +2558,11 @@ pub(crate) fn read_last_turn(thread_id: &str) -> LastTurn {
                     .and_then(serde_json::Value::as_str)
                     .map(PathBuf::from);
                 if kind == "session_meta" {
-                    start.replace(Some(LastTurn {
+                    *start.borrow_mut() = Some(LastTurn {
                         none_yet: true,
                         cwd,
                         ..Default::default()
-                    }));
+                    });
                     return None;
                 }
                 if kind != "turn_context" {

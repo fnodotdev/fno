@@ -696,6 +696,62 @@ fn claude_print_command_uses_transcript_resolved_cwd() {
     assert!(fixture.events().is_empty(), "{}", fixture.events());
 }
 
+/// A codex pane comes back in the folder of its session, whatever its row says
+/// of the folder or the access. A person can name another one.
+#[test]
+fn a_codex_pane_comes_back_in_the_folder_of_its_session() {
+    let fixture = Fixture::new();
+    let row = fixture.row("codex", "pane", false).clone();
+    let root = fixture.root.path().canonicalize().unwrap();
+    let [ran_in, shown, asked] = ["ran-in", "shown", "asked"].map(|name| {
+        let folder = root.join(name);
+        fs::create_dir_all(&folder).unwrap();
+        folder.to_string_lossy().into_owned()
+    });
+    let mut entry = row_json(&row, Path::new(&shown));
+    let access = json!({
+        "requested_permission_mode": "danger-full-access:never",
+        "harness_args": ["--add-dir", shown],
+        "granted_writable_roots": [shown],
+    });
+    let fields = entry.as_object_mut().unwrap();
+    fields.extend(access.as_object().unwrap().clone());
+    fixture.write_registry_entries(&[entry]);
+    let sessions = root.join(".codex/sessions/2026/12/26");
+    fs::create_dir_all(&sessions).unwrap();
+    let file = format!("rollout-2026-12-26T01-00-00-{}.jsonl", row.resume_id);
+    let turn = json!({"type": "turn_context", "payload": {
+        "cwd": ran_in, "sandbox_policy": {"type": "workspace-write"}}});
+    fs::write(sessions.join(file), format!("{turn}\n")).unwrap();
+
+    let print = |extra: &[&str]| {
+        let output = run_null(&fixture, &row, extra, &fixture.bins);
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let mux = Command::new(env!("CARGO_BIN_EXE_fno-agent"))
+        .args(["resume-argv", "codex", &row.resume_id, "--cwd", &shown])
+        .arg("--cd")
+        .env_clear()
+        .envs(fno_agent::test_run::self_owner_env())
+        .env("FNO_AGENT_HOME", &fixture.home)
+        .env("HOME", fixture.root.path())
+        .env("PATH", &fixture.bins)
+        .output()
+        .unwrap();
+    for line in [
+        print(&["--print-command"]),
+        String::from_utf8_lossy(&mux.stdout).into_owned(),
+    ] {
+        assert!(line.contains(&ran_in), "{line}");
+        assert!(!line.contains(&shown), "{line}");
+        assert!(!line.contains("danger-full-access"), "{line}");
+    }
+    let named = print(&["--print-command", "--cwd", &asked]);
+    assert!(named.contains(&asked), "{named}");
+    assert!(!named.contains(&ran_in), "{named}");
+}
+
 #[test]
 fn routed_codex_terminal_resume_composes_pre_exec_after_route_args() {
     let fixture = Fixture::new();

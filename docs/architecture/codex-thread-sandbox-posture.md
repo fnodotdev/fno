@@ -101,6 +101,8 @@ A codex worker keeps the access it was started with. The daemon records that acc
 
 A thread from before the record has the sandbox and the folder of its last turn. fno reads them from codex's own file for the thread. Its first load records that access. When no turn ran yet, fno asks the codex server, and the first mail runs with the access that the thread started with. If neither confirms the access of a full-access thread, its mail stays queued, and the receipt says `codex-file-names-no-access`.
 
+A codex pane and a headless codex worker have no record. They come back in the folder of their session's last turn, as codex's own file names it. `fno agent session resume <name> --cwd <path>` names another folder.
+
 The yolo scalar caveat stands as a SERVER fact, not an fno gap: a thread started with the `danger-full-access` scalar may still run `workspaceWrite` server-side. fno names what it asked for (`sandbox_posture`), what the server resolved (`resolved_sandbox`), and what each turn carries (`granted_writable_roots` + `turn_policy_source`), so the gap is measurable instead of silent.
 
 A thread can also be narrowed after launch by a settings change fno did not send. A measured 2026-09-21 `thread_settings_applied` moved a live yolo thread to the `:workspace` profile, and no fno event fired at that second. The held driver already echoes the posture recorded at `thread/start` on every turn it drives. The next `fno mail send` or resume wake restores the access of the record. For a thread without a record it carries the access of the last turn.

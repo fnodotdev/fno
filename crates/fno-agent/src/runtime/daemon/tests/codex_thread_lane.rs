@@ -333,6 +333,9 @@ async fn recovery_refuses_a_codex_thread_row_whose_cwd_is_gone() {
             .first()
             .and_then(|frame| frame.pointer("/params/cwd"));
         assert_eq!(opened_in, Some(&json!(worktree)));
+        let row = registry.find("t-here").unwrap();
+        let settled = crate::launch_access::settle(row, live_id).unwrap();
+        assert!(settled.differs.is_empty(), "{:?}", settled.differs);
 
         // A connection that dropped reattaches only when an approval waits.
         ctx.codex_threads.lock().await.insert(

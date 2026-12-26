@@ -101,7 +101,7 @@ pub(super) async fn record_access(
     let recorded = tokio::task::spawn_blocking(move || access.record(&session, by)).await;
     let error = match recorded {
         Ok(Ok(())) => return,
-        Ok(Err(error)) => error,
+        Ok(Err(error)) => error.to_string(),
         Err(error) => error.to_string(),
     };
     ctx.emitter
@@ -215,18 +215,13 @@ pub(super) async fn ensure_codex_thread_handle(
     // cannot erase the only durable copy of the grant and a second resume
     // can still restore them.
     let granted_writable_roots = union_roots(driver.granted_writable_roots(), &recorded_roots);
-    // v35 backfill: a pre-v35 row carries no requested mode; the posture the
-    // resume rebuilt is the best record of it. Never overwrites a recorded
-    // string.
-    let requested_permission_mode = entry
-        .requested_permission_mode
-        .clone()
-        .or_else(|| Some(posture.requested.clone()).filter(|r| !r.is_empty()));
     let resumed_name = entry.name.clone();
     let turn_policy_source = driver.turn_policy_source().to_string();
     let mut resolved_sandbox = Some(resolved_sandbox);
-    let access = crate::launch_access::Access::of(entry);
-    if settled.basis == crate::launch_access::Basis::CodexFile {
+    // What this load gave goes on record too. The row and the record stay alike,
+    // and the next load knows that the thread has the profile.
+    let access = settled.loaded(granted_writable_roots, &turn_policy_source);
+    if settled.is_news(&access) {
         record_access(ctx, &entry.name, &session_id, access.clone(), "load").await;
     }
     let _ = update_registry_offloaded(ctx.home.registry_json(), move |registry| {
@@ -243,8 +238,6 @@ pub(super) async fn ensure_codex_thread_handle(
             if !frozen {
                 row.resolved_sandbox = resolved_sandbox.take();
             }
-            row.granted_writable_roots = granted_writable_roots;
-            row.requested_permission_mode = requested_permission_mode;
             row.turn_policy_source = Some(turn_policy_source);
         }
     })

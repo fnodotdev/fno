@@ -44,6 +44,7 @@ fn a_session_without_a_record_has_the_access_of_its_last_turn() {
         assert_eq!(settled.row.sandbox_posture.as_deref(), Some(policy));
         assert_eq!(settled.row.requested_permission_mode, None);
         assert_eq!(settled.row.cwd, folder);
+        assert_eq!(super::folder("thread-a", "/another"), Ok(folder.clone()));
         assert!(settled.row.harness_args.is_empty());
         let roots = &settled.row.granted_writable_roots;
         assert!(!roots.contains(&"/more".to_string()), "{roots:?}");

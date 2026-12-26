@@ -2021,8 +2021,14 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
         crate::reentry::resolve_resume_cwd(&ClaudeHome::from_env(), recorded_cwd, claude_uuid)
             .to_string_lossy()
             .into_owned()
-    } else {
+    } else if matches!(&route, ResumeRoute::ServerResume) {
+        // The daemon's delivery settles a thread's folder, and queues its mail.
         recorded_cwd.to_string()
+    } else {
+        match crate::resume_route::recorded_folder(harness, entry, recorded_cwd) {
+            Ok(folder) => folder,
+            Err(code) => return code,
+        }
     };
     let cwd: &str = &resolved_cwd;
     let session_id = resume_session_id(entry, harness);

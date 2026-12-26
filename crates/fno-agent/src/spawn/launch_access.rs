@@ -5,7 +5,7 @@
 //! from before this record has the access of its last turn, which codex's own
 //! file names, and its first load records that.
 
-use crate::codex_inject::ACCESS_UNREAD;
+use crate::codex_inject::{read_last_turn, LastTurn, ACCESS_UNREAD};
 use crate::codex_posture::entry_posture_is_full_access;
 use crate::codex_profile::IN_ROW;
 use crate::state::RegistryEntry;
@@ -99,7 +99,7 @@ pub(crate) enum Basis {
 pub(crate) struct Settled {
     pub(crate) row: RegistryEntry,
     pub(crate) basis: Basis,
-    differs: Vec<&'static str>,
+    pub(crate) differs: Vec<&'static str>,
 }
 
 /// One root for every process of this machine, so none reads another store than
@@ -131,25 +131,34 @@ pub(crate) fn settle(row: &RegistryEntry, session: &str) -> Result<Settled, &'st
     })
 }
 
+/// The folder that codex session `session` comes back in. `shown`, the folder of
+/// its row, counts only while codex has nothing on file.
+pub(crate) fn folder(session: &str, shown: &str) -> Result<String, &'static str> {
+    if let Some(access) = recorded(session)? {
+        return Ok(access.cwd);
+    }
+    let folder = last_folder(&read_last_turn(session), shown)?;
+    Ok(folder.to_string_lossy().into_owned())
+}
+
+/// codex loads no thread without a file, so `shown` is then only a name.
+fn last_folder(turn: &LastTurn, shown: &str) -> Result<PathBuf, &'static str> {
+    match &turn.cwd {
+        Some(cwd) => Ok(cwd.clone()),
+        None if turn.none_yet => Ok(PathBuf::from(shown)),
+        None => Err(ACCESS_UNREAD),
+    }
+}
+
 /// The access without a record: the sandbox and folder of the last turn, the
 /// grants a worker gets there today, and no typed args.
 fn from_codex(row: &RegistryEntry, session: &str) -> Result<(Access, Basis), &'static str> {
-    let turn = crate::codex_inject::read_last_turn(session);
-    let basis = match (turn.found, turn.none_yet) {
-        (true, _) => Basis::CodexFile,
-        (_, true) => Basis::NoTurnYet,
-        _ => return Err(ACCESS_UNREAD),
-    };
+    let turn = read_last_turn(session);
+    let cwd = last_folder(&turn, &row.cwd)?;
     let sandbox = turn.sandbox();
     if turn.found && sandbox.is_none() && entry_posture_is_full_access(row) {
         return Err(ACCESS_UNREAD);
     }
-    let cwd = match turn.cwd {
-        Some(cwd) => cwd,
-        None if turn.found => return Err(ACCESS_UNREAD),
-        // codex loads no thread without a file, so this folder is only a name.
-        None => PathBuf::from(&row.cwd),
-    };
     // The profile only takes away, so a row may name it.
     let had_profile = turn.fenced || row.turn_policy_source.as_deref() == Some(IN_ROW);
     let access = Access {
@@ -159,6 +168,11 @@ fn from_codex(row: &RegistryEntry, session: &str) -> Result<(Access, Basis), &'s
         sandbox_posture: Some(sandbox.unwrap_or("workspace-write").to_string()),
         harness_args: Vec::new(),
         turn_policy_source: had_profile.then(|| IN_ROW.to_string()),
+    };
+    let basis = if turn.found {
+        Basis::CodexFile
+    } else {
+        Basis::NoTurnYet
     };
     Ok((access, basis))
 }
@@ -174,6 +188,26 @@ pub(crate) fn moved(session: &str, cwd: &str) -> Result<(), TrustError> {
 }
 
 impl Settled {
+    /// The access after a load that gave the thread `roots`.
+    pub(crate) fn loaded(&self, roots: Vec<String>, policy_source: &str) -> Access {
+        let mut access = Access::of(&self.row);
+        access.granted_writable_roots = roots;
+        if policy_source == IN_ROW {
+            access.turn_policy_source = Some(IN_ROW.to_string());
+        }
+        access
+    }
+
+    /// Whether `access` belongs on record. Without a turn codex has said nothing
+    /// yet that a record could keep.
+    pub(crate) fn is_news(&self, access: &Access) -> bool {
+        match self.basis {
+            Basis::Record => *access != Access::of(&self.row),
+            Basis::CodexFile => true,
+            Basis::NoTurnYet => false,
+        }
+    }
+
     /// Say when the access did not come from a record, or the row differs.
     pub(crate) fn report(&self, home: &crate::paths::AgentsHome) {
         let from = match self.basis {
