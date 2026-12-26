@@ -924,16 +924,22 @@ function decRow(r) {
 }
 // One page of 100 rows from the bridge, filtered there; the sentinel under
 // the table asks the next page as it scrolls into view.
-let decTotal = 0, decAll = 0, decBusy = false;
+// A fresh read (a filter change) always runs and outdates any read in
+// flight; a next-page read waits for the one before it.
+let decTotal = 0, decAll = 0, decBusy = false, decSeq = 0;
 async function loadDecisions(more) {
-  if (decBusy || (more && decRows.length >= decTotal)) return;
+  if (more && (decBusy || decRows.length >= decTotal)) return;
+  const seq = ++decSeq;
   decBusy = true;
   const pick = (id) => document.getElementById(id).value;
   const qs = new URLSearchParams({offset: more ? decRows.length : 0, limit: 100, lane: pick("dec-lane"), state: pick("dec-state"), author: pick("dec-author"), audit: document.getElementById("dec-audit").checked ? "1" : ""});
   let body;
   loading.start("reading decisions");
-  try { const res = await fetch(decUrl + "&" + qs, {cache: "no-store"}); if (!res.ok) throw new Error(res.status); body = await res.json(); } catch (e) { decBusy = false; loading.fail("decisions not reachable: " + e.message); document.getElementById("dec-count").textContent = "decisions not reachable: " + e.message; return; }
+  try { const res = await fetch(decUrl + "&" + qs, {cache: "no-store"}); if (!res.ok) throw new Error(res.status); body = await res.json(); } catch (e) { if (seq !== decSeq) { loading.done(); return; } decBusy = false; loading.fail("decisions not reachable: " + e.message); document.getElementById("dec-count").textContent = "decisions not reachable: " + e.message; return; }
   loading.done();
+  // The loader ticked into the header; put the fleet's age back.
+  if (lastModel) header(lastModel);
+  if (seq !== decSeq) return;
   decBusy = false;
   const page = body.decisions || [];
   decRows = more ? decRows.concat(page) : page;

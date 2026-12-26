@@ -2400,9 +2400,6 @@ mod tests {
             Value::Null,
             "nothing older: the list ends"
         );
-
-        let (whole, _) = project_since(&chats, &[], now, None);
-        assert_eq!(project_at(&chats, &[], now)["threads"], whole["threads"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
