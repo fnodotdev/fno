@@ -1,3 +1,4 @@
+use super::super::correction_gate::{correction_law, CORRECTION_SUBJECT};
 use super::goal_arbitration::StopDecisionEvent;
 use super::*;
 
@@ -694,6 +695,15 @@ fn an_undispositioned_correction_blocks_the_stop_until_acked() {
     std::env::set_var("FNO_AGENT_HOME", dir.path().join("home"));
     let home = crate::paths::AgentsHome::from_env();
 
+    // A managed project: `chosen` answers On, so the gate blocks on any
+    // undispositioned correction, not only one about fno itself.
+    std::fs::create_dir_all(dir.path().join(".fno")).unwrap();
+    std::fs::write(
+        dir.path().join(".fno").join("config.toml"),
+        "[project]\nid = \"demo\"\n",
+    )
+    .unwrap();
+
     // One queued user turn that reads as a correction.
     let transcript = dir.path().join("sess-gate.jsonl");
     let row = serde_json::json!({
@@ -764,6 +774,15 @@ fn the_gate_reads_requests_and_leaves_questions_and_approvals_alone() {
     std::env::set_var("FNO_AGENT_HOME", dir.path().join("home"));
     let home = crate::paths::AgentsHome::from_env();
 
+    // A managed project: `chosen` answers On, so the gate blocks on any
+    // undispositioned correction or request, not only one about fno itself.
+    std::fs::create_dir_all(dir.path().join(".fno")).unwrap();
+    std::fs::write(
+        dir.path().join(".fno").join("config.toml"),
+        "[project]\nid = \"demo\"\n",
+    )
+    .unwrap();
+
     // A request: the motivating shape the corpus rule missed.
     let transcript = dir.path().join("sess-req.jsonl");
     let rows = [serde_json::json!({
@@ -829,4 +848,121 @@ fn the_gate_reads_requests_and_leaves_questions_and_approvals_alone() {
 
     std::env::remove_var("FNO_OPERATOR_CAPTURE_DIR");
     std::env::remove_var("FNO_AGENT_HOME");
+}
+
+/// Outside a tracked project and outside a governed session, the gate
+/// blocks only on a queued turn that reads as a correction of fno itself,
+/// and that refusal drops the order to file a node (AC3-ERR, AC3-UI).
+#[test]
+fn an_untracked_project_blocks_only_on_a_turn_about_fno() {
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::TempDir::new().unwrap();
+    let capture = dir.path().join("operator-capture");
+    std::fs::create_dir_all(&capture).unwrap();
+    std::env::set_var("FNO_OPERATOR_CAPTURE_DIR", &capture);
+    std::env::set_var("FNO_AGENT_HOME", dir.path().join("home"));
+
+    let write_turn = |name: &str, uuid: &str, text: &str| -> PathBuf {
+        let transcript = dir.path().join(name);
+        let row = serde_json::json!({
+            "type": "user",
+            "uuid": uuid,
+            "timestamp": "2026-09-06T21:00:00.000Z",
+            "message": {"role": "user", "content": text}
+        });
+        std::fs::write(&transcript, format!("{row}\n")).unwrap();
+        transcript
+    };
+
+    // An ordinary request, no project chosen: the gate stays silent.
+    let transcript = write_turn(
+        "sess-plain.jsonl",
+        "u-plain-1",
+        "Fix the rounding in total() and add a test.",
+    );
+    let fire = collect_fire(
+        "sess-plain",
+        &transcript.display().to_string(),
+        None,
+        "turn-1".to_string(),
+        None,
+    );
+    assert!(
+        correction_gate(dir.path(), &fire).is_none(),
+        "an ordinary request stays silent outside a tracked project"
+    );
+
+    // Turns that name fno but never as a correction of fno itself.
+    for (name, uuid, text) in [
+        (
+            "sess-mail.jsonl",
+            "u-mail-1",
+            "Use fno mail to tell r2d2 the build is green.",
+        ),
+        ("sess-readme.jsonl", "u-readme-1", "Add fno to the README."),
+        (
+            "sess-footnote.jsonl",
+            "u-footnote-1",
+            "Add a footnote to the report.",
+        ),
+    ] {
+        let transcript = write_turn(name, uuid, text);
+        let fire = collect_fire(
+            name.trim_end_matches(".jsonl"),
+            &transcript.display().to_string(),
+            None,
+            "turn-1".to_string(),
+            None,
+        );
+        assert!(
+            correction_gate(dir.path(), &fire).is_none(),
+            "{text:?} must not read as a correction of fno itself"
+        );
+    }
+
+    // A turn that reads as a correction of fno itself still blocks, and the
+    // refusal offers the three exits instead of ordering a filing.
+    let transcript = write_turn(
+        "sess-about-fno.jsonl",
+        "u-fno-1",
+        "No, fno should never file a node without asking.",
+    );
+    let fire = collect_fire(
+        "sess-about-fno",
+        &transcript.display().to_string(),
+        None,
+        "turn-1".to_string(),
+        None,
+    );
+    let blocked = correction_gate(dir.path(), &fire).expect("a correction of fno still blocks");
+    assert!(blocked.contains("u-fno-1"), "message: {blocked}");
+    assert!(!blocked.contains("fno backlog idea"), "message: {blocked}");
+    assert!(blocked.contains("--outcome nothing"), "message: {blocked}");
+    assert!(
+        blocked.contains("fno inbox decisions set"),
+        "message: {blocked}"
+    );
+
+    std::env::remove_var("FNO_OPERATOR_CAPTURE_DIR");
+    std::env::remove_var("FNO_AGENT_HOME");
+}
+
+#[test]
+fn detect_harness_prefers_codex_when_a_claude_shell_env_var_rides_along() {
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _codex = crate::claims::EnvVarGuard::set("CODEX_THREAD_ID", "codex-thread-1");
+    // A codex process started from inside a claude shell inherits this one
+    // too: both markers present, no claude transcript to corroborate it.
+    let _claude = crate::claims::EnvVarGuard::set("CLAUDE_CODE_SESSION_ID", "claude-sess-1");
+    let _gemini = crate::claims::EnvVarGuard::unset("GEMINI_SESSION_ID");
+    let _fno_harness = crate::claims::EnvVarGuard::unset("FNO_HARNESS");
+    assert_eq!(
+        detect_harness("", false),
+        Some("codex".to_string()),
+        "codex's own thread id must settle it, not read as two disagreeing markers"
+    );
 }

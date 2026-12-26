@@ -629,9 +629,15 @@ impl InvocationFold {
         };
         let skill = kind == InvocationKind::Skill;
         let name = if skill {
-            args.skill.as_deref()
+            let Some(call) = skill_call(args.skill.as_deref(), args.args.as_deref()) else {
+                return;
+            };
+            Some(call.name)
         } else {
-            args.subagent_type.as_deref().or(block.name.as_deref())
+            args.subagent_type
+                .as_deref()
+                .or(block.name.as_deref())
+                .map(str::to_owned)
         };
         let node = if skill {
             crate::rules_source::node_in_text(args.args.as_deref().unwrap_or(""))
@@ -644,7 +650,7 @@ impl InvocationFold {
         };
         self.rows.push(Invocation {
             kind,
-            name: name.to_string(),
+            name,
             session: self.session(),
             node: node.or_else(|| self.command_node.clone()),
             start: timestamp.clone(),
@@ -892,10 +898,74 @@ fn command_text(message: &TranscriptMessage) -> Option<(&str, &str)> {
         Some(MessageContent::Text(text)) => text.trim_start(),
         _ => return None,
     };
+    let (name, _) = typed_command(text)?;
+    Some((name, text))
+}
+
+pub(crate) struct LineCall {
+    pub kind: InvocationKind,
+    pub name: String,
+    pub args: String,
+}
+
+pub(crate) fn typed_command(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim_start();
     if !(text.starts_with("<command-message>") || text.starts_with("<command-name>")) {
         return None;
     }
-    Some((xml_block(text, "<command-name>", "</command-name>")?, text))
+    let name = xml_block(text, "<command-name>", "</command-name>")?;
+    let name = name.strip_prefix('/')?;
+    let args = xml_block(text, "<command-args>", "</command-args>").unwrap_or("");
+    Some((name, args))
+}
+
+pub(crate) fn calls_on_line(line: &str) -> Vec<LineCall> {
+    let Ok(parsed) = serde_json::from_str::<TranscriptLine>(line) else {
+        return Vec::new();
+    };
+    if parsed.is_sidechain == Some(true) || parsed.is_meta == Some(true) {
+        return Vec::new();
+    }
+    let Some(message) = parsed.message else {
+        return Vec::new();
+    };
+    let mut calls = Vec::new();
+    match message.content {
+        Some(MessageContent::Text(text)) if parsed.kind == Some(LineKind::User) => {
+            if let Some((name, args)) = typed_command(&text) {
+                calls.push(LineCall {
+                    kind: InvocationKind::Command,
+                    name: name.to_string(),
+                    args: args.to_string(),
+                });
+            }
+        }
+        Some(MessageContent::Blocks(blocks)) if parsed.kind == Some(LineKind::Assistant) => {
+            for block in blocks {
+                if block.kind != Some(BlockKind::ToolUse) || block.name.as_deref() != Some("Skill")
+                {
+                    continue;
+                }
+                let Some(ToolInput::Args(args)) = block.input else {
+                    continue;
+                };
+                if let Some(call) = skill_call(args.skill.as_deref(), args.args.as_deref()) {
+                    calls.push(call);
+                }
+            }
+        }
+        _ => {}
+    }
+    calls
+}
+
+fn skill_call(name: Option<&str>, args: Option<&str>) -> Option<LineCall> {
+    let name = name.filter(|name| !name.is_empty())?;
+    Some(LineCall {
+        kind: InvocationKind::Skill,
+        name: name.to_string(),
+        args: args.unwrap_or_default().to_string(),
+    })
 }
 
 /// The kind=skill slice of [`invocations_from_transcript`]: the `input.skill`
@@ -1992,9 +2062,8 @@ pub(crate) fn skill_version_history(
     if !repo_root.join(&rel).exists() {
         return Vec::new();
     }
-    let Ok(out) = std::process::Command::new("git")
+    let Ok(out) = fno_proto::git::git_in(repo_root)
         .args(["log", "--follow", "--format=%h %aI", "--", &rel])
-        .current_dir(repo_root)
         .output_bounded(LOCAL_SECS)
     else {
         return Vec::new();

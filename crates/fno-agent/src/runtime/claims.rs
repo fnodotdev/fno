@@ -1243,6 +1243,7 @@ pub(crate) fn scrub_terminal_host_env(command: &mut std::process::Command) {
     for key in TERMINAL_HOST_ENV_KEYS {
         command.env_remove(key);
     }
+    command.env_remove(crate::join_marker::NO_JOIN_ENV);
 }
 
 /// The same names with their harness family, in the Python

@@ -106,6 +106,21 @@ A merge that changes `crates/` has no tarball until its CI build lands, 20 to 25
 
 A second update joins the first. It names the running pid, waits for it to exit, and exits with that run's journaled result. An update that runs past 60 seconds still installs, but exits 1 with a failed step `the 60s budget (took Ns)`.
 
+## An install hold stops unattended updates
+
+A lead or the user can stop every unattended install on a machine. The hold is a decision under the subject `install-hold`, and it needs an end: a date, or a node that closes.
+
+```bash
+fno inbox decide install-hold "Wait for the codex fix" --authority role --expiry node:<id> --audience internal --why "<goal>"
+fno backlog decide-retract install-hold --reason "The fix is live"
+```
+
+`fno update` reads the hold once, before it changes anything. The daemon, an agent session and a script stop there with exit 1. A person at a terminal sees the hold, and the update runs. `--force` does not override a hold for an agent.
+
+If the hold cannot be read, only a person's update runs. The `merged_not_live` tick says `install_hold` and names the hold, or says `install_hold_unreadable` and names the error. After the lift, its next tick can install.
+
+Only a lead or the user sets or lifts a hold. Only the user lifts a hold that the user set. A hold does not stop an install that already runs, and it does not stop a restart. `--adopt` does not read the hold, because the first install uses it.
+
 ## No gate runs the update
 
 No gate invokes `fno update`. Auto-fixing mid-gate can re-exec the CLI during a stop-hook check and risk a reinstall loop. Therefore, `--fix` is the only path that runs `fno update`. It preserves update's refusal during an `IN_PROGRESS` target session.
@@ -146,6 +161,14 @@ Whenever either stage directory exists, `fno update` now restages it after a suc
 `fno agent internal harness plugin-install --check [--json]` is the drift verdict: one byte comparison of the stage against the source checkout's HEAD. Exit 0 is fresh or absent, 3 is stale, 4 is unknown. When the install registry carries no `gitCommitSha`, `fno doctor` runs that check and exits 1 on a stale stage. The report names the differing and missing counts with a sample. It also counts the drift per top-level directory (`skills 3, hooks 1`), so a reader sees at once whether the gap touches what sessions execute. Each build writes `.fno-stage.json` into the stage with the source HEAD and the build time. The check reads it back and names the rev the stage was built from and how many commits it trails. A stage built before the stamp existed reports the groups alone. When the check cannot run at all, doctor prints why instead of saying nothing. For the live stage, the repair is `fno update`. The install command stages the source tip whatever the binary is, so it can make a mixed pair.
 
 **A mixed pair is its own finding.** A stage at the source tip reads fresh, whatever binary runs beside it. An older binary can lack a command that the scripts call. The check compares the `crates/` rev of the stage's commit with the rev the binary was built from. When they differ, `fno doctor` prints a blocker that names both commits.
+
+## The Codex plugin cache: what a refresh costs and what keeps trust
+
+A Codex app-server checks each git marketplace for a new commit on every start, and any new commit on `main` counts, related or not. Codex then reinstalls the plugin with a fresh `git clone`, even at the same version. The old catalog shape pinned the whole repository, so every such clone carried fresh `.git` bytes. The fingerprint Codex hashes to decide hook trust covers that whole folder. A changed `.git` alone flipped every hook from `trusted` to `modified`, with no change to a single skill or hook file.
+
+The catalog now pins a `git-subdir` folder built by `scripts/release/build-plugin-payload.sh`. It carries no `.git` and no Rust source, only what a session loads. Of `docs/` it carries only the pages that a shipped skill, hook, agent or command names. If a named page does not exist, the build refuses. A refresh's fresh clone of that folder is byte-identical whenever the payload tree itself is unchanged. The fingerprint is then unchanged too, so a refresh triggered by unrelated commits on `main` leaves every hook `trusted`. The fingerprint covers the whole folder. A real change to one hook's command flips every hook to `modified`, not only that one. Codex asks for approval again before running any of them.
+
+`fno`'s own update of the live Codex copy is a second writer into that same cache. It is tracked separately in `crates/fno-agent/src/runtime/codex_converge.rs`. That update copies the live version folder aside during its own converge, rather than moving it. A hook can fire in the gap between `fno update` dropping its old cache and Codex materializing the new one. It still finds a complete, trusted copy in place.
 
 ## Which copy a running session loads
 

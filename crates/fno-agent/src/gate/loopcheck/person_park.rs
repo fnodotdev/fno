@@ -416,11 +416,7 @@ pub(super) fn park(
     // The sweep counts this lead's beats, so a park nobody answers climbs.
     let lead_session = match hold {
         Hold::Lead { session, .. } => session.clone(),
-        Hold::Freeze { .. } => node_lead(fire.cwd, fire.node_id, fire.session_id)
-            .ok()
-            .flatten()
-            .and_then(|(_, session)| session),
-        Hold::Question { .. } => None,
+        Hold::Freeze { .. } | Hold::Question { .. } => None,
     };
     let branch = super::git_bounded("git", &["branch", "--show-current"], fire.cwd)
         .filter(|out| out.status.success())
@@ -647,7 +643,7 @@ pub(super) fn raise_held(
     let raised = crate::question_ladder::raise_blocker(
         fire.cwd,
         &crate::question_ladder::Blocker {
-            node: fire.node_id,
+            node: Some(fire.node_id),
             key: &subject_key,
             what: &format!(
                 "The worker on {} waits on {blocker} for {target} and has said so twice.",

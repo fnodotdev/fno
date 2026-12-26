@@ -462,7 +462,8 @@ where
             // never idle death. The flip would strand the PR and free the
             // lane a duplicate spawn takes, so silence settles nothing here,
             // and a row stamped Orphaned under an earlier sweep recovers.
-            let new_status = if hosted {
+            // A worker that someone stopped keeps the status of that stop.
+            let new_status = if hosted || entry.is_stopped_on_purpose() {
                 None
             } else if measured == RowLiveness::Alive {
                 if entry.status == AgentStatus::Orphaned {

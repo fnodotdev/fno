@@ -236,8 +236,7 @@ fn real_command(argv: &[&str], repo: &Path) -> Outcome {
     let Some((program, rest)) = argv.split_first() else {
         return (None, Some("empty command".to_string()));
     };
-    let mut cmd = std::process::Command::new(*program);
-    cmd.args(rest).current_dir(repo);
+    let cmd = fno_proto::git::tool_in(program, rest, repo);
     let started = std::time::Instant::now();
     let out = match crate::bounded_cmd::output_with_timeout_result(cmd, COMMAND_TIMEOUT_S) {
         Ok(out) => out,
@@ -1238,7 +1237,7 @@ fn default_repo_root() -> PathBuf {
     if let Some(pin) = std::env::var_os("FNO_REPO_ROOT").filter(|v| !v.is_empty()) {
         return absolute(PathBuf::from(pin));
     }
-    let toplevel = std::process::Command::new("git")
+    let toplevel = fno_proto::git::git_in(".")
         .args(["rev-parse", "--show-toplevel"])
         .output_bounded(LOCAL_SECS)
         .ok()

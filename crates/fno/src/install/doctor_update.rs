@@ -13,7 +13,7 @@
 //! exec did. Probe-shaped calls carry the Python timeouts.
 
 use crate::pid::Pid;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -22,6 +22,9 @@ use serde_json::Value;
 
 use crate::digest_overlay::fno_agent_bin;
 use crate::model_catalog::state_dir;
+use crate::self_identity::{
+    resolve_self_identity, resolve_session_harness_ambient, OwnedDisposition,
+};
 
 /// The deployed pair: the `fno-agent` client and the `fno` image, two
 /// crates, two bins. They MUST stay a coherent same-build set in every
@@ -94,22 +97,11 @@ fn companion_file() -> PathBuf {
     install_dir().join("source-pin.json")
 }
 
-/// The lexically-claimed argv: `doctor update ...` (rest = flags) and the
-/// root `update ...` spelling (ruling d-5073b562 keeps both). `Some(rest)`
-/// runs natively; `None` forwards.
+/// The lexically-claimed argv: `update ...`. `Some(rest)` runs natively;
+/// `None` forwards.
 pub fn classify(args: &[std::ffi::OsString]) -> Option<Vec<std::ffi::OsString>> {
-    let a0 = args.first()?.to_str()?;
-    match a0 {
-        "doctor" => {
-            if args.get(1)?.to_str()? == "update" {
-                Some(args[2..].to_vec())
-            } else {
-                None
-            }
-        }
-        "update" => Some(args[1..].to_vec()),
-        _ => None,
-    }
+    let (root, rest) = args.split_first()?;
+    (root == "update").then(|| rest.to_vec())
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -211,9 +203,8 @@ fn run_bounded(
     let keep = |p: &Path| {
         let _ = std::fs::remove_file(p);
     };
-    let mut command = crate::process_admission::std_command(bin);
+    let mut command = fno_proto::git::tool_in(bin, args, ".");
     command
-        .args(args)
         .stdout(create_exclusive(&out_path).map_err(|e| format!("{}: {e}", out_path.display()))?);
     command
         .stderr(create_exclusive(&err_path).map_err(|e| format!("{}: {e}", err_path.display()))?);
@@ -649,8 +640,8 @@ fn command_for(bin: &Path, args: &[String]) -> std::io::Result<Command> {
 
 /// `git <args>` in `dir`; stdout trimmed, None on any failure.
 fn git_in(dir: &Path, args: &[&str]) -> Option<String> {
-    let mut cmd = crate::process_admission::std_command("git");
-    cmd.arg("-C").arg(dir).args(args);
+    let mut cmd = fno_proto::git::git_at(dir);
+    cmd.args(args);
     let out = crate::process_admission::output_bounded(&mut cmd, GIT_LOCAL_SECS).ok()?;
     let rev = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if out.status.success() && !rev.is_empty() {
@@ -670,10 +661,8 @@ fn source_rev(source: &Path) -> Option<String> {
 /// than guess.
 pub(crate) fn rev_on_origin_main(repo: &Path, rev: &str) -> Option<bool> {
     for name in ["origin/main", "origin/HEAD"] {
-        let mut cmd = crate::process_admission::std_command("git");
-        cmd.arg("-C")
-            .arg(repo)
-            .args(["merge-base", "--is-ancestor", rev, name]);
+        let mut cmd = fno_proto::git::git_at(repo);
+        cmd.args(["merge-base", "--is-ancestor", rev, name]);
         let out = crate::process_admission::output_bounded(&mut cmd, GIT_LOCAL_SECS).ok()?;
         match out.status.code() {
             Some(0) => return Some(true),
@@ -698,10 +687,8 @@ fn rust_subtree_rev(source: &Path) -> Option<String> {
 /// (installed is the ancestor, or the two diverge). None when git cannot
 /// answer, so the caller refuses to guess.
 pub(crate) fn published_is_older(repo: &Path, newest: &str, installed: &str) -> Option<bool> {
-    let mut cmd = crate::process_admission::std_command("git");
-    cmd.arg("-C")
-        .arg(repo)
-        .args(["merge-base", "--is-ancestor", newest, installed]);
+    let mut cmd = fno_proto::git::git_at(repo);
+    cmd.args(["merge-base", "--is-ancestor", newest, installed]);
     let out = crate::process_admission::output_bounded(&mut cmd, GIT_LOCAL_SECS).ok()?;
     match out.status.code() {
         Some(0) => Some(true),
@@ -841,6 +828,70 @@ fn source_pin_call(sub: &str, extra: &[String], input: Option<&str>) -> Result<V
         Ok(data)
     } else {
         Err(format!("fno-agent source-pin {sub} reply is not an object"))
+    }
+}
+
+/// The `source-pin hold` reply.
+#[derive(serde::Deserialize)]
+pub(crate) struct HoldAnswer {
+    pub(crate) state: String,
+    #[serde(default)]
+    pub(crate) line: String,
+}
+
+/// What an install hold does to this run.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum HoldGate {
+    Run,
+    /// A person's run: print the line, then update.
+    Warn(String),
+    Refuse(String),
+}
+
+/// A person updates through a hold, or through a read that failed. Nobody else
+/// does: the daemon, an agent and a script stop at both.
+pub(crate) fn hold_gate(answer: &HoldAnswer, person: bool) -> HoldGate {
+    let line = match answer.state.as_str() {
+        "clear" => return HoldGate::Run,
+        "held" => answer.line.clone(),
+        _ => format!("the install hold could not be read: {}", answer.line),
+    };
+    if person {
+        HoldGate::Warn(line)
+    } else {
+        HoldGate::Refuse(line)
+    }
+}
+
+/// Read the install hold and print it. True when this run stops here.
+fn stopped_by_hold(dry_run: bool) -> bool {
+    let unread = |line: String| HoldAnswer {
+        state: "unreadable".to_string(),
+        line,
+    };
+    let answer = match source_pin_call("hold", &[], None) {
+        Ok(reply) => serde_json::from_value(reply).unwrap_or_else(|e| unread(e.to_string())),
+        Err(cause) => unread(cause),
+    };
+    // An agent can hold a terminal too, so any sign of a session counts first.
+    let registry = crate::ui::agents_view::registry_path();
+    let env = |name: &str| std::env::var(name).ok();
+    let caller = resolve_self_identity(&env, None, None, &registry);
+    let person = caller.disposition == OwnedDisposition::Empty
+        && resolve_session_harness_ambient().is_none()
+        && std::io::stdin().is_terminal();
+    match hold_gate(&answer, person) {
+        HoldGate::Run => false,
+        HoldGate::Warn(line) => {
+            eprintln!("fno update: {line}");
+            eprintln!("fno update: a person started this run, so it continues.");
+            false
+        }
+        HoldGate::Refuse(line) => {
+            eprintln!("fno update: refused: {line}");
+            eprintln!("fno update: nothing was installed. A person can still run `fno update` in a terminal.");
+            !dry_run
+        }
     }
 }
 
@@ -2885,8 +2936,8 @@ pub(crate) fn release_guidance(running: &str, shells: u64, shells_known: bool) -
     format!("release install {running} - `fno update` installs the newest release; the check does not touch {shells_label}")
 }
 
-/// Run the command for one argv tail (`doctor update ...` minus the leading
-/// words, or the root `update` spelling). Returns the process exit code.
+/// Run the command for one argv tail (`update ...` minus the leading
+/// word). Returns the process exit code.
 pub fn run(rest: &[std::ffi::OsString]) -> i32 {
     let started = Instant::now();
     if rest.iter().any(|a| a == "--help" || a == "-h") {
@@ -2955,6 +3006,9 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
     }
     if target_in_progress() && !flags.force {
         eprintln!("{GUARD_MSG}");
+        return 1;
+    }
+    if stopped_by_hold(flags.dry_run) {
         return 1;
     }
     let pin = match resolve_source_pin(flags.source.as_deref()) {
@@ -3968,18 +4022,11 @@ mod component_refresh_contracts {
     /// anything.
     fn stub_front_door(bin_dir: &Path, rev: &str) {
         std::fs::create_dir_all(bin_dir).expect("bin dir");
-        let stub = bin_dir.join("fno");
-        std::fs::write(
-            &stub,
-            format!("#!/bin/sh\necho '{{\"git_rev\":\"{rev}\"}}'\n"),
-        )
-        .expect("stub write");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755))
-                .expect("stub chmod");
-        }
+        crate::write_exec_stub(
+            bin_dir,
+            "fno",
+            &format!("#!/bin/sh\necho '{{\"git_rev\":\"{rev}\"}}'\n"),
+        );
     }
 
     /// One repo at a detached checkout of its OLDER commit: HEAD (the

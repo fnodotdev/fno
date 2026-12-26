@@ -1949,6 +1949,9 @@ pub struct EventQuery {
     pub head_sha: Option<String>,
     pub repo: Option<String>,
     pub source: Option<String>,
+    /// Keep a row whose line holds one of these texts, matched byte for byte.
+    /// Empty keeps each row.
+    pub names: Vec<String>,
     /// Rejected rows (imports that failed validation) are excluded unless
     /// asked for by name; a gate never satisfies itself on one.
     pub include_rejected: bool,
@@ -2025,6 +2028,13 @@ impl EventQuery {
         }
         if let Some(v) = self.source.clone() {
             push("source = ?".into(), Box::new(v));
+        }
+        if !self.names.is_empty() {
+            let holds = vec!["instr(line, ?) > 0"; self.names.len()].join(" OR ");
+            where_clauses.push(format!("({holds})"));
+            for name in &self.names {
+                args.push(Box::new(name.clone()));
+            }
         }
         if !self.include_rejected {
             where_clauses.push("reject_reason IS NULL".into());
@@ -2552,6 +2562,17 @@ pub(crate) fn review_text(journal: &Path) -> String {
     journal_text(journal, REVIEW_EVENT_TYPES)
 }
 
+/// [`review_text`] for a caller that keeps the lines holding `name`. Live
+/// lines the store has not ingested all come back: the caller still checks.
+#[allow(dead_code)] // used by fno-agent; the fno copy stays byte-identical
+pub(crate) fn review_text_naming(journal: &Path, name: &str) -> String {
+    let query = EventQuery {
+        names: vec![name.to_string()],
+        ..EventQuery::of_types(REVIEW_EVENT_TYPES)
+    };
+    journal_text_matching(journal, &query)
+}
+
 /// The journal text for `types`, complete across rotation generations, in
 /// commit order.
 ///
@@ -2587,11 +2608,13 @@ pub fn journal_text_since(journal: &Path, types: &[&str], since_ms: i64) -> Stri
 /// One repo's `review_attestation` rows. Coverage rows are four fifths of
 /// the machine journal's review bytes, so a reader that keeps attestations
 /// alone asks the store for them. Live lines the store has not ingested
-/// carry no columns yet and all come back: the caller still checks the repo.
+/// carry no columns yet and all come back: the caller still checks the repo
+/// and the `names` (see [`EventQuery::names`]).
 #[allow(dead_code)] // used by fno-agent; the fno copy stays byte-identical
-pub(crate) fn repo_attestation_text(journal: &Path, repo: &str) -> String {
+pub(crate) fn repo_attestation_text(journal: &Path, repo: &str, names: &[&str]) -> String {
     let query = EventQuery {
         repo: Some(repo.to_string()),
+        names: names.iter().map(|name| name.to_string()).collect(),
         ..EventQuery::of_types(&["review_attestation"])
     };
     journal_text_matching(journal, &query)

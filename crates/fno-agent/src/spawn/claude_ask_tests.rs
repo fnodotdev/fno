@@ -298,6 +298,26 @@ fn parse_rows() {
     assert!(parse_short_id("backgrounded \u{b7} 7c5dcf5d done").is_err());
 }
 
+// --- deny_ask_user_question ---
+
+#[test]
+fn deny_ask_user_question_denies_it_alone_with_no_caller_value() {
+    assert_eq!(deny_ask_user_question(&[]), "AskUserQuestion");
+    assert_eq!(
+        deny_ask_user_question(&["--add-dir".to_string(), "/tmp".to_string()]),
+        "AskUserQuestion"
+    );
+}
+
+#[test]
+fn deny_ask_user_question_joins_beside_a_caller_named_tool() {
+    let args = vec!["--deny-tools".to_string(), "Bash".to_string()];
+    assert_eq!(deny_ask_user_question(&args), "Bash,AskUserQuestion");
+
+    let equals = vec!["--deny-tools=Bash,Edit".to_string()];
+    assert_eq!(deny_ask_user_question(&equals), "Bash,Edit,AskUserQuestion");
+}
+
 // --- build_argv / use_stdin_for ---
 
 #[test]

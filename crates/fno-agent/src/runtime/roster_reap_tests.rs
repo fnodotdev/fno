@@ -13,6 +13,7 @@ fn row(short_id: &str, session_id: Option<&str>, name: Option<&str>) -> ClaudeAg
         account: None,
         pid: None,
         waiting_for: None,
+        started_at_ms: None,
     }
 }
 
@@ -979,5 +980,151 @@ fn stopped_copy_rows() {
         assert!(summary.retired.is_empty(), "{summary:?}");
         let kept = summary.kept.first().expect("scope off keeps the row");
         assert!(kept.reason.contains("roster scope off"), "{summary:?}");
+    }
+
+    kept_and_released_done_rows();
+}
+
+// Done worker rows that must keep, and the ones that must not. A keep mark
+// and a tail waiting on a person never retire, even with every node done:
+// the specimen was a worker closed while it waited on its lead. A name
+// another session's row carries owns nothing (D1051). A terminal row whose
+// transcript is gone ages by its listing start, past the grace only.
+// The G3 cap budgets this subsystem one new test, so these scenarios ride
+// stopped_copy_rows' declaration.
+fn kept_and_released_done_rows() {
+    let done = || {
+        Some(graph_done_via_sessions(
+            "x-aaaa",
+            &["sid-keep", "sid-wait", "sid-twin"],
+        ))
+    };
+    let ages = |entries: &[&RegistryEntry]| hand_ages(entries, 10_000);
+
+    // Scenario: keep_marked_worker_never_retires.
+    {
+        let home_dir = tmpdir("keep-mark");
+        let home = crate::paths::AgentsHome::at(&home_dir);
+        crate::keep_mark::set(&home, "sid-keep", "t-held").unwrap();
+        let summary = run(
+            &home,
+            900,
+            RosterScope::All,
+            true,
+            &roster(vec![row("aa000001", Some("sid-keep"), Some("t-held"))]),
+            &[],
+            &done,
+            &|_| None,
+            &ages,
+            crate::daemon::now_epoch_secs(),
+            &|_| CascadeOutcome::NotApplicable,
+            &|_| None,
+        );
+        assert!(summary.retired.is_empty(), "{summary:?}");
+        assert!(
+            summary
+                .kept
+                .first()
+                .is_some_and(|k| k.reason.contains("keep mark")),
+            "{summary:?}"
+        );
+        std::fs::remove_dir_all(&home_dir).ok();
+    }
+
+    // Scenario: waiting_worker_never_retires.
+    {
+        let dir = tmpdir("waiting");
+        let path = dir.join("sid-wait.jsonl");
+        std::fs::write(
+            &path,
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"<watching reason=\"person\" on=\"lead\">"}]}}"#.to_string() + "\n",
+        )
+        .unwrap();
+        let summary = run(
+            &no_home(),
+            900,
+            RosterScope::All,
+            true,
+            &roster(vec![row("aa000002", Some("sid-wait"), Some("t-waits"))]),
+            &[],
+            &done,
+            &|_| Some(vec![path.clone()]),
+            &ages,
+            crate::daemon::now_epoch_secs(),
+            &|_| CascadeOutcome::NotApplicable,
+            &|_| None,
+        );
+        assert!(summary.retired.is_empty(), "{summary:?}");
+        assert!(
+            summary
+                .kept
+                .first()
+                .is_some_and(|k| k.reason.contains("waiting on user")),
+            "{summary:?}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // Scenario: a_name_from_another_session_shields_nothing.
+    {
+        let mut other = RegistryEntry::default();
+        other.name = "t-twin".into();
+        other.origin = Some("spawn".into());
+        other.harness_session_id = Some("sid-other".into());
+        let summary = run(
+            &no_home(),
+            900,
+            RosterScope::Provenanced,
+            true,
+            &roster(vec![row("aa000003", Some("sid-twin"), Some("t-twin"))]),
+            &[other],
+            &done,
+            &|_| None,
+            &ages,
+            crate::daemon::now_epoch_secs(),
+            &|_| CascadeOutcome::NotApplicable,
+            &|_| None,
+        );
+        assert_eq!(summary.kept_owned, 0, "{summary:?}");
+        assert_eq!(summary.retired.len(), 1, "{summary:?}");
+    }
+
+    // Scenario: terminal_row_with_no_transcript_ages_by_listing_start.
+    {
+        let now = crate::daemon::now_epoch_secs();
+        let mut old = row("aa000004", Some("sid-twin"), Some("t-gone"));
+        old.started_at_ms = Some((now - 10_000) * 1000);
+        let mut fresh = row("aa000005", Some("sid-keep"), Some("t-new"));
+        fresh.started_at_ms = Some((now - 60) * 1000);
+        let summary = run(
+            &no_home(),
+            900,
+            RosterScope::Provenanced,
+            true,
+            &roster(vec![old, fresh]),
+            &[],
+            &done,
+            &|_| None,
+            &|_| HashMap::new(),
+            now,
+            &|_| CascadeOutcome::NotApplicable,
+            &|_| None,
+        );
+        assert_eq!(summary.retired.len(), 1, "{summary:?}");
+        assert!(
+            summary
+                .retired
+                .first()
+                .is_some_and(|r| r.reason.contains("no transcript; listed start")),
+            "{summary:?}"
+        );
+        assert!(
+            summary
+                .kept
+                .first()
+                .is_some_and(|k| k.reason.contains("transcript unresolved")),
+            "{summary:?}"
+        );
+        assert!(!summary.nothing_resolved(), "{summary:?}");
     }
 }

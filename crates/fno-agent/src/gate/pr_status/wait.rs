@@ -52,9 +52,8 @@ fn now_ms() -> i64 {
 /// runs from a worktree, so `git rev-parse HEAD` answers without GitHub;
 /// None on any failure sends the tick down the network path.
 pub(super) fn local_head_sha(cwd: &Path) -> Option<String> {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(cwd)
         .args(["rev-parse", "HEAD"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();

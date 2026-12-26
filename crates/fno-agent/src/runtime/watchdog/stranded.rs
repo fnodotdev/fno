@@ -156,19 +156,21 @@ fn window_passed(capped_epoch: f64, now_s: f64) -> bool {
 
 /// Tell the lead a worker moved, so the move is never silent.
 pub(crate) fn mail_lead(lead: &str, cwd: &str, body: &str) {
-    let _ = run_fno_bounded(
-        &[
-            "mail",
-            "send",
-            "--from-name",
-            "fno/watchdog",
-            "--",
-            lead,
-            body,
-        ],
-        cwd,
-        LIST_TIMEOUT_S,
-    );
+    let _ = run_fno_bounded(&lead_note_args(lead, body), cwd, LIST_TIMEOUT_S);
+}
+
+pub(super) fn lead_note_args<'a>(lead: &'a str, body: &'a str) -> [&'a str; 9] {
+    [
+        "mail",
+        "send",
+        "--from-name",
+        "fno/watchdog",
+        "--origin",
+        "scheduler",
+        "--",
+        lead,
+        body,
+    ]
 }
 
 /// A reroute landed: remember the way home, and tell the lead.

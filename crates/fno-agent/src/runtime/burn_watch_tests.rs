@@ -187,7 +187,12 @@ fn a_held_send_reads_durable_and_the_queued_copy_never_requeues() {
 fn a_refused_mail_falls_back_to_the_resume() {
     // One table over the two mail answers: a durable receipt never types
     // a resume over a busy turn; a refused send falls back to the resume.
+    // A codex turn that went out unanswered can be running, so no resume
+    // starts it again.
+    let unacked = Some("turn-start-unacked;waited-1s");
+    let unacked = crate::mail_receipt::demotion("m", unacked, 6.0, None, None, None, None, None);
     for (code, stdout, busy, expect_calls, expect_landed, expect_via) in [
+        (0, unacked.as_str(), false, 1, true, "mail"),
         (
             0,
             "queued (durable): will deliver at the next turn",

@@ -1,6 +1,7 @@
 // Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
 #![allow(clippy::disallowed_methods)]
 use super::*;
+use std::process::Command;
 
 #[test]
 fn reports_added_removed_and_net_test_declarations_by_language() {

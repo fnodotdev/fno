@@ -104,11 +104,11 @@ fn run_attempt(
     let (program, args) = cmd
         .split_first()
         .ok_or_else(|| RunError::Io("run needs at least a program name".to_string()))?;
-    let mut command = crate::pr_status::quota::helper_command(std::ffi::OsStr::new(program));
-    command.args(args);
-    if let Some(dir) = cwd {
-        command.current_dir(dir);
-    }
+    let mut command = crate::pr_status::quota::helper_command(
+        std::ffi::OsStr::new(program),
+        args,
+        cwd.unwrap_or(Path::new(".")),
+    );
     if let Some(map) = &env {
         for (key, value) in map {
             command.env(key, value);

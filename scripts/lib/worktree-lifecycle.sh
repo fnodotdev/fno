@@ -31,6 +31,13 @@ if [[ -f "${_WT_LIFECYCLE_DIR}/git-common-dir.sh" ]]; then
 else
     fno_git_common_dir() { :; }
 fi
+if [[ -f "${_WT_LIFECYCLE_DIR}/own-git.sh" ]]; then
+    # shellcheck source=/dev/null
+    source "${_WT_LIFECYCLE_DIR}/own-git.sh"
+else
+    # Plain git's status reports a nested repository by itself.
+    fno_nested_repos() { :; }
+fi
 if [[ -f "${_WT_LIFECYCLE_DIR}/worktree-reapable.sh" ]]; then
     # shellcheck source=/dev/null
     source "${_WT_LIFECYCLE_DIR}/worktree-reapable.sh"
@@ -43,7 +50,7 @@ else
         # A git that ERRORS also blocks here; an empty porcelain from a failed
         # command is not a clean tree.
         local out rc=0 reason=dirty
-        out="$(git -C "${1:-}" status --porcelain 2>/dev/null)" || rc=$?
+        out="$(git -C "${1:-}" status --porcelain 2>/dev/null && fno_nested_repos "${1:-}" 2>/dev/null)" || rc=$?
         if [[ "$rc" -eq 0 && -z "$out" ]]; then
             WT_REAPABLE_LINE="reapable=yes reason=clean recoverable_deletions=0"
             return 0
@@ -53,6 +60,39 @@ else
         return 1
     }
 fi
+
+# Lockstep with the batch judge: one tree in, one receipt out, asked only when
+# the loop reaches a tree. Fed the whole list at once, the batch judged ahead to
+# the pipe's limit and paid a git status for each tree a time-limited pass never
+# reached. Bash 3.2 has no coproc, so two FIFOs carry it, unlinked once open.
+_wt_ask_open() {
+    _WT_ASK_LIVE=""
+    local dir
+    dir="$(mktemp -d -t fno-wt-ask.XXXXXX 2>/dev/null)" || return 0
+    if mkfifo "$dir/ask" "$dir/answer" 2>/dev/null; then
+        # Its stderr goes nowhere: a stuck judge must not hold the caller's pipe.
+        wt_reapable_batch < "$dir/ask" > "$dir/answer" 2>/dev/null &
+        exec 4> "$dir/ask" 5< "$dir/answer"
+        _WT_ASK_LIVE=1
+    fi
+    _srm -rf -- "$dir"
+}
+
+# _wt_ask <tree>: the batch's receipt for one tree in $known, or "". A batch
+# that died, answers out of step, or stays silent past the bound is dropped,
+# and wt_reapable then asks about each tree alone. The bound covers one git
+# status (30 s in the judge) plus the backlog read on the first answer.
+_wt_ask() {
+    known=""
+    [[ -n "${_WT_ASK_LIVE:-}" ]] || return 0
+    local answered=""
+    if ( trap '' PIPE; printf '%s\n' "$1" >&4 ) 2>/dev/null \
+        && IFS=$'\t' read -r -t "${FNO_WT_ASK_WAIT_S:-45}" answered known <&5 \
+        && [[ "$answered" == "$1" ]]; then
+        return 0
+    fi
+    _WT_ASK_LIVE=""; known=""
+}
 
 if [[ -f "${_WT_LIFECYCLE_DIR}/worktree-init-lock.sh" ]]; then
     # shellcheck source=/dev/null
@@ -191,7 +231,13 @@ _wt_app_owned() {
 # change here, not two loop edits 125 lines apart. See
 # docs/state-root-inventory.md for the recorded entry.
 _wt_permanent() {
-    [[ "$(basename "$1")" == "preflight" ]]
+    [[ "$(basename "$1")" == "preflight" ]] || _wt_job_owned "$1"
+}
+
+# A checkout that one of fno's own jobs makes and removes: the folder's name
+# answers (JOB_WORKTREES in crates/fno-agent/src/paths_cli.rs).
+_wt_job_owned() {
+    [[ "$(basename "$(dirname "$1")")" == "fno-short" ]]
 }
 
 # PIDs actually rooted in the worktree (cwd under it) OR whose cmdline
@@ -509,6 +555,7 @@ _cargo_target_inventory() {
     _wt_refresh_cwd_snapshot || true
     while IFS= read -r wt; do
         [[ -d "$wt" ]] || continue
+        _wt_job_owned "$wt" && continue
         protection="-"
         if _wt_live "$wt"; then
             protection="live-session"
@@ -853,12 +900,15 @@ _wt_holder_live() {
     return 2
 }
 
-# Read worktree paths on stdin and print the leftovers of the close-probe
-# checkouts (crates/fno-agent/src/gate/probe_root.rs): a process that died
-# leaves its checkout, or a locked entry with no folder that `git worktree
-# prune` skips. The name must be fno-probe-root-<pid>-<nanoseconds>, the parent
-# the temp folder, the process gone and the age over an hour. Any doubt keeps
-# the entry.
+# Read worktree paths on stdin and print the leftovers of the checkouts that
+# fno's jobs make. A process that died leaves its checkout, or a locked entry
+# with no folder that `git worktree prune` skips. A close probe
+# (crates/fno-agent/src/gate/probe_root.rs) names its own
+# fno-probe-root-<pid>-<nanoseconds>, in the jobs' folder and in older releases
+# in the temp folder: the process must be gone and the age over an hour. The
+# other names carry no process, so an fno-* checkout in the jobs' folder must be
+# a day old: a job takes minutes. The eval gate's ref-* slots stay. Any doubt
+# keeps the entry.
 _wt_probe_leftovers() {
     local tmp now wt name pid
     tmp="$(cd "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P)" || return 0
@@ -867,9 +917,13 @@ _wt_probe_leftovers() {
     ps -p $$ >/dev/null 2>&1 || return 0
     while IFS= read -r wt; do
         name="${wt##*/}"
-        [[ "$name" =~ ^fno-probe-root-([0-9]+)-([0-9]{19})$ ]] || continue
+        if [[ ! "$name" =~ ^fno-probe-root-([0-9]+)-([0-9]{19})$ ]]; then
+            [[ "$name" == fno-* ]] && _wt_job_owned "$wt" || continue
+            [[ -n "$(find "$wt/.git" -prune -type f -mmin +1440 2>/dev/null)" ]] && printf '%s\n' "$wt"
+            continue
+        fi
         pid="${BASH_REMATCH[1]}"
-        [[ "${wt%/*}" == "$tmp" ]] || continue
+        [[ "${wt%/*}" == "$tmp" ]] || _wt_job_owned "$wt" || continue
         [[ $((now - ${BASH_REMATCH[2]:0:10})) -gt 3600 ]] || continue
         ps -p "$pid" >/dev/null 2>&1 && continue
         printf '%s\n' "$wt"
@@ -1220,6 +1274,7 @@ case "${1:-status}" in
             # merged) with clean tracked content may go, branch kept, untracked
             # files salvaged first. Other sweep modes and the daemon probes
             # never set it.
+            # shellcheck disable=SC2034  # read by _wt_reapable_flags in worktree-reapable.sh
             WT_REAPABLE_DONE_NODE=1
             _wt_refresh_cwd_snapshot || true
             printf '%-18s %-34s %s\n' "STATUS" "BRANCH" "PATH"
@@ -1229,15 +1284,15 @@ case "${1:-status}" in
             if [[ -n "$LEFTOVERS" ]]; then
                 while IFS= read -r wt; do
                     if [[ -z "$APPLY" || -n "$DRY_RUN" ]]; then
-                        printf '%-18s %-34s %s\n' "would-remove (probe leftover)" "-" "$wt"
+                        printf '%-18s %-34s %s\n' "would-remove (job leftover)" "-" "$wt"
                     # The second --force is for the lock of an add that was
                     # killed. Git refuses a tree with no .git file and takes one
                     # with no folder, so the folder goes before the second try.
                     elif git worktree remove --force --force "$wt" >&2 \
                         || { _srm -rf "$wt"; git worktree remove --force --force "$wt" >&2; }; then
-                        printf '%-18s %-34s %s\n' "removed (probe leftover)" "-" "$wt"
+                        printf '%-18s %-34s %s\n' "removed (job leftover)" "-" "$wt"
                     else
-                        printf '%-18s %-34s %s\n' "failed (probe leftover)" "-" "$wt"
+                        printf '%-18s %-34s %s\n' "failed (job leftover)" "-" "$wt"
                     fi
                 done <<< "$LEFTOVERS"
                 TREES="$(printf '%s\n' "$TREES" | grep -Fxv -- "$LEFTOVERS")"
@@ -1248,18 +1303,14 @@ case "${1:-status}" in
             # partial sweep.
             N_ENUM="$(printf '%s' "$TREES" | grep -c '')"
             TREES="$(printf '%s\n' "$TREES" | _wt_from_position "$(head -n 1 "${POSITION_FILE:-/dev/null}" 2>/dev/null)")"
-            exec 3< <(printf '%s\n' "$TREES") 4< <(printf '%s\n' "$TREES" | wt_reapable_batch)
+            exec 3< <(printf '%s\n' "$TREES")
+            _wt_ask_open
             STOPPED=""; LAST_JUDGED=""
             while IFS= read -r wt <&3; do
                 [[ -n "$wt" ]] || continue
                 if [[ -n "$STOP_AFTER" && "$SECONDS" -ge "$STOP_AFTER" ]]; then
                     STOPPED="true"; break
                 fi
-                # The two lists run in step. A binary without the batch answers
-                # nothing, and wt_reapable then asks about each tree itself.
-                known_wt=""; known=""
-                IFS=$'\t' read -r known_wt known <&4 || true
-                [[ "$known_wt" == "$wt" ]] || known=""
                 LAST_JUDGED="$wt"
                 # Saved before the work, so a tree whose removal outlives the
                 # time limit cannot hold the next pass at the same place.
@@ -1293,6 +1344,7 @@ case "${1:-status}" in
                 #    it never blocks - see scripts/lib/worktree-reapable.sh. The
                 #    receipt names the recoverable-deletion count so a
                 #    systematic cause is visible instead of the word "dirty".
+                _wt_ask "$wt"
                 if ! wt_reapable "$wt" "$known"; then
                     # Print the reason, or the promise above is empty: "dirty"
                     # alone cannot tell an untracked scratch file from a probe
@@ -1422,7 +1474,7 @@ case "${1:-status}" in
                     *) printf '%-18s %-34s %s\n' "failed (rc=$rc)" "$branch" "$wt"; N_FAIL=$((N_FAIL + 1)) ;;
                 esac
             done
-            exec 3<&- 4<&-
+            exec 3<&- 4>&- 5<&-
             # A dry run that found nothing leaves nothing to come back for.
             [[ "$N_REAP" -eq 0 ]] && _wt_save_position "$LAST_JUDGED"
 
@@ -1473,7 +1525,7 @@ case "${1:-status}" in
             # moment preflight stops running, which is exactly when this age
             # sweep fires.
             if _wt_permanent "$wt"; then
-                echo "  SKIP: $wt (permanent preflight worktree)"
+                echo "  SKIP: $wt (permanent, or one of fno's own jobs)"
                 continue
             fi
 

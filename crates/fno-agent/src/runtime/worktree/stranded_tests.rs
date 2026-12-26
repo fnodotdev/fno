@@ -81,3 +81,64 @@ fn a_stranded_head_gets_a_local_ref_and_its_origin_gets_nothing() {
     kept(&format!("refs/fno/salvage/work-{short}"), true);
     assert_eq!(git(&work, &["rev-parse", "refs/fno/salvage/work"]), held);
 }
+
+/// fno's own jobs remove the checkouts they make. The sweeps read git's list of
+/// worktrees, which names those too.
+#[test]
+fn no_sweep_takes_a_checkout_that_a_job_of_fno_made() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let state = root.join("state");
+    std::fs::create_dir(&state).unwrap();
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", state.to_str().unwrap());
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "core.hooksPath=/dev/null"])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+    let ours = crate::paths_cli::job_worktrees(&repo).join("fno-bank-pr-x");
+    let person = crate::paths_cli::worktrees_base(&repo).join("repo/work");
+    for (tree, branch) in [(&ours, "job"), (&person, "side")] {
+        git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            branch,
+            tree.to_str().unwrap(),
+        ]);
+    }
+
+    let person = person.to_string_lossy().into_owned();
+    let stranded = sweep(&repo).unwrap();
+    let stranded = stranded
+        .iter()
+        .filter_map(|row| row.facts.get("path")?.as_str());
+    assert_eq!(
+        stranded.collect::<Vec<_>>(),
+        [repo.to_str().unwrap(), &person]
+    );
+    let by_branch = crate::heal::worktrees_by_branch("git", &repo).unwrap();
+    let by_branch = by_branch.iter().map(|(branch, _)| branch.as_str());
+    assert_eq!(by_branch.collect::<Vec<_>>(), ["main", "side"]);
+    let listed = crate::worktree::status::list_worktrees(&repo);
+    let listed = listed.iter().map(|row| row.worktree_path.as_str());
+    assert_eq!(listed.collect::<Vec<_>>(), [person.as_str()]);
+    for done_node in [false, true] {
+        let verdict =
+            crate::worktree_reapable::reapable_opts(ours.to_str().unwrap(), true, done_node);
+        assert_eq!(verdict.reason, "machine-owned");
+    }
+}

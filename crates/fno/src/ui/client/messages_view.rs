@@ -89,7 +89,7 @@ fn body_lines(text: &str, w: usize, role: TextStyle) -> Vec<TLine> {
         {
             continue;
         }
-        for mut line in TLine::of(&inline_spans(para, role)).wrap(inner) {
+        for mut line in TLine::of(&inline_spans(para, role, TextStyle::Meta)).wrap(inner) {
             line.text.insert_str(0, BODY_INDENT);
             line.roles.splice(0..0, [role; BODY_INDENT.len()]);
             out.push(line);
@@ -100,10 +100,10 @@ fn body_lines(text: &str, w: usize, role: TextStyle) -> Vec<TLine> {
 
 /// Inline spans for one stored line: plain runs keep the body's `role`,
 /// `**bold**` paints `Title` (the terminal's bold fg) and `` `code` ``
-/// paints `Meta` (the dim slot), with the markers dropped before wrap so
-/// widths measure the painted text. An unterminated marker stays literal,
+/// paints `code_role`, with the markers dropped before wrap so widths
+/// measure the painted text. An unterminated marker stays literal,
 /// so prose with a stray `*` or backtick never mangles.
-fn inline_spans(para: &str, role: TextStyle) -> Vec<TSeg> {
+fn inline_spans(para: &str, role: TextStyle, code_role: TextStyle) -> Vec<TSeg> {
     fn flush(out: &mut Vec<TSeg>, run: &mut String, r: TextStyle) {
         if !run.is_empty() {
             out.push(TSeg {
@@ -147,7 +147,7 @@ fn inline_spans(para: &str, role: TextStyle) -> Vec<TSeg> {
                 let code: String = chars.get(i + 1..close).unwrap_or_default().iter().collect();
                 out.push(TSeg {
                     text: code,
-                    role: TextStyle::Meta,
+                    role: code_role,
                 });
                 i = close + 1;
                 continue;
@@ -157,6 +157,50 @@ fn inline_spans(para: &str, role: TextStyle) -> Vec<TSeg> {
         i += 1;
     }
     flush(&mut out, &mut run, role);
+    out
+}
+
+/// A chat list preview: the message's first body line with its inline styles
+/// and without its markdown marks, whitespace collapsed, cut to twelve words.
+/// The summary is the fallback. Code paints `Badge`: the plain run is already
+/// `Meta`, the pane's code role, so code would not stand out.
+fn chat_preview(row: &Value) -> Vec<TSeg> {
+    let body = text_of(row, "body");
+    let text = if body.trim().is_empty() {
+        text_of(row, "summary")
+    } else {
+        body.trim().lines().next().unwrap_or_default()
+    };
+    let mut out: Vec<TSeg> = Vec::new();
+    let mut words = 0;
+    let mut in_word = false;
+    // The role of the whitespace seen since the last word, if any.
+    let mut space: Option<TextStyle> = None;
+    for span in inline_spans(text, TextStyle::Meta, TextStyle::Badge) {
+        for c in span.text.chars() {
+            if c.is_whitespace() {
+                if in_word {
+                    space = Some(span.role);
+                    in_word = false;
+                }
+                continue;
+            }
+            if !in_word {
+                if words == 12 {
+                    return out;
+                }
+                words += 1;
+                in_word = true;
+            }
+            let gap = space.take().map(|role| (' ', role));
+            for (ch, role) in gap.into_iter().chain([(c, span.role)]) {
+                match out.last_mut() {
+                    Some(prev) if prev.role == role => prev.text.push(ch),
+                    _ => out.push(seg(ch, role)),
+                }
+            }
+        }
+    }
     out
 }
 
@@ -540,7 +584,7 @@ pub(crate) enum ChatRow {
         chat_id: String,
         partner: String,
         partner_key: String,
-        last: String,
+        last: Vec<TSeg>,
         unread: bool,
         /// A message this agent sent is parked or failed: it waits on the sender.
         stuck: bool,
@@ -939,7 +983,7 @@ impl MessagesBoard {
                 let chat_id = text_of(t, "chat_id");
                 let rows_of = t.get("rows").and_then(Value::as_array);
                 let last_row = rows_of.and_then(|rs| rs.last());
-                let last = last_row.map(|r| text_of(r, "summary")).unwrap_or("");
+                let last = last_row.map(chat_preview).unwrap_or_default();
                 let ts = last_row.map(|r| text_of(r, "ts")).unwrap_or("");
                 let unread =
                     !chat_id.is_empty() && marks.get(chat_id).map(String::as_str) < Some(ts);
@@ -955,7 +999,7 @@ impl MessagesBoard {
                     chat_id: chat_id.to_string(),
                     partner: other_name,
                     partner_key: other.to_string(),
-                    last: last.to_string(),
+                    last,
                     unread,
                     stuck,
                     ts: ts.to_string(),
@@ -1203,14 +1247,18 @@ impl MessagesBoard {
                     unread,
                     stuck,
                     ..
-                } => TLine::of(&[
-                    // Two slots: `!` (a sent message waits on the sender)
-                    // never hides `*` (unread for the reader).
-                    seg(if *stuck { "!" } else { " " }, TextStyle::ERROR),
-                    seg(if *unread { "*" } else { " " }, TextStyle::Meta),
-                    seg(partner.clone(), TextStyle::Item),
-                    seg(format!(" \u{b7} {last}"), TextStyle::Meta),
-                ]),
+                } => {
+                    let mut segs = vec![
+                        // Two slots: `!` (a sent message waits on the sender)
+                        // never hides `*` (unread for the reader).
+                        seg(if *stuck { "!" } else { " " }, TextStyle::ERROR),
+                        seg(if *unread { "*" } else { " " }, TextStyle::Meta),
+                        seg(partner.clone(), TextStyle::Item),
+                        seg(" \u{b7} ", TextStyle::Meta),
+                    ];
+                    segs.extend_from_slice(last);
+                    TLine::of(&segs)
+                }
                 ChatRow::YouThread {
                     name,
                     last_ts,
@@ -1674,7 +1722,7 @@ pub(crate) fn paint(
         column_band(b.col == Col::Tree, &view.theme),
         &view.theme,
     );
-    super::backlog_style::paint_panel_banded(
+    super::backlog_style::paint_panel_banded_keeping(
         cells,
         rows,
         cols,
@@ -1683,6 +1731,8 @@ pub(crate) fn paint(
         Some(partners.len().saturating_sub(b.active_chat_rows().len()) + b.cursors[1]),
         column_band(b.col == Col::Chats, &view.theme),
         &view.theme,
+        // The preview's bold survives the selection band.
+        crate::proto::cell_flags::BOLD,
     );
     super::backlog_style::paint_panel_banded(
         cells,

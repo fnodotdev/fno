@@ -1,6 +1,6 @@
 {
   "name": "fno-opencode-plugin",
-  "version": "0.0.21",
+  "version": "0.0.23",
   "description": "footnote's self-contained opencode orchestration plugin",
   "type": "module",
   "private": true,
@@ -16,6 +16,8 @@
   },
   "overrides": {
     "zod": "^4.6.6",
-    "toml": "^5.0.1"
+    "toml": "^5.0.1",
+    "cross-spawn": "^7.1.1",
+    "effect": "4.0.0-beta.103"
   }
 }

@@ -144,11 +144,21 @@ fn derived_and_owned_fields_refuse_naming_their_owner() {
     let (_d, graph) = write_graph(&[node("x-1", json!({}))]);
     let status = refusal_of(&graph, &req("x-1", None, &[("status", "done")]));
     assert!(status.contains("--status"), "{status}");
-    let done = refusal_of(&graph, &req("x-1", None, &[("done_means", "green")]));
-    assert!(
-        done.contains("fno backlog update x-1 'done_means=<text>'"),
-        "{done}"
-    );
+    let before = graph_store::base_version(&graph).unwrap();
+    for (field, remedy) in [
+        ("done_means", "done_means"),
+        ("audience", "audience"),
+        ("why", "why"),
+        ("context", "details"),
+    ] {
+        let message = refusal_of(&graph, &req("x-1", None, &[(field, "green")]));
+        assert!(message.contains("Omit --set"), "{message}");
+        assert!(
+            message.contains(&format!("fno backlog update x-1 '{remedy}=<text>'")),
+            "{message}"
+        );
+    }
+    assert_eq!(graph_store::base_version(&graph).unwrap(), before);
     let children = refusal_of(&graph, &req("x-1", None, &[("children", "[]")]));
     assert!(children.contains("parent=<id>"), "{children}");
     let completed = refusal_of(&graph, &req("x-1", None, &[("completed_at", "2026-09-13")]));

@@ -1309,7 +1309,7 @@ impl MarkerOf for LineVerdict {
 /// everywhere it must be.
 fn row_matches_line(harness: &str) -> LineVerdict {
     let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let sweep_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("fno-agent"));
+    let sweep_bin = crate::agent_binary::resolve();
     let mut sweep = Command::new(sweep_bin);
     sweep.args([
         "honesty-sweep",
@@ -1319,14 +1319,13 @@ fn row_matches_line(harness: &str) -> LineVerdict {
     ]);
     sweep.current_dir(&root);
     let sweep_result = output_with_timeout_result(sweep, INSTRUMENT_TIMEOUT_S);
-    let mut fresh = Command::new("git");
+    let mut fresh = fno_proto::git::git_in(&root);
     fresh.args([
         "diff",
         "--exit-code",
         "--",
         "crates/fno/src/harness_capabilities.toml",
     ]);
-    fresh.current_dir(&root);
     let fresh_result = output_with_timeout_result(fresh, INSTRUMENT_TIMEOUT_S);
     let (sweep_clean, sweep_detail) = match sweep_result {
         Ok(out) if out.status.success() => (
@@ -1453,7 +1452,7 @@ fn manifest_pinned_line(
 
 fn readiness_marker_from_fixture(harness: &str, fixture: &Path) -> Option<String> {
     let screen = std::fs::read_to_string(fixture).ok()?;
-    let binary = std::env::current_exe().ok()?;
+    let binary = crate::agent_binary::resolve();
     let mut cmd = Command::new(binary);
     cmd.args(["manifest-eval", "--harness", harness]);
     cmd.stdin(std::process::Stdio::piped());

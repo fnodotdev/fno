@@ -832,8 +832,10 @@ pub fn envelope_on_board(v: &Value) -> bool {
 /// has a rung, so it climbs and wakes its holder, and it has an answer, so a
 /// park on it ends. A `help_route` row has neither: a read retires it.
 pub(crate) struct Blocker<'a> {
-    pub node: &'a str,
+    /// The node it stops. With none, the least-loaded lead gets the row.
+    pub node: Option<&'a str>,
     /// One open row per node and key; a second raise returns the first row.
+    /// With no node the key alone tells two rows apart.
     pub key: &'a str,
     /// What is blocked and by what, in one line.
     pub what: &'a str,
@@ -863,6 +865,9 @@ pub(crate) enum RaiseError {
     /// can park on the row.
     #[error("the ask door answered {0:?}, no known id")]
     NoId(String),
+    /// A question with a choice names a node, and none is open.
+    #[error("no open node to name in the question")]
+    NoNode,
 }
 
 /// Raise `blocker` to the lead of its node and return the question id. The
@@ -873,29 +878,39 @@ pub(crate) fn raise_blocker(
     blocker: &Blocker,
     run: crate::burn_watch::Runner,
 ) -> Result<String, RaiseError> {
-    use std::io::Write;
-    let subject = format!("{BLOCKER_SUBJECT}{}", blocker.key);
-    // One hold of the user's stops many workers, and one card asks about it.
-    let node = blocker.user_hold.is_none().then_some(blocker.node);
-    if let Some(open) = open_blocker(node, blocker.key) {
-        return Ok(open);
-    }
-    let mut file = tempfile::NamedTempFile::new().map_err(RaiseError::File)?;
     let text = match blocker.user_hold {
         Some(hold) => user_hold_file(blocker, hold),
         None => blocker_file(blocker),
     };
+    raise_card(cwd, blocker, &text, run)
+}
+
+/// [`raise_blocker`] with a question file of the caller's. A file with options
+/// goes to the user's board.
+pub(crate) fn raise_card(
+    cwd: &Path,
+    blocker: &Blocker,
+    text: &str,
+    run: crate::burn_watch::Runner,
+) -> Result<String, RaiseError> {
+    use std::io::Write;
+    let subject = format!("{BLOCKER_SUBJECT}{}", blocker.key);
+    // One hold of the user's stops many workers, and one card asks about it.
+    let named = blocker.node.filter(|node| !node.is_empty());
+    let node = named.filter(|_| blocker.user_hold.is_none());
+    if let Some(open) = open_blocker(node, blocker.key) {
+        return Ok(open);
+    }
+    let mut file = tempfile::NamedTempFile::new().map_err(RaiseError::File)?;
     file.write_all(text.as_bytes()).map_err(RaiseError::File)?;
     let path = file.path().to_string_lossy();
-    let argv: Vec<String> = [
+    let mut argv: Vec<String> = [
         "fno",
         "inbox",
         "outstanding",
         "ask",
         "--question-file",
         &*path,
-        "--node",
-        blocker.node,
         "--subject",
         subject.as_str(),
         "--ask",
@@ -908,6 +923,9 @@ pub(crate) fn raise_blocker(
     .iter()
     .map(|arg| (*arg).to_string())
     .collect();
+    if let Some(named) = named {
+        argv.extend(["--node".to_string(), named.to_string()]);
+    }
     // A worktree can be gone before its session is; the ask names its node, so
     // it needs no directory of its own.
     let dir = if cwd.is_dir() { cwd } else { Path::new("") };

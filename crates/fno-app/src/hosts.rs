@@ -14,6 +14,10 @@ use super::window::{Root, ShowHosts};
 /// The step's state while it shows: the line under the join command.
 pub(super) struct HostsState {
     pub note: Option<String>,
+    pub code: Option<String>,
+    pub field: ui::LineField,
+    pub generation: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub pairing: bool,
 }
 
 /// The join line a new machine runs: point its store at the fleet's
@@ -93,7 +97,124 @@ fn body(root: &Root, state: &HostsState, cx: &mut Context<Root>) -> Div {
             )
             .child(ui::kbd("esc", &p)),
     );
-    panel = panel.child(ui::role(div(), Role::Label, &p).pt(px(8.0)).child("Fleet"));
+    panel = panel.child(ui::role(div(), Role::Label, &p).pt_3().child("Targets"));
+    panel = panel.child(
+        ui::clickable(
+            div().id("this-mac").py_2().child(ui::text(
+                if root.watching_host().is_none() {
+                    "✓ This Mac"
+                } else {
+                    "  This Mac"
+                },
+                Role::Name,
+                &p,
+            )),
+            &p,
+        )
+        .on_click(cx.listener(|root, _, _, cx| {
+            root.close_hosts(cx);
+            root.switch_target(
+                crate::link::Target::Local {
+                    session: "default".into(),
+                },
+                cx,
+            );
+        })),
+    );
+    match host_store().load() {
+        Ok(hosts) => {
+            for host in hosts {
+                let picked = host.clone();
+                panel = panel.child(
+                    ui::clickable(
+                        div()
+                            .id(SharedString::from(format!("paired-{}", host.name)))
+                            .py_2()
+                            .child(ui::text(
+                                format!(
+                                    "{} {} · paired",
+                                    if root.watching_host() == Some(host.name.as_str()) {
+                                        "✓"
+                                    } else {
+                                        " "
+                                    },
+                                    host.name
+                                ),
+                                Role::Name,
+                                &p,
+                            )),
+                        &p,
+                    )
+                    .on_click(cx.listener(move |root, _, _, cx| {
+                        root.close_hosts(cx);
+                        root.switch_target(
+                            crate::link::Target::Remote {
+                                session: picked.session.clone(),
+                                host: picked.clone(),
+                            },
+                            cx,
+                        );
+                    })),
+                );
+            }
+        }
+        Err(e) => panel = panel.child(ui::text(e.to_string(), Role::Hint, &p)),
+    }
+    panel = panel.child(
+        ui::role(div(), Role::Label, &p)
+            .pt_3()
+            .child("Watch another Mac"),
+    );
+    panel = panel.child(pairing_step(state, &p));
+    if let Some(note) = &state.note {
+        panel = panel.child(ui::text(note.clone(), Role::Hint, &p));
+    }
+    fleet_and_join(panel, root, &p, cx)
+}
+
+fn pairing_step(state: &HostsState, p: &Palette) -> Div {
+    let out = div().flex().flex_col().py_2();
+    if state.pairing {
+        return match state.code.as_deref() {
+            Some(code) => out
+                .child(
+                    div()
+                        .text_color(rgb(p.fg))
+                        .text_size(px(28.0))
+                        .child(grouped_code(code)),
+                )
+                .child(ui::text(
+                    "Check that the other Mac shows this code, then answer y there",
+                    Role::Hint,
+                    p,
+                )),
+            None => out.child(ui::text("Waiting for the other Mac…", Role::Body, p)),
+        };
+    }
+    out.child(ui::text(
+        "Run fno config remote pair on the other Mac, then paste its link and press Enter.",
+        Role::Hint,
+        p,
+    ))
+    .child(
+        ui::role(div(), Role::Hint, p)
+            .py_2()
+            .child(if state.field.text().is_empty() {
+                "▏Paste pairing link"
+            } else {
+                "▏Pairing link entered"
+            }),
+    )
+}
+
+fn grouped_code(code: &str) -> String {
+    let mut chars = code.chars();
+    let first: String = chars.by_ref().take(3).collect();
+    format!("{first} {}", chars.collect::<String>())
+}
+
+fn fleet_and_join(mut panel: Div, root: &Root, p: &Palette, cx: &mut Context<Root>) -> Div {
+    panel = panel.child(ui::role(div(), Role::Label, p).pt(px(8.0)).child("Fleet"));
     let machines = root
         .board
         .fleet()
@@ -101,7 +222,7 @@ fn body(root: &Root, state: &HostsState, cx: &mut Context<Root>) -> Div {
         .unwrap_or_default();
     if machines.is_empty() {
         panel = panel.child(
-            ui::role(div(), Role::Hint, &p)
+            ui::role(div(), Role::Hint, p)
                 .pt(px(4.0))
                 .child("The fleet has not reported yet."),
         );
@@ -118,35 +239,28 @@ fn body(root: &Root, state: &HostsState, cx: &mut Context<Root>) -> Div {
         panel = panel.child(host_row(
             &name,
             &format!("{seats} seats · {fresh}{mark}"),
-            &p,
+            p,
             cx,
         ));
     }
     panel = panel.child(
-        ui::role(div(), Role::Label, &p)
+        ui::role(div(), Role::Label, p)
             .pt(px(12.0))
-            .child("Add a host"),
+            .child("Join the shared backlog"),
     );
     let config = crate::global_config_raw();
     match join_line(config.as_ref()) {
         Some(line) => {
             panel = panel.child(
-                ui::role(div(), Role::Meta, &p)
+                ui::role(div(), Role::Meta, p)
                     .pt(px(4.0))
                     .child("On the new machine, run:"),
             );
-            panel = panel.child(join_row(&line, &p, cx));
-            if let Some(note) = state.note.as_deref() {
-                panel = panel.child(
-                    ui::role(div(), Role::Hint, &p)
-                        .pt(px(4.0))
-                        .child(note.to_string()),
-                );
-            }
+            panel = panel.child(join_row(&line, p, cx));
         }
         None => {
             panel =
-                panel.child(ui::role(div(), Role::Meta, &p).pt(px(4.0)).child(
+                panel.child(ui::role(div(), Role::Meta, p).pt(px(4.0)).child(
                     "This machine names no fleet primary. Set store.remote_url to add hosts.",
                 ));
         }
@@ -211,8 +325,8 @@ impl Root {
         _: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        if self.hosts.take().is_some() {
-            cx.notify();
+        if self.hosts.is_some() {
+            self.close_hosts(cx);
             return;
         }
         self.open_hosts(cx);
@@ -225,22 +339,44 @@ impl Root {
         self.sheet = false;
         self.goto = None;
         self.settings = None;
-        self.hosts = Some(HostsState { note: None });
+        self.close_hosts(cx);
+        self.hosts = Some(HostsState {
+            note: None,
+            code: None,
+            field: ui::LineField::new(4096),
+            generation: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            pairing: false,
+        });
         cx.notify();
     }
 
     pub(super) fn close_hosts(&mut self, cx: &mut Context<Self>) {
-        self.hosts = None;
+        if let Some(state) = self.hosts.take() {
+            state
+                .generation
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         cx.notify();
     }
 
     /// The connect-a-host step's keys: esc closes it; anything else falls
     /// through to the shortcuts. True consumes the key.
     pub(super) fn hosts_key(&mut self, key: &Key, cx: &mut Context<Self>) -> bool {
-        if self.hosts.is_none() || key.key != "escape" {
+        let Some(state) = self.hosts.as_mut() else {
             return false;
+        };
+        if key.key == "escape" {
+            self.close_hosts(cx);
+        } else if key.cmd && key.key == "v" && !state.pairing {
+            if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                state.field.edit("", Some(text.trim()));
+            }
+        } else if key.key == "enter" {
+            let text = state.field.text().to_string();
+            self.pair_host(text, cx);
+        } else if !state.pairing {
+            state.field.edit(key.key, key.key_char);
         }
-        self.hosts = None;
         cx.stop_propagation();
         cx.notify();
         true
@@ -281,5 +417,109 @@ mod tests {
         let bare = serde_json::json!({"store": {}});
         assert_eq!(join_line(Some(&bare)), None);
         assert_eq!(join_line(None), None);
+    }
+}
+
+pub(crate) fn host_store() -> fno::app_api::gateway_dial::HostStore {
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    fno::app_api::gateway_dial::HostStore::new(
+        home.join("Library/Application Support/fno-app/remote-hosts.json"),
+    )
+}
+
+impl Root {
+    fn pair_host(&mut self, text: String, cx: &mut Context<Self>) {
+        use fno::app_api::gateway_dial as gateway;
+        let Some(state) = self.hosts.as_mut() else {
+            return;
+        };
+        if state.pairing {
+            return;
+        }
+        let offer = match gateway::parse_offer(&text) {
+            Ok(offer) if !offer.path.is_empty() && offer.expires_at > gateway::now_unix() => offer,
+            _ => {
+                state.note = Some(
+                    "The pairing link is invalid, expired, or does not name a gateway.".into(),
+                );
+                return;
+            }
+        };
+        state.pairing = true;
+        state.code = None;
+        state.field.clear();
+        state.note = Some("Connecting…".into());
+        let cancel = state.generation.clone();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let cancelled = cancel.clone();
+        cx.spawn(async move |this, cx| {
+            while let Some(code) = rx.recv().await {
+                if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                this.update(cx, |root, cx| {
+                    if let Some(state) = root
+                        .hosts
+                        .as_mut()
+                        .filter(|s| std::sync::Arc::ptr_eq(&s.generation, &cancelled))
+                    {
+                        state.code = Some(code);
+                        state.note = None;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let worker_cancel = cancel.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    gateway::pair(offer, &host_store(), &worker_cancel, |code| {
+                        drop(tx.send(code.into()));
+                    })
+                })
+                .await;
+            this.update(cx, |root, cx| {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
+                let Some(state) = root
+                    .hosts
+                    .as_mut()
+                    .filter(|s| std::sync::Arc::ptr_eq(&s.generation, &cancel))
+                else {
+                    return;
+                };
+                state.pairing = false;
+                state.code = None;
+                match result {
+                    Ok(outcome) => {
+                        if let Some(reason) = outcome.refusal {
+                            state.note = Some(format!("{} is paired. {reason}", outcome.host.name));
+                            cx.notify();
+                            return;
+                        }
+                        let host = outcome.host;
+                        root.close_hosts(cx);
+                        root.switch_target(
+                            crate::link::Target::Remote {
+                                session: host.session.clone(),
+                                host,
+                            },
+                            cx,
+                        );
+                    }
+                    Err(reason) => state.note = Some(reason.to_string()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 }

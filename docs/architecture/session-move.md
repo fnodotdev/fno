@@ -42,6 +42,7 @@ A refusal exits 2 with one line that names the cause. It happens before any step
 - `--to` names this host, or is not a host name.
 - The name has no row in this host's registry.
 - The row has no session id, or no transcript is found.
+- git does not say whether the source worktree holds unsaved work.
 - The target does not answer `ssh -o BatchMode=yes` with `fno --version`.
 - The target claude daemon is not gui-born. A daemon born in an ssh session or a launchd job loses DNS, and a resume lands under it. Start the daemon from a login session on the target, then retry.
 - The target path already holds a different worktree, or a newer transcript or canon doc.

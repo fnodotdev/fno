@@ -282,8 +282,8 @@ fn newest_promote(journals: &[PathBuf], name: &str) -> Option<chrono::DateTime<c
 pub(crate) fn chat_grant_line(scope: &str, handle: &str) -> String {
     format!(
         "When the user grants it in chat, record their exact words: fno inbox decisions set \
-         'role-grant:{scope}' '{handle}' --scope internal --rationale 'user in chat: <their words>'. The \
-         next check-in stamps the role."
+         'role-grant:{scope}' '{handle}' --scope internal --quote '<their words>' --why 'the \
+         user granted this role in chat'. The next check-in stamps the role."
     )
 }
 

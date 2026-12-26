@@ -514,6 +514,8 @@ It stays open. Re-ask with every field filled: fno inbox outstanding ask.",
             "generated readiness notice naming the missing question fields".to_string(),
             "--from-name".to_string(),
             "fno/questions".to_string(),
+            "--origin".to_string(),
+            "scheduler".to_string(),
         ];
         match (ladder.mail)(&argv) {
             0 | crate::mail_receipt::NOT_LANDED_EXIT => sent.push(qid.clone()),

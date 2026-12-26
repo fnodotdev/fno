@@ -140,6 +140,9 @@ fn file_nodes(
     {
         return Ok(0);
     }
+    let parent = crate::agents_config::config_lookup(&cwd, &["friction", "refusal_fold", "parent"])
+        .and_then(|v| v.as_str().map(str::to_string))
+        .filter(|s| !s.trim().is_empty());
     let nodes = crate::evals_arm::origin_key_rows(graph, PREFIX)?;
     let mut held = BTreeSet::new();
     let mut completed = BTreeMap::<String, i64>::new();
@@ -243,6 +246,11 @@ fn file_nodes(
         if let Some(repo) = repo {
             cmd.current_dir(repo);
         }
+        let mut parent_args: Vec<&str> = Vec::new();
+        if let Some(p) = parent.as_deref() {
+            parent_args.push("--parent");
+            parent_args.push(p);
+        }
         cmd.args([
             "backlog",
             "idea",
@@ -262,6 +270,7 @@ fn file_nodes(
             "--details",
             &details,
         ])
+        .args(&parent_args)
         .args(crate::backlog::create_cli::machine_filing_args(
             "Repair repeated filing refusals",
         ))

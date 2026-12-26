@@ -409,9 +409,12 @@ pub(crate) fn resolve(manifest: &Path, fno_base: Option<&Path>) -> Result<Resolv
 /// This repo's registered trees, canonical root first when git cannot answer
 /// (a fixture repo in tests, a checkout mid-teardown).
 fn registered_trees(root: &Path) -> Vec<PathBuf> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
+    listed_trees(root).unwrap_or_else(|| vec![root.to_path_buf()])
+}
+
+/// The trees that git lists for `root`. `None` when it lists none.
+fn listed_trees(root: &Path) -> Option<Vec<PathBuf>> {
+    let out = fno_proto::git::git_at(root)
         .args(["worktree", "list", "--porcelain"])
         .output_bounded(LOCAL_SECS);
     let trees: Vec<PathBuf> = match out {
@@ -422,11 +425,7 @@ fn registered_trees(root: &Path) -> Vec<PathBuf> {
             .collect(),
         _ => Vec::new(),
     };
-    if trees.is_empty() {
-        vec![root.to_path_buf()]
-    } else {
-        trees
-    }
+    (!trees.is_empty()).then_some(trees)
 }
 
 /// The root `Cargo.toml` (a single-crate or root-workspace repo) plus every
@@ -492,8 +491,7 @@ fn tracked_files(tree: &Path, dir: &Path) -> bool {
     let Ok(relative) = dir.strip_prefix(phys(tree)) else {
         return true;
     };
-    let Ok(output) = Command::new("git")
-        .current_dir(tree)
+    let Ok(output) = fno_proto::git::git_in(tree)
         .args(["ls-files", "-z", "--"])
         .arg(relative)
         .output_bounded(LOCAL_SECS)
@@ -1238,7 +1236,10 @@ fn sweep_roots_with(
     let Some(root) = roots.first() else {
         return rep;
     };
-    let (trees, bases) = trees_and_bases(roots);
+    // A tree that git did not list owns build dirs that look like orphans.
+    let (trees, bases, unlisted) = trees_and_bases(roots);
+    let listed = unlisted.is_none();
+    rep.orphan_lane = unlisted;
     rep.bases = bases.len();
     let fno_base = fno_build_base(root);
     let legacy_base = build_state_root(root).join("cargo-build");
@@ -1262,7 +1263,10 @@ fn sweep_roots_with(
     // sweep, cap pressure or not. An unreadable live set is never treated as
     // "nothing is live" - the cap lane falls back to the far more
     // conservative `FRESH_SECS` floor instead.
-    let (live, cap_floor) = live_and_floor(&trees, &fno_base);
+    let (live, mut cap_floor) = live_and_floor(&trees, &fno_base);
+    if !listed {
+        cap_floor = Duration::from_secs(FRESH_SECS);
+    }
     let scene = Scene {
         // One registry read per sweep, never per row; either step giving
         // nothing (no home under test, a read error) leaves the join unread.
@@ -1349,12 +1353,19 @@ fn sweep_roots_with(
     rep
 }
 
-/// Every registered tree and every managed base of the roots, each one once.
-fn trees_and_bases(roots: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+/// Every registered tree and every managed base of the roots, each one once,
+/// and the first root whose trees git did not list.
+fn trees_and_bases(roots: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>, Option<String>) {
     let mut trees: Vec<PathBuf> = Vec::new();
     let mut bases: Vec<PathBuf> = Vec::new();
+    let mut unlisted = None;
     for r in roots {
-        let own = registered_trees(r);
+        let own = listed_trees(r).unwrap_or_else(|| {
+            if fno_proto::git::has_repository(r) {
+                unlisted.get_or_insert(r.display().to_string());
+            }
+            vec![r.clone()]
+        });
         for base in managed_bases(r, &own) {
             if !bases.iter().any(|b| phys(b) == phys(&base)) {
                 bases.push(base);
@@ -1366,7 +1377,7 @@ fn trees_and_bases(roots: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
             }
         }
     }
-    (trees, bases)
+    (trees, bases, unlisted)
 }
 
 /// Phys dir -> the tree whose manifests resolve to it (phys tree), and every

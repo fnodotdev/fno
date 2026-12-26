@@ -215,6 +215,18 @@ pub(crate) struct NameLaneArgs<'a> {
     pub(crate) steer: bool,
 }
 
+/// The bus lookup key for a relay candidate: a session-shaped token's
+/// canonical handle (the form a session stamps when it sends with
+/// `--from-self`), or a plain name verbatim. Shared by every relay call
+/// site so the key a sender stamps and the key a lookup reads never drift.
+fn relay_lookup_key(token: &str) -> String {
+    if is_session_shaped(token) {
+        crate::identity::canonical_handle(token)
+    } else {
+        token.to_string()
+    }
+}
+
 /// The ONE choke point every delivery ladder rung
 /// lives in. Returns the lane outcome; the caller prints the exit refusals.
 #[allow(clippy::too_many_lines)]
@@ -329,6 +341,60 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
         .map(str::to_string)
         .unwrap_or_else(generate_msg_id);
     let sender = stamp_from(args.from_name);
+
+    // The cross-host choice `reply_route` makes for a reply, made here for
+    // a send: a session address or a plain name the shared bus last saw on
+    // another host relays there instead of a silent local durable write. A
+    // force send stays local-only: the relay carries no pane transport.
+    // `key` is the resolved identity's canonical handle (the form a session
+    // stamps when it sends with `--from-self`), or the plain name a token
+    // or a direct address names.
+    if !self_send && !args.force {
+        let key = if let Some(resolved) = &args.resolved {
+            Some(crate::identity::canonical_handle(&resolved.session_id))
+        } else if let Some(token) = args.token {
+            Some(relay_lookup_key(token))
+        } else if args.recipient.is_some() {
+            Some(relay_lookup_key(&recipient))
+        } else {
+            None
+        };
+        if let Some(key) = key {
+            if let Some(code) = crate::mail_remote::relay_send_if_known_remote(
+                &key,
+                args.message,
+                &sender,
+                args.reply_to,
+            ) {
+                return if code == 0 {
+                    Ok(NameLane::Done)
+                } else {
+                    Err(code)
+                };
+            }
+            // No relay ran: the bus named no foreign host. A session-shaped
+            // SEND token (never a reply's direct address: `args.token` is
+            // the send-only form) with no live-local evidence of any kind,
+            // against a store that read back a clean negative, is a refusal
+            // naming the form that would reach it - never the silent local
+            // write a session nobody has ever placed anywhere earns today.
+            if let Some(token) = args.token {
+                if is_session_shaped(token)
+                    && token_reachable.is_none()
+                    && crate::mail_remote::store_has_no_record_of(&key)
+                {
+                    let quoted = py_repr(token);
+                    eprintln!(
+                        "fno mail send: {quoted} resolves on no local store \
+and the shared store has no record of its host. If it lives on a known \
+machine, send to {token}@<host>."
+                    );
+                    return Err(UNKNOWN_AGENT_EXIT);
+                }
+            }
+        }
+    }
+
     let reservation = reserve_send_budget(&sender, &recipient, args.message, &msg_id);
     if let Err((msg, code)) = &reservation {
         eprintln!("{msg}");
@@ -937,6 +1003,42 @@ pub(super) fn dispatch_send_to_project(
     }
     let (recipient, _candidates, _durable) = resolve_to_project(project, any_flag)?;
     if let Some(recipient) = recipient {
+        // The same cross-host choice a session-id send and a reply's local
+        // fallback already take: a resolved peer the shared bus last saw
+        // on another host relays there, so a stale or handed-off registry
+        // row never reads as "known" and falls to a silent local write.
+        // `--to-project` never passes through the front door's relay claim
+        // (unlike a plain-name `mail send`), so this is the first and only
+        // host check a resolved project peer gets, named or session-shaped.
+        if self_recipient(&recipient, None, false).is_none() {
+            let key = relay_lookup_key(&recipient);
+            if let Some(code) =
+                crate::mail_remote::relay_send_if_known_remote(&key, message, from_name, None)
+            {
+                // The relay already printed its own receipt or refusal
+                // (`cmd_send`'s own paths), so this result must print
+                // nothing more: `delivery` names no "hosted" branch, and
+                // `to: None` makes `print_project_demotion` a no-op.
+                return if code == 0 {
+                    Ok((
+                        DispatchSendResult {
+                            msg_id: String::new(),
+                            delivery: String::new(),
+                            reason: None,
+                            durable_owner: None,
+                            to: None,
+                            to_harness: None,
+                            to_session: None,
+                            state: DeliveryState::Queued,
+                            fallback_receipt: None,
+                        },
+                        None,
+                    ))
+                } else {
+                    Err((String::new(), code))
+                };
+            }
+        }
         let mut result = dispatch_send(
             &recipient,
             message,
@@ -1491,6 +1593,28 @@ pub(super) fn run_dispatch_then_name_lane(
     subject: Option<&str>,
 ) -> i32 {
     let sender = stamp_from(from_name);
+
+    // The cross-host choice `reply_route` makes for a reply, made here for
+    // a send: a session address the shared bus last saw on another host
+    // relays there instead of a silent local durable write (dispatch_send's
+    // own registry read answers only this machine's rows, and a stale or
+    // handed-off row there still reads as "known"). A plain name took this
+    // choice earlier, at the front door's relay claim; only a session-
+    // shaped token still reaches this lane unrouted.
+    if is_session_shaped(token) {
+        let key = crate::identity::canonical_handle(token);
+        if self_recipient(token, None, false).is_none() {
+            if let Some(code) = crate::mail_remote::relay_send_if_known_remote(
+                &key,
+                body,
+                &sender,
+                args.reply_to.as_deref(),
+            ) {
+                return code;
+            }
+        }
+    }
+
     if let Some(first) =
         prior_unreached_send(token, body, &sender, args.reply_to.as_deref(), origin)
     {

@@ -954,14 +954,11 @@ mod tests {
         drop(listener);
         // The healthy half: an instant worker stub answers the gather (the
         // refused socket routes to the exec lane) and every target writes.
-        let stub = dir.join("worker-instant");
-        std::fs::write(
-            &stub,
+        let stub = crate::write_exec_stub(
+            &dir,
+            "worker-instant",
             "#!/bin/sh\ncat >/dev/null\nprintf '{\"ok\":true,\"result\":{\"rows\":[]}}\\n'\n",
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         std::env::set_var("FNO_AGENT_WORKER", &stub);
         let receipt = render_request_within(&request, Duration::from_secs(10));
         assert!(receipt.failed.is_empty(), "{:?}", receipt.failed);

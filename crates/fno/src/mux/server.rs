@@ -43,10 +43,10 @@ use crate::proto::{
     bind_or_probe, check_attach_version, err_code, read_msg, write_msg, AgentBadge,
     AgentNoPaneReason, AnchoredLayoutSpec, BacklogCard, BindOutcome, BlockDir, BlockSel, CardState,
     ClientMsg, Command, ControlCommand, Frame, LayoutBinding, LayoutScope, LayoutSlot, LayoutSpec,
-    LayoutTreeChild, LayoutTreeSpec, MouseEvent, MouseKind, PaneInfo, PanePlacement, PaneTarget,
-    PlacementFallback, PortalSlot, ProtoError, Reach, ResolvedPlacement, RestoreRow, ServerMsg,
-    SlotBinding, SlotOutcome, SlotResult, SquadLayout, SquadMeta, TabInfo, TabLayout,
-    TabPaneOccupant, TabSel, WaitOutcome, MAX_SQUAD_NAME, MAX_TAB_NAME,
+    LayoutTreeChild, LayoutTreeSpec, MouseEvent, MouseKind, PaneExitDetail, PaneInfo,
+    PanePlacement, PaneTarget, PlacementFallback, PortalSlot, ProtoError, Reach, ResolvedPlacement,
+    RestoreRow, ServerMsg, SlotBinding, SlotOutcome, SlotResult, SquadLayout, SquadMeta, TabInfo,
+    TabLayout, TabPaneOccupant, TabSel, WaitOutcome, MAX_SQUAD_NAME, MAX_TAB_NAME,
 };
 use crate::pty::{shell_candidates, PaneChunk, PtyShell};
 use crate::restore_liveness::{
@@ -115,6 +115,7 @@ mod pane_release;
 mod pane_reseat;
 mod pane_run;
 mod pane_spawn;
+mod pane_wait;
 pub(crate) mod pasted_images;
 mod place;
 use pane_spawn::{SpawnOrder, KEEPER_ROAD};
@@ -836,6 +837,12 @@ pub(crate) enum CoreMsg {
         expected_child_pid: Option<u32>,
         reply: ControlReply,
     },
+    PaneReplace {
+        pane: u64,
+        expected_child_pid: u32,
+        with: u64,
+        reply: ControlReply,
+    },
     /// Acquire/release the per-pane writer claim (4a-G3, brief Locked 5).
     PaneClaim {
         pane: u64,
@@ -1041,6 +1048,10 @@ pub(crate) enum CoreMsg {
 #[derive(Clone)]
 struct WaitTick {
     exited: bool,
+    /// (v141) Set together with `exited`, by the same `send_modify` in
+    /// `drop_pane_entry`: success, a failing code, or unknown. `None` on
+    /// every tick before the pane actually exits.
+    exit_detail: Option<PaneExitDetail>,
     text: Arc<str>,
     /// (v6) The most recently completed OSC 133 block's `(seq, exit)`, or `None`.
     /// A `command_done` watcher resolves when this advances past its baseline.
@@ -1051,6 +1062,7 @@ impl Default for WaitTick {
     fn default() -> Self {
         WaitTick {
             exited: false,
+            exit_detail: None,
             text: Arc::from(""),
             last_done: None,
         }
@@ -2637,35 +2649,6 @@ impl Core {
             // A fresh tab is a full-viewport leaf, so it always fits.
             Ok((sid, new_tab(self, si), true))
         }
-    }
-
-    fn placement_pane_count(&self, dest: Option<u64>, placement: &PanePlacement) -> usize {
-        if matches!(placement.tab, Some(TabSel::New))
-            || (placement.split.is_none() && placement.at.is_none() && placement.tab.is_none())
-        {
-            return 0;
-        }
-        let Some(sid) = dest else {
-            return 0;
-        };
-        let Some(squad) = self.session.squad(sid) else {
-            return 0;
-        };
-        let tab_index = if let Some(anchor) = placement.at {
-            self.session
-                .find_pane(anchor)
-                .and_then(|(found_sid, ti)| (found_sid == sid).then_some(ti))
-        } else if let Some(selector) = placement.tab.as_ref() {
-            self.resolve_tab_index(sid, selector).ok()
-        } else if squad.tabs.is_empty() {
-            None
-        } else {
-            Some(squad.active_tab.min(squad.tabs.len() - 1))
-        };
-        tab_index
-            .and_then(|index| squad.tabs.get(index))
-            .map(|tab| tree::leaves(&tab.root).len())
-            .unwrap_or(0)
     }
 
     // ---- v41 layout script API ---------------------------------
@@ -10457,13 +10440,13 @@ impl Core {
                     .get(&pane)
                     .expect("pane_watch is in lockstep with panes")
                     .subscribe();
-                tokio::spawn(run_wait(
+                tokio::spawn(pane_wait::run_wait(
                     rx,
                     quiet_ms,
                     regex,
                     timeout_ms,
                     initial,
-                    WaitDoneWatch {
+                    pane_wait::WaitDoneWatch {
                         enabled: command_done,
                         baseline: done_baseline,
                     },
@@ -10477,6 +10460,12 @@ impl Core {
                 expected_child_pid,
                 reply,
             } => self.kill_pane_checked(pane, hand_off_to, expected_child_pid, reply),
+            CoreMsg::PaneReplace {
+                pane,
+                expected_child_pid,
+                with,
+                reply,
+            } => self.replace_pane(pane, expected_child_pid, with, reply),
             CoreMsg::PaneClaim {
                 pane,
                 holder_pid,
@@ -10901,83 +10890,6 @@ where
     })
 }
 
-/// The `--command-done` arm of a wait: resolve when the pane's last-completed
-/// block advances past `baseline`.
-#[derive(Clone, Copy)]
-struct WaitDoneWatch {
-    enabled: bool,
-    baseline: Option<u64>,
-}
-
-/// The off-loop `PaneWait` watcher: observes a pane's output watch and answers
-/// the control connection with the outcome. Nothing here runs on the core
-/// loop; the deadline is server-enforced and a vanished client (`reply.closed`)
-/// drops the watch at once.
-async fn run_wait(
-    mut rx: watch::Receiver<WaitTick>,
-    quiet_ms: Option<u64>,
-    pattern: Option<regex::Regex>,
-    timeout_ms: u64,
-    initial_text: Arc<str>,
-    done_watch: WaitDoneWatch,
-    mut reply: ControlReply,
-) {
-    // An already-present match settles immediately (the text at subscribe time
-    // already carries every prior byte, so there is no missed-output gap).
-    if let Some(re) = &pattern {
-        if re.is_match(&initial_text) {
-            let _ = reply.send(ServerMsg::WaitDone {
-                outcome: WaitOutcome::Matched,
-            });
-            return;
-        }
-    }
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
-    let quiet = quiet_ms.map(Duration::from_millis);
-    let mut last_activity = tokio::time::Instant::now();
-    let outcome = loop {
-        // The quiet wakeup exists only when a quiet window was requested; it
-        // is recomputed every iteration so each output burst resets it.
-        let quiet_at = quiet.map(|q| last_activity + q);
-        tokio::select! {
-            biased;
-            // Client vanished: abandon the watch (Failure Modes: a client
-            // disconnect drops the watch).
-            _ = reply.closed() => return,
-            _ = tokio::time::sleep_until(deadline) => break WaitOutcome::Timeout,
-            _ = async { tokio::time::sleep_until(quiet_at.unwrap()).await }, if quiet_at.is_some() => {
-                break WaitOutcome::Quiet;
-            }
-            changed = rx.changed() => {
-                // A dropped sender (pane reaped) reads as exited too.
-                if changed.is_err() {
-                    break WaitOutcome::PaneExited;
-                }
-                let tick = rx.borrow_and_update().clone();
-                if tick.exited {
-                    break WaitOutcome::PaneExited;
-                }
-                if let Some(re) = &pattern {
-                    if re.is_match(&tick.text) {
-                        break WaitOutcome::Matched;
-                    }
-                }
-                // A command finished if the last-done block advanced past the
-                // baseline captured at subscribe time.
-                if done_watch.enabled {
-                    if let Some((seq, exit)) = tick.last_done {
-                        if done_watch.baseline.is_none_or(|b| seq > b) {
-                            break WaitOutcome::CommandDone { exit };
-                        }
-                    }
-                }
-                last_activity = tokio::time::Instant::now();
-            }
-        }
-    };
-    let _ = reply.send(ServerMsg::WaitDone { outcome });
-}
-
 use pane_output::drain_pty_output;
 
 /// Resolve a client cwd to its canonical squad key, OFF the core loop: the
@@ -11294,6 +11206,20 @@ async fn handle_control(
                     pane,
                     hand_off_to,
                     expected_child_pid: Some(expected_child_pid),
+                    reply: reply_tx,
+                })
+                .await
+        }
+        ControlCommand::PaneReplace {
+            pane,
+            expected_child_pid,
+            with,
+        } => {
+            core_tx
+                .send(CoreMsg::PaneReplace {
+                    pane,
+                    expected_child_pid,
+                    with,
                     reply: reply_tx,
                 })
                 .await

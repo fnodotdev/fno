@@ -9,14 +9,15 @@ fn successor_rebind_updates_identity_and_preserves_other_bytes() {
             ("claude", "codex_thread_id")
         };
         let input = format!("---\nharness: {harness}\n{other}: null\nfno_id: run\nsession_id: run\nharness_session_id: old\n{legacy}: old\nowner_pid: 1\nowner_started_at: before\n---\ntarget_claim_holder: \"target-session:old\"\nplan_path: untouched");
-        let out = rebind_manifest_content_for_successor(&input, "old", "new", legacy, 2, "after")
-            .unwrap();
+        let out =
+            rebind_manifest_content_for_successor(&input, "old", "new", legacy, Some(2), "after")
+                .unwrap();
         assert_eq!(out, format!("---\nharness: {harness}\n{other}: null\nfno_id: run\nsession_id: run\nharness_session_id: new\n{legacy}: new\nowner_pid: 2\nowner_started_at: after\n---\ntarget_claim_holder: \"target-session:new\"\nplan_path: untouched"));
         let identity = crate::manifest_lookup::parse_manifest_identity(&out);
         assert!(identity.matches("new"));
         assert!(!identity.matches("old"));
         assert!(
-            rebind_manifest_content_for_successor(&out, "old", "third", legacy, 3, "later")
+            rebind_manifest_content_for_successor(&out, "old", "third", legacy, None, "later")
                 .is_none()
         );
     }
@@ -30,10 +31,12 @@ fn successor_rebind_updates_identity_and_preserves_other_bytes() {
             "old",
             "new",
             "codex_thread_id",
-            2,
+            None,
             "after",
         )
         .unwrap();
+        // No durable pid: the field never keeps a dead predecessor's number.
+        assert!(out.contains("owner_pid: null\n"), "{out}");
         let identity = crate::manifest_lookup::parse_manifest_identity(&out);
         assert_eq!(identity.harness, "codex");
         assert_eq!(identity.codex_thread_id, "new");

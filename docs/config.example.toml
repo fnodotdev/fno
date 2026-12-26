@@ -109,7 +109,7 @@ tool_boundary_ordinary = false
 [user]
 # What fno calls you. Empty falls back to `git config user.name`.
 name = ""
-# The do-wizard interview records the person's favorite skills here. Record-only today: no runtime reader consumes the list yet.
+# The person's favorite skills. Nothing reads this list yet, and setup does not ask for it.
 favorite_skills = []
 # IANA zone for working_hours, for example America/Los_Angeles. Empty (default) reads the machine's local zone.
 timezone = ""
@@ -339,11 +339,13 @@ authorized_principals = {}
 [context]
 # Project-supplied context artifacts: {identifier: {path, sensitivity}}. A role's context selector names an identifier resolved here (default sensitivity internal), so a pack installed in a second project is reviewed against that project's facts, not the first's. An unconfigured identifier blocks resolution with MISSING_CONTEXT.
 artifacts = {}
+# Print an inform rule on every prompt and skill call. Off: a rule prints once per session, and again after a compaction, a project switch or a change to its text. Warnings, blocks and unread notices always print.
+repeat_rules = false
 
 [target]
 # Opt-in cleanup of provably-dead duplicate state files.
 dedupe_dead_duplicates = false
-# The do-wizard interview records the skills the person expects the target loop to reach for. Record-only today: no runtime reader consumes the list yet.
+# The skills the person expects the target loop to use. Nothing reads this list yet, and setup does not ask for it.
 loop_skills = []
 
 [target.handoff]
@@ -1115,6 +1117,8 @@ first_edit_minutes = 20
 [friction.refusal_fold]
 # While true, the refusal fold files a backlog node for each recurring refusal. Set false to fold without filing.
 file_nodes = true
+# The epic id a filed node is parented under. Unset: a filed node carries no parent.
+# parent = <unset>   # optional; no default
 
 [mail.hold]
 # Minutes a mail hold waits for an answer before it backstops. $FNO_AGENT_ANSWER_MINUTES wins. Clamped to the hold ceiling.

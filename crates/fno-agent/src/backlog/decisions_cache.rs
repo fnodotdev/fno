@@ -10,7 +10,7 @@
 //! This module reads the store once per decision written (keyed on the
 //! rows' own version, so a ruling that lands rebuilds on the next query and
 //! another graph write does not) and renders the payload shape the CLI
-//! stdout carries. The fields no gate parser reads (`plan_rulings`, the standing-law block) stay
+//! stdout carries. The fields no gate parser reads (`plan_rulings`, `near_misses`, the standing-law block) stay
 //! unset: `operator_law_rows`, `user_ruling_rows` and `held()` consume
 //! the `decisions` array alone.
 
@@ -436,13 +436,6 @@ fn render_rows(rows: &[Value], damaged: usize, query: &Query) -> Answer {
         decisions.truncate(query.limit as usize);
     }
     let truncated = decisions.len() < uncapped;
-    // The near-miss scan reads the cached rows, never a second store
-    // read: the rows are the same set the CLI's second read would
-    // return within one process lifetime.
-    let near = query
-        .subject
-        .map(|subject| super::decisions_cli::near_miss_subjects(subject, rows, ent.graph))
-        .unwrap_or_default();
     let payload = json!({
         "subject": listing.label,
         "decisions": decisions,
@@ -450,10 +443,6 @@ fn render_rows(rows: &[Value], damaged: usize, query: &Query) -> Answer {
         "truncated": truncated,
         "damaged": listing.damaged,
         "matched_by": Value::Null,
-        "near_misses": near
-            .iter()
-            .map(|(subject, count)| json!({"subject": subject, "count": count}))
-            .collect::<Vec<Value>>(),
     });
     match serde_json::to_vec(&payload) {
         Ok(bytes) => Answer::Bytes(bytes),

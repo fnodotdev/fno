@@ -6,7 +6,6 @@ use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -675,13 +674,8 @@ fn write_stamp(
 /// `<git dir>/fno/live`: the per-physical-worktree activity folder, even
 /// when worktrees share one `.fno`.
 fn live_dir(cwd: &str) -> Option<PathBuf> {
-    let mut cmd = Command::new("git");
-    cmd.env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").args([
-        "-C",
-        cwd,
-        "rev-parse",
-        "--absolute-git-dir",
-    ]);
+    let mut cmd = fno_proto::git::git_only_at(cwd);
+    cmd.args(["rev-parse", "--absolute-git-dir"]);
     let git_dir = super::bounded_stdout(cmd, None, 3)?;
     let git_dir = PathBuf::from(git_dir.trim());
     (!git_dir.as_os_str().is_empty() && git_dir.is_dir()).then(|| git_dir.join("fno/live"))

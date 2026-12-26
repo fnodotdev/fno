@@ -34,6 +34,7 @@ One row per arm in the arms table. Column semantics: the bookmark cell names the
 | `retire` | none: retires finished work | graph rows | none - live read per tick | not a report | the removal is the confirm |
 | `machine_watch` | operator page on sustained machine footprint | machine read per tick | none - live read per tick | single fact, fresh at trigger | keyed notice (machine_watch.rs:955) |
 | `claude_restart_watch` | revival rows for moved thread workers | boot revival state | revival receipts | single fact, fresh at trigger | keyed mail via lead_mail (boot_revival.rs:625) |
+| `codex_restart_watch` | count of codex panes started again | codex server start, registry, pane screens | tick row | single fact, fresh at trigger | none |
 | `arm_watch` | operator page on arms broken past threshold | tick ledger | none - live read per tick | single fact, fresh at trigger | keyed notice, Sent or Deduped (arm_watch.rs:55-88) |
 | `lead_settle` | settle mail to the owning lead | live PR read per pass | notice keys (lead_settle.rs:350-351) | single fact, fresh at pass | durable envelope (lead_settle.rs:408) |
 | `provider_cap` | none: provider cap accounting | cap ledger | none - live read per tick | not a report | the ledger row is the confirm |

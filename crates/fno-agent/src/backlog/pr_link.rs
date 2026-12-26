@@ -70,8 +70,16 @@ pub fn slug_from_remote(raw: &str) -> Option<String> {
 /// (`GH_QUERY_TIMEOUT_S`): a hung gh must not hang the command.
 fn run_slug_cmd(argv: &[&str], cwd: Option<&str>) -> (i32, String) {
     use std::io::Read;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::time::{Duration, Instant};
+
+    let bound = Duration::from_secs(30);
+    if let ["gh", args @ ..] = argv {
+        let dir = Path::new(cwd.unwrap_or("."));
+        if let Some((true, out, _)) = crate::gate::gh_curl::get(dir, args, bound) {
+            return (0, out);
+        }
+    }
 
     // The fleet budget admits before the spawn: a refused gh slug read
     // returns rc 75 with no slug, the unread shape the caller already has.
@@ -79,18 +87,13 @@ fn run_slug_cmd(argv: &[&str], cwd: Option<&str>) -> (i32, String) {
         return (75, String::new());
     }
 
-    let mut cmd = Command::new(argv[0]);
-    cmd.args(&argv[1..])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    if let Some(cwd) = cwd {
-        cmd.current_dir(cwd);
-    }
+    let mut cmd = fno_proto::git::argv_in(argv, cwd.unwrap_or("."));
+    cmd.stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(_) => return (127, String::new()),
     };
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + bound;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {

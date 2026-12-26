@@ -534,8 +534,7 @@ fn run_mail_hold(extra: &[&str]) -> MailLeg {
 fn run_mail_hold_for(session_id: &str, extra: &[&str]) -> MailLeg {
     let binary = std::env::var_os("FNO_LOOPS_MAIL_BIN")
         .map(PathBuf::from)
-        .or_else(|| std::env::current_exe().ok())
-        .unwrap_or_else(|| PathBuf::from("fno-agent"));
+        .unwrap_or_else(crate::agent_binary::resolve);
     let mut cmd = std::process::Command::new(binary);
     cmd.args(["mail-hold", "--session", session_id]).args(extra);
     run_mail_command(cmd)

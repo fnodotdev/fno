@@ -194,6 +194,7 @@ pub(crate) fn start(home: &AgentsHome) {
                     crate::reentry::ReentryTransition::Resume,
                     None,
                     None,
+                    Some(home),
                 )
             },
         ));
@@ -675,6 +676,7 @@ fn respawn_line(home: &AgentsHome, worker: &RegistryEntry) -> String {
         crate::reentry::ReentryTransition::Revive,
         None,
         None,
+        None,
     ) {
         return plan.argv.join(" ");
     }
@@ -1073,6 +1075,7 @@ pub(crate) fn revive(home: &AgentsHome, name: &str) -> ReceiptRow {
         crate::reentry::ReentryTransition::Resume,
         None,
         None,
+        Some(home),
     ) {
         Ok(plan) => match crate::resume_wake::run_and_confirm_respawn(
             &plan,
@@ -1298,6 +1301,7 @@ pub(crate) fn rerun_failed(home: &AgentsHome) -> i32 {
                 crate::reentry::ReentryTransition::Resume,
                 None,
                 None,
+                Some(home),
             )
         },
     );

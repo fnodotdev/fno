@@ -167,9 +167,8 @@ fn parse_target_state(state_path: &Path) -> Result<Map<String, Value>, String> {
 /// Run a git command under `cwd` and return stripped output; any failure
 /// reads as empty, like the Python `git_cmd`.
 fn git_cmd(cwd: &Path, args: &[&str]) -> String {
-    Command::new("git")
+    fno_proto::git::git_in(cwd)
         .args(args)
-        .current_dir(cwd)
         .stderr(std::process::Stdio::null())
         .output_bounded(LOCAL_SECS)
         .ok()

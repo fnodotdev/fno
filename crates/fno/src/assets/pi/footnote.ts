@@ -124,6 +124,7 @@ function carrierTimeoutMs(): number {
 const SESSION_START_CHAIN: string[][] = [
   ["session-start-using-fno.sh"],
   ["context-run.sh", "claude-session-start"],
+  ["context-run.sh", "claude-session-start-live"],
   ["daemon-liveness-session-start.sh"],
   ["bootstrap-session-start.sh"],
 ]

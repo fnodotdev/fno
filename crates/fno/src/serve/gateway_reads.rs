@@ -70,7 +70,7 @@ where
 pub(super) struct HqReads(Arc<HqCache>);
 
 impl HqReads {
-    async fn model(&self) -> Value {
+    pub(super) async fn model(&self) -> Value {
         self.0.first.get_or_init(|| refresh(self.0.clone())).await;
         if self.0.claim_refresh().await {
             tokio::spawn(refresh(self.0.clone()));

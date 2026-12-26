@@ -67,6 +67,8 @@ pub(crate) struct DoctorReport {
     pub(crate) daemon_drift: Option<Value>,
     #[serde(default)]
     pub(crate) index_lock: Option<String>,
+    #[serde(default)]
+    pub(crate) unfinished_restart: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) gh_proxy_shim: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
@@ -228,6 +230,8 @@ pub(crate) struct FdLimit {
     pub(crate) verdict: Option<String>,
     #[serde(default)]
     pub(crate) soft: Option<Value>,
+    #[serde(default)]
+    pub(crate) hard: Option<Value>,
     #[serde(default, deserialize_with = "opt_i64")]
     pub(crate) threshold: Option<i64>,
     #[serde(default, deserialize_with = "opt_value_present")]

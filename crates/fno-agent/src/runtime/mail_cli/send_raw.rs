@@ -1124,9 +1124,9 @@ pub(crate) fn agents_binary() -> String {
             return value;
         }
     }
-    std::env::current_exe()
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "fno-agent".to_string())
+    crate::agent_binary::resolve()
+        .to_string_lossy()
+        .into_owned()
 }
 
 pub(crate) struct Captured {
@@ -1146,8 +1146,7 @@ pub(crate) fn run_captured(
     inherit_stderr: bool,
     timeout_secs: f64,
 ) -> Captured {
-    let mut command = std::process::Command::new(&argv[0]);
-    command.args(&argv[1..]);
+    let mut command = fno_proto::git::argv_in(argv, ".");
     command.stdin(Stdio::piped());
     command.stdout(Stdio::piped());
     command.stderr(if inherit_stderr {

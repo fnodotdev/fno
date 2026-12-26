@@ -998,14 +998,12 @@ pub(in crate::mux::server) fn fno_env_lock() -> std::sync::MutexGuard<'static, (
 /// Write a runnable fake `fno-agent` binary for the fake-door tests.
 #[cfg(test)]
 pub(in crate::mux::server) fn write_fake_bin(path: &std::path::Path, body: &str) {
-    std::fs::write(path, body).unwrap();
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let name = path.file_name().expect("a fake bin names a file");
+    crate::write_exec_stub(
+        path.parent().expect("a fake bin has a parent dir"),
+        &name.to_string_lossy(),
+        body,
+    );
 }
 
 #[cfg(test)]
@@ -1092,17 +1090,6 @@ mod tests {
             r#"{"entries":[{"name":"corpse","cwd":"/w","status":"live","harness":"claude"}]}"#,
         )
         .unwrap();
-    }
-
-    fn write_fake_bin(path: &std::path::Path, body: &str) {
-        std::fs::write(path, body).unwrap();
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
     }
 
     fn resume_fixture(label: &str, body: &str) -> (std::path::PathBuf, PinnedAgentEnv) {

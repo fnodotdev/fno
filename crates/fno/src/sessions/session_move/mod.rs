@@ -145,7 +145,8 @@ pub struct Facts {
     pub worktree: PathBuf,
     pub branch: String,
     pub head: String,
-    pub dirty: bool,
+    /// `None` when git did not say whether the tree holds unsaved work.
+    pub dirty: Option<bool>,
     pub transcript: Option<Transcript>,
     pub canon_doc: Option<PathBuf>,
     /// The repo's absolute common dir, the push target on the far side.
@@ -193,6 +194,7 @@ pub enum Refusal {
         name: String,
         detail: String,
     },
+    UnreadTree(PathBuf),
     TargetUnreachable {
         host: String,
         detail: String,
@@ -229,6 +231,11 @@ impl fmt::Display for Refusal {
             Refusal::NoTranscript { name, detail } => {
                 write!(f, "no transcript to move for {name}: {detail}")
             }
+            Refusal::UnreadTree(p) => write!(
+                f,
+                "git did not say whether {} holds unsaved work; run git status there, then retry",
+                p.display()
+            ),
             Refusal::TargetUnreachable { host, detail } => {
                 write!(f, "cannot reach {host} over ssh with fno installed: {detail}")
             }
@@ -379,6 +386,9 @@ pub fn build_plan(
         name: row.name.clone(),
         detail: "none found under the claude projects dir".into(),
     })?;
+    let dirty = facts
+        .dirty
+        .ok_or_else(|| Refusal::UnreadTree(facts.worktree.clone()))?;
     let cwd = PathBuf::from(row.cwd.clone().unwrap_or_default());
     Ok(MovePlan {
         name: row.name.clone(),
@@ -388,7 +398,7 @@ pub fn build_plan(
         worktree: facts.worktree,
         branch: facts.branch,
         head: facts.head,
-        dirty: facts.dirty,
+        dirty,
         transcript,
         canon_doc: facts.canon_doc,
         common_dir: facts.common_dir,
@@ -397,7 +407,7 @@ pub fn build_plan(
         from_host: from_host.to_string(),
         claims: row.node.iter().map(|n| format!("node:{n}")).collect(),
         host: host.to_string(),
-        steps: steps_for(facts.dirty),
+        steps: steps_for(dirty),
     })
 }
 
@@ -424,14 +434,20 @@ pub struct Output {
 /// and a dry run can prove it ran no ssh.
 pub trait Shell {
     fn run(&self, program: &str, args: &[String]) -> Result<Output, Fault>;
+
+    /// The repositories checked out inside the tree at `dir`, `None` when git
+    /// gives no answer.
+    fn nested_repos(&self, dir: &Path) -> Option<Vec<PathBuf>> {
+        fno_proto::git::nested_repos(dir, None)
+    }
 }
 
 pub struct RealShell;
 
 impl Shell for RealShell {
     fn run(&self, program: &str, args: &[String]) -> Result<Output, Fault> {
-        let mut command = std::process::Command::new(program);
-        command.args(args).stdin(std::process::Stdio::null());
+        let mut command = fno_proto::git::tool_in(program, args, ".");
+        command.stdin(std::process::Stdio::null());
         let out = crate::process_admission::std_output(&mut command)
             .map_err(|e| Fault(format!("{program}: {e}")))?;
         Ok(Output {
@@ -673,8 +689,13 @@ fn gather_facts(shell: &dyn Shell, row: &Row, locate: Locate<'_>) -> Facts {
     let worktree = git_line(shell, &cwd, &["rev-parse", "--show-toplevel"]).unwrap_or(cwd.clone());
     let branch =
         git_line(shell, &worktree, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
-    let dirty =
-        git_line(shell, &worktree, &["status", "--porcelain"]).is_some_and(|s| !s.is_empty());
+    // `git status` does not say whether a nested repository holds work, and the
+    // sync takes the whole tree. A read that fails is no answer to either.
+    let nested = shell.nested_repos(Path::new(&worktree));
+    let status = git_line(shell, &worktree, &["status", "--porcelain"]);
+    let dirty = nested
+        .zip(status)
+        .map(|(nested, status)| !nested.is_empty() || !status.is_empty());
     let transcript = row.harness_session_id.as_deref().and_then(locate);
     let canon_doc = row.role_scope.as_deref().and_then(|scope| {
         let out = shell

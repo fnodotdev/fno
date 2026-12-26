@@ -44,6 +44,10 @@ const TRUTH_WAIT_S: f64 = 10.0;
 /// Character bound on one rendered diff: it rides the walk's argv.
 pub(crate) const MAX_DETAIL_CHARS: usize = 2000;
 
+/// How long the pass watches a walk it started. A walk that refuses its words
+/// or its scope exits in well under a second.
+const WALK_START_WATCH: Duration = Duration::from_secs(3);
+
 /// Ceiling-refusal question markers, deduped through the shared
 /// already-asked fold so one stranded scope asks once.
 const CEILING_MARKER: &str = "lead-wake-ceiling";
@@ -258,6 +262,8 @@ pub struct Seams {
     pub scope_read: Arc<dyn Fn(&str, &[Value]) -> ScopeRead + Send + Sync>,
     /// The dispatch seam: `None` uses the real detached walk spawn.
     pub dispatch: Option<Box<dyn FnMut(&Target, &str, Option<&str>, Option<&str>, bool) -> bool>>,
+    /// The program the real walk spawn starts.
+    pub walk: PathBuf,
     /// The ceiling notice, already deduped by the caller.
     pub ask: Box<dyn FnMut(&Target, i64, i64, &str)>,
     /// The journal emitter (kind, payload).
@@ -285,6 +291,7 @@ pub fn run_with(config: &TriggerConfig, seams: Seams) -> TriggerOutcome {
         entries,
         scope_read,
         mut dispatch,
+        walk,
         mut ask,
         emit,
         mut seconds_left,
@@ -547,7 +554,7 @@ pub fn run_with(config: &TriggerConfig, seams: Seams) -> TriggerOutcome {
             summary.evaluated += 1;
             continue;
         }
-        let spawned = match dispatch.as_deref_mut() {
+        let refused = match dispatch.as_deref_mut() {
             Some(dispatch) => {
                 dispatch(
                     target,
@@ -556,38 +563,38 @@ pub fn run_with(config: &TriggerConfig, seams: Seams) -> TriggerOutcome {
                     wake_detail.as_deref(),
                     holder_gone,
                 );
-                true
+                None
             }
-            None => match dispatch_walk_detached(
+            None => dispatch_walk_detached(
                 target,
                 &reason_word,
-                walk_binary(),
+                &walk,
                 wake_address.as_deref(),
                 wake_detail.as_deref(),
                 holder_gone,
-            ) {
-                Ok(()) => true,
-                Err(refusal_word) => {
-                    // A refused spawn still spent a wake bill; the feed must
-                    // say why nothing launched, with the real refusal word.
-                    emit(
-                        "lead_wake_refused",
-                        json!({
-                            "scope": target.scope,
-                            "refusal": refusal_word,
-                            "reason": reason_word,
-                            "window_count": window_count,
-                            "ceiling": config.ceiling,
-                        }),
-                    );
-                    summary
-                        .refused
-                        .push((target.scope.clone(), refusal_word.to_string()));
-                    false
-                }
-            },
+            )
+            .err(),
         };
-        if holder_gone && spawned {
+        if let Some(refusal_word) = refused {
+            // The bill is spent and nobody was woken. The board and the answer
+            // stay unread, so a later pass tries again inside the ceiling.
+            emit(
+                "lead_wake_refused",
+                json!({
+                    "scope": target.scope,
+                    "refusal": refusal_word,
+                    "reason": reason_word,
+                    "window_count": window_count,
+                    "ceiling": config.ceiling,
+                }),
+            );
+            summary
+                .refused
+                .push((target.scope.clone(), refusal_word.to_string()));
+            summary.evaluated += 1;
+            continue;
+        }
+        if holder_gone {
             // The new session does not exist yet; its trail is the walk's
             // journal.
             let old_session_id = manifest_field(&target.manifest, "harness_session_id");
@@ -765,6 +772,7 @@ pub(crate) fn build_seams(
         entries,
         scope_read,
         dispatch: None,
+        walk: crate::agent_binary::resolve(),
         ask: Box::new(|target, count, ceiling, marker| {
             ask_marker_question(target, count, ceiling, marker);
         }),
@@ -856,11 +864,12 @@ fn ask_marker_question(target: &Target, count: i64, ceiling: i64, marker: &str) 
 /// its output. A manifest with no model pin writes the refusal to the log
 /// and answers `Err("manifest-carries-no-model-pin")`; an unwritable log or
 /// a failed spawn answers the matching refusal word - the bill was spent,
-/// so the caller must say why nothing launched.
+/// so the caller must say why nothing launched. A walk that exits with an
+/// error inside [`WALK_START_WATCH`] refused to start.
 fn dispatch_walk_detached(
     target: &Target,
     reason: &str,
-    binary: PathBuf,
+    binary: &Path,
     address: Option<&str>,
     detail: Option<&str>,
     successor: bool,
@@ -891,7 +900,7 @@ fn dispatch_walk_detached(
         }
         return Err("manifest-carries-no-model-pin");
     }
-    let argv = build_walk_argv(target, reason, &binary, address, detail, successor, &model);
+    let argv = build_walk_argv(target, reason, binary, address, detail, successor, &model);
     let Ok(sink) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -899,22 +908,30 @@ fn dispatch_walk_detached(
     else {
         return Err("wake-log-unwritable");
     };
-    let spawned = std::process::Command::new(&argv[0])
-        .args(&argv[1..])
+    // The walk's own refusal goes to the log beside its output.
+    let Ok(errors) = sink.try_clone() else {
+        return Err("wake-log-unwritable");
+    };
+    let mut child = std::process::Command::new(binary)
+        .args(argv.get(1..).unwrap_or_default())
         .current_dir(&target.root)
         .stdout(sink)
-        .stderr(std::process::Stdio::null())
+        .stderr(errors)
         .process_group(0)
-        .spawn();
-    spawned
-        .map(|_| crate::runtime::arm_pass::note_launch())
-        .map_err(|_| "walk-spawn-failed")
-}
-
-/// The walk binary: this daemon's own executable, so a drift-retired
-/// successor never launches from a stale path.
-fn walk_binary() -> PathBuf {
-    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("fno-agent"))
+        .spawn()
+        .map_err(|_| "walk-spawn-failed")?;
+    crate::runtime::arm_pass::note_launch();
+    let until = Instant::now() + WALK_START_WATCH;
+    while Instant::now() < until {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => return Err("walk-refused"),
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(_) => break,
+        }
+    }
+    crate::orphan_reap::release_child(child.id());
+    Ok(())
 }
 
 /// The wake-mode walk's argv: the address and the diff travel on the

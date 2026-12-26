@@ -76,7 +76,7 @@ On 2026-08-21 answering that question took a twenty-minute forensic sweep. The d
 
 Every `fno mux pane send` now writes one `agent_raw_inject` row to `~/.fno/agents/events.jsonl`, at the command itself. Any path that reaches the prompt through the floor is audited, and a third entry point inherits the row instead of repeating the gap. The row names the pane, the resolved recipient, the calling session and pid, the payload digest and byte length, the submit outcome, and a `source`. One row per dispatch: the CR, Tab, and arrow sends that submit the payload are control bytes, not dispatches, and write no row.
 
-Provenance is DECLARED, never sniffed. `--source <label>` names the caller. The mail lane passes `mail:<msg-id>`, which joins the audit row to the bus record the id was minted for. An absent label reads `unattributed:<pid>`, which is a value an operator can act on and never a blank. The floor never inspects the payload to decide any of this. `--raw` carries both a wrapped mail body and an operator's verbatim keystrokes. No byte inspection can tell them apart.
+Provenance is DECLARED, never sniffed. `--source <label>` names the caller. The mail lane passes `mail:<msg-id>`, which joins the audit row to the bus record the id was minted for. An absent label reads `unattributed:<pid>`, which is a value an operator can act on and never a blank. The source `codex-restart` puts back a draft that nobody sent, so its row keeps the size and the digest and leaves `payload` empty. The floor never inspects the payload to decide any of this. `--raw` carries both a wrapped mail body and an operator's verbatim keystrokes. No byte inspection can tell them apart.
 
 The outcome vocabulary is the command's own exit codes: `submitted`, `delivered`, `unconfirmed`, `identity-mismatch`, `dnd`, `unanswered`, `refused`. Exit 22 records `unconfirmed` and never `delivered`: the text landed and no post-submit marker appeared, which is exactly the distinction the row exists to preserve. `confirmed` carries the same fact as a boolean.
 
@@ -163,6 +163,12 @@ This is the lane-cap escape. A quota-walled worker re-points to another lane ins
 The column now carries three states. `fno_id=<uuid>` is a resolved session id. `fno_id=unresolved:spawned-name` and `fno_id=unresolved:name-as-id` name why an fno pane's id is absent. Either the spawn captured a worker `name` but the registry join found no session id, or the identity slot holds a worker name. The dash is reserved for panes with no fno evidence at all, so an fno-spawned pane can never share it. The `--json` listing adds `fno_id_state` beside the raw `fno_id` for the same reason. `name-as-id` and a harness-valued `fno_id` are legacy states: the row's id is a footnote-minted UUID at birth now, so a new row never enters either.
 
 What the column still does not answer is whether a pane is idle or safe to reuse. That is `fno mux pane wait --quiet-ms <n>` (quiet means no new output) or the `pristine_idle_shell` field in `--json`, which is positive shell-integrated evidence. Reading the identity column as a reuse decision is the exact mistake this node's operator report describes.
+
+## An exit is not a finished task
+
+`fno mux pane wait`'s `exited` outcome used to say only that. A worker that failed and one that succeeded both read as `exited` with exit code 12. So did an operator's `pane kill` of a still-running child, and so did a keeper whose socket just died. The outcome now carries `exit_status`: `success`, `failure` (with the real `exit_code`), or `unknown`. `unknown` covers a closed pane, a lost keeper, and a server that went away mid-wait. It is never reported as `success`. The process exit code is unchanged: still 12 for every `PaneExited` case. No script that reads it breaks. The detail rides beside it in `--json` and the plain line.
+
+A thread worker's pane answers none of this either way. Its child is the harness loop itself. The loop usually keeps running, idling for the next turn, long after the worker's own task is done. `pane wait` only ever sees that child's process exit, never the task inside it. What proves a thread worker's task is done is never a pane exiting. The real signal is `fno agent fleet feed` or the node's own graph state: a PR, a promise, or its own completion read.
 
 ## Out of scope
 

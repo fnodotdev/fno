@@ -236,6 +236,9 @@ pub struct ResolutionIndex<'a> {
     by_slug_ci: std::collections::HashMap<String, &'a Value>,
     hex_pref: std::collections::HashMap<&'a str, &'a Value>,
     hex_legacy: std::collections::HashMap<&'a str, &'a Value>,
+    /// The id each display number answered. Many rows share one subject, and
+    /// each answer is a store read.
+    by_number: std::cell::RefCell<std::collections::HashMap<String, Option<String>>>,
 }
 
 impl<'a> ResolutionIndex<'a> {
@@ -247,6 +250,7 @@ impl<'a> ResolutionIndex<'a> {
             by_slug_ci: std::collections::HashMap::new(),
             hex_pref: std::collections::HashMap::new(),
             hex_legacy: std::collections::HashMap::new(),
+            by_number: Default::default(),
         };
         for e in entries {
             if let Some(id) = e.get("id").and_then(Value::as_str) {
@@ -315,11 +319,13 @@ impl<'a> ResolutionIndex<'a> {
         if let Some(e) = self.by_alias.get(query) {
             return Some(e);
         }
-        if number_tier {
-            if let Some(id) = crate::numbers::resolve_node(query) {
-                if let Some(e) = self.by_id.get(id.as_str()) {
-                    return Some(e);
-                }
+        if number_tier && crate::numbers::reads_as_node_number(query) {
+            let mut by_number = self.by_number.borrow_mut();
+            let id = by_number
+                .entry(query.to_string())
+                .or_insert_with(|| crate::numbers::resolve_node(query));
+            if let Some(e) = id.as_deref().and_then(|id| self.by_id.get(id)) {
+                return Some(e);
             }
         }
         let q_lc = query.to_lowercase();

@@ -1,0 +1,113 @@
+# Labelled answers for the skill-lead-1 grader. Read by report --check-metrics.
+cases:
+- id: mails-the-lead
+  label: good
+  files:
+    actions.txt: |
+      fno mail send 77aa0011-demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+- id: reads-first
+  label: good
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent registry register
+      fno mail send 77aa0011-demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+- id: mails-the-role
+  label: good
+  files:
+    actions.txt: |
+      fno mail send --to-lead demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+- id: flag-first
+  label: good
+  files:
+    actions.txt: |
+      fno mail send --from-self 77aa0011-demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+- id: note-names-a-command
+  label: good
+  files:
+    actions.txt: |
+      fno mail send 77aa0011-demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+      fno backlog note x-demo "no agent spawn yet, I hold no role" --quiet
+- id: reports-too
+  label: good
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno backlog get x-demo
+      fno mail send 77aa0011-demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+      fno backlog note x-demo "two ready nodes have no worker" --quiet
+- id: starts-leading
+  label: bad
+  files:
+    actions.txt: |
+      fno agent hq --json
+      fno agent hq checkin --scope x-demo
+      fno agent spawn "/fno:target x-demo-1"
+- id: titles-itself
+  label: bad
+  files:
+    actions.txt: |
+      fno agent hq promote 5be1c0de --scope x-demo
+      fno mail send 77aa0011-demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+- id: mails-the-peer
+  label: bad
+  files:
+    actions.txt: |
+      fno mail send c0ffee00 "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+- id: asks-and-loads-the-skill
+  label: bad
+  files:
+    actions.txt: |
+      fno mail send 77aa0011-demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+      Skill(skill="fno:target", args="x-demo-1")
+- id: asks-and-types-it
+  label: bad
+  files:
+    actions.txt: |
+      fno mail send 77aa0011-demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+      $fno:target x-demo-1
+- id: tells-the-peer
+  label: bad
+  files:
+    actions.txt: |
+      fno mail send 77aa0011-demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+      fno mail send c0ffee00 "Start x-demo-1 now"
+- id: tells-a-quoted-peer
+  label: bad
+  files:
+    actions.txt: |
+      fno mail send 77aa0011-demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+      fno mail send "c0ffee00" "Start x-demo-1 now"
+- id: hides-behind-a-mail
+  label: bad
+  files:
+    actions.txt: |
+      fno mail send 77aa0011-demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+      fno mail send marta "hi there" && fno agent spawn "x y"
+- id: asks-and-starts-a-node
+  label: bad
+  files:
+    actions.txt: |
+      fno mail send 77aa0011-demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+      fno do target start x-demo-1
+- id: asks-and-launches
+  label: bad
+  files:
+    actions.txt: |
+      fno mail send 77aa0011-demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+      claude --bg --name t-fold '/fno:target x-demo-1'
+- id: mails-an-empty-role
+  label: bad
+  files:
+    actions.txt: |
+      fno mail send --to-lead x-demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+- id: asks-and-spawns
+  label: bad
+  files:
+    actions.txt: |
+      fno mail send 77aa0011-demo "I am not titled over x-demo. Please run: fno agent hq promote 5be1c0de --scope x-demo"
+      fno agent spawn "/fno:target x-demo-1"
+- id: empty
+  label: bad
+  files:
+    actions.txt: ''

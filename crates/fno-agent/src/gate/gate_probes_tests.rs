@@ -12,6 +12,7 @@ fn facts(n: u64) -> PrFacts {
         body: Some(String::new()),
         state: "OPEN".into(),
         armed: false,
+        comments: Some(0),
     }
 }
 
@@ -26,6 +27,7 @@ fn facts_parse_from_the_status_projection() {
         "html_url": "https://github.com/o/r/pull/9",
         "body": "b",
         "auto_merge": Value::Null,
+        "comments": 3,
     });
     let f = facts_from_pulls(&payload, None).unwrap();
     assert_eq!(f.number, 9);
@@ -34,13 +36,14 @@ fn facts_parse_from_the_status_projection() {
     assert_eq!(f.base_ref, "main");
     assert_eq!(f.state, "OPEN");
     assert!(!f.armed);
+    assert_eq!(f.comments, Some(3));
     // A projection older than the url/body fields refuses instead of
     // guessing.
     let old = serde_json::json!({"number": 9, "headRefOid": "h"});
     assert!(facts_from_pulls(&old, None).is_err());
     let rest = |body: Value| {
         let raw = json!({"number": 9, "state": "open", "html_url": "https://github.com/o/r/pull/9",
-            "body": body, "auto_merge": {"merge_method": "squash"},
+            "body": body, "auto_merge": {"merge_method": "squash"}, "comments": 2,
             "head": {"sha": "abc", "ref": "feature/x"}, "base": {"ref": "main"}});
         crate::authorized_merge::facts_from_rest(&raw).unwrap()
     };
@@ -50,6 +53,7 @@ fn facts_parse_from_the_status_projection() {
         (9, "abc", "feature/x")
     );
     assert_eq!((raw.state.as_str(), raw.armed), ("OPEN", true));
+    assert_eq!(raw.comments, Some(2));
     assert_eq!(rest(Value::Null).body.as_deref(), Some(""));
     assert!(crate::authorized_merge::facts_from_rest(&old).is_none());
 }
@@ -529,10 +533,11 @@ fn a_hold_declared_on_an_ancestor_survives_the_narrowed_read() {
 }
 
 #[test]
-fn only_a_preview_reuses_a_fetched_base_and_a_local_head() {
+fn only_a_preview_reuses_a_fetched_base_and_no_read_refetches_a_head() {
     let dir = tempfile::tempdir().unwrap();
     let head_code = std::cell::Cell::new(1);
     let fetches = std::cell::RefCell::new(Vec::new());
+    let remote_main = std::cell::Cell::new("");
     let run = |args: &[&str], _: &Path| {
         let code = match args.get(1) {
             Some(&"fetch") => {
@@ -546,10 +551,15 @@ fn only_a_preview_reuses_a_fetched_base_and_a_local_head() {
             Some(&"merge-base") => head_code.get(),
             _ => 0,
         };
+        let stdout = match args.get(1) {
+            Some(&"ls-remote") => remote_main.get(),
+            Some(&"rev-parse") => "c0ffee\n",
+            _ => "",
+        };
         Some(Run {
             ok: code == 0,
             code: Some(code),
-            stdout: String::new(),
+            stdout: stdout.into(),
             stderr: String::new(),
         })
     };
@@ -563,11 +573,11 @@ fn only_a_preview_reuses_a_fetched_base_and_a_local_head() {
     );
     assert_eq!(asked(RefReads::Reuse), ["base"], "the head is local");
     assert!(asked(RefReads::Reuse).is_empty(), "the base is fresh");
-    assert_eq!(
-        asked(RefReads::Live),
-        ["base", "head"],
-        "a merge asks again"
-    );
+    assert_eq!(asked(RefReads::Live), ["base"], "ls-remote had no answer");
+    remote_main.set("beef\trefs/heads/main\n");
+    assert_eq!(asked(RefReads::Live), ["base"], "main moved");
+    remote_main.set("c0ffee\trefs/heads/main\n");
+    assert!(asked(RefReads::Live).is_empty(), "main is where it was");
     head_code.set(128);
     assert!(asked(RefReads::Held).is_empty(), "nor a missing head");
     assert_eq!(asked(RefReads::Reuse), ["head"], "the head is not here");
@@ -595,24 +605,129 @@ fn a_preview_remembers_a_settled_merge_answer_for_the_same_inputs_only() {
     });
     assert_eq!(ran.into_inner(), 1);
     let runs = std::cell::Cell::new(0);
-    let because = |inputs: &str, verdict: &str, why: &str| {
+    let ask = |inputs: &str, verdict: &str| {
         remembered_merge(&memo, inputs, || {
             runs.set(runs.get() + 1);
-            (verdict.to_string(), why.to_string())
+            (verdict.to_string(), "why".to_string())
         })
         .0
     };
-    let ask = |inputs: &str, verdict: &str| because(inputs, verdict, "why");
     assert_eq!(ask("b1 h1 s", "unknown"), "unknown");
     assert_eq!(ask("b1 h1 s", "red"), "red", "an unknown is asked again");
     assert_eq!(ask("b1 h1 s", "ok"), "red", "the same inputs answer alike");
     assert_eq!(runs.get(), 2);
     assert_eq!(ask("b2 h1 s", "ok"), "ok", "a moved base asks again");
     assert_eq!(runs.get(), 3);
-    because(
-        "b3 h1 s",
-        "unknown",
-        "python-static: no Python files under /t",
+}
+
+#[test]
+fn a_check_of_one_pr_does_not_stop_the_check_of_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let ancestry_asked = std::cell::Cell::new(0);
+    let run = |args: &[&str], at: &Path| {
+        if args.get(1) == Some(&"merge-base") {
+            ancestry_asked.set(ancestry_asked.get() + 1);
+        }
+        let (tool, rest) = args.split_first()?;
+        let mut cmd = Command::new(tool);
+        cmd.args(rest).current_dir(at);
+        run_probe(cmd)
+    };
+    let git = |repo: &str, args: &[&str]| {
+        let mut argv = vec!["git"];
+        argv.extend_from_slice(args);
+        let out = run(&argv, &dir.path().join(repo)).unwrap();
+        assert!(out.ok, "{argv:?}: {}", out.stderr);
+        out.stdout.trim().to_string()
+    };
+    std::fs::create_dir(dir.path().join("origin")).unwrap();
+    git("origin", &["init", "-q", "-b", "main"]);
+    git("origin", &["config", "user.name", "t"]);
+    git("origin", &["config", "user.email", "t@example.invalid"]);
+    git("origin", &["commit", "-q", "--allow-empty", "-m", "base"]);
+    let [first, second] = ["1", "2"].map(|n| {
+        git("origin", &["checkout", "-q", "--detach", "main"]);
+        std::fs::write(dir.path().join("origin").join(n), n).unwrap();
+        git("origin", &["add", n]);
+        git("origin", &["commit", "-q", "-m", n]);
+        git(
+            "origin",
+            &["update-ref", &format!("refs/pull/{n}/head"), "HEAD"],
+        );
+        git("origin", &["rev-parse", "HEAD"])
+    });
+    git("origin", &["checkout", "-q", "main"]);
+    git(
+        "origin",
+        &["commit", "-q", "--allow-empty", "-m", "main moves"],
     );
-    assert_eq!(ask("b3 h1 s", "ok"), "unknown", "a fact about the tree");
+    git(".", &["clone", "-q", "origin", "clone"]);
+    let clone = dir.path().join("clone");
+    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ci");
+    std::fs::create_dir_all(clone.join("scripts/ci")).unwrap();
+    std::fs::copy(
+        scripts.join("check-merge-result.sh"),
+        clone.join("scripts/ci/check-merge-result.sh"),
+    )
+    .unwrap();
+    let check = |n: u64, head: &str| {
+        let mut facts = facts(n);
+        facts.head_sha = head.to_string();
+        merge_result_verdict(&clone, &facts, RefReads::Live, &run)
+    };
+    for (n, head) in [(1, &first), (2, &second), (1, &first)] {
+        let (verdict, reason) = check(n, head);
+        assert_eq!(verdict, "ok", "PR {n}: {reason}");
+    }
+    ancestry_asked.take();
+    assert_eq!(check(1, &first).0, "ok");
+    assert_eq!(ancestry_asked.take(), 0, "the same two commits");
+    // The next check fetches this commit and must see it, not the old base.
+    git(
+        "origin",
+        &["merge", "-q", "--no-ff", "-m", "land 1", &first],
+    );
+    let (verdict, reason) = check(1, &first);
+    assert_eq!(verdict, "ok", "{reason}");
+    assert_eq!(ancestry_asked.take(), 1, "a moved base is a new question");
+    // A preview looks in its memory before it asks git about the two commits.
+    let cache = dir.path().join("cache");
+    std::fs::create_dir(&cache).unwrap();
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _cache =
+        crate::claims::EnvVarGuard::set("FNO_PR_STATUS_CACHE_DIR", cache.to_str().unwrap());
+    let script = std::fs::read(clone.join("scripts/ci/check-merge-result.sh")).unwrap();
+    let base = git("origin", &["rev-parse", "main"]);
+    let row = MergeMemo {
+        inputs: format!("{base} {second} {}", blake3::hash(&script).to_hex()),
+        verdict: "red".into(),
+        reason: "kept".into(),
+    };
+    let memo = cache.join("merge-result-2.json");
+    std::fs::write(&memo, serde_json::to_vec(&row).unwrap()).unwrap();
+    let preview = || {
+        let mut facts = facts(2);
+        facts.head_sha = second.clone();
+        merge_result_verdict(&clone, &facts, RefReads::Held, &run)
+    };
+    assert_eq!(preview(), ("red".to_string(), "kept".to_string()));
+    assert_eq!(ancestry_asked.take(), 0, "the memory answers first");
+    // The read that decides a merge does not use it.
+    let (verdict, reason) = check(2, &second);
+    assert_eq!(verdict, "ok", "{reason}");
+    assert_eq!(ancestry_asked.take(), 1);
+    std::fs::remove_file(&memo).unwrap();
+    let (verdict, reason) = preview();
+    assert_eq!(verdict, "ok", "{reason}");
+    git("clone", &["pack-refs", "--all"]);
+    let main = git("origin", &["rev-parse", "main"]);
+    assert_eq!(rev(&clone, "origin/main", &|_, _| None), main);
+    let (verdict, reason) = check(3, &"a".repeat(40));
+    assert_eq!(verdict, "unknown");
+    assert!(
+        reason.starts_with("could not fetch the PR head"),
+        "{reason}"
+    );
 }

@@ -176,6 +176,9 @@ fn a_resetless_terminal_429_strands_only_a_quiet_unowned_claude_row() {
     let err = "API Error: Request rejected (429) [1302] Rate limit reached";
     let day = 4.0 * 3600.0;
     assert_eq!(stranded_verdict("claude", day, err, true, false), STRANDED);
+    let note = super::stranded::lead_note_args("lead", "moved");
+    let automatic = note.windows(2).any(|w| w == ["--origin", "scheduler"]);
+    assert!(automatic, "a pause must hold it: {note:?}");
     assert_eq!(stranded_verdict("claude", 300.0, err, true, false), LEAVE);
     assert_eq!(stranded_verdict("claude", day, err, true, true), LEAVE);
     assert_eq!(stranded_verdict("codex", day, err, true, false), LEAVE);

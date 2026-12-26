@@ -87,6 +87,9 @@ pub struct Behavior {
     pub cold_thread: bool,
     /// Another client takes the bounded profile off the thread during each turn.
     pub loses_profile: bool,
+    /// The thread has had no turn, so a resume fails until the thread gets a
+    /// name. The reply then names this profile.
+    pub unsaved: Option<&'static str>,
     pub resume_history_bytes: usize,
     /// The version `initialize` reports in `serverInfo` and
     /// `thread/loaded/list` implies exists. Models the LIVE daemon's version;
@@ -113,6 +116,8 @@ pub struct Behavior {
     /// Close the connection on `turn/start` without answering: the ack-loss
     /// shape the seed lane must read as in-flight, never as a failed delivery.
     pub unacked_turn_start: bool,
+    /// Take `turn/start` and never answer it, on a connection that stays open.
+    pub silent_turn_start: bool,
     pub failed_turns: u32,
     /// Answer `thread/archive` with an error frame: the archive-refused
     /// shape a refusal arm must read as a thread that stays active.
@@ -151,6 +156,7 @@ impl Default for Behavior {
             fail_thread_resume: false,
             cold_thread: false,
             loses_profile: false,
+            unsaved: None,
             resume_history_bytes: 0,
             server_version: "0.149.1-fake".to_string(),
             loaded_ids: vec!["thread-t".to_string()],
@@ -158,6 +164,7 @@ impl Default for Behavior {
             upgrade_marker: None,
             login: None,
             unacked_turn_start: false,
+            silent_turn_start: false,
             failed_turns: 0,
             fail_archive: false,
             approvals: Vec::new(),
@@ -384,6 +391,7 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
     let mut steered = false;
     let mut loaded = !behavior.cold_thread;
     let mut archived = false;
+    let mut saved = behavior.unsaved.is_none();
     loop {
         let due = match (pending.as_ref(), stray) {
             (Some((_, turn_at)), Some(stray_at)) => Some(stray_at.min(*turn_at)),
@@ -543,11 +551,25 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                     json!({"id": id, "result": {}})
                 }
             }
+            Some("thread/name/set") => {
+                saved = true;
+                json!({"id": id, "result": {}})
+            }
+            Some("thread/resume") if !saved => json!({"id": id, "error": {
+                "message": format!("no rollout found for thread id {}", behavior.thread_id)
+            }}),
             Some("thread/start") | Some("thread/resume") => {
                 if behavior.fail_thread_resume
                     && msg.get("method").and_then(Value::as_str) == Some("thread/resume")
                 {
                     json!({"id": id, "error": {"message": "thread/resume refused"}})
+                } else if msg.pointer("/params/config/permissions").is_some()
+                    && msg.pointer("/params/config/default_permissions").is_none()
+                {
+                    // The real server takes this frame. It then fails each turn
+                    // after a change of its config file.
+                    json!({"id": id, "error": {"message":
+                        "the config has a profile table but no default_permissions"}})
                 } else {
                     loaded = true;
                     let mut result = json!({
@@ -559,9 +581,11 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                         result["thread"]["turns"] =
                             json!([{"text": "x".repeat(behavior.resume_history_bytes)}]);
                     }
+                    let held = behavior.unsaved.map(|profile| json!(profile));
                     let profile = msg
                         .pointer("/params/permissions")
-                        .or(msg.pointer("/params/config/default_permissions"));
+                        .or(msg.pointer("/params/config/default_permissions"))
+                        .or(held.as_ref());
                     if let (Some(profile), Some(reply)) = (profile, result.as_object_mut()) {
                         reply.insert("activePermissionProfile".into(), json!({"id": profile}));
                     }
@@ -586,6 +610,9 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                 }
                 if behavior.unacked_turn_start {
                     return;
+                }
+                if behavior.silent_turn_start {
+                    continue;
                 }
                 turn_n += 1;
                 steered = false;

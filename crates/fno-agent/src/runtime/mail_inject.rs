@@ -610,8 +610,11 @@ pub fn mail_send_receipt(stdout: &str) -> &str {
 /// Did the send reach the recipient's harness? Exit 0 covers both a live
 /// state (`injected`, `parked`, `accepted-*`) and `queued (durable)`, so only
 /// the receipt says which. Reaching is not reading: see `fno mail admin sent`.
+/// A codex turn that went out with no answer counts as reached, because it can
+/// be running: a second try starts the same turn again.
 pub fn mail_send_accepted(code: i32, stdout: &str) -> bool {
-    code == 0 && fno_mail::state::receipt_reached(mail_send_receipt(stdout))
+    stdout.contains(crate::codex_inject::TURN_UNACKED)
+        || (code == 0 && fno_mail::state::receipt_reached(mail_send_receipt(stdout)))
 }
 
 /// The send door's two queued-for-drain verdicts, matched over the whole

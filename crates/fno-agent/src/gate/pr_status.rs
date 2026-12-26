@@ -722,14 +722,13 @@ pub(crate) fn read_pr<P: GhProbe>(
             cwd,
             &[
                 "api".to_string(),
-                "--jq".to_string(),
-                ".object.sha".to_string(),
                 format!("repos/{slug}/git/refs/pull/{pr}/head"),
             ],
         );
         if let Ok((true, stdout, _)) = read {
-            let ref_sha = stdout.trim().to_string();
-            if !ref_sha.is_empty() && ref_sha != sha {
+            let row: Value = serde_json::from_str(&stdout).unwrap_or(Value::Null);
+            let ref_sha = row.pointer("/object/sha").and_then(Value::as_str);
+            if let Some(ref_sha) = ref_sha.filter(|s| !s.is_empty() && *s != sha) {
                 pull_head_stale = json!({"ref_sha": ref_sha, "head_sha": sha});
             }
         }
@@ -753,6 +752,7 @@ pub(crate) fn read_pr<P: GhProbe>(
         "html_url": pulls_view.html_url.clone().unwrap_or(Value::Null),
         "body": pulls_view.body.clone().unwrap_or(Value::Null),
         "auto_merge": pulls_view.auto_merge.clone().unwrap_or(Value::Null),
+        "comments": pulls.pointer("/comments").cloned().unwrap_or(Value::Null),
         // The raw listing rerun recovery and the workflow mapping share.
         "workflowRuns": scan.listing,
     }))
@@ -808,7 +808,7 @@ fn graphql_pr_read<P: GhProbe>(
     };
     let query = format!(
         "query{{repository(owner:\"{owner}\",name:\"{repo}\"){{pullRequest(number:{pr}){{\
-number state merged mergedAt url body autoMergeRequest isDraft \
+number state merged mergedAt url body autoMergeRequest isDraft comments{{totalCount}} \
 headRefOid headRefName baseRefName mergeable mergeStateStatus \
 statusCheckRollup(first:100){{totalCount nodes{{\
 __typename \
@@ -912,6 +912,7 @@ fn parse_graphql_pr(stdout: &str, pr: u64) -> Result<Value, RestReason> {
         "html_url": pull_view.url.clone().unwrap_or(Value::Null),
         "body": pull_view.body.clone().unwrap_or(Value::Null),
         "auto_merge": pull_view.autoMergeRequest.clone().unwrap_or(Value::Null),
+        "comments": pull.pointer("/comments/totalCount").cloned().unwrap_or(Value::Null),
         // Null = the listing was never read (see the fn doc): the unmeasured
         // fact reads null as no-evidence, never as "no runs".
         "workflowRuns": Value::Null,
@@ -1401,7 +1402,10 @@ pub(crate) fn status_payload<P: GhProbe>(
         // run beside it: a cold read is a chain of one-second spawns, and the
         // chain is the cost.
         let inherited = crate::runtime::arm_pass::Pass::capture();
-        let (reviews_input, (coverage, lane, hold_state, activity)) = std::thread::scope(|scope| {
+        let (reviews_input, (coverage, lane, hold_state), activity) = std::thread::scope(|scope| {
+            let activity = scope.spawn(crate::runtime::arm_pass::inherit_work(|| {
+                reviews::review_activity(cwd, branch, &head_sha)
+            }));
             let local = scope.spawn(|| {
                 let _pass = inherited
                     .clone()
@@ -1412,8 +1416,7 @@ pub(crate) fn status_payload<P: GhProbe>(
                 // material; a degraded path (no slug, no cache dir) probes here.
                 let hold_state =
                     hold_probe.or_else(|| Some(seams::hold_verdict(cwd, pr, Some(&pr_json))));
-                let activity = reviews::review_activity(cwd, branch, &head_sha);
-                (coverage, lane, hold_state, activity)
+                (coverage, lane, hold_state)
             });
             let reviews_input = reviews::optional_reviews(probe, cwd, pr, slug);
             let local = local.join().unwrap_or_else(|_| {
@@ -1421,10 +1424,13 @@ pub(crate) fn status_payload<P: GhProbe>(
                     reviews::coverage_unknown(),
                     true,
                     Some(seams::HoldVerdict::Unreadable),
-                    Value::Null,
                 )
             });
-            (reviews_input, local)
+            // A null activity reads as a probed clear, so a panic goes on.
+            let activity = activity
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            (reviews_input, local, activity)
         });
         let hold = match hold_state.as_ref() {
             Some(seams::HoldVerdict::Held(reason)) => json!(reason),
@@ -1607,11 +1613,26 @@ pub(crate) fn status_payload<P: GhProbe>(
             json!(format!("{blocker}: {detail}"))
         };
     }
-    let mut receipt = if foreign_checkout {
-        json!({"outcome": "blocked", "blockers": [{"code": "foreign_checkout", "class": "unknown", "detail": format!("local gates not asked: checkout {:?}, PR repo {slug}", cache::git_slug(cwd))}]})
-    } else {
-        crate::authorized_merge::preview_receipt_payload(&receipt_ask)
-    };
+    // The grant's execution state waits on nothing the preview answers, and
+    // it reads the manifest of every worktree, so it runs beside it.
+    let (mut receipt, merge_execution) = std::thread::scope(|scope| {
+        let execution = (!is_terminal && !foreign_checkout).then(|| {
+            scope.spawn(crate::runtime::arm_pass::inherit_work(|| {
+                seams::merge_execution(cwd, pr)
+            }))
+        });
+        let receipt = if foreign_checkout {
+            json!({"outcome": "blocked", "blockers": [{"code": "foreign_checkout", "class": "unknown", "detail": format!("local gates not asked: checkout {:?}, PR repo {slug}", cache::git_slug(cwd))}]})
+        } else {
+            crate::authorized_merge::preview_receipt_payload(&receipt_ask)
+        };
+        let execution = execution.map_or(Value::Null, |execution| {
+            execution
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        });
+        (receipt, execution)
+    });
     let rv = parse::<de::ReceiptTail>(&receipt);
     if !rv.blockers.as_ref().map(Value::is_array).unwrap_or(false) {
         receipt["blockers"] = json!([{
@@ -1683,11 +1704,7 @@ pub(crate) fn status_payload<P: GhProbe>(
         } else {
             seams::merge_authority(cwd)
         },
-        merge_execution: if is_terminal || foreign_checkout {
-            Value::Null
-        } else {
-            seams::merge_execution(cwd, pr)
-        },
+        merge_execution,
         failures,
         review_lane: lane,
         platform_incident,

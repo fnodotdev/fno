@@ -17,7 +17,7 @@ use chrono::{SecondsFormat, Utc};
 use serde::Serialize;
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -107,9 +107,8 @@ fn git(dir: &str, args: &[&str]) -> Option<GitOut> {
     if !Path::new(dir).is_dir() {
         return None;
     }
-    let mut command = Command::new("git");
+    let mut command = fno_proto::git::git_at(dir);
     command
-        .args(["-C", dir])
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -753,6 +752,7 @@ pub fn run_source_pin(args: &[String]) -> i32 {
             "usage: fno-agent source-pin resolve [--override <cli>] [--env-source <cli>]\n\
              [--cache <file>] [--candidate <cli>]...\n\
              | sync --source <cli>\n\
+             | hold   (the install hold on this machine)\n\
              | record --cache <file> --companion <file>   (resolve JSON on stdin)"
         );
         return 0;
@@ -760,7 +760,7 @@ pub fn run_source_pin(args: &[String]) -> i32 {
     let (sub, rest) = match args.split_first() {
         Some((s, r)) => (s.as_str(), r),
         None => {
-            eprintln!("fno-agent source-pin: a subcommand is required (resolve|sync|record)");
+            eprintln!("fno-agent source-pin: a subcommand is required (resolve|sync|record|hold)");
             return 2;
         }
     };
@@ -781,6 +781,7 @@ pub fn run_source_pin(args: &[String]) -> i32 {
                 2
             }
         },
+        "hold" => print_json(&crate::backlog::install_hold::answer()),
         "sync" => match value_of(rest, "--source") {
             Ok(Some(src)) => print_json(&sync(&src)),
             Ok(None) => {

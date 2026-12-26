@@ -64,6 +64,7 @@ pub mod codex_converge;
 #[doc(hidden)]
 pub mod codex_fake_daemon;
 pub mod codex_inject;
+pub(crate) mod codex_restart_watch;
 pub mod codex_store;
 pub mod codex_thread;
 pub(crate) mod codex_thread_entry;
@@ -205,6 +206,7 @@ pub mod notice_route;
 pub mod notify_dispatch;
 pub mod nudge;
 pub mod observer;
+pub mod old_spelling;
 pub(crate) mod opencode_permission;
 pub mod opencode_serve;
 pub mod opencode_transcript;

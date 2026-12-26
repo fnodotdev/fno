@@ -111,7 +111,7 @@ pub(crate) mod gh_read;
 pub(crate) mod intent;
 mod local_attestation;
 pub(crate) mod plan_fidelity;
-mod posture;
+pub(crate) mod posture;
 pub(crate) mod pr_read;
 mod review_coverage_command;
 mod review_findings;
@@ -3166,7 +3166,8 @@ pub(crate) use read_bounds::stopgate_pre_drain_spent;
 pub(crate) use read_bounds::{
     drain_reserve_half_spent, stopgate_drain_timeout, stopgate_fire_remaining_ms,
     stopgate_harness_margin_remaining_ms, stopgate_hold_drain_reserve, stopgate_pr_meta_timeout,
-    stopgate_read_timeout, stopgate_stamp_fire, STOPGATE_DRAIN_FLOOR, STOPGATE_FIRE_BUDGET,
+    stopgate_read_timeout, stopgate_stamp_fire, stopgate_store_deadline, STOPGATE_DRAIN_FLOOR,
+    STOPGATE_FIRE_BUDGET,
 };
 
 // ── lead driver arm ───────────────────────────────────────────────────────────

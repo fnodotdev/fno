@@ -191,10 +191,7 @@ fn bind_plan_path(node: &str, brief_path: &Path) -> Option<String> {
             brief_path.display()
         ))
     };
-    let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
-        Err(e) => return fail(e.to_string()),
-    };
+    let exe = crate::agent_binary::resolve();
     let mut cmd = std::process::Command::new(exe);
     cmd.args([
         "backlog".to_string(),

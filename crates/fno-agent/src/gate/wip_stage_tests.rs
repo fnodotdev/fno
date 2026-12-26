@@ -1,6 +1,7 @@
 // Test harness: these children are short local git calls; a hung one is the test runner's timeout to catch.
 #![allow(clippy::disallowed_methods)]
 use super::*;
+use std::process::Command;
 
 #[test]
 fn a_save_takes_work_and_leaves_build_folders_and_large_files_on_disk() {
@@ -40,7 +41,7 @@ fn a_save_takes_work_and_leaves_build_folders_and_large_files_on_disk() {
         .set_len(MAX_BYTES + 1)
         .unwrap();
 
-    let staged = stage(repo, None).unwrap();
+    let staged = stage(&Tree::at(repo), None).unwrap();
     assert_eq!(
         staged.landed,
         ["A\tskills/target/new.md", "A\tsrc/new [1].rs", "M\ttracked"]

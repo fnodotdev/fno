@@ -207,3 +207,11 @@ To add a lock, add a row, call `take` with it, and map the refusal into your err
 ## Stopping a process you started
 
 A broad kill (`pkill -f <pattern>`, `killall <name>`) signals every process this user can signal that carries the pattern in its name or argv, across sessions. On 2026-11-13 a worker's `pkill -f` on a cargo pattern killed another session's node command whose argv carried decision text naming cargo. Stop what you started: `kill <pid>`. When the command led its own process group, stop the group: `kill -- -<pgid>`. fno's bounded runners start children under `start_new_session`, so the child's pid is the group. `fno doctor footprint` measures fleet load and signals nothing. The fleet watchdog reaps from evidence, never from a pattern. A Bash PreToolUse advisory warns on the broad forms and lets the call run: the `broad-kill guard` in `crates/fno-agent/src/runtime/hook/broad_kill_guard.rs`.
+
+## What one build costs on its own
+
+`fno doctor footprint` reads the live fleet. `scripts/ops/runtime-bench.sh --bin-dir <dir>` measures one build with an empty home. It prints JSON: daemon start and idle cost, the mux with zero and eight panes, client reconnect, binary sizes and plugin content. It needs macOS.
+
+Never start a daemon of your own beside a live fleet with only a throwaway home. The daemon reads the whole process table, and an empty registry vouches for no session. The script runs the daemon in a kernel sandbox that refuses a signal to any process outside it.
+
+Memory repeats well between runs. Times grow with the load of the machine, so compare two builds in one sitting and read `host.load_1m`.

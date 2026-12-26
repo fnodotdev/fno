@@ -137,15 +137,10 @@ fn millis(stamp: &str) -> Option<i64> {
         .map(|d| d.timestamp_millis())
 }
 
-/// The gate refused this caller's spawn and the caller holds the refusal.
-/// The launch never runs, so its record leaves the claim pool and its watch
-/// closes with no notice. A caller with two unnamed launches in flight is
-/// ambiguous and settles nothing.
-pub fn settle_refused(home: &AgentsHome, caller: Option<&str>, name: &str, reason: &str) {
-    let Some(caller) = caller.filter(|c| !c.is_empty()) else {
-        return;
-    };
-    let now = crate::claims::now_ms();
+/// The pending record this caller most likely wrote for `name`: an exact
+/// name match, else the gate wait's one unnamed record. A caller with two
+/// unnamed launches in flight is ambiguous and matches neither.
+fn pending_for(home: &AgentsHome, caller: &str, name: &str, now: i64) -> Option<(PathBuf, Record)> {
     let window = crate::launch_record::WINDOW_MS;
     let pending: Vec<(PathBuf, Record)> = crate::launch_record::records(home.root(), now - window)
         .into_iter()
@@ -162,19 +157,24 @@ pub fn settle_refused(home: &AgentsHome, caller: Option<&str>, name: &str, reaso
             r.launch.name.is_none() && now.saturating_sub(r.launched_at_ms) <= GATE_WAIT_MS
         })
         .collect();
-    let pick = pending
+    pending
         .iter()
         .filter(|(_, r)| r.launch.name.as_deref() == Some(name))
         .max_by_key(|(_, r)| r.launched_at_ms)
         .or(match unnamed.as_slice() {
             [one] => Some(*one),
             _ => None,
-        });
-    let Some((path, record)) = pick else {
-        return;
-    };
+        })
+        .cloned()
+}
+
+/// Close `record`'s watch right now, before `adopt` ever turns the pending
+/// file into a judged one: the launch never runs (a refusal) or runs
+/// entirely out of this machine's sight (a relay), so no later pass can add
+/// anything `answered` does not already say.
+fn close_watch(home: &AgentsHome, record: &Record, path: &Path, answered: String) {
     let watch = Watch {
-        answered: Some(format!("refused at the gate ({reason})")),
+        answered: Some(answered),
         closed: true,
         ..from_record(record)
     };
@@ -186,9 +186,28 @@ pub fn settle_refused(home: &AgentsHome, caller: Option<&str>, name: &str, reaso
                 .map_err(|e| e.to_string())
         })
     {
-        eprintln!("spawn-watch: refusal not recorded: {e}");
+        eprintln!("spawn-watch: settle not recorded: {e}");
     }
     let _ = std::fs::remove_file(path);
+}
+
+/// The gate refused this caller's spawn and the caller holds the refusal.
+/// The launch never runs, so its record leaves the claim pool and its watch
+/// closes with no notice.
+pub fn settle_refused(home: &AgentsHome, caller: Option<&str>, name: &str, reason: &str) {
+    let Some(caller) = caller.filter(|c| !c.is_empty()) else {
+        return;
+    };
+    let now = crate::claims::now_ms();
+    let Some((path, record)) = pending_for(home, caller, name, now) else {
+        return;
+    };
+    close_watch(
+        home,
+        &record,
+        &path,
+        format!("refused at the gate ({reason})"),
+    );
 }
 
 /// [`settle_refused`] for a refusal the spawn gate returned. The reason is
@@ -202,6 +221,30 @@ pub fn settle_gate_refusal(
 ) {
     let reason = crate::spawn_gate::refusal_reason(refusal);
     settle_refused(home, caller, name, reason);
+}
+
+/// The cross-host relay to `host` returned its receipt (`fno agent spawn
+/// --machine <host>` or `--name <n>@<host>` exited 0): the worker, if any,
+/// now lives entirely on `host`, where this machine's registry and roster
+/// can never prove a first turn. Closing the watch quietly here, before
+/// `adopt` turns the pending record into a judged one, is what stops a
+/// healthy remote worker from reading as stuck at the 4-minute deadline. A
+/// relay that never returns a receipt (ssh refused, timed out) leaves the
+/// record untouched, and the existing deadline notice still fires on it.
+pub fn settle_relayed(home: &AgentsHome, caller: Option<&str>, name: &str, host: &str) {
+    let Some(caller) = caller.filter(|c| !c.is_empty()) else {
+        return;
+    };
+    let now = crate::claims::now_ms();
+    let Some((path, record)) = pending_for(home, caller, name, now) else {
+        return;
+    };
+    close_watch(
+        home,
+        &record,
+        &path,
+        format!("relayed to {host}; its first turn is {host}'s own to judge"),
+    );
 }
 
 /// Copy each recent launch record into a watch file, so the record's prune

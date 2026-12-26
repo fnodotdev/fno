@@ -44,6 +44,18 @@ Pointing `state_dir` at a per-project root is how one checkout gets its own grap
 
 This matches the shell reader (`scripts/lib/config.sh`, which already does per-key local-over-global fallback) and the provider loader, so all three config surfaces agree on precedence. Note `fno config get` only resolves schema-modeled keys (`config.{state_dir, plans_dir, paths.*, obsidian, project, blueprint, post_merge, target}`); unmodeled keys such as `external_reviewers`, `auto_merge`, `gates`, and `budget_cap` are read only by the shell reader.
 
+### The review/merge-deciding leaves are main-checkout-only
+
+`fno config get` is not a window onto this: `review.*` is not schema-modeled there at all.
+
+The leaves that decide whether a PR merges follow a stricter rule than the general precedence above. They are `review.posture`, `review.human`, `review.required_bots`, `review.github_apps`, `review.optional_apps`, `review.reviewers`, `review.self_review_required`, `review.peers`, `review.peer_identity`, `review.max_rounds`, `review.carry_interdiff_lines`, `review.github_approval_satisfies`, `ci.declared_none`, `external_reviewers`, and the top-level `done_probes`. A worktree's own `.fno/config.toml` is never read for these, stricter or not.
+
+The same rule covers the settings that decide whether and how a merge runs once review clears. They are `auto_merge.enabled` (and its legacy `[dispatch] auto_merge` spelling), `auto_merge.require_checks_pass`, `auto_merge.require_fresh_ci`, `auto_merge.remediation`, `merge.visual_paint_paths`, `preflight.required`, and `review.cross_model.enabled`. `autonomy.mode` and `autonomy.allow` follow the same rule, but only for the merge action. A worktree cannot widen its own autonomy to arm an unasked merge the main checkout never granted. The fleet-restart and law actions stay worktree-first, unchanged. `auto_merge.merge_strategy` and `auto_merge.delete_branch_on_merge` stay worktree-first too. They decide how a merge runs once one is already granted, never whether it runs.
+
+`crate::paths::main_checkout_config_path` names the one file that counts for every leaf above: the main checkout. When no main checkout can be found, `cwd` itself counts instead. The per-user global file still answers a leaf the main checkout does not set. Every reader of these leaves resolves through that one path function. They are `resolve_review_inputs`, the `agents_config` merge and merge-floor functions, `autonomy_policy::resolve_for_merge`, and the direct readers in `review_hold.rs`, `receipt_policy.rs`, and `review_policy.rs`. None of them can disagree.
+
+The budget caps and `review.nudge` stay worktree-first, unchanged. So does `review.hold_ttl_minutes`. When a worktree's own file sets one of the main-checkout-only leaves anyway, fno names it once per process on stderr. The line names the key, the ignored file, and the file that counts instead.
+
 `fno config get <key>` prints the resolved value on stdout and keeps provenance on stderr. For a leaf key, the `source:` line names the deciding file, the root used for the lookup, and the ordered candidates searched. A built-in default is reported as `source: default (no config file sets this key)` with the same searched-candidate receipt. Absence is therefore a searched result, not an unmeasured zero.
 
 ## Full schema

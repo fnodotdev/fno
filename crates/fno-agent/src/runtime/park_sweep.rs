@@ -54,8 +54,11 @@ pub(crate) enum SweepError {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Park {
     pub event_id: String,
-    /// The harness session id, which the registry and the claims key on.
+    /// The harness session id, which the registry and the claims key on. A
+    /// session that resumed under a new id carries that one.
     pub session_id: String,
+    /// The ids the session had before this one.
+    former: Vec<String>,
     run_id: String,
     pub node: String,
     /// A question id, `lead` or `freeze`.
@@ -65,9 +68,16 @@ pub(crate) struct Park {
     repo: Option<String>,
     branch: String,
     cwd: String,
-    /// The lead a `lead` or `freeze` park waited under.
+    /// The lead a `lead` park waits under.
     lead_session: Option<String>,
     ts_ms: i64,
+}
+
+impl Park {
+    /// Whether `id` names this session, now or before it resumed.
+    pub(crate) fn is(&self, id: &str) -> bool {
+        self.session_id == id || self.former.iter().any(|old| old == id)
+    }
 }
 
 #[derive(Deserialize)]
@@ -98,6 +108,29 @@ struct RowData {
     answer: Option<String>,
     duplicate_of: Option<String>,
     watch_event_id: Option<String>,
+    subject: Option<String>,
+    class: Option<String>,
+    blocks: Option<Vec<String>>,
+    options: Option<Vec<serde_json::Value>>,
+    rung: Option<serde_json::Value>,
+}
+
+impl RowData {
+    /// Whether this question is the user's to answer, and not a lead's.
+    fn is_for_the_user(&self) -> bool {
+        crate::question_ladder::rung_is_user(self.rung.as_ref())
+            && !crate::question_ladder::is_machine_blocker(
+                self.subject.as_deref(),
+                self.class.as_deref().unwrap_or(""),
+                self.options.as_ref().is_some_and(|all| !all.is_empty()),
+            )
+    }
+
+    /// The nodes a question is about: its own, and the ones it blocks.
+    fn nodes(&self) -> Vec<String> {
+        let blocks = self.blocks.iter().flatten();
+        blocks.chain(&self.node).cloned().collect()
+    }
 }
 
 fn rows(journal: &Path, query: &EventQuery) -> Result<Vec<(String, i64, Row)>, SweepError> {
@@ -110,6 +143,14 @@ fn rows(journal: &Path, query: &EventQuery) -> Result<Vec<(String, i64, Row)>, S
             Some((crate::watch_expiry::event_id(&stored), ts_ms, row))
         })
         .collect())
+}
+
+/// The user's own questions in a snapshot text, one row a line.
+fn users_questions(text: &str) -> impl Iterator<Item = RowData> + '_ {
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Row>(line).ok())
+        .map(|row| row.data)
+        .filter(RowData::is_for_the_user)
 }
 
 fn since(types: &[&str], since_ms: i64) -> EventQuery {
@@ -133,15 +174,22 @@ fn settle(event_id: &str) {
 /// Every session parked on a person right now.
 pub(crate) fn current_parks(home: &AgentsHome, now_ms: i64) -> Result<Vec<Park>, SweepError> {
     let journal = crate::daemon::global_events_path(home);
-    let mut latest: BTreeMap<String, Park> = BTreeMap::new();
     let query = since(&[GATE_EVENT], now_ms.saturating_sub(WINDOW_MS));
-    for (event_id, ts_ms, row) in rows(&journal, &query)? {
-        if row.kind != GATE_EVENT || row.data.gate.as_deref() != Some("person_park") {
-            continue;
-        }
-        let Some(park) = park_of(event_id, ts_ms, row.data) else {
-            continue;
-        };
+    let mut parks: Vec<Park> = rows(&journal, &query)?
+        .into_iter()
+        .filter(|(_, _, row)| {
+            row.kind == GATE_EVENT && row.data.gate.as_deref() == Some("person_park")
+        })
+        .filter_map(|(event_id, ts_ms, row)| park_of(event_id, ts_ms, row.data))
+        .collect();
+    if parks.is_empty() {
+        return Ok(parks);
+    }
+    let registry = crate::state::load_registry(&home.registry_json())
+        .map_err(|error| SweepError::Read(format!("registry: {error}")))?;
+    follow_resumes(&mut parks, &registry);
+    let mut latest: BTreeMap<String, Park> = BTreeMap::new();
+    for park in parks {
         if latest
             .get(&park.session_id)
             .map_or(true, |old| park.ts_ms >= old.ts_ms)
@@ -162,6 +210,31 @@ pub(crate) fn current_parks(home: &AgentsHome, now_ms: i64) -> Result<Vec<Park>,
         out.push(park);
     }
     Ok(out)
+}
+
+/// Give each park the id its session has now. A session that resumed under a
+/// new id keeps its row, and the row lists the ids it had before.
+fn follow_resumes(parks: &mut [Park], registry: &crate::state::Registry) {
+    let id_of = crate::watch_expiry::registry_session_id;
+    let current: HashSet<&str> = registry.entries.iter().filter_map(id_of).collect();
+    let resumed: HashMap<&str, &crate::state::RegistryEntry> = registry
+        .entries
+        .iter()
+        .flat_map(|row| {
+            let former = row.predecessor_session_ids.iter();
+            former.map(move |old| (old.as_str(), row))
+        })
+        .filter(|(old, _)| !current.contains(old))
+        .collect();
+    for park in parks {
+        let Some(row) = resumed.get(park.session_id.as_str()) else {
+            continue;
+        };
+        if let Some(now) = id_of(row) {
+            park.former.clone_from(&row.predecessor_session_ids);
+            park.session_id = now.to_string();
+        }
+    }
 }
 
 /// The parks whose session does no work now: a wake on its way takes the
@@ -189,6 +262,7 @@ fn park_of(event_id: String, ts_ms: i64, data: RowData) -> Option<Park> {
             .harness_session_id
             .filter(|id| !id.trim().is_empty())
             .unwrap_or_else(|| run_id.clone()),
+        former: Vec::new(),
         run_id,
         node: data.node.unwrap_or_default(),
         on: data.held?.into_iter().next()?,
@@ -206,20 +280,22 @@ fn park_of(event_id: String, ts_ms: i64, data: RowData) -> Option<Park> {
 /// outlived it would hold its node with nobody there. A repeated ruling wait
 /// does not end one: the session still waits.
 fn has_ended(home: &AgentsHome, journal: &Path, park: &Park) -> Result<bool, SweepError> {
-    let turns = EventQuery {
-        session_id: Some(park.session_id.clone()),
-        ..since(TURN_REPORTS, park.ts_ms)
-    };
-    let worked = rows(&home.events_jsonl(), &turns)?
-        .into_iter()
-        .any(|(_, ts_ms, row)| {
-            ts_ms > park.ts_ms
-                && TURN_REPORTS.contains(&row.kind.as_str())
-                && row.data.session_id.as_deref() == Some(park.session_id.as_str())
-                && row.data.state.as_deref() == Some("working")
-        });
-    if worked {
-        return Ok(true);
+    for id in std::iter::once(&park.session_id).chain(&park.former) {
+        let turns = EventQuery {
+            session_id: Some(id.clone()),
+            ..since(TURN_REPORTS, park.ts_ms)
+        };
+        let worked = rows(&home.events_jsonl(), &turns)?
+            .into_iter()
+            .any(|(_, ts_ms, row)| {
+                ts_ms > park.ts_ms
+                    && TURN_REPORTS.contains(&row.kind.as_str())
+                    && row.data.session_id.as_deref() == Some(id.as_str())
+                    && row.data.state.as_deref() == Some("working")
+            });
+        if worked {
+            return Ok(true);
+        }
     }
     let query = EventQuery {
         session_id: Some(park.run_id.clone()),
@@ -265,6 +341,18 @@ struct Facts {
     holder: HolderBeat,
     interval: i64,
     asked_by_itself: bool,
+    /// What the user was asked about the park's node.
+    user: UserAsk,
+}
+
+/// Where the user's own questions about one node stand.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum UserAsk {
+    #[default]
+    Never,
+    Open,
+    /// When the last of them closed.
+    Closed(i64),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -289,7 +377,12 @@ fn step(park: &Park, facts: &Facts, now_ms: i64) -> Step {
         // to climb to.
         let waits_on_a_lead =
             matches!(park.on.as_str(), "lead" | "freeze") && !park.node.is_empty();
-        if !waits_on_a_lead || facts.raised || !two_beats_missed(park, facts, now_ms) {
+        if !waits_on_a_lead
+            || facts.raised
+            // The wait is the user's, so a lead has no order to give.
+            || facts.user == UserAsk::Open
+            || !two_beats_missed(park, facts, now_ms)
+        {
             return Step::Hold;
         }
         // Only the user lifts a freeze, so no lead is told to.
@@ -322,14 +415,24 @@ fn step(park: &Park, facts: &Facts, now_ms: i64) -> Step {
     }
 }
 
-/// A lead that is gone has missed its beats already.
+/// A lead that is gone has missed its beats already. No lead ends a freeze, so
+/// a park on one waits both beats whoever leads its node. The user's answer
+/// gives the lead something to act on, so its beats count from there.
 fn two_beats_missed(park: &Park, facts: &Facts, now_ms: i64) -> bool {
-    let arrived = park.ts_ms / 1000;
-    let arrived = match facts.holder {
+    let since = match facts.user {
+        UserAsk::Closed(at_ms) => park.ts_ms.max(at_ms),
+        UserAsk::Never | UserAsk::Open => park.ts_ms,
+    };
+    let arrived = since / 1000;
+    let holder = match park.on.as_str() {
+        "freeze" => HolderBeat::Live(None),
+        _ => facts.holder,
+    };
+    let arrived = match holder {
         HolderBeat::Gone => arrived,
         HolderBeat::Live(_) => arrived + facts.interval,
     };
-    unanswered(arrived, facts.holder, facts.interval, now_ms / 1000)
+    unanswered(arrived, holder, facts.interval, now_ms / 1000)
 }
 
 struct Close {
@@ -356,6 +459,10 @@ struct Records {
     closed: HashMap<String, Close>,
     asked: HashSet<String>,
     askers: HashMap<String, String>,
+    /// The nodes the user has a question open on.
+    user_waits: HashSet<String>,
+    /// The user's questions a close can end, each with the nodes it names.
+    user_asks: HashMap<String, Vec<String>>,
     /// Landed pushes: branch, sha, pusher, stamp.
     pushes: Vec<(String, String, Option<String>, i64)>,
     /// Receipts by park: wake stamps, and the question a raise opened.
@@ -375,6 +482,8 @@ impl Records {
             closed: HashMap::new(),
             asked: HashSet::new(),
             askers: HashMap::new(),
+            user_waits: HashSet::new(),
+            user_asks: HashMap::new(),
             pushes: Vec::new(),
             wakes: HashMap::new(),
             raises: HashMap::new(),
@@ -383,12 +492,18 @@ impl Records {
             beats: RefCell::default(),
         };
         let index = crate::provider_cap::questions_path(home);
+        // A question can wait on the user for months, so the open ones have no
+        // age bound. The snapshot keeps them and reads only the new rows.
+        let journals = std::slice::from_ref(&index);
+        for ask in users_questions(&crate::needs::open_questions_raw(journals)) {
+            records.user_waits.extend(ask.nodes());
+        }
         let questions = rows(
             &index,
             &since(&["operator_question", CLOSED_EVENT], now_ms - WINDOW_MS),
         )?;
-        for (_, ts_ms, row) in questions {
-            let Some(id) = row.data.question_id else {
+        for (_, ts_ms, mut row) in questions {
+            let Some(id) = row.data.question_id.take() else {
                 continue;
             };
             match row.kind.as_str() {
@@ -402,11 +517,33 @@ impl Records {
                 }
                 "operator_question" => {
                     records.asked.insert(id.clone());
+                    // A row that climbs is written again, so the newest one
+                    // says whose the question is.
+                    if row.data.is_for_the_user() {
+                        records.user_asks.insert(id.clone(), row.data.nodes());
+                    } else {
+                        records.user_asks.remove(&id);
+                    }
                     if let Some(asker) = row.data.session_id {
                         records.askers.insert(id, asker);
                     }
                 }
                 _ => {}
+            }
+        }
+        // A question older than the window can close after a park began. Its
+        // lead gets the same two beats, so the snapshot names its nodes.
+        let late: HashSet<String> = records
+            .closed
+            .iter()
+            .filter(|(id, close)| close.at_ms > oldest && !records.asked.contains(*id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if !late.is_empty() {
+            for ask in users_questions(&crate::needs::question_journals_raw(journals)) {
+                if let Some(id) = ask.question_id.as_ref().filter(|id| late.contains(*id)) {
+                    records.user_asks.insert(id.clone(), ask.nodes());
+                }
             }
         }
         let types = [WAKE_EVENT, crate::gate::ci_cadence::PUSH_EVENT];
@@ -479,6 +616,19 @@ impl Records {
         })
     }
 
+    fn user_ask(&self, node: &str) -> UserAsk {
+        if self.user_waits.contains(node) {
+            return UserAsk::Open;
+        }
+        self.user_asks
+            .iter()
+            .filter(|(_, nodes)| nodes.iter().any(|held| held == node))
+            .filter_map(|(id, _)| self.closed.get(id))
+            .map(|close| close.at_ms)
+            .max()
+            .map_or(UserAsk::Never, UserAsk::Closed)
+    }
+
     /// Whether a question was opened about this park.
     fn raised(&self, park: &Park) -> bool {
         self.raises
@@ -513,7 +663,7 @@ impl Records {
             !branch.is_empty()
                 && *branch == park.branch
                 && *at > park.ts_ms
-                && pusher.as_deref() != Some(park.session_id.as_str())
+                && !pusher.as_deref().is_some_and(|id| park.is(id))
         });
         if let Some((_, sha, _, at)) = pushed {
             return Some(Over {
@@ -574,9 +724,11 @@ impl Records {
         };
         Facts {
             over: self.over(home, park),
-            host: self
-                .hosts
-                .get(&park.session_id)
+            // A session that has not reported since it resumed reported last
+            // under an earlier id.
+            host: std::iter::once(&park.session_id)
+                .chain(park.former.iter().rev())
+                .find_map(|id| self.hosts.get(id))
                 .cloned()
                 .unwrap_or_default(),
             wakes: self.wakes.get(&park.event_id).cloned().unwrap_or_default(),
@@ -584,7 +736,8 @@ impl Records {
             told: self.raises.contains_key(&park.event_id),
             holder,
             interval: crate::lead_verdict_inputs::checkin_interval_secs(Path::new(&park.cwd)),
-            asked_by_itself: self.askers.get(&park.on) == Some(&park.session_id),
+            asked_by_itself: self.askers.get(&park.on).is_some_and(|id| park.is(id)),
+            user: self.user_ask(&park.node),
         }
     }
 }
@@ -628,7 +781,7 @@ fn seat(registry: &crate::state::Registry, park: &Park, now_ms: i64) -> Seat {
             return kept;
         }
     };
-    if claim.session_id.as_deref() != Some(park.session_id.as_str()) {
+    if !claim.session_id.as_deref().is_some_and(|id| park.is(id)) {
         return Seat::Gone;
     }
     if kept == Seat::Kept
@@ -693,6 +846,9 @@ fn run_pass_with(
             settle(&park.event_id);
             continue;
         }
+        if park.on == "lead" && matches!(next, Step::Tell | Step::Raise) && user_holds(home, park) {
+            continue;
+        }
         let sent = match next {
             Step::Hold => continue,
             Step::NoRow => raise_no_row(park, &mut *runner),
@@ -720,6 +876,21 @@ fn run_pass_with(
         }
     }
     first_error.map_or(Ok(()), Err)
+}
+
+/// Whether a hold that only the user releases stops this park's node or PR. A
+/// hold whose setter no record names is not one, so its lead still hears.
+fn user_holds(home: &AgentsHome, park: &Park) -> bool {
+    use crate::pr_admission::{live_hold, HoldSetter};
+    let graph = crate::graph_get::default_graph_path();
+    let repo = park.repo.as_deref();
+    let on_pr = |pr| {
+        crate::merge_freeze::holds_pr(home, pr, repo)
+            || repo
+                .and_then(|slug| live_hold(Path::new(&park.cwd), slug, pr))
+                .is_some_and(|hold| hold.setter == HoldSetter::User)
+    };
+    crate::question_intake::holds_set_by_user(&park.node, &graph) || park.pr.is_some_and(on_pr)
 }
 
 /// Close each card about a hold of the user's that is over. The user can lift
@@ -824,8 +995,14 @@ fn wake(
     }
 }
 
-fn hours_parked(park: &Park) -> i64 {
-    (crate::watch_expiry::millis_now() - park.ts_ms) / 3_600_000
+/// How long a park has lasted, in minutes until two hours have passed.
+fn parked_for(park: &Park) -> String {
+    let minutes = (crate::watch_expiry::millis_now() - park.ts_ms) / 60_000;
+    if minutes < 120 {
+        format!("{minutes} min")
+    } else {
+        format!("{} h", minutes / 60)
+    }
 }
 
 /// Say a park to the live lead it waits on. The lead knows its own order, so
@@ -833,11 +1010,11 @@ fn hours_parked(park: &Park) -> i64 {
 fn tell_lead(park: &Park, runner: crate::burn_watch::Runner<'_>) -> Result<Receipt, SweepError> {
     let lead = park.lead_session.as_deref().unwrap_or("");
     let text = format!(
-        "The worker on {} ({}) waits on your order. It is parked for {} h, and two of your \
+        "The worker on {} ({}) waits on your order. It is parked for {}, and two of your \
          beats passed with no word to it. Mail it its next order, or stop it.",
         park.node,
         park.session_id,
-        hours_parked(park)
+        parked_for(park)
     );
     let (delivered, via) =
         crate::burn_watch::wake_with_text(lead, false, &text, crate::burn_watch::SENDER, runner);
@@ -856,39 +1033,49 @@ fn raise_missed_beats(
     park: &Park,
     runner: crate::burn_watch::Runner<'_>,
 ) -> Result<Receipt, SweepError> {
-    let freeze = park.on == "freeze";
-    let (on, key) = if freeze {
-        // One freeze stops many workers and outlives their parks, so its card
-        // is keyed on the freeze and its answer settles every park.
-        let lift = park
-            .pr
-            .and_then(|pr| crate::merge_freeze::lift_name(home, pr, park.repo.as_deref()))
-            .ok_or_else(|| SweepError::Read("no record names the merge freeze".into()))?;
-        ("a merge freeze", format!("freeze-{lift}"))
-    } else {
-        (
-            "an order from its lead",
-            format!("park-{}", short(&park.event_id)),
+    let waited = parked_for(park);
+    if park.on != "freeze" {
+        return crate::question_ladder::raise_blocker(
+            Path::new(&park.cwd),
+            &crate::question_ladder::Blocker {
+                node: Some(&park.node),
+                key: &format!("park-{}", short(&park.event_id)),
+                what: &format!(
+                    "The worker on {} is parked on an order from its lead.",
+                    park.node
+                ),
+                because: &format!("It has waited {waited}, and no lead that is live gave it word."),
+                unblock: &format!("Give the worker on {} its next order", park.node),
+                tried: "The daemon read the lead's beats and the worker's turns.",
+                why: "A parked worker gets its answer from a lead that is there",
+                user_hold: None,
+            },
+            runner,
         )
-    };
-    if freeze && crate::question_ladder::blocker_answered(None, &key) {
+        .map(Receipt::Raised)
+        .map_err(SweepError::from);
+    }
+    // One freeze stops many workers and outlives their parks, so its card is
+    // keyed on the freeze and its answer settles every park.
+    let lift = park
+        .pr
+        .and_then(|pr| crate::merge_freeze::lift_name(home, pr, park.repo.as_deref()))
+        .ok_or_else(|| SweepError::Read("no record names the merge freeze".into()))?;
+    let key = format!("freeze-{lift}");
+    if crate::question_ladder::blocker_answered(None, &key) {
         return Ok(Receipt::Settled("answered"));
     }
-    let hours = hours_parked(park);
     crate::question_ladder::raise_blocker(
         Path::new(&park.cwd),
         &crate::question_ladder::Blocker {
-            node: &park.node,
+            node: Some(&park.node),
             key: &key,
-            what: &format!("The worker on {} is parked on {on}.", park.node),
-            because: &format!("It has waited {hours} h, and no lead that is live gave it word."),
-            unblock: &format!(
-                "Lift {on} on {}, or give the worker its next order",
-                park.node
-            ),
-            tried: "The daemon read the freeze, the lead's beats and the worker's turns.",
-            why: "A parked worker gets its answer from a lead that is there",
-            user_hold: freeze.then_some("the merge freeze"),
+            what: &format!("The worker on {} is parked on a merge freeze.", park.node),
+            because: &format!("It has waited {waited}, and the freeze still stands."),
+            unblock: "Lift the merge freeze, or keep it",
+            tried: "The daemon read the freeze record and the worker's turns.",
+            why: "A freeze stops this work until the user lifts it",
+            user_hold: Some("the merge freeze"),
         },
         runner,
     )
@@ -901,7 +1088,7 @@ fn raise_no_row(park: &Park, runner: crate::burn_watch::Runner<'_>) -> Result<Re
     crate::question_ladder::raise_blocker(
         Path::new(&park.cwd),
         &crate::question_ladder::Blocker {
-            node: &park.node,
+            node: Some(&park.node),
             key: &format!("no-row-{}", short(&park.event_id)),
             what: &format!(
                 "Session {} is parked on {} and has no registry row.",
@@ -933,7 +1120,7 @@ pub(crate) fn raise_no_turn(
     crate::question_ladder::raise_blocker(
         cwd,
         &crate::question_ladder::Blocker {
-            node,
+            node: Some(node),
             key: &format!("no-turn-{}", short(session_id)),
             what: &format!("Session {session_id} on {node} does not start a turn."),
             because: "Three wakes landed five minutes apart and no turn followed.",

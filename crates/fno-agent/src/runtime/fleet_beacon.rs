@@ -157,10 +157,15 @@ CREATE TABLE IF NOT EXISTS fleet_sessions_read (
     machine_id TEXT PRIMARY KEY,
     read_at INTEGER NOT NULL,
     beat_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS fleet_login (
+    machine_id TEXT PRIMARY KEY,
+    login TEXT NOT NULL,
+    beat_at INTEGER NOT NULL
 );";
 
 /// Every table whose rows attach to the machine row by an equal `beat_at`.
-const SIDE_TABLES: [&str; 7] = [
+const SIDE_TABLES: [&str; 8] = [
     "fleet_seat",
     "fleet_turn",
     "fleet_mark",
@@ -168,6 +173,7 @@ const SIDE_TABLES: [&str; 7] = [
     "fleet_route",
     "fleet_machine_facts",
     "fleet_sessions_read",
+    "fleet_login",
 ];
 
 const MACHINE_COLUMNS: &str = "machine_id, host, owner, role, beat_at, cpu, mem_used, \
@@ -185,6 +191,7 @@ const CARD_COLUMNS: &str = "machine_id, name, badge, seen, pr, build, \
 const ROUTE_COLUMNS: &str = "machine_id, name, route, beat_at";
 const FACTS_COLUMNS: &str = "machine_id, display_name, lanes, beat_at";
 const READ_COLUMNS: &str = "machine_id, read_at, beat_at";
+const LOGIN_COLUMNS: &str = "machine_id, login, beat_at";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Machine {
@@ -209,6 +216,10 @@ pub struct Machine {
     /// When the last full beat read the sessions, from `fleet_sessions_read`.
     /// Null for a daemon older than that table.
     pub sessions_read_at: Option<i64>,
+    /// The account the daemon runs as, from `fleet_login`: the name ssh
+    /// connects with. `owner` is a person and can differ. Null for a daemon
+    /// older than that table.
+    pub login: Option<String>,
 }
 
 /// One provider lane as the spawn gate counts it. `count` is null when the
@@ -409,6 +420,7 @@ pub fn local_machine(home: &AgentsHome, now: i64) -> Machine {
         display_name: config_text("name"),
         lanes: Vec::new(),
         sessions_read_at: None,
+        login: crate::identity::os_login(),
     }
 }
 
@@ -708,6 +720,10 @@ pub fn publish(remote: &Remote, machine: &Machine, sessions: &[Session]) -> Resu
             vec![id.clone()],
         ),
         (
+            "DELETE FROM fleet_login WHERE machine_id = ?1".to_string(),
+            vec![id.clone()],
+        ),
+        (
             format!(
                 "INSERT OR REPLACE INTO fleet_machine_facts ({FACTS_COLUMNS}) \
                  VALUES (?1, ?2, ?3, ?4)"
@@ -720,6 +736,16 @@ pub fn publish(remote: &Remote, machine: &Machine, sessions: &[Session]) -> Resu
             ],
         ),
     ];
+    if let Some(login) = &machine.login {
+        steps.push((
+            format!("INSERT INTO fleet_login ({LOGIN_COLUMNS}) VALUES (?1, ?2, ?3)"),
+            vec![
+                id.clone(),
+                SqlValue::Text(login.clone()),
+                SqlValue::Integer(machine.beat_at),
+            ],
+        ));
+    }
     for s in sessions {
         if s.has_mark() {
             steps.push((
@@ -867,6 +893,27 @@ pub struct Fleet {
     pub seat_error: Option<String>,
 }
 
+/// The login the map holds for one host. The newest row with that name
+/// answers, null or not, so an old row never lends its login to a new daemon.
+pub fn login_of(remote: &Remote, host: &str) -> Option<String> {
+    use fno_mail::address::normalize_host;
+    let host = normalize_host(host);
+    let reply = remote
+        .execute(
+            "SELECT m.host, l.login FROM fleet_machine m LEFT JOIN fleet_login l \
+             ON l.machine_id = m.machine_id AND l.beat_at = m.beat_at \
+             ORDER BY m.beat_at DESC",
+            &[],
+        )
+        .ok()?;
+    let row = reply.rows.iter().find(|r| {
+        r.first()
+            .and_then(text)
+            .is_some_and(|name| normalize_host(&name) == host)
+    })?;
+    row.get(1).and_then(text)
+}
+
 /// Every machine row and every session row on the primary, each session
 /// with its `fleet_seat` row when one exists. A seat whose session row is
 /// gone, or whose beat is not its machine's newest, is dropped. A seat read
@@ -978,6 +1025,18 @@ pub fn read(remote: &Remote) -> Result<Fleet, String> {
                 let at = current(&fleet.machines, &r.first().and_then(text), beat);
                 if let Some(m) = at.and_then(|i| fleet.machines.get_mut(i)) {
                     m.sessions_read_at = r.get(1).and_then(SqlValue::integer);
+                }
+            }
+        }
+        Err(error) => errors.push(error),
+    }
+    match remote.execute(&format!("SELECT {LOGIN_COLUMNS} FROM fleet_login"), &[]) {
+        Ok(reply) => {
+            for r in &reply.rows {
+                let beat = r.get(2).and_then(SqlValue::integer);
+                let at = current(&fleet.machines, &r.first().and_then(text), beat);
+                if let Some(m) = at.and_then(|i| fleet.machines.get_mut(i)) {
+                    m.login = r.get(1).and_then(text);
                 }
             }
         }

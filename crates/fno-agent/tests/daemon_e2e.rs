@@ -7,7 +7,7 @@
 
 // Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
 #![allow(clippy::disallowed_methods)]
-use fno_agent::client::{call, ensure_daemon, ClientError};
+use fno_agent::client::{blocking_ask, call, ensure_daemon, ClientError};
 use fno_agent::paths::AgentsHome;
 use fno_agent::protocol::{ErrorCode, Request};
 use fno_agent::state;
@@ -410,8 +410,33 @@ async fn client_declines_to_spawn_while_the_singleton_lock_is_held() {
         !marker.exists(),
         "a held lock must stop the client forking a competitor for it"
     );
-
     drop(lock);
+
+    // The same when the system closes the main socket to the client, as a
+    // sandbox does. The daemon's second socket answers its short list then,
+    // and the client is told when nobody answers there either.
+    let status = Request::new(1, "agent.status", json!({}));
+    let daemon = start_daemon(&home);
+    let closed = std::fs::Permissions::from_mode(0o000);
+    std::fs::set_permissions(home.supervisor_sock(), closed).expect("close the main socket");
+    let answer = call(&home, &fake, &status).await.expect("status answers");
+    assert!(answer.result().is_some(), "{answer:?}");
+    let handles = json!({"handles": []});
+    let truth = blocking_ask(&home, "agent.truth", handles, Duration::from_secs(10));
+    assert!(truth.expect("truth answers").result().is_some());
+    let spawn = Request::new(2, "agent.spawn", json!({"name": "one"}));
+    let answer = call(&home, &fake, &spawn).await.expect("spawn is answered");
+    let code = answer.error().map(|e| e.code);
+    assert_eq!(code, Some(ErrorCode::InvalidStatus), "{answer:?}");
+    drop(daemon);
+    match call(&home, &fake, &status).await {
+        Err(ClientError::Io(e)) => assert!(e.to_string().contains("does not answer"), "{e}"),
+        other => panic!("nobody listens, got {other:?}"),
+    }
+    assert!(
+        !marker.exists(),
+        "a closed socket is no reason to start one"
+    );
     std::fs::remove_dir_all(home.root()).ok();
 }
 
@@ -441,6 +466,55 @@ async fn status_client_exits_13_when_daemon_down() {
         !home.supervisor_sock().exists(),
         "status must not start a daemon when one is down"
     );
+    std::fs::remove_dir_all(home.root()).ok();
+}
+
+/// Nobody reads the output of an unattended restart. A second one must leave a
+/// running one alone, and a failed one must show in `status`.
+#[test]
+fn an_unattended_restart_runs_alone_and_leaves_its_failure_in_status() {
+    let home = short_home();
+    home.ensure_root().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(CLIENT_BIN)
+            .args(args)
+            .envs(fno_agent::test_run::self_owner_env())
+            .env("FNO_AGENT_HOME", home.root())
+            .env("HOME", home.root())
+            .output()
+            .expect("client runs")
+    };
+    let hold = |path: PathBuf| {
+        let file = std::fs::File::create(path).expect("open the lock");
+        file.try_lock().expect("test takes the lock");
+        file
+    };
+    // A held daemon lock with no socket: down to every reader, and no start
+    // can succeed.
+    let _daemon = hold(home.supervisor_lock());
+
+    let running = hold(home.restart_lock());
+    let second = run(&["restart", "--if-down"]);
+    let err = String::from_utf8_lossy(&second.stderr);
+    assert_eq!(second.status.code(), Some(0), "{err}");
+    assert!(
+        !home.restart_note().exists(),
+        "it must not have begun: {err}"
+    );
+    drop(running);
+
+    let failed = run(&["restart", "--if-down"]);
+    assert_ne!(failed.status.code(), Some(0));
+    let status = run(&["status"]);
+    let err = String::from_utf8_lossy(&status.stderr);
+    assert!(err.contains("the daemon restart that began at"), "{err}");
+    assert!(err.contains("run `fno agent restart`"), "{err}");
+
+    let _running = hold(home.restart_lock());
+    let status = run(&["status"]);
+    let err = String::from_utf8_lossy(&status.stderr);
+    assert!(err.contains("the daemon restart that began at"), "{err}");
+    assert!(!err.contains("run `fno agent restart`"), "{err}");
     std::fs::remove_dir_all(home.root()).ok();
 }
 

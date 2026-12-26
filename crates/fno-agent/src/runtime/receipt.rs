@@ -106,6 +106,12 @@ pub struct ReapReceipt {
     /// name alone cannot separate them. Empty on pre-stamp receipts.
     #[serde(default)]
     pub removal_trigger: String,
+    /// Which `gc::idle_window` basis fired this `Retire` verdict
+    /// (`gc::retire_rule`), e.g. `"grace (tail done): idle 1140s past
+    /// 900s"`. `None` for a receipt a door other than `gc_sweep` wrote, and
+    /// for any receipt written before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retire_rule: Option<String>,
     /// Receipt schema version. v1 receipts predate the field and read as
     /// `None` (migration reads old receipts without inventing fields); every
     /// new write stamps `Some(2)`.
@@ -437,6 +443,9 @@ pub fn build_reap_receipt(
         ledger: ledger.cloned(),
         removed_by: writer.surface(),
         removal_trigger: writer.trigger().to_string(),
+        // Set by the caller (gc_sweep::stage_session_retirement) once the
+        // row's gc_decide verdict is known; this builder runs before that.
+        retire_rule: None,
         schema_version: Some(2),
         identity: Some(Value::Object(identity)),
         native_locator: Some(serde_json::json!({ "transcripts": transcripts })),

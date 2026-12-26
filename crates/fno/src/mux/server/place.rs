@@ -120,6 +120,103 @@ impl Core {
         }
     }
 
+    pub(super) fn placement_pane_count(
+        &self,
+        dest: Option<u64>,
+        placement: &PanePlacement,
+    ) -> usize {
+        if matches!(placement.tab, Some(TabSel::New))
+            || (placement.split.is_none() && placement.at.is_none() && placement.tab.is_none())
+        {
+            return 0;
+        }
+        let Some(sid) = dest else {
+            return 0;
+        };
+        let Some(squad) = self.session.squad(sid) else {
+            return 0;
+        };
+        let tab_index = if let Some(anchor) = placement.at {
+            self.session
+                .find_pane(anchor)
+                .and_then(|(found_sid, ti)| (found_sid == sid).then_some(ti))
+        } else if let Some(selector) = placement.tab.as_ref() {
+            self.resolve_tab_index(sid, selector).ok()
+        } else if squad.tabs.is_empty() {
+            None
+        } else {
+            Some(squad.active_tab.min(squad.tabs.len() - 1))
+        };
+        tab_index
+            .and_then(|index| squad.tabs.get(index))
+            .map(|tab| tree::leaves(&tab.root).len())
+            .unwrap_or(0)
+    }
+
+    /// Move `with` into the seat of `pane` and end `pane`. The tab, the split,
+    /// the focus, the zoom and a portal there stay, and `with` becomes the
+    /// worker that `pane` was. The seat of a detached pane is its record.
+    pub(super) fn replace_pane(
+        &mut self,
+        pane: u64,
+        expected_child_pid: u32,
+        with: u64,
+        reply: ControlReply,
+    ) -> Flow {
+        let live = |entry: &PaneEntry| entry.pty.is_child_alive();
+        let answer = if let Some(refusal) = self.wrong_child(pane, Some(expected_child_pid)) {
+            refusal
+        } else if pane == with || !self.panes.get(&with).is_some_and(live) {
+            dead_pane(with)
+        } else {
+            self.take_seat(pane, with);
+            ServerMsg::Ok
+        };
+        reply.send(answer).ok();
+        Flow::Continue
+    }
+
+    fn take_seat(&mut self, pane: u64, with: u64) {
+        self.detach_pane_keep_pty(with);
+        let mut sid = 0;
+        if let Some(detached) = self.detached_panes.get(&pane).cloned() {
+            sid = detached.squad;
+            self.bind_worker_pane(&detached, with);
+            self.detached_panes.insert(with, detached);
+        }
+        let worker = self.worker_member_context(pane);
+        if let Some((squad, ti)) = self.session.find_pane(pane) {
+            sid = squad;
+            if let Some(tab) = self
+                .session
+                .squad_mut(sid)
+                .and_then(|squad| squad.tabs.get_mut(ti))
+            {
+                tree::replace_leaf(tab, pane, with);
+            }
+        }
+        for zoomed in self.recall.zoomed.values_mut().filter(|p| **p == pane) {
+            *zoomed = with;
+        }
+        for portal in self.portals.values_mut().filter(|p| p.seat == pane) {
+            portal.seat = with;
+        }
+        if self.claim_eligible.contains(&pane) {
+            self.claim_eligible.insert(with);
+        }
+        self.emit_pane_closed(
+            pane,
+            sid,
+            "viewer_died",
+            &format!("replaced by pane {with}"),
+        );
+        self.reap_pane(pane);
+        if let Some(worker) = worker {
+            self.record_worker_member(sid, &worker.name, with, &worker.cwd, None);
+        }
+        self.push_layout(true);
+    }
+
     /// A new tab of workspace `sid` whose one cell is `pid`.
     fn tab_born_with(&mut self, sid: u64, pid: u64) -> TabId {
         let id = self.session.mint_tab_id();
