@@ -466,7 +466,7 @@ pub const STEPS: &[Step] = &[
         layer: Layer::Global,
         kind: Kind::Report,
         question: "Check the optional machine tools?",
-        effect: "names `brew install macmon` when the resource meter's sampler is absent",
+        effect: "on macOS, names `brew install macmon` when the resource meter's sampler is absent; macmon has no Linux build",
     },
     Step {
         id: "permission-rules",
@@ -924,44 +924,75 @@ enum PrereqProbe {
 /// One prereq result folded into the report: a pass rides `skipped`, a
 /// failure lands as a coded row plus its needs_human line, so the report's
 /// next action names the one command that fixes it.
-fn fold_prereq(rep: &mut Report, label: &str, probe: PrereqProbe, code: &'static str, fix: &str) {
+fn fold_prereq(
+    rep: &mut Report,
+    label: &str,
+    probe: PrereqProbe,
+    code: &'static str,
+    fix: &'static str,
+) {
     match probe {
         PrereqProbe::Pass(detail) => rep.skipped.push(format!("{label}: {detail}")),
         PrereqProbe::Fail(detail) => {
             let message = format!("{label}: {detail} - fix: {fix}");
-            rep.rows.push(row("needs_human", code, message.clone()));
+            // The Row's own `fix` field carries THIS call's fix text, not
+            // CODES' static fallback: `skills_channel_missing`'s fix is
+            // platform-dependent (pkg_install_hint), and next_action
+            // (line ~304) reads Row.fix, so a stale CODES entry would
+            // still hand a Linux machine the brew command this row's own
+            // message just corrected.
+            rep.rows.push(Row {
+                list: "needs_human",
+                code,
+                message: message.clone(),
+                fix,
+            });
             rep.needs_human.push(message);
         }
+    }
+}
+
+/// The mac fix text, or its Linux equivalent: neither assumes Homebrew is
+/// there on Linux, so a release install on Linux never names a brew step.
+fn pkg_install_hint(mac: &'static str, linux: &'static str) -> &'static str {
+    if crate::setup_services::macos() {
+        mac
+    } else {
+        linux
     }
 }
 
 /// The prereq probes the gh-auth step does not carry: cargo's bin dir on
 /// PATH, uv, and the npx skills channel. Each failure lands as a coded row
 /// whose fix is the one command that resolves it; a pass rides `skipped`.
-fn step_prereqs(rep: &mut Report) {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let cargo = if cargo_bin_on_path(&path) {
-        PrereqProbe::Pass("~/.cargo/bin is on PATH".to_string())
-    } else {
-        PrereqProbe::Fail("~/.cargo/bin is off PATH".to_string())
-    };
-    fold_prereq(
-        rep,
-        "cargo-bin",
-        cargo,
-        "cargo_bin_off_path",
-        "add `export PATH=\"$HOME/.cargo/bin:$PATH\"` to your rc",
-    );
-    fold_prereq(
-        rep,
-        "uv",
-        match crate::setup_detect::bounded_output(&["uv", "--version"]) {
-            Ok(v) => PrereqProbe::Pass(format!("uv is present ({})", v.trim())),
-            Err(detail) => PrereqProbe::Fail(detail),
-        },
-        "uv_missing",
-        "curl -LsSf https://astral.sh/uv/install.sh | sh",
-    );
+/// cargo and uv serve only a from-source build, so a release install
+/// (`in_source` false) is never told it needs either.
+fn step_prereqs(rep: &mut Report, in_source: bool) {
+    if in_source {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let cargo = if cargo_bin_on_path(&path) {
+            PrereqProbe::Pass("~/.cargo/bin is on PATH".to_string())
+        } else {
+            PrereqProbe::Fail("~/.cargo/bin is off PATH".to_string())
+        };
+        fold_prereq(
+            rep,
+            "cargo-bin",
+            cargo,
+            "cargo_bin_off_path",
+            "add `export PATH=\"$HOME/.cargo/bin:$PATH\"` to your rc",
+        );
+        fold_prereq(
+            rep,
+            "uv",
+            match crate::setup_detect::bounded_output(&["uv", "--version"]) {
+                Ok(v) => PrereqProbe::Pass(format!("uv is present ({})", v.trim())),
+                Err(detail) => PrereqProbe::Fail(detail),
+            },
+            "uv_missing",
+            "curl -LsSf https://astral.sh/uv/install.sh | sh",
+        );
+    }
     fold_prereq(
         rep,
         "npx-skills",
@@ -973,7 +1004,10 @@ fn step_prereqs(rep: &mut Report) {
             Err(detail) => PrereqProbe::Fail(detail),
         },
         "skills_channel_missing",
-        "brew install node, then `npx skills add fnodotdev/fno --skill tdd`",
+        pkg_install_hint(
+            "brew install node, then `npx skills add fnodotdev/fno --skill tdd`",
+            "install Node.js (your package manager or https://nodejs.org), then `npx skills add fnodotdev/fno --skill tdd`",
+        ),
     );
 }
 
@@ -1611,23 +1645,47 @@ fn service_key_set(exe: &Path, step: &str, key: &str, value: &str, rep: &mut Rep
     }
 }
 
-/// The non-macOS shape for a launchd step: a needs_human row carrying the
-/// command, so the person runs it where launchd exists.
-fn service_platform(step: &str, command: &str, rep: &mut Report) {
+/// The Approve steps whose action is a launchd install. The proposal loop
+/// (`run`) skips every one of these off macOS unless `--only` named it;
+/// `service_platform` is this same list's runtime twin for that explicit
+/// ask. The wizard's own services screen (`wizard.rs::screen_services`)
+/// covers the first three with its own macOS check; this list exists
+/// because `run`'s proposal loop and the wizard screen are two different
+/// callers, each needing the platform read at its own call site.
+const LAUNCHD_STEP_IDS: [&str; 5] = [
+    "pr-watcher",
+    "auto-heal",
+    "groom-agent",
+    "web-bridge-agent",
+    "daemon-agent",
+];
+
+/// The non-macOS shape for a launchd step reached via an explicit `--only
+/// <step>`: a needs_human row carries the command to run elsewhere. The
+/// proposal loop above keeps a step off this path entirely on Linux (it
+/// skips proposing), and the wizard's apply pass only ever confirms a row
+/// the wizard itself proposed - so `explicit` is true exactly when `--only`
+/// named the step, and false on every other path these functions can be
+/// reached from.
+fn service_platform(step: &str, command: &str, rep: &mut Report, explicit: bool) {
     let message = format!("{step}: launchd services are macOS-only; run `{command}` there");
-    rep.rows
-        .push(row("needs_human", "service_platform", message.clone()));
-    rep.needs_human.push(message);
+    if explicit {
+        rep.rows
+            .push(row("needs_human", "service_platform", message.clone()));
+        rep.needs_human.push(message);
+    } else {
+        rep.skipped.push(message);
+    }
 }
 
 /// The pr-watcher: install and load the launchd agent, then write its
 /// enable key. An already-loaded agent restarts nothing but still writes
 /// the key, so `--only pr-watcher` leaves `pr_watch.enabled = true` on
 /// disk whether or not the install ran this time.
-fn step_pr_watcher(exe: &Path, rep: &mut Report, loaded: &mut Vec<String>) {
+fn step_pr_watcher(exe: &Path, rep: &mut Report, loaded: &mut Vec<String>, explicit: bool) {
     const COMMAND: &str = "fno-agent pr-watch install --ensure";
     if !crate::setup_services::macos() {
-        service_platform("pr-watcher", COMMAND, rep);
+        service_platform("pr-watcher", COMMAND, rep, explicit);
         return;
     }
     if crate::setup_services::is_loaded(&crate::setup_services::pr_watcher_label()) {
@@ -1667,12 +1725,13 @@ fn step_pr_watcher(exe: &Path, rep: &mut Report, loaded: &mut Vec<String>) {
 /// dependency, the key is the consent. With no agent the key stays
 /// unwritten - enabling heal where nothing watches would describe a state
 /// nothing maintains.
-fn step_auto_heal(exe: &Path, rep: &mut Report) {
+fn step_auto_heal(exe: &Path, rep: &mut Report, explicit: bool) {
     if !crate::setup_services::macos() {
         service_platform(
             "auto-heal",
             "fno-agent pr-watch install --ensure, then rerun with --only auto-heal",
             rep,
+            explicit,
         );
         return;
     }
@@ -1688,9 +1747,14 @@ fn step_auto_heal(exe: &Path, rep: &mut Report) {
 
 /// The groom agent: one launchd install, no config key behind it. A
 /// loaded agent skips for the same reason the pr-watcher's does.
-fn step_groom_agent(exe: &Path, rep: &mut Report, loaded: &mut Vec<String>) {
+fn step_groom_agent(exe: &Path, rep: &mut Report, loaded: &mut Vec<String>, explicit: bool) {
     if !crate::setup_services::macos() {
-        service_platform("groom-agent", "fno backlog groom --install-agent", rep);
+        service_platform(
+            "groom-agent",
+            "fno backlog groom --install-agent",
+            rep,
+            explicit,
+        );
         return;
     }
     if crate::setup_services::is_loaded(&crate::setup_services::groom_label()) {
@@ -1721,9 +1785,14 @@ fn step_groom_agent(exe: &Path, rep: &mut Report, loaded: &mut Vec<String>) {
 /// --attention-api` up across reboots, so the /fno page and the phone answer
 /// buttons come back after a machine restart. A loaded agent skips, the
 /// pr-watcher's reason.
-fn step_web_bridge_agent(exe: &Path, rep: &mut Report, loaded: &mut Vec<String>) {
+fn step_web_bridge_agent(exe: &Path, rep: &mut Report, loaded: &mut Vec<String>, explicit: bool) {
     if !crate::setup_services::macos() {
-        service_platform("web-bridge-agent", "fno mux web install-agent", rep);
+        service_platform(
+            "web-bridge-agent",
+            "fno mux web install-agent",
+            rep,
+            explicit,
+        );
         return;
     }
     if crate::setup_services::is_loaded(&crate::setup_services::web_bridge_label()) {
@@ -1757,12 +1826,13 @@ fn step_web_bridge_agent(exe: &Path, rep: &mut Report, loaded: &mut Vec<String>)
 /// skips, the pr-watcher's reason. Unlike the command-backed service steps
 /// this one installs in-process: the installer lives in this crate and
 /// there is no CLI command for it (the menu caps hold).
-fn step_daemon_agent(rep: &mut Report, loaded: &mut Vec<String>) {
+fn step_daemon_agent(rep: &mut Report, loaded: &mut Vec<String>, explicit: bool) {
     if !crate::setup_services::macos() {
         service_platform(
             "daemon-agent",
             "fno config setup run --only daemon-agent",
             rep,
+            explicit,
         );
         return;
     }
@@ -1893,6 +1963,13 @@ fn step_review_merge(rep: &mut Report) {
 /// The optional sampler the resource meter reads. Absent is a normal
 /// state, so this only ever reports.
 fn step_machine_tools(rep: &mut Report) {
+    if !crate::setup_services::macos() {
+        rep.skipped.push(
+            "machine-tools: macmon is macOS-only; the resource meter has no Linux sampler yet"
+                .into(),
+        );
+        return;
+    }
     if crate::setup_autowire::on_path("macmon") {
         rep.skipped.push("machine-tools: macmon is on PATH".into());
     } else {
@@ -2565,9 +2642,13 @@ fn prerequisite_lines() -> Vec<String> {
     }
     let gh = &detected["gh"];
     if gh["status"] == "unreadable" {
-        rows.push(
-            "missing: GitHub CLI login - fix: `brew install gh`, then `gh auth login`".into(),
-        );
+        rows.push(format!(
+            "missing: GitHub CLI login - fix: {}, then `gh auth login`",
+            pkg_install_hint(
+                "`brew install gh`",
+                "install the GitHub CLI (your package manager or https://github.com/cli/cli#installation)"
+            )
+        ));
     } else if gh["missing"]
         .as_array()
         .is_some_and(|missing| !missing.is_empty())
@@ -2575,30 +2656,47 @@ fn prerequisite_lines() -> Vec<String> {
         rows.push("missing: GitHub CLI scopes repo, workflow - fix: `gh auth refresh -s repo -s workflow`".into());
     }
     if detected["tools"]["jq"] != true {
-        rows.push("missing: jq - fix: `brew install jq`".into());
+        rows.push(format!(
+            "missing: jq - fix: {}",
+            pkg_install_hint("`brew install jq`", "install jq with your package manager")
+        ));
     }
     match crate::setup_detect::bounded_output(&["git", "--version"]) {
         Ok(version) if git_version_at_least(&version, (2, 31)) => {}
         Ok(version) => rows.push(format!(
-            "outdated: {} (need 2.31 or newer) - fix: `brew install git`",
-            version.trim()
+            "outdated: {} (need 2.31 or newer) - fix: {}",
+            version.trim(),
+            pkg_install_hint("`brew install git`", "update git with your package manager")
         )),
-        Err(_) => rows.push("missing: git - fix: `brew install git`".into()),
+        Err(_) => rows.push(format!(
+            "missing: git - fix: {}",
+            pkg_install_hint(
+                "`brew install git`",
+                "install git with your package manager"
+            )
+        )),
     }
-    if !cargo_bin_on_path(&std::env::var_os("PATH").unwrap_or_default()) {
-        rows.push(
-            "missing: ~/.cargo/bin on PATH - fix: add `export PATH=\"$HOME/.cargo/bin:$PATH\"` to your rc"
-                .into(),
-        );
-    }
-    if crate::setup_detect::bounded_output(&["uv", "--version"]).is_err() {
-        rows.push("missing: uv - fix: `curl -LsSf https://astral.sh/uv/install.sh | sh`".into());
+    if in_source_checkout(Path::new(".")) {
+        if !cargo_bin_on_path(&std::env::var_os("PATH").unwrap_or_default()) {
+            rows.push(
+                "missing: ~/.cargo/bin on PATH - fix: add `export PATH=\"$HOME/.cargo/bin:$PATH\"` to your rc"
+                    .into(),
+            );
+        }
+        if crate::setup_detect::bounded_output(&["uv", "--version"]).is_err() {
+            rows.push(
+                "missing: uv - fix: `curl -LsSf https://astral.sh/uv/install.sh | sh`".into(),
+            );
+        }
     }
     if crate::setup_detect::bounded_output(&["npx", "--version"]).is_err() {
-        rows.push(
-            "missing: Node.js (npx) - fix: `brew install node`, then `npx skills add fnodotdev/fno --skill tdd`"
-                .into(),
-        );
+        rows.push(format!(
+            "missing: Node.js (npx) - fix: {}, then `npx skills add fnodotdev/fno --skill tdd`",
+            pkg_install_hint(
+                "`brew install node`",
+                "install Node.js (your package manager or https://nodejs.org)"
+            )
+        ));
     }
     if crate::digest_overlay::fno_agent_bin_auto().is_none() {
         rows.push("missing: fno-agent - fix: `curl -fsSL fno.sh | sh`".into());
@@ -2948,11 +3046,13 @@ pub(crate) fn apply_wizard_pending(
                     }
                 }
             }
-            "pr-watcher" => step_pr_watcher(exe, &mut rep, &mut loaded),
-            "auto-heal" => step_auto_heal(exe, &mut rep),
-            "groom-agent" => step_groom_agent(exe, &mut rep, &mut loaded),
-            "web-bridge-agent" => step_web_bridge_agent(exe, &mut rep, &mut loaded),
-            "daemon-agent" => step_daemon_agent(&mut rep, &mut loaded),
+            // Wizard-confirmed, never an `--only` invocation: off macOS
+            // these ride `skipped`, never `needs_human` (explicit=false).
+            "pr-watcher" => step_pr_watcher(exe, &mut rep, &mut loaded, false),
+            "auto-heal" => step_auto_heal(exe, &mut rep, false),
+            "groom-agent" => step_groom_agent(exe, &mut rep, &mut loaded, false),
+            "web-bridge-agent" => step_web_bridge_agent(exe, &mut rep, &mut loaded, false),
+            "daemon-agent" => step_daemon_agent(&mut rep, &mut loaded, false),
             "projects" => step_projects(exe, root, &mut rep),
             "messaging" => step_messaging(exe, true, Some(&[p.value.as_str()]), &mut rep),
             "attention-remote" => step_attention_remote(exe, true, &mut rep),
@@ -3251,6 +3351,29 @@ pub fn run(tail: &[OsString]) -> i32 {
             );
             continue;
         }
+        // A launchd step nobody named with --only, off macOS: there is
+        // nothing to propose (service_platform is this same check's
+        // runtime twin, for the explicit-ask path). Skipped, not proposed,
+        // so a Linux wizard run never offers a pick nothing can act on.
+        if step.kind == Kind::Approve
+            && !opts.only.iter().any(|id| id == step.id)
+            && LAUNCHD_STEP_IDS.contains(&step.id)
+            && !crate::setup_services::macos()
+        {
+            rep.skipped
+                .push(format!("{}: launchd services are macOS-only", step.id));
+            append_setup_event(
+                "setup_step",
+                json!({
+                    "run_id": rid.as_str(),
+                    "step": step.id,
+                    "outcome": "skipped",
+                    "duration_ms": step_started.elapsed().as_millis() as u64,
+                    "skip_reason": "launchd is macOS-only",
+                }),
+            );
+            continue;
+        }
         // An approve step never runs bare: --yes leaves it in the report's
         // proposed list with its exact command, and it executes only when
         // --only names its id. It does not block the marker - the step did
@@ -3327,21 +3450,24 @@ pub fn run(tail: &[OsString]) -> i32 {
                 }
             }
             (Layer::Global, "daemon") => step_daemon(&mut rep),
-            (Layer::Global, "daemon-agent") => step_daemon_agent(&mut rep, &mut loaded),
+            // Kind::Approve steps reach this arm only when `--only` named
+            // them (the loop above proposes-and-continues otherwise), so
+            // off macOS these are the person's own explicit ask: true.
+            (Layer::Global, "daemon-agent") => step_daemon_agent(&mut rep, &mut loaded, true),
             (Layer::Global, "web-bridge-agent") => {
-                step_web_bridge_agent(&exe, &mut rep, &mut loaded)
+                step_web_bridge_agent(&exe, &mut rep, &mut loaded, true)
             }
             (Layer::Global, "gh-auth") => step_gh_auth(&mut rep),
-            (Layer::Global, "prereqs") => step_prereqs(&mut rep),
+            (Layer::Global, "prereqs") => step_prereqs(&mut rep, in_source_checkout(&root)),
             (Layer::Global, "concurrency-band") => step_concurrency_band(&exe, &mut rep),
             (Layer::Global, "accounts") => rep
                 .skipped
                 .push("accounts: review with `fno config accounts`; login needs a browser".into()),
             (Layer::Global, "local-inference") => step_local_inference(&exe, &opts, &mut rep),
             (Layer::Global, "guardrails") => step_guardrails(&exe, &mut rep),
-            (Layer::Global, "pr-watcher") => step_pr_watcher(&exe, &mut rep, &mut loaded),
-            (Layer::Global, "auto-heal") => step_auto_heal(&exe, &mut rep),
-            (Layer::Global, "groom-agent") => step_groom_agent(&exe, &mut rep, &mut loaded),
+            (Layer::Global, "pr-watcher") => step_pr_watcher(&exe, &mut rep, &mut loaded, true),
+            (Layer::Global, "auto-heal") => step_auto_heal(&exe, &mut rep, true),
+            (Layer::Global, "groom-agent") => step_groom_agent(&exe, &mut rep, &mut loaded, true),
             (Layer::Global, "projects") => step_projects(&exe, &root, &mut rep),
             (Layer::Global, "render-path") => step_render_path(&exe, &mut rep),
             (Layer::Global, "backlog-prefix") => step_backlog_prefix(&exe, &root, &mut rep),

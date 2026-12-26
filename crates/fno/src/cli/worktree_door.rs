@@ -151,7 +151,7 @@ fn worktree_leaf(tail: &[String]) -> Option<Launch> {
         Some("reapable") => agents_launch("worktree-reapable", &tail[1..]),
         Some("overlap-record") => agents_launch("worktree-overlap-record", &tail[1..]),
         Some("overlaps") => agents_launch("worktree-overlaps", &tail[1..]),
-        Some("status") => Some(Launch::Lifecycle(tail.to_vec())),
+        Some("status") => Some(status_launch(tail.get(1..).unwrap_or_default())),
         Some("cleanup") => Some(Launch::Lifecycle(tail.to_vec())),
         Some("archive") => Some(Launch::Lifecycle(tail.to_vec())),
         _ => Some(Launch::Refuse(
@@ -189,6 +189,23 @@ fn agents_launch(op: &str, rest: &[String]) -> Option<Launch> {
     Some(Launch::Agents(argv))
 }
 
+/// `worktree status`'s own op, native: the lifecycle script's `status)` arm
+/// (scripts/lib/worktree-lifecycle.sh) does nothing but shell straight to
+/// `fno-agent worktree-status --repo "$(pwd)" "$@"`, so this door calls
+/// that native op directly instead of routing through the bash script - a
+/// release install carries no `scripts/lib/worktree-lifecycle.sh` and the
+/// script path answers `status` for free this way, with no plugin root
+/// needed at all.
+fn status_launch(rest: &[String]) -> Launch {
+    let mut argv = vec![
+        "worktree-status".to_string(),
+        "--repo".to_string(),
+        repo_root().to_string_lossy().into_owned(),
+    ];
+    argv.extend(rest.iter().cloned());
+    Launch::Agents(argv)
+}
+
 /// The git root of the cwd, so the lifecycle script's relative paths (the
 /// `.claude/worktrees/<name>` arm) resolve from a subdirectory too.
 fn repo_root() -> PathBuf {
@@ -218,6 +235,34 @@ mod tests {
         match launch {
             Launch::Agents(argv) => {
                 assert_eq!(argv, vec!["reap", "--state-files-only", "--json"])
+            }
+            other => panic!("expected an agents launch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn worktree_status_runs_natively_with_no_plugin_root_needed() {
+        // status never shells to scripts/lib/worktree-lifecycle.sh: a
+        // release install carries no such script, and worktree-status is
+        // already a native fno-agent op (status.rs), so the door calls it
+        // directly and never hits lifecycle_script()'s "no usable plugin
+        // root" refusal.
+        let launch = classify(&args(&[
+            "agents",
+            "workspace",
+            "worktree",
+            "status",
+            "--json",
+        ]))
+        .unwrap();
+        match launch {
+            Launch::Agents(argv) => {
+                let [op, flag, _repo, json_flag] = argv.as_slice() else {
+                    panic!("expected op, --repo, <repo>, --json, got {argv:?}");
+                };
+                assert_eq!(op, "worktree-status");
+                assert_eq!(flag, "--repo");
+                assert_eq!(json_flag, "--json");
             }
             other => panic!("expected an agents launch, got {other:?}"),
         }
