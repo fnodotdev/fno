@@ -24,7 +24,9 @@ use std::path::PathBuf;
 use crate::mail_cli::ack::load_messages;
 use crate::mail_cli::send;
 use crate::mail_cli::send::lanes::{name_lane_send, NameLane, NameLaneArgs};
-use crate::mail_cli::send::resolve::{is_full_session_id, resolve_reachable, ReachResult};
+use crate::mail_cli::send::resolve::{
+    is_full_session_id, registry_has_name, resolve_reachable, ReachResult,
+};
 
 /// Valid `--kind` values.
 const VALID_KINDS: [&str; 4] = ["fyi", "heads-up", "question", "send"];
@@ -725,10 +727,14 @@ fn refuse_unresolvable_bare_handle(target: &str, to_msg: &str) -> Option<i32> {
     // A full session id, or a short session-head prefix, carries no '@' and
     // no ':' either, but it is not a dead end the way an unknown display
     // name is: a closed session can come back and read its own durable
-    // floor by that same id or prefix.
+    // floor by that same id or prefix. Same floor for a name this machine's
+    // registry still carries, however long offline: that name's mailbox is
+    // still a drain any later reader can find, unlike a name nothing here
+    // ever knew.
     if target.contains('@')
         || target.contains(':')
         || crate::session_truth::is_session_id_prefix(target)
+        || registry_has_name(target)
     {
         return None;
     }

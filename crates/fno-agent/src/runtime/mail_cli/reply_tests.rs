@@ -164,15 +164,68 @@ fn full_session_id_reply_keeps_the_durable_floor() {
 /// shape `mail_reply_matches_captured_goldens`'s "name lane durable floor"
 /// case actually sends) must keep its floor too, the same as a full id.
 fn short_session_head_reply_keeps_the_durable_floor() {
+    {
+        let _guard = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let _bus = crate::claims::EnvVarGuard::set(
+            "FNO_BUS_DIR",
+            dir.path().join("bus").to_str().unwrap(),
+        );
+        let code = route_ladder(
+            &reach(None, vec![], vec![]),
+            "9a063cd3",
+            false,
+            None,
+            "ack",
+            None,
+            "m-1",
+            None,
+        );
+        assert_eq!(code, 0, "a short session head keeps its durable floor");
+        assert!(
+            dir.path().join("bus").join("messages.jsonl").exists(),
+            "a short session head must still queue a durable reply"
+        );
+    }
+    registered_name_reply_keeps_the_durable_floor();
+}
+
+/// A bare name no `reach` source matched (every source there matches a
+/// session id, never a registry row's `name` field) is still not an
+/// unknown dead end when this machine's registry carries that name: its
+/// durable floor is a drain a later reader can still find, the shape
+/// `mail_reply_matches_captured_goldens`'s "name lane registry floor" case
+/// sends, so it must queue (exit 0), never refuse.
+fn registered_name_reply_keeps_the_durable_floor() {
     let _guard = crate::claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let _bus =
         crate::claims::EnvVarGuard::set("FNO_BUS_DIR", dir.path().join("bus").to_str().unwrap());
+    let home = dir.path().join("agents-home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("registry.json"),
+        serde_json::json!({
+            "schema_version": crate::state::REGISTRY_SCHEMA_VERSION,
+            "agents": [{
+                "name": "worker-1",
+                "harness": "claude",
+                "cwd": "/tmp/x",
+                "log_path": "/tmp/x/l",
+                "status": "live",
+            }],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let _home = crate::claims::EnvVarGuard::set(crate::paths::HOME_ENV, home.to_str().unwrap());
     let code = route_ladder(
         &reach(None, vec![], vec![]),
-        "9a063cd3",
+        "worker-1",
         false,
         None,
         "ack",
@@ -180,10 +233,10 @@ fn short_session_head_reply_keeps_the_durable_floor() {
         "m-1",
         None,
     );
-    assert_eq!(code, 0, "a short session head keeps its durable floor");
+    assert_eq!(code, 0, "a registered local name keeps its durable floor");
     assert!(
         dir.path().join("bus").join("messages.jsonl").exists(),
-        "a short session head must still queue a durable reply"
+        "a registered local name must still queue a durable reply"
     );
 }
 
