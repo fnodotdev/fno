@@ -181,6 +181,7 @@ fn fresh_detect() -> Detect {
         markers_present: false,
         auto_merge: None,
         band: Some(4),
+        in_repo: true,
         harnesses: vec![
             Found {
                 name: "claude",
@@ -387,12 +388,11 @@ fn interview_answers_map_to_keyed_proposals() {
 #[test]
 fn back_from_claude_auto_mode_skips_every_silent_screen() {
     // Balanced leaves look, budget, and interview silent (their preset
-    // slot never stops to ask), so several shown screens sit on the
-    // trail between the last one that asked and claude-auto-mode. A
-    // single Back there must pop every silent one and land on the
-    // screen that actually asked, not just whichever sits right before
-    // it: the empty services screen used to leave a Back from the next
-    // screen bouncing right back off it.
+    // slot never stops to ask), so several shown screens sit between the
+    // last one that asked and claude-auto-mode. A single Back there must
+    // pass every silent one and land on the screen that actually asked:
+    // the empty services screen used to leave a Back from the next screen
+    // bouncing right back off it.
     let mut state = State::new(Some(Preset::Balanced), fresh_detect(), false);
     let mut q: Vec<Que> = vec![
         Que::T(Ticks::Ok(vec![0, 2])), // harnesses: claude + codex
@@ -420,14 +420,13 @@ fn back_from_claude_auto_mode_skips_every_silent_screen() {
     }
     assert_eq!(next, Next::Back, "claude-auto-mode must accept Back");
     // Off macOS the services screen never shows (When::Macos), so the
-    // last screen on the trail before claude-auto-mode is review-merge,
-    // past both the silent interview and the silent budget screen.
+    // last question before claude-auto-mode is review-merge, past the
+    // silent interview screen.
     let expect = if crate::setup_services::macos() {
         "services"
     } else {
         "review-merge"
     };
-    assert_eq!(state.trail.last(), Some(&expect));
     assert_eq!(SCREENS.get(state.index).map(|s| s.id), Some(expect));
 }
 
@@ -817,5 +816,65 @@ fn harness_checklist_labels_name_found_and_absent_harnesses() {
         gemini.label.ends_with("(not found)"),
         "gemini label reads {:?}",
         gemini.label
+    );
+}
+
+/// The step list is what the app draws beside each question, and the count
+/// is what the terminal prints. Back must land on the last question asked,
+/// past the screens that only noted something.
+#[test]
+fn the_step_list_matches_the_count_and_back_lands_on_a_question() {
+    for screen in &SCREENS {
+        assert!(!screen.title.is_empty(), "{} has no title", screen.id);
+    }
+    for preset in [Preset::Aggressive, Preset::Balanced, Preset::UserReviewed] {
+        let mut state = State::new(Some(preset), fresh_detect(), false);
+        let mut pr = Script::auto();
+        let mut pb = FixedProbes {
+            que: VecDeque::new(),
+        };
+        loop {
+            let rows = step_rows(&state);
+            let now = rows.iter().find(|r| r.mark == Mark::Now).cloned();
+            let asked = pr.asks();
+            let end = step(&mut state, &mut pr, &mut pb);
+            if let (Some(offer), Some(now)) = (pr.offers.get(asked), now) {
+                assert_eq!(offer.screen, now.id, "the list marks the wrong step");
+            }
+            if end != Next::Forward {
+                break;
+            }
+        }
+        let counted = pr.notes.iter().filter(|n| n.contains(": Step ")).count();
+        let rows = step_rows(&state);
+        assert_eq!(rows.len(), counted, "{preset:?}");
+    }
+
+    let mut state = State::new(None, fresh_detect(), false);
+    let mut pr = Script::queued(vec![
+        Que::P(Pick::Ok(1)),
+        Que::T(Ticks::Back),
+        Que::P(Pick::Ok(1)),
+        Que::T(Ticks::Ok(vec![0, 2])),
+    ]);
+    let mut pb = FixedProbes {
+        que: VecDeque::new(),
+    };
+    while state.index <= SCREENS.iter().position(|s| s.id == "harnesses").unwrap() {
+        step(&mut state, &mut pr, &mut pb);
+    }
+    let asked: Vec<_> = pr.offers.iter().map(|o| o.screen).collect();
+    assert_eq!(asked, ["preset", "harnesses", "preset", "harnesses"]);
+    let answers: Vec<_> = step_rows(&state)
+        .into_iter()
+        .filter(|r| r.mark == Mark::Done)
+        .map(|r| (r.title, r.answer.unwrap()))
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            ("Merging", "No. I merge every PR myself.".to_string()),
+            ("Harnesses", "Claude Code, Codex CLI".to_string()),
+        ]
     );
 }

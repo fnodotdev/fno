@@ -35,10 +35,18 @@ pub(crate) fn first_step(root: &Path, ci_declared_none: bool) -> String {
 
 /// The first-step line for the current repo and settings.
 pub(crate) fn for_repo() -> String {
-    let root = super::setup_run::repo_root();
+    for_root(Some(&super::setup_run::repo_root()))
+}
+
+/// The first-step line for the project at `root`. An app opened from the
+/// Dock has no project, so it never names a `git init` in `/`.
+pub(crate) fn for_root(root: Option<&Path>) -> String {
+    let Some(root) = root else {
+        return format!("Go to your project folder first. Then run {TARGET}");
+    };
     let ci_declared_none =
         crate::config_doctor::Settings::load().get("ci.declared_none") == Value::Bool(true);
-    first_step(&root, ci_declared_none)
+    first_step(root, ci_declared_none)
 }
 
 fn has_workflow(root: &Path) -> bool {

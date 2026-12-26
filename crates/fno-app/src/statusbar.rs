@@ -75,20 +75,11 @@ pub fn parse_usage(json: &str) -> Vec<ProviderUse> {
     out
 }
 
-/// The `fno` to run: the installer's link first, because an app launched
-/// from the Dock carries a minimal PATH.
-fn fno_bin() -> std::path::PathBuf {
-    std::env::var_os("HOME")
-        .map(|h| std::path::Path::new(&h).join(".local/bin/fno"))
-        .filter(|p| p.exists())
-        .unwrap_or_else(|| "fno".into())
-}
-
 /// Read the cached usage within ten seconds. `None` is a failed or timed
 /// out read, so the caller keeps the last good reading.
 pub fn read_usage() -> Option<Vec<ProviderUse>> {
     use std::io::Read;
-    let mut child = Command::new(fno_bin())
+    let mut child = Command::new(fno::app_api::plugins_feed::fno_path()?)
         .args(["config", "accounts", "usage", "--json"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

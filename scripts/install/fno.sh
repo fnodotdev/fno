@@ -323,7 +323,7 @@ wire_harnesses() {
 }
 
 # A machine fno already set up: the same test the bare-`fno` first-run gate
-# applies (wizard_term.rs first_run_needed): a wizard or setup marker in
+# applies (setup_host.rs first_run_needed): a wizard or setup marker in
 # either sidecar home (the folded db/sidecar or the legacy sidecar), or a
 # global config.toml that sets any key.
 fno_configured() {
