@@ -704,7 +704,7 @@ fn remove_old_route_files(home: &AgentsHome, step: &Move) {
 }
 
 /// Every saved job's text. `None` when one cannot be read: it could name a file.
-fn saved_job_texts(roots: &[PathBuf]) -> Option<Vec<String>> {
+pub(crate) fn saved_job_texts(roots: &[PathBuf]) -> Option<Vec<String>> {
     let missing = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let mut texts = Vec::new();
     for root in roots {

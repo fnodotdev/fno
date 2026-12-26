@@ -531,6 +531,13 @@ crates/fno-agent/src/spawn/spawn_promote_tests.rs
 # footnote state is written there.
 crates/fno-agent/src/gate/merge_architect_tests.rs
 crates/fno-agent/src/backlog/promise_tests.rs
+# loadout.rs resolves a kit's declared skills against Claude Code's own
+# ~/.claude/skills and ~/.claude/plugins trees, the same read-only class as
+# the skill-presence probe above. It builds no kit folder under .claude and
+# writes no footnote state there; its test file stages the same fixtures
+# under a temp home.
+crates/fno-agent/src/spawn/loadout.rs
+crates/fno-agent/src/spawn/loadout_tests.rs
 EOF
 )
 

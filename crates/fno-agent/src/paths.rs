@@ -434,6 +434,14 @@ impl AgentsHome {
         self.root.join("keep")
     }
 
+    /// Directory of built kit folders (one per spawn: `<worker>-<6 hex>/`),
+    /// each a copy of a `--kit`'s resolved skills for a second
+    /// `--plugin-dir`. `spawn/loadout.rs` owns both the build and the
+    /// cleanup; a folder a saved job or a live process still names stays.
+    pub fn kits_dir(&self) -> PathBuf {
+        self.root.join("kits")
+    }
+
     /// Directory of per-session nudge-ladder state (one JSON file per open-PR
     /// session: attempts, last_nudge_at, escalated). Beside the terminal-stop
     /// markers; the daemon's retire arm owns it.

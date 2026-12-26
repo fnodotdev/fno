@@ -886,6 +886,9 @@ pub struct HarnessFlags<'a> {
     /// spawn, or a routed one. The receipt and the row print it only when
     /// the pinned model actually landed.
     pub model_basis: Option<&'a str>,
+    /// `--kit`'s resolved, built folder: a second `--plugin-dir`, beside
+    /// fno's own. `None` on every spawn that named no kit (today's lane).
+    pub kit: Option<&'a Path>,
 }
 
 /// The value a fenced passthrough gives one flag (`--flag V`, `--flag=V`, or
@@ -1095,6 +1098,7 @@ fn claude_root_from(candidates: [Option<PathBuf>; 3], codex_home: &Path) -> Opti
 pub(crate) fn blank_slate_tokens(
     passthrough: &[String],
     plugin: Option<&std::path::Path>,
+    kit: Option<&std::path::Path>,
 ) -> Vec<String> {
     let has = |flag: &str| passthrough.iter().any(|t| t == flag);
     let mut out = Vec::new();
@@ -1105,6 +1109,15 @@ pub(crate) fn blank_slate_tokens(
         out.push("--strict-mcp-config".to_string());
     }
     if let Some(dir) = plugin.filter(|_| !has("--plugin-dir")) {
+        out.extend([
+            "--plugin-dir".to_string(),
+            dir.to_string_lossy().into_owned(),
+        ]);
+    }
+    // The kit rides as a second --plugin-dir even when a caller's own
+    // --plugin-dir already dropped fno's: the kit never travels as
+    // passthrough, and it is never fno's own folder.
+    if let Some(dir) = kit {
         out.extend([
             "--plugin-dir".to_string(),
             dir.to_string_lossy().into_owned(),
@@ -1956,7 +1969,7 @@ pub fn bg_create(
         effort,
         flags,
     );
-    let mut blank = blank_slate_tokens(&argv, claude_plugin_root().as_deref());
+    let mut blank = blank_slate_tokens(&argv, claude_plugin_root().as_deref(), flags.kit);
     widen_sources_for_bg_bypass(&mut blank, &argv);
     blank.extend(mcp_config_tokens(&argv, cwd));
     blank.extend(merge_authority_tokens(&argv));
@@ -3454,7 +3467,7 @@ pub fn dispatch_claude_headless(
     flags.push_onto(&mut argv);
     let sandboxed = crate::sandbox_launch::armed();
     if !sandboxed {
-        let mut blank = blank_slate_tokens(&argv, claude_plugin_root().as_deref());
+        let mut blank = blank_slate_tokens(&argv, claude_plugin_root().as_deref(), flags.kit);
         blank.extend(mcp_config_tokens(&argv, cwd));
         argv.splice(2..2, blank);
     }

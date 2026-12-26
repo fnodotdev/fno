@@ -480,6 +480,7 @@ fn argv_rows() {
         settings: None,
         role: None,
         model_basis: None,
+        kit: None,
     };
     assert_eq!(
         build_argv("a", "hi", false, None, None, None, flags),

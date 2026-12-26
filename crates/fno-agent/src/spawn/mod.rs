@@ -58,6 +58,7 @@ pub mod launch_record;
 pub mod launch_workdir;
 pub mod launchd_labels;
 pub(crate) mod lifecycle_child;
+pub mod loadout;
 pub mod loop_dispatch;
 pub mod loops_config;
 pub mod machine_key;

@@ -156,3 +156,14 @@ scenarios:
   - id: launch-evals
     command: bash scenarios/launch-evals.sh
     recorded_result: passed
+
+# A kit grants nothing: it adds knowledge for a spawned worker, never a
+# permission, a hook or an MCP server. Each skill is resolved from the
+# user's own skill and plugin folders only (from: home), never from this
+# checkout.
+kits:
+  - id: growth
+    skills:
+      - {id: "pm-marketing-growth:value-prop-statements", from: home}
+      - {id: "pm-go-to-market:competitive-battlecard", from: home}
+      - {id: "pm-market-research:survey-design", from: home, required: false}

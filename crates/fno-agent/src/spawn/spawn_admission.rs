@@ -98,6 +98,7 @@ const SPAWN_VALUE_FLAGS_EXTRA: &[&str] = &[
     "--on",
     "--grace",
     "--cancel-scheduled",
+    "--kit",
 ];
 
 pub(crate) const HARNESS_FLAGS: &[&str] = &["--harness", "-H"];

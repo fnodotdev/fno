@@ -32,13 +32,14 @@ const GIT_SECONDS: u64 = 300;
 
 /// Components that reach agents rather than the UI install from a local
 /// path only.
-const AGENT_FACING: [&str; 6] = [
+const AGENT_FACING: [&str; 7] = [
     "roles",
     "skills",
     "agents",
     "adapters",
     "workflows",
     "evaluators",
+    "kits",
 ];
 
 #[derive(Debug)]
@@ -243,6 +244,7 @@ fn declares(manifest: &PackManifest, field: &str) -> bool {
         "agents" => !manifest.agents.is_empty(),
         "adapters" => !manifest.adapters.is_empty(),
         "workflows" => !manifest.workflows.is_empty(),
+        "kits" => !manifest.kits.is_empty(),
         _ => !manifest.evaluators.is_empty(),
     }
 }
