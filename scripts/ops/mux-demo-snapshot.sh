@@ -5,7 +5,7 @@
 #       [--window-size smallest|latest|largest] [--peer 120x40] [--no-fit]
 #       [--hold] [--group <axis>] [--remote-pane] [--web [--web-port <port>]]
 #       [--hold] [--group <axis>] [--remote-pane] [--flat-pins] [--sort <col:dir>] [--layout list] [--lead-nesting] [--holds]
-#       [--install-card data|code] [--mod-pane review-ledger] [--app [--app-theme <theme>]]
+#       [--install-card data|code] [--mod-pane review-ledger|review-desk] [--app [--app-theme <theme>]]
 #       [--app-mode chat|terminal] [--board-family] [--worktree-thread]
 #
 # Builds a throwaway server in a temp state root: its own config, graph,
@@ -103,7 +103,8 @@ BOARD_FAMILY=""
 # throwaway local pack in the first pane, so the shot shows its consent card.
 INSTALL_CARD=""
 # --mod-pane review-ledger activates the first-party pack and opens that feed
-# mod in the first pane over invented review_attestation rows.
+# mod in the first pane over invented review_attestation rows. review-desk
+# grafts the same pack's layout at a fresh pane instead, over the same rows.
 MOD_PANE=""
 for a in "$@"; do
   if [ "$PREV" = "--out" ]; then
@@ -169,8 +170,8 @@ for a in "$@"; do
   PREV="$a"
 done
 case "$MOD_PANE" in
-  ""|review-ledger) ;;
-  *) echo "mux-demo-snapshot: --mod-pane supports: review-ledger" >&2; exit 2 ;;
+  ""|review-ledger|review-desk) ;;
+  *) echo "mux-demo-snapshot: --mod-pane supports: review-ledger, review-desk" >&2; exit 2 ;;
 esac
 export FNO_DEMO_FLATPINS FNO_DEMO_SORT FNO_DEMO_LAYOUT FNO_DEMO_LEAD_NESTING FNO_DEMO_HOLDS FNO_DEMO_DND
 # bash 3.2 (stock macOS) reads an empty array under set -u as unbound.
@@ -968,11 +969,21 @@ with open(f"{root}/.fno/events.jsonl", "w") as f:
             "findings_blocking": blocking, "findings_nonblocking": 0}}) + "\n")
 PY
   "$FNO" config plugin activate "$REPO_ROOT/plugins/fno-panels" >/dev/null
-  run --cwd "$ROOT/code/checkout" -- \
-    sh -c "'$FNO' config plugin open fno-panels/review-ledger; while :; do sleep 1; done"
-  run --cwd "$ROOT/code/checkout" --tab 1 --at "${PANES[0]}" --split right -- \
-    sh -c "$(show codex)"
-  RUN_AT="${PANES[1]}"
+  if [ "$MOD_PANE" = review-desk ]; then
+    # The real --layout graft task 2.1 built, so the shot is the production
+    # geometry (caller at weight 2, review-ledger at weight 1), not a
+    # hand-built stand-in split.
+    run --cwd "$ROOT/code/checkout" -- sh -c "$(show codex)"
+    "$FNO" mux layout graft --server "$SERVER" --at "${PANES[0]}" \
+      --layout fno-panels/review-desk >/dev/null
+    RUN_AT="${PANES[0]}"
+  else
+    run --cwd "$ROOT/code/checkout" -- \
+      sh -c "'$FNO' config plugin open fno-panels/review-ledger; while :; do sleep 1; done"
+    run --cwd "$ROOT/code/checkout" --tab 1 --at "${PANES[0]}" --split right -- \
+      sh -c "$(show codex)"
+    RUN_AT="${PANES[1]}"
+  fi
 elif [ -n "$REMOTE_PANE" ]; then
   run --cwd "$ROOT/code/checkout" -- \
     env FNO_AGENT_SELF=kestrel@mac2 sh -c "$(show remote)"

@@ -57,6 +57,50 @@ struct Listing {
     packs: Vec<PackRow>,
 }
 
+/// One layout row of `ls --json`, typed for a graft: whether it is on, and
+/// the tree and slots a pack declared for it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct LayoutRow {
+    pub id: String,
+    pub enabled: bool,
+    pub tree: fno_proto::pack::Tree,
+    #[serde(default)]
+    pub slots: Vec<fno_proto::pack::Slot>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LayoutPackRow {
+    pack_id: String,
+    #[serde(default)]
+    layouts: Vec<LayoutRow>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LayoutListing {
+    packs: Vec<LayoutPackRow>,
+}
+
+/// Read `ls --json` fresh and find `pack/id`'s layout row.
+pub fn find_layout(target: &str) -> Result<LayoutRow, ReadFailed> {
+    layout_in_listing(&fno_read_json(&LS)?, target)
+}
+
+/// Find `pack/id`'s layout row in an already-read `ls --json` body. Pure:
+/// no subprocess, so a test fixes the bytes and checks the row.
+fn layout_in_listing(bytes: &[u8], target: &str) -> Result<LayoutRow, ReadFailed> {
+    let (pack, id) = target
+        .split_once('/')
+        .ok_or_else(|| ReadFailed(format!("--layout wants <pack>/<id>, got {target:?}")))?;
+    let listing: LayoutListing = serde_json::from_slice(bytes)
+        .map_err(|e| ReadFailed(format!("fno {} printed no listing: {e}", LS.join(" "))))?;
+    listing
+        .packs
+        .into_iter()
+        .find(|p| p.pack_id == pack)
+        .and_then(|p| p.layouts.into_iter().find(|l| l.id == id))
+        .ok_or_else(|| ReadFailed(format!("no layout {target}")))
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Published {
     pub name: String,
@@ -216,6 +260,38 @@ pub fn parse_installed(
         .collect())
 }
 
+/// A pack offered under Available because this Mac has not installed it:
+/// its own mods and layouts, read straight from the shipped plugin tree
+/// (AC11-HP). `dir` is what `config plugin activate` takes.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Shipped {
+    pub pack_id: String,
+    pub dir: String,
+    #[serde(default)]
+    pub mods: Vec<Component>,
+    #[serde(default)]
+    pub layouts: Vec<Component>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ShippedListing {
+    #[serde(default)]
+    shipped: Vec<Shipped>,
+}
+
+/// Parse the `shipped` array a fresh `ls --json` carries alongside `packs`.
+pub fn parse_shipped(read: Result<Vec<u8>, ReadFailed>) -> Result<Vec<Shipped>, ReadFailed> {
+    let bytes = read?;
+    let listing: ShippedListing = serde_json::from_slice(&bytes)
+        .map_err(|e| ReadFailed(format!("fno {} printed no listing: {e}", LS.join(" "))))?;
+    Ok(listing.shipped)
+}
+
+/// Turn a shipped pack on through `config plugin activate <dir>`.
+pub fn activate(dir: &str) -> Result<(), ReadFailed> {
+    fno_json(&["config", "plugin", "activate", dir]).map(|_| ())
+}
+
 /// Read and parse `gallery --json`.
 pub fn read_gallery() -> Result<Vec<Published>, ReadFailed> {
     fno_read_json(&GALLERY).and_then(|bytes| parse_gallery(&bytes))
@@ -260,6 +336,97 @@ pub fn fill_live(view: &mut fno_proto::pack::View) {
 /// and its record go. A built-in or active pack refuses with the reason.
 pub fn remove(pack: &str) -> Result<(), ReadFailed> {
     fno_json(&["config", "plugin", "remove", pack]).map(|_| ())
+}
+
+/// Graft `target`'s (`pack/id`) layout at `anchor`, through `fno mux layout
+/// graft --layout`, the command task 2.1 built. Not the pane-run door: a
+/// graft moves the mux's own panes, so it runs straight and its result is a
+/// notice, never a terminal. The returned strings name every slot that fell
+/// back to a shell and why, empty on a graft with no fallback.
+pub fn graft_layout(
+    target: &str,
+    anchor: u64,
+    server: Option<&str>,
+    focus: bool,
+) -> Result<Vec<String>, ReadFailed> {
+    let anchor = anchor.to_string();
+    let mut args: Vec<&str> = vec![
+        "mux", "layout", "graft", "--at", &anchor, "--layout", target, "--json",
+    ];
+    if let Some(server) = server {
+        args.push("--server");
+        args.push(server);
+    }
+    if focus {
+        args.push("--focus");
+    }
+    graft_fallbacks(&fno_json(&args)?)
+}
+
+#[derive(Debug, Deserialize)]
+struct GraftedSlot {
+    slot: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Grafted {
+    #[serde(default)]
+    results: Vec<GraftedSlot>,
+}
+
+/// Pull the shell-fallback reasons out of a `layout graft --json` receipt.
+/// Pure: no subprocess, so a test fixes the bytes and checks the list.
+fn graft_fallbacks(bytes: &[u8]) -> Result<Vec<String>, ReadFailed> {
+    let grafted: Grafted = serde_json::from_slice(bytes).map_err(|e| {
+        ReadFailed(format!(
+            "fno mux layout graft --json printed no receipt: {e}"
+        ))
+    })?;
+    Ok(grafted
+        .results
+        .into_iter()
+        .filter_map(|s| s.reason.map(|r| format!("{}: {r}", s.slot)))
+        .collect())
+}
+
+/// Make a fresh tab (`fno mux tab create --json`) and return its one pane's
+/// id and the tab's own id, so a refused graft can close the tab again.
+pub fn open_tab(server: Option<&str>) -> Result<(u64, u64), ReadFailed> {
+    let mut args: Vec<&str> = vec!["mux", "tab", "create", "--json"];
+    if let Some(server) = server {
+        args.push("--server");
+        args.push(server);
+    }
+    let bytes = fno_json(&args)?;
+    #[derive(Deserialize)]
+    struct Placement {
+        tab: u64,
+    }
+    #[derive(Deserialize)]
+    struct Created {
+        pane_id: u64,
+        placement: Option<Placement>,
+    }
+    let created: Created = serde_json::from_slice(&bytes)
+        .map_err(|e| ReadFailed(format!("fno mux tab create --json printed no pane: {e}")))?;
+    let tab = created
+        .placement
+        .map(|p| p.tab)
+        .ok_or_else(|| ReadFailed("fno mux tab create --json printed no tab id".into()))?;
+    Ok((created.pane_id, tab))
+}
+
+/// Close tab `id` through `fno mux tab close --tab id:<id>`.
+pub fn close_tab(id: u64, server: Option<&str>) -> Result<(), ReadFailed> {
+    let tab_arg = format!("id:{id}");
+    let mut args: Vec<&str> = vec!["mux", "tab", "close", "--tab", &tab_arg];
+    if let Some(server) = server {
+        args.push("--server");
+        args.push(server);
+    }
+    fno_json(&args).map(|_| ())
 }
 
 /// The `mux pane run` argv that shows `fno config plugin <args>` in a pane
@@ -348,6 +515,97 @@ mod tests {
             parse_installed(Ok(br#"{"packs":[]}"#.to_vec())).unwrap(),
             []
         );
+    }
+
+    #[test]
+    fn pack_layout_tree_and_slots_round_trip_through_ls_json() {
+        const LISTING: &[u8] = br#"{"packs": [
+            {"pack_id": "fno-panels", "layouts": [
+                {"id": "review-desk", "enabled": true,
+                 "tree": {"split": {"axis": "Horizontal", "children": [
+                     {"weight": 2.0, "tree": {"slot": "caller"}},
+                     {"weight": 1.0, "tree": {"slot": "ledger"}}
+                 ]}},
+                 "slots": [
+                     {"name": "caller", "binding": "anchor"},
+                     {"name": "ledger", "binding": {"mod": "review-ledger"}}
+                 ]}
+            ]}
+        ]}"#;
+        let row = layout_in_listing(LISTING, "fno-panels/review-desk").unwrap();
+        assert!(row.enabled);
+        assert_eq!(
+            row.slots,
+            [
+                fno_proto::pack::Slot {
+                    name: "caller".into(),
+                    binding: fno_proto::pack::Binding::Anchor,
+                },
+                fno_proto::pack::Slot {
+                    name: "ledger".into(),
+                    binding: fno_proto::pack::Binding::Mod("review-ledger".into()),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn pack_layout_unknown_target_names_the_pack_and_id() {
+        let err = layout_in_listing(br#"{"packs":[]}"#, "fno-panels/missing").unwrap_err();
+        assert_eq!(err.0, "no layout fno-panels/missing");
+    }
+
+    #[test]
+    fn pack_layout_shipped_array_parses_beside_the_empty_packs_list() {
+        const LISTING: &[u8] = br#"{"packs": [], "shipped": [
+            {"pack_id": "fno-panels", "dir": "/stage/plugins/fno-panels",
+             "mods": [{"id": "backlog-board", "title": "Backlog board", "enabled": false}],
+             "layouts": [{"id": "review-desk", "title": "Review desk", "enabled": false}]}
+        ]}"#;
+        let shipped = parse_shipped(Ok(LISTING.to_vec())).unwrap();
+        let [row] = shipped.as_slice() else {
+            panic!("expected exactly one shipped pack, got {shipped:?}");
+        };
+        assert_eq!(row.pack_id, "fno-panels");
+        assert_eq!(row.dir, "/stage/plugins/fno-panels");
+        assert_eq!(row.mods.len(), 1);
+        let [layout] = row.layouts.as_slice() else {
+            panic!("expected exactly one shipped layout, got {:?}", row.layouts);
+        };
+        assert_eq!(layout.id, "review-desk");
+    }
+
+    #[test]
+    fn pack_layout_no_shipped_key_parses_as_no_shipped_packs() {
+        assert_eq!(parse_shipped(Ok(br#"{"packs":[]}"#.to_vec())).unwrap(), []);
+    }
+
+    #[test]
+    fn pack_layout_graft_names_the_slot_that_fell_back_to_a_shell() {
+        const RECEIPT: &[u8] = br#"{"anchor": 1, "squad": "main", "tab": 2, "results": [
+            {"slot": "caller", "pane_id": 1, "outcome": "anchor"},
+            {"slot": "ledger", "pane_id": 3, "outcome": "shell", "reason": "mod off"}
+        ]}"#;
+        assert_eq!(
+            graft_fallbacks(RECEIPT).unwrap(),
+            ["ledger: mod off".to_string()]
+        );
+    }
+
+    #[test]
+    fn pack_layout_graft_with_no_fallback_names_no_slot() {
+        const RECEIPT: &[u8] = br#"{"anchor": 1, "squad": "main", "tab": 2, "results": [
+            {"slot": "caller", "pane_id": 1, "outcome": "anchor"},
+            {"slot": "ledger", "pane_id": 3, "outcome": "mod"}
+        ]}"#;
+        assert_eq!(graft_fallbacks(RECEIPT).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn pack_layout_target_without_a_slash_is_a_usage_error_before_any_parse() {
+        // The malformed body is never parsed: the slash check runs first.
+        let err = layout_in_listing(b"not json", "fno-panels").unwrap_err();
+        assert!(err.0.contains("--layout wants <pack>/<id>"), "{err}");
     }
 
     #[cfg(unix)]

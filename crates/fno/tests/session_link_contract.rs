@@ -15,7 +15,10 @@ use fno::proto::chat_event::{ChatEvent, SessionKey};
 use fno::proto::session_link::{
     GatewayOpen, GatewayTarget, SessionLink, StreamLink, GATEWAY_PROTO,
 };
-use fno::proto::{ClientMsg, Command, Frame, ProtoError, ServerMsg, BUILD_VERSION, PROTO_VERSION};
+use fno::proto::{
+    AnchoredLayoutSpec, ClientMsg, Command, ControlCommand, Frame, LayoutBinding, LayoutSlot,
+    LayoutTreeSpec, PaneTarget, ProtoError, ServerMsg, BUILD_VERSION, PROTO_VERSION,
+};
 use fno::serve::gateway_link::{GatewayLink, LinkError, PATH};
 use fno::vt::frame_text;
 use fno_agent::paths::AgentsHome;
@@ -110,8 +113,18 @@ impl World {
 
     /// A device holding a fresh offer for `scope`. Its first open pairs it.
     fn device(&self, scope: &str) -> Device {
+        self.device_capable(scope, vec![Capability::Observe])
+    }
+
+    /// A device paired with every capability the store knows (AC10): proves
+    /// a refusal is structural, not a missing grant.
+    fn device_every_capability(&self, scope: &str) -> Device {
+        self.device_capable(scope, Capability::ALL.to_vec())
+    }
+
+    fn device_capable(&self, scope: &str, capabilities: Vec<Capability>) -> Device {
         let grant = Grant {
-            capabilities: vec![Capability::Observe],
+            capabilities,
             scopes: vec![scope.parse().unwrap()],
         };
         let at = Endpoint {
@@ -425,6 +438,54 @@ async fn neither_link_lets_a_watcher_write() {
         .term
         .wait_pane_text(20, w.pane, |t| t.contains("still-here"));
     assert!(!text.contains("leaked"), "{text}");
+}
+
+// AC10-ERR: a paired device holding EVERY capability still cannot graft a
+// layout. The gateway opens a session with Attach or ChatTail only; a later
+// Control message falls into route()'s one unforwarded bucket, so the
+// refusal is structural, never a missing grant, and the layout never moves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pack_layout_graft_refuses_even_a_device_with_every_capability() {
+    let w = World::new("link-layout-graft");
+    let watch = attach(PROTO_VERSION, 0, 0, w.scratch.home_cwd());
+    let device = w.device_every_capability("*");
+    let mut remote = device.mux(&watch).await;
+    first_look(&mut remote, w.pane).await;
+
+    let spec = AnchoredLayoutSpec {
+        version: 1,
+        tree: LayoutTreeSpec::Slot("a".into()),
+        slots: vec![LayoutSlot::new("a".into(), LayoutBinding::Shell)],
+    };
+    let graft = ClientMsg::Control {
+        proto: PROTO_VERSION,
+        build: BUILD_VERSION.into(),
+        command: ControlCommand::LayoutGraft {
+            squad: PaneTarget::CurrentRoute,
+            anchor: w.pane,
+            spec,
+            focus: false,
+        },
+    };
+    remote.send(&graft).await.unwrap();
+    let reason = read(&mut remote, "a refusal", |msg| match msg {
+        ServerMsg::Err { msg, .. } => Some(msg),
+        _ => None,
+    })
+    .await;
+    assert!(reason.contains(Capability::Terminal.word()), "{reason}");
+    assert!(
+        reason.contains("carries no"),
+        "a device with every capability must be refused for lacking none: {reason}"
+    );
+
+    let recorded = w.refusals("send");
+    assert!(
+        recorded
+            .iter()
+            .any(|r| r.capability == Some(Capability::Terminal)),
+        "{recorded:?}"
+    );
 }
 
 // Nothing opens for a key nobody paired, or outside a device's scope, and
