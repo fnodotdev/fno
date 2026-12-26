@@ -161,15 +161,22 @@ const PENDING_RENDER_BATCH: usize = 20;
 /// The scan reads rows addressed to the full session id only: two
 /// same-window codex ids share the first-eight head, so a head-addressed row
 /// would render the sibling's mail at this session's prompt.
-pub(crate) fn pending<'a>(
+/// One session's unread ordinary mail, deduped across its address forms and,
+/// with hosted recovery, chronologically resorted: each form's cursor scan
+/// and a recovery sweep behind a shared id dedup, which is also how
+/// `form_by_id` (each row's owning address form, for the per-form ack) gets
+/// built.
+fn collect_unread<'a>(
     bus_dir: &Path,
     msgs: &'a [Value],
     session: &str,
     projects_base: &Path,
-    landed: &[String],
     recover_hosted: bool,
-) -> Pending<'a> {
-    let handle = crate::identity::canonical_handle(session);
+) -> (
+    Vec<&'a Value>,
+    HashMap<String, String>,
+    std::collections::HashSet<String>,
+) {
     let forms = [crate::spawn_context::session_identity_key(session)];
     let mut form_by_id: HashMap<String, String> = HashMap::new();
     let mut collected: Vec<&Value> = Vec::new();
@@ -207,7 +214,52 @@ pub(crate) fn pending<'a>(
                 .unwrap_or(usize::MAX)
         });
     }
-    let unread = collected;
+    (collected, form_by_id, recovery_ids)
+}
+
+/// The render text for one pass: the message-count line, each rendered
+/// message's header and body, the reply hint, and the one-line remaining
+/// count. Empty when nothing in `rows` renders.
+fn render_lines(handle: &str, rows: &[(&Value, bool)], remaining: usize) -> Vec<String> {
+    let to_render: Vec<&Value> = rows.iter().filter(|(_, r)| *r).map(|(m, _)| *m).collect();
+    let mut lines: Vec<String> = Vec::new();
+    if !to_render.is_empty() {
+        lines.push(format!(
+            "[fno mail] {} message(s) for {handle}:",
+            to_render.len()
+        ));
+        for m in &to_render {
+            let id = m.get("id").and_then(Value::as_str).unwrap_or("");
+            let from = m.get("from").and_then(Value::as_str).unwrap_or("");
+            let ts = m.get("ts").and_then(Value::as_str).unwrap_or("");
+            let body = m.get("body").and_then(Value::as_str).unwrap_or("");
+            lines.push(format!(
+                "\n--- from {from} ({ts})  id:{} ---",
+                crate::numbers::mail_token(id)
+            ));
+            lines.push(body.trim_end_matches('\n').to_string());
+        }
+        lines.push(
+            "\n[fno mail] to answer one: fno mail reply --to <id> --body \"...\"".to_string(),
+        );
+        if remaining > 0 {
+            lines.push(format!("[fno mail] {remaining} more message(s) wait."));
+        }
+    }
+    lines
+}
+
+pub(crate) fn pending<'a>(
+    bus_dir: &Path,
+    msgs: &'a [Value],
+    session: &str,
+    projects_base: &Path,
+    landed: &[String],
+    recover_hosted: bool,
+) -> Pending<'a> {
+    let handle = crate::identity::canonical_handle(session);
+    let (unread, form_by_id, recovery_ids) =
+        collect_unread(bus_dir, msgs, session, projects_base, recover_hosted);
     // Oldest-first (the scans above return it that way): nothing in `unread`
     // could have landed in the transcript before this one was sent, so it
     // bounds how far back `present_mail_ids_since` must read.
@@ -254,36 +306,12 @@ pub(crate) fn pending<'a>(
     // already-seen rows too (acked next pass for free, same as this one),
     // and those are not mail anyone is waiting on.
     let mut remaining = 0usize;
-    for m in &unread[rows.len()..] {
+    for m in unread.iter().skip(rows.len()) {
         if !seen_of(*m) {
             remaining += 1;
         }
     }
-    let to_render: Vec<&Value> = rows.iter().filter(|(_, r)| *r).map(|(m, _)| *m).collect();
-    let mut lines: Vec<String> = Vec::new();
-    if !to_render.is_empty() {
-        lines.push(format!(
-            "[fno mail] {} message(s) for {handle}:",
-            to_render.len()
-        ));
-        for m in &to_render {
-            let id = m.get("id").and_then(Value::as_str).unwrap_or("");
-            let from = m.get("from").and_then(Value::as_str).unwrap_or("");
-            let ts = m.get("ts").and_then(Value::as_str).unwrap_or("");
-            let body = m.get("body").and_then(Value::as_str).unwrap_or("");
-            lines.push(format!(
-                "\n--- from {from} ({ts})  id:{} ---",
-                crate::numbers::mail_token(id)
-            ));
-            lines.push(body.trim_end_matches('\n').to_string());
-        }
-        lines.push(
-            "\n[fno mail] to answer one: fno mail reply --to <id> --body \"...\"".to_string(),
-        );
-        if remaining > 0 {
-            lines.push(format!("[fno mail] {remaining} more message(s) wait."));
-        }
-    }
+    let lines = render_lines(&handle, &rows, remaining);
     Pending {
         handle,
         rows,
